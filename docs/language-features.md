@@ -87,7 +87,7 @@ feature added as one row, and which probes run with which flags.
 
 ## What a native path changes
 
-- **Contracts native:** `isoline_core`, `isoline_text`, `isoline_json`, `isoline_component` and `isoline_component_text`, the
+- **Contracts native:** `isoline_core`, `isoline_text`, `isoline_component` and `isoline_component_text`, the
   libraries whose checks are spelled through the seam, compile as C++26 with the contracts row's flags, then
   the pinned semantic's flag as the last PRIVATE option `isoline_apply_language_features()` adds, and links
   `stdc++exp` PRIVATE. A static library's PRIVATE link items reach consumers as `$<LINK_ONLY:…>`. Its
@@ -95,8 +95,8 @@ feature added as one row, and which probes run with which flags.
   below), so its interface asks every consumer, the tests and an installed package's included, for the
   contract-consumer row's standard: `cxx_std_26`, which enables contracts on GCC 16.2 without a flag. No
   flag and no semantic is asked. On the fallback path the compile feature stays `cxx_std_23`, and consumers
-  compile as C++23. The C API's two libraries, `isoline_c_shared` and `isoline_c_static`, compile with the
-  same flags, but their headers are C: a library whose header set holds headers, none of them a `.hpp`, asks
+  compile as C++23. `isoline_json` compiles the same way, though it has no check of its own yet. The C API's
+  two libraries, `isoline_c_shared` and `isoline_c_static`, compile with the same flags, but their headers are C: a library whose header set holds headers, none of them a `.hpp`, asks
   its consumers for no C++ standard (their interface keeps `c_std_11`), which `tests/c/CMakeLists.txt` checks
   at configure through the transitive link interface. The link still asks what it must: a static
   `isoline_c_static` passes `$<LINK_ONLY:stdc++exp>` on, as `isoline_core` does, while the shared library

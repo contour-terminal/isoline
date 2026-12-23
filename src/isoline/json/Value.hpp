@@ -26,6 +26,8 @@ class Value;
 struct Member;
 
 /// A JSON array. To copy one, write `auto copy = array;`: `Array { array }` is an array that holds an array.
+///
+/// It is a std::vector, which must not be assigned from an array within itself; the Value around it may be.
 using Array = std::vector<Value>;
 
 /// A JSON object: its members in the order they were read or added, no two of one name.
@@ -56,20 +58,23 @@ class Object
     [[nodiscard]] std::size_t size() const noexcept;
 
     /// The first member, in the object's order. A Member tells where its name was read.
-    [[nodiscard]] std::vector<Member>::const_iterator begin() const noexcept;
+    [[nodiscard]] std::vector<Member>::const_iterator begin() const& noexcept;
+    [[nodiscard]] std::vector<Member>::const_iterator begin() const&& = delete;
 
     /// Past the last member.
-    [[nodiscard]] std::vector<Member>::const_iterator end() const noexcept;
+    [[nodiscard]] std::vector<Member>::const_iterator end() const& noexcept;
+    [[nodiscard]] std::vector<Member>::const_iterator end() const&& = delete;
 
     /// Looks a member up.
     /// @param name Its name.
     /// @return Its value, which lives until the object changes; null where no member has that name.
-    [[nodiscard]] Value const* find(std::string_view name) const noexcept;
+    [[nodiscard]] Value const* find(std::string_view name) const& noexcept;
+    [[nodiscard]] Value const* find(std::string_view name) const&& = delete;
 
     /// Looks a member up, to change its value.
     /// @param name Its name.
     /// @return Its value, which lives until the object changes; null where no member has that name.
-    [[nodiscard]] Value* find(std::string_view name) noexcept;
+    [[nodiscard]] Value* find(std::string_view name) & noexcept;
 
     /// Gives the member @p name the value @p value: the member of that name in its place, else a new last
     /// one.
@@ -102,6 +107,15 @@ enum class Kind : uint8_t
     Object,
 };
 
+/// What Value::asBoolean() gives. An `if` does not take it, as it would take a std::optional<bool> and ask
+/// whether there is a boolean, not whether it is true.
+enum class Truth : uint8_t
+{
+    NoBoolean, ///< The value is no boolean.
+    False,
+    True,
+};
+
 /// The integers a Value is made from: not `bool`, which is a JSON value of its own, nor a character.
 template <typename T>
 concept IntegerNumber =
@@ -125,6 +139,10 @@ concept IntegerNumber =
 /// and is read by member name, an absent member being null, and by kind, another kind being nothing:
 ///
 ///     auto const line = message["arguments"]["line"].asInteger();
+///     if (message["success"].isTrue()) …
+///
+/// Braces alone are no array: write `Array { 1 }`, since `{ "k", { 1 } }` is a member of value 1, and
+/// `{ "k", {} }` one of value null.
 class Value
 {
   public:
@@ -172,7 +190,7 @@ class Value
     explicit(false) Value(std::string_view text): _content { std::in_place_type<std::string>, text } {}
 
     /// Builds a string.
-    /// @param text Its text, UTF-8 and NUL-terminated.
+    /// @param text Its text, UTF-8 and NUL-terminated; not a null pointer.
     explicit(false) Value(char const* text): _content { std::in_place_type<std::string>, text } {}
 
     /// Builds an array.
@@ -205,17 +223,22 @@ class Value
     /// Whether the value is null.
     [[nodiscard]] bool isNull() const noexcept { return kind() == Kind::Null; }
 
-    /// The boolean.
-    /// @return It; nothing where the value is no boolean.
-    [[nodiscard]] std::optional<bool> asBoolean() const noexcept;
+    /// Whether the value is the boolean true.
+    [[nodiscard]] bool isTrue() const noexcept { return asBoolean() == Truth::True; }
 
-    /// The number as an int64_t: an integer, or a real number that is exactly one, since some programs write
-    /// 3 as `3.0`. Ask kind() where the difference matters.
-    /// @return It; nothing where the value is no number int64_t holds, or was rounded (Kind::HugeInteger).
+    /// The boolean.
+    /// @return It; Truth::NoBoolean where the value is none.
+    [[nodiscard]] Truth asBoolean() const noexcept;
+
+    /// The number as an int64_t: an integer, or a real number that is one, since some programs write 3 as
+    /// `3.0`. A real number of 2^53 or more, of either sign, gives nothing: it may stand for an integer it
+    /// was rounded from. What counts is the double, not the text: `0.99999999999999999999` is 1. Ask kind()
+    /// where the difference matters.
+    /// @return It; nothing where the value is no such number, or a Kind::HugeInteger.
     [[nodiscard]] std::optional<int64_t> asInteger() const noexcept;
 
-    /// The number as a uint64_t: an integer, or a real number that is exactly one, as for asInteger().
-    /// @return It; nothing where the value is no number uint64_t holds, or was rounded (Kind::HugeInteger).
+    /// The number as a uint64_t: an integer, or a real number that is one, as for asInteger().
+    /// @return It; nothing where the value is no such number, or a Kind::HugeInteger.
     [[nodiscard]] std::optional<uint64_t> asUnsigned() const noexcept;
 
     /// The number as the nearest double, which an integer beyond 2^53 may differ from.
@@ -323,8 +346,6 @@ struct Member
 inline Object::Object() noexcept = default;
 inline Object::Object(Object const& other) = default;
 inline Object::Object(Object&& other) noexcept = default;
-inline Object& Object::operator=(Object const& other) = default;
-inline Object& Object::operator=(Object&& other) noexcept = default;
 inline Object::~Object() = default;
 
 inline bool Object::empty() const noexcept
@@ -337,12 +358,12 @@ inline std::size_t Object::size() const noexcept
     return _members.size();
 }
 
-inline std::vector<Member>::const_iterator Object::begin() const noexcept
+inline std::vector<Member>::const_iterator Object::begin() const& noexcept
 {
     return _members.begin();
 }
 
-inline std::vector<Member>::const_iterator Object::end() const noexcept
+inline std::vector<Member>::const_iterator Object::end() const& noexcept
 {
     return _members.end();
 }

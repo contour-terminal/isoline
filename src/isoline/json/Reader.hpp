@@ -21,9 +21,14 @@ namespace isoline::json
 ///
 /// Every value and every member's name keeps the place where it began (Value::position(),
 /// Member::namePosition).
+/// The nearest double is that of the default rounding mode. Reading a number may set `errno`.
+///
+/// `read(text)->asObject()` points into a result that is gone at the end of the statement: keep the result.
 /// @param text The text, which nothing in the result refers to.
 /// @param limits What reading it may cost.
-/// @return The value, or the first thing wrong with the text and where it is.
+/// @return The value, or the first thing wrong with the text and where it is. A name used twice is noticed
+/// where
+///         its object ends, so anything else wrong before that is reported first.
 [[nodiscard]] std::expected<Value, ReadError> read(std::string_view text, Limits const& limits = {});
 
 } // namespace isoline::json

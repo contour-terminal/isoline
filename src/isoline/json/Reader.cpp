@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <expected>
 #include <iterator>
-#include <limits>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -40,7 +39,7 @@ namespace detail
         /// @return Its value, or the first thing wrong with it.
         [[nodiscard]] std::expected<Value, ReadError> readText()
         {
-            if (_text.size() > std::min(_limits.maxBytes, MaxPositionedBytes))
+            if (_text.size() > acceptedBytes(_limits))
                 return std::unexpected { ReadError { .code = ReadErrorCode::TooLarge } };
             auto next = Next::Value;
             while (next != Next::Nothing)
@@ -58,10 +57,6 @@ namespace detail
         }
 
       private:
-        /// The largest text whose every line and column, that after its end included, a Position holds.
-        static constexpr auto MaxPositionedBytes =
-            static_cast<std::size_t>(std::numeric_limits<uint32_t>::max() - 1);
-
         /// What the text may go on with.
         enum class Next : uint8_t
         {

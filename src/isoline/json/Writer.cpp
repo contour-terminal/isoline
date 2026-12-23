@@ -80,8 +80,8 @@ namespace
                 _text += '{';
                 _open.push_back({ .object = object, .size = object->size() });
             }
-            else if (auto const boolean = value.asBoolean())
-                _text += *boolean ? "true" : "false";
+            else if (value.kind() == Kind::Boolean)
+                _text += value.isTrue() ? "true" : "false";
             else if (value.isNull())
                 _text += "null";
             else if (value.kind() == Kind::Integer)
