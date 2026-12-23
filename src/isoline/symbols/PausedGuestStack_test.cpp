@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <isoline/api/Types.hpp>
@@ -336,13 +337,28 @@ TEST_CASE("PausedGuestStack.takesNoHandlesOfTheStore")
     // Each reading of the locals takes a handle for the object, and there are few.
     auto debugged = DebuggedGuest { api::bestDispatch(), {}, api::StoreLimits { .maxHostRoots = 4 } };
     auto const module = debugged.load("a", R"((module (type $box (struct (field i32)))
+        (global $kept (mut anyref) (ref.null any))
         (func (export "main") (param i32) (result i32) (local anyref)
-            (local.set 1 (struct.new $box (i32.const 3))) nop (local.get 0))))");
-    static_cast<void>(debugged.breakAt(module, 0, 3));
+            (local.set 1 (struct.new $box (i32.const 3))) (global.set $kept (local.get 1))
+            (local.get 1) nop drop (local.get 0))))");
+    static_cast<void>(debugged.breakAt(module, 0, 6));
     static_cast<void>(lookAt(debugged, module, [&](PausedGuest& paused) {
         auto stack = PausedGuestStack { paused, module.module };
         for ([[maybe_unused]] auto const each: std::views::iota(0, 20))
-            CHECK(isSame(stack.guest(0).readWasm(WasmSpace::Local, 0), bits(7, 4)));
+        {
+            auto& guest = stack.guest(0);
+            CHECK(isSame(guest.readWasm(WasmSpace::Local, 0), bits(7, 4)));
+            // The object, wherever it is, by its kind alone.
+            for (auto const& [space, index]: { std::pair { WasmSpace::Local, 1U },
+                                               std::pair { WasmSpace::Global, 0U },
+                                               std::pair { WasmSpace::Operand, 0U } })
+            {
+                auto const values = guest.wasmValues(space, index, 10);
+                REQUIRE(values.size() == 1);
+                CHECK(values.front().kind == WasmValueKind::Struct);
+                CHECK(values.front().bits.size == 0);
+            }
+        }
         CHECK(paused.locals(0).has_value());
     }));
 }

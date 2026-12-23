@@ -7,6 +7,7 @@
 #include <expected>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include <isoline/debug/CodeLocation.hpp>
 
@@ -29,6 +30,33 @@ struct WasmBits
 {
     std::array<std::byte, WasmValueSize> bytes {}; ///< The value, little endian, from the first byte on.
     uint8_t size = 0;                              ///< How many bytes it has: those of its type.
+};
+
+/// What a value of the machine is: a number or a vector by its type, a reference by what it refers to.
+enum class WasmValueKind : uint8_t
+{
+    I32,
+    I64,
+    F32,
+    F64,
+    V128,
+    Null,      ///< A reference to nothing.
+    Function,  ///< A reference to a function.
+    Host,      ///< A reference to something of the embedder's (externref).
+    Exception, ///< A reference to an exception.
+    Struct,    ///< A reference to a struct.
+    Array,     ///< A reference to an array.
+    I31,       ///< A reference that is a number of 31 bits itself.
+};
+
+/// The last WasmValueKind enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastWasmValueKind = WasmValueKind::I31;
+
+/// A value as the machine has it.
+struct WasmValue
+{
+    WasmValueKind kind = WasmValueKind::Null; ///< What it is.
+    WasmBits bits {};                         ///< That of a number or a vector; of size 0 for a reference.
 };
 
 /// Why memory cannot be read.
@@ -75,6 +103,17 @@ class IGuest
     /// @return The value; nothing where there is none.
     [[nodiscard]] virtual std::optional<WasmBits> readWasm(WasmSpace space, uint32_t index) = 0;
 
+    /// Some of the values of a space as the machine has them, for a source that shows the machine and not a
+    /// language (WasmSymbols): with references, which readWasm() has not, and with operands, which it may
+    /// leave out as a language's variable may be described by one that the code has used up.
+    ///
+    /// The default gives none, which is right for a guest that is read for a language alone.
+    /// @param space Which of them.
+    /// @param first The number of the first one.
+    /// @param count How many at most.
+    /// @return The values, in their order; fewer where there are no more, and where one cannot be read.
+    [[nodiscard]] virtual std::vector<WasmValue> wasmValues(WasmSpace space, uint32_t first, uint32_t count);
+
     /// Writes memory.
     /// @param address The first byte.
     /// @param from The bytes.
@@ -99,6 +138,11 @@ class IGuest
     ///         table, and a function that is not of the frame's module.
     [[nodiscard]] virtual std::optional<uint64_t> functionAt(uint64_t tableIndex) = 0;
 };
+
+inline std::vector<WasmValue> IGuest::wasmValues(WasmSpace /*space*/, uint32_t /*first*/, uint32_t /*count*/)
+{
+    return {};
+}
 
 /// The physical call stack of a paused guest, as a symbol source for one module sees it: the frames the
 /// engine has, the newest first, numbered as debug::PausedGuest::frames().
