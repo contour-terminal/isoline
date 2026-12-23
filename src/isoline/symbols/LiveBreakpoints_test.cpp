@@ -414,7 +414,9 @@ TEST_CASE("LiveBreakpoints.onEveryLineOfEveryGuest")
                 // come back to it only to return. The lines with known runs are held to them above.
                 auto const isKnown = std::ranges::any_of(
                     KnownLines, [&text](KnownRuns const& each) { return text.contains(each.marker); });
-                if (guest.starts_with("blocks") || text.starts_with("struct ") || isKnown)
+                if (isKnown)
+                    continue;
+                if (guest.starts_with("blocks") || text.starts_with("struct "))
                     CHECK(stops <= entries);
                 else if (!isOptimised && !text.contains("for ("))
                     CHECK(stops == entries);
