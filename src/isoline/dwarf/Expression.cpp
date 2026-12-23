@@ -495,6 +495,9 @@ namespace
 
         [[nodiscard]] Outcome nameRegister(uint64_t number)
         {
+            // It is all of a description, of the variable or of a piece.
+            if (_group.operators != 1 || !_stack.empty())
+                return unavailable(Reason::Malformed);
             return readRegister(number).transform([&](RegisterBits const& value) {
                 _group.place = Place { .where = InRegister { number }, .width = value.size * BitsPerByte };
             });

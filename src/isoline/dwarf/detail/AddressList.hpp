@@ -123,7 +123,14 @@ class RangeCollector
     /// other reasons, which are those of one unit.
     [[nodiscard]] bool isFull() const noexcept { return _isFull; }
 
+    /// How many ranges the joins so far were given, one that went through several counted in each: their
+    /// cost.
+    [[nodiscard]] uint64_t joinedRanges() const noexcept { return _joinedRanges; }
+
   private:
+    /// Joins what is collected.
+    void joinAll();
+
     /// The failure to take more.
     [[nodiscard]] std::unexpected<Error> refuse(Unit const& unit) noexcept;
 
@@ -132,6 +139,7 @@ class RangeCollector
     uint32_t _read; ///< How many may still be read.
     Joining _joining;
     bool _isFull = false;
+    uint64_t _joinedRanges = 0;
 };
 
 /// Reads the ranges of an entry, as rangesOf() gives them.

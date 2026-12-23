@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <ranges>
 #include <string>
+#include <string_view>
 
 #include <isoline/dwarf/AddressIndex.hpp>
 #include <isoline/dwarf/Constants.hpp>
@@ -14,6 +16,7 @@
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Sections.hpp>
+#include <isoline/dwarf/detail/AddressList.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
 
 using namespace isoline::dwarf;
@@ -248,6 +251,59 @@ TEST_CASE("DwarfAddressIndex.functionsSideBySideAreOneRow", "[dwarf]")
     CHECK(unitNumber(*info, *index, 0x130) == 1);
     CHECK(unitNumber(*info, *index, 0x132) == std::nullopt);
     CHECK(unitNumber(*info, *index, 0x133) == 0);
+}
+
+TEST_CASE("DwarfAddressIndex.joiningCostsAsMuchAsReading", "[dwarf]")
+{
+    // Whatever the ranges are and however they are ordered: counted, since a time tells little.
+    constexpr auto Kept = uint64_t { 1'000 };
+    constexpr auto Read = uint64_t { 50'000 };
+    auto builder = builderWithAbbreviations();
+    builder.unit({ .version = 4 });
+    builder.entry(RootWithCode, code(1, 1));
+    auto const info = DebugInfo::of(builder.sections());
+    REQUIRE(info.has_value());
+    auto const& unit = info->units().front();
+    struct Case
+    {
+        std::string_view name;
+        uint64_t (*begin)(uint64_t); ///< Where the range of a number begins; each has 1 byte.
+        bool isTaken;                ///< Whether the ranges, once joined, are within the limit.
+    };
+    constexpr auto Cases = std::to_array<Case>({
+        { "far apart up to twice the limit, then the first one again and again",
+          [](uint64_t number) { return number < 2 * Kept ? number * 0x100 : 0; },
+          false },
+        { "far apart up to the limit, then again and again",
+          [](uint64_t number) { return (number % Kept) * 0x100; },
+          true },
+        { "one range", [](uint64_t /*number*/) { return uint64_t { 7 }; }, true },
+        { "side by side", [](uint64_t number) { return number; }, true },
+        { "side by side, from the last one", [](uint64_t number) { return Read - number; }, true },
+        { "far apart", [](uint64_t number) { return number * 0x100; }, false },
+    });
+    for (auto const& each: Cases)
+    {
+        INFO(each.name);
+        auto collector =
+            detail::RangeCollector { Limits { .addressRanges = uint32_t { Kept } }, detail::Joining::Yes };
+        auto read = uint64_t { 0 };
+        auto const isCheap = [&] {
+            return collector.joinedRanges() <= (3 * read) + (2 * Kept);
+        };
+        for (auto const number: std::views::iota(uint64_t { 0 }, Read))
+        {
+            auto const begin = each.begin(number);
+            auto const entry = detail::ListEntry { .kind = detail::ListEntryKind::Range,
+                                                   .range = { .begin = begin, .end = begin + 1 } };
+            ++read;
+            if (!collector.add(entry, unit).has_value() || !isCheap())
+                break;
+        }
+        CHECK(collector.take(unit).has_value() == each.isTaken);
+        CHECK(collector.isFull() != each.isTaken);
+        CHECK(isCheap());
+    }
 }
 
 TEST_CASE("DwarfAddressIndex.saysWhatIsLeftOut", "[dwarf]")

@@ -44,6 +44,10 @@ class AddressIndex
     /// Several may: a template or an inline function that two sources share is described by the units of
     /// both. Then it is the unit whose code reaches the least far around the address without a gap, and the
     /// first one of these. An address between two functions may give the unit of both.
+    ///
+    /// Functions of one unit up to 3 bytes apart count as one piece of code. In WebAssembly no function fits
+    /// between them. In the code of a machine one of another unit may, and an address in it may then give the
+    /// unit of its neighbours.
     /// @param pc The address.
     /// @return The unit, which lives as long as the DebugInfo; nullptr if none does.
     [[nodiscard]] Unit const* unitOf(uint64_t pc) const noexcept;

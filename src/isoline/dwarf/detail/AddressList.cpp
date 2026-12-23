@@ -305,6 +305,12 @@ std::unexpected<Error> RangeCollector::refuse(Unit const& unit) noexcept
         .code = ErrorCode::LimitReached, .section = SectionId::Info, .offset = unit.offset() } };
 }
 
+void RangeCollector::joinAll()
+{
+    _joinedRanges += _ranges.size();
+    join(_ranges);
+}
+
 Expected<void> RangeCollector::add(ListEntry const& entry, Unit const& unit)
 {
     if (_isFull || _read == 0)
@@ -313,11 +319,16 @@ Expected<void> RangeCollector::add(ListEntry const& entry, Unit const& unit)
     if (entry.kind != ListEntryKind::Range)
         return {};
     _ranges.push_back(entry.range);
-    // Joined only now and then, so that it costs little for each range.
-    if (_joining == Joining::Yes && _ranges.size() > 2 * std::size_t { _kept })
-        join(_ranges);
-    auto const most = _joining == Joining::Yes ? 2 * std::size_t { _kept } : std::size_t { _kept };
-    if (_ranges.size() > most)
+    if (_joining == Joining::Yes)
+    {
+        // Joined at twice the limit alone, and refused where that leaves more than the limit: so as many
+        // ranges as may be kept are read between two joins, whatever they are, and the work grows with what
+        // is read.
+        if (_ranges.size() <= 2 * std::size_t { _kept })
+            return {};
+        joinAll();
+    }
+    if (_ranges.size() > _kept)
         return refuse(unit);
     return {};
 }
@@ -325,7 +336,7 @@ Expected<void> RangeCollector::add(ListEntry const& entry, Unit const& unit)
 Expected<std::vector<AddressRange>> RangeCollector::take(Unit const& unit)
 {
     if (_joining == Joining::Yes)
-        join(_ranges);
+        joinAll();
     if (_isFull || _ranges.size() > _kept)
         return refuse(unit);
     _kept -= static_cast<uint32_t>(_ranges.size());

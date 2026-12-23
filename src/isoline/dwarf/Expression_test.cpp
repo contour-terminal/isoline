@@ -998,6 +998,10 @@ TEST_CASE("DwarfExpression.registersOfAMachine", "[dwarf]")
     CHECK(at(op(Op::Regx).uleb(300)) == whole(InRegister { 300 }));
     CHECK(at(reg(1)) == missing);
     CHECK(at(join({ reg(0), lit(1) })) == nowhere({ Reason::Malformed }));
+    CHECK(at(join({ lit(1), reg(0) })) == nowhere({ Reason::Malformed }));
+    CHECK(at(join({ lit(1), piece(4), reg(0), piece(4) }))
+          == Location { { Piece { .where = InMemory { 1 }, .bitSize = 32 },
+                          Piece { .where = InRegister { 0 }, .bitSize = 32 } } });
     CHECK(at(join({ reg(0), piece(4), reg(31), piece(8) }))
           == Location { { Piece { .where = InRegister { 0 }, .bitSize = 32 },
                           Piece { .where = InRegister { 31 }, .bitSize = 32 },
