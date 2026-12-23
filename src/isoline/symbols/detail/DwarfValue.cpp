@@ -710,8 +710,17 @@ std::optional<AnyNumber> DwarfValue::number()
         return found->place.read(_context->guest, found->bits)
             .transform([&](Wide const& value) { return realNumber(found->bits, value); })
             .value_or(std::nullopt);
-    // What int64_t does not hold may fit without a sign.
-    if (type.signedness == Signedness::Signed)
+    auto const isSigned = type.signedness == Signedness::Signed;
+    // C computes with an int where that holds every value of the type.
+    constexpr auto IntBits = 32U;
+    if (found->bits < IntBits || (found->bits == IntBits && isSigned))
+        return asSigned().transform(
+            [](int64_t number) { return AnyNumber { static_cast<int32_t>(number) }; });
+    if (found->bits == IntBits)
+        return asUnsigned().transform(
+            [](uint64_t number) { return AnyNumber { static_cast<uint32_t>(number) }; });
+    // Of more than 64 bits, what int64_t does not hold may fit without a sign.
+    if (isSigned)
         if (auto const number = asSigned())
             return *number;
     return asUnsigned().transform([](uint64_t number) { return AnyNumber { number }; });

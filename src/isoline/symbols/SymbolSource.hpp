@@ -314,8 +314,11 @@ struct Address
     [[nodiscard]] bool operator==(Address const&) const = default;
 };
 
-/// The number a value is: a whole one with or without a sign, as its type has it, or a real one.
-using AnyNumber = std::variant<bool, int64_t, uint64_t, float, double, Address>;
+/// The number a value is, of the kind that a language computes with.
+///
+/// An integer, a character or an enumerator is of 32 or 64 bits, with a sign or without, as its type is. One
+/// of fewer than 32 bits, a bit field by its own width, has 32 and a sign, as C makes an `int` of it.
+using AnyNumber = std::variant<bool, int32_t, uint32_t, int64_t, uint64_t, float, double, Address>;
 
 /// Whether a text is all there is.
 enum class TextExtent : uint8_t
