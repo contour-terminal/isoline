@@ -19,7 +19,8 @@ class FiberStack;
 namespace isoline::execution
 {
 class TypedLane;
-}
+class NestedTypedLane;
+} // namespace isoline::execution
 
 namespace isoline::runtime
 {
@@ -185,6 +186,7 @@ class ExecutionContext
     friend class Store;
     friend class InvocationScope;
     friend class execution::TypedLane; // opens an invocation as InvocationScope does, its checks made ahead
+    friend class execution::NestedTypedLane; // spike (#416 m2): the same, nested
     friend class SharedInvocationScope;
     friend class RefusalScope;
 

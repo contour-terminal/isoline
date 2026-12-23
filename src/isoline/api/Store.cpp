@@ -1116,6 +1116,15 @@ std::optional<CallError> Store::abandonTypedCall(execution::TypedLane& lane) noe
     });
 }
 
+std::optional<CallError> Store::abandonNestedTypedCall(execution::NestedTypedLane& lane,
+                                                       execution::NestedEntry& entry) noexcept
+{
+    auto const ending = lane.abandon(entry);
+    return ending.abrupt.transform([&](Abrupt const& abrupt) {
+        return callError(abrupt, ending.refusedGrowth, GivenExceptions::Escaped);
+    });
+}
+
 std::expected<void, CallError> Store::poll(BulkGranule granule) noexcept
 {
     return _runtime.poll(PollSite::HostBulk, granule.bytes).transform_error([this](Trap const& trap) {

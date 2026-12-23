@@ -1552,7 +1552,8 @@ class Store
     friend class SharedInvocationScope;
     friend class StepBudgetScope;
     friend class PollGate;
-    friend class execution::TypedLane; // a typed call's entry: the scopes' work, its checks made ahead
+    friend class execution::TypedLane;       // a typed call's entry: the scopes' work, its checks made ahead
+    friend class execution::NestedTypedLane; // spike (#416 m2): a nested typed call's entry
 
     /// Requires both states a frame needs (FrameAdmission) at once, by one compare of their shared word: what
     /// chargeFrame() and releaseFrame() check first. Every frame of every engine runs it, twice.

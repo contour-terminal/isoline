@@ -110,4 +110,35 @@ TypedLane::Ending TypedLane::abandon() noexcept
     return ending;
 }
 
+TypedLane::Ending NestedTypedLane::abandon(NestedEntry& entry) noexcept
+{
+    auto& store = *_store;
+    auto& state = *_state;
+    auto const& native = entry.context->_native;
+    auto const& limits = store._limits;
+    auto ending = TypedLane::Ending {};
+    // The frames the trap exit dropped gave nothing back: the entry's values are what is charged again, and
+    // the depth is the entry's, each net of what other stacks gained meanwhile.
+    state.stackValuesLeft = leftAfterOthers(
+        entry.stackValues, native.foreignStackValues - entry.foreignValues, limits.maxStackValues);
+    state.callDepthLeft = static_cast<uint32_t>(
+        leftAfterOthers(entry.callDepth, native.foreignCallDepth - entry.foreignDepth, limits.maxCallDepth));
+    _record->gate->settle(_record->lent,
+                          runtime::Lease { .steps = state.stepsLeft, .stackValues = state.stackValuesLeft });
+    ending.abrupt = abruptOf(std::exchange(state.pending, compiler::PendingAbrupt {}), *_record);
+    ending.refusedGrowth = entry.context->_growthRecord;
+    restore(entry);
+    return ending;
+}
+
+void NestedTypedLane::prepare(CompiledModuleCode const& code) noexcept
+{
+    auto const thread = _outer->threadKey();
+    if (thread == 0 || storeOutgrewHostScratch(*_record))
+        return;
+    code.synchronizeThisThread();
+    _generation = _store->_callableGeneration;
+    _thread = thread;
+}
+
 } // namespace isoline::execution

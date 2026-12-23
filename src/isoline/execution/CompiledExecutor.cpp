@@ -291,9 +291,13 @@ TypedTarget* CompiledExecutor::typedTarget(runtime::Store& store, runtime::FuncA
                                                    binding.codeIndex,
                                                    _config.nativeStackBytes,
                                                    _config.mode);
+    if (binding.nested == nullptr)
+        binding.nested = std::make_unique<NestedTypedLane>(
+            store, *binding.state, binding.record, binding.invocations, binding.codeIndex, *binding.lane);
     auto const [made, isNew] = binding.typedTargets.emplace(
         function,
         TypedTarget { .lane = binding.lane.get(),
+                      .nested = binding.nested.get(),
                       .record = { .state = binding.state.get(),
                                   .context = &instance.context,
                                   .function = instance.code->function(callee.codeIndex),

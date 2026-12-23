@@ -41,6 +41,8 @@ enum class ResumeSignal : uint8_t;
 namespace isoline::execution
 {
 class TypedLane;
+class NestedTypedLane;
+struct NestedEntry;
 struct TypedTarget;
 } // namespace isoline::execution
 
@@ -1390,6 +1392,10 @@ class Store
     /// Ends a typed call that @p lane did not settle (execution::TypedLane::abandon()).
     /// @return How it failed; none where it returned after all.
     [[nodiscard]] std::optional<CallError> abandonTypedCall(execution::TypedLane& lane) noexcept;
+
+    /// SPIKE (#416 m2): ends a nested typed call that @p lane did not settle.
+    [[nodiscard]] std::optional<CallError> abandonNestedTypedCall(execution::NestedTypedLane& lane,
+                                                                  execution::NestedEntry& entry) noexcept;
 
     /// What a call ended with, as the embedder is told: an exception copied out of the store, the
     /// exnrefs in its payload escaped.

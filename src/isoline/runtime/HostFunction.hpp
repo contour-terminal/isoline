@@ -103,6 +103,10 @@ class HostContext
     /// @param value The value.
     void markEscaped(Value const& value) noexcept;
 
+    /// SPIKE (#416 m2, form B): pins @p exception for this host frame, as invoke() pins a Thrown.
+    /// @return Whether it could.
+    [[nodiscard]] bool pinThrown(ExnAddr exception) { return pinBorrowed(exception); }
+
     /// The bytes of the caller's memory @p index, valid until the next grow or invoke: the host
     /// re-fetches them after either. A shared memory has no span, which would invite a data race with its
     /// other agents (D5): api::callerSharedMemory() hands it out.

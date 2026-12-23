@@ -419,7 +419,13 @@ CallTime timeNestedTyped(uint32_t hops, uint32_t depth)
     return timeNested(hops, depth, [](isoline::benchmarks::NestedHops& nestedHops, NestedDown const& down) {
         return isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
             [&nestedHops, &down](isoline::api::HostContext& context, uint32_t value) noexcept {
-                return nestedHops(value, [&](uint32_t k) { return invokeDown(context, down, k); });
+                // SPIKE (#416 m2): form B, TypedCall::call(HostContext&, ...), through the nested lane.
+                return nestedHops(value, [&](uint32_t k) {
+                    auto const result = down.typed->call(context, k);
+                    if (!result)
+                        fail("a nested typed call");
+                    return *result;
+                });
             });
     });
 }

@@ -298,6 +298,8 @@ class CompiledExecutor final: public runtime::ICodeExecutor
         KnownStackBounds stack;
         /// The fast lane of the store's typed calls, made with the first typed target.
         std::unique_ptr<TypedLane> lane {};
+        /// SPIKE (#416 m2): the nested lane, made with the lane.
+        std::unique_ptr<NestedTypedLane> nested {};
         /// The typed targets handed out, by function address: a map, whose elements stay where they are.
         std::map<runtime::FuncAddr, TypedTarget> typedTargets {};
     };

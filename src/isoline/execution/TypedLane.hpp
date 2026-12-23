@@ -180,6 +180,8 @@ class TypedLane
     void prepare(std::uintptr_t stack, CompiledModuleCode const& code) noexcept;
 
   private:
+    friend class NestedTypedLane; // spike (#416 m2): reads the thread key as this lane does
+
     /// Writes the store's admission word whole: the next call reads it whole, which a store of one of its
     /// bytes would not forward to (8 ns a call on AMD's cores).
     ISOLINE_ALWAYS_INLINE void admit(runtime::BudgetState budget) noexcept
@@ -221,10 +223,165 @@ class TypedLane
     CompiledRoots _roots;
 };
 
+/// SPIKE (#416 milestone 2, Task 3; never merged): what a nested typed call keeps on its caller's frame
+/// (D5 A): the fields of the invocation around it that its entry overwrites, restored on every way out.
+struct NestedEntry
+{
+    std::uintptr_t entryStackPointer = 0;         ///< The outer invocation's.
+    std::uintptr_t faultResume = 0;               ///< The outer invocation's.
+    std::uintptr_t nativeStackFloor = 0;          ///< The state's, which may be another stack's.
+    std::uintptr_t exitFramePointer = 0;          ///< The state's exit frame (ExitFrameScope's semantics).
+    std::uintptr_t exitReturnAddress = 0;         ///< Its return address.
+    uint32_t callDepth = 0;                       ///< The depth left at the entry.
+    uint64_t stackValues = 0;                     ///< The stack values the entry's lease lent.
+    int64_t foreignDepth = 0;                     ///< The stack's foreign depth at the entry.
+    int64_t foreignValues = 0;                    ///< The stack's foreign stack values at the entry.
+    runtime::GrowthRecord growth {};              ///< The record of the call around it (RefusalScope).
+    runtime::ExecutionContext* context = nullptr; ///< The stack it runs on.
+    std::optional<CompiledRoots> roots {};        ///< Its frames' roots, at its depth.
+    std::optional<garbagecollection::RootSourceRegistration> registration {}; ///< Their inline link.
+};
+
+/// SPIKE (#416 milestone 2, Task 3; never merged): the nested lane of typed calls (D1, D4, D5 A, D7, D8 A,
+/// D9): a typed call into compiled code made while a compiled invocation on the store's current stack waits
+/// in a host call that parked its exit frame. It runs the same generated typed entry as TypedLane; the C++
+/// around it carries the depth, the floor, the budget and the roots over from the invocation around it.
+class NestedTypedLane
+{
+  public:
+    /// @param store The store. @param state Its execution state. @param record The executor's record.
+    /// @param invocations The executor's count of invocations in progress. @param index Its code.
+    /// @param outer The outermost lane, whose thread key it reads.
+    NestedTypedLane(runtime::Store& store,
+                    compiler::ExecutionState& state,
+                    ExecutorRecord& record,
+                    uint32_t& invocations,
+                    CompiledCodeIndex const& index,
+                    TypedLane const& outer) noexcept:
+        _store { &store },
+        _state { &state },
+        _record { &record },
+        _invocations { &invocations },
+        _index { &index },
+        _outer { &outer }
+    {
+    }
+
+    /// The bytes the entry needs above the floor: its saves and its largest area (D7).
+    static constexpr auto EntryBytes = EntryOverheadBytes + compiler::TypedEntryAreaLimit;
+
+    /// Whether a call from @p stack may take the nested lane now (D4). Reads alone.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE bool admits(std::uintptr_t stack) const noexcept
+    {
+        auto const& store = *_store;
+        auto const& context = *store._context;
+        auto const& native = context._native;
+        auto const* const parked = native.parked;
+        return std::bit_cast<uint16_t>(store._frameAdmission) == 0 // settled, no observer running
+               && parked != nullptr && parked->depth == native.entries && native.entries != 0 // D1
+               && context._invocationDepth < context._nestingLimit
+               && (!context._heldDepth || *context._heldDepth != context._invocationDepth)
+               && !store.isStepBudgetHeld() && !context.isUnwinding() && store._pollObserver == nullptr
+               && !store._pausedCause.has_value() && store._callableGeneration == _generation // D9, scratch
+               && _outer->threadKey() == _thread && stack >= native.stackFloor
+               && stack - native.stackFloor >= EntryBytes; // D7
+    }
+
+    /// Begins a call admits() let through (D5 A, D8 A, D11, D12).
+    /// @param entry What it keeps on the caller's frame.
+    ISOLINE_ALWAYS_INLINE void begin(NestedEntry& entry) noexcept
+    {
+        auto& store = *_store;
+        auto& state = *_state;
+        auto& context = *store._context;
+        auto& native = context._native;
+        entry.entryStackPointer = state.entryStackPointer;
+        entry.faultResume = state.faultResume;
+        entry.nativeStackFloor = state.nativeStackFloor;
+        entry.exitFramePointer = state.exitFramePointer;
+        entry.exitReturnAddress = state.exitReturnAddress;
+        entry.context = &context;
+        entry.growth = std::exchange(context._growthRecord, runtime::GrowthRecord {});
+        ++context._invocationDepth; // InvocationScope's count; the steps go on (a nested invocation)
+        state.nativeStackFloor = native.stackFloor;
+        entry.callDepth = state.callDepthLeft;
+        auto const lent = _record->gate->lend();
+        _record->lent = lent;
+        state.stepsLeft = lent.steps;
+        state.stackValuesLeft = lent.stackValues;
+        entry.stackValues = lent.stackValues;
+        state.exitFramePointer = 0;
+        state.exitReturnAddress = 0;
+        entry.foreignDepth = native.foreignCallDepth;
+        entry.foreignValues = native.foreignStackValues;
+        ++native.entries;
+        ++*_invocations;
+        entry.roots.emplace(*_index, state, native);
+        entry.registration.emplace(store._rootSources, *entry.roots, garbagecollection::InlineLink);
+    }
+
+    /// Ends a call whose entry returned: settles it and restores the invocation around it where nothing is
+    /// pending. @return Whether it did; else abandon() ends it.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE bool end(NestedEntry& entry) noexcept
+    {
+        auto& store = *_store;
+        auto& state = *_state;
+        auto& native = entry.context->_native;
+        entry.registration.reset();
+        --*_invocations;
+        --native.entries;
+        Require(store._context == entry.context);
+        if (state.pending.kind != compiler::PendingKind::None) [[unlikely]]
+            return false;
+        Require(static_cast<int64_t>(state.callDepthLeft)
+                == static_cast<int64_t>(entry.callDepth) - (native.foreignCallDepth - entry.foreignDepth));
+        _record->gate->settle(
+            _record->lent, runtime::Lease { .steps = state.stepsLeft, .stackValues = state.stackValuesLeft });
+        restore(entry);
+        return true;
+    }
+
+    /// Settles a call end() did not: the pending abrupt end, as CompiledExecutor::enter()'s pending path
+    /// does.
+    /// @return How it ended.
+    [[nodiscard]] TypedLane::Ending abandon(NestedEntry& entry) noexcept;
+
+    /// After a checked nested call: records the calling thread as synchronized with the store's code (D9).
+    /// @param code Code of the store's, which the thread synchronizes itself through.
+    void prepare(CompiledModuleCode const& code) noexcept;
+
+    /// The store.
+    [[nodiscard]] runtime::Store const& store() const noexcept { return *_store; }
+
+  private:
+    /// Restores what begin() saved.
+    ISOLINE_ALWAYS_INLINE void restore(NestedEntry const& entry) noexcept
+    {
+        auto& state = *_state;
+        state.entryStackPointer = entry.entryStackPointer;
+        state.faultResume = entry.faultResume;
+        state.nativeStackFloor = entry.nativeStackFloor;
+        state.exitFramePointer = entry.exitFramePointer;
+        state.exitReturnAddress = entry.exitReturnAddress;
+        --entry.context->_invocationDepth;
+        entry.context->_growthRecord = entry.growth;
+    }
+
+    runtime::Store* _store;
+    compiler::ExecutionState* _state;
+    ExecutorRecord* _record;
+    uint32_t* _invocations;
+    CompiledCodeIndex const* _index;
+    TypedLane const* _outer;
+    uint64_t _thread = 0;     ///< The thread that synchronized; 0 for none.
+    uint64_t _generation = 0; ///< The store's callable generation when it did.
+};
+
 /// A module function as a typed call reaches it: what the executor keeps for it, as long as the store lives.
 struct TypedTarget
 {
     TypedLane* lane = nullptr;                ///< The store's lane.
+    NestedTypedLane* nested = nullptr;        ///< SPIKE: the store's nested lane.
     compiler::TypedEntryRecord record {};     ///< What its entry is called with, but for its result cells.
     void const* entry = nullptr;              ///< Its type's typed entry.
     CompiledModuleCode const* code = nullptr; ///< Its module's code.

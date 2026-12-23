@@ -90,8 +90,35 @@ class TypedCall<R(Args...)>
             auto const stack = execution::stackPointerNow();
             auto& lane = *_target->lane;
             if (!lane.admits(stack)) [[unlikely]]
-                return callAndPrepare(store, stack, args...);
+                return callNestedOrChecked(store, stack, args...);
             return callThroughLane(store, lane, stack, args...);
+        }
+    }
+
+    /// SPIKE (#416 m2, form B): calls the function back from a host function, through its context.
+    /// @param context The host call's context.
+    /// @param args The arguments.
+    /// @return The result; or how it ended, as HostContext::invoke() says it.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<R, runtime::Abrupt> call(runtime::HostContext& context,
+                                                                               Args... args) const noexcept
+    {
+        if constexpr (HasReference || InCells || std::is_void_v<R>)
+            return invokeChecked(context, args...);
+        else
+        {
+            if (_target == nullptr || &_target->nested->store() != &context.store()) [[unlikely]]
+                return invokeChecked(context, args...);
+            auto& nested = *_target->nested;
+            if (!nested.admits(execution::stackPointerNow())) [[unlikely]]
+                return invokeAndPrepare(context, args...);
+            using OnlyResult = detail::TypedValue<typename FirstOf<Results>::Type>;
+            auto entry = execution::NestedEntry {};
+            nested.begin(entry);
+            auto const returned = entryAs<typename OnlyResult::Host>()(
+                &_target->record, detail::TypedValue<Args>::toHost(args)...);
+            if (!nested.end(entry)) [[unlikely]]
+                return abandonNested(context, nested, entry);
+            return R { OnlyResult::fromHost(returned) };
         }
     }
 
@@ -233,6 +260,72 @@ class TypedCall<R(Args...)>
             });
     }
 
+    /// SPIKE: the nested lane, else the checked path (form A).
+    [[nodiscard]] std::expected<R, CallError> callNestedOrChecked(Store& store,
+                                                                  std::uintptr_t stack,
+                                                                  Args const&... args) const noexcept
+    {
+        if constexpr (InCells || std::is_void_v<R>)
+            return callAndPrepare(store, stack, args...);
+        else
+        {
+            auto& nested = *_target->nested;
+            if (!nested.admits(stack)) [[unlikely]]
+                return callAndPrepare(store, stack, args...);
+            using OnlyResult = detail::TypedValue<typename FirstOf<Results>::Type>;
+            auto entry = execution::NestedEntry {};
+            nested.begin(entry);
+            auto const returned = entryAs<typename OnlyResult::Host>()(
+                &_target->record, detail::TypedValue<Args>::toHost(args)...);
+            if (!nested.end(entry)) [[unlikely]]
+                if (auto failed = store.abandonNestedTypedCall(nested, entry))
+                    return std::unexpected { *std::move(failed) };
+            return R { OnlyResult::fromHost(returned) };
+        }
+    }
+
+    /// SPIKE: HostContext::invoke(), the arguments and results through values (form B's checked path).
+    [[nodiscard]] ISOLINE_COLD std::expected<R, runtime::Abrupt> invokeChecked(
+        runtime::HostContext& context, Args const&... args) const noexcept
+    {
+        auto const arguments =
+            std::array<Value, sizeof...(Args)> { detail::TypedValue<Args>::toValue(args)... };
+        auto results = std::array<Value, ResultCount> {};
+        if (auto called = context.invoke(_function.address(), arguments, results); !called)
+            return std::unexpected { called.error() };
+        if constexpr (std::is_void_v<R>)
+            return {};
+        else
+            return resultOf([&](auto index) {
+                return detail::TypedValue<std::tuple_element_t<index, Results>>::fromValue(results[index]);
+            });
+    }
+
+    /// SPIKE: invokeChecked(), then the nested lane readied for this thread (D9).
+    [[nodiscard]] ISOLINE_COLD std::expected<R, runtime::Abrupt> invokeAndPrepare(
+        runtime::HostContext& context, Args const&... args) const noexcept
+    {
+        auto result = invokeChecked(context, args...);
+        _target->nested->prepare(*_target->code);
+        return result;
+    }
+
+    /// SPIKE: a nested call form B's lane did not settle, as HostContext::invoke() would have ended it: a
+    /// Thrown stays the store's live exception, pinned for the host's frame.
+    [[nodiscard]] ISOLINE_COLD static std::expected<R, runtime::Abrupt> abandonNested(
+        runtime::HostContext& context,
+        execution::NestedTypedLane& nested,
+        execution::NestedEntry& entry) noexcept
+    {
+        auto const ending = nested.abandon(entry);
+        Require(ending.abrupt.has_value());
+        if (auto const* thrown = std::get_if<runtime::Thrown>(&*ending.abrupt))
+            if (!context.pinThrown(thrown->exception))
+                return std::unexpected { runtime::Abrupt {
+                    runtime::Trap { runtime::TrapCode::AllocationLimitExceeded } } };
+        return std::unexpected { *ending.abrupt };
+    }
+
     /// callChecked(), then the lane readied for the calling thread's next call from @p stack.
     [[nodiscard]] ISOLINE_COLD std::expected<R, CallError> callAndPrepare(Store& store,
                                                                           std::uintptr_t stack,
@@ -240,6 +333,7 @@ class TypedCall<R(Args...)>
     {
         auto result = callChecked(store, args...);
         _target->lane->prepare(stack, *_target->code);
+        _target->nested->prepare(*_target->code);
         return result;
     }
 
