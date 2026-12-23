@@ -104,6 +104,8 @@ class DwarfSymbols final: public ISymbolSource
     [[nodiscard]] StepPlan stepPlan(LogicalFrame const& frame,
                                     debug::CodeLocation const& where,
                                     debug::ResumeKind kind) override;
+    [[nodiscard]] std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
+                                                     debug::ResumeKind kind) override;
     [[nodiscard]] std::vector<Scope> scopes(LogicalFrame const& frame) override;
     [[nodiscard]] Children variables(LogicalFrame const& frame,
                                      Scope const& scope,
