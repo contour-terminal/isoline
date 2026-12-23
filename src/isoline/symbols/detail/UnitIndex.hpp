@@ -15,8 +15,8 @@ namespace isoline::symbols::detail
 {
 
 /// What a walk over a unit finds that no entry tells: what each named thing is in, where declared variables
-/// are defined, and which variables and types there are. It keeps places, 4 or 8 bytes each, and no text but
-/// the names of inline namespaces.
+/// are defined, which function has the code at an address, and which variables and types there are. It keeps
+/// places, 4 or 8 bytes each, and no text but the names of inline namespaces.
 class UnitIndex
 {
   public:
@@ -35,6 +35,12 @@ class UnitIndex
     /// @param declaration The declaration, an entry of this unit.
     /// @return It; nothing if the unit has none.
     [[nodiscard]] std::optional<dwarf::Entry> definitionOf(dwarf::Entry const& declaration) const;
+
+    /// The function whose code an address is in.
+    /// @param address The address, as DWARF counts.
+    /// @return The entry of the function; nothing if the unit describes none there. Of several the one that
+    ///         begins last: a function whose code was dropped may claim to begin at 0.
+    [[nodiscard]] std::optional<dwarf::Entry> functionAt(uint64_t address) const;
 
     /// The variables outside of functions that are defined here and have a name.
     /// @return Their places, rising.
@@ -60,6 +66,14 @@ class UnitIndex
         uint32_t to = 0;
     };
 
+    /// The code of a function.
+    struct Code
+    {
+        uint32_t begin = 0;
+        uint32_t end = 0;
+        uint32_t function = 0; ///< Where its entry is.
+    };
+
     explicit UnitIndex(dwarf::Unit const& unit) noexcept: _unit { &unit } {}
 
     /// Notes what one entry is.
@@ -75,6 +89,7 @@ class UnitIndex
     dwarf::Unit const* _unit;
     std::vector<Link> _scopes;      ///< By rising Link::from.
     std::vector<Link> _definitions; ///< By rising Link::from.
+    std::vector<Code> _code;        ///< By rising Code::begin.
     std::vector<uint32_t> _statics;
     std::vector<uint32_t> _types;
     std::vector<std::string> _inlineNamespaces;

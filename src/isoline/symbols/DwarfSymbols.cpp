@@ -34,6 +34,9 @@
 #include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
+#include <isoline/symbols/detail/Names.hpp>
+#include <isoline/symbols/detail/VariableSource.hpp>
+#include <isoline/symbols/detail/Variables.hpp>
 
 namespace isoline::symbols
 {
@@ -43,6 +46,9 @@ namespace
 
     /// The custom section that names the file with the debug information of a module.
     constexpr auto ExternalSection = std::string_view { "external_debug_info" };
+
+    /// How many kinds of decoded things share what the memory budget leaves.
+    constexpr auto DecodedKinds = uint64_t { 3 };
 
     /// The name in a section ExternalSection: its length and its bytes; nothing if it is malformed.
     [[nodiscard]] std::optional<std::string> externalName(std::span<std::byte const> section)
@@ -111,9 +117,17 @@ std::expected<std::unique_ptr<DwarfSymbols>, SymbolError> DwarfSymbols::createFr
 }
 
 DwarfSymbols::DwarfSymbols(debug::CodeMap map, dwarf::DebugInfo info, SymbolOptions options):
-    _map { std::move(map) }, _options { std::move(options) }, _info { std::move(info) }
+    _map { std::move(map) },
+    _options { std::move(options) },
+    _info { std::move(info) },
+    _variables { std::make_unique<detail::VariableSource>(
+        _info,
+        detail::NameLimits { .unitBytes = _options.readBudget,
+                             .keptBytes = _options.memoryBudget / DecodedKinds }) }
 {
 }
+
+DwarfSymbols::~DwarfSymbols() = default;
 
 std::expected<std::reference_wrapper<LineIndex>, SymbolError> DwarfSymbols::lines()
 {
@@ -130,6 +144,7 @@ std::expected<std::reference_wrapper<LineIndex>, SymbolError> DwarfSymbols::line
     auto const allowed = allowance();
     (*_lines)->trim(allowed);
     _calls.trim(allowed);
+    _variables->trim(allowed);
     return std::ref(**_lines);
 }
 
@@ -137,14 +152,14 @@ uint64_t DwarfSymbols::allowance() const noexcept
 {
     auto const fixed =
         _info.keptBytes() + (_lines.has_value() && _lines->has_value() ? (*_lines)->fixedBytes() : 0);
-    return fixed >= _options.memoryBudget ? 0 : (_options.memoryBudget - fixed) / 2;
+    return fixed >= _options.memoryBudget ? 0 : (_options.memoryBudget - fixed) / DecodedKinds;
 }
 
 uint64_t DwarfSymbols::keptBytes() const noexcept
 {
     auto const lines =
         _lines.has_value() && _lines->has_value() ? (*_lines)->fixedBytes() + (*_lines)->rowBytes() : 0;
-    return _info.keptBytes() + lines + _calls.keptBytes();
+    return _info.keptBytes() + lines + _calls.keptBytes() + _variables->keptBytes();
 }
 
 std::vector<std::string> DwarfSymbols::files()
@@ -318,6 +333,8 @@ std::optional<SourcePosition> DwarfSymbols::positionOf(debug::CodeLocation const
 
 std::vector<LogicalFrame> DwarfSymbols::stack(IStack& physical)
 {
+    // A source is asked for the stack each time the guest stops.
+    _variables->beginStop();
     auto frames = std::vector<LogicalFrame> {};
     for (auto const frame: std::views::iota(0U, physical.count()))
         frames.push_back(LogicalFrame { .physicalFrame = frame });
@@ -336,18 +353,44 @@ StepPlan DwarfSymbols::stepPlan(LogicalFrame const& /*frame*/,
     return StepPlan { .kind = kind };
 }
 
-std::vector<Scope> DwarfSymbols::scopes(LogicalFrame const& /*frame*/)
+std::vector<Scope> DwarfSymbols::scopes(LogicalFrame const& frame)
 {
-    return {};
+    auto result = _variables->scopes(frame);
+    _variables->trim(allowance());
+    return result;
 }
 
-Children DwarfSymbols::variables(LogicalFrame const& /*frame*/,
-                                 Scope const& /*scope*/,
-                                 IGuest& /*guest*/,
-                                 uint64_t /*first*/,
-                                 uint32_t /*count*/)
+Children DwarfSymbols::variables(
+    LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count)
 {
-    return {};
+    auto const place = detail::placeOf(frame.token);
+    if (!place.has_value())
+        return {};
+    // What the unit of the function calls the file the frame stands in.
+    auto files = std::vector<uint64_t> {};
+    auto const index = lines();
+    auto const* const unit = _info.unitAt(place->function);
+    if (index.has_value() && unit != nullptr && frame.position.has_value())
+    {
+        auto const table = index->get().tableOf(*unit);
+        if (auto const file = index->get().files().find(frame.position->path); file.has_value())
+            for (auto const& use: file->uses)
+                if (use.table == table)
+                    files.push_back(use.number);
+    }
+    auto const offset = _map.codeSectionOffset() + place->pc;
+    auto const function = _map.functionAt(offset);
+    auto const isInPrologue =
+        function.has_value() && prologueAt({ .function = *function, .offset = offset }).has_value();
+    auto result = _variables->variables(frame,
+                                        std::move(files),
+                                        isInPrologue ? detail::FrameBase::NotSet : detail::FrameBase::Set,
+                                        scope,
+                                        guest,
+                                        first,
+                                        count);
+    _variables->trim(allowance());
+    return result;
 }
 
 } // namespace isoline::symbols

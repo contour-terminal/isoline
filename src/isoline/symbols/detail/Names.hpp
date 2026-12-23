@@ -98,6 +98,18 @@ class Names
     /// @return The first type of that name that is not just declared; nothing if there is none.
     [[nodiscard]] std::optional<dwarf::Entry> typeNamed(dwarf::Unit const& unit, std::string_view name);
 
+    /// How much memory the indexes and names take that are kept.
+    /// @return The bytes, about.
+    [[nodiscard]] uint64_t keptBytes() const noexcept { return _indexes.keptBytes() + _names.keptBytes(); }
+
+    /// Lets go of what can be read again, until the rest takes no more than @p allowance.
+    /// @param allowance The bytes.
+    void trim(uint64_t allowance)
+    {
+        _indexes.trim(allowance);
+        _names.trim(allowance - _indexes.keptBytes());
+    }
+
   private:
     class Writer;
 

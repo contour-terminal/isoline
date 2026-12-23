@@ -1,25 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include <isoline/dwarf/Constants.hpp>
+#include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Expression.hpp>
+#include <isoline/dwarf/testing/DebugGuest.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/UnitIndex.hpp>
+#include <isoline/symbols/detail/VariableSource.hpp>
 #include <isoline/symbols/detail/Variables.hpp>
 #include <isoline/symbols/testing/Description.hpp>
 #include <isoline/symbols/testing/FakeGuest.hpp>
 #include <isoline/symbols/testing/Stopped.hpp>
+#include <isoline/symbols/testing/TestModule.hpp>
 
 using namespace isoline::symbols;
 using namespace isoline::symbols::testing;
@@ -306,4 +313,78 @@ TEST_CASE("Variables.longLists", "[symbols]")
     CHECK(page.values.size() == 100);
     CHECK(page.values.back().text() == "not available");
     CHECK(stopped.info.counters()[dwarf::SectionId::Loc] < 400'000);
+}
+
+TEST_CASE("Variables.source", "[symbols]")
+{
+    // The whole way of a client: a frame's scopes, and their variables, in debug guests whose memory is that
+    // of a program that has not run.
+    auto const module = dwarf::testing::readGuestFile("scalars-o0-v4.wasm");
+    auto const info = dwarf::DebugInfo::of(dwarf::testing::sectionsOf(module)).value();
+    auto const map = guestMap("scalars-o0-v4");
+    auto const symbols = DwarfSymbols::create(map).value();
+    auto const source = dwarf::testing::readGuestFile("scalars.c");
+    auto const stop = source.find("// stop: shadowed-inner");
+    REQUIRE(stop != std::string::npos);
+    auto const line = 1 + static_cast<uint32_t>(std::ranges::count(source.substr(0, stop), '\n'));
+    auto const places = symbols->placesOf("/guest/scalars.c", std::span { &line, 1 }).front();
+    REQUIRE(places.has_value());
+    auto const pc = places->places.front().offset - map.codeSectionOffset();
+    auto names = Names {};
+    auto const index = names.indexOf(info.units().front());
+    auto const function = index->functionAt(pc);
+    REQUIRE(function.has_value());
+    CHECK(names.functionName(*function) == "shadowed");
+    CHECK_FALSE(index->functionAt(0).has_value());
+    CHECK_FALSE(index->functionAt(~uint64_t { 0 }).has_value());
+
+    auto const entry = static_cast<uint32_t>(function->offset());
+    auto frame = LogicalFrame { .position = places->position,
+                                .token = tokenOf({ .scope = entry, .function = entry, .pc = pc }) };
+    CHECK(placeOf(frame.token) == FramePlace { .scope = entry, .function = entry, .pc = pc });
+    auto guest = FakeGuest { 0x2'0000 };
+    for (auto const index: std::views::iota(0U, 16U))
+        guest.setLocal(index, 0x1000, 4);
+    auto const scopes = symbols->scopes(frame);
+    REQUIRE(scopes.size() == 3);
+    CHECK(scopes[0].kind == ScopeKind::Arguments);
+    CHECK(scopes[1].kind == ScopeKind::Locals);
+    CHECK(scopes[2].kind == ScopeKind::Statics);
+    auto const read = [&](Scope const& scope) {
+        return shownAll(symbols->variables(frame, scope, guest, 0, 100));
+    };
+    CHECK(read(scopes[0]) == Texts { "value = 0" });
+    CHECK(read(scopes[1]) == Texts { "value = 0", "value = 0", "result = 0", "late = not yet declared" });
+    CHECK(read(scopes[2]).size() == 7);
+    CHECK(symbols->variables(frame, scopes[2], guest, 2, 3).end == WalkEnd::PageFull);
+    // A line of another file says nothing about what is declared later.
+    frame.position->path = "/elsewhere.c";
+    CHECK(read(scopes[1]).back() == "late = 0");
+    CHECK(symbols->keptBytes() <= SymbolOptions {}.memoryBudget);
+    // A frame without source has none.
+    CHECK(symbols->scopes({}).empty());
+    CHECK(symbols->variables({}, scopes[1], guest, 0, 100).values.empty());
+}
+
+TEST_CASE("Variables.functionNames", "[symbols]")
+{
+    auto made = Description { { .version = 4 } };
+    auto const add = [&](std::string_view name, uint32_t begin, uint32_t bytes) {
+        made.add(Tag::Subprogram, { named(name), from(begin), length(bytes) });
+    };
+    add("second", 0x20, 0x10);
+    add("first", 0x10, 0x10);
+    // As a producer writes one that was dropped, that does not know the dead addresses.
+    add("dropped", 0, 0x18);
+    add("dead", 0xffff'ffff, 0x10);
+    auto const info = made.open();
+    auto source = VariableSource { info, {} };
+    CHECK(source.functionNameAt(0x12) == "first");
+    CHECK(source.functionNameAt(0x20) == "second");
+    CHECK_FALSE(source.functionNameAt(0x30).has_value());
+    CHECK_FALSE(source.functionNameAt(0xffff'ffff).has_value());
+    CHECK(source.keptBytes() > 0);
+    source.trim(0);
+    CHECK(source.keptBytes() == 0);
+    CHECK(source.functionNameAt(0x12) == "first");
 }

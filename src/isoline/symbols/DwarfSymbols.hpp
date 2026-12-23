@@ -27,6 +27,11 @@
 namespace isoline::symbols
 {
 
+namespace detail
+{
+    class VariableSource;
+} // namespace detail
+
 /// How DwarfSymbols reads, fixed at its construction.
 struct SymbolOptions
 {
@@ -88,6 +93,12 @@ class DwarfSymbols final: public ISymbolSource
                                      uint64_t first,
                                      uint32_t count) override;
 
+    ~DwarfSymbols() override;
+    DwarfSymbols(DwarfSymbols const&) = delete;
+    DwarfSymbols& operator=(DwarfSymbols const&) = delete;
+    DwarfSymbols(DwarfSymbols&&) = delete;
+    DwarfSymbols& operator=(DwarfSymbols&&) = delete;
+
     /// How much was read so far: what laziness is measured by.
     /// @return The counts, which go on rising.
     [[nodiscard]] dwarf::ReadCounters const& counters() const noexcept { return _info.counters(); }
@@ -128,7 +139,7 @@ class DwarfSymbols final: public ISymbolSource
                                                               uint32_t table,
                                                               uint64_t& readBudget);
 
-    /// What each of the two kinds of decoded things, rows and inlined calls, may take.
+    /// What each of the kinds of decoded things may take: rows, inlined calls, and what variables need.
     [[nodiscard]] uint64_t allowance() const noexcept;
 
     debug::CodeMap _map;
@@ -136,6 +147,7 @@ class DwarfSymbols final: public ISymbolSource
     dwarf::DebugInfo _info;
     std::optional<std::expected<LineIndex, SymbolError>> _lines; ///< Nothing before the first question.
     detail::RecentlyUsed<InlinedCalls> _calls;                   ///< By the number of the line table.
+    std::unique_ptr<detail::VariableSource> _variables;          ///< Never null.
 };
 
 } // namespace isoline::symbols
