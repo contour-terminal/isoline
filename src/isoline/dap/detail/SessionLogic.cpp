@@ -42,6 +42,17 @@ namespace
         return event("stopped", std::move(body));
     }
 
+    /// Why a request of @p row is refused in the phase @p now: when it is taken instead.
+    std::string phaseRefusal(CommandRow const& row, Phase now)
+    {
+        auto taken = std::string {};
+        for (auto const& each: PhaseTable)
+            if (row.phases.contains(each.phase))
+                taken += std::format("{}{}", taken.empty() ? "" : " or ", each.words);
+        return std::format(
+            "`{}` is taken {}, not {}", row.name, taken, PhaseTable[static_cast<std::size_t>(now)].words);
+    }
+
     /// Whether the session warns of the launch key @p name, which nobody read.
     bool isUnknownKey(std::string_view name, LoadedProgram const& program)
     {
@@ -71,7 +82,13 @@ std::vector<Action> SessionLogic::handle(Event event)
 void SessionLogic::take(StreamEnded const& event)
 {
     if (!_endAsked.has_value())
+    {
         _endAsked = event.error == StreamError::Closed ? SessionEnd::StreamClosed : SessionEnd::StreamFailed;
+        _reason = event.reason;
+    }
+    // A client that has said nothing right yet would not know what an event is.
+    if (!event.reason.empty() && _phase != Phase::BeforeInitialize)
+        note(std::format("the session ends: {}", event.reason));
     beginEnding();
     endSession();
 }
@@ -83,14 +100,9 @@ void SessionLogic::take(GuestEnded& event)
     _shown = Shown::Nothing;
     if (_launch.has_value())
         fail(*std::exchange(_launch, std::nullopt), { .code = RequestErrorCode::Ending });
-    // Without a guest the debugger is free; a `pause` is refused by its phase.
-    for (auto const& request: std::exchange(_waiting, {}))
-    {
-        if (auto const row = admit(request); row.has_value())
-            serve((*row)->command, request);
-        else
-            fail(request, row.error());
-    }
+    _pause = PauseAsked::No;
+    // Without a guest the debugger is free.
+    serveWaiting();
     send(event.output);
     if (event.how.has_value())
     {
@@ -188,7 +200,7 @@ std::expected<CommandRow const*, RequestError> SessionLogic::admit(Request const
     if (row == nullptr)
         return refuse(RequestErrorCode::Unsupported, request.command);
     if (!row->phases.contains(_phase))
-        return refuse(RequestErrorCode::WrongPhase, PhaseTable[static_cast<std::size_t>(_phase)].words);
+        return refuse(RequestErrorCode::WrongPhase, phaseRefusal(*row, _phase));
     if (auto const checked = checkArguments(request, *row); !checked.has_value())
         return std::unexpected { checked.error() };
     if (row->need == GuestNeed::None)
@@ -230,8 +242,6 @@ SessionLogic::Outcome SessionLogic::serveOrKeep(Command command, GuestNeed need,
         return serveByRow(command, request);
     if (_waiting.size() >= _mostWaiting)
         return std::unexpected { RequestError { .code = RequestErrorCode::Busy } };
-    if (command == Command::Pause && !isPauseWanted())
-        _actions.emplace_back(SetTimer { _pauseNotice });
     _waiting.push_back(std::move(request));
     _actions.emplace_back(AskForPark {});
     return {};
@@ -362,8 +372,16 @@ SessionLogic::Outcome SessionLogic::resume(Request const& request)
 
 SessionLogic::Outcome SessionLogic::pause(Request const& request)
 {
-    // It is served where a stop is shown already; else it waits for one, and show() answers it.
+    if (isEnding())
+        return std::unexpected { RequestError { .code = RequestErrorCode::Ending } };
+    // An acknowledgement: the stop is told when there is one, and if the program ends first, there is none.
     send(success(request, {}));
+    if (isStopShown())
+        return {};
+    if (!isPauseWanted())
+        _actions.emplace_back(SetTimer { _pauseNotice });
+    _pause = PauseAsked::ByPerson;
+    _actions.emplace_back(AskForPark {});
     return {};
 }
 
@@ -400,23 +418,10 @@ SessionLogic::Outcome SessionLogic::cancel(Request const& request)
 // ---------------------------------------------------------------------------------------------------------------
 // The guest.
 
-bool SessionLogic::isPauseWanted() const
-{
-    return std::ranges::contains(_waiting, rowOf(Command::Pause).name, &Request::command);
-}
-
 void SessionLogic::serveWaiting()
 {
-    auto pauses = std::vector<Request> {};
-    for (auto& request: std::exchange(_waiting, {}))
-    {
-        auto const command = findCommand(request.command)->command;
-        if (command == Command::Pause)
-            pauses.push_back(std::move(request));
-        else
-            serve(command, request);
-    }
-    _waiting = std::move(pauses);
+    for (auto const& request: std::exchange(_waiting, {}))
+        serve(findCommand(request.command)->command, request);
 }
 
 void SessionLogic::decideStop(debug::StopReason reason)
@@ -426,7 +431,7 @@ void SessionLogic::decideStop(debug::StopReason reason)
     // for a breakpoint change, or for a pause that was shown between two turns.
     if (reason != debug::StopReason::Pause)
     {
-        auto verdict = _handlers->decide(reason, isPauseWanted() ? PauseAsked::ByPerson : PauseAsked::No);
+        auto verdict = _handlers->decide(reason, _pause);
         if (auto const* const stop = std::get_if<ShownStop>(&verdict); stop != nullptr)
         {
             show(Shown::Stop, *stop);
@@ -468,8 +473,7 @@ void SessionLogic::decideTurn()
 void SessionLogic::show(Shown what, ShownStop const& stop)
 {
     _shown = what;
-    for (auto const& request: std::exchange(_waiting, {}))
-        serve(Command::Pause, request);
+    _pause = PauseAsked::No;
     send(stoppedEvent(stop));
 }
 
@@ -487,6 +491,7 @@ void SessionLogic::beginEnding()
     if (isStopShown())
         _handlers->resumed();
     _ending = Ending::Yes;
+    _pause = PauseAsked::No;
     _shown = Shown::Nothing;
     _actions.emplace_back(EndGuest {});
 }

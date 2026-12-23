@@ -23,7 +23,7 @@ enum class Thrown : uint8_t
 /// Whether the program is run to be debugged.
 enum class Debugging : uint8_t
 {
-    Off, ///< The launch said `noDebug`: no breakpoint, trap or throw stops it, but a pause does.
+    Off, ///< The launch said `noDebug`: no breakpoint, trap or throw stops it, but a pause does, and a step.
     On,
 };
 
@@ -55,7 +55,8 @@ class StopFilter
     /// @return True if it does, by ResumeKind::Proceed; else the session decides.
     [[nodiscard]] bool passes(debug::StopReason reason, Thrown thrown = Thrown::Anew) noexcept
     {
-        if (reason == debug::StopReason::Pause)
+        // A person asked for these, by `pause` and by a step from it.
+        if (reason == debug::StopReason::Pause || reason == debug::StopReason::Step)
             return false;
         if (_debugging == Debugging::Off)
             return true;

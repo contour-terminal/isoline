@@ -166,8 +166,7 @@ TEST_CASE("dap.Session: a program that does not load is told, and the session wa
         auto editor = Editor {};
         static_cast<void>(editor.ask("initialize", json::Object { { "adapterID", "isoline" } }));
         auto const refused = editor.ask("launch", json::Object { { "program", program } });
-        CHECK(textAt(refused, { "message" }) == "launchFailed");
-        CHECK(textAt(refused, { "body", "error", "variables", "sentence" }) == text);
+        CHECK(textAt(refused, { "message" }) == text);
         static_cast<void>(editor.event("terminated"));
         CHECK(isSuccess(editor.ask("disconnect")));
         CHECK(editor.join() == SessionEnd::Disconnected);
@@ -237,7 +236,7 @@ TEST_CASE("dap.Session: a stream that throws ends the session on every thread, a
         auto serve = std::string {};
         auto end = SessionEnd::Disconnected;
         {
-            auto const guest = isoline::testing::JoiningThread { [&] { end = session.run(); } };
+            auto const guest = isoline::testing::JoiningThread { [&] { end = session.run().end; } };
             auto const server =
                 isoline::testing::JoiningThread { [&] { serve = messageOf([&] { session.serve(); }); } };
             read = messageOf([&] { session.read(); });
@@ -389,7 +388,7 @@ TEST_CASE("dap.Session: what this version does not do yet is refused, and the se
     CHECK(isSuccess(editor.ask("pause", threadOne())));
     static_cast<void>(editor.event("stopped"));
     auto const refused = editor.ask("scopes", json::Object { { "frameId", 1 } });
-    CHECK(textAt(refused, { "message" }) == "unsupported");
+    CHECK(textAt(refused, { "message" }) == "the request `scopes` is not supported");
     CHECK(isSuccess(editor.ask("continue", threadOne())));
 }
 
@@ -460,7 +459,7 @@ TEST_CASE("dap.Session: a client that leaves while the program is loaded ends th
     auto const launch = editor.send("launch", json::Object { { "program", "loops.wat" } });
     isLoading.acquire();
     CHECK(isSuccess(editor.ask("disconnect")));
-    CHECK(textAt(editor.response(launch), { "message" }) == "ending");
+    CHECK(textAt(editor.response(launch), { "message" }) == "the program is being ended");
     static_cast<void>(editor.event("terminated"));
     mayGoOn.release();
     CHECK(editor.join() == SessionEnd::Disconnected);
@@ -498,6 +497,14 @@ TEST_CASE("dap.Session: what is no message ends the session", "[dap]")
     editor.stream.send("GET / HTTP/1.1\r\n\r\n");
     static_cast<void>(exitCode(editor));
     CHECK(editor.join() == SessionEnd::StreamFailed);
+    editor.awaitOutput("console", "the session ends: a line of a message's header is no field");
+
+    // One that has said nothing right yet is told nothing; whoever runs the session is.
+    auto stranger = Editor {};
+    stranger.stream.send("GET / HTTP/1.1\r\n\r\n");
+    CHECK(stranger.join() == SessionEnd::StreamFailed);
+    CHECK(stranger.reason() == "a line of a message's header is no field");
+    CHECK(stranger.rest().empty());
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -512,7 +519,8 @@ TEST_CASE("dap.Session: a pause in a wait shows a thread that waits, and is show
         editor.run(program);
         pauseIn(editor, "[waits for the host]");
         CHECK(json::write(editor.ask("threads")).contains("main (waits for the host)"));
-        CHECK(textAt(editor.ask("next", threadOne()), { "message" }) == "notStopped");
+        CHECK(textAt(editor.ask("next", threadOne()), { "message" })
+              == "the program waits for the host and can only be continued");
         CHECK(isSuccess(editor.ask("continue", threadOne())));
         CHECK(textAt(editor.ask("stackTrace", threadOne()), { "message" }) == "notStopped");
         CHECK(!editor.hasEvent("stopped"));
@@ -536,7 +544,7 @@ TEST_CASE("dap.Session: a pause that cannot come is explained, and the program c
     auto editor = Editor {};
     editor.run("waits.wat");
     // A pause may stop it before the wait: then the next is tried, until one finds it there.
-    auto pause = editor.send("pause", threadOne());
+    CHECK(isSuccess(editor.ask("pause", threadOne())));
     while (!editor.hasEvent("output"))
     {
         CHECK(isSuccess(editor.ask("threads")));
@@ -544,9 +552,8 @@ TEST_CASE("dap.Session: a pause that cannot come is explained, and the program c
         if (!editor.hasEvent("stopped"))
             continue;
         static_cast<void>(editor.event("stopped"));
-        CHECK(isSuccess(editor.response(pause)));
         CHECK(isSuccess(editor.ask("continue", threadOne())));
-        pause = editor.send("pause", threadOne());
+        CHECK(isSuccess(editor.ask("pause", threadOne())));
     }
     editor.awaitOutput("console", "has not stopped yet");
     CHECK(isSuccess(editor.ask("terminate")));

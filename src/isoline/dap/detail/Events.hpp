@@ -78,6 +78,7 @@ struct GuestEnded
 struct StreamEnded
 {
     StreamError error = StreamError::Closed; ///< Why.
+    std::string reason {};                   ///< What was wrong with what came, for a person; else empty.
 };
 
 /// The time that was asked for has come.
@@ -122,7 +123,9 @@ class EventQueue
     [[nodiscard]] Taken put(std::expected<Request, BadMessage> message);
 
     /// Tells that the client sends no more. Output is dropped from now on. Only the first call counts.
-    void streamEnded(StreamError error);
+    /// @param error Why.
+    /// @param reason What was wrong with what came, for a person; else empty.
+    void streamEnded(StreamError error, std::string reason = {});
 
     /// Tells that loading the program is over.
     void programLoaded(std::expected<LoadedProgram, std::string> result);
@@ -174,7 +177,7 @@ class EventQueue
     [[nodiscard]] Event takeMessage();
 
     std::size_t _mostMessages; ///< How many messages may wait.
-    std::optional<StreamError> _streamEnd {};
+    std::optional<StreamEnded> _streamEnd {};
     std::optional<std::optional<GuestEnd>> _guestEnd {};
     std::optional<ProgramLoaded> _loaded {};
     std::optional<GuestParked> _park {};
@@ -202,7 +205,7 @@ class Events final: public IOutputSink
 
     /// As EventQueue's.
     [[nodiscard]] Taken put(std::expected<Request, BadMessage> message);
-    void streamEnded(StreamError error);
+    void streamEnded(StreamError error, std::string reason = {});
     void programLoaded(std::expected<LoadedProgram, std::string> result);
     void parked(std::optional<debug::StopReason> reason);
     void guestEnded(std::optional<GuestEnd> how);

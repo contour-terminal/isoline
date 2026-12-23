@@ -50,7 +50,7 @@ class IdleProgram final: public IDebuggee
     [[nodiscard]] GuestEnd run(IGuestGate& /*gate*/) override { return {}; }
     void wake() noexcept override {}
     void end() noexcept override {}
-    [[nodiscard]] std::vector<ThreadEntry> threads() const override { return { {} }; }
+    [[nodiscard]] std::vector<ThreadEntry> threads() const override { return {}; }
     [[nodiscard]] std::string trapText() const override { return {}; }
 
   private:
@@ -88,6 +88,9 @@ TEST_CASE("dap.EngineHandlers: a module without debug code is named, since nothi
     auto access = IdleAccess { program };
     auto handlers = detail::EngineHandlers { access, Limits {} };
     auto const events = handlers.programLoaded();
+    // Without a thread there is still one to show.
+    REQUIRE(handlers.threads().size() == 1);
+    CHECK(handlers.threads().front().state == ThreadState::Ready);
     REQUIRE(events.size() == 2);
     CHECK(isoline::json::write(events.front())
           == R"({"type":"event","event":"output","body":{"category":"console",)"

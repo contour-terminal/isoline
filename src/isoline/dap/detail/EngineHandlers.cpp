@@ -107,7 +107,11 @@ Answer EngineHandlers::answer(Command command, Request const& request)
 
 std::vector<ThreadEntry> EngineHandlers::threads()
 {
-    return _guest->debuggee()->threads();
+    auto threads = _guest->debuggee()->threads();
+    // A program between its last thread's end and its own has none.
+    if (threads.empty())
+        threads.push_back({ .id = 1, .name = "main", .state = ThreadState::Ready });
+    return threads;
 }
 
 StopVerdict EngineHandlers::decide(debug::StopReason reason, PauseAsked /*asked*/)

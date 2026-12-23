@@ -90,6 +90,9 @@ class Editor
     /// @return Why it ended.
     [[nodiscard]] SessionEnd join();
 
+    /// What SessionOutcome::reason said, after join().
+    [[nodiscard]] std::string const& reason() const noexcept { return _end.reason; }
+
     MemoryStream stream;      ///< Between the client and the session.
     ManualWaitClock clock {}; ///< The session's time.
 
@@ -100,7 +103,7 @@ class Editor
 
     ProgramLauncher _launcher {};
     Session _session;
-    SessionEnd _end {};
+    SessionOutcome _end {};
     std::atomic<bool> _isRunOver { false };
     std::string _received {};           ///< Read, and no whole message yet.
     std::deque<json::Value> _unread {}; ///< Those that came and no call took.

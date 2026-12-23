@@ -160,7 +160,7 @@ void Editor::run(std::string_view program, json::Object arguments)
 SessionEnd Editor::join()
 {
     _threads.clear();
-    return _end;
+    return _end.end;
 }
 
 std::string textAt(json::Value const& value, std::vector<std::string_view> const& path)

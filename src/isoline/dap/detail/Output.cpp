@@ -51,7 +51,8 @@ std::size_t endOfCharacters(std::string_view text) noexcept
 }
 
 OutputQueue::OutputQueue(Limits const& limits) noexcept:
-    _mostWaiting { limits.outputWaiting }, _partSize { std::max(limits.outputEventBytes, LongestCharacter) }
+    _mostWaiting { std::max(limits.outputWaiting, std::size_t { 1 }) },
+    _partSize { std::max(limits.outputEventBytes, LongestCharacter) }
 {
 }
 

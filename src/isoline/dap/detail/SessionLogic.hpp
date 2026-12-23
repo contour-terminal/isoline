@@ -122,7 +122,7 @@ using StopVerdict = std::variant<ShownStop, debug::Resume>;
 enum class PauseAsked : uint8_t
 {
     No, ///< Nobody does. The debugger may have been asked all the same, by the session, to park the guest.
-    ByPerson, ///< A `pause` waits: the stop is shown, whatever the handlers say.
+    ByPerson, ///< A `pause` came: the stop is shown, whatever the handlers say.
 };
 
 /// What answers the requests the logic does not answer itself. Every function is called on the session's
@@ -143,7 +143,7 @@ class IRequestHandlers
     /// Parked, the debugger is free, and where it is Stopped, there is a paused guest.
     [[nodiscard]] virtual Answer answer(Command command, Request const& request) = 0;
 
-    /// The threads there are, while the guest's thread is parked; at least one.
+    /// The threads there are, while the guest's thread is parked. Never none.
     [[nodiscard]] virtual std::vector<ThreadEntry> threads() = 0;
 
     /// Decides a stop of the guest for another reason than a pause.
@@ -182,6 +182,15 @@ class SessionLogic
 
     /// Whether the client is shown a stop.
     [[nodiscard]] bool isStopShown() const noexcept { return _shown != Shown::Nothing; }
+
+    /// Whether what the client is shown is a guest that waits for the host.
+    [[nodiscard]] bool isWaitShown() const noexcept { return _shown == Shown::Wait; }
+
+    /// Whether a person asked for a pause and no stop was shown since.
+    [[nodiscard]] bool isPauseWanted() const noexcept { return _pause == PauseAsked::ByPerson; }
+
+    /// For SessionEnd::StreamFailed, what was wrong; else empty.
+    [[nodiscard]] std::string const& reason() const noexcept { return _reason; }
 
     /// Whether the guest is to end.
     [[nodiscard]] bool isEnding() const noexcept { return _ending == Ending::Yes; }
@@ -257,16 +266,16 @@ class SessionLogic
     /// Answers by the handlers.
     [[nodiscard]] Outcome serveByHandlers(Command command, Request const& request);
 
-    /// Serves the requests that waited for the park, all but a `pause`, which waits for a stop that is shown.
+    /// Serves the requests that waited for the park, in their order.
     void serveWaiting();
 
-    /// Decides a park at a stop, once only a `pause` may still wait for it.
+    /// Decides a park at a stop, once every request that waited for it is served.
     void decideStop(debug::StopReason reason);
 
     /// Decides a park between two turns, likewise.
     void decideTurn();
 
-    /// Shows a stop, which answers every `pause` that waits.
+    /// Shows a stop, which is what a `pause` waited for.
     void show(Shown what, ShownStop const& stop);
 
     /// Lets the parked guest go on from what was shown.
@@ -283,22 +292,21 @@ class SessionLogic
     void fail(Request const& request, RequestError const& error);
     void note(std::string_view text);
 
-    /// Whether a `pause` waits.
-    [[nodiscard]] bool isPauseWanted() const;
-
     IRequestHandlers* _handlers;            ///< What answers the other requests.
     std::size_t _mostWaiting;               ///< How many requests may wait for a park.
     std::chrono::milliseconds _pauseNotice; ///< How long a pause may take before the person is told why.
     Phase _phase = Phase::BeforeInitialize; ///< How far it has come.
     Ending _ending = Ending::No;            ///< Whether the guest is to end.
     Shown _shown = Shown::Nothing;          ///< What the client is shown.
+    PauseAsked _pause = PauseAsked::No;     ///< Whether a person waits for a stop.
     std::optional<Request> _launch {};      ///< The launch, until it is answered.
     std::string _program {};                ///< The program's name.
     std::vector<ThreadEntry> _threads;      ///< Those of the last park.
     std::vector<Request> _waiting {};       ///< The requests kept aside until the guest is parked.
     std::optional<SessionEnd> _endAsked {}; ///< Why the session is to end, once the guest has.
     std::optional<SessionEnd> _ended {};    ///< Why it ended.
-    std::vector<Action> _actions {};        ///< What the event in progress gave so far.
+    std::string _reason {};          ///< What was wrong with what the client sent, where that ended it.
+    std::vector<Action> _actions {}; ///< What the event in progress gave so far.
 };
 
 } // namespace isoline::dap::detail

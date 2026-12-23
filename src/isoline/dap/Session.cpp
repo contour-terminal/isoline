@@ -49,18 +49,18 @@ namespace
     {
       public:
         /// The session has ended. Only the first call counts.
-        void set(SessionEnd end) noexcept
+        void set(SessionOutcome end) noexcept
         {
             {
                 auto const lock = std::scoped_lock { _mutex };
                 if (!_end.has_value())
-                    _end = end;
+                    _end = std::move(end);
             }
             _changed.notify_all();
         }
 
         /// Waits for it.
-        [[nodiscard]] SessionEnd wait()
+        [[nodiscard]] SessionOutcome wait()
         {
             auto lock = std::unique_lock { _mutex };
             _changed.wait(lock, [&] { return _end.has_value(); });
@@ -76,9 +76,9 @@ namespace
         }
 
       private:
-        std::mutex _mutex;                 ///< Guards _end.
-        std::condition_variable _changed;  ///< Notified when it is set.
-        std::optional<SessionEnd> _end {}; ///< Why; nothing before.
+        std::mutex _mutex;                     ///< Guards _end.
+        std::condition_variable _changed;      ///< Notified when it is set.
+        std::optional<SessionOutcome> _end {}; ///< Why; nothing before.
     };
 } // namespace
 
@@ -106,7 +106,8 @@ class Session::Parts final:
     {
         try
         {
-            _events.streamEnded(detail::readRequests(*_client, _events, _limits));
+            auto const end = detail::readRequests(*_client, _events, _limits);
+            _events.streamEnded(end.error, end.reason);
         }
         catch (...)
         {
@@ -133,13 +134,13 @@ class Session::Parts final:
             _events.streamEnded(StreamError::Failed);
             _client->close();
             _gate.endGuest();
-            _ending.set(SessionEnd::StreamFailed);
+            _ending.set({ .end = SessionEnd::StreamFailed });
             throw;
         }
-        _ending.set(*_logic.ended());
+        _ending.set({ .end = *_logic.ended(), .reason = _logic.reason() });
     }
 
-    SessionEnd run()
+    SessionOutcome run()
     {
         // The debugger outlives the program, whose store uses it, and both outlive the last use the session's
         // thread makes of them, which is before the session's end.
@@ -310,7 +311,7 @@ void Session::serve()
     _parts->serve();
 }
 
-SessionEnd Session::run()
+SessionOutcome Session::run()
 {
     return _parts->run();
 }

@@ -42,7 +42,8 @@ constexpr auto BadCases = std::to_array<BadCase>({
     { "{}", std::nullopt, "", "its `seq` is no integer" },
     { R"({"seq":"7"})", std::nullopt, "", "its `seq` is no integer" },
     { R"({"seq":7,"command":"x"})", 7, "x", "its `type` is not `request`" },
-    { R"({"seq":7,"type":"response","command":"x"})", 7, "x", "its `type` is not `request`" },
+    { R"({"seq":7,"type":"response","command":"x"})", std::nullopt, "", "it is of the type `response`" },
+    { R"({"seq":7,"type":"event","event":"x"})", std::nullopt, "", "it is of the type `event`" },
     { R"({"seq":7,"type":"request"})", 7, "", "its `command` is no string" },
     // What is broken, or beyond the limits, is answered by its number where that stands in it.
     { R"({"seq":7,"command":"x",})", 7, "x", "line 1, column 24: unexpected character" },
@@ -134,10 +135,16 @@ TEST_CASE("dap.Requests: a response names its request, and an error its reason",
     CHECK(
         json::write(success(request, json::Object { { "threads", json::Array {} } }))
         == R"({"type":"response","request_seq":5,"command":"threads","success":true,"body":{"threads":[]}})");
+    // A person reads `message` in most editors: a sentence, but for the protocol's own words.
     CHECK(json::write(failure(6, "foo", { .code = RequestErrorCode::Unsupported, .detail = "foo" }))
-          == R"({"type":"response","request_seq":6,"command":"foo","success":false,"message":"unsupported",)"
-             R"("body":{"error":{"id":2,"format":"{sentence}",)"
-             R"("variables":{"sentence":"the request `foo` is not supported"},"showUser":false}}})");
+          == R"({"type":"response","request_seq":6,"command":"foo","success":false,)"
+             R"("message":"the request `foo` is not supported","body":{"error":{"id":2,)"
+             R"("format":"the request `foo` is not supported","showUser":false}}})");
+    CHECK(json::write(failure(6, "foo", { .code = RequestErrorCode::Cancelled }))
+          == R"({"type":"response","request_seq":6,"command":"foo","success":false,"message":"cancelled",)"
+             R"("body":{"error":{"id":11,"format":"the request was cancelled","showUser":false}}})");
+    CHECK(json::write(failure(6, "foo", { .code = RequestErrorCode::NotStopped }))
+              .contains(R"("message":"notStopped")"));
     CHECK(json::write(event("terminated")) == R"({"type":"event","event":"terminated"})");
     CHECK(json::write(outputEvent(OutputCategory::Stderr, "a\n"))
           == R"({"type":"event","event":"output","body":{"category":"stderr","output":"a\n"}})");

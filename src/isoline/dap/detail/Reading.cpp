@@ -1,22 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/dap/detail/Reading.hpp>
 
+#include <string>
+
 #include <isoline/dap/Framing.hpp>
 #include <isoline/dap/detail/Requests.hpp>
 
 namespace isoline::dap::detail
 {
 
-StreamError readRequests(IByteStream& stream, Events& events, Limits const& limits)
+StreamEnded readRequests(IByteStream& stream, Events& events, Limits const& limits)
 {
     auto reader = MessageReader { stream, limits };
     while (true)
     {
         auto const message = reader.next();
         if (!message.has_value())
-            return message.error() == FramingError::Closed ? StreamError::Closed : StreamError::Failed;
+        {
+            if (message.error() == FramingError::Closed)
+                return { .error = StreamError::Closed };
+            return { .error = StreamError::Failed, .reason = std::string { messageOf(message.error()) } };
+        }
         if (events.put(readRequest(*message, limits)) == Taken::TooMany)
-            return StreamError::Failed;
+            return { .error = StreamError::Failed, .reason = "more requests wait for an answer than may" };
     }
 }
 

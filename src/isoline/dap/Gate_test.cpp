@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <cstddef>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -52,13 +53,17 @@ TEST_CASE("dap.Gate: the guest's thread loads, starts, parks at a stop and betwe
     auto rig = Rig {};
     auto stopped = Resume {};
     auto turns = std::vector<Turn> {};
+    // Never looked into: only whether the gate gives it.
+    auto place = std::byte {};
+    auto* const guest = static_cast<isoline::debug::PausedGuest*>(static_cast<void*>(&place));
+    CHECK(rig.gate.pausedGuest() == nullptr);
     auto thread = JoiningThread { [&] {
         if (rig.gate.awaitLaunch().value().arguments != isoline::json::Value { 7 })
             return;
         rig.events.programLoaded(LoadedProgram {});
         if (rig.gate.awaitStart() == Turn::End)
             return;
-        stopped = rig.gate.stopped(StopReason::Breakpoint, nullptr);
+        stopped = rig.gate.stopped(StopReason::Breakpoint, guest);
         // Comes to turns until the session has asked for a park, and once more.
         while (rig.signals.wakes == 0)
             turns.assign(1, rig.gate.betweenTurns());
@@ -69,11 +74,13 @@ TEST_CASE("dap.Gate: the guest's thread loads, starts, parks at a stop and betwe
     CHECK(std::holds_alternative<ProgramLoaded>(rig.events.next()));
     rig.gate.start();
     CHECK(std::get<GuestParked>(rig.events.next()).reason == StopReason::Breakpoint);
-    CHECK(rig.gate.pausedGuest() == nullptr);
+    CHECK(rig.gate.pausedGuest() == guest);
     // The guest is parked: it needs not be asked.
     rig.gate.askForPark();
     CHECK(rig.signals.pauses == 0);
     rig.gate.release({ .kind = ResumeKind::StepIn, .within = { { 1, 2 } } });
+    // It is gone with the release, whether its thread has looked yet or not.
+    CHECK(rig.gate.pausedGuest() == nullptr);
     rig.gate.askForPark();
     CHECK(rig.signals.pauses == 1);
     CHECK(rig.signals.wakes == 1);

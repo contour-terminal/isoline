@@ -17,7 +17,8 @@ namespace
     }
 } // namespace
 
-EventQueue::EventQueue(Limits const& limits): _mostMessages { limits.requestsWaiting }, _output { limits }
+EventQueue::EventQueue(Limits const& limits):
+    _mostMessages { std::max(limits.requestsWaiting, std::size_t { 1 }) }, _output { limits }
 {
 }
 
@@ -43,12 +44,12 @@ void EventQueue::markCancelled(Request const& cancel)
         _cancelled.insert(*seq);
 }
 
-void EventQueue::streamEnded(StreamError error)
+void EventQueue::streamEnded(StreamError error, std::string reason)
 {
     if (_stream == StreamState::Ended)
         return;
     _stream = StreamState::Ended;
-    _streamEnd = error;
+    _streamEnd = StreamEnded { .error = error, .reason = std::move(reason) };
     _output.drop();
 }
 
@@ -70,7 +71,7 @@ void EventQueue::guestEnded(std::optional<GuestEnd> how)
 std::optional<Event> EventQueue::next(core::SteadyTimePoint now)
 {
     if (_streamEnd.has_value() && _messages.empty())
-        return StreamEnded { *std::exchange(_streamEnd, std::nullopt) };
+        return *std::exchange(_streamEnd, std::nullopt);
     if (_guestEnd.has_value())
         return GuestEnded { .how = *std::exchange(_guestEnd, std::nullopt), .output = _output.takeRest() };
     if (_loaded.has_value())
@@ -121,11 +122,11 @@ Taken Events::put(std::expected<Request, BadMessage> message)
     return taken;
 }
 
-void Events::streamEnded(StreamError error)
+void Events::streamEnded(StreamError error, std::string reason)
 {
     {
         auto const lock = std::scoped_lock { _mutex };
-        _queue.streamEnded(error);
+        _queue.streamEnded(error, std::move(reason));
     }
     _changed.notify_one();
 }
@@ -201,7 +202,8 @@ Event Events::next()
             _changed.wait(lock);
         event = _queue.next(_clock->now());
     }
-    auto const call = _queue.takeOwedCall() ? _roomAgain : std::function<void()> {};
+    // Without a function there is nobody to call, and the call stays owed.
+    auto const call = _roomAgain && _queue.takeOwedCall() ? _roomAgain : std::function<void()> {};
     lock.unlock();
     if (call)
         call();

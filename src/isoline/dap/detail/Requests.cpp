@@ -111,7 +111,11 @@ std::expected<Request, BadMessage> readRequest(std::string_view text, Limits con
     };
     if (!seq.has_value())
         return bad("its `seq` is no integer");
-    if ((*message)["type"].asString() != "request")
+    auto const type = (*message)["type"].asString();
+    // The server asks the client nothing: these answer nobody, and get no answer.
+    if (type == "response" || type == "event")
+        return std::unexpected { BadMessage { .why = std::format("it is of the type `{}`", *type) } };
+    if (type != "request")
         return bad("its `type` is not `request`");
     if (!command.has_value())
         return bad("its `command` is no string");
@@ -160,19 +164,19 @@ json::Object success(Request const& request, json::Value body)
 json::Object failure(int64_t seq, std::string_view command, RequestError const& error)
 {
     auto const& row = RequestErrorTable[static_cast<std::size_t>(error.code)];
-    // The sentence goes in as a variable, so that no brace of it is taken for one.
+    auto const sentence = describe(error);
+    // Most editors show a person `message`, whatever the specification calls it: the sentence, but for the
+    // words the protocol itself gives a meaning.
     return { { "type", "response" },
              { "request_seq", seq },
              { "command", command },
              { "success", false },
-             { "message", row.shortForm },
+             { "message", row.word.empty() ? std::string_view { sentence } : row.word },
              { "body",
-               json::Object {
-                   { "error",
-                     json::Object { { "id", std::to_underlying(error.code) + 1 },
-                                    { "format", "{sentence}" },
-                                    { "variables", json::Object { { "sentence", describe(error) } } },
-                                    { "showUser", row.showUser == ShowUser::Yes } } } } } };
+               json::Object { { "error",
+                                json::Object { { "id", std::to_underlying(error.code) + 1 },
+                                               { "format", sentence },
+                                               { "showUser", row.showUser == ShowUser::Yes } } } } } };
 }
 
 json::Object event(std::string_view name, json::Value body)

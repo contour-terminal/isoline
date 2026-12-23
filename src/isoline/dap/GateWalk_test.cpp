@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Walks every interleaving of the reader, the session and the guest over the real events, gate rules and
-// session logic, as tests/dap/gate_model.py walks its model of them: the same guests, the same steps, the
-// same questions. Unlike the model it also counts the answers: each request gets one, and no stop is shown
-// once the guest is to end, nor a pause nobody asked for.
+// Walks every order of the steps of three threads, the reader, the session and the guest, over the real
+// events, gate rules and session logic, as tests/dap/gate_model.py walks its model of them, over the same
+// kinds of guests. The client sends a few requests of five kinds: one that needs the guest parked, a pause, a
+// resume, and both ways to end. A stop is shown, passed by, or goes on by a new plan. It asks what the model
+// asks: that something can always go on, that the end can be reached from everywhere, and that nobody waits
+// for a park that was not asked for. It also looks at what each step sends: every request gets one answer, no
+// stop is shown once the guest is to end, no pause that nobody asked for. It does not cover the locks of
+// Events and Gate (their own tests do), errors in requests, `cancel`, or the time.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -59,15 +63,16 @@ struct Walk
 
 constexpr auto Forever = -1;
 
-/// The requests a client sends: a breakpoint change, a pause, a resume, and the end.
+/// The requests a client sends: a breakpoint change, a pause, a resume, and both ways to end.
 constexpr auto Commands =
-    std::to_array<std::string_view>({ "setBreakpoints", "pause", "continue", "terminate" });
+    std::to_array<std::string_view>({ "setBreakpoints", "pause", "continue", "terminate", "disconnect" });
 
 /// What a stop at a breakpoint, or a park between turns, comes to.
 enum class Choice : uint8_t
 {
     ShowOrWait,     ///< The stop is shown; between turns, the guest's thread waits.
     ProceedOrReady, ///< The condition is false; between turns, the guest's thread is ready.
+    GoOnByPlan, ///< A step goes on by a plan of its own, which uses up a pause the debugger was asked for.
 };
 
 struct State
@@ -117,6 +122,8 @@ class Walker
             auto moved = false;
             for (auto& step: next)
                 moved = add(std::move(step.state), index, step.label) || moved;
+            if (!_wrong.empty())
+                return _wrong;
             if (!moved && !isOver(state))
                 return trace(index, "nothing can go on");
             if (isOver(state))
@@ -145,6 +152,9 @@ class Walker
     /// @return Whether it is another state than that.
     bool add(State state, std::size_t from, std::string_view label)
     {
+        // What a step did wrong is no part of the state it leads to, which may be a known one.
+        if (!state.wrong.empty() && _wrong.empty())
+            _wrong = std::format("{}\n  {}", trace(from, state.wrong), label);
         auto const [entry, isNew] = _index.try_emplace(state.key(), _nodes.size());
         if (isNew)
         {
@@ -159,11 +169,10 @@ class Walker
     {
         auto const& world = state.world;
         auto const& gate = world.gate();
-        if (!state.wrong.empty())
-            return state.wrong;
         if (!world.logic().waiting().empty() && world.logic().ended().has_value())
             return "the session ended, and a request it kept aside was not answered";
-        if (!world.logic().waiting().empty() && !(gate.isParkWanted() && world.isPauseRequested())
+        auto const isParkAwaited = !world.logic().waiting().empty() || world.logic().isPauseWanted();
+        if (isParkAwaited && !(gate.isParkWanted() && world.isPauseRequested())
             && gate.state() != detail::GateState::Parked && gate.state() != detail::GateState::Ended
             && !gate.isEnding())
             return "a request waits for a park nobody asked for";
@@ -194,11 +203,6 @@ class Walker
         return static_cast<int64_t>(state.world.events().messagesWaiting()
                                     + state.world.logic().waiting().size())
                + (state.world.logic().phase() < Phase::Running ? 1 : 0);
-    }
-
-    static bool isPauseWanted(State const& state)
-    {
-        return std::ranges::contains(state.world.logic().waiting(), "pause", &detail::Request::command);
     }
 
     std::vector<Step> steps(State const& state)
@@ -312,8 +316,12 @@ class Walker
         if (!event.has_value())
             return;
         serve(next, state, taken, *event, Choice::ShowOrWait);
-        if (std::holds_alternative<detail::GuestParked>(*event))
-            serve(next, state, taken, *event, Choice::ProceedOrReady);
+        auto const* const park = std::get_if<detail::GuestParked>(&*event);
+        if (park == nullptr)
+            return;
+        serve(next, state, taken, *event, Choice::ProceedOrReady);
+        if (park->reason == debug::StopReason::Breakpoint)
+            serve(next, state, taken, *event, Choice::GoOnByPlan);
     }
 
     void serve(std::vector<Step>& next,
@@ -323,11 +331,13 @@ class Walker
                Choice choice)
     {
         auto const isShown = choice == Choice::ShowOrWait;
-        _handlers.verdict = isShown
-                                ? detail::StopVerdict { detail::ShownStop { .kind = StopKind::Breakpoint } }
-                                : detail::StopVerdict { debug::Resume { debug::ResumeKind::Proceed } };
+        if (isShown)
+            _handlers.verdict = detail::ShownStop { .kind = StopKind::Breakpoint };
+        else
+            _handlers.verdict = debug::Resume { choice == Choice::GoOnByPlan ? debug::ResumeKind::StepOver
+                                                                             : debug::ResumeKind::Proceed };
         _handlers.threadList.front().state = isShown ? ThreadState::Waits : ThreadState::Ready;
-        auto const wasPauseWanted = isPauseWanted(before) || isPause(event);
+        auto const wasPauseWanted = before.world.logic().isPauseWanted();
         auto const due = unanswered(before);
         put(next,
             isShown ? "session: serves, shows a stop" : "session: serves, shows no stop",
@@ -336,12 +346,6 @@ class Walker
                 each.world.serve(event);
                 checkSent(each, due - unanswered(each), wasPauseWanted);
             });
-    }
-
-    static bool isPause(detail::Event const& event)
-    {
-        auto const* const came = std::get_if<detail::RequestCame>(&event);
-        return came != nullptr && came->request.command == "pause";
     }
 
     /// Looks whether an end can be reached from every state.
@@ -388,6 +392,7 @@ class Walker
     std::vector<Node> _nodes {};
     std::deque<std::pair<std::size_t, State>> _open {};
     std::vector<std::size_t> _ends {};
+    std::string _wrong {}; ///< The first step that did wrong, with those that lead there.
 };
 
 /// The model's guests, each with as many events as a test has time for.

@@ -149,7 +149,8 @@ void Gate::endGuest()
 debug::PausedGuest* Gate::pausedGuest()
 {
     auto const lock = std::scoped_lock { _mutex };
-    return _paused;
+    // Released, it is gone as soon as the guest's thread looks.
+    return _rules.state() == GateState::Parked ? _paused : nullptr;
 }
 
 std::optional<LaunchOrder> Gate::awaitLaunch()

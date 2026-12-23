@@ -194,7 +194,11 @@ TEST_CASE("dap.Events: the reader puts what the client sends", "[dap]")
     stream.finish();
     auto clock = SteadyWaitClock {};
     auto events = Events { Limits {}, clock };
-    CHECK(readRequests(stream, events, Limits {}) == StreamError::Closed);
+    auto const end = readRequests(stream, events, Limits {});
+    CHECK(end.error == StreamError::Closed);
+    CHECK(end.reason.empty());
+    // What waits is yet to be answered.
+    CHECK(stream.write({}).has_value());
     CHECK(std::get<RequestCame>(events.next()).request.command == "threads");
     CHECK(std::get<BadMessage>(events.next()).why == "line 1, column 1: unexpected character");
 }
@@ -207,13 +211,17 @@ TEST_CASE("dap.Events: the reader gives up a stream that is no protocol's, or of
     // The client has not hung up: the reader itself ends it, and does not wait.
     stream.send(request + "no header\r\n\r\n");
     auto events = Events { Limits {}, clock };
-    CHECK(readRequests(stream, events, Limits {}) == StreamError::Failed);
+    auto const broken = readRequests(stream, events, Limits {});
+    CHECK(broken.error == StreamError::Failed);
+    CHECK(broken.reason == "a line of a message's header is no field");
 
     constexpr auto Few = Limits { .requestsWaiting = 2 };
     auto many = MemoryStream {};
     many.send(request + request + request);
     auto others = Events { Few, clock };
-    CHECK(readRequests(many, others, Few) == StreamError::Failed);
+    auto const flooded = readRequests(many, others, Few);
+    CHECK(flooded.error == StreamError::Failed);
+    CHECK(flooded.reason == "more requests wait for an answer than may");
 }
 
 TEST_CASE("dap.Events: a time that was asked for is an event once it has come, and once", "[dap]")
@@ -242,4 +250,20 @@ TEST_CASE("dap.Events: a time that was asked for is an event once it has come, a
     auto real = Events { Limits {}, steady };
     real.setTimer(std::chrono::milliseconds { 1 });
     CHECK(std::holds_alternative<TimerCame>(real.next()));
+}
+
+TEST_CASE("dap.Events: a limit of nothing lets one wait, and a call nobody set stays owed", "[dap]")
+{
+    auto clock = SteadyWaitClock {};
+    auto events = Events { Limits { .requestsWaiting = 0, .outputWaiting = 0 }, clock };
+    CHECK(events.put(requestOf(1)) == Taken::Yes);
+    CHECK(events.put(requestOf(2)) == Taken::TooMany);
+    CHECK(events.write(OutputCategory::Stdout, bytesOf("a")) == Room::Full);
+    static_cast<void>(events.next());
+    static_cast<void>(events.next());
+    auto calls = 0;
+    events.onRoom([&] { ++calls; });
+    CHECK(events.put(requestOf(3)) == Taken::Yes);
+    static_cast<void>(events.next());
+    CHECK(calls == 1);
 }

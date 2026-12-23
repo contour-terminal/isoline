@@ -13,7 +13,8 @@ namespace isoline::dap::detail
 /// @param stream The client.
 /// @param events Where the requests go.
 /// @param limits What a message may cost.
-/// @return Why no more was read. The caller tells the session.
-[[nodiscard]] StreamError readRequests(IByteStream& stream, Events& events, Limits const& limits);
+/// @return Why no more was read, as the session is to be told. The stream is left open: what waits is still
+/// answered.
+[[nodiscard]] StreamEnded readRequests(IByteStream& stream, Events& events, Limits const& limits);
 
 } // namespace isoline::dap::detail

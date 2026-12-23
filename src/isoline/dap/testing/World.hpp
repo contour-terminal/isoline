@@ -144,7 +144,7 @@ class World
     /// Goes from the start to a guest in guest code.
     void run();
 
-    /// Takes what was sent since the last call, each as "response:<command>", "error:<command>:<short form>",
+    /// Takes what was sent since the last call, each as "response:<command>", "error:<command>:<its name>",
     /// "event:<name>", or "event:stopped:<reason>".
     [[nodiscard]] std::vector<std::string> takeSummary();
 
@@ -191,8 +191,9 @@ class World
     bool _isEndAsked = false; ///< By `disconnect`, or the stream's end was taken.
     core::SteadyTimePoint _now {};
     int64_t _requests = 0;
-    std::string _mailbox {}; ///< The first letters of the requests that wait.
-    std::string _flags {};   ///< Those of the events that are flags.
+    std::string _mailbox {};                        ///< The first letters of the requests that wait.
+    std::string _flags {};                          ///< Those of the events that are flags.
+    std::optional<debug::StopReason> _parkedFor {}; ///< Why the guest stopped last; none between turns.
     std::optional<debug::ResumeKind> _releasedBy {};
     std::vector<json::Value> _sent {};
 };

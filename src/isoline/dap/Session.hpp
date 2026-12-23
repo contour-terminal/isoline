@@ -46,8 +46,8 @@ class Session
     void serve();
 
     /// Loads and runs the program. What the launcher or the program throws is told to the client.
-    /// @return Why the session ended.
-    [[nodiscard]] SessionEnd run();
+    /// @return How the session ended.
+    [[nodiscard]] SessionOutcome run();
 
   private:
     class Parts;

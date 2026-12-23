@@ -65,7 +65,7 @@ std::string bodyOf(World& world)
 /// What a person is told by the error @p message.
 std::string sentenceOf(json::Value const& message)
 {
-    return std::string { message["body"]["error"]["variables"]["sentence"].asString().value_or("") };
+    return std::string { message["message"].asString().value_or("") };
 }
 
 /// A world whose guest runs.
@@ -174,8 +174,7 @@ TEST_CASE("dap.SessionLogic: a program that cannot be loaded fails the launch, a
     REQUIRE(sent.size() == 2);
     auto const& failure = sent[0];
     CHECK(failure["command"].asString() == "launch");
-    CHECK(failure["message"].asString() == "launchFailed");
-    CHECK(failure["body"]["error"]["variables"]["sentence"].asString() == "there is no {file} a.wasm");
+    CHECK(failure["message"].asString() == "there is no {file} a.wasm");
     CHECK(failure["body"]["error"]["showUser"].isTrue());
     CHECK(sent[1]["event"].asString() == "terminated");
     CHECK(world.gate().state() == detail::GateState::Ended);
@@ -262,7 +261,8 @@ TEST_CASE("dap.SessionLogic: a request outside its phases is refused, and the se
     // The words name the phase.
     static_cast<void>(world.request("launch"));
     world.serveAll();
-    CHECK(sentenceOf(onlyMessage(world)) == "not possible after the program ended");
+    CHECK(sentenceOf(onlyMessage(world))
+          == "`launch` is taken between `initialize` and `launch`, not after the program ended");
 }
 
 TEST_CASE("dap.SessionLogic: a request the server does not know is refused by its name", "[dap]")
@@ -290,7 +290,7 @@ TEST_CASE("dap.SessionLogic: a member that is missing or of a wrong kind is name
         world.serveAll();
         auto const message = onlyMessage(world);
         CHECK(!message["success"].isTrue());
-        return std::string { message["body"]["error"]["variables"]["sentence"].asString().value() };
+        return std::string { message["message"].asString().value() };
     };
     for (auto const& row: CommandTable)
     {
@@ -475,19 +475,18 @@ TEST_CASE("dap.SessionLogic: a breakpoint change that fails once the guest is pa
     CHECK(world.leave());
 }
 
-TEST_CASE("dap.SessionLogic: a pause is answered with the stop it asked for", "[dap]")
+TEST_CASE("dap.SessionLogic: a pause is answered at once, and shown when the guest stands", "[dap]")
 {
     auto handlers = ScriptedHandlers {};
     handlers.threadList = { { .id = 1, .name = "main", .state = ThreadState::Ready },
                             { .id = 5, .name = "b" } };
     auto world = running(handlers);
-    CHECK(ask(world, "pause").empty());
+    CHECK(ask(world, "pause") == Summary { "response:pause" });
     world.stopForPause();
     world.serveAll();
     auto const sent = world.takeSent();
-    REQUIRE(sent.size() == 2);
-    CHECK(sent[0]["command"].asString() == "pause");
-    CHECK(json::write(sent[1]["body"]) == R"({"reason":"pause","threadId":5,"allThreadsStopped":true})");
+    REQUIRE(sent.size() == 1);
+    CHECK(json::write(sent[0]["body"]) == R"({"reason":"pause","threadId":5,"allThreadsStopped":true})");
     // The threads are those of the park.
     static_cast<void>(world.request("threads"));
     world.serveAll();
@@ -499,11 +498,11 @@ TEST_CASE("dap.SessionLogic: a pause that does not come is explained once, after
     auto handlers = ScriptedHandlers {};
     auto world = running(handlers);
     world.wait(GuestAt::AtomicWait);
-    CHECK(ask(world, "pause").empty());
+    CHECK(ask(world, "pause") == Summary { "response:pause" });
     world.pass(std::chrono::milliseconds { 999 });
     CHECK(!world.serveOne());
     // A second click does not begin the time anew.
-    CHECK(ask(world, "pause").empty());
+    CHECK(ask(world, "pause") == Summary { "response:pause" });
     world.pass(std::chrono::milliseconds { 1 });
     world.serveAll();
     CHECK(bodyOf(world).starts_with(
@@ -514,12 +513,12 @@ TEST_CASE("dap.SessionLogic: a pause that does not come is explained once, after
     world.wakeUp();
     world.stopForPause();
     world.serveAll();
-    CHECK(world.takeSummary() == Summary { "response:pause", "response:pause", "event:stopped:pause" });
+    CHECK(world.takeSummary() == Summary { "event:stopped:pause" });
 
     // One that comes in time is not.
     CHECK(ask(world, "continue") == Summary { "response:continue" });
     CHECK(world.leave());
-    CHECK(ask(world, "pause").empty());
+    CHECK(ask(world, "pause") == Summary { "response:pause" });
     world.stopForPause();
     world.serveAll();
     static_cast<void>(world.takeSent());
@@ -532,13 +531,13 @@ TEST_CASE("dap.SessionLogic: a pause made while a step runs is not lost to the s
 {
     auto handlers = ScriptedHandlers {};
     auto world = running(handlers);
-    CHECK(ask(world, "pause").empty());
+    CHECK(ask(world, "pause") == Summary { "response:pause" });
     // The step is not over, and would go on by a plan of its own, which uses the debugger's request up.
     handlers.verdict = Resume { .kind = ResumeKind::StepOver };
     world.stop(StopReason::Step);
     world.serveAll();
     CHECK(handlers.lastAsked == detail::PauseAsked::ByPerson);
-    CHECK(world.takeSummary() == Summary { "response:pause", "event:stopped:pause" });
+    CHECK(world.takeSummary() == Summary { "event:stopped:pause" });
 }
 
 TEST_CASE("dap.SessionLogic: a breakpoint set while a step runs does not end the step", "[dap]")
@@ -569,18 +568,18 @@ TEST_CASE("dap.SessionLogic: a pause that meets another stop shows that one, or 
 {
     auto handlers = ScriptedHandlers {};
     auto world = running(handlers);
-    CHECK(ask(world, "pause").empty());
+    CHECK(ask(world, "pause") == Summary { "response:pause" });
     world.stop(StopReason::Breakpoint);
     world.serveAll();
-    CHECK(world.takeSummary() == Summary { "response:pause", "event:stopped:breakpoint" });
+    CHECK(world.takeSummary() == Summary { "event:stopped:breakpoint" });
     CHECK(ask(world, "continue") == Summary { "response:continue" });
     CHECK(world.leave());
 
     handlers.verdict = Resume { .kind = ResumeKind::Proceed };
-    CHECK(ask(world, "pause").empty());
+    CHECK(ask(world, "pause") == Summary { "response:pause" });
     world.stop(StopReason::Breakpoint);
     world.serveAll();
-    CHECK(world.takeSummary() == Summary { "response:pause", "event:stopped:pause" });
+    CHECK(world.takeSummary() == Summary { "event:stopped:pause" });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -591,12 +590,11 @@ TEST_CASE("dap.SessionLogic: a park is wanted and the guest ends", "[dap]")
     auto handlers = ScriptedHandlers {};
     auto world = running(handlers);
     CHECK(ask(world, "setBreakpoints").empty());
-    CHECK(ask(world, "pause").empty());
+    CHECK(ask(world, "pause") == Summary { "response:pause" });
     world.end();
     world.serveAll();
     // The breakpoints are set on the free debugger; there is nothing to pause.
-    CHECK(world.takeSummary()
-          == Summary { "response:setBreakpoints", "error:pause:wrongPhase" } + endOfProgram());
+    CHECK(world.takeSummary() == Summary { "response:setBreakpoints" } + endOfProgram());
     CHECK(handlers.served == Summary { "setBreakpoints" });
     CHECK(ask(world, "setBreakpoints") == Summary { "response:setBreakpoints" });
 }
@@ -741,10 +739,10 @@ TEST_CASE("dap.SessionLogic: the program is terminated wherever it is", "[dap]")
         handlers.threadList.front().state = ThreadState::Waits;
         auto world = running(handlers);
         world.wait(GuestAt::HostWait);
-        CHECK(ask(world, "pause").empty());
+        CHECK(ask(world, "pause") == Summary { "response:pause" });
         world.turn();
         world.serveAll();
-        CHECK(world.takeSummary() == Summary { "response:pause", "event:stopped:pause" });
+        CHECK(world.takeSummary() == Summary { "event:stopped:pause" });
         CHECK(ask(world, "terminate") == Summary { "response:terminate" });
         CHECK(world.leave());
         CHECK(world.guest() == GuestAt::Done);
@@ -794,10 +792,10 @@ TEST_CASE("dap.SessionLogic: a pause left standing by a park between turns is no
     SECTION("after a pause was shown")
     {
         world.wait(GuestAt::HostWait);
-        CHECK(ask(world, "pause").empty());
+        CHECK(ask(world, "pause") == Summary { "response:pause" });
         world.turn();
         world.serveAll();
-        CHECK(world.takeSummary() == Summary { "response:pause", "event:stopped:pause" });
+        CHECK(world.takeSummary() == Summary { "event:stopped:pause" });
         CHECK(ask(world, "continue") == Summary { "response:continue" });
         CHECK(world.leave());
         CHECK(world.guest() == GuestAt::HostWait);
@@ -919,12 +917,12 @@ TEST_CASE("dap.SessionLogic: a pause in a wait shows a thread that waits, and on
                             { .id = 2, .name = "b", .state = ThreadState::Waits } };
     auto world = running(handlers);
     world.wait(GuestAt::HostWait);
-    CHECK(ask(world, "pause").empty());
+    CHECK(ask(world, "pause") == Summary { "response:pause" });
     world.turn();
     world.serveAll();
     auto const sent = world.takeSent();
-    REQUIRE(sent.size() == 2);
-    CHECK(json::write(sent[1]["body"])
+    REQUIRE(sent.size() == 1);
+    CHECK(json::write(sent[0]["body"])
           == R"({"reason":"pause","threadId":1,"allThreadsStopped":true,)"
              R"("description":"Paused while the program waits for the host"})");
 
@@ -956,7 +954,7 @@ TEST_CASE("dap.SessionLogic: a pause between turns stops a ready thread at its n
                             { .id = 2, .name = "b", .state = ThreadState::Ready } };
     auto world = running(handlers);
     world.wait(GuestAt::HostWait);
-    CHECK(ask(world, "pause").empty());
+    CHECK(ask(world, "pause") == Summary { "response:pause" });
     world.turn();
     world.serveAll();
     CHECK(world.takeSummary().empty());
@@ -966,7 +964,7 @@ TEST_CASE("dap.SessionLogic: a pause between turns stops a ready thread at its n
     world.wakeUp();
     world.stopForPause();
     world.serveAll();
-    CHECK(world.takeSummary() == Summary { "response:pause", "event:stopped:pause" });
+    CHECK(world.takeSummary() == Summary { "event:stopped:pause" });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -982,22 +980,35 @@ TEST_CASE("dap.SessionLogic: no more requests wait for a park than may", "[dap]"
         CHECK(world.logic().waiting().size() == count);
     }
     CHECK(ask(world, "setBreakpoints") == Summary { "error:setBreakpoints:busy" });
-    CHECK(ask(world, "pause") == Summary { "error:pause:busy" });
+    // A pause keeps no request, only the wish.
+    CHECK(ask(world, "pause") == Summary { "response:pause" });
     // The end is no such request.
     CHECK(ask(world, "terminate") == Summary { "response:terminate" });
+}
+
+TEST_CASE("dap.SessionLogic: a pause that the program's end overtakes comes to nothing", "[dap]")
+{
+    auto handlers = ScriptedHandlers {};
+    auto world = running(handlers);
+    CHECK(ask(world, "pause") == Summary { "response:pause" });
+    world.end();
+    world.serveAll();
+    CHECK(world.takeSummary() == endOfProgram());
+    CHECK(!world.logic().isPauseWanted());
 }
 
 TEST_CASE("dap.SessionLogic: a request that waits is cancelled, wherever it waits", "[dap]")
 {
     auto handlers = ScriptedHandlers {};
     auto world = running(handlers);
-    auto const pause = world.request("pause");
+    auto const first = world.request("setFunctionBreakpoints");
     auto const change = world.request("setBreakpoints");
     world.serveAll();
     auto const cancel = [](int64_t seq) {
         return json::Object { { "requestId", seq } };
     };
-    CHECK(ask(world, "cancel", cancel(pause)) == Summary { "error:pause:cancelled", "response:cancel" });
+    CHECK(ask(world, "cancel", cancel(first))
+          == Summary { "error:setFunctionBreakpoints:cancelled", "response:cancel" });
     CHECK(ask(world, "cancel", cancel(999)) == Summary { "response:cancel" });
     CHECK(ask(world, "cancel", json::Object {}) == Summary { "response:cancel" });
     CHECK(world.logic().waiting().size() == 1);
@@ -1007,7 +1018,6 @@ TEST_CASE("dap.SessionLogic: a request that waits is cancelled, wherever it wait
     auto const next = world.request("threads");
     CHECK(ask(world, "cancel", cancel(next)) == Summary { "error:threads:cancelled", "response:cancel" });
 
-    // The pause is wanted no more.
     world.stopForPause();
     world.serveAll();
     CHECK(world.takeSummary() == Summary { "response:setBreakpoints" });

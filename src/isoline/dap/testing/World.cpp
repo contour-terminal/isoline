@@ -4,6 +4,8 @@
 #include <core/Assert.hpp>
 #include <core/Overloaded.hpp>
 
+#include <array>
+#include <cstddef>
 #include <format>
 #include <utility>
 #include <variant>
@@ -15,6 +17,21 @@ using namespace detail;
 
 namespace
 {
+    /// What a summary calls each error, by RequestErrorCode.
+    constexpr auto ErrorNames = std::to_array<std::string_view>({ "badMessage",
+                                                                  "unsupported",
+                                                                  "wrongPhase",
+                                                                  "missingArgument",
+                                                                  "wrongArgument",
+                                                                  "wrongArgument",
+                                                                  "notStopped",
+                                                                  "notStopped",
+                                                                  "ending",
+                                                                  "busy",
+                                                                  "cancelled",
+                                                                  "launchFailed" });
+    static_assert(ErrorNames.size() == RequestErrorTable.size());
+
     std::string summaryOf(json::Value const& message)
     {
         auto const text = [](json::Value const& value) {
@@ -26,7 +43,9 @@ namespace
                        : std::format("event:{}", text(message["event"]));
         if (message["success"].isTrue())
             return std::format("response:{}", text(message["command"]));
-        return std::format("error:{}:{}", text(message["command"]), text(message["message"]));
+        auto const id = message["body"]["error"]["id"].asInteger().value_or(0);
+        return std::format(
+            "error:{}:{}", text(message["command"]), ErrorNames.at(static_cast<std::size_t>(id - 1)));
     }
 } // namespace
 
@@ -174,6 +193,7 @@ void World::arrive(std::optional<debug::StopReason> reason)
 {
     _back = std::exchange(_guest, GuestAt::Parked);
     _events.parked(reason);
+    _parkedFor = reason;
     _flags += 'p';
 }
 
@@ -288,9 +308,11 @@ std::string World::key() const
         ((text += each ? '1' : '0'), ...);
         return text;
     };
-    return std::format("{} {} {} {} {} {} {} {} {} {}",
+    return std::format("{} {} {} {} {} {} {} {} {} {} {}",
                        _mailbox,
                        _flags,
+                       // What the park that is yet to be looked at was for.
+                       _flags.contains('p') && _parkedFor.has_value() ? static_cast<int>(*_parkedFor) : -1,
                        waiting,
                        std::to_underlying(_guest),
                        std::to_underlying(_back),
@@ -301,6 +323,8 @@ std::string World::key() const
                        bits(_gate.isParkWanted(),
                             _gate.isEnding(),
                             _logic.isStopShown(),
+                            _logic.isWaitShown(),
+                            _logic.isPauseWanted(),
                             _logic.isEnding(),
                             _logic.ended().has_value(),
                             _debugger.isRequested,

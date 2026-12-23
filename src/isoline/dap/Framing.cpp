@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/dap/Framing.hpp>
 
+#include <core/Assert.hpp>
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -143,6 +145,8 @@ std::expected<void, FramingError> MessageReader::receive()
     if (!count.has_value())
         return std::unexpected { count.error() == StreamError::Closed ? FramingError::Closed
                                                                       : FramingError::Failed };
+    // A transport that says nothing came would be asked for ever.
+    Require(*count != 0 && *count <= buffer.size());
     std::ranges::transform(std::span { buffer }.first(*count),
                            std::back_inserter(_received),
                            [](std::byte byte) { return static_cast<char>(byte); });

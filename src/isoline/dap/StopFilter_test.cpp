@@ -47,9 +47,9 @@ TEST_CASE("dap.StopFilter: an entry that was asked for is a stop once", "[dap]")
     CHECK(filter.passes(StopReason::Entry));
 }
 
-TEST_CASE("dap.StopFilter: without debugging, only a pause stops", "[dap]")
+TEST_CASE("dap.StopFilter: without debugging, only a pause stops, and a step from it", "[dap]")
 {
     auto filter = StopFilter { Stops::Yes, Debugging::Off };
     for (auto const reason: AllReasons)
-        CHECK(filter.passes(reason) == (reason != StopReason::Pause));
+        CHECK(filter.passes(reason) == (reason != StopReason::Pause && reason != StopReason::Step));
 }
