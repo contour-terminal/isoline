@@ -2360,6 +2360,7 @@ src/isoline/runtime/Waiting.hpp                           100.00 100.00
 src/isoline/runtime/WaitingLinux.cpp                      89.83 83.33
 src/isoline/runtime/WaitingPosix.cpp                      85.71 68.18
 src/isoline/symbols/DwarfSymbols.cpp                     100.00 96.63
+src/isoline/symbols/Expression.cpp                        100.00 100.00
 src/isoline/symbols/FormatterRules.cpp                   100.00 -
 src/isoline/symbols/FormatterRules.hpp                   100.00 -
 src/isoline/symbols/PausedGuestStack.cpp                 98.37 92.06
@@ -2378,6 +2379,11 @@ src/isoline/symbols/detail/DwarfTarget.hpp               100.00 -
 src/isoline/symbols/detail/DwarfValue.cpp                98.44 89.81
 src/isoline/symbols/detail/DwarfValue.hpp                100.00 -
 src/isoline/symbols/detail/Entries.cpp                   97.46 78.33
+src/isoline/symbols/detail/ExpressionOperators.hpp        100.00 -
+src/isoline/symbols/detail/ExpressionParser.cpp           100.00 98.92
+src/isoline/symbols/detail/ExpressionTokens.cpp           100.00 99.20
+src/isoline/symbols/detail/ExpressionTokens.hpp           100.00 100.00
+src/isoline/symbols/detail/ExpressionTree.hpp             100.00 -
 src/isoline/symbols/detail/Formatter.cpp                 97.39 89.18
 src/isoline/symbols/detail/Formatter.hpp                 100.00 -
 src/isoline/symbols/detail/FunctionIndex.cpp             98.72 90.00

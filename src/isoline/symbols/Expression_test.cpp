@@ -1,0 +1,555 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <limits>
+#include <optional>
+#include <ranges>
+#include <set>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include <isoline/symbols/Expression.hpp>
+#include <isoline/symbols/detail/ExpressionOperators.hpp>
+#include <isoline/symbols/detail/ExpressionParser.hpp>
+#include <isoline/symbols/detail/ExpressionTokens.hpp>
+#include <isoline/symbols/detail/ExpressionTree.hpp>
+#include <isoline/symbols/testing/ExpressionText.hpp>
+
+using namespace isoline::symbols;
+using namespace isoline::symbols::detail;
+using Code = ExpressionErrorCode;
+
+namespace
+{
+
+/// How @p text is read, with parentheses around every operation; or what is wrong with it.
+[[nodiscard]] std::string readingOf(std::string_view text)
+{
+    auto const tree = parseExpression(text);
+    return tree ? isoline::symbols::testing::grouped(*tree) : describe(tree.error());
+}
+
+/// A text and how it is read.
+struct ReadingRow
+{
+    std::string_view text;
+    std::string_view reading;
+};
+
+void checkReadings(std::span<ReadingRow const> rows)
+{
+    for (auto const& row: rows)
+    {
+        INFO("expression: " << row.text);
+        CHECK(readingOf(row.text) == row.reading);
+    }
+}
+
+/// A text that is refused: why, and the part of it that the error is about.
+struct RefusalRow
+{
+    std::string_view text;
+    Code code;
+    std::string_view part;
+    std::string_view detail {};
+};
+
+void checkRefusals(std::span<RefusalRow const> rows)
+{
+    for (auto const& row: rows)
+    {
+        INFO("expression: " << row.text);
+        auto const tree = parseExpression(row.text);
+        REQUIRE_FALSE(tree.has_value());
+        auto const& error = tree.error();
+        INFO("error: " << describe(error));
+        CHECK(error.code == row.code);
+        CHECK(row.text.substr(error.offset, error.length) == row.part);
+        CHECK(error.detail == row.detail);
+    }
+}
+
+[[nodiscard]] std::string repeated(std::string_view text, std::size_t count)
+{
+    auto result = std::string {};
+    for ([[maybe_unused]] auto const time: std::views::iota(std::size_t { 0 }, count))
+        result.append(text);
+    return result;
+}
+
+/// How tightly an infix operator binds in C (C17, 6.5.5 to 6.5.14) and in Rust (its reference, "Expression
+/// precedence"), written apart from OperatorTable. The higher, the tighter; both group to the left.
+struct LanguageRow
+{
+    std::string_view text;
+    int inC;
+    int inRust;
+};
+
+constexpr auto Languages = std::to_array<LanguageRow>({
+    { .text = "*", .inC = 10, .inRust = 10 },
+    { .text = "/", .inC = 10, .inRust = 10 },
+    { .text = "%", .inC = 10, .inRust = 10 },
+    { .text = "+", .inC = 9, .inRust = 9 },
+    { .text = "-", .inC = 9, .inRust = 9 },
+    { .text = "<<", .inC = 8, .inRust = 8 },
+    { .text = ">>", .inC = 8, .inRust = 8 },
+    { .text = "<", .inC = 7, .inRust = 3 },
+    { .text = "<=", .inC = 7, .inRust = 3 },
+    { .text = ">", .inC = 7, .inRust = 3 },
+    { .text = ">=", .inC = 7, .inRust = 3 },
+    { .text = "==", .inC = 6, .inRust = 3 },
+    { .text = "!=", .inC = 6, .inRust = 3 },
+    { .text = "&", .inC = 5, .inRust = 7 },
+    { .text = "^", .inC = 4, .inRust = 6 },
+    { .text = "|", .inC = 3, .inRust = 5 },
+    { .text = "&&", .inC = 2, .inRust = 2 },
+    { .text = "||", .inC = 1, .inRust = 1 },
+});
+
+[[nodiscard]] bool isComparison(LanguageRow const& row)
+{
+    return row.inRust == 3;
+}
+
+} // namespace
+
+TEST_CASE("Expression.everyPairOfOperatorsIsReadAsInCAndRustOrRefused")
+{
+    auto const infix = std::ranges::count(OperatorTable, OperatorForm::Infix, &OperatorRow::form);
+    REQUIRE(static_cast<std::size_t>(infix) == Languages.size());
+    auto refused = 0;
+    for (auto const& first: Languages)
+        for (auto const& second: Languages)
+        {
+            auto const text = std::format("a {} b {} c", first.text, second.text);
+            INFO("expression: " << text);
+            auto const left = std::format("((a {} b) {} c)", first.text, second.text);
+            auto const right = std::format("(a {} (b {} c))", first.text, second.text);
+            auto const& inC = first.inC >= second.inC ? left : right;
+            auto const& inRust = first.inRust >= second.inRust ? left : right;
+            auto const tree = parseExpression(text);
+            if (isComparison(first) && isComparison(second))
+            {
+                REQUIRE_FALSE(tree.has_value());
+                auto const looksLikeTemplate = first.text == "<" && second.text.starts_with('>');
+                CHECK(tree.error().code
+                      == (looksLikeTemplate ? Code::TemplateArguments : Code::ChainedComparison));
+            }
+            else if (inC != inRust)
+            {
+                ++refused;
+                REQUIRE_FALSE(tree.has_value());
+                CHECK(tree.error().code == Code::MixedBitwise);
+                // Both ways out are read as they say.
+                auto const parts = tree.error().detail;
+                auto const middle = parts.find("` or `");
+                REQUIRE(middle != std::string::npos);
+                CHECK(readingOf(parts.substr(1, middle - 1)) == inRust);
+                CHECK(readingOf(parts.substr(middle + 6, parts.size() - middle - 7)) == inC);
+            }
+            else
+                CHECK(readingOf(text) == inC);
+        }
+    // Three bitwise operators beside six comparisons, on either side.
+    CHECK(refused == 36);
+}
+
+TEST_CASE("Expression.readsWhatPeopleWrite")
+{
+    checkReadings(std::to_array<ReadingRow>({
+        { "a.b[3] > 5 && *p == 2", "((((a.b)[3]) > 5) && ((* p) == 2))" },
+        { "i", "i" },
+        { " \t\r\n i \n", "i" },
+        { "this->x", "(this->x)" },
+        { "(*it).y", "((* it).y)" },
+        { "*it.y", "(* (it.y))" },
+        { "**p", "(* (* p))" },
+        { "a**b", "(a * (* b))" },
+        { "a.b->c.d", "(((a.b)->c).d)" },
+        { "argv[1][0] == 'x'", "(((argv[1])[0]) == 120)" },
+        { "m[\"key\"].size > 0", "(((m[\"key\"]).size) > 0)" },
+        { "m[(\"key\")]", "(m[\"key\"])" },
+        { "name == \"main\"", "(name == \"main\")" },
+        { "\"main\" != name", "(\"main\" != name)" },
+        { "state == ns::State::Running", "(state == ns::State::Running)" },
+        { "(flags & 4) == 0", "((flags & 4) == 0)" },
+        { "flags & (4 == 0)", "(flags & (4 == 0))" },
+        { "(a < b) == (c < d)", "((a < b) == (c < d))" },
+        { "(a < b) < c", "((a < b) < c)" },
+        { "!a && !b", "((! a) && (! b))" },
+        { "!!a", "(! (! a))" },
+        { "-a.b", "(- (a.b))" },
+        { "a - -b", "(a - (- b))" },
+        { "a-1", "(a - 1)" },
+        { "a>-1", "(a > (- 1))" },
+        { "a->b>-1", "((a->b) > (- 1))" },
+        { "~a & 0xff", "((~ a) & 255)" },
+        { "(a) - b", "(a - b)" },
+        { "(a) * b", "(a * b)" },
+        { "(a) & b", "(a & b)" },
+        { "((a))", "a" },
+        { "true || false", "(1 || 0)" },
+        { "p == null || p == nullptr", "((p == 0) || (p == 0))" },
+        { "a.true", "(a.true)" },
+        // Only values know that a number has no members.
+        { "9 .x", "((9).x)" },
+        { "a.sizeof", "(a.sizeof)" },
+        { "a.Base::x", "(a.Base::x)" },
+        { "truex", "truex" },
+        { "stra\u00dfe == 1", "(stra\u00dfe == 1)" },
+        // Words that only explain errors are names of variables too.
+        { "and + or + as + not + unsigned", "((((and + or) + as) + not) + unsigned)" },
+    }));
+}
+
+TEST_CASE("Expression.readsNumbers")
+{
+    checkReadings(std::to_array<ReadingRow>({
+        { "0", "0" },
+        { "1'000_000", "1000000" },
+        { "0xFf", "255" },
+        { "0XfF", "255" },
+        { "0x1f32", "7986" },
+        { "0xe+1", "(14 + 1)" },
+        { "0o17", "15" },
+        { "0b1010'0101", "165" },
+        { "0B11", "3" },
+        { "5u", "5u" },
+        { "5UL", "5u" },
+        { "5uLL", "5u" },
+        { "5llu", "5u" },
+        { "5LL", "5" },
+        { "5l", "5" },
+        { "5u8", "5u" },
+        { "5usize", "5u" },
+        { "5i32", "5" },
+        { "5isize", "5" },
+        { "0b1u8", "1u" },
+        { "9223372036854775807", "9223372036854775807" },
+        { "9223372036854775808", "9223372036854775808u" },
+        { "0xffffffffffffffff", "18446744073709551615u" },
+        { "-9223372036854775808", "(-9223372036854775808)" },
+        { "-(9223372036854775808)", "(-9223372036854775808)" },
+        { "- -9223372036854775808", "(- (-9223372036854775808))" },
+        { "-9223372036854775808u", "(- 9223372036854775808u)" },
+        { "9223372036854775808 - -1", "(9223372036854775808u - (- 1))" },
+        { "1.5", "1.5" },
+        { "0.25", "0.25" },
+        { "1'0.2_5", "10.25" },
+        { "1e3", "1000.0" },
+        { "1E+3", "1000.0" },
+        { "25e-2", "0.25" },
+        { "1.5f", "1.5" },
+        { "1.5F", "1.5" },
+        { "1e2f64", "100.0" },
+        { "0.1", "0.1" },
+        // The nearest float, which is what a variable of that type holds.
+        { "0.1f", "0.10000000149011612" },
+        { "0.1f32", "0.10000000149011612" },
+    }));
+}
+
+TEST_CASE("Expression.readsCharactersAndStrings")
+{
+    checkReadings(std::to_array<ReadingRow>({
+        { "'A'", "65" },
+        { "'\"'", "34" },
+        { "'\u00e9'", "233" },
+        { "'\U0001f418'", "128024" },
+        { R"('\n')", "10" },
+        { R"('\t')", "9" },
+        { R"('\r')", "13" },
+        { R"('\0')", "0" },
+        { R"('\\')", "92" },
+        { R"('\'')", "39" },
+        { R"('\"')", "34" },
+        { R"('\x7F')", "127" },
+        { R"('\u{e9}')", "233" },
+        { R"('\u{10FFFF}')", "1114111" },
+        { R"(a == "")", R"((a == ""))" },
+        { R"(a == "it's \"\\\x41\u{e9}")", "(a == \"it's \\\"\\\\A\u00e9\")" },
+        { "a == \"\u00e9\"", "(a == \"\u00e9\")" },
+        { R"(a == "} ] ) // =")", R"((a == "} ] ) // ="))" },
+    }));
+    auto const tree = parseExpression(R"(a == "x\0y")");
+    REQUIRE(tree.has_value());
+    auto const* const string = std::get_if<StringNode>(&tree->nodes[1].content);
+    REQUIRE(string != nullptr);
+    CHECK(string->value == std::string { "x\0y", 3 });
+}
+
+TEST_CASE("Expression.bitwiseBesideAComparisonNamesBothReadings")
+{
+    checkRefusals(std::to_array<RefusalRow>({
+        { "flags & 4 == 0", Code::MixedBitwise, "flags & 4", "`(flags & 4) == 0` or `flags & (4 == 0)`" },
+        { "x == y | z", Code::MixedBitwise, "y | z", "`x == (y | z)` or `(x == y) | z`" },
+        { "a|b&c<d^e|f", Code::MixedBitwise, "a|b&c", "`(a|b&c)<(d^e|f)` or `a|b&(c<d)^e|f`" },
+        { "a + b & c != d", Code::MixedBitwise, "a + b & c", "`(a + b & c) != d` or `a + b & (c != d)`" },
+        { "(a | b) & c == d",
+          Code::MixedBitwise,
+          "(a | b) & c",
+          "`((a | b) & c) == d` or `(a | b) & (c == d)`" },
+        { "q || a & 1\t== 0", Code::MixedBitwise, "a & 1", "`(a & 1) == 0` or `a & (1 == 0)`" },
+    }));
+}
+
+TEST_CASE("Expression.refusesByName")
+{
+    checkRefusals(std::to_array<RefusalRow>({
+        { "a = 3", Code::Assignment, "=", "`==` compares" },
+        { "a += 3", Code::Assignment, "+=" },
+        { "a >>= 3", Code::Assignment, ">>=" },
+        { "a++", Code::Increment, "++" },
+        { "--a", Code::Increment, "--", "for two signs write `- -`" },
+        { "a ? b : c", Code::Conditional, "?" },
+        { "a, b", Code::Comma, "," },
+        { "f(x)", Code::Call, "f" },
+        { "1 + v.size() > 3", Code::Call, "v.size" },
+        { "(*f)(x)", Code::Call, "(*f)" },
+        { "f[0](x)", Code::Call, "f[0]" },
+        { "(int)x", Code::Cast, "(int)" },
+        { "(int)3", Code::Cast, "(int)" },
+        { "(int)(x)", Code::Cast, "(int)" },
+        { "(char*)p", Code::Cast, "*" },
+        { "(node&)x", Code::Cast, "&" },
+        { "(unsigned int)x", Code::Cast, "unsigned" },
+        { "(struct node*)p", Code::Cast, "struct" },
+        { "x as i32", Code::Cast, "as" },
+        { "static_cast<int>(x)", Code::Cast, "static_cast" },
+        { "&x == p", Code::AddressOf, "&" },
+        { "a == &x", Code::AddressOf, "&" },
+        { "sizeof(x)", Code::UnsupportedWord, "sizeof" },
+        { "sizeof x", Code::UnsupportedWord, "sizeof" },
+        { "+x", Code::UnsupportedOperator, "+", "leave the sign out" },
+        { "a === b", Code::UnsupportedOperator, "===", "write `==`" },
+        { "a !== b", Code::UnsupportedOperator, "!==", "write `!=`" },
+        { "a <=> b", Code::UnsupportedOperator, "<=>" },
+        { "a : b", Code::UnsupportedOperator, ":" },
+        { "ns::Type<int>::x", Code::TemplateArguments, "::" },
+        { "std::vector<std::vector<int>>::x", Code::TemplateArguments, "::" },
+        { "Vec::<T>", Code::TemplateArguments, "::" },
+        { "max<int>(3)", Code::TemplateArguments, "max<int>(3)" },
+        { "::x", Code::StrayScope, "::" },
+        { "ns :: x", Code::StrayScope, "::" },
+        { "a < b < c", Code::ChainedComparison, "a < b < c", "write `a < b && b < c`" },
+        { "a == b == c", Code::ChainedComparison, "a == b == c", "write `a == b && b == c`" },
+        { "\"x\"", Code::MisplacedString, "\"x\"" },
+        { "a && \"x\"", Code::MisplacedString, "\"x\"" },
+        { "\"x\" < a", Code::MisplacedString, "\"x\"" },
+        { "!\"x\"", Code::MisplacedString, "\"x\"" },
+        { "\"x\"[0]", Code::MisplacedString, "\"x\"" },
+        { "(\"x\").a", Code::MisplacedString, "(\"x\")" },
+    }));
+}
+
+TEST_CASE("Expression.saysWhatIsMissing")
+{
+    checkRefusals(std::to_array<RefusalRow>({
+        { "", Code::Empty, "" },
+        { "  \n", Code::Empty, "" },
+        { "a +", Code::MissingOperand, "", "behind `+`" },
+        { "a + * ", Code::MissingOperand, "", "behind `*`" },
+        { "== 3", Code::MissingOperand, "==" },
+        { "a <> b", Code::MissingOperand, ">", "behind `<`" },
+        { "()", Code::MissingOperand, ")", "behind `(`" },
+        { "a[]", Code::MissingOperand, "]", "behind `[`" },
+        { "a b", Code::MissingOperator, "b", "before `b`" },
+        { "a 3", Code::MissingOperator, "3", "before `3`" },
+        { "3(x)", Code::MissingOperator, "(", "before `(`" },
+        { "1.5(x)", Code::MissingOperator, "(", "before `(`" },
+        { "a !b", Code::MissingOperator, "!", "before `!`" },
+        { "a and b", Code::MissingOperator, "and", "write `&&`" },
+        { "(a) or b", Code::MissingOperator, "or", "write `||`" },
+        { "not a", Code::MissingOperator, "not", "write `!`" },
+        { "L\"x\" == a", Code::MissingOperator, "\"x\"", "before `\"x\"`" },
+        { "a.", Code::MissingName, "" },
+        { "a.*b", Code::MissingName, "*" },
+        { "a->[0]", Code::MissingName, "[" },
+        { "a.0", Code::MissingName, ".", "an element is written `[0]`" },
+        { "a[1].0", Code::MissingName, ".", "an element is written `[0]`" },
+        { "(a).0", Code::MissingName, ".", "an element is written `[0]`" },
+        { "1 + (a * (b + 2)", Code::UnclosedBracket, "(" },
+        { "a[1", Code::UnclosedBracket, "[" },
+        { "a)", Code::UnopenedBracket, ")" },
+        { "(a]", Code::UnopenedBracket, "]" },
+    }));
+}
+
+TEST_CASE("Expression.refusesDamagedTokens")
+{
+    constexpr auto Behind = std::string_view { "write a digit behind the `.`" };
+    constexpr auto Octal =
+        std::string_view { "leave the leading `0` out, or write `0o` before an octal number" };
+    constexpr auto CodePoint = std::string_view { "write `\\u{41}`, with 1 to 6 hexadecimal digits" };
+    checkRefusals(std::to_array<RefusalRow>({
+        { "a $ b", Code::UnknownCharacter, "$", "`$`" },
+        // Wherever a token may stand.
+        { "$", Code::UnknownCharacter, "$", "`$`" },
+        { "a + $", Code::UnknownCharacter, "$", "`$`" },
+        { "-$", Code::UnknownCharacter, "$", "`$`" },
+        { "a.$", Code::UnknownCharacter, "$", "`$`" },
+        { "a.b$", Code::UnknownCharacter, "$", "`$`" },
+        { "a[$", Code::UnknownCharacter, "$", "`$`" },
+        { "(a)$", Code::UnknownCharacter, "$", "`$`" },
+        { "a; b", Code::UnknownCharacter, ";", "`;`" },
+        { "a # b", Code::UnknownCharacter, "#", "`#`" },
+        { "\x01", Code::UnknownCharacter, "\x01", "`\\x01`" },
+        { "010", Code::InvalidNumber, "010", Octal },
+        { "0_1", Code::InvalidNumber, "0_1", Octal },
+        { "01.5", Code::InvalidNumber, "01", Octal },
+        { "0x", Code::InvalidNumber, "0x", "digits are missing behind the prefix" },
+        { "0x_1", Code::InvalidNumber, "0x_1", "digits are missing behind the prefix" },
+        { "0b12", Code::InvalidNumber, "0b12", "`2` cannot stand behind these digits" },
+        { "0o8", Code::InvalidNumber, "0o8", "digits are missing behind the prefix" },
+        { "12abc", Code::InvalidNumber, "12abc", "`abc` cannot stand behind these digits" },
+        { "1f", Code::InvalidNumber, "1f", "`f` cannot stand behind these digits" },
+        { "1U8", Code::InvalidNumber, "1U8", "`U8` cannot stand behind these digits" },
+        { "1__0", Code::InvalidNumber, "1__0", "`__0` cannot stand behind these digits" },
+        { "1' ", Code::InvalidNumber, "1'", "`'` cannot stand behind these digits" },
+        { "1e", Code::InvalidNumber, "1e", "`e` cannot stand behind these digits" },
+        { "1e+", Code::InvalidNumber, "1e", "`e` cannot stand behind these digits" },
+        { "1.5x", Code::InvalidNumber, "1.5x", "`x` cannot stand behind these digits" },
+        { "1.", Code::InvalidNumber, "1.", Behind },
+        { "1..2", Code::InvalidNumber, "1.", Behind },
+        { "a > .5", Code::InvalidNumber, ".", "write a digit before the `.`" },
+        { "18446744073709551616", Code::NumberTooLarge, "18446744073709551616", "integers have 64 bits" },
+        { "9223372036854775808i64", Code::NumberTooLarge, "9223372036854775808i64", "integers have 64 bits" },
+        { "-9223372036854775809", Code::NumberTooLarge, "-9223372036854775809", "integers have 64 bits" },
+        { "1e999", Code::NumberTooLarge, "1e999" },
+        { "1e39f", Code::NumberTooLarge, "1e39f" },
+        { "''", Code::InvalidCharacter, "''", "a string stands in double quotes" },
+        { "'ab'", Code::InvalidCharacter, "'ab'", "a string stands in double quotes" },
+        { "'", Code::UnclosedQuote, "'" },
+        { "'a", Code::UnclosedQuote, "'a" },
+        { "'\\", Code::UnclosedQuote, "\\" },
+        { "a == \"b", Code::UnclosedQuote, "\"" },
+        { R"('\q')", Code::InvalidEscape, R"(\q)", R"(`\q`)" },
+        { R"(a == "\q")", Code::InvalidEscape, R"(\q)", R"(`\q`)" },
+        { "'\\\u00e9'", Code::InvalidEscape, "\\\u00e9", "`\\\u00e9`" },
+        { R"('\x4')", Code::InvalidEscape, R"(\x)", R"(two hexadecimal digits follow `\x`)" },
+        { R"('\xff')",
+          Code::InvalidEscape,
+          R"(\xff)",
+          R"(for a character write `\u{ff}`, for a byte `0xff`)" },
+        { R"('\012')", Code::InvalidEscape, R"(\01)", R"(write `\x` and two hexadecimal digits)" },
+        { R"('\u0041')", Code::InvalidEscape, R"(\u)", CodePoint },
+        { R"('\u{}')", Code::InvalidEscape, R"(\u{)", CodePoint },
+        { R"('\u{0000041}')", Code::InvalidEscape, R"(\u{0000041)", CodePoint },
+        { R"('\u{41')", Code::InvalidEscape, R"(\u{41)", CodePoint },
+        { R"('\u{d800}')", Code::InvalidEscape, R"(\u{d800})", "Unicode has no such character" },
+        { R"('\u{110000}')", Code::InvalidEscape, R"(\u{110000})", "Unicode has no such character" },
+        { "a\xff", Code::InvalidUtf8, "\xff" },
+        { "\u00e9\x80", Code::InvalidUtf8, "\x80" },
+        { "\"\xc3", Code::InvalidUtf8, "\xc3" },
+    }));
+}
+
+TEST_CASE("Expression.isBounded")
+{
+    auto const codeOf = [](std::string const& text) -> std::optional<Code> {
+        auto const tree = parseExpression(text);
+        return tree ? std::nullopt : std::optional { tree.error().code };
+    };
+    auto const nested = [&](std::string_view open, std::size_t count, std::string_view close) {
+        return repeated(open, count) + "a" + repeated(close, count);
+    };
+    auto const deepest = std::size_t { MaxExpressionDepth };
+
+    CHECK(codeOf(std::string(MaxExpressionBytes, 'a')) == std::nullopt);
+    CHECK(codeOf(std::string(MaxExpressionBytes + 1, 'a')) == Code::TooLong);
+
+    CHECK(codeOf(nested("(", deepest, ")")) == std::nullopt);
+    CHECK(codeOf(nested("(", deepest + 1, ")")) == Code::TooDeep);
+    // The operand is a level of the tree itself.
+    CHECK(codeOf(nested("!", deepest - 1, "")) == std::nullopt);
+    CHECK(codeOf(nested("!", deepest, "")) == Code::TooDeep);
+    CHECK(codeOf(nested("a[", deepest - 1, "]")) == std::nullopt);
+    CHECK(codeOf(nested("a[", deepest, "]")) == Code::TooDeep);
+    CHECK(codeOf("a" + repeated(".a", deepest - 1)) == std::nullopt);
+    CHECK(codeOf("a" + repeated(".a", deepest)) == Code::TooDeep);
+    CHECK(codeOf("a" + repeated("||a", deepest - 1)) == std::nullopt);
+    CHECK(codeOf("a" + repeated("||a", deepest)) == Code::TooDeep);
+    // Parentheses divide a long chain, as the error says.
+    auto const half = "(a" + repeated("||a", deepest - 2) + ")";
+    CHECK(codeOf(half + "||" + half) == std::nullopt);
+
+    // Texts of the greatest length, each of one token over and over.
+    for (auto const& row: OperatorTable)
+        CHECK(codeOf(repeated(row.text, MaxExpressionBytes / row.text.size())).has_value());
+    for (auto const text: { "(",  ")",  "]",   "a[", "a(",    "(a", "-",  "- ", "a.", "'",  "\"",
+                            "\\", "a<", "a::", "1'", "a&b==", "a&", "::", "0x", "1.", "!(", "(-" })
+        CHECK(codeOf(repeated(text, MaxExpressionBytes / std::string_view { text }.size())).has_value());
+}
+
+TEST_CASE("Expression.errorsQuoteLittle")
+{
+    auto const name = std::string(200, 'a');
+    auto const tree = parseExpression(name + " & 1 == 0");
+    REQUIRE_FALSE(tree.has_value());
+    CHECK(tree.error().detail == std::format("`({}…` or `{}…`", std::string(59, 'a'), std::string(60, 'a')));
+    // A character is quoted whole or not at all.
+    CHECK(inBackquotes(std::string(59, 'a') + "\u00e9b") == std::format("`{}…`", std::string(59, 'a')));
+    CHECK(inBackquotes(std::string(58, 'a') + "\u00e9b") == std::format("`{}\u00e9…`", std::string(58, 'a')));
+    CHECK(inBackquotes(std::string(60, 'a')) == std::format("`{}`", std::string(60, 'a')));
+    CHECK(inBackquotes("a\n\tb\x7f") == "`a  b\\x7f`");
+}
+
+TEST_CASE("Expression.treeIsInOrder")
+{
+    constexpr auto Text = std::string_view { "(a.b[3] > 5) && *p == 2" };
+    auto const tree = parseExpression(Text);
+    REQUIRE(tree.has_value());
+    CHECK(tree->text == Text);
+    auto parts = std::vector<std::string_view> {};
+    for (auto const& node: tree->nodes)
+        parts.push_back(partOf(tree->text, node.range));
+    CHECK(parts
+          == std::vector<std::string_view> {
+              "a", "a.b", "3", "a.b[3]", "5", "(a.b[3] > 5)", "p", "*p", "2", "*p == 2", Text });
+    CHECK(tree->nodes.back().depth == 5);
+}
+
+TEST_CASE("Expression.isPublic")
+{
+    auto text = std::string { "a.b == 3" };
+    auto expression = Expression::parse(text);
+    REQUIRE(expression.has_value());
+    text.assign("other");
+    auto const copy = *expression;
+    // Copies share the memory, which lives as long as the last of them.
+    expression = Expression::parse("other");
+    CHECK(copy.text() == "a.b == 3");
+
+    auto const refused = Expression::parse("a = 3");
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(
+        refused.error()
+        == ExpressionError { .code = Code::Assignment, .offset = 2, .length = 1, .detail = "`==` compares" });
+    CHECK(describe(refused.error()) == "column 3: assignments are not supported: `==` compares");
+    CHECK(describe(Expression::parse("f(1)").error()) == "column 1: calls are not supported");
+}
+
+TEST_CASE("Expression.tablesHaveNoRowTwice")
+{
+    auto texts = std::set<std::string_view> {};
+    for (auto const& row: OperatorTable)
+        texts.insert(row.text);
+    // `-` and `*` are infix and prefix.
+    CHECK(texts.size() == OperatorTable.size() - 2);
+    for (auto const& row: RefusedOperators)
+    {
+        INFO("operator: " << row.text);
+        CHECK(texts.insert(row.text).second);
+        auto const refused = parseExpression(std::format("a {} b", row.text));
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == row.code);
+    }
+}
