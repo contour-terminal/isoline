@@ -114,8 +114,23 @@ namespace
                       == SpaceTable.end(),
                   "SpaceTable must hold the spaces in the order of their enumerators");
 
-    /// The most values that one page has.
-    constexpr auto MostAtOnce = uint32_t { 1000 };
+    /// A row of EndTable.
+    struct EndRow
+    {
+        WasmValuesEnd end; ///< The end this row describes; equal to the row's index.
+        WalkEnd shown;     ///< The same of a page of variables.
+    };
+
+    /// Why values end, one row per WasmValuesEnd enumerator, in enumerator order.
+    constexpr auto EndTable = std::to_array<EndRow>({
+        { .end = WasmValuesEnd::NotReadable, .shown = WalkEnd::NotReadable },
+        { .end = WasmValuesEnd::Complete, .shown = WalkEnd::Complete },
+        { .end = WasmValuesEnd::More, .shown = WalkEnd::PageFull },
+    });
+
+    static_assert(std::ranges::adjacent_find(EndTable, std::ranges::greater_equal {}, &EndRow::end)
+                      == EndTable.end(),
+                  "EndTable must hold the ends in the order of their enumerators");
 
     /// The most memory that the names of one stack take, about: a recursion may be deep and its name long.
     constexpr auto MostNameBytes = std::size_t { 16 } << 20U;
@@ -211,7 +226,7 @@ namespace
         /// Its value now.
         [[nodiscard]] std::optional<WasmValue> read() const
         {
-            auto const values = _guest->wasmValues(_space, _index, 1);
+            auto const values = _guest->wasmValues(_space, _index, 1).values;
             return values.empty() ? std::nullopt : std::optional { values.front() };
         }
 
@@ -388,20 +403,25 @@ Children WasmSymbols::variables(
     if (!function.has_value() || scope.token.first >= SpaceTable.size())
         return {};
     auto const space = SpaceTable.at(static_cast<std::size_t>(scope.token.first)).space;
-    auto const wanted = std::min(count, MostAtOnce);
-    // How many there are from the first one on, or, of operands, whether more than are wanted.
+    auto const wanted = std::min(count, MostWasmValues);
+    // How many there are of them from the first one on: the module tells, but of operands the guest.
     auto there = uint64_t { 0 };
+    auto result = Children { .values = {}, .end = WalkEnd::Complete };
     if (space == WasmSpace::Operand)
     {
-        if (first <= std::numeric_limits<uint32_t>::max())
-            there = guest.wasmValues(space, static_cast<uint32_t>(first), wanted + 1).size();
+        if (first > std::numeric_limits<uint32_t>::max())
+            return result;
+        auto const operands = guest.wasmValues(space, static_cast<uint32_t>(first), wanted);
+        there = operands.values.size();
+        result.end = EndTable.at(std::to_underlying(operands.end)).shown;
     }
     else
     {
         auto const all = space == WasmSpace::Local ? uint64_t { localCount(*function) } : _globals.size();
         there = all - std::min(all, first);
+        if (there > wanted)
+            result.end = WalkEnd::PageFull;
     }
-    auto result = Children { .values = {}, .end = there > wanted ? WalkEnd::PageFull : WalkEnd::Complete };
     auto const end = first + std::min<uint64_t>(there, wanted);
     for (auto const index: std::views::iota(first, std::max(first, end)))
     {
