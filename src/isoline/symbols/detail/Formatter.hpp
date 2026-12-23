@@ -49,6 +49,12 @@ class FormatContext
     /// @return One at address 0; null if there is no such type, or if it cannot be told which.
     [[nodiscard]] TypedValuePtr prototype(ITypedValue& holder, std::string const& name);
 
+    /// Whether the program names a type that a condition asks for.
+    /// @param holder The value that the condition is about.
+    /// @param condition The condition, a rule's own.
+    /// @param pattern Its pattern, with the arguments in it.
+    [[nodiscard]] bool exists(ITypedValue& holder, Condition const& condition, std::string const& pattern);
+
   private:
     /// How many types are kept.
     static constexpr auto MostPrototypes = std::size_t { 256 };
@@ -56,6 +62,8 @@ class FormatContext
     Formatters _formatters;
     /// By the holder's type and the name: finding a type goes through all of a unit.
     std::map<std::pair<uint64_t, std::string>, TypedValuePtr> _prototypes;
+    /// By the holder's type and the condition: the answer goes through the names of all instances.
+    std::map<std::pair<uint64_t, Condition const*>, bool> _exists;
 };
 
 /// A value as the rules show it, and its children alike. One without a rule, or whose rule does not fit its

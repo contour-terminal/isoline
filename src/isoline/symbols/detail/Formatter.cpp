@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -130,8 +131,10 @@ namespace
     class Evaluator
     {
       public:
-        Evaluator(ITypedValue& value, std::vector<std::string> const& arguments) noexcept:
-            _value { &value }, _arguments { &arguments }
+        Evaluator(FormatContext& context,
+                  ITypedValue& value,
+                  std::vector<std::string> const& arguments) noexcept:
+            _context { &context }, _value { &value }, _arguments { &arguments }
         {
         }
 
@@ -238,12 +241,7 @@ namespace
                 });
             if (condition.comparison == Comparison::Exists)
             {
-                auto const pattern = TypePattern::parse(nameWith(condition.typeName));
-                if (!pattern.has_value())
-                    return false;
-                return std::ranges::any_of(_value->instancesOf(pattern->key()), [&](std::string const& name) {
-                    return pattern->match(name).has_value();
-                });
+                return _context->exists(*_value, condition, nameWith(condition.typeName));
             }
             auto const left = number(condition.left);
             if (!left.has_value())
@@ -335,6 +333,7 @@ namespace
             return number.has_value() ? Found<Number> { *number } : std::unexpected { Miss::Layout };
         }
 
+        FormatContext* _context;
         ITypedValue* _value;
         std::vector<std::string> const* _arguments;
         /// The members looked for so far, by their names; null where there is none.
@@ -382,7 +381,7 @@ namespace
                 return view.refusal.empty() ? value.text() : std::string { view.refusal };
             if (view.summary == nullptr)
                 return view.shape->text(*this);
-            auto const evaluator = Evaluator { value, view.arguments };
+            auto const evaluator = Evaluator { *_context, value, view.arguments };
             auto result = std::string {};
             // It may take a walk.
             auto count = std::optional<std::string> {};
@@ -1089,7 +1088,7 @@ namespace
         auto const& variants = match->rule->variants;
         if (!value.probe().has_value() && (variants.empty() || !readsNothing(variants.front())))
             return {};
-        auto const evaluator = Evaluator { value, match->arguments };
+        auto const evaluator = Evaluator { context, value, match->arguments };
         auto const maker = ShapeMaker { context, evaluator };
         auto const refused = [](Miss miss) {
             return View { .refusal =
@@ -1183,7 +1182,7 @@ namespace
                 return std::format("{}\nthe value cannot be read", result);
             if (rule.variants.empty())
                 return std::format("{}\nit has no variants, so that the value is shown as it is", result);
-            auto const evaluator = Evaluator { *_value, choice->match.arguments };
+            auto const evaluator = Evaluator { *_context, *_value, choice->match.arguments };
             for (auto const& variant: rule.variants)
             {
                 auto const verdict = verdictOn(evaluator, rule, variant);
@@ -1218,14 +1217,16 @@ namespace
         }
 
         /// The first thing on a path that leads nowhere; nothing if it leads to a value.
-        [[nodiscard]] static std::optional<std::string> faultOn(Evaluator const& evaluator, Path const& path)
+        /// @param at Gives the value that a path leads to.
+        [[nodiscard]] static std::optional<std::string> faultOn(
+            std::function<Found<TypedValuePtr>(Path const&)> const& at, Path const& path)
         {
             auto way = Path {};
             for (auto const& name: path.names)
             {
                 auto const before = describe(way);
                 way.names.push_back(name);
-                auto const found = evaluator.at(way);
+                auto const found = at(way);
                 if (found.has_value())
                     continue;
                 if (found.error() == Miss::Layout)
@@ -1233,9 +1234,77 @@ namespace
                                                  : std::format("`{}` has no member `{}`", before, name);
                 return std::format("`{}` leads to nothing that can be read", before);
             }
-            if (path.follow == Follow::Yes && !evaluator.at(path).has_value())
+            if (path.follow == Follow::Yes && !at(path).has_value())
                 return std::format("`{}` leads to nothing that can be read", describe(way));
             return std::nullopt;
+        }
+
+        [[nodiscard]] static std::optional<std::string> faultOn(Evaluator const& evaluator, Path const& path)
+        {
+            return faultOn([&](Path const& way) { return evaluator.at(way); }, path);
+        }
+
+        /// The first path within the nodes that leads nowhere.
+        /// @param node The first node.
+        /// @param links The pointers from node to node.
+        [[nodiscard]] static std::optional<std::string> faultIn(TypedValuePtr const& node,
+                                                                NodeKind const& kind,
+                                                                std::span<Path const> links)
+        {
+            auto const from = [](TypedValuePtr const& value) {
+                return [&value](Path const& path) {
+                    return Evaluator::follow(value, path);
+                };
+            };
+            for (auto const& link: links)
+            {
+                if (auto const fault = faultOn(from(node), link))
+                    return std::format("in the nodes, `{}`: {}", node->plainTypeName(), *fault);
+                if (auto const found = Evaluator::follow(node, link);
+                    found.has_value() && !(*found)->isPointer())
+                    return std::format(
+                        "in the nodes, `{}`: `{}` is no pointer", node->plainTypeName(), describe(link));
+            }
+            if (auto const fault = faultOn(from(node), kind.value))
+                return std::format("in the nodes, `{}`: {}", node->plainTypeName(), *fault);
+            auto const element = Evaluator::follow(node, kind.value);
+            for (auto const* const part: { &kind.key, &kind.mapped })
+                if (part->has_value() && element.has_value())
+                    if (auto const fault = faultOn(from(*element), **part))
+                        return std::format("in the elements, `{}`: {}", (*element)->plainTypeName(), *fault);
+            return std::nullopt;
+        }
+
+        /// faultIn() for a list or a tree; nothing for other kinds.
+        [[nodiscard]] std::optional<std::string> faultInNodes(Evaluator const& evaluator,
+                                                              KindRule const& kind)
+        {
+            auto links = std::vector<Path> {};
+            auto const add = [&](std::optional<Path> const& path) {
+                if (path.has_value())
+                    links.push_back(*path);
+            };
+            auto const* const list = std::get_if<ListKind>(&kind);
+            auto const* const tree = std::get_if<TreeKind>(&kind);
+            if (list == nullptr && tree == nullptr)
+                return std::nullopt;
+            if (list != nullptr)
+            {
+                links.push_back(list->next);
+                add(list->previous);
+            }
+            else
+            {
+                links.insert(links.end(), { tree->left, tree->right });
+                add(tree->parent);
+            }
+            auto const& node = list != nullptr ? list->node : tree->node;
+            auto const first = evaluator.pointerAt(list != nullptr ? list->first : tree->root);
+            auto const prototype = _context->prototype(*_value, evaluator.nameWith(node.type));
+            if (prototype == nullptr)
+                return std::format("there is no type `{}`, or it cannot be told which of several is meant",
+                                   evaluator.nameWith(node.type));
+            return faultIn(prototype->at(first.value_or(0)), node, links);
         }
 
         [[nodiscard]] static std::optional<std::string> faultOn(Evaluator const& evaluator,
@@ -1331,15 +1400,6 @@ namespace
             return result;
         }
 
-        /// The name of the nodes' type of a list or a tree.
-        [[nodiscard]] static std::string const* nodeOf(KindRule const& kind)
-        {
-            if (auto const* const list = std::get_if<ListKind>(&kind))
-                return &list->node.type;
-            auto const* const tree = std::get_if<TreeKind>(&kind);
-            return tree != nullptr ? &tree->node.type : nullptr;
-        }
-
         [[nodiscard]] Verdict verdictOn(Evaluator const& evaluator,
                                         Rule const& rule,
                                         VariantRule const& variant)
@@ -1352,12 +1412,6 @@ namespace
                 if (auto fault = faultOn(evaluator, path))
                     return { .text = *std::move(fault),
                              .next = evaluator.at(path).error() == Miss::Layout ? Next::GoOn : Next::Stop };
-            if (auto const* const node = nodeOf(variant.kind))
-                if (auto const name = evaluator.nameWith(*node);
-                    _context->prototype(*_value, name) == nullptr)
-                    return { .text = std::format(
-                                 "there is no type `{}`, or it cannot be told which of several is meant",
-                                 name) };
             auto const& summary = variant.summary.has_value() ? variant.summary : rule.summary;
             if (summary.has_value())
                 for (auto const& piece: summary->pieces)
@@ -1367,7 +1421,8 @@ namespace
                                                          faultOn(evaluator, *path).value_or("")) };
             auto const shape = std::visit(ShapeMaker { *_context, evaluator }, variant.kind);
             if (!shape.has_value() && shape.error() == Miss::Layout)
-                return { .text = "a member, or one of the nodes, is not of the type that the rule needs" };
+                return { .text = faultInNodes(evaluator, variant.kind)
+                                     .value_or("a member is not of the type that the rule needs") };
             auto const valid = evaluator.hold(variant.valid);
             if (valid != true)
                 return { .text = faultOn(evaluator, variant.valid).value_or(""),
@@ -1508,6 +1563,25 @@ std::optional<FormatContext::Choice> FormatContext::ruleFor(std::string_view typ
     return FormatterRules::builtIn().rules().find(typeName).transform([](RuleSet::Match&& match) {
         return Choice { .match = std::move(match), .origin = "the built-in rules" };
     });
+}
+
+bool FormatContext::exists(ITypedValue& holder, Condition const& condition, std::string const& pattern)
+{
+    auto const type = holder.typeKey();
+    if (!type.has_value())
+        return false;
+    auto const key = std::pair { *type, &condition };
+    if (auto const known = _exists.find(key); known != _exists.end())
+        return known->second;
+    auto const wanted = TypePattern::parse(pattern);
+    auto const isThere =
+        wanted.has_value()
+        && std::ranges::any_of(holder.instancesOf(wanted->key()),
+                               [&](std::string const& name) { return wanted->match(name).has_value(); });
+    if (_exists.size() == MostPrototypes)
+        _exists.clear();
+    _exists.emplace(key, isThere);
+    return isThere;
 }
 
 TypedValuePtr FormatContext::prototype(ITypedValue& holder, std::string const& name)

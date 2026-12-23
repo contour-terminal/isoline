@@ -299,11 +299,11 @@
       "variants": [{ "adapter": { "member": "__ptr_" } }]
     },
     {
-      "comment": "Whether the object still lives stands in the control block, whose type is only declared. So the text shows no value of it: it may be gone.",
+      "comment": "Whether the object still lives stands in the control block, whose type is only declared. So the text shows no value of it, and it cannot be changed: it may be gone.",
       "type": "std::weak_ptr<*>",
       "variants": [
         { "when": "__ptr_ == 0", "choice": { "text": "null" } },
-        { "summary": "may have expired", "adapter": { "member": "__ptr_" } }
+        { "summary": "may have expired", "readOnly": true, "adapter": { "member": "__ptr_" } }
       ]
     },
     {
