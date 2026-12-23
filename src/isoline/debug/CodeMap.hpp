@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -59,6 +60,18 @@ class CodeMap
     [[nodiscard]] std::expected<CodeLocation, BreakpointError> locationOf(
         uint32_t function, uint32_t instruction) const noexcept;
 
+    /// The function whose body holds a byte. A body begins with the function's declared locals, as DWARF
+    /// counts it (DW_AT_low_pc), so not every byte of it belongs to an instruction. The size written before a
+    /// body is in none; of one written in more bytes than it needs, the bytes too many count as the body's.
+    /// @param offset The byte's module offset.
+    /// @return The function's index, the imported functions first; nothing for a byte in no body.
+    [[nodiscard]] std::optional<uint32_t> functionAt(uint32_t offset) const noexcept;
+
+    /// The bytes of a function's body, those that functionAt() gives the function for.
+    /// @param function The function's index, the imported functions first.
+    /// @return Their module offsets; NoSuchFunction or ImportedFunction.
+    [[nodiscard]] std::expected<OffsetRange, BreakpointError> bodyOf(uint32_t function) const noexcept;
+
     /// Where the code section's contents begin, which the code offsets of DWARF count from.
     /// @return The module offset; 0 for a module without a code section.
     [[nodiscard]] uint32_t codeSectionOffset() const noexcept;
@@ -85,6 +98,10 @@ class CodeMap
     /// @param instruction The instruction, by its index in Function::body.
     /// @return Its location.
     [[nodiscard]] CodeLocation locationAt(uint32_t codeIndex, uint32_t instruction) const noexcept;
+
+    /// The bytes of a body, as bodyOf() gives them, by the function's index in the code section, which has
+    /// it.
+    [[nodiscard]] OffsetRange bodyAt(uint32_t codeIndex) const noexcept;
 
     std::shared_ptr<binary::Module const> _module;    ///< The module, its instruction offsets recorded.
     std::shared_ptr<runtime::ModuleCode const> _code; ///< Its debug code, whose stops ordinalOf() checks.
