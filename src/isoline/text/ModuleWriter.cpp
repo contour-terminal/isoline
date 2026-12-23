@@ -783,6 +783,8 @@ namespace
                 return;
             for (auto const& clause: binary::catchClausesOf(*function, instruction))
             {
+                if (isStopped())
+                    return;
                 auto const row = std::ranges::find(CatchKeywords, clause.kind, &CatchKeyword::kind);
                 put(std::format(" ({}", row->keyword));
                 if (binary::catchesByTag(clause.kind))
@@ -868,7 +870,11 @@ namespace
                         putNumber(0);
                     else
                         for (auto const target: binary::labelsOf(*function, instruction))
+                        {
+                            if (isStopped())
+                                break;
                             putNumber(target);
+                        }
                     return;
                 case ImmediateKind::CallIndirect:
                     putNumber(instruction.b);
@@ -879,6 +885,8 @@ namespace
                     if (function != nullptr)
                         for (auto const& type: binary::selectTypesOf(*function, instruction))
                         {
+                            if (isStopped())
+                                break;
                             put(' ');
                             putValueType(type);
                         }

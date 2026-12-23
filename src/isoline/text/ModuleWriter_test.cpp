@@ -1278,3 +1278,26 @@ TEST_CASE("InstructionText.isCappedByTheOutputLimit")
     CHECK(printer.textOf(0, 1) == "end");
     CHECK(instructionText(module, 0, 0) == std::format("block ${}", name));
 }
+
+TEST_CASE("InstructionText.refusesAHugeTableAtTheOutputLimit")
+{
+    // A br_table, a typed select and catch clauses of many entries each: formatting ends at the limit.
+    constexpr auto Count = std::size_t { 10'000 };
+    auto targets = std::string {};
+    auto types = std::string {};
+    auto clauses = std::string {};
+    for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, Count))
+    {
+        targets += " 0";
+        types += " i32";
+        clauses += " (catch_all 0)";
+    }
+    auto const module = decodedText(
+        std::format("(module (func br_table{} select (result{}) try_table{} end))", targets, types, clauses));
+    auto const printer = InstructionPrinter { module, WriterOptions { .maxTextBytes = 64 } };
+    for (auto const instruction: { 0U, 1U, 2U })
+    {
+        CAPTURE(instruction);
+        CHECK(printer.textOf(0, instruction) == std::unexpected { InstructionTextError::TextTooLarge });
+    }
+}
