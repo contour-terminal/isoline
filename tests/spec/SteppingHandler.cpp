@@ -313,6 +313,7 @@ void SteppingReport::add(StopCounts const& counts,
 {
     auto const lock = std::scoped_lock { _mutex };
     _counts.instructions += counts.instructions;
+    _counts.entries += counts.entries;
     _counts.throws += counts.throws;
     _counts.traps += counts.traps;
     _read += read;
@@ -348,6 +349,8 @@ debug::Resume SteppingHandler::onStop(PausedGuest& guest)
     ++(isTrap ? _counts.traps : _counts.instructions);
     if (guest.reason() == debug::StopReason::Throw)
         ++_counts.throws;
+    if (guest.reason() == debug::StopReason::Entry && planted != PlantedFault::LostEntry)
+        ++_counts.entries;
     return { .kind = Onwards };
 }
 

@@ -551,9 +551,14 @@ add_test(NAME spec.debug.misses-no-plant
                  ${specDebugCompare} --debug-plant 1000000000)
 set_tests_properties(spec.debug.misses-no-plant PROPERTIES
                      PASS_REGULAR_EXPRESSION "the state planted at stop 1000000000 was not found")
-# So does a step run whose debugger lost a stop, showed a wrong value or gave a wrong reason.
-set(specDebugFaults lost value reason)
-set(specDebugFault_lost "the debugger reports [0-9]+ stops, [0-9]+ throws, [0-9]+ traps, but the engine has")
+# So does a step run whose debugger lost a stop, took an entry for a step, showed a wrong value or gave a wrong reason.
+set(specDebugFaults lost entry value reason)
+set(specDebugFaultStop_lost 100)
+set(specDebugFaultStop_entry 0)
+set(specDebugFaultStop_value 100)
+set(specDebugFaultStop_reason 100)
+set(specDebugFault_lost "the debugger reports [0-9]+ stops, [0-9]+ entries, [0-9]+ throws, [0-9]+ traps, but the engine has")
+set(specDebugFault_entry "${specDebugFault_lost}")
 set(specDebugFault_value "does not hold: stop 100: (local|operand) 0 of frame 0")
 set(specDebugFault_reason "does not hold: stop 100: a throw is reported where there is none")
 set(specDebugFaultTests)
@@ -562,13 +567,23 @@ foreach(fault IN LISTS specDebugFaults)
         add_test(NAME spec.debug.step-${check}-${fault}
                  COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0
                          --features "${specFeatures_wasm3}" --engine interpreter --debug-code emitted --debug step
-                         --debug-plant ${fault}:100)
+                         --debug-plant ${fault}:${specDebugFaultStop_${fault}})
         list(APPEND specDebugFaultTests spec.debug.step-${check}-${fault})
     endforeach()
     set_tests_properties(spec.debug.step-finds-${fault} PROPERTIES PASS_REGULAR_EXPRESSION "${specDebugFault_${fault}}")
     set_tests_properties(spec.debug.step-fails-over-${fault} PROPERTIES WILL_FAIL TRUE)
 endforeach()
 set_tests_properties(${specDebugFaultTests} PROPERTIES LABELS "spec;interpreter" TIMEOUT ${isolineSpecTestTimeout})
+# A sample that reads no stop of a script that has some fails: this one's first is past the script's end.
+foreach(run IN ITEMS compare step)
+    add_test(NAME spec.debug.${run}-reads-something
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0
+                     --features "${specFeatures_wasm3}" --engine interpreter --debug-code emitted --debug ${run}
+                     --debug-sample 1000000000)
+    set_tests_properties(spec.debug.${run}-reads-something PROPERTIES
+                         PASS_REGULAR_EXPRESSION "the sample read none of [1-9][0-9]* stops"
+                         LABELS "spec;interpreter" TIMEOUT ${isolineSpecTestTimeout})
+endforeach()
 # A sampled run says which bound ended the reading of every stop.
 add_test(NAME spec.debug.names-the-bound
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/fac" 0 --features "${specFeatures_wasm3}"

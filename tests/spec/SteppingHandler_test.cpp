@@ -75,6 +75,9 @@ TEST_CASE("SteppingHandler.findsWhatIsPlanted")
     constexpr auto Stop = uint64_t { 40 };
     auto const [fewer, unseen] = handlerWith(SteppingPlant { .fault = PlantedFault::LostStop, .stop = Stop });
     CHECK(unseen == std::nullopt);
+    CHECK(counts.entries > 1);
+    auto const entered = handlerWith(SteppingPlant { .fault = PlantedFault::LostEntry, .stop = 0 }).first;
+    CHECK(entered.entries == counts.entries - 1);
     CHECK(fewer.instructions == counts.instructions - 1);
     auto const value = handlerWith(SteppingPlant { .fault = PlantedFault::WrongValue, .stop = Stop }).second;
     REQUIRE(value.has_value());

@@ -17,6 +17,7 @@ namespace isoline::spectest
 struct StopCounts
 {
     uint64_t instructions = 0; ///< Before an instruction, throws among them.
+    uint64_t entries = 0;      ///< Before an outermost call's first instruction, unless that one throws.
     uint64_t throws = 0;       ///< Before an instruction that throws an exception.
     uint64_t traps = 0;        ///< At a trap.
 
@@ -35,10 +36,14 @@ class StopCounter final: public IStopObserver
                  uint32_t /*depth*/) override
     {
         ++_counts.instructions;
+        // As a debugger names the stop: a throw goes before an entry.
         if (invocation.thrownTag())
             ++_counts.throws;
+        else if (_enters)
+            ++_counts.entries;
+        _enters = false;
     }
-    void ended(runtime::IDebuggedInvocation const& /*invocation*/) noexcept override {}
+    void ended(runtime::IDebuggedInvocation const& /*invocation*/) noexcept override { _enters = true; }
     void trapped() noexcept override { ++_counts.traps; }
 
     /// The counts so far.
@@ -46,12 +51,14 @@ class StopCounter final: public IStopObserver
 
   private:
     StopCounts _counts;
+    bool _enters = true; ///< Whether the next stop is an outermost call's first.
 };
 
 /// What a test falsifies in what a SteppingHandler sees, to show that it is found.
 enum class PlantedFault : uint8_t
 {
     LostStop,    ///< The stop is not counted, as if the debugger had not reported it.
+    LostEntry,   ///< The stop, an entry, is taken for a step.
     WrongValue,  ///< A value shown there is not the engine's.
     WrongReason, ///< The stop is taken for a throw where it is none, or the other way round.
 };

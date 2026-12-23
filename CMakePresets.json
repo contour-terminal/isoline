@@ -491,10 +491,10 @@
             "name": "clang-tsan",
             "inherits": "isoline-test-base",
             "configurePreset": "clang-tsan",
-            "description": "Every test but the perf label's and the guardpages label's: sanitizer jobs do not run guard mode",
+            "description": "Every test but the perf label's, the debug-nightly label's, which the nightly differential run selects, and the guardpages label's: sanitizer jobs do not run guard mode",
             "filter": {
                 "exclude": {
-                    "label": "perf|large|guardpages"
+                    "label": "perf|large|guardpages|debug-nightly"
                 }
             }
         },
