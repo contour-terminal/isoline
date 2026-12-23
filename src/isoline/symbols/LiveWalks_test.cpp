@@ -2,9 +2,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -66,6 +68,51 @@ template <typename Next>
     return seen;
 }
 
+/// The functions of some stops, each once, in the order they are come to.
+[[nodiscard]] std::string functionsOf(auto&& stops)
+{
+    auto functions = std::vector<std::string> {};
+    for (Seen const& each: stops)
+        if (!std::ranges::contains(functions, each.function))
+            functions.push_back(each.function);
+    auto text = std::string {};
+    for (auto const& each: functions)
+        text += (text.empty() ? "" : " ") + each;
+    return text;
+}
+
+/// What functionsOf() gives for steps into everything that run() does, by the source of a guest.
+struct Entered
+{
+    std::string_view source;
+    std::string_view functions;
+};
+
+constexpr auto EnteredFunctions = std::to_array<Entered>({
+    { "blocks", "run inABlock first second inARow put inALoop behindCalls nothing" },
+    { "computed",
+      "run scaled scaledMore widenedHalf shiftedSign shiftedTwice largeQuotient smallQuotient oddRemainder "
+      "inBounds beyond signedQuotient signedRemainder signedLess unsignedLess wideSignedQuotient "
+      "wideSignedRemainder wideSignedLess wideUnsignedLess wideShift wideProduct" },
+    { "inlined", "run outer middle innermost looped pieces partial templates scaled twoCalls constant" },
+    { "linked", "run larger otherSource sameName countCall" },
+    { "loops", "run reset unrolled split collatz sorted peeled leaving copied put parted doubled" },
+    { "scalars",
+      "run integers floats pointers shadowed structures tripleFrom sumOf mixed counted summed changeable" },
+    { "shapes",
+      "run structures Point Duck Animal Swimmer Walker length weighted noise ~Duck ~Walker ~Swimmer ~Animal "
+      "fields indirections add wideIntegers calls tripleFrom Built sumOf total twice" },
+    { "stack", "run nested callsOut inTheGuest calledBack grows divides throws" },
+});
+
+/// Its row for a guest; empty for one that has none.
+[[nodiscard]] std::string_view functionsEntered(std::string_view guest)
+{
+    auto const found =
+        std::ranges::find(EnteredFunctions, guest.substr(0, guest.find('-')), &Entered::source);
+    return found == EnteredFunctions.end() ? std::string_view {} : found->functions;
+}
+
 /// The guests without the one whose steps lead through a hundred thousand lines of the library.
 [[nodiscard]] std::vector<std::string> walkedGuests()
 {
@@ -109,7 +156,8 @@ TEST_CASE("LiveWalks.intoEveryCall")
                 CHECK(each.line != 0);
                 CHECK_FALSE(each.function.starts_with("_Z"));
             }
-            // As many calls were entered as functions returned.
+            CHECK(functionsOf(seen) == functionsEntered(guest));
+            // It ends in run(), where it began.
             CHECK(seen.front().depth == 1);
             CHECK(seen.back().depth == 1);
             CHECK(seen.back().line >= seen.front().line);
@@ -135,6 +183,13 @@ TEST_CASE("LiveWalks.inAndOutAgain")
                     CHECK(each.depth == depth - 1);
                 depth = each.depth;
             }
+            // It comes into the same functions that run() calls as going into everything does.
+            auto const calledByRun = [](std::vector<Seen> const& stops) {
+                return functionsOf(stops
+                                   | std::views::filter([](Seen const& each) { return each.depth == 2; }));
+            };
+            CHECK(calledByRun(seen)
+                  == calledByRun(walkThrough(guest, [](auto const&) { return ResumeKind::StepIn; })));
         }
 }
 

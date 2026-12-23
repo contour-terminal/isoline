@@ -15,6 +15,7 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
@@ -55,6 +56,9 @@ class LiveGuest final: public debug::IDebugHandler
     /// @param text What the line has in it.
     void breakAtLineWith(std::string_view source, std::string_view text);
 
+    /// The lines that breakAt() set breakpoints for at a place.
+    [[nodiscard]] std::vector<SourcePosition> linesAt(debug::CodeLocation const& where) const;
+
     /// Calls an export of the guest, of numbers of 32 bits.
     /// @param name The export (REQUIRE: there is one).
     /// @param arguments Its arguments.
@@ -86,7 +90,8 @@ class LiveGuest final: public debug::IDebugHandler
     debug::Debugger _debugger;
     api::HeapMemoryAllocator _allocator;
     std::unique_ptr<api::Store> _store;
-    std::unique_ptr<api::Instance> _instance; ///< Null before the first call.
+    std::vector<BreakpointPlace> _breakpoints; ///< What breakAt() set.
+    std::unique_ptr<api::Instance> _instance;  ///< Null before the first call.
 };
 
 } // namespace isoline::symbols::testing

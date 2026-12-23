@@ -116,18 +116,55 @@ void checkStack(std::span<LogicalFrame const> shown)
     CHECK(called == "run");
 }
 
-/// The comments that a value was compared with, by their files and lines.
-using Compared = std::set<std::pair<std::string, uint32_t>>;
+/// The arguments and locals of a source that no comment tells anything about where a stop shows them, or that
+/// have their comment below.
+struct Unstated
+{
+    std::string_view source;
+    std::string_view variables; ///< `function.variable`, sorted.
+};
+
+constexpr auto UnstatedVariables = std::to_array<Unstated>({
+    { "inlined",
+      "looped.index middle.shifted middle.value pieces.left pieces.right templates.narrow twoCalls.both" },
+    { "linked", "run.counted run.there run.total" },
+    { "loops",
+      "collatz.number collatz.turns copied.count put.value split.choice split.count split.index split.sum "
+      "split.values unrolled.count unrolled.index unrolled.sum unrolled.values" },
+    { "scalars", "run.added run.failure run.total shadowed.late summed.step" },
+    { "shapes",
+      "Built.this calls.built indirections.member indirections.method length.this noise.this run.failure "
+      "run.result total.this weighted.point" },
+    { "stack",
+      "calledBack.value callsOut.result callsOut.value divides.dividend divides.divisor grows.fresh "
+      "grows.pages nested.below nested.depth nested.own" },
+});
+
+/// Its row for a guest; empty for one that has none.
+[[nodiscard]] std::string_view unstatedOf(std::string_view guest)
+{
+    auto const found =
+        std::ranges::find(UnstatedVariables, guest.substr(0, guest.find('-')), &Unstated::source);
+    return found == UnstatedVariables.end() ? std::string_view {} : found->variables;
+}
+
+/// What was looked at in a run of a guest.
+struct Seen
+{
+    std::set<std::pair<std::string, uint32_t>> compared {}; ///< The comments, by their files and lines.
+    /// The arguments and locals that no comment tells anything about, `function.variable`.
+    std::set<std::string> unstated {};
+};
 
 /// Checks the variables of a frame against what is stated where it stands.
-/// @param compared Receives the comments that say so.
+/// @param run Receives what was compared, and what was not.
 /// @param addresses Receives the texts of the addresses, each with the name of what is there.
 void checkVariables(LiveGuest& live,
                     PausedGuestStack& physical,
                     LogicalFrame const& frame,
                     Comments const& comments,
                     std::string_view stop,
-                    Compared& compared,
+                    Seen& run,
                     std::vector<std::pair<std::string, std::string>>& addresses)
 {
     if (!frame.position.has_value())
@@ -156,12 +193,16 @@ void checkVariables(LiveGuest& live,
             CHECK_FALSE(variable.text().empty());
             CHECK_FALSE(variable.typeName().empty());
             if (index >= all.size())
+            {
+                if (scope.kind != ScopeKind::Statics)
+                    run.unstated.insert(std::format("{}.{}", simpleName(frame.function), name));
                 continue;
+            }
             // What a line declares has its value behind it.
             if (scope.kind == ScopeKind::Locals && all[index].codeLine == line
                 && all[index].value.text != "not available")
                 continue;
-            compared.emplace(frame.position->path, all[index].line);
+            run.compared.emplace(frame.position->path, all[index].line);
             auto const difference = differenceOf(variable, all[index].value, addresses);
             CAPTURE(difference);
             if (std::ranges::contains(OnOperandStack, std::pair { stop, std::string_view { name } }))
@@ -211,18 +252,17 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             }
         }
         auto met = std::set<std::string> {};
-        auto compared = Compared {};
+        auto run = Seen {};
         live.onStopped = [&](debug::PausedGuest& paused) {
-            auto lines = std::vector<SourcePosition> {};
-            for (auto const& each: stops)
-                lines.push_back(each.first);
+            auto const lines = live.linesAt(paused.frames().front().location);
             CHECK_FALSE(client.stopped(paused, lines).has_value());
             auto const& front = client.shown().front();
             auto const where = front.position.value_or(SourcePosition {});
             auto const stop = stops.find(where);
             CAPTURE(front.function, where.path, where.line);
-            // Nothing may be thrown here.
+            // Nothing may be thrown here. The line is one that the breakpoint here was set for.
             CHECK(stop != stops.end());
+            CHECK(std::ranges::contains(lines, where.line, &SourcePosition::line));
             if (stop == stops.end() || !met.insert(stop->second).second)
                 return debug::Resume {};
             CAPTURE(stop->second);
@@ -231,7 +271,7 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             auto addresses = std::vector<std::pair<std::string, std::string>> {};
             if (hasValues)
                 for (auto const& frame: client.shown())
-                    checkVariables(live, physical, frame, comments, stop->second, compared, addresses);
+                    checkVariables(live, physical, frame, comments, stop->second, run, addresses);
             // One name has one address, and no two have the same.
             auto byName = std::map<std::string, std::string> {};
             auto byAddress = std::map<std::string, std::string> {};
@@ -245,12 +285,17 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
         };
         CHECK(live.run() > 0);
         CHECK(met.size() == stops.size());
+        // Nor was a variable, but for those known to have no comment.
+        auto unstated = std::string {};
+        for (auto const& each: run.unstated)
+            unstated += (unstated.empty() ? "" : " ") + each;
+        CHECK(unstated == unstatedOf(guest.name));
         // No comment was passed over.
         for (auto const& [path, own]: comments)
             for (auto const& stated: own.variables())
             {
                 CAPTURE(path, stated.line, stated.name);
-                CHECK((!hasValues || compared.contains({ path, stated.line })));
+                CHECK((!hasValues || run.compared.contains({ path, stated.line })));
             }
     }
 }
