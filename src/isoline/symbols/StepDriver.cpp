@@ -2,6 +2,7 @@
 #include <isoline/symbols/StepDriver.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -118,7 +119,14 @@ std::optional<StepPlan> StepDriver::planBehind(Step& step,
         && (code.source == nullptr || !code.source->positionOf(*code.where).has_value()))
         return std::nullopt;
     if (code.source != nullptr)
-        return code.source->finishStep(*code.where, step.kind);
+    {
+        auto plan = code.source->finishStep(*code.where, step.kind);
+        // To go on in all of a function says that nothing of it is to show: as good as no source.
+        if (plan.has_value() && plan->kind == ResumeKind::StepIn
+            && std::ranges::equal(plan->within, std::array { program.innermostBody() }))
+            step.passed = Passed::ForeignCode;
+        return plan;
+    }
     if (step.kind != ResumeKind::StepIn)
         return std::nullopt;
     step.passed = Passed::ForeignCode;
