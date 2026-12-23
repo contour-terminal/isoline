@@ -50,6 +50,8 @@ constexpr auto LocalB = uint32_t { 1 };
 class Client final: public debug::IDebugHandler
 {
   public:
+    /// No exception may leave it. The output of this one throws where it cannot be written; a debugger that
+    /// must outlive that catches it here.
     [[nodiscard]] debug::Resume onStop(debug::PausedGuest& guest) override
     {
         auto const resume = answer(guest);
@@ -73,13 +75,22 @@ class Client final: public debug::IDebugHandler
         }
     }
 
+    /// The function the guest stands in. At a trap there may be none left, or a host function's.
+    /// @return Its frame; null where it is not one of the guest's.
+    [[nodiscard]] static debug::FrameInfo const* newestFrame(debug::PausedGuest const& guest)
+    {
+        auto const frames = guest.frames();
+        return frames.empty() || frames.front().kind == debug::FrameKind::Host ? nullptr : &frames.front();
+    }
+
     /// Shows the newest frame's locals, and steps over the call the guest is before.
     [[nodiscard]] static Answer atBreakpoint(debug::PausedGuest& guest)
     {
+        auto const* const frame = newestFrame(guest);
         auto const locals = guest.locals(0);
-        if (!locals)
+        if (frame == nullptr || !locals)
             return std::unexpected { "no locals" };
-        std::println("breakpoint in function {}", guest.frames().front().location.function);
+        std::println("breakpoint in function {}", frame->location.function);
         for (auto const& local: *locals)
             if (auto const* const value = std::get_if<api::Value>(&local))
                 if (auto const* const number = std::get_if<api::I32>(value))
@@ -90,11 +101,14 @@ class Client final: public debug::IDebugHandler
     /// Makes $b 5, and asks the guest itself what the square of that is.
     [[nodiscard]] static Answer afterStep(debug::PausedGuest& guest)
     {
+        auto const* const frame = newestFrame(guest);
+        if (frame == nullptr)
+            return std::unexpected { "no frame" };
         auto const five = api::Value { api::I32 { 5 } };
         if (!guest.setLocal(0, LocalB, five))
             return std::unexpected { "$b was not set" };
 
-        auto const square = guest.function(guest.frames().front().instance, Square); // It is not exported.
+        auto const square = guest.function(frame->instance, Square); // It is not exported.
         if (!square)
             return std::unexpected { "no function $square" };
         auto result = std::array<api::Value, 1> {};
@@ -119,7 +133,7 @@ int main()
     auto debugger = debug::Debugger { client }; // Outlives the store, as its client outlives it.
     auto options = api::StoreOptions {};
     options.debugger = &debugger;
-    options.stackFit = api::StackFit::FitToThisThread; // The first thread of a Windows program has 1 MiB.
+    options.stackFit = api::StackFit::FitToThisThread; // A Windows program's first thread has 1 MiB.
     auto const created = api::Store::create(engine, memory, options);
     if (!created)
         website::fail("cannot make a store");

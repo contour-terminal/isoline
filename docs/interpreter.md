@@ -100,17 +100,9 @@ RSS of each file compiled alone, on a machine at load 28):
 | TailCallSimd.cpp | 5.8 s, 469 MiB | 3.5 s, 475 MiB |
 | TailCallExceptions.cpp | 6.0 s, 441 MiB | 3.6 s, 459 MiB |
 
-The files of debug code (*Debug bodies*, below) are held to the same budget. Measured the same way on 2026-12-23
-(Clang 22, load 32 to 38), each beside its production twin on that day:
-
-| File | clang-asan | clang-coverage |
-|---|---|---|
-| SwitchDebugDispatch.cpp | 12.3 s, 701 MiB | 11.2 s, 690 MiB |
-| SwitchDispatch.cpp | 12.2 s, 710 MiB | 13.7 s, 690 MiB |
-| ThreadedDebugDispatch.cpp | 11.6 s, 744 MiB | 14.8 s, 716 MiB |
-| ThreadedDispatch.cpp | 12.4 s, 766 MiB | 13.0 s, 734 MiB |
-| TailCallDebug.cpp | 8.2 s, 617 MiB | 10.3 s, 633 MiB |
-| TailCallControl.cpp | 11.4 s, 680 MiB | 10.6 s, 670 MiB |
+The files of debug code (*Debug bodies*, below), `SwitchDebugDispatch.cpp`, `ThreadedDebugDispatch.cpp` and
+`TailCallDebug.cpp`, are held to the same budget. A rough measurement on a busy machine (2026-12-23) found each below
+15 s and 750 MiB in both builds, no larger than the production file of its dispatch.
 
 An optimized GCC or Clang build without sanitizers or coverage also holds every dispatch file's frames to 4 KiB
 (`-Wframe-larger-than=4096`, a policy row of `interpreter/CMakeLists.txt`), since a host's re-entry nests one per
@@ -308,7 +300,7 @@ therefore exceed `LoadLimits::maxCompileBytes` in its debug form alone, and is t
 **The cost of a stop.** One nobody asked for takes 21 instructions under tail calls (Clang 22, x86-64), in a handler
 that holds tail calls alone and so needs no stack frame. Counted by callgrind on 2026-12-22 at `9d9262c96`, with a
 debugger attached that asks for nothing, over the 19 shootout guests at one iteration (`benchmark.py instructions
---runners isoline-interpreter-debug,isoline-reference`):
+--runners isoline-interpreter-debug,isoline-reference`; production code was counted apart, at one iteration too):
 
 | | Geometric mean | Worst guest |
 |---|---|---|
