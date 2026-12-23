@@ -1025,7 +1025,8 @@ std::expected<void, CallError> Store::callThrough(Function const& function,
 
 std::expected<void, CallError> Store::callWithObjects(Function const& function,
                                                       std::span<Value const> args,
-                                                      std::span<Value> results) noexcept
+                                                      std::span<Value> results,
+                                                      GivenExceptions exceptions) noexcept
 {
     // The host holds handles (D9): an object among the arguments is resolved once a paused collection is
     // complete, as the entry would complete it, so that no collection runs between the resolution and the
@@ -1049,24 +1050,45 @@ std::expected<void, CallError> Store::callWithObjects(Function const& function,
     }
     auto const invoked = runtime::invokeChecked(_runtime, *_executor, function.address(), entryArgs, results);
     if (!invoked.outcome)
-        return std::unexpected { failedCall(invoked) };
-    return holdResults(results, invoked.refusedGrowth);
+        return std::unexpected { failedCall(invoked, exceptions) };
+    return holdResults(results, invoked.refusedGrowth, exceptions);
+}
+
+std::expected<void, CallError> Store::callForDebugger([[maybe_unused]] DebuggerKey key,
+                                                      Function const& function,
+                                                      std::span<Value const> args,
+                                                      std::span<Value> results) noexcept
+{
+    if (!function.isOf(*_id))
+        return std::unexpected { CallError { .detail = ForeignHandle {}, .refusedGrowth = {} } };
+    auto const exception = std::ranges::find_if(args, [](Value const& value) {
+        auto const* const reference = std::get_if<Ref>(&value);
+        return reference != nullptr && reference->kind == RefKind::Exn;
+    });
+    if (exception != args.end())
+        return std::unexpected { CallError {
+            .detail = ValueMismatch { .kind = MismatchKind::ForeignReference,
+                                      .index = static_cast<uint32_t>(exception - args.begin()) },
+            .refusedGrowth = {} } };
+    return callWithObjects(function, args, results, GivenExceptions::Lent);
 }
 
 std::expected<void, CallError> Store::holdResults(std::span<Value> results,
-                                                  GrowthRecord const& refusedGrowth) noexcept
+                                                  GrowthRecord const& refusedGrowth,
+                                                  GivenExceptions exceptions) noexcept
 {
     // The embedder holds them now: an exnref among them must survive later sweeps, and an object is its
     // handle in the innermost RootScope.
-    for (auto const& value: results)
-        _runtime.markEscaped(value);
+    if (exceptions == GivenExceptions::Escaped)
+        for (auto const& value: results)
+            _runtime.markEscaped(value);
     if (_runtime.hasObjectTypes() && !toHandles(results))
         return std::unexpected { CallError { .detail = Trap { TrapCode::AllocationLimitExceeded },
                                              .refusedGrowth = refusedGrowth } };
     return {};
 }
 
-CallError Store::failedCall(runtime::InvocationResult const& invoked) noexcept
+CallError Store::failedCall(runtime::InvocationResult const& invoked, GivenExceptions exceptions) noexcept
 {
     // A refused call ran nothing: what is wrong with it is the mismatch its checks found. A Function
     // names a function its store holds, so the refusal always names one.
@@ -1076,7 +1098,7 @@ CallError Store::failedCall(runtime::InvocationResult const& invoked) noexcept
         ISOLINE_INVARIANT(failure.mismatch.has_value());
         return CallError { .detail = *failure.mismatch, .refusedGrowth = invoked.refusedGrowth };
     }
-    return callError(invoked.outcome.error(), invoked.refusedGrowth);
+    return callError(invoked.outcome.error(), invoked.refusedGrowth, exceptions);
 }
 
 execution::TypedTarget const* Store::typedTarget(Function const& function)
@@ -1232,18 +1254,21 @@ Memory Store::memoryHandle(MemAddr address) const noexcept
     return Memory { handleLink(), address, _runtime.memory(address).type.sharing };
 }
 
-CallError Store::callError(Abrupt const& abrupt, GrowthRecord const& refusedGrowth) noexcept
+CallError Store::callError(Abrupt const& abrupt,
+                           GrowthRecord const& refusedGrowth,
+                           GivenExceptions exceptions) noexcept
 {
     auto detail =
         std::visit(core::Overloaded {
                        [](Trap const& trap) { return CallError::Detail { trap }; },
                        [](HostFailure const& failure) { return CallError::Detail { failure }; },
-                       [this](Thrown const& thrown) {
+                       [this, exceptions](Thrown const& thrown) {
                            // A copy, so the slot stays reclaimable; what it refers to escapes,
                            // an object as its handle in the innermost RootScope (D9).
                            auto const& exception = _runtime.exception(thrown.exception);
-                           for (auto const& value: exception.payload)
-                               _runtime.markEscaped(value);
+                           if (exceptions == GivenExceptions::Escaped)
+                               for (auto const& value: exception.payload)
+                                   _runtime.markEscaped(value);
                            auto payload = exception.payload;
                            if (!toHandles(payload))
                                return CallError::Detail { Trap { TrapCode::AllocationLimitExceeded } };

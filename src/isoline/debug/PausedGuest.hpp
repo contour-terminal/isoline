@@ -9,6 +9,8 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/api/CallError.hpp>
+#include <isoline/api/Extern.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/runtime/Abrupt.hpp>
@@ -61,8 +63,9 @@ enum class StopReason : uint8_t
     /// limit met as it returns, that one is taken for the first and not reported: the call may end with
     /// another trap than the last reported. Nor is a trap reported that refuses a call before its first
     /// frame, for want of steps or stack or by an interrupt: there is no guest to show.
-    /// ResumeKind::Terminate's is not reported; an interrupt's and an exhausted limit's are, in which case
-    /// what the handler calls in the guest may trap at once.
+    /// ResumeKind::Terminate's is not reported; an interrupt's and an exhausted limit's are. The
+    /// guest can be called there too (PausedGuest::call()), also where its steps are used up; once it was
+    /// interrupted, or its stack is, such a call traps as well.
     ///
     /// Where the function that trapped was tail-calling, its frame is gone, and the newest left stands at the
     /// call it was made by; likewise where an interrupt ends the guest as an exception unwinds its frames.
@@ -177,7 +180,7 @@ enum class DebugError : uint8_t
     NoSuchFrame,    ///< The call stack has no such frame, or it is a host function's, which has no values.
     NoSuchLocal,    ///< The frame's function has no such local.
     NoSuchInstance, ///< The store has no such instance.
-    NoSuchEntity,   ///< The instance has no such global, table or memory.
+    NoSuchEntity,   ///< The instance has no such function, global, table or memory.
     /// The value is not of the type of what it was to be written to, or the reference names no struct or
     /// array, as the read needs one.
     TypeMismatch,
@@ -195,6 +198,14 @@ enum class DebugError : uint8_t
     /// The guest has none to show here: the operands of an instruction that trapped, or an exception where it
     /// is not at a StopReason::Throw.
     NotOffered,
+};
+
+/// How long a call of the paused guest may run (PausedGuest::call()).
+struct StepBudget
+{
+    /// The steps it may take, as StoreLimits::maxSteps counts them, which is also the most it gets. None ends
+    /// it before its first instruction.
+    uint64_t steps = 0;
 };
 
 /// The guest while it is paused, as a debugger's client sees it.
@@ -373,14 +384,60 @@ class PausedGuest
     /// @return Its value; refused as arrayLength() refuses, OutOfBounds past its elements, or HostRootLimit.
     [[nodiscard]] std::expected<DebugValue, DebugError> arrayElement(api::Ref const& array, uint32_t at);
 
+    /// A function, exported or not, to call().
+    /// @param instance The instance.
+    /// @param index The function, by its index in the instance's module, the imported ones first.
+    /// @return It; NoSuchInstance or NoSuchEntity.
+    [[nodiscard]] std::expected<api::Function, DebugError> function(uint32_t instance, uint32_t index);
+
+    /// Calls a function while the guest is paused, at any stop, to format a value or evaluate an expression.
+    /// It stops nowhere (IDebugHandler::onStop()), and however it ends, the paused guest goes on as answered.
+    ///
+    /// It has a step budget of its own, and the guest's count is afterwards as before. It shares the paused
+    /// guest's other limits: the call depth, the stack, the memory and the GC heap. What it changes, it
+    /// changes for the guest: globals, tables, memories and objects.
+    ///
+    /// So after it, whether it succeeded or not:
+    /// - the frames and their positions are as before, and frames() need not be asked again;
+    /// - a handle of an object is good, and names the same object, whose fields may have changed;
+    /// - every BorrowedException read before is refused;
+    /// - a number read before from a global, a table, a memory or an object, and any view of a memory's bytes
+    ///   the store gave, is to be read again. Locals and operands are still what they were.
+    ///
+    /// Only the thread that runs the guest may call it, within IDebugHandler::onStop().
+    ///
+    /// An object among the results or in an uncaught exception's payload is a handle in the innermost
+    /// api::RootScope, as DebugValue says: a client that evaluates much at one stop opens a scope around each
+    /// call. An exception there is not kept alive: borrow() makes its api::Ref one to look into.
+    /// @param function The function, of this guest's store.
+    /// @param args Its arguments, an object as its handle. An exception is refused.
+    /// @param results Receives its results; one slot per result.
+    /// @param budget How long it may run.
+    /// @return Nothing, or how it failed, as api::Store::call() says. api::UncaughtException has the tag and
+    ///         the payload of an exception nothing in the call caught. Trap{StepLimitExceeded} is the
+    ///         budget's end, Trap{Interrupted} an interrupt, which ends the guest too, at its next poll. A
+    ///         mismatch of MismatchKind::ForeignReference is an argument that is an exception or a released
+    ///         handle.
+    [[nodiscard]] std::expected<void, api::CallError> call(api::Function const& function,
+                                                           std::span<api::Value const> args,
+                                                           std::span<api::Value> results,
+                                                           StepBudget budget);
+
+    /// An exception the last call() gave, among its results or in the payload of the exception it ended with,
+    /// as one to look into by exception().
+    /// @param given The reference it gave.
+    /// @return It, lent; Expired for any other reference, and once the loan ended (BorrowedException).
+    [[nodiscard]] std::expected<BorrowedException, DebugError> borrow(api::Ref const& given) const;
+
     /// The guest's store, for what this does not offer: setting the fields and elements of a GC object
     /// (api::Store::structSet(), arraySet()), new objects to write to the guest, and an api::RootScope around
     /// some of the reading.
     ///
-    /// The client must not call the guest or instantiate a module through it only to look at something: that
-    /// is charged to the paused call's steps, and may end it. Nor should it read the guest's globals and
-    /// tables through it, which keeps every exception they hold alive as long as the store
-    /// (api::Store::globalValue(), tableGet()); global() and tableElement() do not. Fields and elements
+    /// To call the guest, use call(), not the store. A call through the store, or an instantiation, stops
+    /// nowhere either and ends the loans, but its steps are charged to the paused call, which they may end,
+    /// and every exception it returns stays alive as long as the store. Nor should the client read the
+    /// guest's globals and tables through it, which keeps every exception they hold alive as long as the
+    /// store (api::Store::globalValue(), tableGet()); global() and tableElement() do not. Fields and elements
     /// are read by structField() and arrayElement(): the store gives an exception one holds as a plain
     /// api::Ref, which cannot be looked into, and which nothing refuses once it is stale. It must not be
     /// written to an object.
@@ -419,7 +476,7 @@ class PausedGuest
                 std::span<runtime::IDebuggedInvocation* const> invocations,
                 detail::BreakpointTable const& table,
                 api::Store& store,
-                uint64_t const& period) noexcept:
+                uint64_t& period) noexcept:
         _cause { cause },
         _invocations { invocations },
         _table { &table },
@@ -464,8 +521,9 @@ class PausedGuest
     std::span<runtime::IDebuggedInvocation* const> _invocations;
     detail::BreakpointTable const* _table;
     api::Store* _store;
-    uint64_t const* _period;
+    uint64_t* _period;
     mutable std::vector<FrameInfo> _frames; ///< frames(), once asked for; empty before.
+    std::vector<BorrowedException> _given;  ///< The exceptions the last call() gave.
 };
 
 } // namespace isoline::debug

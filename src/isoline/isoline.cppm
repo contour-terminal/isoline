@@ -382,6 +382,7 @@ using isoline::debug::OffsetRange;
 using isoline::debug::PausedGuest;
 using isoline::debug::Resume;
 using isoline::debug::ResumeKind;
+using isoline::debug::StepBudget;
 using isoline::debug::StepDecision;
 using isoline::debug::StepKind;
 using isoline::debug::Stepper;

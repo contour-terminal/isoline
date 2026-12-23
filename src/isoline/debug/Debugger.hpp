@@ -87,9 +87,13 @@ class IDebugHandler
     /// client that talks to its user on another thread waits here for the answer. Meanwhile:
     /// - this thread, and any other while this one waits for it, may read and write @p guest, set and clear
     ///   breakpoints, and request a pause;
-    /// - this thread alone may use the store itself (PausedGuest::store()), as a host function may. A call of
-    ///   the guest through it stops nowhere, whatever breakpoints it meets, but shares the paused call's step
-    ///   budget and its limits, and so may end it.
+    /// - this thread alone may call the guest (PausedGuest::call()), which has a step budget of its own, and
+    ///   use the store itself (PausedGuest::store()), as a host function may.
+    ///
+    /// Guest code that runs meanwhile, however the client started it, stops nowhere and is not reported,
+    /// whatever breakpoints, throws and traps it meets, and leaves a step in progress and a pause requested
+    /// as they are. A call through the store itself rather than PausedGuest::call() is charged to the paused
+    /// call's steps, and so may end it.
     ///
     /// The object handles and exceptions @p guest gave end as this returns (DebugValue).
     ///
