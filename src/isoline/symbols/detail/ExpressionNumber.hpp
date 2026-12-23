@@ -1,29 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <cstdint>
 #include <expected>
 #include <string>
-#include <variant>
 
 #include <isoline/symbols/Expression.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/ExpressionOperators.hpp>
 
 namespace isoline::symbols::detail
 {
 
-/// Where a pointer leads to. It is compared and asked for its truth; there is no arithmetic on it.
-struct Address
-{
-    uint64_t value = 0; ///< The address.
-};
-
-/// A number an expression computes with.
+/// A number an expression computes with. An Address is compared and asked for its truth; there is no
+/// arithmetic on it.
 ///
 /// The types are C's after its promotions, but for the width: every integer has 64 bits. So a `bool` is an
 /// integer to all but `!`, a signed and an unsigned one give an unsigned one, and a float is one as long as
 /// no double is beside it.
-using Number = std::variant<bool, int64_t, uint64_t, float, double, Address>;
+using Number = AnyNumber;
 
 /// Why there is no result. Where it is only the expression knows.
 struct NumberError

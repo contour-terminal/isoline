@@ -203,33 +203,13 @@ namespace
             return {};
         }
 
-        /// The operand of a node that is a `!`.
-        [[nodiscard]] std::optional<NodeIndex> negatedBy(NodeIndex node) const
-        {
-            auto const* const operation = std::get_if<UnaryNode>(&_nodes[node].content);
-            return operation != nullptr && operation->op == Operator::Not
-                       ? std::optional { operation->operand }
-                       : std::nullopt;
-        }
-
-        /// Refuses a `!`, and names both ways to write what may be meant.
+        /// Refuses a `!`.
         [[nodiscard]] Step refuseNot(NodeIndex node) const
         {
-            auto const negated = negatedBy(node);
-            if (!negated)
+            if (!negatedBy(_nodes[node]))
                 return {};
-            // `!!x`, which people write for a truth.
-            if (auto const inner = negatedBy(*negated))
-                return failure(
-                    ExpressionErrorCode::MisplacedNot,
-                    rangeOf(node),
-                    std::format("write {}", inBackquotes(std::format("({} != 0)", textOf(rangeOf(*inner))))));
-            auto const text = textOf(rangeOf(*negated));
-            return failure(ExpressionErrorCode::MisplacedNot,
-                           rangeOf(node),
-                           std::format("write {} for its bits, or {}",
-                                       inBackquotes(std::format("~{}", text)),
-                                       inBackquotes(std::format("({} == 0)", text))));
+            return failure(
+                ExpressionErrorCode::MisplacedNot, rangeOf(node), insteadOfNot(_text, _nodes, node));
         }
 
         /// Refuses what an operator does not work on.

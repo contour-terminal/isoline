@@ -3,6 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -54,11 +56,19 @@ struct BoolNode
     bool isTrue = false; ///< Which of them.
 };
 
+/// How an integer is written.
+enum class IntegerForm : uint8_t
+{
+    Digits,
+    Character, ///< In single quotes, as the keys of a map of characters are.
+};
+
 /// An integer, a character, or one of the words for a null pointer.
 struct IntegerNode
 {
     uint64_t bits = 0;                      ///< The value.
     IntegerSign sign = IntegerSign::Signed; ///< How to read it.
+    IntegerForm form = IntegerForm::Digits; ///< How it is written.
 };
 
 /// How precise a number with a fraction is.
@@ -84,8 +94,8 @@ struct StringNode
 /// A prefix operator and its operand.
 ///
 /// An Operator::Not is refused where it would be a number for certain (OperatorOperands::Numbers). As an
-/// operand of a comparison it is in the tree, and the evaluator must refuse it unless its own operand is a
-/// bool: of an integer it is `x == 0` in C and `~x` in Rust.
+/// operand of a comparison it is in the tree, and the evaluator must refuse it unless what is behind the last
+/// of its `!` is a bool: of an integer `!x` is `x == 0` in C and `~x` in Rust, and `!!x` is `x != 0` and x.
 struct UnaryNode
 {
     Operator op;       ///< One of OperatorForm::Prefix.
@@ -136,5 +146,19 @@ struct ExpressionTree
     std::string text;                  ///< What was read.
     std::vector<ExpressionNode> nodes; ///< The nodes, never none.
 };
+
+/// The operand of a node that is an Operator::Not.
+/// @param node The node.
+/// @return Its operand; nothing for any other node.
+[[nodiscard]] std::optional<NodeIndex> negatedBy(ExpressionNode const& node);
+
+/// What to write for a `!x` that is refused, MisplacedNot's detail.
+/// @param text The expression's text.
+/// @param nodes Its nodes, or those read so far.
+/// @param negation The `!x`.
+/// @return Both ways to write what may be meant.
+[[nodiscard]] std::string insteadOfNot(std::string_view text,
+                                       std::span<ExpressionNode const> nodes,
+                                       NodeIndex negation);
 
 } // namespace isoline::symbols::detail

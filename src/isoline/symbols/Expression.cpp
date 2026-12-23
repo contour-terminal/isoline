@@ -6,10 +6,12 @@
 #include <expected>
 #include <format>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 
+#include <isoline/symbols/detail/ExpressionEvaluator.hpp>
 #include <isoline/symbols/detail/ExpressionParser.hpp>
 #include <isoline/symbols/detail/ExpressionTree.hpp>
 
@@ -30,6 +32,23 @@ std::string describe(ExpressionError const& error, std::string_view text)
     return words;
 }
 
+ExpressionResult::ExpressionResult(std::optional<Value> value,
+                                   std::string text,
+                                   std::optional<bool> truth,
+                                   std::string doubt):
+    _value { std::move(value) }, _text { std::move(text) }, _truth { truth }, _doubt { std::move(doubt) }
+{
+}
+
+std::expected<bool, std::string> ExpressionResult::holds() const
+{
+    if (!_doubt.empty())
+        return std::unexpected { _doubt };
+    if (!_truth.has_value())
+        return std::unexpected { std::format("the condition is no number: {}", _text) };
+    return *_truth;
+}
+
 Expression::Expression(std::shared_ptr<detail::ExpressionTree const> tree) noexcept: _tree { std::move(tree) }
 {
 }
@@ -46,6 +65,14 @@ std::expected<Expression, ExpressionError> Expression::parseBraced(std::string_v
     return detail::parseBracedExpression(text).transform([](detail::ExpressionTree tree) {
         return Expression { std::make_shared<detail::ExpressionTree const>(std::move(tree)) };
     });
+}
+
+std::expected<ExpressionResult, ExpressionError> Expression::evaluate(ISymbolSource& source,
+                                                                      LogicalFrame const& frame,
+                                                                      IGuest& guest) const
+{
+    return detail::evaluateExpression(
+        *_tree, [&](std::string_view name) { return source.lookup(frame, name, guest); });
 }
 
 std::string_view Expression::text() const noexcept

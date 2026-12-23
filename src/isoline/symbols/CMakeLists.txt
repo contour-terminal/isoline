@@ -34,6 +34,8 @@ target_sources(isoline_symbols
         detail/Entries.hpp
         detail/Formatter.cpp
         detail/Formatter.hpp
+        detail/ExpressionEvaluator.cpp
+        detail/ExpressionEvaluator.hpp
         detail/ExpressionNumber.cpp
         detail/ExpressionNumber.hpp
         detail/ExpressionOperators.hpp
@@ -41,6 +43,7 @@ target_sources(isoline_symbols
         detail/ExpressionParser.hpp
         detail/ExpressionTokens.cpp
         detail/ExpressionTokens.hpp
+        detail/ExpressionTree.cpp
         detail/ExpressionTree.hpp
         detail/FunctionIndex.cpp
         detail/FunctionIndex.hpp
