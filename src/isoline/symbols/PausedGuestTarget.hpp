@@ -33,9 +33,14 @@ namespace isoline::symbols
 /// it is, which is the one whose locationOf() gives a location. All instances of a module are the module's:
 /// each frame reads the memory and the globals of its own.
 ///
-/// No source can say how a step goes on that ends in a module without one: locationOf(0) gives nothing then.
-/// For a step in the client goes on within the whole function, as debug::IDebugHandler says; any other step
-/// is done there.
+/// **No frame, or none of the module.** locationOf(0) gives nothing where the newest frame is another
+/// module's or a host function's. It does so too where there is no frame at all, as at a trap whose call has
+/// lost its last one (debug::PausedGuest::frames()): count() is 0 then, the source's stack is empty, and
+/// there is nothing to show but the trap.
+///
+/// No source can say how a step goes on that comes to a module without one. A step in that began in code with
+/// source goes on within the whole function, as debug::IDebugHandler says; any other is done there. One that
+/// begins there is of one instruction, or out, as ISymbolSource::stepPlan() says of all code without source.
 ///
 /// **Lifetime.** It refers to the PausedGuest, and ends before onStop() returns, together with every IGuest
 /// and Value that came from it: nothing refuses them later. What is plain data stays good: a LogicalFrame, a

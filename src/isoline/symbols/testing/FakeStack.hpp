@@ -25,7 +25,7 @@ class FakeStack final: public IStack
     [[nodiscard]] uint32_t count() const override { return static_cast<uint32_t>(_places.size()); }
     [[nodiscard]] std::optional<debug::CodeLocation> locationOf(uint32_t frame) const override
     {
-        return _places.at(frame);
+        return frame < _places.size() ? _places[frame] : std::nullopt;
     }
     [[nodiscard]] IGuest& guest(uint32_t /*frame*/) override
     {

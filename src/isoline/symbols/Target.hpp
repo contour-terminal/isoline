@@ -76,9 +76,11 @@ class IStack
     [[nodiscard]] virtual uint32_t count() const = 0;
 
     /// Where a frame stands.
-    /// @param frame The frame, less than count().
+    /// @param frame The frame. It need not be there: a guest may be paused without any
+    ///              (debug::StopReason::Trap), and a client asks for the newest one, 0, all the same.
     /// @return In the newest frame the instruction it stopped before, in any other the call it is in (not the
-    ///         instruction behind it); nothing for a host function's frame and for one of another module.
+    ///         instruction behind it); nothing for a host function's frame, for one of another module, and
+    ///         from count() on.
     [[nodiscard]] virtual std::optional<debug::CodeLocation> locationOf(uint32_t frame) const = 0;
 
     /// What a frame's variables are read through.
