@@ -793,9 +793,15 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check-site-pages-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site-pages_test.py")
     # The generated blocks of the documentation stay on their pages (scripts/generated-blocks.txt).
+    # A cross build's generator programs run under its emulator (wine, qemu): one argument, split as a shell would.
+    set(isolineBlocksEmulator "")
+    if(CMAKE_CROSSCOMPILING_EMULATOR)
+        string(REPLACE ";" "' '" isolineBlocksEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
+        set(isolineBlocksEmulator --emulator "'${isolineBlocksEmulator}'")
+    endif()
     add_test(NAME generated-blocks-current
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-generated-blocks.py"
-                     --bin-dir "${PROJECT_BINARY_DIR}")
+                     --bin-dir "${PROJECT_BINARY_DIR}" ${isolineBlocksEmulator})
     add_test(NAME check-generated-blocks-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-generated-blocks_test.py")
     # A generated block that quotes a CMake file's message (scripts/quote-cmake-message.py).

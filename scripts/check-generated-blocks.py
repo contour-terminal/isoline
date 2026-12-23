@@ -71,8 +71,12 @@ def markers(lines, block):
 def generate(row, binDirectory, emulator, root):
     """What @p row's generator prints."""
     command = [part.replace("{bin}", str(binDirectory or "")) for part in row.generator]
-    if emulator and "{bin}" in row.generator[0]:
-        command = shlex.split(emulator) + command
+    if "{bin}" in row.generator[0]:
+        # A build for Windows names the program with .exe, which an emulator need not add.
+        if not pathlib.Path(command[0]).is_file() and pathlib.Path(command[0] + ".exe").is_file():
+            command[0] += ".exe"
+        if emulator:
+            command = shlex.split(emulator) + command
     try:
         completed = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as error:
