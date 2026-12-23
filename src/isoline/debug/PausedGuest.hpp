@@ -276,6 +276,11 @@ class PausedGuest
     /// @return The module, valid as long as the store lives, and longer as a copy; null for a host frame.
     [[nodiscard]] api::Module const* moduleOf(FrameInfo const& frame) const noexcept;
 
+    /// The module of an instance, such as one that definitionOf() gives.
+    /// @param instance The instance.
+    /// @return The module, valid as moduleOf() of a frame; null where the store has no such instance.
+    [[nodiscard]] api::Module const* moduleOf(uint32_t instance) const noexcept;
+
     /// The values the exception it is about to throw carries, beside thrown().
     /// @return Them, of the tag's parameters' types; NotOffered for any reason but StopReason::Throw;
     ///         HostRootLimit.
