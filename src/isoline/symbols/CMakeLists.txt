@@ -28,10 +28,14 @@ target_sources(isoline_symbols
         detail/DwarfValue.hpp
         detail/Entries.cpp
         detail/Entries.hpp
+        detail/Formatter.cpp
+        detail/Formatter.hpp
         detail/FunctionIndex.cpp
         detail/FunctionIndex.hpp
         detail/FunctionView.cpp
         detail/FunctionView.hpp
+        detail/Links.cpp
+        detail/Links.hpp
         detail/Names.cpp
         detail/Names.hpp
         detail/Place.cpp

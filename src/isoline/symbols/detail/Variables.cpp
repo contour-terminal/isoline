@@ -28,6 +28,7 @@
 #include <isoline/symbols/detail/Characters.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
 #include <isoline/symbols/detail/Entries.hpp>
+#include <isoline/symbols/detail/Formatter.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/Place.hpp>
 #include <isoline/symbols/detail/Type.hpp>
@@ -225,8 +226,12 @@ FrameVariables variablesOf(FrameView const& frame)
 
 VariableReader::VariableReader(std::shared_ptr<ValueContext const> context,
                                LocationLists& lists,
-                               std::optional<FrameView> frame):
-    _context { std::move(context) }, _lists { &lists }, _frame { std::move(frame) }
+                               std::optional<FrameView> frame,
+                               std::shared_ptr<FormatContext> formats):
+    _context { std::move(context) },
+    _lists { &lists },
+    _frame { std::move(frame) },
+    _formats { std::move(formats) }
 {
 }
 
@@ -299,7 +304,8 @@ Value VariableReader::valueOf(dwarf::Entry const& variable)
     if (hasOnePlace && isDeclaredLater(variable))
         return Value { std::make_shared<NotedValue>(
             std::move(name), types.nameOf(type), NotYetDeclaredText) };
-    return Value { std::make_shared<DwarfValue>(_context, std::move(name), type, placeOf(variable, type)) };
+    auto value = std::make_shared<DwarfValue>(_context, std::move(name), type, placeOf(variable, type));
+    return _formats != nullptr ? formatted(_formats, std::move(value)) : Value { std::move(value) };
 }
 
 Children VariableReader::page(std::span<dwarf::Entry const> variables, uint64_t first, uint32_t count)

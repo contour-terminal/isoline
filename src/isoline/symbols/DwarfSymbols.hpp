@@ -20,6 +20,7 @@
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Sections.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/FunctionUnits.hpp>
 #include <isoline/symbols/InlinedCalls.hpp>
 #include <isoline/symbols/LineIndex.hpp>
@@ -56,6 +57,8 @@ struct SymbolOptions
     /// How many bytes may be decoded, once, to find functions by name: about three times those of the
     /// entries. Of a larger program the functions behind them are not found, and the answers say so.
     uint64_t nameBudget = uint64_t { 1 } << 30U;
+    /// How to show values of library types. The C++ library is covered without any.
+    Formatters formatters {};
 };
 
 /// The source behind a module, read from its DWARF of version 4 or 5.

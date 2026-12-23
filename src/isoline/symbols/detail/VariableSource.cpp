@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <isoline/dwarf/DebugInfo.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
@@ -38,8 +39,13 @@ std::optional<FramePlace> placeOf(FrameToken const& token) noexcept
 
 VariableSource::VariableSource(dwarf::DebugInfo const& info,
                                NameLimits const& limits,
-                               std::function<std::optional<std::string>(uint64_t)> functionName):
-    _info { &info }, _names { limits }, _lists { info.counters() }, _functionName { std::move(functionName) }
+                               std::function<std::optional<std::string>(uint64_t)> functionName,
+                               Formatters formatters):
+    _info { &info },
+    _formatters { std::move(formatters) },
+    _names { limits },
+    _lists { info.counters() },
+    _functionName { std::move(functionName) }
 {
 }
 
@@ -96,18 +102,19 @@ Children VariableSource::variables(LogicalFrame const& frame,
         .guest = guest,
         .functionName = _functionName,
     });
+    auto formats = std::make_shared<FormatContext>(_formatters);
     if (scope.kind == ScopeKind::Statics)
     {
         auto const& unit = view->function.unit();
         auto const index = _names.indexOf(unit);
-        return index != nullptr
-                   ? VariableReader { context, _lists }.page(unit, index->statics(), first, count)
-                   : Children {};
+        return index != nullptr ? VariableReader { context, _lists, {}, std::move(formats) }.page(
+                                      unit, index->statics(), first, count)
+                                : Children {};
     }
     if (scope.kind != ScopeKind::Arguments && scope.kind != ScopeKind::Locals)
         return {};
     auto const found = variablesOf(*view);
-    auto reader = VariableReader { context, _lists, std::move(view) };
+    auto reader = VariableReader { context, _lists, std::move(view), std::move(formats) };
     return reader.page(scope.kind == ScopeKind::Arguments ? found.arguments : found.locals, first, count);
 }
 
