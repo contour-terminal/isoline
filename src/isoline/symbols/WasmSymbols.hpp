@@ -43,8 +43,8 @@ namespace isoline::symbols
 /// - A reference is shown by its kind, `function` or `struct`, or as `null`. What it refers to is not opened,
 ///   and it cannot be written; nor can an operand, or a constant global.
 ///
-/// The values of a page are read once, as variables() is asked for it, and one is read again when it is
-/// written. What is changed in another way shows in the next page.
+/// The values of a page are read together, as variables() is asked for it, and one is read again when it is
+/// written through itself. What is changed by another way shows in the next page, as Value says.
 ///
 /// Another source's LogicalFrame is not one of this: a client that shows both asks this one for the stack,
 /// too, and takes the frame of the same LogicalFrame::physicalFrame.
