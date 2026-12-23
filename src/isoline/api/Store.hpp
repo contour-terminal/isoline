@@ -27,6 +27,7 @@
 namespace isoline::debug
 {
 class Debugger;
+class PausedGuest;
 } // namespace isoline::debug
 
 namespace isoline::fiber
@@ -481,6 +482,17 @@ class CollectorKey
     CollectorKey() noexcept = default;
 };
 
+/// The key to what a debugger alone does to its store, a passkey: only debug::PausedGuest makes one, which
+/// checks every value it writes, and reads a paused guest without keeping its exceptions alive
+/// (Store::runtimeStore()), so that reading does not change what the guest does next.
+class DebuggerKey
+{
+  private:
+    friend class debug::PausedGuest;
+
+    DebuggerKey() noexcept = default;
+};
+
 /// An invocation held open as InvocationScope holds one, by its rules, for a caller the store outlives: one
 /// that opens and closes it within one of its own calls, such as a component call. It keeps no alive-token,
 /// so opening and closing it counts no reference. Neither copied nor moved; only a holder of a
@@ -787,6 +799,20 @@ class Store
     /// @param key The caller's key: the component runtime's.
     /// @return The environment; it outlives the store.
     [[nodiscard]] runtime::IWaitEnvironment& waitEnvironment(ExecutionContextKey key) const noexcept;
+
+    /// The store proper, for a debugger to read a paused guest from.
+    /// @param key The caller's key: a paused guest's.
+    /// @return It, valid as long as the store.
+    [[nodiscard]] runtime::Store& runtimeStore([[maybe_unused]] DebuggerKey key) noexcept { return _runtime; }
+
+    /// The handle of an entity of the store, exported or not, for a debugger to reach it by.
+    /// @param key The caller's key: a paused guest's.
+    /// @param value Its kind and address, which must exist.
+    /// @return The handle.
+    [[nodiscard]] Extern entity([[maybe_unused]] DebuggerKey key, runtime::ExternValue value) const noexcept
+    {
+        return externOf(value);
+    }
 
     /// Counts host code a component's event loop runs, which may call into the guest, as one more invocation
     /// on the current stack (StoreLimits::maxNestedInvocations), for as long as the result lives: no guest

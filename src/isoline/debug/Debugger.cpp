@@ -15,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/api/Roots.hpp>
 #include <isoline/debug/BreakpointTable.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/PausedGuest.hpp>
@@ -99,9 +100,13 @@ class Debugger::Hook final: public runtime::IDebugHook
         return _attachment.load(std::memory_order_acquire);
     }
 
+    /// Names the store that has the debugger, before any of its guest code runs.
+    void serve(api::Store& store) noexcept { _store = &store; }
+
     /// Frees the debugger, whose store's instances are gone.
     void detach() noexcept
     {
+        _store = nullptr;
         _table.forgetInstances();
         _attachment.store(Attachment::Free, std::memory_order_release);
     }
@@ -121,6 +126,7 @@ class Debugger::Hook final: public runtime::IDebugHook
 
     void entered(runtime::IDebuggedInvocation& invocation) noexcept override
     {
+        ++_period;
         if (_running.empty() && _options.entry == StopAtEntry::Yes)
             pursue(EntryStop {});
         auto below = uint32_t { 0 };
@@ -248,13 +254,13 @@ class Debugger::Hook final: public runtime::IDebugHook
     /// Where the guest stopped, while its reasons are reported.
     struct Stop
     {
-        runtime::IDebuggedInvocation const* invocation = nullptr;
+        runtime::IDebuggedInvocation* invocation = nullptr;
         StepPoint point {};
         uint32_t requests = 0; ///< PauseRequested where a request was taken from the attention word.
     };
 
     /// Asks the handler how the guest goes on after @p trap ended @p invocation, the newest.
-    void reportTrap(runtime::IDebuggedInvocation const& invocation, runtime::Trap const& trap)
+    void reportTrap(runtime::IDebuggedInvocation& invocation, runtime::Trap const& trap)
     {
         // The invocation ends whatever the answer: left(), told next, takes a step on to the frames below it,
         // and carries out a termination. So a step begins at the invocation's first frame, whichever of its
@@ -283,8 +289,8 @@ class Debugger::Hook final: public runtime::IDebugHook
 
     /// Lists the invocations in progress, the stopped one first.
     /// @return The list, valid until the next stop.
-    [[nodiscard]] std::vector<runtime::IDebuggedInvocation const*> const& stackFrom(
-        runtime::IDebuggedInvocation const& stopped)
+    [[nodiscard]] std::vector<runtime::IDebuggedInvocation*> const& stackFrom(
+        runtime::IDebuggedInvocation& stopped)
     {
         _stack.assign({ &stopped });
         for (auto const& running: _running | std::views::reverse)
@@ -309,7 +315,10 @@ class Debugger::Hook final: public runtime::IDebugHook
     {
         // Taken before the handler is asked: a request made while it runs is for after it.
         stop.requests |= _attention.fetch_and(~PauseRequested, std::memory_order_acquire) & PauseRequested;
-        auto guest = PausedGuest { cause, stackFrom(*stop.invocation), _table };
+        ++_period;
+        // The handles the client takes end with the stop.
+        auto const scope = api::RootScope { *_store };
+        auto guest = PausedGuest { cause, stackFrom(*stop.invocation), _table, *_store, _period };
         _handling = Handling::InProgress;
         auto const resume = _handler->onStop(guest);
         _handling = Handling::No;
@@ -342,7 +351,9 @@ class Debugger::Hook final: public runtime::IDebugHook
     /// invocations run on several fibers, where suspended ones are on stacks of their own: only a component's
     /// store has them, to which nothing attaches a debugger yet.
     std::vector<Running> _running;
-    std::vector<runtime::IDebuggedInvocation const*> _stack; ///< stackFrom()'s, kept for its capacity.
+    std::vector<runtime::IDebuggedInvocation*> _stack; ///< stackFrom()'s, kept for its capacity.
+    api::Store* _store = nullptr; ///< The store that has the debugger, once it told of a module.
+    uint64_t _period = 0; ///< The stops reported and the calls into the guest so far (BorrowedException).
     Goal _goal;
     Handling _handling = Handling::No;
 };
@@ -379,8 +390,9 @@ runtime::IDebugHook* Debugger::attach() noexcept
     return _hook->attach() == Attachment::Free ? _hook.get() : nullptr;
 }
 
-void Debugger::prepare(api::Module const& module)
+void Debugger::prepare(api::Store& store, api::Module const& module)
 {
+    _hook->serve(store);
     auto const added = _hook->table().addModule(module);
     // The store attaches a debugger only with debug code, and instantiates only its own engine's modules.
     Require(added.has_value());
