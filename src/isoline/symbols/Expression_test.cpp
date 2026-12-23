@@ -292,6 +292,12 @@ TEST_CASE("Expression.readsNumbers")
         { "5uLL", "5ull" },
         { "5LLU", "5ull" },
         { "5LL", "5ll" },
+        // As wide as an address.
+        { "5l", "0x5l" },
+        { "5UL", "0x5ul" },
+        { "5Lu", "0x5ul" },
+        { "5usize", "0x5ul" },
+        { "5isize", "0x5l" },
         { "5u8", "5" },
         { "5u16", "5" },
         { "5u32", "5u" },
@@ -303,20 +309,20 @@ TEST_CASE("Expression.readsNumbers")
         { "0b1u8", "1" },
         // The first of C's types that holds it.
         { "2147483647", "2147483647" },
-        { "2147483648", "2147483648" },
+        { "2147483648", "2147483648ll" },
         { "4294967295u", "4294967295u" },
-        { "4294967296u", "4294967296u" },
+        { "4294967296u", "4294967296ull" },
         { "0x80000000", "2147483648u" },
         { "0xffffffff", "4294967295u" },
-        { "0x100000000", "4294967296" },
-        { "9223372036854775807", "9223372036854775807" },
-        { "9223372036854775808", "9223372036854775808u" },
-        { "0xffffffffffffffff", "18446744073709551615u" },
+        { "0x100000000", "4294967296ll" },
+        { "9223372036854775807", "9223372036854775807ll" },
+        { "9223372036854775808", "9223372036854775808ull" },
+        { "0xffffffffffffffff", "18446744073709551615ull" },
         { "-9223372036854775808", "(-9223372036854775808)" },
         { "-(9223372036854775808)", "(-9223372036854775808)" },
         { "- -9223372036854775808", "(- (-9223372036854775808))" },
-        { "-9223372036854775808u", "(- 9223372036854775808u)" },
-        { "9223372036854775808 - -1", "(9223372036854775808u - (- 1))" },
+        { "-9223372036854775808u", "(- 9223372036854775808ull)" },
+        { "9223372036854775808 - -1", "(9223372036854775808ull - (- 1))" },
         { "1.5", "1.5" },
         { "0.25", "0.25" },
         { "1'0.2_5", "10.25" },
@@ -340,33 +346,48 @@ TEST_CASE("Expression.readsNumbers")
 TEST_CASE("Expression.integersHaveATypeOfC")
 {
     using enum IntegerType;
-    for (auto const& [text, type]: std::to_array<std::pair<std::string_view, IntegerType>>({
-             { "0", Signed32 },
-             { "2147483647", Signed32 },
-             { "2147483648", Signed64 },
-             { "4294967295", Signed64 },
-             { "0x7fffffff", Signed32 },
-             { "0x80000000", Unsigned32 },
-             { "0o40000000000", Signed64 },
-             { "0b1", Signed32 },
-             { "9223372036854775808", Unsigned64 },
-             { "-9223372036854775808", Signed64 },
-             { "4294967295u", Unsigned32 },
-             { "4294967296u", Unsigned64 },
-             { "1ll", Signed64 },
-             { "1ull", Unsigned64 },
-             { "1u16", Signed32 },
-             { "1u32", Unsigned32 },
-             { "'a'", Signed32 },
-             { "NULL", Signed32 },
+    struct TypeRow
+    {
+        std::string_view text;
+        IntegerType type;
+        IntegerType wideType; ///< Where an address has 64 bits.
+    };
+    for (auto const& row: std::to_array<TypeRow>({
+             { "0", Signed32, Signed32 },
+             { "2147483647", Signed32, Signed32 },
+             { "2147483648", Signed64, Signed64 },
+             { "4294967295", Signed64, Signed64 },
+             { "0x7fffffff", Signed32, Signed32 },
+             { "0x80000000", Unsigned32, Unsigned32 },
+             { "0o40000000000", Signed64, Signed64 },
+             { "0x8000000000000000", Unsigned64, Unsigned64 },
+             { "9223372036854775808", Unsigned64, Unsigned64 },
+             { "-9223372036854775808", Signed64, Signed64 },
+             { "4294967295u", Unsigned32, Unsigned32 },
+             { "4294967296u", Unsigned64, Unsigned64 },
+             { "1l", Signed32, Signed64 },
+             { "2147483648l", Signed64, Signed64 },
+             { "0x80000000l", Unsigned32, Signed64 },
+             { "1ul", Unsigned32, Unsigned64 },
+             { "4294967296ul", Unsigned64, Unsigned64 },
+             { "1usize", Unsigned32, Unsigned64 },
+             { "1isize", Signed32, Signed64 },
+             { "1ll", Signed64, Signed64 },
+             { "0x8000000000000000ll", Unsigned64, Unsigned64 },
+             { "1ull", Unsigned64, Unsigned64 },
+             { "1u16", Signed32, Signed32 },
+             { "1u32", Unsigned32, Unsigned32 },
+             { "'a'", Signed32, Signed32 },
+             { "NULL", Signed32, Signed32 },
          }))
     {
-        INFO("expression: " << text);
-        auto const tree = parseExpression(text);
+        INFO("expression: " << row.text);
+        auto const tree = parseExpression(row.text);
         REQUIRE(tree.has_value());
         auto const* const integer = std::get_if<IntegerNode>(&tree->nodes.back().content);
         REQUIRE(integer != nullptr);
-        CHECK(integer->type == type);
+        CHECK(integer->type == row.type);
+        CHECK(integer->wideType == row.wideType);
     }
 }
 
@@ -609,12 +630,6 @@ TEST_CASE("Expression.refusesDamagedTokens")
           "`i64` holds none above 9223372036854775807" },
         { "300u8", Code::NumberTooLarge, "300u8", "`u8` holds none above 255" },
         { "0xffffffffi32", Code::NumberTooLarge, "0xffffffffi32", "`i32` holds none above 2147483647" },
-        { "5l", Code::InvalidNumber, "5l", "the memory decides how many bits this type has, write `5ll`" },
-        { "5UL", Code::InvalidNumber, "5UL", "the memory decides how many bits this type has, write `5ull`" },
-        { "5usize",
-          Code::InvalidNumber,
-          "5usize",
-          "the memory decides how many bits this type has, write `5u64`" },
         { "-9223372036854775809", Code::NumberTooLarge, "-9223372036854775809", "integers have 64 bits" },
         { "1e999", Code::NumberTooLarge, "1e999" },
         { "1e39f", Code::NumberTooLarge, "1e39f" },

@@ -23,6 +23,7 @@
 #include <isoline/json/Reader.hpp>
 #include <isoline/json/Value.hpp>
 #include <isoline/symbols/detail/Characters.hpp>
+#include <isoline/symbols/detail/ExpressionNumber.hpp>
 #include <isoline/symbols/detail/ExpressionOperators.hpp>
 
 namespace isoline::symbols::detail
@@ -58,74 +59,103 @@ namespace
         Any,
     };
 
-    /// What may stand behind an integer.
-    struct IntegerSuffixRow
+    /// A type that C may give an integer.
+    struct IntegerTypeRow
     {
-        std::string_view text;
-        IntegerType type; ///< Its type; a `u` alone gives the one of 64 bits where 32 do not hold it.
-        uint64_t largest; ///< The largest number it may stand behind.
-        SuffixCase letters;
+        uint32_t rank;        ///< 0 for `int`, 1 for `long`, 2 for `long long`.
+        IntegerType type;     ///< In a memory with addresses of 32 bits.
+        IntegerType wideType; ///< In one of 64.
+    };
+
+    /// C's types in the order in which it tries them (C17, 6.4.4.1).
+    constexpr auto IntegerTypes = std::to_array<IntegerTypeRow>({
+        { .rank = 0, .type = IntegerType::Signed32, .wideType = IntegerType::Signed32 },
+        { .rank = 0, .type = IntegerType::Unsigned32, .wideType = IntegerType::Unsigned32 },
+        { .rank = 1, .type = IntegerType::Signed32, .wideType = IntegerType::Signed64 },
+        { .rank = 1, .type = IntegerType::Unsigned32, .wideType = IntegerType::Unsigned64 },
+        { .rank = 2, .type = IntegerType::Signed64, .wideType = IntegerType::Signed64 },
+        { .rank = 2, .type = IntegerType::Unsigned64, .wideType = IntegerType::Unsigned64 },
+    });
+
+    /// Which of the types a suffix leaves.
+    enum class SuffixSign : uint8_t
+    {
+        Unstated, ///< The signed ones, and those without a sign where the base is not ten.
+        Signed,
+        Unsigned,
     };
 
     constexpr auto LargestUnsigned = std::numeric_limits<uint64_t>::max();
 
-    // Rust's narrow integers are of C's `int`, as those of the guest are.
+    /// What may stand behind an integer. It has the first type of IntegerTypes that has at least the rank,
+    /// fits the sign and holds the number.
+    struct IntegerSuffixRow
+    {
+        std::string_view text;
+        SuffixCase letters;
+        uint32_t rank;
+        SuffixSign sign;
+        uint64_t largest = LargestUnsigned; ///< The largest number it may stand behind.
+    };
+
+    // Rust's integers that are narrower than an `int` are one, as those of the guest are.
     constexpr auto IntegerSuffixes = std::to_array<IntegerSuffixRow>({
         // clang-format off
-        { .text = "u",   .type = IntegerType::Unsigned32, .largest = LargestUnsigned, .letters = SuffixCase::Any },
-        { .text = "ll",  .type = IntegerType::Signed64,   .largest = LargestSigned,   .letters = SuffixCase::Any },
-        { .text = "ull", .type = IntegerType::Unsigned64, .largest = LargestUnsigned, .letters = SuffixCase::Any },
-        { .text = "llu", .type = IntegerType::Unsigned64, .largest = LargestUnsigned, .letters = SuffixCase::Any },
-        { .text = "i8",  .type = IntegerType::Signed32,   .largest = 0x7f,            .letters = SuffixCase::Exact },
-        { .text = "u8",  .type = IntegerType::Signed32,   .largest = 0xff,            .letters = SuffixCase::Exact },
-        { .text = "i16", .type = IntegerType::Signed32,   .largest = 0x7fff,          .letters = SuffixCase::Exact },
-        { .text = "u16", .type = IntegerType::Signed32,   .largest = 0xffff,          .letters = SuffixCase::Exact },
-        { .text = "i32", .type = IntegerType::Signed32,   .largest = 0x7fff'ffff,     .letters = SuffixCase::Exact },
-        { .text = "u32", .type = IntegerType::Unsigned32, .largest = 0xffff'ffff,     .letters = SuffixCase::Exact },
-        { .text = "i64", .type = IntegerType::Signed64,   .largest = LargestSigned,   .letters = SuffixCase::Exact },
-        { .text = "u64", .type = IntegerType::Unsigned64, .largest = LargestUnsigned, .letters = SuffixCase::Exact },
+        { .text = "",      .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Unstated },
+        { .text = "u",     .letters = SuffixCase::Any,   .rank = 0, .sign = SuffixSign::Unsigned },
+        { .text = "l",     .letters = SuffixCase::Any,   .rank = 1, .sign = SuffixSign::Unstated },
+        { .text = "ul",    .letters = SuffixCase::Any,   .rank = 1, .sign = SuffixSign::Unsigned },
+        { .text = "lu",    .letters = SuffixCase::Any,   .rank = 1, .sign = SuffixSign::Unsigned },
+        { .text = "ll",    .letters = SuffixCase::Any,   .rank = 2, .sign = SuffixSign::Unstated },
+        { .text = "ull",   .letters = SuffixCase::Any,   .rank = 2, .sign = SuffixSign::Unsigned },
+        { .text = "llu",   .letters = SuffixCase::Any,   .rank = 2, .sign = SuffixSign::Unsigned },
+        { .text = "i8",    .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed,   .largest = 0x7f },
+        { .text = "u8",    .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed,   .largest = 0xff },
+        { .text = "i16",   .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed,   .largest = 0x7fff },
+        { .text = "u16",   .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed,   .largest = 0xffff },
+        { .text = "i32",   .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed,   .largest = 0x7fff'ffff },
+        { .text = "u32",   .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Unsigned, .largest = 0xffff'ffff },
+        { .text = "isize", .letters = SuffixCase::Exact, .rank = 1, .sign = SuffixSign::Signed,   .largest = LargestSigned },
+        { .text = "usize", .letters = SuffixCase::Exact, .rank = 1, .sign = SuffixSign::Unsigned },
+        { .text = "i64",   .letters = SuffixCase::Exact, .rank = 2, .sign = SuffixSign::Signed,   .largest = LargestSigned },
+        { .text = "u64",   .letters = SuffixCase::Exact, .rank = 2, .sign = SuffixSign::Unsigned },
         // clang-format on
     });
 
-    /// A suffix whose type has 32 bits in a memory of 32 bits and 64 in one of 64, which is not known here.
-    struct WordSuffixRow
+    [[nodiscard]] constexpr bool isUnsigned(IntegerType type) noexcept
     {
-        std::string_view text;
-        std::string_view instead;
-        SuffixCase letters;
-    };
-
-    constexpr auto WordSuffixes = std::to_array<WordSuffixRow>({
-        { .text = "l", .instead = "ll", .letters = SuffixCase::Any },
-        { .text = "ul", .instead = "ull", .letters = SuffixCase::Any },
-        { .text = "lu", .instead = "ull", .letters = SuffixCase::Any },
-        { .text = "isize", .instead = "i64", .letters = SuffixCase::Exact },
-        { .text = "usize", .instead = "u64", .letters = SuffixCase::Exact },
-    });
-
-    /// The type of an integer without a suffix: the first of C's that holds it. An `unsigned int` is among
-    /// them only where the base is not ten.
-    [[nodiscard]] constexpr IntegerType typeOf(uint64_t bits, int base) noexcept
-    {
-        if (bits <= 0x7fff'ffff)
-            return IntegerType::Signed32;
-        if (bits <= 0xffff'ffff && base != 10)
-            return IntegerType::Unsigned32;
-        return bits <= LargestSigned ? IntegerType::Signed64 : IntegerType::Unsigned64;
+        return type == IntegerType::Unsigned32 || type == IntegerType::Unsigned64;
     }
 
-    /// The float nearest to @p value. The text of a number was rounded to that double before, so right beside
-    /// the middle of two floats it may be the other one.
-    /// @return It; nothing if it is beyond the largest.
-    [[nodiscard]] std::optional<double> nearestFloat(double value) noexcept
+    /// The largest number a type holds.
+    [[nodiscard]] constexpr uint64_t largestOf(IntegerType type) noexcept
     {
-        constexpr auto Largest = double { std::numeric_limits<float>::max() };
-        // The middle between the largest float and the next one there would be. `FLT_MAX` is written with
-        // nine digits, which are above it.
-        constexpr auto Bound = 0x1.ffffffp127;
-        if (std::abs(value) >= Bound)
-            return std::nullopt;
-        return static_cast<double>(static_cast<float>(std::clamp(value, -Largest, Largest)));
+        switch (type)
+        {
+            case IntegerType::Signed32: return 0x7fff'ffff;
+            case IntegerType::Unsigned32: return 0xffff'ffff;
+            case IntegerType::Signed64: return LargestSigned;
+            case IntegerType::Unsigned64: break;
+        }
+        return LargestUnsigned;
+    }
+
+    /// The type of an integer.
+    /// @param column IntegerTypeRow::type or wideType.
+    [[nodiscard]] IntegerType typeOf(uint64_t bits,
+                                     int base,
+                                     IntegerSuffixRow const& suffix,
+                                     IntegerType IntegerTypeRow::* column)
+    {
+        auto const row = std::ranges::find_if(IntegerTypes, [&](IntegerTypeRow const& candidate) {
+            auto const type = candidate.*column;
+            auto const fitsSign = suffix.sign == SuffixSign::Unstated
+                                      ? base != 10 || !isUnsigned(type)
+                                      : isUnsigned(type) == (suffix.sign == SuffixSign::Unsigned);
+            return candidate.rank >= suffix.rank && fitsSign && bits <= largestOf(type);
+        });
+        // C has no type for a decimal number above the largest signed one, and compilers take this one.
+        return row == IntegerTypes.end() ? IntegerType::Unsigned64 : (*row).*column;
     }
 
     struct RealSuffixRow
@@ -135,7 +165,7 @@ namespace
     };
 
     constexpr auto RealSuffixes = std::to_array<RealSuffixRow>({
-        { .text = "", .precision = RealPrecision::Double },
+        { .text = "", .precision = RealPrecision::Unstated },
         { .text = "f64", .precision = RealPrecision::Double },
         { .text = "f", .precision = RealPrecision::Single },
         { .text = "F", .precision = RealPrecision::Single },
@@ -252,16 +282,15 @@ namespace
                                                                               : std::nullopt;
     }
 
-    /// The row of @p table for a suffix.
-    template <typename Row, std::size_t Count>
-    [[nodiscard]] std::optional<Row> suffixRowOf(std::array<Row, Count> const& table, std::string_view text)
+    /// The row of an integer's suffix.
+    [[nodiscard]] std::optional<IntegerSuffixRow> suffixRowOf(std::string_view text)
     {
-        auto const row = std::ranges::find_if(table, [text](Row const& candidate) {
+        auto const row = std::ranges::find_if(IntegerSuffixes, [text](IntegerSuffixRow const& candidate) {
             return std::ranges::equal(candidate.text, text, [&candidate](char expected, char given) {
                 return expected == (candidate.letters == SuffixCase::Any ? lowerCase(given) : given);
             });
         });
-        return row == table.end() ? std::nullopt : std::optional { *row };
+        return row == IntegerSuffixes.end() ? std::nullopt : std::optional { *row };
     }
 
     /// The longest symbol @p text begins with, refused ones included; empty if it begins with none.
@@ -501,12 +530,7 @@ ExpressionTokens::Result ExpressionTokens::readInteger(std::size_t begin, std::s
     auto const range = rangeFrom(begin);
     if (digits.empty())
         return failure(ExpressionErrorCode::InvalidNumber, range, "digits are missing behind the prefix");
-    if (auto const word = suffixRowOf(WordSuffixes, ending))
-        return failure(ExpressionErrorCode::InvalidNumber,
-                       range,
-                       std::format("the memory decides how many bits this type has, write {}",
-                                   inBackquotes(std::format("{}{}", digits, word->instead))));
-    auto const row = suffixRowOf(IntegerSuffixes, ending);
+    auto const row = suffixRowOf(ending);
     if (std::ranges::contains(RealSuffixes, ending, &RealSuffixRow::text) && !ending.empty() && base == 10)
         return failure(
             ExpressionErrorCode::InvalidNumber, range, std::format("write `{}.0{}`", digits, ending));
@@ -515,7 +539,7 @@ ExpressionTokens::Result ExpressionTokens::readInteger(std::size_t begin, std::s
             ExpressionErrorCode::InvalidNumber,
             range,
             std::format("{} separates two digits and nothing else", inBackquotes(ending.substr(0, 1))));
-    if (!ending.empty() && !row)
+    if (!row)
         return failure(ExpressionErrorCode::InvalidNumber,
                        range,
                        std::format("{} cannot stand behind these digits", inBackquotes(ending)));
@@ -523,17 +547,16 @@ ExpressionTokens::Result ExpressionTokens::readInteger(std::size_t begin, std::s
     auto const bits = numberOf(digits, base);
     if (!bits.has_value())
         return failure(ExpressionErrorCode::NumberTooLarge, range, "integers have 64 bits");
-    if (row && *bits > row->largest)
+    if (*bits > row->largest)
         return failure(ExpressionErrorCode::NumberTooLarge,
                        range,
                        std::format("{} holds none above {}", inBackquotes(ending), row->largest));
 
-    auto type = row ? row->type : typeOf(*bits, base);
-    if (type == IntegerType::Unsigned32 && *bits > 0xffff'ffff)
-        type = IntegerType::Unsigned64;
     auto result = tokenFrom(TokenKind::Literal, begin);
-    result.value = IntegerNode { .bits = *bits, .type = type };
-    result.size = !row && *bits > LargestSigned ? IntegerSize::BeyondSigned : IntegerSize::Usual;
+    result.value = IntegerNode { .bits = *bits,
+                                 .type = typeOf(*bits, base, *row, &IntegerTypeRow::type),
+                                 .wideType = typeOf(*bits, base, *row, &IntegerTypeRow::wideType) };
+    result.size = ending.empty() && *bits > LargestSigned ? IntegerSize::BeyondSigned : IntegerSize::Usual;
     return result;
 }
 
@@ -551,7 +574,8 @@ ExpressionTokens::Result ExpressionTokens::readReal(std::size_t begin, std::stri
     auto value = number.has_value() ? number->asReal() : std::nullopt;
     if (value.has_value() && row->precision == RealPrecision::Single)
     {
-        value = nearestFloat(*value);
+        auto const nearest = nearestFloat(*value);
+        value = std::isinf(nearest) ? std::nullopt : std::optional { double { nearest } };
     }
     if (!value.has_value())
         return failure(ExpressionErrorCode::NumberTooLarge, range);

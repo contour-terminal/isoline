@@ -77,16 +77,11 @@ enum class ExpressionErrorCode : uint8_t
     /// An operator for integers, and a real number or a pointer.
     NeedsInteger,
     PointerArithmetic,
-    /// A negative number beside an unsigned one, where C makes a large one of it, and that matters.
-    MixedSigns,
-    /// An integer beside a real number that does not hold it, where C rounds it, and that matters.
-    RoundedInteger,
-    /// A signed result that its type does not hold: C has none, and Rust panics.
-    Overflow,
     /// A pointer compared with a negative number.
     NegativeAddress,
-    /// A float compared with a number that is not one, to which it is the nearest: Rust calls them equal.
-    RoundedReal,
+    /// A float beside a number without a suffix, where C counts in double and Rust in float, and that
+    /// matters.
+    MixedPrecision,
     UnknownName,
     UnknownMember,
     UnknownElement,
@@ -96,6 +91,8 @@ enum class ExpressionErrorCode : uint8_t
     NoNumber,
     /// A string compared with what is none.
     NoString,
+    /// A string compared with an enumerator, that names none of its type.
+    UnknownEnumerator,
     /// Two strings that are alike as far as the longer one was read.
     StringTooLong,
 };
@@ -151,20 +148,16 @@ inline constexpr auto ExpressionErrorTable = std::to_array<ExpressionErrorRow>({
       .message = "a shift is by fewer bits than the number has" },
     { .code = ExpressionErrorCode::NeedsInteger, .message = "this operator works on integers only" },
     { .code = ExpressionErrorCode::PointerArithmetic, .message = "arithmetic on pointers is not supported" },
-    { .code = ExpressionErrorCode::MixedSigns,
-      .message = "C makes a large number of a negative one beside an unsigned one" },
-    { .code = ExpressionErrorCode::RoundedInteger,
-      .message = "C rounds the integer beside a real number, and it is not the same then" },
-    { .code = ExpressionErrorCode::Overflow, .message = "the result is too large for its type" },
     { .code = ExpressionErrorCode::NegativeAddress, .message = "an address is never negative" },
-    { .code = ExpressionErrorCode::RoundedReal,
-      .message = "C and Rust read this number differently beside a float" },
+    { .code = ExpressionErrorCode::MixedPrecision,
+      .message = "C counts this as a double and Rust as a float, and they do not agree" },
     { .code = ExpressionErrorCode::UnknownName, .message = "no such name was found" },
     { .code = ExpressionErrorCode::UnknownMember, .message = "no such member was found" },
     { .code = ExpressionErrorCode::UnknownElement, .message = "no such element was found" },
     { .code = ExpressionErrorCode::NoPointer, .message = "`*` follows pointers only" },
     { .code = ExpressionErrorCode::NoNumber, .message = "this is no number" },
     { .code = ExpressionErrorCode::NoString, .message = "this cannot be compared with a string" },
+    { .code = ExpressionErrorCode::UnknownEnumerator, .message = "its type has no such enumerator" },
     { .code = ExpressionErrorCode::StringTooLong, .message = "the string is too long to compare" },
 });
 
@@ -203,23 +196,13 @@ struct ExpressionError
 class ExpressionResult
 {
   public:
-    /// Makes one.
-    /// @param value value().
-    /// @param text text().
-    /// @param truth Whether it counts as true; nothing where it is no number.
-    /// @param doubt doubt().
-    ExpressionResult(std::optional<Value> value,
-                     std::string text,
-                     std::optional<bool> truth,
-                     std::string doubt);
-
     /// The guest's value that the expression leads to, with its type and its children.
     /// @return It; nothing for a number that was computed.
     [[nodiscard]] std::optional<Value> const& value() const noexcept { return _value; }
 
-    /// The result for a person.
+    /// The result for a person. A value's text is read from the guest when it is asked for.
     /// @return The value's text, or the number.
-    [[nodiscard]] std::string const& text() const noexcept { return _text; }
+    [[nodiscard]] std::string text() const { return _value ? _value->text() : _text; }
 
     /// Why a name in the expression may mean another variable than the one that was used.
     /// @return A sentence for a person, valid UTF-8; empty where there is no doubt.
@@ -227,9 +210,18 @@ class ExpressionResult
 
     /// Whether it holds as a condition: a number other than 0 does.
     /// @return Whether it does; or why this is not known, for a person: there is a doubt(), or it is no
-    /// number.
-    ///         A breakpoint stops for that, as one that is missed is worse.
+    ///         number. A breakpoint stops for that, as one that is missed is worse.
     [[nodiscard]] std::expected<bool, std::string> holds() const;
+
+    /// A result, from what evaluated the expression.
+    /// @param value value().
+    /// @param text The number's text, where there is no value.
+    /// @param truth Whether it counts as true; nothing where it is no number.
+    /// @param doubt doubt().
+    ExpressionResult(std::optional<Value> value,
+                     std::string text,
+                     std::optional<bool> truth,
+                     std::string doubt);
 
   private:
     std::optional<Value> _value;
@@ -264,10 +256,10 @@ class Expression
 
     /// Evaluates it where a frame stands.
     ///
-    /// Numbers have the types of C, and results the type that C gives them: an unsigned one wraps at the bits
-    /// of its type, and a signed one that is too large is an error. Where C converts a number so that a
-    /// comparison says something else than the numbers do, as for `x < -1` with an unsigned x, that is an
-    /// error, too.
+    /// Integers follow C: each has 32 or 64 bits and a sign, one that is narrower is an `int`, a literal has
+    /// the type C gives it, both sides of an operator are converted as C does, and results wrap at their
+    /// width. So `size == -1` says what the program says. A Rust program panics, or wraps, at the width of a
+    /// narrower type: a `u8` of 255 plus 1 is 256 here.
     ///
     /// `!x` is whether x is 0, also where it is the whole expression: a watch on `!5` shows false, where Rust
     /// gives -6. `&&` and `||` leave out their right side where the left one decides.

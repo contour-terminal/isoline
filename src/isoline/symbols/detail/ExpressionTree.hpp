@@ -68,14 +68,18 @@ enum class IntegerForm : uint8_t
 /// An integer, a character, or one of the words for a null pointer.
 struct IntegerNode
 {
-    uint64_t bits = 0;                        ///< The value; a negative one as an int64_t has it.
-    IntegerType type = IntegerType::Signed32; ///< Its type, which holds the value.
-    IntegerForm form = IntegerForm::Digits;   ///< How it is written.
+    uint64_t bits = 0; ///< The value; a negative one as an int64_t has it.
+    /// Its type, which holds the value, for a guest whose addresses have 32 bits, and for one of 64. The two
+    /// differ for C's `long` and Rust's `usize`.
+    IntegerType type = IntegerType::Signed32;
+    IntegerType wideType = IntegerType::Signed32;
+    IntegerForm form = IntegerForm::Digits; ///< How it is written.
 };
 
 /// How precise a number with a fraction is.
 enum class RealPrecision : uint8_t
 {
+    Unstated, ///< It has no suffix: a double in C, and in Rust what it is computed with.
     Double,
     Single, ///< It is a float: `0.1f` is not `0.1`.
 };
@@ -83,8 +87,8 @@ enum class RealPrecision : uint8_t
 /// A number with a fraction or an exponent. It is finite.
 struct RealNode
 {
-    double value = 0;                                ///< The value.
-    RealPrecision precision = RealPrecision::Double; ///< What it was written for.
+    double value = 0;                                  ///< The value.
+    RealPrecision precision = RealPrecision::Unstated; ///< What it was written for.
 };
 
 /// A string, an operand of `==` or `!=`, or what is between `[` and `]`.

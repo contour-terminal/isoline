@@ -45,7 +45,7 @@ std::expected<bool, std::string> ExpressionResult::holds() const
     if (!_doubt.empty())
         return std::unexpected { _doubt };
     if (!_truth.has_value())
-        return std::unexpected { std::format("the condition is no number: {}", _text) };
+        return std::unexpected { std::format("the condition is no number: {}", text()) };
     return *_truth;
 }
 
@@ -72,7 +72,9 @@ std::expected<ExpressionResult, ExpressionError> Expression::evaluate(ISymbolSou
                                                                       IGuest& guest) const
 {
     return detail::evaluateExpression(
-        *_tree, [&](std::string_view name) { return source.lookup(frame, name, guest); });
+        *_tree,
+        [&](std::string_view name) { return source.lookup(frame, name, guest); },
+        source.addressBits());
 }
 
 std::string_view Expression::text() const noexcept

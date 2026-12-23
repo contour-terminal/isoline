@@ -3,9 +3,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -13,14 +15,19 @@
 #include <ranges>
 #include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/symbols/Expression.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/Characters.hpp>
 #include <isoline/symbols/detail/ExpressionEvaluator.hpp>
+#include <isoline/symbols/detail/ExpressionNumber.hpp>
 #include <isoline/symbols/detail/ExpressionParser.hpp>
 
 using namespace isoline::symbols;
@@ -34,12 +41,17 @@ namespace
 struct Made
 {
     std::string name {}; ///< As a child.
+    std::string type = "Made";
     std::string text {};
     std::optional<AnyNumber> number {};
     std::optional<std::string> string {}; ///< What quoted() gives, all of it.
+    bool isEndless = false;               ///< Whether nobody can tell where the string ends.
     std::vector<Made> children {};
-    std::vector<Made> elements {}; ///< What element() gives, from 0 on.
-    std::string unfound {};        ///< Why a child that is not there may be one after all.
+    std::vector<Made> elements {};   ///< What element() gives, from 0 on.
+    std::vector<Made> before {};     ///< What element() gives for -1, if there is one.
+    std::string unfound {};          ///< Why a child that is not there may be one after all.
+    std::string doubted {};          ///< Why a child that is there may be another one.
+    std::vector<AnyNumber> later {}; ///< What number() gives after the first time, as other threads write it.
 };
 
 class MadeValue final: public IValue
@@ -48,7 +60,7 @@ class MadeValue final: public IValue
     MadeValue(std::string name, Made made): _name { std::move(name) }, _made { std::move(made) } {}
 
     [[nodiscard]] std::string name() const override { return _name; }
-    [[nodiscard]] std::string typeName() const override { return "Made"; }
+    [[nodiscard]] std::string typeName() const override { return _made.type; }
     [[nodiscard]] std::string text() override { return _made.text; }
     [[nodiscard]] ChildCount childCount() override { return _made.children.size(); }
     [[nodiscard]] Children children(uint64_t first, uint32_t count) override
@@ -64,24 +76,37 @@ class MadeValue final: public IValue
         return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
     }
     [[nodiscard]] std::optional<Value> raw() override { return std::nullopt; }
-    [[nodiscard]] std::optional<AnyNumber> number() override { return _made.number; }
+    [[nodiscard]] std::optional<AnyNumber> number() override
+    {
+        auto const now = _made.number;
+        if (!_made.later.empty())
+        {
+            _made.number = _made.later.front();
+            _made.later.erase(_made.later.begin());
+        }
+        return now;
+    }
     [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) override
     {
-        return _made.string.transform([longest](std::string const& string) {
-            auto const isCut = string.size() > longest;
-            return QuotedString { .text = string.substr(0, longest),
-                                  .extent = isCut ? TextExtent::Cut : TextExtent::Whole };
-        });
+        if (!_made.string.has_value())
+            return std::nullopt;
+        auto const isCut = _made.isEndless || _made.string->size() > longest;
+        auto const shown = stringText(std::as_bytes(std::span { *_made.string }), 1, longest);
+        return QuotedString { .text = shown.text, .extent = isCut ? TextExtent::Cut : TextExtent::Whole };
     }
     [[nodiscard]] Lookup child(std::string_view name) override
     {
         auto found = IValue::child(name);
         if (!found.value.has_value() && !_made.unfound.empty())
             return { .certainty = Certainty::Uncertain, .detail = _made.unfound };
+        if (found.value.has_value() && !_made.doubted.empty())
+            return { .value = found.value, .certainty = Certainty::Uncertain, .detail = _made.doubted };
         return found;
     }
     [[nodiscard]] std::optional<Value> elementAt(int64_t index) override
     {
+        if (index == -1 && !_made.before.empty())
+            return Value { std::make_shared<MadeValue>("[-1]", _made.before.front()) };
         if (index < 0 || static_cast<uint64_t>(index) >= _made.elements.size())
             return std::nullopt;
         return Value { std::make_shared<MadeValue>(std::format("[{}]", index),
@@ -115,6 +140,7 @@ class MadeValue final: public IValue
     if (!target.empty())
         made.children.push_back(named("*", target.front()));
     made.elements = std::move(target);
+    made.before = { i(9) };
     return made;
 }
 
@@ -124,7 +150,8 @@ class MadeValue final: public IValue
     auto const point =
         Made { .text = "{ x = 3, y = -4 }", .children = { named("x", i(3)), named("y", i(-4)) } };
     auto const pair = Made { .text = "(2, 3)", .children = { named("__0", i(2)), named("__1", i(3)) } };
-    auto const running = Made { .text = "Running", .number = int32_t { 2 } };
+    auto const running = Made { .type = "ns::State", .text = "Running", .number = int32_t { 2 } };
+    auto const stopped = Made { .type = "ns::State", .text = "Stopped", .number = int32_t { 0 } };
     auto const map = Made { .text = "size 5",
                             .children = { named("[7]", i(70)),
                                           named(R"(["key"])", i(71)),
@@ -140,6 +167,10 @@ class MadeValue final: public IValue
         { "no", { .text = "false", .number = false } },
         { "ratio", { .text = "0.1", .number = 0.1F } },
         { "half", { .text = "0.5", .number = 0.5F } },
+        { "progress", { .text = "0.7", .number = 0.7F } },
+        { "most", { .text = "3.4028235e+38", .number = std::numeric_limits<float>::max() } },
+        { "flip", { .text = "1", .number = int32_t { 1 }, .later = { int32_t { 0 } } } },
+        { "truth", { .text = "true", .number = true, .later = { int32_t { 5 } } } },
         // The largest and the least of their types.
         { "full", u(std::numeric_limits<uint32_t>::max()) },
         { "none", u(0) },
@@ -149,6 +180,8 @@ class MadeValue final: public IValue
         { "letter", { .text = "97 'a'", .number = int32_t { 'a' } } },
         { "state", running },
         { "ns::State::Running", running },
+        { "ns::State::Stopped", stopped },
+        { "odd", { .type = "ns::State", .text = "7", .number = int32_t { 7 } } },
         { "point", point },
         { "p", pointer(0x1000, { point, i(8) }) },
         { "numbers", pointer(0x2000, { i(10), i(11), i(12), i(13) }) },
@@ -156,14 +189,33 @@ class MadeValue final: public IValue
         { "vector", { .text = "size 2", .children = { named("[0]", i(20)), named("[1]", i(21)) } } },
         { "map", map },
         { "tuple", { .text = "(1, (2, 3))", .children = { named("__0", i(1)), named("__1", pair) } } },
-        { "name", { .text = R"("main")", .children = { named("[0]", i('m')) } } },
-        { "quote", { .text = R"("a\"b\n")" } },
-        { "cut", { .text = R"("abc"...)" } },
+        { "name", { .text = "shown", .string = "main", .children = { named("[0]", i('m')) } } },
+        { "quote", { .text = "shown", .string = "a\"b\n" } },
+        // Its end is not known.
+        { "cut", { .text = "shown", .string = "abc", .isEndless = true } },
+        // A formatter's summary, which is no string.
+        { "summary", { .text = R"("k": "v")" } },
         // A source that reads more of a string than it shows.
-        { "long", { .text = "\"aaa\"...", .string = std::string(300, 'a') } },
-        { "longest", { .text = "\"aaa\"...", .string = std::string(MaxExpressionBytes + 1, 'a') } },
+        { "long", { .text = "shown", .string = std::string(300, 'a') } },
+        { "longest", { .text = "shown", .string = std::string(MaxExpressionBytes + 1, 'a') } },
         { "nullText", { .text = "null", .number = Address { 0 } } },
         { "gone", { .text = "not available" } },
+        { "twins",
+          { .text = "0x10",
+            .number = Address { 16 },
+            .children = { named("x", i(1)), named("*", i(8)), named("[9]", i(4)) },
+            .doubted = "there are two" } },
+        { "hiding",
+          { .text = "0x10",
+            .number = Address { 16 },
+            .children = { named("*", { .text = "{}", .children = { named("y", i(2)) } }) },
+            .unfound = "a base cannot be read" } },
+        { "tupleOfTwo",
+          { .text = "(1)", .children = { named("__0", i(1)) }, .unfound = "a base cannot be read" } },
+        { "keyed",
+          { .text = "size 9",
+            .children = { named("[2]", i(5)) },
+            .unfound = "stopped after too many steps" } },
         { "partial",
           { .text = "partial",
             .children = { named("x", i(1)) },
@@ -175,6 +227,7 @@ class MadeValue final: public IValue
 class Frame
 {
   public:
+    uint32_t addressBits = 32;
     std::set<std::string, std::less<>> doubtful {}; ///< Names that are found, but Uncertain.
     std::vector<std::string> asked {};              ///< The names that were looked up.
     std::string unfound {};                         ///< Why a name that is not there may be one after all.
@@ -183,7 +236,7 @@ class Frame
     {
         auto const tree = parseExpression(text);
         REQUIRE(tree.has_value());
-        return evaluateExpression(*tree, [this](std::string_view name) { return lookup(name); });
+        return evaluateExpression(*tree, [this](std::string_view name) { return lookup(name); }, addressBits);
     }
 
     /// The text of the result, or what is wrong.
@@ -253,6 +306,38 @@ void checkErrors(std::span<ErrorRow const> rows)
     }
 }
 
+/// A number of the compiler's table, whose type is `u32` or alike.
+[[nodiscard]] Number compiledNumber(std::string_view type, uint64_t bits)
+{
+    if (type == "bool")
+        return bits != 0;
+    if (type == "f32")
+        return std::bit_cast<float>(static_cast<uint32_t>(bits));
+    if (type == "f64")
+        return std::bit_cast<double>(bits);
+    if (type == "u32")
+        return static_cast<uint32_t>(bits);
+    if (type == "i64")
+        return std::bit_cast<int64_t>(bits);
+    if (type == "u64")
+        return bits;
+    // An `int`, or what C makes one.
+    return static_cast<int32_t>(bits);
+}
+
+/// A number as an expression's result shows it.
+[[nodiscard]] std::string textOfNumber(Number const& number)
+{
+    return std::visit(
+        []<typename Type>(Type value) -> std::string {
+            if constexpr (std::is_same_v<Type, Address>)
+                return {};
+            else
+                return std::format("{}", value);
+        },
+        number);
+}
+
 } // namespace
 
 TEST_CASE("ExpressionEvaluator.computesWithNumbersAndValues")
@@ -298,11 +383,14 @@ TEST_CASE("ExpressionEvaluator.countsInTheBitsThatCCountsIn")
         { "top + 1u", "2147483648" },
         { "numbers[none + 1]", "11" },
         { "none == -1", "false" },
+        { "full == -1", "true" },
+        { "0 - i < size", "false" },
+        { "top + 1 < 0", "true" },
+        { "top == 0x7fffffff", "true" },
+        { "p[no].x", "3" },
+        { "numbers[yes]", "11" },
     }));
     checkErrors(std::to_array<ErrorRow>({
-        { "top + 1 < 0", Code::Overflow, "top + 1", "it has 32 bits, write `ll` behind a number for 64" },
-        { "full == -1", Code::MixedSigns, "full == -1", "it is 4294967295 there" },
-        { "0 - i < size", Code::MixedSigns, "0 - i < size", "it is 4294967293 there" },
         { "1 << 40", Code::ShiftOutOfRange, "1 << 40", "it has 32, write `ll` behind a number for 64" },
     }));
 }
@@ -321,6 +409,7 @@ TEST_CASE("ExpressionEvaluator.followsMembersPointersAndElements")
         { "p[0].x", "3" },
         { "*numbers + 1", "11" },
         { "numbers[i]", "13" },
+        { "numbers[-1]", "9" },
         { "numbers[size - 1u]", "12" },
         { "p[1]", "8" },
         // A container's element is a child of its key.
@@ -396,6 +485,7 @@ TEST_CASE("ExpressionEvaluator.readsMoreOfAStringThanIsShown")
     CHECK(same("long", 301) == "false");
     // No literal is as long as this one, so it is never like it.
     CHECK(same("longest", 4000) == "false");
+    CHECK(same("longest", 4080) == "false");
 }
 
 TEST_CASE("ExpressionEvaluator.saysWhatHasNoResult")
@@ -411,6 +501,8 @@ TEST_CASE("ExpressionEvaluator.saysWhatHasNoResult")
         { "3[0]", Code::UnknownElement, "3[0]", "a number has none" },
         { "(i + 1).x", Code::UnknownMember, "(i + 1).x", "a number has none" },
         { "vector[2]", Code::UnknownElement, "vector[2]", "in `size 2`" },
+        // This is not -1.
+        { "numbers[0xffffffffffffffff]", Code::UnknownElement, "numbers[0xffffffffffffffff]", "in `0x2000`" },
         { "vector[-1]", Code::UnknownElement, "vector[-1]", "in `size 2`" },
         { "null_[0]", Code::UnknownElement, "null_[0]", "in `0x0`" },
         { "partial[0]", Code::UnknownElement, "partial[0]", "stopped after too many steps" },
@@ -428,7 +520,7 @@ TEST_CASE("ExpressionEvaluator.saysWhatHasNoResult")
     }));
 }
 
-TEST_CASE("ExpressionEvaluator.refusesWhatCAndRustReadDifferently")
+TEST_CASE("ExpressionEvaluator.refusesANotThatCAndRustReadDifferently")
 {
     checkErrors(std::to_array<ErrorRow>({
         { "!i == 0", Code::MisplacedNot, "!i", "write `~i` for its bits, or `(i == 0)`" },
@@ -437,24 +529,140 @@ TEST_CASE("ExpressionEvaluator.refusesWhatCAndRustReadDifferently")
           "!(flags)",
           "write `~(flags)` for its bits, or `((flags) == 0)`" },
         { "!!i == yes", Code::MisplacedNot, "!!i", "write `(i != 0)`" },
+        { "!!i == 1", Code::MisplacedNot, "!!i", "write `(i != 0)`" },
         { "!!!i == yes", Code::MisplacedNot, "!!!i", "write `(!i != 0)`" },
         { "!null_ == yes", Code::MisplacedNot, "!null_", "write `~null_` for its bits, or `(null_ == 0)`" },
-        { "ratio == 0.1", Code::RoundedReal, "0.1", "write `0.1f`" },
-        { "1e-1 != ratio", Code::RoundedReal, "1e-1", "write `0.1f`" },
-        { "ratio <= (0.1)", Code::RoundedReal, "(0.1)", "write `0.1f`" },
-        { "-ratio == -0.1", Code::RoundedReal, "-0.1", "write `-0.1f`" },
+    }));
+}
+
+TEST_CASE("ExpressionEvaluator.countsALiteralBesideAFloatInBothWays")
+{
+    // Of the made-up floats ratio is 0.1, progress 0.7 and most f32::MAX, as they are written.
+    checkErrors(std::to_array<ErrorRow>({
+        { "ratio == 0.1", Code::MixedPrecision, "0.1", "write `0.1f`" },
+        { "1e-1 != ratio", Code::MixedPrecision, "1e-1", "write `1e-1f`" },
+        { "ratio <= (0.1)", Code::MixedPrecision, "(0.1)", "write `0.1f`" },
+        { "-ratio == -0.1", Code::MixedPrecision, "0.1", "write `0.1f`" },
+        { "progress * 100.0 >= 70.0", Code::MixedPrecision, "100.0", "write `100.0f`" },
+        { "ratio * 2.0 == 0.2", Code::MixedPrecision, "2.0", "write `2.0f`" },
+        { "ratio + 0.2 == 0.3", Code::MixedPrecision, "0.2", "write `0.2f`" },
+        { "ratio == 0.05 + 0.05", Code::MixedPrecision, "0.05", "write `0.05f`" },
+        { "most == 3.4028235e38", Code::MixedPrecision, "3.4028235e38", "write `3.4028235e38f`" },
+        { "i == 3 && ratio == 0.1", Code::MixedPrecision, "0.1", "write `0.1f`" },
+        // Where a truth is asked for without a comparison.
+        { "ratio - 0.1 && i", Code::MixedPrecision, "0.1", "write `0.1f`" },
+        { "i && ratio - 0.1", Code::MixedPrecision, "0.1", "write `0.1f`" },
+        { "!(ratio - 0.1)", Code::MixedPrecision, "0.1", "write `0.1f`" },
+        { "ratio - 0.1", Code::MixedPrecision, "0.1", "write `0.1f`" },
     }));
     checkResults(std::to_array<ResultRow>({
         // Both say the same here.
         { "ratio == 0.2", "false" },
         { "ratio < 0.2", "true" },
         { "half == 0.5", "true" },
+        { "half * 100.0 == 50.0", "true" },
+        { "half * 100.0", "50" },
         { "ratio == 0.1f", "true" },
+        { "progress * 100.0f >= 70.0f", "true" },
         { "ratio == 1e300", "false" },
+        { "most < 1e300", "true" },
+        // Beside a double a literal is one in Rust, too.
         { "exact == 0.1", "true" },
-        // A double beside a float is one in C, and Rust has no such comparison.
+        { "exact + 0.2 == 0.1 + 0.2", "true" },
+        { "0.1 + 0.2 == 0.3", "false" },
+        { "half == 0.5 && exact == 0.1", "true" },
+        // One with a suffix is what it says.
+        { "ratio == 0.1f64", "false" },
         { "ratio == exact", "false" },
+        { "ratio == exact * 1.0", "false" },
     }));
+}
+
+TEST_CASE("ExpressionEvaluator.readsAValueOnce")
+{
+    auto frame = Frame {};
+    // It is true when it decides, and 0 if it is read again.
+    CHECK(frame.textOf("flip && yes") == "true");
+    CHECK(frame.textOf("flip || no") == "true");
+    CHECK(frame.textOf("!yes || flip") == "true");
+    CHECK(frame.textOf("!truth == no") == "true");
+    CHECK(frame.evaluate("flip")->holds() == true);
+}
+
+TEST_CASE("ExpressionEvaluator.comparesEnumeratorsByName")
+{
+    checkResults(std::to_array<ResultRow>({
+        { "state == \"Running\"", "true" },
+        { "state == \"State::Running\"", "true" },
+        { "state == \"ns::State::Running\"", "true" },
+        { "state == \"Stopped\"", "false" },
+        { "state != \"State::Stopped\"", "true" },
+        // A number that is no enumerator is not this one either.
+        { "odd == \"Running\"", "false" },
+    }));
+    checkErrors(std::to_array<ErrorRow>({
+        { "state == \"Runing\"", Code::UnknownEnumerator, "state", "in `ns::State`" },
+        { "\"State::Runing\" != state", Code::UnknownEnumerator, "state", "in `ns::State`" },
+        { "yes == \"yes\"", Code::UnknownEnumerator, "yes", "in `Made`" },
+        { "summary == \"k\"", Code::NoString, "summary", R"(`"k": "v"`)" },
+    }));
+}
+
+TEST_CASE("ExpressionEvaluator.addressesDecideHowWideALongIs")
+{
+    auto frame = Frame {};
+    CHECK(frame.textOf("full + 1ul == 0") == "true");
+    CHECK(frame.textOf("full + 1usize") == "0");
+    frame.addressBits = 64;
+    CHECK(frame.textOf("full + 1ul == 0") == "false");
+    CHECK(frame.textOf("full + 1usize") == "4294967296");
+}
+
+TEST_CASE("ExpressionEvaluator.agreesWithTheCompiler")
+{
+    // Written by scripts/make-compiled-expressions.py, which says what the columns are.
+    auto file = std::ifstream { ISOLINE_SOURCE_DIR "/src/isoline/symbols/testing/CompiledExpressions.txt" };
+    REQUIRE(file.is_open());
+    auto known = std::map<std::string, Number, std::less<>> {};
+    auto compared = 0;
+    for (auto line = std::string {}; std::getline(file, line);)
+    {
+        if (line.starts_with('#'))
+            continue;
+        auto fields = std::array<std::string, 4> {};
+        auto stream = std::istringstream { line };
+        for (auto& field: fields | std::views::take(3))
+            std::getline(stream, field, '|');
+        std::getline(stream, fields[3]);
+        auto const& [width, type, bits, text] = fields;
+        auto const number = compiledNumber(type, std::stoull(bits, nullptr, 16));
+        if (width == "let")
+        {
+            known.emplace(text, number);
+            continue;
+        }
+        auto const tree = parseExpression(text);
+        INFO(line);
+        REQUIRE(tree.has_value());
+        for (auto const addressBits: { 32U, 64U })
+        {
+            if (width != "*" && width != std::to_string(addressBits))
+                continue;
+            auto const result = evaluateExpression(
+                *tree,
+                [&known](std::string_view name) {
+                    auto const found = known.find(name);
+                    REQUIRE(found != known.end());
+                    return Lookup { .value = Value { std::make_shared<MadeValue>(
+                                        std::string { name }, Made { .number = found->second }) } };
+                },
+                addressBits);
+            REQUIRE(result.has_value());
+            CHECK(result->text() == textOfNumber(number));
+            ++compared;
+        }
+    }
+    CHECK(compared > 5000);
 }
 
 TEST_CASE("ExpressionEvaluator.leavesOutWhatDoesNotDecide")
@@ -506,6 +714,21 @@ TEST_CASE("ExpressionEvaluator.aConditionHoldsOrSaysWhyThatIsNotKnown")
     // It was not asked for.
     CHECK(holds("no && size") == "no");
     CHECK(frame.evaluate("i")->doubt().empty());
+
+    // Members, pointers and elements that may be others than those that were found.
+    auto const doubted = [&](std::string_view text, std::string_view part) {
+        INFO("expression: " << text);
+        CHECK(holds(text) == std::format("`{}` may be another one: there are two", part));
+        CHECK(frame.evaluate(text)->doubt() == holds(text));
+    };
+    doubted("twins.x == 1", "twins.x");
+    doubted("*twins == 8", "*twins");
+    doubted("twins[9] == 4", "twins[9]");
+    doubted("1 + twins.x > 5 || i", "twins.x");
+    // The pointer has a member that was not found, or it is not known what it leads to.
+    CHECK(holds("hiding.y == 2") == "`hiding.y` may be another one: a base cannot be read");
+    CHECK(holds("tupleOfTwo.0 == 1") == "`tupleOfTwo.0` may be another one: a base cannot be read");
+    CHECK(holds("keyed[state] == 5") == "`keyed[state]` may be another one: stopped after too many steps");
 
     frame.unfound = "only a part was searched";
     CHECK(frame.textOf("other == 1") == "column 1: no such name was found: only a part was searched");

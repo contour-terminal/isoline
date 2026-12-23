@@ -415,6 +415,7 @@ namespace
             if (integer.bits != uint64_t { 1 } << 63U)
                 return failure(ExpressionErrorCode::NumberTooLarge, range, "integers have 64 bits");
             integer.type = IntegerType::Signed64;
+            integer.wideType = IntegerType::Signed64;
             node.range = range;
             node.grouping = Grouping::None;
             _beyondSigned.reset();
