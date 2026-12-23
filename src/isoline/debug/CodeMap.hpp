@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -71,6 +72,13 @@ class CodeMap
     /// @param function The function's index, the imported functions first.
     /// @return Their module offsets; NoSuchFunction or ImportedFunction.
     [[nodiscard]] std::expected<OffsetRange, BreakpointError> bodyOf(uint32_t function) const noexcept;
+
+    /// A function's decoded code, for one who asks which ways lead through it.
+    /// @param function The function's index, the imported functions first.
+    /// @return Its code, with Function::instructionOffsets, valid while any copy of this map lives;
+    ///         NoSuchFunction or ImportedFunction.
+    [[nodiscard]] std::expected<std::reference_wrapper<binary::Function const>, BreakpointError> codeOf(
+        uint32_t function) const noexcept;
 
     /// Where the code section's contents begin, which the code offsets of DWARF count from.
     /// @return The module offset; 0 for a module without a code section.
