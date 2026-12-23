@@ -290,8 +290,9 @@ struct KnownStops
     int (*stopsFor)(int count) = nullptr; ///< By the first argument of the call, 0 for run().
 };
 
-/// How often `values[other] > 12` of `leaving` is asked: in three turns for each value up to the first beyond
-/// 12 that 3 does not divide.
+/// How often `values[other] > 12` of `leaving` is asked, by the source: reset() makes the values 1, 2, 3 and
+/// so on. In each of the three turns of the outer loop it is asked for every value that 3 does not divide, up
+/// to 13, which is the first to end the inner loop.
 [[nodiscard]] constexpr int askedInLeaving(int count)
 {
     auto const last = std::min(count, 13);
@@ -333,21 +334,27 @@ constexpr auto KnownLines = std::to_array<KnownStops>({
     // which the optimiser put at the end of the loop, in another column than the place.
     { "o2 o3 os", "loops.c", "sorted", "while (hole > 0", [](int count) { return count * (count - 1) / 2; } },
     { "o2 o3 os", "loops.c", "run", "while (hole > 0", [](int) { return 36; } },
-    // Too many: the optimiser loads the value of the line ahead, before the lines above it, in some of its
-    // copies, and that is a place too.
+    // Too many: the comparison stops as often as it is asked, but the compiler gives its line to code behind
+    // the
+    // inner loop too, which is no part of it: the loop's `end`, and what is made ready for the next turn.
+    // At -O2 and -O3 that is behind the first of the three turns, which are written one by one, and is passed
+    // if
+    // the loop runs out of values, not if 13 ends it. Without values the function returns before.
     { "o2 o3",
       "loops.c",
       "leaving",
       "if (values[other] > 12)",
-      [](int count) { return askedInLeaving(count) + (count < 13 ? 1 : 0); } },
+      [](int count) { return askedInLeaving(count) + (count > 0 && count < 13 ? 1 : 0); } },
+    // At -Os it is passed in each turn: at the operands of `++index` always, for which there is a place as
+    // some ways
+    // lead there past the loop; and before that at the loop's `end`, if the loop runs out of values.
     { "os",
       "loops.c",
       "leaving",
       "if (values[other] > 12)",
-      [](int count) { return askedInLeaving(count) + (count > 0 && count < 13 ? 6 : 3); } },
+      [](int count) { return askedInLeaving(count) + 3 + (count > 0 && count < 13 ? 3 : 0); } },
     // The head of a loop whose first turn the optimiser wrote before it, and which it then unrolled by two:
-    // the
-    // look that goes on behind the first turn is left out.
+    // the look that goes on behind the first turn is left out.
     { "o2 o3",
       "loops.c",
       "peeled",
