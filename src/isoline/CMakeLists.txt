@@ -1014,6 +1014,7 @@ if(ISOLINE_TESTING)
         "Decoder"
         "Disassembler"
         "DebugCalls|interpreter"
+        "DebugGuests|interpreter"
         "Debugger|interpreter"
         "DebugLowering|interpreter"
         "DebugStepping|interpreter"
