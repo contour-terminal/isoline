@@ -44,7 +44,6 @@ namespace isoline::symbols::detail
 namespace
 {
 
-    using dwarf::At;
     using dwarf::Tag;
 
     /// The groups of variables of every frame, in the order to show them.
