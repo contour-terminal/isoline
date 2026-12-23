@@ -489,7 +489,7 @@ StepPlan FunctionView::stepPlan(LogicalFrame const& frame,
                    ? StepPlan { .kind = kind }
                    : StepPlan { .kind = debug::ResumeKind::StepOver,
                                 .within = codeOfStep(*code, copy, StepWay::Out, isLine) };
-    if (code->rows.empty())
+    if (!code->hasLines())
         return { .kind = kind };
     auto const way = kind == debug::ResumeKind::StepIn ? StepWay::In : StepWay::Over;
     return { .kind = kind, .within = codeOfStep(*code, copy, way, isLine) };
@@ -506,11 +506,16 @@ std::optional<StepPlan> FunctionView::finishStep(debug::CodeLocation const& wher
     auto const code = _functions.find(where.function, room, meter);
     if (code == nullptr)
         return std::nullopt;
-    // Without source: a step in goes on until this function calls another or returns.
-    if (code->rows.empty())
-        return kind == debug::ResumeKind::StepIn
-                   ? std::optional { StepPlan { .kind = kind, .within = { code->body } } }
-                   : std::nullopt;
+    // Without source: a step in goes on until this function calls another or returns. What the compiler made
+    // to stand between two functions is nothing to show to any other step either.
+    if (!code->hasLines())
+    {
+        if (kind == debug::ResumeKind::StepIn)
+            return StepPlan { .kind = kind, .within = { code->body } };
+        return code->rows.empty() ? std::nullopt
+                                  : std::optional { StepPlan { .kind = debug::ResumeKind::StepOver,
+                                                               .within = { code->body } } };
+    }
     if (auto const prologue = prologueOf(code->lines());
         prologue.has_value() && prologue->begin <= where.offset && where.offset < prologue->end)
         return StepPlan { .kind = debug::ResumeKind::StepOver, .within = { *prologue } };
@@ -528,7 +533,7 @@ std::optional<StepPlan> FunctionView::finishStep(debug::CodeLocation const& wher
         // A step in that only came through a function without source is where it began.
         auto const isUnseen = kind == debug::ResumeKind::StepIn && call->callee.has_value()
                               && _map->bodyOf(*call->callee).has_value()
-                              && _functions.find(*call->callee, room, meter)->rows.empty();
+                              && !_functions.find(*call->callee, room, meter)->hasLines();
         if (!isUnseen)
             return std::nullopt;
         auto const isLine = [&](FileLine const& each) {
