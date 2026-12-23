@@ -596,6 +596,8 @@ reference/ReferenceInterpreter.cpp | Machine::run | 3 | allocates (std::bad_allo
 reference/ReferenceInterpreter.cpp | Machine::pop | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::keepTop | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::transferToLabel | 1 | calls a function that may throw
+reference/ReferenceInterpreter.cpp | Machine::indexOf | 1 | a throwing interface
+reference/ReferenceInterpreter.cpp | Machine::writeLocal | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::throwReference | 1 | calls a function that may throw
 reference/ReferenceInterpreter.cpp | ReferenceInterpreter::invoke | 1 | a throwing interface
 reference/Simd.cpp | required | 1 | a throwing interface
