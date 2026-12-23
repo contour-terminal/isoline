@@ -184,7 +184,7 @@ struct Row
 
 } // namespace
 
-TEST_CASE("SymbolsOracle.placesOfEveryLine")
+TEST_CASE("SymbolsOracle.placesOfEveryLine", "[oracle]")
 {
     auto lineCount = 0;
     auto moreCount = 0;
