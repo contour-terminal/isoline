@@ -393,8 +393,10 @@ class PausedGuest
     /// It stops nowhere (IDebugHandler::onStop()), and however it ends, the paused guest goes on as answered.
     ///
     /// It has a step budget of its own, and the guest's count is afterwards as before. It shares the paused
-    /// guest's other limits: the call depth, the stack, the memory and the GC heap. What it changes, it
-    /// changes for the guest: globals, tables, memories and objects.
+    /// guest's other limits: the call depth, the stack, the memory, the GC heap, the exceptions
+    /// (StoreLimits::maxExceptions) and the handles (StoreLimits::maxHostRoots). An exception that the code
+    /// called passes to a host function stays alive as long as the store, as in any code of the guest. What
+    /// the call changes, it changes for the guest: globals, tables, memories and objects.
     ///
     /// So after it, whether it succeeded or not:
     /// - the frames and their positions are as before, and frames() need not be asked again;
@@ -407,7 +409,9 @@ class PausedGuest
     ///
     /// An object among the results or in an uncaught exception's payload is a handle in the innermost
     /// api::RootScope, as DebugValue says: a client that evaluates much at one stop opens a scope around each
-    /// call. An exception there is not kept alive: borrow() makes its api::Ref one to look into.
+    /// call. An exception there is not kept alive: borrow() makes its api::Ref one to look into, and the
+    /// api::Ref itself is neither to be kept nor given to the store, where nothing refuses it once it is
+    /// stale.
     /// @param function The function, of this guest's store.
     /// @param args Its arguments, an object as its handle. An exception is refused.
     /// @param results Receives its results; one slot per result.
@@ -416,7 +420,9 @@ class PausedGuest
     ///         the payload of an exception nothing in the call caught. Trap{StepLimitExceeded} is the
     ///         budget's end, Trap{Interrupted} an interrupt, which ends the guest too, at its next poll. A
     ///         mismatch of MismatchKind::ForeignReference is an argument that is an exception or a released
-    ///         handle.
+    ///         handle. Trap{AllocationLimitExceeded} is also what a call gives that ran, with all it changed,
+    ///         but whose results or payload hold more objects than there are handles left; those taken before
+    ///         the last end with the innermost api::RootScope.
     [[nodiscard]] std::expected<void, api::CallError> call(api::Function const& function,
                                                            std::span<api::Value const> args,
                                                            std::span<api::Value> results,
