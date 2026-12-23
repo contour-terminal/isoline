@@ -18,7 +18,9 @@
 #include <vector>
 
 #include <isoline/dwarf/Expression.hpp>
+#include <isoline/dwarf/Unavailable.hpp>
 #include <isoline/symbols/Target.hpp>
+#include <isoline/symbols/detail/DwarfTarget.hpp>
 #include <isoline/symbols/detail/Wide.hpp>
 
 namespace isoline::symbols::detail
@@ -44,7 +46,7 @@ namespace
                   "MissingTable must hold one row per Missing, at the index of its enumerator");
 
     /// The bytes that hold one value with 7 bits before it.
-    using Buffer = std::array<std::byte, dwarf::WasmValueSize + 1>;
+    using Buffer = std::array<std::byte, WasmValueSize + 1>;
 
     /// Copies bits, each from the lowest one of its byte on.
     void copyBits(std::span<std::byte const> from,
@@ -64,9 +66,9 @@ namespace
         }
     }
 
-    [[nodiscard]] Missing missingOf(dwarf::ReadError error) noexcept
+    [[nodiscard]] Missing missingOf(ReadError error) noexcept
     {
-        return error == dwarf::ReadError::NoMemory ? Missing::NoMemory : Missing::OutsideMemory;
+        return error == ReadError::NoMemory ? Missing::NoMemory : Missing::OutsideMemory;
     }
 
     /// How many bytes hold bits @p from to @p from + @p count, the first byte being that of @p from.
@@ -169,7 +171,7 @@ std::expected<Wide, Missing> Place::read(IGuest& guest, uint32_t count) const
     auto const parts = segments(count);
     if (!parts.has_value())
         return std::unexpected { parts.error() };
-    auto result = std::array<std::byte, dwarf::WasmValueSize> {};
+    auto result = std::array<std::byte, WasmValueSize> {};
     for (auto const& part: *parts)
     {
         auto const fromBytes = [&](std::span<std::byte const> bytes) -> std::expected<void, Missing> {
@@ -182,7 +184,9 @@ std::expected<Wide, Missing> Place::read(IGuest& guest, uint32_t count) const
         // What the value was computed from could not be read.
         if (auto const* const unavailable = std::get_if<dwarf::Unavailable>(&part.piece.where);
             unavailable != nullptr && unavailable->error.has_value())
-            return std::unexpected { missingOf(*unavailable->error) };
+            return std::unexpected { *unavailable->error == dwarf::ReadError::NoMemory
+                                         ? Missing::NoMemory
+                                         : Missing::OutsideMemory };
         if (auto const* const memory = std::get_if<dwarf::InMemory>(&part.piece.where))
         {
             auto buffer = Buffer {};
@@ -196,7 +200,7 @@ std::expected<Wide, Missing> Place::read(IGuest& guest, uint32_t count) const
         }
         else if (auto const* const wasm = std::get_if<dwarf::InWasm>(&part.piece.where))
         {
-            if (auto const value = guest.readWasm(wasm->space, wasm->index))
+            if (auto const value = guest.readWasm(spaceOf(wasm->space), wasm->index))
                 done = fromBytes(std::span { value->bytes }.first(
                     std::min<std::size_t>(value->size, value->bytes.size())));
         }
@@ -269,7 +273,7 @@ std::expected<void, Missing> Place::write(IGuest& guest, uint32_t count, Wide co
             return guest.readMemory(change.address, std::span { change.before }.first(change.size))
                 .transform_error(missingOf);
         auto const* const wasm = std::get_if<dwarf::InWasm>(&change.piece.where);
-        auto const old = wasm != nullptr ? guest.readWasm(wasm->space, wasm->index) : std::nullopt;
+        auto const old = wasm != nullptr ? guest.readWasm(spaceOf(wasm->space), wasm->index) : std::nullopt;
         if (!old.has_value() || old->size > old->bytes.size())
             return std::unexpected { Missing::NotAvailable };
         std::ranges::copy(old->bytes, change.before.begin());
@@ -284,9 +288,9 @@ std::expected<void, Missing> Place::write(IGuest& guest, uint32_t count, Wide co
             return guest.writeMemory(change.address, std::span { bytes }.first(change.size))
                 .transform_error(failed);
         auto const& wasm = std::get<dwarf::InWasm>(change.piece.where);
-        auto whole = dwarf::WasmBits { .size = static_cast<uint8_t>(change.size) };
+        auto whole = WasmBits { .size = static_cast<uint8_t>(change.size) };
         std::ranges::copy(std::span { bytes }.first(whole.bytes.size()), whole.bytes.begin());
-        return guest.writeWasm(wasm.space, wasm.index, whole).transform_error(failed);
+        return guest.writeWasm(spaceOf(wasm.space), wasm.index, whole).transform_error(failed);
     };
 
     // First whether all of it is there, so that nothing is changed if not.
@@ -342,7 +346,7 @@ std::optional<uint32_t> Place::wasmBits(IGuest& guest) const
     auto const* const wasm = std::get_if<dwarf::InWasm>(&_location->pieces.front().where);
     if (wasm == nullptr)
         return std::nullopt;
-    return guest.readWasm(wasm->space, wasm->index).transform([](dwarf::WasmBits const& value) {
+    return guest.readWasm(spaceOf(wasm->space), wasm->index).transform([](WasmBits const& value) {
         return uint32_t { value.size } * 8;
     });
 }

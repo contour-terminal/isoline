@@ -20,8 +20,6 @@
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/PausedGuest.hpp>
-#include <isoline/dwarf/Expression.hpp>
-#include <isoline/dwarf/Unavailable.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/symbols/Target.hpp>
 
@@ -31,8 +29,6 @@ namespace isoline::symbols
 namespace
 {
     using debug::DebugError;
-    using dwarf::WasmBits;
-    using dwarf::WasmSpace;
 
     /// The memory that C and C++ use.
     constexpr auto Memory = uint32_t { 0 };
@@ -69,7 +65,7 @@ namespace
                     auto bits = WasmBits {};
                     if constexpr (std::same_as<T, api::V128>)
                     {
-                        bits.size = dwarf::WasmValueSize;
+                        bits.size = WasmValueSize;
                         put(held.lanes[0], std::span { bits.bytes }.first<8>());
                         put(held.lanes[1], std::span { bits.bytes }.last<8>());
                     }
@@ -163,12 +159,11 @@ class PausedGuestStack::Frame final: public IGuest
     {
     }
 
-    [[nodiscard]] std::expected<void, dwarf::ReadError> readMemory(uint64_t address,
-                                                                   std::span<std::byte> into) override
+    [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t address,
+                                                            std::span<std::byte> into) override
     {
         return _guest->readMemory(_instance, Memory, address, into).transform_error([](DebugError error) {
-            return error == DebugError::OutOfBounds ? dwarf::ReadError::OutsideMemory
-                                                    : dwarf::ReadError::NoMemory;
+            return error == DebugError::OutOfBounds ? ReadError::OutsideMemory : ReadError::NoMemory;
         });
     }
 

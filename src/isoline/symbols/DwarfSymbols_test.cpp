@@ -1103,13 +1103,12 @@ TEST_CASE("DwarfSymbols.answersForFramesAsForCodeWithoutSource")
     class Guest final: public IGuest
     {
       public:
-        [[nodiscard]] std::expected<void, dwarf::ReadError> readMemory(uint64_t /*address*/,
-                                                                       std::span<std::byte> /*into*/) override
+        [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t /*address*/,
+                                                                std::span<std::byte> /*into*/) override
         {
-            return std::unexpected { dwarf::ReadError::NoMemory };
+            return std::unexpected { ReadError::NoMemory };
         }
-        [[nodiscard]] std::optional<dwarf::WasmBits> readWasm(dwarf::WasmSpace /*space*/,
-                                                              uint32_t /*index*/) override
+        [[nodiscard]] std::optional<WasmBits> readWasm(WasmSpace /*space*/, uint32_t /*index*/) override
         {
             return std::nullopt;
         }
@@ -1118,9 +1117,9 @@ TEST_CASE("DwarfSymbols.answersForFramesAsForCodeWithoutSource")
         {
             return std::unexpected { WriteError::NoMemory };
         }
-        [[nodiscard]] std::expected<void, WriteError> writeWasm(dwarf::WasmSpace /*space*/,
+        [[nodiscard]] std::expected<void, WriteError> writeWasm(WasmSpace /*space*/,
                                                                 uint32_t /*index*/,
-                                                                dwarf::WasmBits const& /*value*/) override
+                                                                WasmBits const& /*value*/) override
         {
             return std::unexpected { WriteError::NoSuchValue };
         }

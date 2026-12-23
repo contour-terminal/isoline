@@ -12,7 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include <isoline/dwarf/Expression.hpp>
 #include <isoline/symbols/Target.hpp>
 
 namespace isoline::symbols::testing
@@ -48,10 +47,10 @@ class FakeGuest final: public IGuest
     /// Sets a local.
     void setLocal(uint32_t index, uint64_t value, uint8_t size)
     {
-        auto bits = dwarf::WasmBits { .size = size };
+        auto bits = WasmBits { .size = size };
         for (auto const byte: std::views::iota(0U, 8U))
             bits.bytes[byte] = static_cast<std::byte>(value >> (8 * byte));
-        wasm[{ dwarf::WasmSpace::Local, index }] = bits;
+        wasm[{ WasmSpace::Local, index }] = bits;
     }
 
     /// The low 64 bits of a local.
@@ -59,25 +58,25 @@ class FakeGuest final: public IGuest
     {
         auto value = uint64_t { 0 };
         for (auto const byte: std::views::iota(0U, 8U))
-            value |= std::to_integer<uint64_t>(wasm.at({ dwarf::WasmSpace::Local, index }).bytes[byte])
-                     << (8 * byte);
+            value |=
+                std::to_integer<uint64_t>(wasm.at({ WasmSpace::Local, index }).bytes[byte]) << (8 * byte);
         return value;
     }
 
-    [[nodiscard]] std::expected<void, dwarf::ReadError> readMemory(uint64_t address,
-                                                                   std::span<std::byte> into) override
+    [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t address,
+                                                            std::span<std::byte> into) override
     {
         bytesRead += into.size();
         if (memory.empty())
-            return std::unexpected { dwarf::ReadError::NoMemory };
+            return std::unexpected { ReadError::NoMemory };
         if (address > memory.size() || into.size() > memory.size() - address)
-            return std::unexpected { dwarf::ReadError::OutsideMemory };
+            return std::unexpected { ReadError::OutsideMemory };
         std::ranges::copy(std::span { memory }.subspan(static_cast<std::size_t>(address), into.size()),
                           into.begin());
         return {};
     }
 
-    [[nodiscard]] std::optional<dwarf::WasmBits> readWasm(dwarf::WasmSpace space, uint32_t index) override
+    [[nodiscard]] std::optional<WasmBits> readWasm(WasmSpace space, uint32_t index) override
     {
         auto const found = wasm.find({ space, index });
         return found != wasm.end() ? std::optional { found->second } : std::nullopt;
@@ -92,14 +91,14 @@ class FakeGuest final: public IGuest
         return {};
     }
 
-    [[nodiscard]] std::expected<void, WriteError> writeWasm(dwarf::WasmSpace space,
+    [[nodiscard]] std::expected<void, WriteError> writeWasm(WasmSpace space,
                                                             uint32_t index,
-                                                            dwarf::WasmBits const& value) override
+                                                            WasmBits const& value) override
     {
         auto const found = wasm.find({ space, index });
         if (found == wasm.end())
             return std::unexpected { WriteError::NoSuchValue };
-        if (space != dwarf::WasmSpace::Local)
+        if (space != WasmSpace::Local)
             return std::unexpected { WriteError::NotWritable };
         if (found->second.size != value.size)
             return std::unexpected { WriteError::WrongSize };
@@ -113,10 +112,10 @@ class FakeGuest final: public IGuest
         return found != functions.end() ? std::optional { found->second } : std::nullopt;
     }
 
-    std::vector<std::byte> memory;                                         ///< From address 0 on.
-    std::map<std::pair<dwarf::WasmSpace, uint32_t>, dwarf::WasmBits> wasm; ///< Only locals can be written.
-    std::map<uint64_t, uint64_t> functions; ///< The addresses of the functions in the table.
-    uint64_t bytesRead = 0;                 ///< How many bytes of the memory were asked for.
+    std::vector<std::byte> memory;                           ///< From address 0 on.
+    std::map<std::pair<WasmSpace, uint32_t>, WasmBits> wasm; ///< Only locals can be written.
+    std::map<uint64_t, uint64_t> functions;                  ///< The addresses of the functions in the table.
+    uint64_t bytesRead = 0;                                  ///< How many bytes of the memory were asked for.
 };
 
 } // namespace isoline::symbols::testing

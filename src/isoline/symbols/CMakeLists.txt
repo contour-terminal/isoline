@@ -12,6 +12,8 @@ target_sources(isoline_symbols
         detail/Characters.hpp
         detail/CodeFunctions.cpp
         detail/CodeFunctions.hpp
+        detail/DwarfTarget.cpp
+        detail/DwarfTarget.hpp
         detail/DwarfValue.cpp
         detail/DwarfValue.hpp
         detail/Entries.cpp
