@@ -52,6 +52,7 @@ target_sources(isoline_cli
         ServeBounds.cpp
         ServeLifecycle.cpp
         ServeVerb.cpp
+        ServerThreads.cpp
         ToolCache.cpp
         ToolRuntime.cpp
         UserDirectories.cpp
@@ -80,6 +81,7 @@ target_sources(isoline_cli
             RunFailures.hpp
             ServeBounds.hpp
             ServeLifecycle.hpp
+            ServerThreads.hpp
             ToolCache.hpp
             ToolEnvironment.hpp
             ToolRuntime.hpp
