@@ -59,12 +59,13 @@ void OutcomeLog::acted(std::optional<std::size_t> thread,
                        runtime::Store const& store,
                        std::expected<std::span<runtime::Value const>, Failure> const& outcome)
 {
-    auto const text = [&](auto const& ended) -> std::string {
-        if (!ended)
-            return ended.error().message;
-        return _agents == Agents::One ? textOf(*ended) : std::format("{} results", ended->size());
-    };
-    add(thread, std::format("{} after {} steps", text(outcome), store.used(runtime::Limit::Steps)));
+    auto const isRacing = _agents == Agents::Several;
+    auto const text = [&]() -> std::string {
+        if (!outcome)
+            return outcome.error().message;
+        return isRacing ? std::format("{} results", outcome->size()) : textOf(*outcome);
+    }();
+    add(thread, isRacing ? text : std::format("{} after {} steps", text, store.used(runtime::Limit::Steps)));
 }
 
 void OutcomeLog::agentFinished(std::optional<std::size_t> thread, runtime::Store const& store)
