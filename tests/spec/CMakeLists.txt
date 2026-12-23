@@ -47,6 +47,7 @@ add_executable(isoline_spectest_test
                ComponentValues_test.cpp
                CoreTrapWording_test.cpp
                Oracle_test.cpp
+               OutcomeLog_test.cpp
                ScriptRunner_test.cpp
                SpecCheck_test.cpp
                SpecThreads_test.cpp
@@ -104,9 +105,18 @@ set(specSeeds_threads 64)
 # emulator, as it does each unit-test area's.
 math(EXPR isolineSpecTestTimeout "120 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 
-# The bound of a run that reads every value at every instruction (SpecRunner --debug without a sample): 15 times as
+# The bound of a run that stops at every instruction (SpecRunner --debug): 15 times as
 # much, over twice the slowest one under ASan with five beside it (return_call_ref's step run, 13 minutes).
 math(EXPR isolineSpecEveryStopTimeout "15 * ${isolineSpecTestTimeout}")
+# The runs that read every value at every instruction take six hours one after the other under ASan, most of it in eight
+# scripts that recurse or loop for long: in that build alone, whose reads they check besides. Every other build has the
+# sample.
+string(FIND "${ISOLINE_SANITIZE}" address specDebugEveryStop)
+if(specDebugEveryStop EQUAL -1)
+    set(specDebugEveryStop OFF)
+else()
+    set(specDebugEveryStop ON)
+endif()
 # The runner's status for a script no two engines' states can be compared on, as it starts threads (SpecRunner.cpp's
 # SeveralAgentsStatus), which its test counts as skipped.
 set(specSeveralAgentsStatus 5)
@@ -140,7 +150,7 @@ set(specGuardWithheldStatus 4)
 ## Debug code also runs every file with its state before every instruction compared with the reference interpreter's, as
 ## spec.debug-compare.<dispatch>.<source>.<path>, and under a debugger that steps through it, compared with a run
 ## without one, as spec.debug-step.<dispatch>.<source>.<path>; under the stress collector, every stop collecting too, as
-## spec.debug-compare-stress.* and spec.debug-step-stress.*; and with every 64th state compared, as
+## spec.debug-compare-stress.* and spec.debug-step-stress.*, all in an ASan build alone; and with every 64th state compared, as
 ## spec.debug-sample.<dispatch>.<source>.<path>, which stands in for all of these in CI's quick lane
 ## (scripts/ctest-shards.py). Each has the labels spec and interpreter.
 ## @param engine debug-compare, debug-compare-stress, debug-step, debug-step-stress, debug-sample,
@@ -236,7 +246,7 @@ function(isoline_add_spec_test engine variant source path skips pending)
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/${source}/${path}" "${skips}"
                      --features "${specFeatures_${source}}" --pending "${pending}" ${engineArguments} ${seedArguments})
     set_tests_properties(${testName} PROPERTIES LABELS "${labels}" TIMEOUT ${isolineSpecTestTimeout})
-    if(engine MATCHES "^debug-(compare|step)")
+    if(engine MATCHES "^debug-")
         set_tests_properties(${testName} PROPERTIES TIMEOUT ${isolineSpecEveryStopTimeout})
     endif()
     if(engine MATCHES "^debug-(compare|sample)")
@@ -341,14 +351,18 @@ foreach(entry IN LISTS specFiles)
         isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
         isoline_add_spec_test(interpreter-debug "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
         isoline_add_spec_test(interpreter-stress "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
-        isoline_add_spec_test(debug-compare "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
-        isoline_add_spec_test(debug-step "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        if(specDebugEveryStop)
+            isoline_add_spec_test(debug-compare "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+            isoline_add_spec_test(debug-step "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        endif()
     endforeach()
     # Collecting at a stop reads the stops' own records, which every dispatch shares: on one of them. So the sample.
     list(GET specDispatches 0 dispatch)
-    foreach(engine IN ITEMS debug-compare-stress debug-step-stress debug-sample)
-        isoline_add_spec_test(${engine} "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
-    endforeach()
+    isoline_add_spec_test(debug-sample "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+    if(specDebugEveryStop)
+        isoline_add_spec_test(debug-compare-stress "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        isoline_add_spec_test(debug-step-stress "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+    endif()
     list(REMOVE_ITEM specCompiledSkipFiles "${source}/${path}")
     if(DEFINED specUncompiled_${source})
         continue()

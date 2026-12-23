@@ -32,8 +32,7 @@ namespace
     [[nodiscard]] std::size_t hashOf(std::span<std::byte const> bytes)
     {
         // A string_view of any bytes: char may alias them.
-        return std::hash<std::string_view> {}(
-            { static_cast<char const*>(static_cast<void const*>(bytes.data())), bytes.size() });
+        return std::hash<std::string_view> {}({ reinterpret_cast<char const*>(bytes.data()), bytes.size() });
     }
 
     /// @p values as text, an object or an exception by its kind: its place is the collector's to choose.
@@ -60,10 +59,12 @@ void OutcomeLog::acted(std::optional<std::size_t> thread,
                        runtime::Store const& store,
                        std::expected<std::span<runtime::Value const>, Failure> const& outcome)
 {
-    add(thread,
-        std::format("{} after {} steps",
-                    outcome ? textOf(*outcome) : outcome.error().message,
-                    store.used(runtime::Limit::Steps)));
+    auto const text = [&](auto const& ended) -> std::string {
+        if (!ended)
+            return ended.error().message;
+        return _agents == Agents::One ? textOf(*ended) : std::format("{} results", ended->size());
+    };
+    add(thread, std::format("{} after {} steps", text(outcome), store.used(runtime::Limit::Steps)));
 }
 
 void OutcomeLog::agentFinished(std::optional<std::size_t> thread, runtime::Store const& store)
@@ -71,15 +72,21 @@ void OutcomeLog::agentFinished(std::optional<std::size_t> thread, runtime::Store
     for (auto const index: std::views::iota(std::size_t { 0 }, store.memoryCount()))
     {
         auto const& memory = store.memory(static_cast<runtime::MemAddr>(index));
-        // Other agents may still write a thread's shared memory. The script's own agent ends last.
-        if (memory.type.sharing == binary::Sharing::Shared && thread)
+        if (memory.type.sharing == binary::Sharing::Shared)
+        {
+            // Other agents may still write a thread's. The script's own agent ends last.
+            if (_agents == Agents::Several)
+                continue;
+            auto const& shared = *memory.shared();
+            add(thread,
+                std::format("shared memory {}: {} bytes, hash {:x}",
+                            index,
+                            shared.sizeBytes(),
+                            hashOf({ shared.base(), shared.sizeBytes() })));
             continue;
-        // Its bytes, shared or not; no agent writes them any more.
-        auto const shared = memory.type.sharing == binary::Sharing::Shared;
-        auto const bytes =
-            shared ? std::span<std::byte const> { memory.shared()->base(), memory.shared()->sizeBytes() }
-                   : memory.bytes();
-        add(thread, std::format("memory {}: {} bytes, hash {:x}", index, bytes.size(), hashOf(bytes)));
+        }
+        add(thread,
+            std::format("memory {}: {} bytes, hash {:x}", index, memory.sizeBytes(), hashOf(memory.bytes())));
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, store.moduleInstanceCount()))
     {

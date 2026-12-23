@@ -335,3 +335,32 @@
 # and is left out below a second.
 3.20 isoline_test.InterpreterThreads.everyRowMatchesReference
 5.22 isoline_test.threading
+# Estimated, not measured by CI: the spec suite on debug code stopping at every instruction (issue #17), as a local
+# ASan run on one dispatch took, scaled by what this build takes of the ASan build's time for the suite.
+97.07 spec.debug-sample.switch.wasm3.core.return_call_ref
+86.34 spec.debug-sample.switch.wasm3.core.return_call
+23.88 spec.debug-sample.switch.wasm3.core.memory64.memory_grow64
+23.47 spec.debug-sample.switch.wasm3.core.memory_grow
+22.35 spec.debug-sample.switch.wasm3.core.return_call_indirect
+21.62 spec.debug-sample.switch.wasm3.core.skip-stack-guard-page
+14.80 spec.debug-sample.switch.wasm3.core.memory64.memory_copy64
+13.85 spec.debug-sample.switch.wasm3.core.memory64.memory_fill64
+10.47 spec.debug-sample.switch.wasm3.core.bulk-memory.memory_copy
+8.28 spec.debug-sample.switch.wasm3.core.bulk-memory.memory_fill
+4.80 spec.debug-sample.switch.wasm3.core.call_indirect
+3.69 spec.debug-sample.switch.wasm3.core.f32
+3.34 spec.debug-sample.switch.wasm3.core.f64
+3.14 spec.debug-sample.switch.wasm3.core.simd.simd_f32x4_pmin_pmax
+2.79 spec.debug-sample.switch.wasm3.core.simd.simd_f64x2_pmin_pmax
+2.24 spec.debug-sample.switch.wasm3.core.f64_cmp
+2.17 spec.debug-sample.switch.wasm3.core.f32_cmp
+1.28 spec.debug-sample.switch.wasm3.core.call_ref
+1.27 spec.debug-sample.switch.wasm3.core.float_exprs
+1.25 spec.debug-sample.switch.wasm3.core.memory64.table_init64
+1.24 spec.debug-sample.switch.wasm3.core.call
+1.21 spec.debug-sample.switch.wasm3.core.const
+1.14 spec.debug-sample.switch.wasm3.core.simd.simd_f64x2_cmp
+1.08 spec.debug-sample.switch.wasm3.core.memory64.table_copy64
+1.06 spec.debug-sample.switch.wasm3.core.simd.simd_f32x4_arith
+1.05 spec.debug-sample.switch.wasm3.core.bulk-memory.table_copy
+1.01 spec.debug-sample.switch.wasm3.core.simd.simd_const

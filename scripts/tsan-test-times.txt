@@ -266,3 +266,41 @@
 # and is left out below a second.
 10.35 isoline_test.InterpreterThreads.everyRowMatchesReference
 16.89 isoline_test.threading
+# Estimated, not measured by CI: the spec suite on debug code stopping at every instruction (issue #17), as a local
+# ASan run on one dispatch took, scaled by what this build takes of the ASan build's time for the suite.
+139.95 spec.debug-sample.switch.wasm3.core.return_call_ref
+124.49 spec.debug-sample.switch.wasm3.core.return_call
+34.43 spec.debug-sample.switch.wasm3.core.memory64.memory_grow64
+33.84 spec.debug-sample.switch.wasm3.core.memory_grow
+32.22 spec.debug-sample.switch.wasm3.core.return_call_indirect
+31.18 spec.debug-sample.switch.wasm3.core.skip-stack-guard-page
+21.34 spec.debug-sample.switch.wasm3.core.memory64.memory_copy64
+19.97 spec.debug-sample.switch.wasm3.core.memory64.memory_fill64
+15.09 spec.debug-sample.switch.wasm3.core.bulk-memory.memory_copy
+11.93 spec.debug-sample.switch.wasm3.core.bulk-memory.memory_fill
+6.93 spec.debug-sample.switch.wasm3.core.call_indirect
+5.31 spec.debug-sample.switch.wasm3.core.f32
+4.82 spec.debug-sample.switch.wasm3.core.f64
+4.53 spec.debug-sample.switch.wasm3.core.simd.simd_f32x4_pmin_pmax
+4.03 spec.debug-sample.switch.wasm3.core.simd.simd_f64x2_pmin_pmax
+3.22 spec.debug-sample.switch.wasm3.core.f64_cmp
+3.13 spec.debug-sample.switch.wasm3.core.f32_cmp
+1.85 spec.debug-sample.switch.wasm3.core.call_ref
+1.83 spec.debug-sample.switch.wasm3.core.float_exprs
+1.81 spec.debug-sample.switch.wasm3.core.memory64.table_init64
+1.79 spec.debug-sample.switch.wasm3.core.call
+1.74 spec.debug-sample.switch.wasm3.core.const
+1.65 spec.debug-sample.switch.wasm3.core.simd.simd_f64x2_cmp
+1.56 spec.debug-sample.switch.wasm3.core.memory64.table_copy64
+1.54 spec.debug-sample.switch.wasm3.core.simd.simd_f32x4_arith
+1.51 spec.debug-sample.switch.wasm3.core.bulk-memory.table_copy
+1.46 spec.debug-sample.switch.wasm3.core.simd.simd_const
+1.43 spec.debug-sample.switch.wasm3.core.bulk-memory.table_init
+1.43 spec.debug-sample.switch.wasm3.core.simd.simd_f64x2_arith
+1.38 spec.debug-sample.switch.wasm3.core.gc.type-subtyping
+1.38 spec.debug-sample.switch.wasm3.core.simd.simd_f32x4_cmp
+1.36 spec.debug-sample.switch.threads.core.threads.atomic
+1.29 spec.debug-sample.switch.wasm3.core.block
+1.16 spec.debug-sample.switch.wasm3.core.simd.simd_lane
+1.14 spec.debug-sample.switch.wasm3.core.fac
+1.04 spec.debug-sample.switch.wasm3.core.names

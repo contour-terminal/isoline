@@ -820,14 +820,15 @@ namespace
                                                                  std::string const& location,
                                                                  ScriptOptions const& options)
     {
-        auto alone = OutcomeLog {};
+        auto const agents = startsThreads(script) ? Agents::Several : Agents::One;
+        auto alone = OutcomeLog { agents };
         auto const expected =
             ScriptRunner { options, std::cout, alone }.run(script.commands, script.oracle, location);
         auto report = SteppingReport {};
         auto stepped = options;
         stepped.stepping = &report;
-        auto debugged = OutcomeLog {};
-        auto const actual =
+        auto debugged = OutcomeLog { agents };
+        auto actual =
             ScriptRunner { stepped, std::cout, debugged }.run(script.commands, script.oracle, location);
         if (report.wrong())
         {
