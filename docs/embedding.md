@@ -2228,7 +2228,9 @@ auto const map = debug::CodeMap::of(module);
 if (!map)
     website::fail("the module has no debug code");
 // Set before the module is instantiated, a breakpoint stops its start function too.
-auto const breakpoint = debugger.setBreakpoint(module, map->locationOf(SumOfSquares, 1));
+auto const breakpoint = map->locationOf(SumOfSquares, 1).and_then([&](debug::CodeLocation const& where) {
+    return debugger.setBreakpoint(module, where);
+});
 if (!breakpoint)
     website::fail("the breakpoint was refused");
 ```
@@ -2296,10 +2298,10 @@ step over a line with a false condition in it would run away. If several breakpo
 `PausedGuest::breakpoint()` names the one set first, and each `Proceed` brings the next.
 
 **Stepping by source line.** The API knows no lines, so the client brings a table of its own, from a compiler that
-wrote down which instructions it made for which line. `CodeMap::locationOf(codeIndex, instruction)` turns an
+wrote down which instructions it made for which line. `CodeMap::locationOf(function, instruction)` turns an
 instruction, counted within its function, into the `CodeLocation` the API uses, whose offset is in bytes from the start
-of the module. `codeIndex` counts the functions the module defines. `CodeLocation::function` counts the imported
-ones first, as WebAssembly does.
+of the module. A function's index counts the imported functions first, here as everywhere. An instruction the function
+does not have is refused with `NoSuchInstruction`; `instructionCount(function)` says how many there are.
 
 To step a line, put its offsets into `Resume::within`. The guest then goes on while the function is within them. A line
 may have several ranges, such as the head and the tail of a loop: give them all. After a function returned, the
