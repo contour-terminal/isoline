@@ -73,10 +73,13 @@ class CodeMap
 
     /// The name the module's name section gives a function, as it is written there: valid UTF-8, of any
     /// length, control characters included.
+    ///
+    /// The first call for any copy of this map decodes the names; any thread may make it.
     /// @param function The function's index, the imported functions first.
     /// @return The name, valid while any copy of this map lives; nothing for a function without one or with
-    ///         the empty one, for a module whose name section is missing or damaged, and for no function.
-    [[nodiscard]] std::optional<std::string_view> functionName(uint32_t function) const noexcept;
+    ///         the empty one, for a module whose name section is missing or damaged
+    ///         (binary::functionNamesOf()), and for no function.
+    [[nodiscard]] std::optional<std::string_view> functionName(uint32_t function) const;
 
     /// The decoded module, for one who reads more of it than this map does.
     /// @return The module, valid while any copy of this map lives.
@@ -110,6 +113,9 @@ class CodeMap
     [[nodiscard]] std::span<api::CustomSection const> customSections() const noexcept;
 
   private:
+    /// The function names, decoded when first asked for, which every copy of the map shares.
+    struct FunctionNames;
+
     /// Turns an engine's positions into ordinals, and looks at the instructions there.
     friend class detail::BreakpointTable;
 
@@ -135,9 +141,8 @@ class CodeMap
     std::shared_ptr<binary::Module const> _module;    ///< The module, its instruction offsets recorded.
     std::shared_ptr<runtime::ModuleCode const> _code; ///< Its debug code, whose stops ordinalOf() checks.
     std::vector<uint32_t> _firstOrdinals;             ///< binary::firstInstructionOrdinals() of the module.
-    /// binary::functionNamesOf() of the module.
-    std::shared_ptr<std::vector<binary::NameAssoc> const> _functionNames;
-    uint32_t _importedFunctions; ///< How many functions precede the defined ones.
+    std::shared_ptr<FunctionNames> _functionNames;    ///< Its names, once asked for.
+    uint32_t _importedFunctions;                      ///< How many functions precede the defined ones.
 };
 
 } // namespace isoline::debug

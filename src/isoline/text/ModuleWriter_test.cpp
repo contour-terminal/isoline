@@ -18,6 +18,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -1217,6 +1218,12 @@ Module decodedText(std::string_view source)
 
 } // namespace
 
+// A printer keeps the module it is given, so none is made of a temporary.
+static_assert(std::is_constructible_v<InstructionPrinter, Module const&, WriterOptions>);
+static_assert(std::is_constructible_v<InstructionPrinter, Module&, WriterOptions>);
+static_assert(!std::is_constructible_v<InstructionPrinter, Module, WriterOptions>);
+static_assert(!std::is_constructible_v<InstructionPrinter, Module const, WriterOptions>);
+
 TEST_CASE("InstructionText.isTheLineTheWriterPrints")
 {
     auto const module = decodedText(LabelledModule);
@@ -1270,4 +1277,27 @@ TEST_CASE("InstructionText.isCappedByTheOutputLimit")
     CHECK(printer.textOf(0, 0) == std::unexpected { InstructionTextError::TextTooLarge });
     CHECK(printer.textOf(0, 1) == "end");
     CHECK(instructionText(module, 0, 0) == std::format("block ${}", name));
+}
+
+TEST_CASE("InstructionText.refusesAHugeTableAtTheOutputLimit")
+{
+    // A br_table, a typed select and catch clauses of many entries each: formatting ends at the limit.
+    constexpr auto Count = std::size_t { 10'000 };
+    auto targets = std::string {};
+    auto types = std::string {};
+    auto clauses = std::string {};
+    for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, Count))
+    {
+        targets += " 0";
+        types += " i32";
+        clauses += " (catch_all 0)";
+    }
+    auto const module = decodedText(
+        std::format("(module (func br_table{} select (result{}) try_table{} end))", targets, types, clauses));
+    auto const printer = InstructionPrinter { module, WriterOptions { .maxTextBytes = 64 } };
+    for (auto const instruction: { 0U, 1U, 2U })
+    {
+        CAPTURE(instruction);
+        CHECK(printer.textOf(0, instruction) == std::unexpected { InstructionTextError::TextTooLarge });
+    }
 }
