@@ -114,6 +114,10 @@ wit-generator                 isoline_wit_generator_fuzzer      WitGeneratorFuzz
 # each limit and each refusal (tests/fuzz/seeds/wasi_http_fields).
 wasi-http-fields              isoline_wasi_http_fields_fuzzer   WasiHttpFieldsFuzzer.cpp  component isoline::wasi_http|isoline::component_text|isoline::text|isoline_file_testing wasi_http_fields - host - - - - x86-64|arm64 asan skip 4096 10 4096 - - - - - - tests/fuzz/seeds/wasi_http_fields
 
+# The expressions of a debugger's client (issue #17): each input one expression, whose errors stay within the text
+# and whose tree is read again (ExpressionFuzzer.cpp). Its seeds are expressions of every kind of token.
+expression                    isoline_expression_fuzzer         ExpressionFuzzer.cpp      component isoline::symbols       expression       -           parser       -         -           -                           -             x86-64|arm64 asan             skip  8192    10        2048   -                -          -             -            -     -          tests/fuzz/seeds/expression
+
 # The threads target's lanes (ThreadsLanes.hpp), one run each, which the target reads from ISOLINE_FUZZ_LANE.
 # P21a's campaign was their gate.
 threads-t1                    isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t1            x86-64|arm64 asan             run   4096    30        2048   -                -          -             malloc_context_size=8  -                            -          -
