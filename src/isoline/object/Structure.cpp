@@ -954,6 +954,9 @@ namespace
         int64_t begin = 0; ///< Its first byte.
         int64_t end = 0;   ///< Past its last byte.
 
+        /// Whether both are the same range.
+        [[nodiscard]] bool operator==(FrameRange const&) const noexcept = default;
+
         /// Whether both share a byte.
         [[nodiscard]] bool overlaps(FrameRange const& other) const noexcept
         {
@@ -978,6 +981,9 @@ namespace
         int64_t bottom = 0;            ///< The body's stack pointer: minus frameBodyBytes().
         int64_t top = 0;               ///< The entry's stack pointer: what the frame spans above.
         std::vector<FrameRange> saves; ///< Every save's bytes, each inside [bottom, top).
+
+        /// Whether both are the same body.
+        [[nodiscard]] bool operator==(FrameBody const&) const = default;
     };
 
     /// The frame body of the function @p function, whose own frame is @p frame: its records replayed as
@@ -1121,11 +1127,54 @@ namespace
         return {};
     }
 
+    /// Where the slots of safepoints may lie, asked in the order of their offsets, so that each frame's
+    /// records are replayed once: in the spill range of the function's own frame, the only one a compile
+    /// records (checkSpillRanges()), for a safepoint in that frame or in a range that describes the same
+    /// body, as the ranges arm64 resumes after a tail call's branch do. None for one in a range that runs
+    /// without that body (a tail call's branch, the entry poll's slow path, a tail entry).
+    class SlotRanges
+    {
+      public:
+        /// @param subject What the safepoints are of; outlives this.
+        explicit SlotRanges(StructureSubject const& subject) noexcept: _subject { subject } {}
+
+        /// The range for a safepoint in @p holding, whose frame is the last one asked for or a later one.
+        [[nodiscard]] FrameRange of(FunctionFrame const& holding)
+        {
+            if (holding.frame == _frame)
+                return _range;
+            _frame = holding.frame;
+            auto const& code = _subject.code;
+            // The function's own frame starts at its offset (checkFrames()).
+            auto const own = std::ranges::lower_bound(
+                code.frames, code.functionOffsets[holding.function], {}, &FrameDescription::functionOffset);
+            _range = spillRangeOf(*own);
+            if (_frame == &*own)
+                return _range;
+            if (_bodyOf != &*own)
+            {
+                _bodyOf = &*own;
+                _body = frameBodyOf(_subject, *own, holding.function);
+            }
+            if (!_body || frameBodyOf(_subject, *_frame, holding.function) != _body)
+                _range = {};
+            return _range;
+        }
+
+      private:
+        StructureSubject const& _subject;
+        FrameDescription const* _frame = nullptr;        ///< The frame last asked for.
+        FrameRange _range {};                            ///< Its range.
+        FrameDescription const* _bodyOf = nullptr;       ///< The own frame last replayed.
+        std::expected<FrameBody, PayloadError> _body {}; ///< Its body.
+    };
+
     /// The stack maps: strictly ascending by safepoint, each safepoint strictly inside its function's own
-    /// frame, each map's slots the run after the previous map's (so that every slot is checked once, and
-    /// every slot is some map's), every slot a whole word inside that frame's spill range, and its items,
-    /// slots and opaque ones, no more than its function's frame cost (the stack values its root set is
-    /// among), so that a sweep's count stays the reference's order.
+    /// frame or a range the function opens past it, each map's slots the run after the previous map's (so
+    /// that every slot is checked once, and every slot is some map's), every slot a whole word inside the
+    /// spill range that holds there (SlotRanges), and its items, slots and opaque ones, no more than its
+    /// function's frame cost (the stack values its root set is among), so that a sweep's count stays the
+    /// reference's order.
     [[nodiscard]] Checked checkStackMaps(StructureSubject const& subject)
     {
         auto const& code = subject.code;
@@ -1134,6 +1183,7 @@ namespace
             != maps.end())
             return std::unexpected { PayloadError::NotAscending };
         auto nextSlot = uint64_t { 0 };
+        auto slotRanges = SlotRanges { subject };
         for (auto const& map: maps)
         {
             if (uint64_t { map.firstSlot } + map.slotCount > code.stackMapSlots.size())
@@ -1146,7 +1196,7 @@ namespace
                 return std::unexpected { PayloadError::SafepointOutsideFrame };
             if (uint64_t { map.slotCount } + map.opaqueCount > code.frameCosts[holding->function])
                 return std::unexpected { PayloadError::IndexOutOfRange };
-            auto const spill = spillRangeOf(*holding->frame);
+            auto const spill = slotRanges.of(*holding);
             for (auto const slot: std::span { code.stackMapSlots }.subspan(map.firstSlot, map.slotCount))
                 if (slot < spill.begin || int64_t { slot } + RootCellBytes > spill.end)
                     return std::unexpected { PayloadError::SlotOutsideSpillRange };
