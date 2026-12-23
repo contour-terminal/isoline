@@ -900,6 +900,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/arm64/Target.cpp`: `RegisterCopies`, a set of Mnemonic, not indexed by it: the forms only Arm64Target::copiesRegister() reads
 - `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take
 - `debug/PausedGuest.cpp`: `RefusalOf`, one DebugError per runtime::RefError, no row struct; read by the file's debugErrorOf() alone
+- `dwarf/Expression.cpp`: `Convertibles`, a set of Encoding with a sign each, not a table by enumerator: the integer types DW_OP_convert is followed to, read by the file alone
 - `interpreter/Interpreter.cpp`: `Runners`, indexed by Dispatch, no row struct; the file's own runner functions
 - `interpreter/Lowering.cpp`: `RefusalFailures`, indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports
 - `interpreter/LoweringTable.hpp`: `seen`, not a table: loweringRowsAreUnique()'s consteval scratch, which opcodes it has met
