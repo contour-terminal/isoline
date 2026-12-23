@@ -447,6 +447,60 @@ TEST_CASE("DwarfSymbols.findsALineThatOnlyCopiesWithoutAStatementHave")
     CHECK(linesOf(*symbols, "a.c") == std::vector<uint32_t> { 1, 5, 9 });
 }
 
+TEST_CASE("DwarfSymbols.readsTheEntriesOfTheFunctionAlone")
+{
+    // Twenty functions, in each a copy of line 5 without a statement's row; and thousands of other entries.
+    constexpr auto Functions = uint32_t { 20 };
+    auto made = MadeUp { std::vector<std::vector<uint8_t>>(Functions, nops(20)) };
+    auto program = LineProgram {};
+    for (auto const function: std::views::iota(0U, Functions))
+    {
+        program.row(made.at(function, 1), 1, 1, PrologueEnd);
+        // Line 5 is in all of them, and line 100 on in one each.
+        program.row(made.at(function, 5), 1, 5, Statement, 7).row(made.at(function, 8), 1, 5, NoStatement, 7);
+        program.row(made.at(function, 11), 1, 100 + function, Statement, 7);
+        program.row(made.at(function, 14), 1, 100 + function, NoStatement, 7);
+        program.row(made.at(function, 17), 1, 6, Statement).end(made.at(function, 22));
+    }
+    made.unit({ "a.c" }, program);
+    for (auto const function: std::views::iota(0U, Functions))
+    {
+        for ([[maybe_unused]] auto const other: std::views::iota(0, 500))
+            made.inlined(made.at(function, 18), made.at(function, 19));
+        made.functionWith(function,
+                          { { made.at(function, 5), made.at(function, 8) },
+                            { made.at(function, 8), made.at(function, 11) },
+                            { made.at(function, 14), made.at(function, 17) } });
+    }
+    auto const symbols = made.open();
+    CHECK(symbols->files().size() == 1);
+    auto const readFor = [&](uint32_t line, Places const& expected) {
+        auto const before = bytesRead(*symbols, SectionId::Info);
+        CHECK(made.places(*symbols, "a.c", line) == expected);
+        return bytesRead(*symbols, SectionId::Info) - before;
+    };
+    // 10,000 entries of ten bytes each are not looked at.
+    CHECK(readFor(107, { { 7, 11 }, { 7, 14 } }) < 500);
+    CHECK(readFor(107, { { 7, 11 }, { 7, 14 } }) < 500);
+    // For so many functions the unit is read whole, once.
+    auto everywhere = Places {};
+    for (auto const function: std::views::iota(0U, Functions))
+        for (auto const byte: { 5U, 8U })
+            everywhere.emplace_back(function, byte);
+    auto const whole = readFor(5, everywhere);
+    CHECK(whole > 100'000);
+    CHECK(whole < 400'000);
+    CHECK(readFor(5, everywhere) == 0);
+
+    // What the budget does not reach is told.
+    CHECK(placesOf(*made.open({ .readBudget = 7000 }), "a.c", 107).value().detail.empty());
+    auto const poor = made.open({ .readBudget = 5000 });
+    auto const answer = placesOf(*poor, "a.c", 107);
+    REQUIRE(answer.has_value());
+    CHECK(answer->places.size() == 1);
+    CHECK(answer->detail.contains("not told apart"));
+}
+
 TEST_CASE("DwarfSymbols.countsTheDeadCodeItLooksThrough")
 {
     // `return` and much dead code, a line of which looks for the next stop, for each unit that has the rows.
@@ -950,15 +1004,16 @@ TEST_CASE("DwarfSymbols.readsOnlyTheUnitsConcerned")
     auto const headersRead = bytesRead(*symbols, SectionId::Line);
     CHECK(rootsRead < opened + 200);
 
-    // A line of one unit takes its rows alone, and its entries once, as the line has several rows.
+    // A line of one unit takes its rows alone, and the entries of its function, as the line has several rows.
     CHECK(placesOf(*symbols, "linked.cpp", 28).has_value());
     auto const entriesRead = bytesRead(*symbols, SectionId::Info);
     CHECK(entriesRead > rootsRead);
+    CHECK(entriesRead < rootsRead + 200);
     auto const oneRead = bytesRead(*symbols, SectionId::Line) - headersRead;
     CHECK(oneRead > 0);
     CHECK(placesOf(*symbols, "linked.cpp", 30).has_value());
     CHECK(bytesRead(*symbols, SectionId::Line) == headersRead + oneRead);
-    CHECK(bytesRead(*symbols, SectionId::Info) == entriesRead);
+    CHECK(bytesRead(*symbols, SectionId::Info) < entriesRead + 200);
     CHECK(placesOf(*symbols, "linked.hpp", 19).has_value());
     CHECK(bytesRead(*symbols, SectionId::Line) > headersRead + oneRead);
 }

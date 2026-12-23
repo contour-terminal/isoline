@@ -18,6 +18,8 @@ target_sources(isoline_symbols
         detail/Entries.hpp
         detail/FunctionIndex.cpp
         detail/FunctionIndex.hpp
+        detail/FunctionSearch.cpp
+        detail/FunctionSearch.hpp
         detail/FunctionView.cpp
         detail/FunctionView.hpp
         detail/Names.cpp

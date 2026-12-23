@@ -78,6 +78,11 @@ class MadeUp
                                 { .name = dwarf::At::CompDir, .form = dwarf::Form::String },
                                 { .name = dwarf::At::LowPc, .form = dwarf::Form::Addr },
                                 { .name = dwarf::At::HighPc, .form = dwarf::Form::Data4 } });
+        _builder.abbreviation(5,
+                              dwarf::Tag::Subprogram,
+                              dwarf::HasChildren::Yes,
+                              { { .name = dwarf::At::LowPc, .form = dwarf::Form::Addr },
+                                { .name = dwarf::At::HighPc, .form = dwarf::Form::Data4 } });
     }
 
     /// The address of a byte of a body: 1 is its first instruction.
@@ -118,6 +123,16 @@ class MadeUp
         _builder.entry(2, dwarf::testing::Bytes {}.u32(begin).u32(end - begin));
         for (auto const& [innerBegin, innerEnd]: inner)
             inlined(innerBegin, innerEnd);
+        _builder.endChildren();
+    }
+
+    /// Adds the entry of a function to the last unit, with inlined calls in it.
+    void functionWith(uint32_t function, std::initializer_list<std::pair<uint64_t, uint64_t>> calls = {})
+    {
+        auto const body = _map.bodyOf(function).value();
+        _builder.entry(5, dwarf::testing::Bytes {}.u32(at(function, 0)).u32(body.end - body.begin));
+        for (auto const& [begin, end]: calls)
+            inlined(begin, end);
         _builder.endChildren();
     }
 

@@ -8,13 +8,14 @@
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
+#include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Unit.hpp>
 
 namespace isoline::symbols
 {
 
-/// Which inlined call the code of a unit belongs to.
+/// Which inlined call the code of a unit, or of one function, belongs to.
 class InlinedCalls
 {
   public:
@@ -30,6 +31,17 @@ class InlinedCalls
     ///         dwarf::Limits::addressRanges; or why an entry cannot be read.
     [[nodiscard]] static dwarf::Expected<InlinedCalls> of(dwarf::DebugInfo const& info,
                                                           dwarf::Unit const& unit,
+                                                          debug::CodeMap const& map,
+                                                          uint64_t readBudget);
+
+    /// Reads the entries of one function, once. Only for its code at() is good then.
+    /// @param info The debug information.
+    /// @param function The function's entry, at depth 1.
+    /// @param map The module's code.
+    /// @param readBudget As for a unit.
+    /// @return As for a unit.
+    [[nodiscard]] static dwarf::Expected<InlinedCalls> of(dwarf::DebugInfo const& info,
+                                                          dwarf::Entry const& function,
                                                           debug::CodeMap const& map,
                                                           uint64_t readBudget);
 

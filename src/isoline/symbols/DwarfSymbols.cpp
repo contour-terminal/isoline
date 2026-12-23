@@ -35,8 +35,10 @@
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/CodeFunctions.hpp>
+#include <isoline/symbols/detail/FunctionSearch.hpp>
 #include <isoline/symbols/detail/FunctionView.hpp>
 #include <isoline/symbols/detail/Names.hpp>
+#include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/VariableSource.hpp>
 #include <isoline/symbols/detail/Variables.hpp>
 
@@ -247,6 +249,7 @@ std::expected<void, SymbolError> DwarfSymbols::visitFile(
 
 std::vector<CopyCode> DwarfSymbols::beginningsIn(LineIndex const& lines,
                                                  uint32_t table,
+                                                 FunctionLines const& function,
                                                  std::span<LineCode const> code,
                                                  Question& question)
 {
@@ -257,25 +260,41 @@ std::vector<CopyCode> DwarfSymbols::beginningsIn(LineIndex const& lines,
     // A line without a statement here may be in inlined copies, which have a place all the same.
     auto const isBare =
         std::ranges::any_of(code, [&begun](LineCode const& each) { return !begun.contains(each.line); });
-    return copiesIn(code, isBare ? callsOf(lines, table, question).get() : nullptr);
+    return copiesIn(code, isBare ? callsOf(lines, table, function, question).get() : nullptr);
+}
+
+std::optional<dwarf::Expected<InlinedCalls>> DwarfSymbols::searchCalls(dwarf::Unit const& unit,
+                                                                       uint32_t table,
+                                                                       FunctionLines const& function,
+                                                                       Question& question)
+{
+    if (question.searchedTable != table)
+    {
+        question.searchedTable = table;
+        question.searches = 0;
+    }
+    // So many searches take as long as reading the unit.
+    if (question.searches == detail::SearchedPerDecoded)
+        return std::nullopt;
+    ++question.searches;
+    question.entryBytes -=
+        std::min(question.entryBytes, (unit.endOffset() - unit.offset()) / detail::SearchedPerDecoded);
+    auto const meter = detail::ReadMeter { _info.counters(), question.entryBytes };
+    auto const entry = detail::searchFunction(_info, unit, function.body, _map, meter);
+    auto result = std::optional<dwarf::Expected<InlinedCalls>> {};
+    if (entry.has_value())
+        result = InlinedCalls::of(_info, *entry, _map, meter.left());
+    question.entryBytes = meter.left();
+    return result;
 }
 
 std::shared_ptr<InlinedCalls const> DwarfSymbols::callsOf(LineIndex const& lines,
                                                           uint32_t table,
+                                                          FunctionLines const& function,
                                                           Question& question)
 {
-    if (question.callsTable != table)
-    {
-        question.callsTable = table;
-        question.calls = readCalls(lines, table, question);
-    }
-    return question.calls;
-}
-
-std::shared_ptr<InlinedCalls const> DwarfSymbols::readCalls(LineIndex const& lines,
-                                                            uint32_t table,
-                                                            Question& question)
-{
+    if (question.callsTable == table)
+        return question.calls;
     if (auto known = _calls.find(table))
         return known;
     // Of a table that several units name, the unit of a function is not known.
@@ -285,21 +304,27 @@ std::shared_ptr<InlinedCalls const> DwarfSymbols::readCalls(LineIndex const& lin
         question.lose(std::string { UnknownCopies });
         return nullptr;
     }
-    auto const bytesRead = [this] {
-        auto const& bytes = _info.counters().bytes;
-        return std::accumulate(bytes.begin(), bytes.end(), uint64_t { 0 });
-    };
-    auto const before = bytesRead();
-    auto calls = InlinedCalls::of(_info, *unit, _map, question.entryBytes);
-    question.entryBytes -= std::min(question.entryBytes, bytesRead() - before);
-    if (!calls.has_value())
+    auto calls = searchCalls(*unit, table, function, question);
+    auto const isWholeUnit = !calls.has_value();
+    if (isWholeUnit)
     {
-        question.lose(std::string { UnknownCopies }.append(": ").append(dwarf::describe(calls.error())));
-        return nullptr;
+        auto const meter = detail::ReadMeter { _info.counters(), question.entryBytes };
+        calls = InlinedCalls::of(_info, *unit, _map, question.entryBytes);
+        question.entryBytes = meter.left();
     }
-    auto kept = std::make_shared<InlinedCalls const>(*std::move(calls));
-    _calls.keep(table, kept, kept->keptBytes(), allowance());
-    return kept;
+    auto result = std::shared_ptr<InlinedCalls const> {};
+    if (calls->has_value())
+        result = std::make_shared<InlinedCalls const>(**std::move(calls));
+    else
+        question.lose(std::string { UnknownCopies }.append(": ").append(dwarf::describe(calls->error())));
+    if (isWholeUnit)
+    {
+        question.callsTable = table;
+        question.calls = result;
+        if (result != nullptr)
+            _calls.keep(table, result, result->keptBytes(), allowance());
+    }
+    return result;
 }
 
 std::vector<std::expected<BreakpointPlaces, SymbolError>> DwarfSymbols::placesOf(
@@ -370,8 +395,8 @@ std::expected<std::vector<uint32_t>, SymbolError> DwarfSymbols::nearestLines(Fil
             auto const isWanted = [&answerOf](uint32_t line) {
                 return answerOf(line) != nullptr;
             };
-            for (auto const& [code, copy]:
-                 beginningsIn(file.lines, uses.front().table, codeIn(function, uses, isWanted), question))
+            for (auto const& [code, copy]: beginningsIn(
+                     file.lines, uses.front().table, function, codeIn(function, uses, isWanted), question))
                 if (auto* const answer = answerOf(code.line); answer != nullptr && live.has(code))
                 {
                     *answer = code.line;
@@ -407,7 +432,8 @@ std::expected<std::map<uint32_t, std::vector<debug::CodeLocation>>, SymbolError>
             if (code.empty())
                 return;
             // The entries are read only where they are needed.
-            auto const calls = needsCalls(code) ? callsOf(file.lines, uses.front().table, question) : nullptr;
+            auto const calls =
+                needsCalls(code) ? callsOf(file.lines, uses.front().table, function, question) : nullptr;
             auto const places =
                 symbols::placesOf(function, copiesIn(code, calls.get()), _map, question.steps);
             if (!places.has_value())
@@ -449,8 +475,8 @@ std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithC
             if (question.steps == 0)
                 return;
             auto live = LiveCode { function, _map, question.steps };
-            for (auto const& [code, copy]:
-                 beginningsIn(file->lines, uses.front().table, codeIn(function, uses, isMissing), question))
+            for (auto const& [code, copy]: beginningsIn(
+                     file->lines, uses.front().table, function, codeIn(function, uses, isMissing), question))
                 if (live.has(code))
                     found.insert(code.line);
         });
