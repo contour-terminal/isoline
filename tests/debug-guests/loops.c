@@ -119,7 +119,7 @@ __attribute__((always_inline)) static inline void put(int value)
 __attribute__((noinline, export_name("copied"))) int copied(int count)
 {
     put(0); put(0); put(0);
-    for (int index = 0; index < count; ++index)
+    for (int index = 0; index < count; ++index) // runs: copies
     {
         put(index);
         put(-index);
