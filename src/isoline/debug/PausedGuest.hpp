@@ -66,8 +66,8 @@ enum class StopReason : uint8_t
     ///
     /// Where the function that trapped was tail-calling, its frame is gone, and the newest left stands at the
     /// call it was made by; likewise where an interrupt ends the guest as an exception unwinds its frames.
-    /// The locals of every frame can be read, and the operands of all but the newest
-    /// (PausedGuest::operands()).
+    /// The locals of every frame can be read, and the operands of every frame but the one whose
+    /// instruction trapped or that had caught the exception (PausedGuest::operands()).
     Trap,
     /// The guest is before a throw or a throw_ref that throws an exception (DebuggerOptions::throws), and
     /// nothing is unwound yet: PausedGuest::thrown() and thrownPayload() say what. It goes on as from a
@@ -181,8 +181,10 @@ enum class DebugError : uint8_t
     /// The value is not of the type of what it was to be written to, or the reference names no struct or
     /// array, as the read needs one.
     TypeMismatch,
-    ForeignReference, ///< The reference is another store's, or names nothing in this one.
-    Immutable,        ///< The global is constant.
+    /// The reference is another store's, or names nothing in this one; or it was to be written and names an
+    /// exception, which is only lent.
+    ForeignReference,
+    Immutable, ///< The global is constant.
     /// The table or the array has no such element, the struct no such field, or the memory not all of the
     /// bytes.
     OutOfBounds,
@@ -380,7 +382,8 @@ class PausedGuest
     /// tables through it, which keeps every exception they hold alive as long as the store
     /// (api::Store::globalValue(), tableGet()); global() and tableElement() do not. Fields and elements
     /// are read by structField() and arrayElement(): the store gives an exception one holds as a plain
-    /// api::Ref, which cannot be looked into and which nothing refuses once it is stale. The client must not
+    /// api::Ref, which cannot be looked into and which nothing refuses once it is stale: it must not be
+    /// written to an object. The client must not
     /// destroy the store.
     /// @return The store.
     [[nodiscard]] api::Store& store() noexcept { return *_store; }

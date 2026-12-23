@@ -255,7 +255,11 @@ std::size_t readEverything(PausedGuest& guest, uint32_t instance)
     for (auto const frame: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(guest.frames().size())))
     {
         take(guest.locals(frame));
-        take(guest.operands(frame));
+        // The operands of the instruction that trapped are all that is not offered.
+        if (guest.reason() == StopReason::Trap && frame == 0)
+            CHECK(errorOf(guest.operands(frame)) == DebugError::NotOffered);
+        else
+            take(guest.operands(frame));
     }
     if (guest.thrown())
         take(guest.thrownPayload());
@@ -441,12 +445,17 @@ TEST_CASE("PausedGuest.readsACallersFrame")
                    CHECK(guest.operands(0) == Values { Value { F32 { 0x3F80'0000 } } });
                    auto const main = static_cast<uint32_t>(guest.frames().size()) - 1;
                    CHECK(guest.locals(main) == Values { i32(6) });
-                   auto const operands = guest.operands(main);
-                   REQUIRE(operands.has_value());
-                   REQUIRE(operands->size() == 3);
-                   CHECK(operands->at(0) == i64(7));
-                   CHECK(boxed(guest, operands->at(1)) == 8);
-                   CHECK(operands->at(2) == i32(20));
+                   auto const checkCaller = [&] {
+                       auto const operands = guest.operands(main);
+                       REQUIRE(operands.has_value());
+                       REQUIRE(operands->size() == 3);
+                       CHECK(operands->at(0) == i64(7));
+                       CHECK(boxed(guest, operands->at(1)) == 8);
+                       CHECK(operands->at(2) == i32(20));
+                   };
+                   checkCaller();
+                   CHECK(guest.store().collect().has_value());
+                   checkCaller();
                    // A host frame between has none, nor is there a frame past the last.
                    for (auto const frame: std::views::iota(uint32_t { 0 }, main))
                        if (guest.frames()[frame].kind == FrameKind::Host)
@@ -760,6 +769,73 @@ TEST_CASE("PausedGuest.reachesUnexportedEntities")
     CHECK(outcome == 1'230);
 }
 
+TEST_CASE("PausedGuest.indicesAreNotNarrowed")
+{
+    // Of 64-bit addresses, an index that is 0 or 1 in its low half is no element, nor a byte.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const outcome = lookAt(
+        debugged,
+        R"((module (memory i64 1) (table i64 2 funcref)
+                                    (func (export "main") (param i32) (result i32) nop
+                                        (i32.load8_u (i64.const 0)))))",
+        0,
+        1,
+        [](PausedGuest& guest) {
+            auto const instance = guest.frames()[0].instance;
+            auto const nothing = refOf(null(AbstractHeapType::Func));
+            auto byte = std::array { std::byte { 5 } };
+            CHECK(guest.tableSize(instance, 0) == 2);
+            CHECK(guest.tableElement(instance, 0, 1).has_value());
+            for (auto const at: { uint64_t { 1 } << 32U, (uint64_t { 1 } << 32U) + 1, ~uint64_t { 0 } })
+            {
+                CAPTURE(at);
+                using enum DebugError;
+                CHECK(errorOf(guest.tableElement(instance, 0, at)) == OutOfBounds);
+                CHECK(errorOf(guest.setTableElement(instance, 0, at, nothing)) == OutOfBounds);
+                CHECK(errorOf(guest.readMemory(instance, 0, at, byte)) == OutOfBounds);
+                CHECK(errorOf(guest.writeMemory(instance, 0, at, byte)) == OutOfBounds);
+            }
+        });
+    CHECK(outcome == 0);
+}
+
+TEST_CASE("PausedGuest.writesNoException")
+{
+    // The store gives the one in the field as a plain reference, which may be stale: another exception may
+    // have its address.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const outcome =
+        lookAt(debugged,
+               R"((module (type $cell (struct (field exnref))) (tag $oops)
+            (global (mut exnref) (ref.null exn)) (table 1 exnref)
+            (func (export "main") (param i32) (result i32) (local $cell (ref null $cell)) (local exnref)
+                (local.set $cell (struct.new $cell (block $caught (result exnref)
+                    (try_table (catch_all_ref $caught) (throw $oops))
+                    (unreachable))))
+                nop (local.get 0))))",
+               3,
+               1,
+               [](PausedGuest& guest) {
+                   auto const instance = guest.frames()[0].instance;
+                   auto const cell = refOf(guest.locals(0).value().at(1));
+                   auto const plain = std::get<Ref>(guest.store().structGet(cell, 0).value());
+                   REQUIRE(plain.kind == RefKind::Exn);
+                   using enum DebugError;
+                   CHECK(errorOf(guest.setLocal(0, 2, plain)) == ForeignReference);
+                   CHECK(errorOf(guest.setGlobal(instance, 0, plain)) == ForeignReference);
+                   CHECK(errorOf(guest.setTableElement(instance, 0, 0, plain)) == ForeignReference);
+                   auto const none = null(AbstractHeapType::Exn);
+                   CHECK(guest.locals(0).value().at(2) == none);
+                   CHECK(guest.global(instance, 0) == none);
+                   CHECK(guest.tableElement(instance, 0, 0) == none);
+                   // A null is no exception.
+                   CHECK(guest.setLocal(0, 2, refOf(none)).has_value());
+                   CHECK(guest.setGlobal(instance, 0, refOf(none)).has_value());
+                   CHECK(guest.setTableElement(instance, 0, 0, refOf(none)).has_value());
+               });
+    CHECK(outcome == 3);
+}
+
 TEST_CASE("PausedGuest.refusesAnImmutableGlobal")
 {
     auto debugged = DebuggedGuest { eachDispatch() };
@@ -887,8 +963,9 @@ Outcome checkReadingChangesNothing(Dispatch dispatch,
                                    StoreLimits const& limits)
 {
     auto const undebugged = runUndebugged(dispatch, wat, argument, limits);
-    auto debugged =
-        DebuggedGuest { dispatch, { .entry = StopAtEntry::Yes, .throws = StopOnThrow::Yes }, limits };
+    auto debugged = DebuggedGuest {
+        dispatch, { .entry = StopAtEntry::Yes, .traps = StopOnTrap::Yes, .throws = StopOnThrow::Yes }, limits
+    };
     auto const instance = debugged.instantiate(debugged.load("a", wat));
     auto inside = std::size_t { 0 };
     debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
@@ -1262,7 +1339,7 @@ TEST_CASE("PausedGuest.readsPastACollectionPausedByATrap")
         });
     CHECK(isInterrupted(outcome));
     CHECK(reported == (traps == StopOnTrap::Yes));
-    // IDebugHook::left() finds it paused where no handler ran, and reads nothing: it completes all the same.
+    // Where no handler ran it is still paused, as IDebugHook::left() was told, which reads nothing.
     CHECK(store.completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
     CHECK(store.completedCollections() == 1);
 }

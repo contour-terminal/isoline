@@ -73,6 +73,15 @@ namespace
         return RefusalOf[std::to_underlying(error)];
     }
 
+    /// Whether @p value is a reference to an exception. The client may hold a stale one
+    /// (PausedGuest::store()), whose address another exception has by now, so none is ever written to the
+    /// guest.
+    [[nodiscard]] bool isException(api::Value const& value) noexcept
+    {
+        auto const* const reference = std::get_if<runtime::Ref>(&value);
+        return reference != nullptr && reference->kind == runtime::RefKind::Exn;
+    }
+
     /// The type of the local @p local, the parameters first, of the function @p codeIndex of @p instance, in
     /// store form.
     /// @return It; NoSuchLocal where the function has none.
@@ -173,7 +182,9 @@ std::expected<DebugValue, DebugError> PausedGuest::global(uint32_t instance, uin
 std::expected<void, DebugError> PausedGuest::setGlobal(uint32_t instance, uint32_t index, api::Value value)
 {
     return addressOf(settledStore(), instance, &ModuleInstance::globals, index)
-        .and_then([&](uint32_t address) {
+        .and_then([&](uint32_t address) -> std::expected<void, DebugError> {
+            if (isException(value))
+                return std::unexpected { DebugError::ForeignReference };
             auto const handle = _store->entity({}, { .kind = ExternKind::Global, .address = address });
             return _store->setGlobal(std::get<api::Global>(handle), value)
                 .transform_error([&](api::GlobalAccessError error) {
@@ -209,7 +220,9 @@ std::expected<void, DebugError> PausedGuest::setTableElement(uint32_t instance,
                                                              api::Ref value)
 {
     return addressOf(settledStore(), instance, &ModuleInstance::tables, index)
-        .and_then([&](uint32_t address) {
+        .and_then([&](uint32_t address) -> std::expected<void, DebugError> {
+            if (isException(value))
+                return std::unexpected { DebugError::ForeignReference };
             auto const handle = _store->entity({}, { .kind = ExternKind::Table, .address = address });
             return _store->tableSet(std::get<api::Table>(handle), at, value)
                 .transform_error([&](api::TableAccessError error) {
@@ -346,9 +359,8 @@ std::expected<std::vector<DebugValue>, DebugError> PausedGuest::present(
 
 DebugValue PausedGuest::lent(api::Value const& value) const
 {
-    auto const* const reference = std::get_if<runtime::Ref>(&value);
-    if (reference != nullptr && reference->kind == runtime::RefKind::Exn)
-        return BorrowedException { currentLoan(), reference->address };
+    if (isException(value))
+        return BorrowedException { currentLoan(), std::get<runtime::Ref>(value).address };
     return value;
 }
 
@@ -363,6 +375,8 @@ std::expected<runtime::Value, DebugError> PausedGuest::storable(api::Value value
                                                                 binary::ValueType const& type)
 {
     auto const& store = settledStore();
+    if (isException(value))
+        return std::unexpected { DebugError::ForeignReference };
     if (auto* const reference = std::get_if<runtime::Ref>(&value))
     {
         auto const resolved = store.hostRoots().resolve(*reference);

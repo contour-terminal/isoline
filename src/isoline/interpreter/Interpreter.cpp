@@ -1003,9 +1003,12 @@ class Invocation final: public garbagecollection::IRootSource
             auto const& function = *record.function;
             // The tree names the top first.
             auto nodes = std::vector<OperandNode const*> {};
-            for (auto node = _invocation.siteOf(index).operands; node != NoNode;
-                 node = function.operands[node].parent)
+            auto node = _invocation.siteOf(index).operands;
+            while (node != NoNode)
+            {
                 nodes.push_back(&function.operands[node]);
+                node = nodes.back()->parent;
+            }
             into.clear();
             for (auto const* const node: nodes | std::views::reverse)
                 appendOperands(record, *node, into);
