@@ -117,6 +117,9 @@ class DwarfSymbols final: public ISymbolSource
     /// was compiled together with the function, one source file with what that includes.
     [[nodiscard]] Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest) override;
 
+    /// ISymbolSource::addressBits(), as the units have it.
+    [[nodiscard]] uint32_t addressBits() const noexcept override;
+
     /// How much was read so far: what laziness is measured by.
     /// @return The counts, which go on rising.
     [[nodiscard]] dwarf::ReadCounters const& counters() const noexcept;

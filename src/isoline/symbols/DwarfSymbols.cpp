@@ -134,6 +134,15 @@ class DwarfSymbols::Reader
         LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count);
     [[nodiscard]] Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest);
 
+    [[nodiscard]] uint32_t addressBits() const noexcept
+    {
+        // A unit that cannot be read may say anything.
+        auto const isWide = [](dwarf::Unit const& unit) {
+            return !unit.problem().has_value() && unit.addressSize() == sizeof(uint64_t);
+        };
+        return std::ranges::any_of(_info.units(), isWide) ? 64 : 32;
+    }
+
     /// DwarfSymbols::counters().
     [[nodiscard]] dwarf::ReadCounters const& counters() const noexcept { return _info.counters(); }
 
@@ -911,6 +920,11 @@ Children DwarfSymbols::variables(
 Lookup DwarfSymbols::lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest)
 {
     return _reader->lookup(frame, name, guest);
+}
+
+uint32_t DwarfSymbols::addressBits() const noexcept
+{
+    return _reader->addressBits();
 }
 
 dwarf::ReadCounters const& DwarfSymbols::counters() const noexcept

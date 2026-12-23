@@ -658,6 +658,10 @@ class ISymbolSource
     /// @return The value, or none. It is Uncertain where another one may be meant, and where one of that name
     ///         may exist that was not found.
     [[nodiscard]] virtual Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest);
+
+    /// How many bits an address of the module has: also those of C's `long` and Rust's `usize`.
+    /// @return 32 or 64.
+    [[nodiscard]] virtual uint32_t addressBits() const noexcept { return 32; }
 };
 
 } // namespace isoline::symbols
