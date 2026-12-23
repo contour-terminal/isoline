@@ -750,6 +750,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check-spectre-select-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select_test.py")
     set_tests_properties(check-spectre-select-selftest PROPERTIES LABELS lint)
+    # The switch dispatch's layout, by which it runs up to a third slower or not (scripts/check-dispatch-layout.py), in
+    # an optimized x86-64 build by Clang, whose options set it, and the checker's own fixtures.
+    add_test(NAME check-dispatch-layout-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-dispatch-layout_test.py")
+    set_tests_properties(check-dispatch-layout-selftest PROPERTIES LABELS lint)
     get_property(isolineDispatchNames GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES)
     # The switch and threaded dispatches run debug code in functions of their own.
     set(isolineSpectreDispatches ${isolineDispatchNames})
@@ -775,6 +780,13 @@ if(Python3_Interpreter_FOUND)
         # Objects a disassembler reads but the checker has no ISA for (s390x) are a visible skip, not a pass
         # and not a failure: the script's SKIP_STATUS.
         set_tests_properties(interpreter-spectre-select PROPERTIES LABELS "lint;interpreter" SKIP_RETURN_CODE 77)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            # An object of another ISA is a visible skip, as above.
+            add_test(NAME interpreter-dispatch-layout
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-dispatch-layout.py"
+                             --objdump "${ISOLINE_OBJDUMP}" --object "$<TARGET_OBJECTS:isoline_core>")
+            set_tests_properties(interpreter-dispatch-layout PROPERTIES LABELS "lint;interpreter" SKIP_RETURN_CODE 77)
+        endif()
     endif()
     # README.md's badges block is the one scripts/badges.py generates, every static badge's evidence still
     # matches, and the endpoint JSON CI publishes is valid, unknown on a missing or failed input.
