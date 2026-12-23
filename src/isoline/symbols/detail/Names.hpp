@@ -2,6 +2,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -49,8 +51,9 @@ enum class DefaultArguments : uint8_t
 struct NameLimits
 {
     uint64_t unitBytes =
-        uint64_t { 256 } << 20U;                 ///< Of a larger unit there is no index: its names are short.
-    uint64_t keptBytes = uint64_t { 16 } << 20U; ///< For all indexes, and once more for all names.
+        uint64_t { 256 } << 20U; ///< Of a larger unit there is no index: its names are short.
+    uint64_t keptBytes =
+        uint64_t { 16 } << 20U; ///< For indexes, for names, and for look-ups: each may keep so much.
 };
 
 /// The names of types and functions, as C++ writes them.
@@ -92,7 +95,8 @@ class Names
     /// @return The name; empty if it has none.
     [[nodiscard]] std::string variableName(dwarf::Entry const& variable);
 
-    /// Finds a type by its name in one unit.
+    /// Finds a type by its name in one unit. The first call for a name goes through all types of the unit;
+    /// what it finds, or that there is none, is kept for the next.
     /// @param unit The unit.
     /// @param name The name, with or without default arguments, inline namespaces and blanks.
     /// @return The first type of that name that is not just declared; nothing if there is none.
@@ -100,7 +104,10 @@ class Names
 
     /// How much memory the indexes and names take that are kept.
     /// @return The bytes, about.
-    [[nodiscard]] uint64_t keptBytes() const noexcept { return _indexes.keptBytes() + _names.keptBytes(); }
+    [[nodiscard]] uint64_t keptBytes() const noexcept
+    {
+        return _indexes.keptBytes() + _names.keptBytes() + _foundBytes;
+    }
 
     /// Lets go of what can be read again, until the rest takes no more than @p allowance.
     /// @param allowance The bytes.
@@ -108,10 +115,24 @@ class Names
     {
         _indexes.trim(allowance);
         _names.trim(allowance - _indexes.keptBytes());
+        if (keptBytes() > allowance)
+            forgetFound();
     }
 
   private:
     class Writer;
+
+    /// Goes through the types of a unit for typeNamed().
+    [[nodiscard]] std::optional<dwarf::Entry> search(dwarf::Unit const& unit,
+                                                     UnitIndex const& index,
+                                                     std::string_view name);
+
+    /// Lets go of what typeNamed() found.
+    void forgetFound() noexcept
+    {
+        _found.clear();
+        _foundBytes = 0;
+    }
 
     /// An index, or that there is none.
     struct Slot
@@ -122,6 +143,10 @@ class Names
     NameLimits _limits;
     RecentlyUsed<Slot> _indexes;      ///< By the place of the unit.
     RecentlyUsed<std::string> _names; ///< Those of types without default arguments, by the place of the type.
+
+    /// Where typeNamed() found each name, by the place of the unit; nothing for one that the unit has not.
+    std::map<uint32_t, std::map<std::string, std::optional<uint32_t>, std::less<>>> _found;
+    uint64_t _foundBytes = 0; ///< What _found takes, about.
 };
 
 } // namespace isoline::symbols::detail

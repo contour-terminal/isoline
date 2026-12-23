@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -348,4 +349,45 @@ TEST_CASE("Names.guests", "[symbols]")
         for (auto const* const name: { "std::__list_node<int, void *>", "std::__tree_node_base<void*>" })
             CHECK(names.typeNamed(unit, name).has_value());
     }
+}
+
+TEST_CASE("Names.typesAreLookedUpOnce", "[symbols]")
+{
+    auto made = Description {};
+    for (auto const index: std::views::iota(0, 500))
+        made.add(Tag::StructureType, { named(std::format("Node<{}>", index)), number(At::ByteSize, 1) });
+    made.unit();
+    made.add(Tag::StructureType, { named("Elsewhere"), number(At::ByteSize, 1) });
+    auto const info = made.open();
+    auto names = Names {};
+    auto const& first = info.units()[0];
+    auto const& second = info.units()[1];
+    auto const bytes = [&] {
+        return info.counters()[dwarf::SectionId::Info];
+    };
+    auto const found = names.typeNamed(first, "Node<499>");
+    REQUIRE(found.has_value());
+    CHECK_FALSE(names.typeNamed(first, "Elsewhere").has_value());
+    // The second time neither what was found nor that there is none is looked for.
+    auto const before = bytes();
+    for ([[maybe_unused]] auto const step: std::views::iota(0, 100))
+    {
+        CHECK(names.typeNamed(first, "Node<499>").transform(&dwarf::Entry::offset) == found->offset());
+        CHECK_FALSE(names.typeNamed(first, "Elsewhere").has_value());
+    }
+    CHECK(bytes() - before < 2000);
+    // Each unit has its own types.
+    CHECK(names.typeNamed(second, "Elsewhere").has_value());
+    CHECK_FALSE(names.typeNamed(second, "Node<499>").has_value());
+    auto const kept = names.keptBytes();
+    names.trim(0);
+    CHECK(kept > 0);
+    CHECK(names.keptBytes() == 0);
+    CHECK(names.typeNamed(first, "Node<499>").has_value());
+
+    // However many names are asked for, they stay within what may be kept.
+    auto small = Names { { .keptBytes = 20'000 } };
+    for (auto const index: std::views::iota(0, 1000))
+        CHECK_FALSE(small.typeNamed(second, std::format("Missing{}", index)).has_value());
+    CHECK(small.keptBytes() <= 2 * 20'000);
 }

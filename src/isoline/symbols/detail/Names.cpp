@@ -574,16 +574,45 @@ std::string Names::variableName(dwarf::Entry const& variable)
 
 std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit, std::string_view name)
 {
+    auto const key = static_cast<uint32_t>(unit.offset());
+    if (auto const known = _found.find(key); known != _found.end())
+        if (auto const row = known->second.find(name); row != known->second.end())
+        {
+            if (!row->second.has_value())
+                return std::nullopt;
+            auto const type = unit.entryAt(*row->second);
+            return type.has_value() ? std::optional { *type } : std::nullopt;
+        }
     auto const index = indexOf(unit);
     if (index == nullptr)
         return std::nullopt;
-    auto const wanted = plainName(trimmed(name), index->inlineNamespaces());
+    auto type = search(unit, *index, name);
+    // A row of the map, its string and its links.
+    constexpr auto RowBytes = uint64_t { 128 };
+    auto const bytes = RowBytes + name.size();
+    if (_foundBytes + bytes > _limits.keptBytes)
+        forgetFound();
+    if (bytes <= _limits.keptBytes)
+    {
+        _found[key].emplace(name, type.transform([](dwarf::Entry const& found) {
+            return static_cast<uint32_t>(found.offset());
+        }));
+        _foundBytes += bytes;
+    }
+    return type;
+}
+
+std::optional<dwarf::Entry> Names::search(dwarf::Unit const& unit,
+                                          UnitIndex const& index,
+                                          std::string_view name)
+{
+    auto const wanted = plainName(trimmed(name), index.inlineNamespaces());
     // The last part of the name is written in the entry itself, and rules most types out cheaply.
     auto const split = splitTemplate(wanted);
     auto const base = split.has_value() ? split->base : std::string_view { wanted };
     auto const colons = base.rfind("::");
     auto const last = colons == std::string_view::npos ? base : base.substr(colons + 2);
-    for (auto const place: index->types())
+    for (auto const place: index.types())
     {
         auto const type = unit.entryAt(place);
         if (!type.has_value())
