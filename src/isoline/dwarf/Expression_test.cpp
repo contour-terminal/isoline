@@ -117,6 +117,22 @@ class FakeTarget final: public ITarget
     std::optional<uint64_t> _callFrame;
 };
 
+/// A target that says of registers what ITarget does.
+class WasmTarget final: public ITarget
+{
+  public:
+    [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t /*address*/,
+                                                            std::span<std::byte> /*into*/) override
+    {
+        return std::unexpected { ReadError::NoMemory };
+    }
+
+    [[nodiscard]] std::optional<WasmBits> readWasm(WasmSpace /*space*/, uint32_t /*index*/) override
+    {
+        return std::nullopt;
+    }
+};
+
 /// Units of 4 and 8 byte addresses to evaluate in, with base types for DW_OP_convert.
 class Units
 {
@@ -1012,9 +1028,11 @@ TEST_CASE("DwarfExpression.registersOfAMachine", "[dwarf]")
     target.setCallFrame(0x1'0000'0000);
     CHECK(at(op(Op::CallFrameCfa), std::nullopt, 0, 4) == nowhere(OutsideMemory));
     // A program of WebAssembly has none of these.
-    CHECK(run(reg(0)) == missing);
-    CHECK(run(breg(0, 0)) == missing);
-    CHECK(run(op(Op::CallFrameCfa)) == missing);
+    auto program = WasmTarget {};
+    for (auto const& expression: { reg(0), breg(0, 0), op(Op::CallFrameCfa) })
+        CHECK(evaluate(expression.view(), units.unitOf(4), std::nullopt, program) == missing);
+    CHECK(evaluate(join({ lit(0), op(Op::Deref) }).view(), units.unitOf(4), std::nullopt, program)
+          == nowhere({ .why = Reason::NotReadable, .error = ReadError::NoMemory }));
 }
 
 TEST_CASE("DwarfExpression.typeIsReadOnce", "[dwarf]")
@@ -1028,18 +1046,29 @@ TEST_CASE("DwarfExpression.typeIsReadOnce", "[dwarf]")
                          HasChildren::No,
                          { { .name = At::Name, .form = Form::String },
                            { .name = At::Encoding, .form = Form::Data1 },
-                           { .name = At::ByteSize, .form = Form::Data1 } });
+                           { .name = At::ByteSize, .form = Form::Data1 },
+                           { .name = At::Alignment, .form = Form::Data1 } });
+    // A type with more attributes than are read.
+    builder.abbreviation(3,
+                         Tag::BaseType,
+                         HasChildren::No,
+                         { { .name = At::Encoding, .form = Form::Data1 },
+                           { .name = At::ByteSize, .form = Form::Data1 },
+                           { .name = At::BitSize, .form = Form::Data1 },
+                           { .name = At::Alignment, .form = Form::Data1 },
+                           { .name = At::DeclLine, .form = Form::Data1 } });
     builder.unit();
     builder.entry(1);
     auto const name = std::string(Length, 'x');
     auto const type =
-        builder.entry(2, Bytes {}.string(name).u8(std::to_underlying(Encoding::Unsigned)).u8(4));
+        builder.entry(2, Bytes {}.string(name).u8(std::to_underlying(Encoding::Unsigned)).u8(4).u8(4));
     auto others = std::vector<uint32_t> {};
     for ([[maybe_unused]] auto const each: std::views::iota(0, 17))
         others.push_back(
-            builder.entry(2, Bytes {}.string("int").u8(std::to_underlying(Encoding::Signed)).u8(4)));
+            builder.entry(2, Bytes {}.string("int").u8(std::to_underlying(Encoding::Signed)).u8(4).u8(4)));
+    auto const large = builder.entry(3, Bytes {}.u32(0).u8(0));
     builder.endChildren();
-    auto const info = DebugInfo::of(builder.sections());
+    auto const info = DebugInfo::of(builder.sections(), Limits { .entryAttributes = 4 });
     REQUIRE(info.has_value());
     auto const& unit = info->units().front();
     auto target = FakeTarget {};
@@ -1055,6 +1084,8 @@ TEST_CASE("DwarfExpression.typeIsReadOnce", "[dwarf]")
     auto const before = info->counters()[SectionId::Info];
     CHECK(at(join({ lit(1), once, back })) == nowhere({ Reason::LimitReached }));
     CHECK(info->counters()[SectionId::Info] - before <= 3 * uint64_t { Length });
+
+    CHECK(at(join({ lit(1), convert(large) })) == nowhere({ Reason::LimitReached }));
 
     // No program has so many types of integers.
     auto many = lit(1);
