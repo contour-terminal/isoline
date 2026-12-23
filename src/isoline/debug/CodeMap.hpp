@@ -7,6 +7,7 @@
 #include <span>
 #include <vector>
 
+#include <isoline/api/Types.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 
@@ -64,7 +65,7 @@ class CodeMap
 
     /// The module's custom sections, its debug information among them.
     /// @return The sections, in module order, valid while any copy of this map lives.
-    [[nodiscard]] std::span<binary::CustomSection const> customSections() const noexcept;
+    [[nodiscard]] std::span<api::CustomSection const> customSections() const noexcept;
 
   private:
     /// Turns an engine's positions into ordinals, and looks at the instructions there.
