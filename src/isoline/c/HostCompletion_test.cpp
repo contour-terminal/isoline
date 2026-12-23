@@ -402,7 +402,7 @@ TEST_CASE("hostCompletion.producerErrorReachesCaller", "[c-api][component]")
     REQUIRE(error != nullptr);
     auto const message =
         std::string_view { isoline_error_message(error), isoline_error_message_length(error) };
-    CHECK(message.find("the producer failed") != std::string_view::npos);
+    CHECK(message.contains("the producer failed"));
     CHECK(trapFailureOf(error) == ISOLINE_CALL_FAILURE_HOST_FAILURE);
     CHECK(producer.runs == 1);
     CHECK(producer.finalized == 1);

@@ -18,6 +18,7 @@
 #include <span>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -492,7 +493,7 @@ struct Rig
 
     /// Calls the export @p name with the u32 arguments @p args: its u32 result, or 0 for none. @p trap
     /// receives how it ended abruptly, if it did.
-    auto call(std::string_view name, std::vector<uint32_t> const& args) const -> uint32_t
+    [[nodiscard]] auto call(std::string_view name, std::vector<uint32_t> const& args) const -> uint32_t
     {
         auto* func = static_cast<isoline_component_func_t*>(nullptr);
         REQUIRE(isoline_component_instance_func(instance, name.data(), name.size(), &func) == nullptr);
@@ -544,13 +545,13 @@ TEST_CASE("streams.hostProducesGuestReads", "[c-api][component]")
     CHECK(rig.host.gave == 0);
     CHECK(rig.producer.written == MiB);
     CHECK(rig.producer.largestAsk <= Chunk);
-    CHECK(rig.producer.asks >= static_cast<int>(MiB / Chunk));
+    CHECK(std::cmp_greater_equal(rig.producer.asks, MiB / Chunk));
 }
 
 TEST_CASE("streams.hostConsumesGuestWrites", "[c-api][component]")
 {
     auto rig = Rig {};
-    rig.call("send", { MiB });
+    std::ignore = rig.call("send", { MiB });
     CHECK(rig.host.took == 0);
     CHECK(rig.consumer.read == MiB);
     CHECK(rig.consumer.sum == sumOf(MiB));
@@ -578,7 +579,7 @@ TEST_CASE("streams.pendingThenWakeFromOtherThread", "[c-api][component][threadin
 TEST_CASE("streams.guestDropEnds", "[c-api][component]")
 {
     auto rig = Rig {};
-    rig.call("drop-given", {});
+    std::ignore = rig.call("drop-given", {});
     CHECK(rig.host.gave == 0);
     CHECK(rig.producer.asks == 0);
     CHECK(rig.producer.finalized == 1);
@@ -639,7 +640,7 @@ TEST_CASE("futures.hostResolvesGuestRead", "[c-api][component][threading]")
 TEST_CASE("futures.hostConsumesGuestWrite", "[c-api][component]")
 {
     auto rig = Rig {};
-    rig.call("fsend", { 300 });
+    std::ignore = rig.call("fsend", { 300 });
     CHECK(rig.host.took == 0);
     REQUIRE(rig.futures.taken.size() == 300);
     for (auto const index: std::views::iota(std::size_t { 0 }, rig.futures.taken.size()))
