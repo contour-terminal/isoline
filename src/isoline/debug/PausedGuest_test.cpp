@@ -808,6 +808,7 @@ TEST_CASE("PausedGuest.writesNoException")
         lookAt(debugged,
                R"((module (type $cell (struct (field exnref))) (tag $oops)
             (global (mut exnref) (ref.null exn)) (table 1 exnref)
+            (global exnref (ref.null exn)) (global (mut i32) (i32.const 0)) (table 1 funcref)
             (func (export "main") (param i32) (result i32) (local $cell (ref null $cell)) (local exnref)
                 (local.set $cell (struct.new $cell (block $caught (result exnref)
                     (try_table (catch_all_ref $caught) (throw $oops))
@@ -824,6 +825,13 @@ TEST_CASE("PausedGuest.writesNoException")
                    CHECK(errorOf(guest.setLocal(0, 2, plain)) == ForeignReference);
                    CHECK(errorOf(guest.setGlobal(instance, 0, plain)) == ForeignReference);
                    CHECK(errorOf(guest.setTableElement(instance, 0, 0, plain)) == ForeignReference);
+                   // Where another reason holds too, the client is told that one.
+                   CHECK(errorOf(guest.setLocal(0, 0, plain)) == TypeMismatch);
+                   CHECK(errorOf(guest.setLocal(0, 1, plain)) == TypeMismatch);
+                   CHECK(errorOf(guest.setGlobal(instance, 1, plain)) == Immutable);
+                   CHECK(errorOf(guest.setGlobal(instance, 2, plain)) == TypeMismatch);
+                   CHECK(errorOf(guest.setTableElement(instance, 0, 1, plain)) == OutOfBounds);
+                   CHECK(errorOf(guest.setTableElement(instance, 1, 0, plain)) == TypeMismatch);
                    auto const none = null(AbstractHeapType::Exn);
                    CHECK(guest.locals(0).value().at(2) == none);
                    CHECK(guest.global(instance, 0) == none);
