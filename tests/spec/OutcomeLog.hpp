@@ -23,9 +23,10 @@ namespace isoline::spectest
 enum class Agents : uint8_t
 {
     One, ///< It starts no thread: everything.
-    /// It starts threads. What a call returns and what a shared memory holds may then depend on how they
-    /// interleave, within what the script's assertions allow (its litmus tests are made of that): those two
-    /// are left to the assertions, whose verdicts every run has. All else is compared.
+    /// It starts threads. What a call returns, how many steps it takes (a thread may loop until another
+    /// wrote) and what a shared memory holds may then depend on how they interleave, within what the script's
+    /// assertions allow (its litmus tests are made of that): these are left to the assertions, whose verdicts
+    /// every run has. All else is compared.
     Several,
 };
 
