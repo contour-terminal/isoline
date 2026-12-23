@@ -358,7 +358,8 @@ Store::Store(StoreLimits limits, StoreServices services):
     _hostRoots { services.storeTag, limits.maxHostRoots, services.firstHostRootGeneration },
     _dispatchRows { std::move(services.dispatchRows) },
     _threadContext { *this },
-    _context { &_threadContext }
+    _context { &_threadContext },
+    _debugHook { services.debugHook }
 {
     Require(_roundingMode != nullptr && _sharedAllocator != nullptr);
     Require(_collector != nullptr);

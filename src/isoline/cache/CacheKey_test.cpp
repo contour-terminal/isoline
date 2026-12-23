@@ -29,6 +29,7 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 
 using isoline::api::EngineIdentity;
@@ -150,6 +151,7 @@ constexpr auto FieldRows = std::to_array<FieldRow>({
     { "collectorBarrier",
       [](EngineIdentity& i) { i.collectorBarrier = isoline::garbagecollection::BarrierKind::Recording; } },
     { "objectLayoutVersion", [](EngineIdentity& i) { ++i.objectLayoutVersion; } },
+    { "debugCode", [](EngineIdentity& i) { i.debugCode = isoline::runtime::DebugCode::Emitted; } },
 });
 
 } // namespace
@@ -499,11 +501,10 @@ TEST_CASE("CacheKey.isAKnownAnswer")
     // SHA-256("isoline-cache-key-v1" ‖ 01..08 ‖ 00 ‖ 32 × 00 ‖ 32 × 22 ‖ encodeIdentity(EngineIdentity {})),
     // computed apart from Isoline (Python's hashlib over the hand-written encoding of
     // IdentityEncoding.isTheWrittenFormat). It changes only with that format, and with the default identity:
-    // last with fields 25 to 28, the root policy, the collector's rows and the object layout's version (P20b
-    // Task 25).
+    // last with field 29, the debug code (#17).
     auto const key = deriveKey(countingKeyId(),
                                CoreModuleSource { .moduleHash = isoline::cache::Digest {} },
                                BuildIdentity { .value = filledDigest(0x22) },
                                EngineIdentity {});
-    CHECK(toHex(key) == "41f8360a7914c2fc506c72f9398d7ca0c4f8df0aa30fbabb48a8fd7b7463c8c7");
+    CHECK(toHex(key) == "fdfb6f14f271df911d0a3174b801a18bfae34fa254cc7d983a3622a3628297fb");
 }

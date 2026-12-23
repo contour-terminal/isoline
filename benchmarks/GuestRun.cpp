@@ -24,6 +24,7 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/debug/Debugger.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 namespace isoline::benchmarks
@@ -117,6 +118,11 @@ namespace
         }
         return {};
     }
+
+    /// The client of the debugger a run of debug code has (DebugCode::Emitted): it asks for no stop.
+    class IdleDebugHandler final: public debug::IDebugHandler
+    {
+    };
 
     /// Splits @p text into its lines, without their line ends.
     std::vector<std::string_view> linesOf(std::string_view text)
@@ -227,17 +233,24 @@ std::expected<GuestRunResult, GuestRunFailure> runGuest(api::EngineConfig const&
                        std::format("the thread could not be prepared (error {})",
                                    std::to_underlying(preparation.error())));
     auto const allocator = engine.defaultMemoryAllocator();
+    auto idleHandler = IdleDebugHandler {};
+    auto debugger = debug::Debugger { idleHandler };
+    auto options = api::StoreOptions {};
+    if (config.debugCode == api::DebugCode::Emitted)
+        options.debugger = &debugger;
 
     auto const loadStart = clock.now();
     auto const module = engine.load(request.module);
     if (!module)
         return failure(GuestRunError::LoadFailed, std::string { LoadErrorNames[module.error().index()] });
-    auto store = api::Store { engine, *allocator };
+    auto store = api::Store { engine, *allocator, options };
     auto const instance = store.instantiate(*module, api::Imports {});
     if (!instance)
         return failure(GuestRunError::InstantiateFailed,
                        std::format("instantiation failed (error kind {})", instance.error().index()));
     auto const load = clock.now() - loadStart;
+    if (request.onInstantiated)
+        request.onInstantiated(store);
 
     auto const run = instance->function("run");
     if (!run)

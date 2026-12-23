@@ -110,10 +110,12 @@ struct EngineRow
 [[nodiscard]] std::optional<runtime::MemoryLayout> guardPageLayoutOf(EngineConfig const& config) noexcept;
 
 /// Whether a store with a poll observer must refuse @p module, loaded by an engine of @p identity
-/// (ObserverPollsMissing, P21 D10): its code is compiled without the observer-only poll sites, and the
-/// module has one, a threads instruction but a wait (binary::pollsAtomic()). The interpreters lower an
-/// observed body for every function with one, so only compiled code can lack them. Store::instantiate()
-/// refuses by it, and so does a test tool that instantiates through the engine's row itself.
+/// (ObserverPollsMissing, P21 D10): its code is made without the observer-only poll sites, and the
+/// module has one, a threads instruction but a wait (binary::pollsAtomic()). Compiled code lacks them unless
+/// asked for (ObserverPolls::Emitted), and the interpreter's debug code always does; its production code has
+/// an observed body for every function with one, and the reference interpreter polls there itself.
+/// Store::instantiate() refuses by it, and so does a test tool that instantiates through the engine's row
+/// itself.
 /// @param identity The identity of the engine that made the module's code.
 /// @param module The module.
 /// @return Whether an observed store must refuse it.

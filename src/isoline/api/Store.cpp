@@ -29,12 +29,14 @@
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/debug/Debugger.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/TypedLane.hpp>
 #include <isoline/fiber/Fiber.hpp>
 #include <isoline/fiber/FiberStack.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -287,10 +289,40 @@ StoreId::StoreId() noexcept: _serial { nextStoreSerial() }
 {
 }
 
+void Store::DebuggerDetacher::operator()(debug::Debugger* debugger) const noexcept
+{
+    debugger->detach();
+}
+
+std::expected<Store::AttachedDebugger, StoreError> Store::attachDebugger(Engine const& engine,
+                                                                         StoreOptions const& options) noexcept
+{
+    if (options.debugger == nullptr)
+        return AttachedDebugger {};
+    if (engine.config().debugCode == DebugCode::Omitted)
+        return std::unexpected { StoreError::DebugCodeMissing };
+    if (options.observer != nullptr)
+        return std::unexpected { StoreError::DebuggerWithObserver };
+    auto* const hook = options.debugger->attach();
+    if (hook == nullptr)
+        return std::unexpected { StoreError::DebuggerInUse };
+    return AttachedDebugger { .lease = DebuggerLease { options.debugger }, .hook = hook };
+}
+
+Store::AttachedDebugger Store::requiredDebugger(Engine const& engine, StoreOptions const& options) noexcept
+{
+    auto debugger = attachDebugger(engine, options);
+    ISOLINE_PRECONDITION(debugger.has_value());
+    return std::move(*debugger);
+}
+
 std::expected<std::unique_ptr<Store>, StoreError> Store::create(Engine const& engine,
                                                                 IMemoryAllocator& allocator,
                                                                 StoreOptions const& options)
 {
+    auto debugger = attachDebugger(engine, options);
+    if (!debugger)
+        return std::unexpected { debugger.error() };
     auto const& config = engine.config();
     auto stackBounds = stackBoundsOf(config);
     // One measurement of the thread, in this frame, for the fit and the check alike.
@@ -318,7 +350,8 @@ std::expected<std::unique_ptr<Store>, StoreError> Store::create(Engine const& en
                                                 std::move(stackBounds),
                                                 std::move(*executor),
                                                 std::move(*dispatchRows),
-                                                collectorOf(engine) } };
+                                                collectorOf(engine),
+                                                std::move(*debugger) } };
 }
 
 Store::Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options):
@@ -330,10 +363,10 @@ Store::Store(Engine const& engine,
              IMemoryAllocator& allocator,
              StoreOptions const& options,
              CollectorFactory collector):
-    Store { engine,   allocator,
-            options,  stackBoundsOf(engine.config()),
-            nullptr,  requiredDispatchRowsOf(engine, options.limits.value_or(engine.config().store)),
-            collector }
+    Store { engine,    allocator,
+            options,   stackBoundsOf(engine.config()),
+            nullptr,   requiredDispatchRowsOf(engine, options.limits.value_or(engine.config().store)),
+            collector, requiredDebugger(engine, options) }
 {
     Require(options.stackFit == StackFit::AsGiven);
     auto executor = makeExecutor(engine, options.limits.value_or(engine.config().store), *_stackBounds);
@@ -347,7 +380,8 @@ Store::Store(Engine const& engine,
              std::shared_ptr<execution::IStackBounds const> stackBounds,
              std::unique_ptr<runtime::ICodeExecutor> executor,
              std::optional<runtime::DispatchRowTable> dispatchRows,
-             CollectorFactory collector):
+             CollectorFactory collector,
+             AttachedDebugger debugger):
     _identity { engine.identity() },
     _id { std::make_shared<StoreId>() },
     _slicedWaitEnvironment { engine.config().waitInterruptSlice },
@@ -356,12 +390,14 @@ Store::Store(Engine const& engine,
                                 ? runtime::SystemWaitEnvironment::futexForOneStore(engine.config().parkSpin)
                                 : nullptr },
     _sharedAllocator { engine.sharedMemoryAllocator() },
+    _debugger { std::move(debugger.lease) },
     _runtime { options.limits.value_or(engine.config().store),
                runtime::StoreServices { .allocator = allocator,
                                         // The engine's, never sized from an override: every memory is
                                         // laid out as the engine's code relies on, whatever the store's caps.
                                         .guardPageLayout = engines::guardPageLayoutOf(engine.config()),
                                         .pollObserver = options.observer,
+                                        .debugHook = debugger.hook,
                                         .dispatchRows = std::move(dispatchRows),
                                         .sharedAllocator = _sharedAllocator.get(),
                                         .waitEnvironment = waitEnvironmentOf(

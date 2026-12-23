@@ -30,6 +30,8 @@
 #include <isoline/interpreter/SlotCodec.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
+#include <isoline/runtime/DebugCode.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -59,15 +61,42 @@ namespace
     using Runner = Exit (*)(State const&) noexcept;
     inline constexpr auto Runners = std::to_array<Runner>({ &runSwitch, &runThreaded, &runTailCall });
 
-    static_assert(Runners.size() == std::to_underlying(LastDispatch) + 1, "a runner per Dispatch");
+    /// Runs debug code from @p state with @p code, telling the store's debugger of the invocation, where the
+    /// store has one (Invocation::runDebugged()).
+    [[nodiscard]] Exit runDebugCode(State const& state, Runner code) noexcept;
 
-    /// The code of @p instance, which must be interpreter code lowered for @p dispatch (checked).
+    /// runDebugCode() with @p Code, as a Runner: an invocation calls its runner the same way for production
+    /// and for debug code, and tests for neither.
+    template <Runner Code>
+    [[nodiscard]] Exit runDebugCodeWith(State const& state) noexcept
+    {
+        return runDebugCode(state, Code);
+    }
+
+    /// What runs debug code of each dispatch: Runners' twins, but TailCall's, whose handlers run both.
+    inline constexpr auto DebugRunners = std::to_array<Runner>({ &runDebugCodeWith<&runSwitchDebug>,
+                                                                 &runDebugCodeWith<&runThreadedDebug>,
+                                                                 &runDebugCodeWith<&runTailCall> });
+
+    static_assert(Runners.size() == std::to_underlying(LastDispatch) + 1, "a runner per Dispatch");
+    static_assert(DebugRunners.size() == Runners.size(), "a debug runner per Dispatch");
+
+    /// What runs code of @p dispatch, which must be available (checked), and of @p debugCode.
+    [[nodiscard]] Runner runnerOf(Dispatch dispatch, runtime::DebugCode debugCode)
+    {
+        Require(isAvailable(dispatch));
+        auto const& runners = debugCode == runtime::DebugCode::Emitted ? DebugRunners : Runners;
+        return runners[std::to_underlying(dispatch)];
+    }
+
+    /// The code of @p instance, which must be interpreter code of @p kind (checked): lowered for the
+    /// interpreter's dispatch, and production or debug code as its runner runs.
     [[nodiscard]] ISOLINE_INTERPRETER_BODY LoweredModule const& loweredModuleOf(
-        ModuleInstance const& instance, Dispatch dispatch)
+        ModuleInstance const& instance, CodeKind kind)
     {
         Require(instance.code != nullptr && instance.code->engine() == runtime::ExecutionEngine::Interpreter);
         auto const& lowered = static_cast<LoweredModule const&>(*instance.code);
-        Require(lowered.dispatch() == dispatch);
+        Require(lowered.kind() == kind);
         return lowered;
     }
 
@@ -565,10 +594,50 @@ class Invocation final: public garbagecollection::IRootSource
                              .memory0Size = 0,
                              .stepsLeft = _stepsLeft };
         loadMemory0(state);
-        if (Runners[std::to_underlying(_interpreter->_dispatch)](state) == Exit::Trapped)
+        if (_interpreter->_runner(state) == Exit::Trapped)
             return std::unexpected { *_context.abrupt };
         loadValues(type.results, _context.results, results);
         return {};
+    }
+
+    /// Runs debug code from @p state with @p code: what the interpreter's runner does for run(), told to the
+    /// store's debugger (runtime::IDebugHook), where it has one, as the invocation begins and ends.
+    [[nodiscard]] Exit runDebugged(State const& state, Runner code) noexcept
+    {
+        auto* const hook = _context.store.debugHook();
+        if (hook == nullptr)
+            return code(state);
+        auto view = DebuggedInvocation { *this };
+        _context.debugged = &view;
+        hook->entered(view);
+        auto const exit = code(state);
+        hook->left(view);
+        return exit;
+    }
+
+    /// Hands the debug stop at the pc to the store's debugger (debugStop()).
+    [[nodiscard]] Flow stopFrom(State& state) noexcept
+    {
+        auto& store = _context.store;
+        _newestSite = NewestFrameSite { .at = NewestFrameAt::Site,
+                                        .offset = static_cast<std::size_t>(state.pc - _context.code) };
+        _context.gate.commit(state.stepsLeft);
+        auto const verdict = [&] {
+            auto const scope = runtime::HostCallScope { store, runtime::HostOrigin::Embedder };
+            return store.debugHook()->onStop(*_context.debugged, _interpreter->_depth);
+        }();
+        // An interrupt may have paused a collection during the stop: completed before the guest reads the
+        // heap again, since it goes on without a poll. For either verdict, as at a host function's return
+        // (runtime::callHostFunction()), whose call ends too.
+        auto const completed = store.completePausedCollection(garbagecollection::PollMode::Polls);
+        state.stepsLeft = _context.gate.reload();
+        reloadHeap(_context);
+        refreshMemory0(state);
+        if (!completed)
+            return leaveTrapped(_context, state.stepsLeft, completed.error());
+        if (verdict == runtime::DebugVerdict::Terminate)
+            return leaveTrapped(_context, state.stepsLeft, Trap { TrapCode::Interrupted });
+        return Flow::Continue;
     }
 
     /// Visits the values the frames hold where a collection reads them: at a throw allocating its exception
@@ -818,6 +887,60 @@ class Invocation final: public garbagecollection::IRootSource
     }
 
   private:
+    /// The invocation as a debugger sees it: an object apart, so that an invocation of production code pays
+    /// for none of it.
+    class DebuggedInvocation final: public runtime::IDebuggedInvocation
+    {
+      public:
+        /// @param invocation The invocation; must outlive this.
+        explicit DebuggedInvocation(Invocation const& invocation) noexcept: _invocation { invocation } {}
+
+        [[nodiscard]] uint32_t frameCount() const noexcept override
+        {
+            // At most StoreLimits::maxCallDepth, a uint32_t.
+            return static_cast<uint32_t>(_invocation._storage->frames.size());
+        }
+
+        [[nodiscard]] runtime::DebugPosition position(uint32_t frame) const override
+        {
+            Require(frame < frameCount());
+            auto& frames = _invocation._storage->frames;
+            auto const index = frames.size() - 1 - frame;
+            auto const& record = frames.at(index);
+            auto const* const stop =
+                frame == 0 ? newestStop(record) : stopBeforeCall(record, frames.at(index + 1).returnPc);
+            // The stop's one immediate, after its header word: it has no slots.
+            static_assert(operationRow(OperationId::DebugStop).slots == 0);
+            return { .instance = record.instanceAddress,
+                     .codeIndex = record.function->codeIndex,
+                     .instruction = firstIndexOf(stop[1]) };
+        }
+
+      private:
+        /// The debug stop the newest frame, @p frame, stands at: the last one the invocation came past, but
+        /// where a host function's tail call left the frame (tailCall()), as that stop is then the function's
+        /// that is gone. Read while the invocation is stopped or in a host function, each of which says where
+        /// the frame is as it begins (_newestSite), so an earlier tail call's is never read here.
+        [[nodiscard]] Word const* newestStop(Frame const& frame) const
+        {
+            auto const& site = _invocation._newestSite;
+            return site.at == NewestFrameAt::CallBefore
+                       ? stopBeforeCall(frame, frame.function->code.data() + site.offset)
+                       : _invocation._context.lastStop;
+        }
+
+        /// The debug stop before the call @p frame is in, whose callee returns to @p returnPc: the last site
+        /// before the call's own, as a stop comes before every instruction and is a site.
+        [[nodiscard]] static Word const* stopBeforeCall(Frame const& frame, Word const* returnPc)
+        {
+            auto const* const code = frame.function->code.data();
+            auto const& call = siteBefore(*frame.function, static_cast<std::size_t>(returnPc - code));
+            return code + siteBefore(*frame.function, call.codeOffset).codeOffset;
+        }
+
+        Invocation const& _invocation;
+    };
+
     /// The callee of a function address: a host function, or a module function and its code. Out of line
     /// where a call resolves it (an import, a table element, a reference), whose paths the Spectre check
     /// traces within its budget; inline at the entry (entryCalleeAt()).
@@ -830,7 +953,7 @@ class Invocation final: public garbagecollection::IRootSource
         if (function.isHost())
             return Callee { .host = &function };
         auto const& instance = _context.store.moduleInstance(function.moduleInstance);
-        auto const bodies = loweredModuleOf(instance, _interpreter->_dispatch).bodies(_bodySet);
+        auto const bodies = loweredModuleOf(instance, _interpreter->_codeKind).bodies(_bodySet);
         return Callee { .instance = &instance,
                         .instanceAddress = function.moduleInstance,
                         .bodies = bodies.data(),
@@ -1475,6 +1598,19 @@ std::expected<runtime::Ref, Trap> allocateObject(State& state, ObjectRequest con
     return state.context->invocation.allocateFrom(state, request);
 }
 
+namespace
+{
+    Exit runDebugCode(State const& state, Runner code) noexcept
+    {
+        return state.context->invocation.runDebugged(state, code);
+    }
+} // namespace
+
+Flow debugStop(State& state) noexcept
+{
+    return state.context->invocation.stopFrom(state);
+}
+
 Flow growMemory(State& state, uint32_t resultSlot, uint32_t deltaSlot, uint32_t memory) noexcept
 {
     return state.context->invocation.grow(state, resultSlot, deltaSlot, memory);
@@ -1520,14 +1656,15 @@ Flow leaveReturning(Context& context, uint64_t stepsLeft, Slot const* results) n
     return Flow::Returned;
 }
 
-Interpreter::Interpreter(Dispatch dispatch): Interpreter { dispatch, *std::pmr::new_delete_resource() }
+Interpreter::Interpreter(Dispatch dispatch,
+                         runtime::DebugCode debugCode,
+                         std::pmr::memory_resource& slotMemory):
+    _dispatch { dispatch },
+    _codeKind { codeKindOf(dispatch, debugCode) },
+    _runner { runnerOf(dispatch, debugCode) },
+    _slotMemory { &slotMemory },
+    _spare { new InvocationStorage {} }
 {
-}
-
-Interpreter::Interpreter(Dispatch dispatch, std::pmr::memory_resource& slotMemory):
-    _dispatch { dispatch }, _slotMemory { &slotMemory }, _spare { new InvocationStorage {} }
-{
-    Require(isAvailable(dispatch));
 }
 
 runtime::ExecutionEngine Interpreter::engine() const noexcept
@@ -1567,6 +1704,15 @@ std::expected<void, Abrupt> Interpreter::invoke(Store& store,
     // memset per entry here; the constructor initializes every member the invocation reads.
     Invocation invocation ISOLINE_INTERPRETER_INDETERMINATE { store, *this };
     return invocation.run(function, type, args, results);
+}
+
+void Interpreter::prepareInstance(Store& store, uint32_t moduleInstance) noexcept
+{
+    auto* const hook = store.debugHook();
+    if (hook == nullptr)
+        return;
+    auto& instance = store.moduleInstance(moduleInstance);
+    instance.debug = hook->stateOf(instance);
 }
 
 } // namespace isoline::interpreter

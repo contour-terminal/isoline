@@ -2550,8 +2550,10 @@ jobs:
           for dir in src tests benchmarks; do
             if [ -d "$dir" ]; then dirs+=("$dir"); fi
           done
-          # C++ and C sources alike: the C API's headers (*.h) and its C tests (*.c) included.
-          find "${dirs[@]}" \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.c' \) -print0 \
+          # C++ and C sources alike: the C API's headers (*.h) and its C tests (*.c) included, and the function
+          # bodies several files include (*.inc), but for the generated test vectors in testing/ directories.
+          find "${dirs[@]}" \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.c' \
+              -o \( -name '*.inc' ! -path '*/testing/*' \) \) -print0 \
             | xargs -0 "clang-format-$LLVM_VERSION" --dry-run --Werror
 
   vendor-check:

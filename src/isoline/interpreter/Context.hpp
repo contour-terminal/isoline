@@ -15,6 +15,7 @@
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -155,6 +156,12 @@ struct Context
     /// subtype check read: read again with the heap window (reloadHeap()), since a host function may intern
     /// types, which may move the index (never a display).
     runtime::DisplayIndex displays;
+
+    /// The debug stop the invocation's code ran last: debug code alone writes and reads it.
+    Word const* lastStop = nullptr;
+
+    /// The invocation as a debugger sees it, in a store that has one; null otherwise.
+    runtime::IDebuggedInvocation* debugged = nullptr;
 };
 
 /// Reads the store's heap window and its display index into @p context again (Context::heap,
@@ -309,6 +316,16 @@ struct AtomicWaitRequest
 /// @return The new object; or its trap: AllocationLimitExceeded, or a poll's.
 [[nodiscard]] std::expected<runtime::Ref, runtime::Trap> allocateObject(
     State& state, ObjectRequest const& request) noexcept;
+
+/// Hands a debug stop to the store's debugger, out of line: the frame stands at the stop's site meanwhile,
+/// the countdown is the store's, and the floating-point defaults are established again after, as across a
+/// host call. A collection paused meanwhile is completed, polling, and memory 0 and the heap window are read
+/// again, as the debugger may have changed either. The pc stays at the operation. Precondition: the store has
+/// a debugger, and the invocation is one it was told of (Context::debugged).
+/// @param state The registers.
+/// @return Flow::Continue, or how execution stops: Trap{Interrupted} where the debugger ends the invocation,
+///         or where a paused collection paused again.
+[[nodiscard]] Flow debugStop(State& state) noexcept;
 
 /// Drops data segment @p segment of the current frame's instance, as data.drop does, out of line: the
 /// instance is the store's to change, which the registers reach only as const.

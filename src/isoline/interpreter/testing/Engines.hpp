@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <memory_resource>
 #include <optional>
@@ -32,6 +33,7 @@
 #include <isoline/interpreter/testing/Lowering.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -58,6 +60,8 @@ struct EngineUnderTest
     std::pmr::memory_resource* slotMemory = nullptr;
     /// The execution mode the interpreter's code is lowered for.
     runtime::ExecutionMode mode = runtime::ExecutionMode::Production;
+    /// Whether the interpreter runs debug code.
+    runtime::DebugCode debugCode = runtime::DebugCode::Omitted;
 };
 
 /// The reference interpreter.
@@ -69,20 +73,46 @@ inline constexpr auto Reference = EngineUnderTest {};
     return EngineUnderTest { .dispatch = dispatch };
 }
 
-/// The interpreter under each available dispatch, one per run of the calling test case (a Catch2
-/// generator: call it once, at the test case's top level).
-[[nodiscard]] inline EngineUnderTest interpreterOfEachDispatch()
+/// The interpreter of debug code under @p dispatch.
+[[nodiscard]] inline EngineUnderTest debugInterpreterUnder(Dispatch dispatch) noexcept
+{
+    return EngineUnderTest { .dispatch = dispatch, .debugCode = runtime::DebugCode::Emitted };
+}
+
+/// The interpreter of production code, then of debug code, under each available dispatch.
+[[nodiscard]] inline std::vector<EngineUnderTest> interpretersOfEachDispatch()
+{
+    auto engines = std::vector<EngineUnderTest> {};
+    for (auto const dispatch: availableDispatches())
+    {
+        engines.push_back(interpreterUnder(dispatch));
+        engines.push_back(debugInterpreterUnder(dispatch));
+    }
+    return engines;
+}
+
+/// The interpreter of production code under each available dispatch, one per run of the calling test case (a
+/// Catch2 generator: call it once, at the test case's top level): for a test of what production lowering
+/// makes, its operations, sites or observed bodies.
+[[nodiscard]] inline EngineUnderTest productionInterpreterOfEachDispatch()
 {
     return interpreterUnder(GENERATE(from_range(availableDispatches())));
 }
 
-/// The reference interpreter, then the interpreter under each available dispatch, one per run of the calling
+/// The interpreter of production and of debug code under each available dispatch, one per run of the calling
 /// test case (a Catch2 generator: call it once, at the test case's top level).
+[[nodiscard]] inline EngineUnderTest interpreterOfEachDispatch()
+{
+    return GENERATE(from_range(interpretersOfEachDispatch()));
+}
+
+/// The reference interpreter, then the interpreter of production and of debug code under each available
+/// dispatch, one per run of the calling test case (a Catch2 generator: call it once, at the test case's top
+/// level).
 [[nodiscard]] inline EngineUnderTest referenceAndInterpreterOfEachDispatch()
 {
     auto engines = std::vector<EngineUnderTest> { Reference };
-    for (auto const dispatch: availableDispatches())
-        engines.push_back(interpreterUnder(dispatch));
+    std::ranges::copy(interpretersOfEachDispatch(), std::back_inserter(engines));
     return GENERATE_COPY(from_range(engines));
 }
 
@@ -270,7 +300,10 @@ class Harness
         REQUIRE(validated.has_value());
         _validated = *validated;
         if (engine.dispatch)
-            _code = lowered(_validated, LoweringConfig { .mode = engine.mode, .dispatch = *engine.dispatch });
+            _code = lowered(_validated,
+                            LoweringConfig { .mode = engine.mode,
+                                             .dispatch = *engine.dispatch,
+                                             .debugCode = engine.debugCode });
         if (rewrite)
         {
             REQUIRE(_code != nullptr);
@@ -333,10 +366,11 @@ class Harness
   private:
     [[nodiscard]] static std::unique_ptr<runtime::ICodeExecutor> executorOf(EngineUnderTest engine)
     {
-        if (engine.dispatch && engine.slotMemory != nullptr)
-            return std::make_unique<Interpreter>(*engine.dispatch, *engine.slotMemory);
         if (engine.dispatch)
-            return std::make_unique<Interpreter>(*engine.dispatch);
+            return std::make_unique<Interpreter>(
+                *engine.dispatch,
+                engine.debugCode,
+                engine.slotMemory != nullptr ? *engine.slotMemory : *std::pmr::new_delete_resource());
         return std::make_unique<reference::ReferenceInterpreter>();
     }
 

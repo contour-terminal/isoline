@@ -1242,9 +1242,26 @@
 #   (speculative-empty-granule).
 # - runtime/HostCall.cpp, lines 99.36 to 98.89, branches 88.46 to 85.71: callTypedHost()'s return safepoint
 #   stopped (typed-return-collection-stopped) and the GC branches of the typed call with object types.
+#
+# Issue 17 (debug code in the interpreter), measured with clang 22 on x86-64 over the interpreter label and isoline_test's areas
+# but the compiler's; every line of these files is covered. Entered: debug/Debugger.cpp and .hpp, runtime/DebugHook.hpp,
+# interpreter/SwitchDebugDispatch.cpp, TailCallDebug.cpp, ThreadedDebugDispatch.cpp and ThreadedFunction.inc.
+# - interpreter/SwitchDebugDispatch.cpp's branches enter at 84.58 (1070 of 1265): the untaken ones are the 194 cases of
+#   operations debug code never holds (the fused ones and the immediate twins, as nothing is merged across a stop, the
+#   AtomicPoll of observed bodies, and Nop, which no lowering emits) and the side of no case at all.
+# - interpreter/ThreadedFunction.inc's one untaken branch, and debug/Debugger.cpp's, are the failing sides of a contract.
+# - interpreter/ThreadedDispatch.cpp, branches 77.77 to 66.66 (6 of 9): the threaded function moved into
+#   ThreadedFunction.inc with its covered branches and its contract; the untaken ones are the failing sides of
+#   publishThreaded()'s three Requires, as before.
+# - interpreter/SwitchDispatch.cpp, lines 100.00 to 85.71 (12 of 14) and branches 99.92 to 99.84: the production switch's case
+#   of the debug stop (debug-stop), which no production code reaches, and the #include line before it, whose region runs
+#   into the case.
+# - cli/EngineChoice.cpp, lines 97.45 to 94.26 (115 of 122) and branches 96.55 to 95.00 (57 of 60): the message for debug code
+#   on an engine without it, which no option of the tool asks for (debug-code-not-asked-for).
 exclude src/isoline/api/Aggregates.cpp no-engine-without-gc objectTypeRefusal()'s InvalidType{ObjectsUnrooted} and defineStructType()'s and defineArrayType()'s return of it: every engine row runs GC since P20b (engines::runsObjects(); the compiled engine's unrunnable set is empty), so no store refuses an object type; the refusal stays for an engine row that runs none
 exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while prepareThread() allocates the token or the registry's entry: no test makes the heap refuse those few bytes
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
+exclude src/isoline/cli/EngineChoice.cpp debug-code-not-asked-for failureOf() of DebugCodeNeedsInterpreter: only a request of debug code is refused so, and no option of the tool asks for it (EngineChoice.hpp's functions leave EngineChoiceRequest::debugCode Omitted); the case is there for the switch's exhaustiveness
 exclude src/isoline/cli/EngineChoice.cpp exhaustive-switch describe()'s fall-through after a switch whose every case returns; -Wswitch makes a new FaultHandlerError without a case a build error
 exclude src/isoline/cli/EngineChoice.cpp unreachable the end of failureOf() after a switch whose every case returns; -Wswitch makes a new EngineChoiceError without a case a build error
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
@@ -1447,6 +1464,7 @@ exclude src/isoline/interpreter/Lowering.cpp aggregate-without-case lowerAggrega
 exclude src/isoline/interpreter/Lowering.cpp case-return-brace the closing brace of lowerAggregate()'s struct.new case, which returns: llvm counts the gap after the return as a line of its own, which no code is on
 exclude src/isoline/interpreter/Lowering.cpp code-words-past-32-bits the refusal of a function whose code bound passes 32-bit branch targets: it needs a body past a gigabyte, more than any test can decode, and a budget past 32 GiB
 exclude src/isoline/interpreter/Lowering.cpp materialize-in-slot materialize() of an entry in its slot already: its callers pass only forwarded locals and constants, the entries of the index list and the forwarding chains
+exclude src/isoline/interpreter/SwitchDispatch.cpp debug-stop the production switch's case of the debug stop, which only debug code holds and runSwitchDebug() runs: headerWord() refuses it for production code
 exclude src/isoline/interpreter/SwitchDispatchCold.cpp inline-operation the out-of-line switch's cases of the operations the loop runs inline: runSwitch() never calls runOutOfLine() for them, so their case line and body run in no build
 exclude src/isoline/meta/FixedText.hpp constant-evaluation-only the body of detail::fixedTextNeedsANulTerminatedLiteral(): FixedText calls it only in constant evaluation, to end one with its name (compile-fail-fixed-text-unterminated), so it never runs
 exclude src/isoline/object/Sections.hpp code-past-u32 the code section's size past 32 bits: the payload's bytes would have to exceed 4 GiB in memory, which no test can build without exhausting the host (the limit's own refusal, maxPayloadBytes, is covered)
@@ -1672,7 +1690,7 @@ src/isoline/cli/AotVerb.cpp                               100.00 100.00
 src/isoline/cli/ComponentRun.cpp                          94.66 83.00
 src/isoline/cli/ComponentSupport.cpp                      93.54 70.00
 src/isoline/cli/ComponentSupport.hpp                      100.00 -
-src/isoline/cli/EngineChoice.cpp                          97.45 96.55
+src/isoline/cli/EngineChoice.cpp                          94.26 95.00
 src/isoline/cli/EntryPosix.cpp                            100.00 -
 src/isoline/cli/FaultHandlerProvider.cpp                  100.00 100.00
 src/isoline/cli/FeatureChoices.hpp                        100.00 -
@@ -2014,6 +2032,8 @@ src/isoline/component/validate/Subtyping.cpp              99.54 95.51
 src/isoline/component/validate/Subtyping.hpp              100.00 100.00
 src/isoline/component/validate/Validator.cpp              98.81 92.31
 src/isoline/component/validate/Validator.hpp              100.00 -
+src/isoline/debug/Debugger.cpp                            100.00 85.71
+src/isoline/debug/Debugger.hpp                            100.00 -
 src/isoline/execution/CompiledExecutor.cpp                99.50 78.43
 src/isoline/execution/AlternateSignalStack.cpp            100.00 81.69
 src/isoline/execution/AlternateSignalStack.hpp            100.00 -
@@ -2128,18 +2148,22 @@ src/isoline/interpreter/Operations.hpp                    100.00 92.50
 src/isoline/interpreter/PlacedOperation.hpp               100.00 -
 src/isoline/interpreter/SlotCodec.cpp                     100.00 66.66
 src/isoline/interpreter/SlotCodec.hpp                     100.00 93.75
-src/isoline/interpreter/SwitchDispatch.cpp                100.00 99.92
+src/isoline/interpreter/SwitchDebugDispatch.cpp           100.00 84.58
+src/isoline/interpreter/SwitchDispatch.cpp                85.71 99.84
 src/isoline/interpreter/SwitchDispatchCold.cpp            100.00 -
 src/isoline/interpreter/TailCall.hpp                      96.29 75.00
 src/isoline/interpreter/TailCallAggregates.cpp            100.00 -
 src/isoline/interpreter/TailCallAtomics.cpp               100.00 -
 src/isoline/interpreter/TailCallControl.cpp               100.00 83.33
+src/isoline/interpreter/TailCallDebug.cpp                 100.00 100.00
 src/isoline/interpreter/TailCallExceptions.cpp            100.00 -
 src/isoline/interpreter/TailCallMemory.cpp                100.00 -
 src/isoline/interpreter/TailCallNumeric.cpp               100.00 -
 src/isoline/interpreter/TailCallSimd.cpp                  100.00 -
 src/isoline/interpreter/Threaded.hpp                      100.00 -
-src/isoline/interpreter/ThreadedDispatch.cpp              100.00 77.77
+src/isoline/interpreter/ThreadedDebugDispatch.cpp         100.00 -
+src/isoline/interpreter/ThreadedDispatch.cpp              100.00 66.66
+src/isoline/interpreter/ThreadedFunction.inc              100.00 88.88
 src/isoline/meta/FixedText.hpp                            66.66 -
 src/isoline/meta/fallback/contracts/Check.hpp             100.00 -
 src/isoline/numerics/Float.hpp                            100.00 97.82
@@ -2205,6 +2229,7 @@ src/isoline/runtime/AtomicKernels.hpp                     97.77 90.00
 src/isoline/runtime/AtomicTrapOrder.hpp                   100.00 100.00
 src/isoline/runtime/CountingArena.cpp                     100.00 88.88
 src/isoline/runtime/CountingArena.hpp                     100.00 -
+src/isoline/runtime/DebugHook.hpp                         100.00 -
 src/isoline/runtime/DispatchRows.cpp                      100.00 92.00
 src/isoline/runtime/DispatchRows.hpp                      100.00 -
 # runtime/ExecutionContext.cpp entered at 100.00/63.63 (P12 Task 4): its untaken branches are the failing sides of its

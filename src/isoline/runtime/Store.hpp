@@ -94,8 +94,10 @@ using DisplayIndex = std::span<TypeDisplay const* const>;
     return superDepth <= lower.depth && lower.ancestors[superDepth] == super;
 }
 
+class IDebugHook;    // DebugHook.hpp
 class IHostFunction; // HostFunction.hpp
 class Store;
+struct InstanceDebugState; // DebugHook.hpp
 
 /// A table's slots as generated code reads them: where they start and how many there are. Laid out
 /// for generated code, which loads both fields at fixed offsets. Each table instance keeps its own at a
@@ -443,6 +445,10 @@ struct ModuleInstance
 
     /// Its exports, in the module's order.
     std::vector<std::pair<std::string, ExternValue>> exports;
+
+    /// What the stops of its debug code read; null where its store has no debugger, and nothing stops. Set by
+    /// its executor before any of its code runs (ICodeExecutor::prepareInstance()).
+    InstanceDebugState const* debug = nullptr;
 };
 
 /// The services a store reaches the host through, injected at construction.
@@ -459,6 +465,10 @@ struct StoreServices
 
     /// Observes every poll (Store::poll()); none when null. Referenced, so it must outlive the store.
     IPollObserver* pollObserver = nullptr;
+
+    /// What an executor of debug code (DebugCode::Emitted) tells of the guest; none when null. Referenced, so
+    /// it must outlive the store.
+    IDebugHook* debugHook = nullptr;
 
     /// How the invocations' floating-point scopes read and set the rounding mode: the C library's,
     /// unless a test stands in another (FloatEnvironmentScope). Referenced, so it must outlive the store.
@@ -1214,6 +1224,10 @@ class Store
     /// @return Whether it has one.
     [[nodiscard]] bool isObserved() const noexcept { return _pollObserver != nullptr; }
 
+    /// What an executor of debug code tells of the guest (StoreServices::debugHook), fixed at construction.
+    /// @return The hook; null where the store has no debugger.
+    [[nodiscard]] IDebugHook* debugHook() const noexcept { return _debugHook; }
+
     /// What the store's waits do when a guest would park, fixed at construction.
     /// @return The policy.
     [[nodiscard]] WaitPolicy waitPolicy() const noexcept { return _waitPolicy; }
@@ -1879,6 +1893,7 @@ class Store
     /// inline allocations and the runtime's of WindowDemand::Counted. How far the next publish zeroes ahead
     /// (InlineAllocationMinimumWindowBytes).
     uint64_t _zeroDemandSincePublish = 0;
+    IDebugHook* _debugHook; ///< StoreServices::debugHook.
 };
 
 /// A store's types as subtyping reads them (validate::ITypeContext), every concrete type index a TypeId:

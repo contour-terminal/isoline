@@ -7,6 +7,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -470,6 +472,32 @@ struct Module
             std::ranges::count_if(imports, [kind](Import const& entry) { return entry.kind == kind; }));
     }
 };
+
+/// Where each function's instructions begin in a count of every instruction of @p module, its functions in
+/// order and dead instructions counted too: an instruction's ordinal is its function's first one plus its
+/// index in Function::body.
+///
+/// Every ordinal fits 32 bits: an instruction takes a byte of the code section at least, whose size the
+/// binary format gives in 32 bits (checked).
+/// @param module The module.
+/// @param allocator What the ordinals are allocated from.
+/// @return The first ordinal of each function of Module::code, and the count of all instructions last.
+template <typename Allocator = std::allocator<uint32_t>>
+[[nodiscard]] std::vector<uint32_t, Allocator> firstInstructionOrdinals(Module const& module,
+                                                                        Allocator const& allocator = {})
+{
+    auto ordinals = std::vector<uint32_t, Allocator>(allocator);
+    ordinals.reserve(module.code.size() + 1);
+    auto next = uint32_t { 0 };
+    for (auto const& function: module.code)
+    {
+        ordinals.push_back(next);
+        Require(function.body.size() <= std::numeric_limits<uint32_t>::max() - next);
+        next += static_cast<uint32_t>(function.body.size());
+    }
+    ordinals.push_back(next);
+    return ordinals;
+}
 
 /// The module name of one of @p module's imports.
 ///

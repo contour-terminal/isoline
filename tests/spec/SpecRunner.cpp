@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// isoline_spec_runner <dir> <skips> --features <set> [--engine <e>] [--dispatch <d>] [--mode <m>]
-// [--bounds <b>] [--suite <s>] [--component-features <f>] [--force-fibers <on|off>] [--seeds <n>]
+// isoline_spec_runner <dir> <skips> --features <set> [--engine <e>] [--dispatch <d>]
+// [--debug-code <omitted|emitted>] [--mode <m>] [--bounds <b>] [--suite <s>] [--component-features <f>]
+// [--force-fibers <on|off>] [--seeds <n>]
 // [--via-object <r>] [--expect-outside <n>] [--write-objects <directory>] [--pending <n>]:
 // runs one imported .wast file of a spec suite, <dir>/<name>.wast with its oracle <dir>/<name>.oracle,
 // against the text reader, the decoder, the validator and an engine (ScriptRunner, which runs each thread of
@@ -967,6 +968,7 @@ namespace
         auto text = std::string {
             "usage: isoline_spec_runner <directory> <expected skips> --features <wasm2|wasm3|all>[,-feature…]"
             " [--engine <reference|interpreter|compiled>] [--dispatch <switch|threaded|tailcall>]"
+            " [--debug-code <omitted|emitted>]"
             " [--mode <production|deterministic>] [--bounds <explicit|guard-parity|guard-capped>]"
         };
         for (auto const& option: Options)

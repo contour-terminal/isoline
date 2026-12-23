@@ -13,6 +13,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -1206,8 +1207,11 @@ TEST_CASE("Exceptions.catchInAnotherInstanceRestoresMemory0")
             if (under.dispatch)
             {
                 code = isoline::interpreter::testing::lowered(
-                    module, isoline::interpreter::LoweringConfig { .dispatch = *under.dispatch });
-                executor = std::make_unique<isoline::interpreter::Interpreter>(*under.dispatch);
+                    module,
+                    isoline::interpreter::LoweringConfig { .dispatch = *under.dispatch,
+                                                           .debugCode = under.debugCode });
+                executor = std::make_unique<isoline::interpreter::Interpreter>(
+                    *under.dispatch, under.debugCode, *std::pmr::new_delete_resource());
             }
             else
                 executor = std::make_unique<isoline::reference::ReferenceInterpreter>();

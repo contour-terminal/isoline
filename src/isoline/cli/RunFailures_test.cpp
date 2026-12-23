@@ -52,6 +52,16 @@ TEST_CASE("RunFailures.storeRefusalsNameTheirReason")
                    Refusal::EngineRefused,
                    "a.wasm: error: the engine cannot run here: the host refused the address space of the "
                    "store's dispatch rows");
+    requireFailure(storeFailure(api::StoreError::DebugCodeMissing, "a.wasm"),
+                   Refusal::EngineRefused,
+                   "a.wasm: error: the engine cannot run here: a debugger needs an engine of debug code");
+    requireFailure(
+        storeFailure(api::StoreError::DebuggerWithObserver, "a.wasm"),
+        Refusal::EngineRefused,
+        "a.wasm: error: the engine cannot run here: a store has a debugger or a poll observer, not both");
+    requireFailure(storeFailure(api::StoreError::DebuggerInUse, "a.wasm"),
+                   Refusal::EngineRefused,
+                   "a.wasm: error: the engine cannot run here: the debugger is attached to another store");
 }
 
 TEST_CASE("RunFailures.callsEndInATrapOrAnInternalError")
