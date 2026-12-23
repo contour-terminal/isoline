@@ -29,14 +29,17 @@ if(hostRunsCompiledCode AND ISOLINE_TEST_RUNS_GUARD_PAGES)
                              PROPERTIES ENVIRONMENT_MODIFICATION "${ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT}")
     endif()
 endif()
-# The C API's quick start (docs/c-api.md), a C program over the shared library, as the C tests are (tests/c/):
-# linked by the C++ driver for a sanitizer's C++ half, and beside the library so that a Windows program finds the
-# DLL in its own directory. Only Isoline's own tree builds the C API.
+# The C API's programs, C11 over the shared library, as the C tests are (tests/c/): linked by the C++ driver for a
+# sanitizer's C++ half, and beside the library so that a Windows program finds the DLL in its own directory. The
+# quick start is docs/c-api.md's; the others website/embedding-c.md's: wasm.h alone (c_hello), and isoline.h's limits
+# (c_limits). Only Isoline's own tree builds the C API.
 if(TARGET isoline::c)
-    isoline_add_doc_example(NAME website-c_quickstart SOURCES c_quickstart.c LIBRARIES isoline::c
-                            EXPECTED c_quickstart.expected.txt)
-    set_target_properties(docs_example_website-c_quickstart PROPERTIES
-        LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+    foreach(name IN ITEMS c_quickstart c_hello c_limits)
+        isoline_add_doc_example(NAME website-${name} SOURCES ${name}.c LIBRARIES isoline::c
+                                EXPECTED ${name}.expected.txt)
+        set_target_properties(docs_example_website-${name} PROPERTIES
+            LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+    endforeach()
 endif()
 # The component model's and the cache's examples, which only Isoline's own tree builds: an installed package
 # exports the core and text components alone (examples/CMakeLists.txt). The cache's compiles, so it needs a host

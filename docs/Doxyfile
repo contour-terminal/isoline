@@ -1,5 +1,6 @@
 # The API reference of the website, https://contour-terminal.github.io/isoline/api/: Doxygen over exactly the public
-# surface (docs/doxygen-surface.cfg, which scripts/docs-surface.py generates from the module's header set).
+# surface (docs/doxygen-surface.cfg, which scripts/docs-surface.py generates from the module's header set and the C
+# API's isoline.h).
 #
 # Run from the repository's root, after the site is built, with the pinned Doxygen
 # (python3 -I scripts/fetch-tools.py --tool doxygen) and two variables from the environment:
@@ -20,7 +21,8 @@ SEARCHENGINE           = YES
 GENERATE_TAGFILE       = site/api/isoline.tag
 
 @INCLUDE               = docs/doxygen-surface.cfg
-FILE_PATTERNS          = *.hpp
+FILE_PATTERNS          = *.hpp \
+                         *.h
 RECURSIVE              = NO
 CASE_SENSE_NAMES       = YES
 FULL_PATH_NAMES        = YES
@@ -42,6 +44,12 @@ SORT_MEMBER_DOCS       = NO
 ENABLE_PREPROCESSING   = YES
 MACRO_EXPANSION        = YES
 EXPAND_ONLY_PREDEF     = YES
+# The C API's annotations (src/isoline/c/export.h): the export, the calling convention and C++'s noexcept, none of
+# which a reader of a declaration needs to see.
+PREDEFINED             = ISOLINE_API= \
+                         ISOLINE_CALL= \
+                         ISOLINE_NOEXCEPT= \
+                         WASM_API_EXTERN=
 
 QUIET                  = YES
 WARNINGS               = YES
