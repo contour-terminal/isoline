@@ -19,8 +19,13 @@ target_sources(isoline_dwarf
         detail/Context.hpp
         detail/Forms.cpp
         detail/Forms.hpp
+        detail/Number.cpp
+        detail/Number.hpp
+        detail/Operators.cpp
+        detail/Operators.hpp
         Entry.cpp
         Error.cpp
+        Expression.cpp
         Ranges.cpp
         Sections.cpp
         Unit.cpp
@@ -34,6 +39,7 @@ target_sources(isoline_dwarf
             DebugInfo.hpp
             Entry.hpp
             Error.hpp
+            Expression.hpp
             Limits.hpp
             Ranges.hpp
             Sections.hpp
