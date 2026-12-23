@@ -29,7 +29,8 @@ set(ISOLINE_BUILD_IDENTITY_EXCLUSIONS
     "module-interface|a module interface unit re-exports a header set whose files are hashed, and compiles none of the engine's code|[.]cppm$"
     "reflection-checks|the reflection checks, built where reflection is native, read the libraries' headers and are linked into nothing|^src/isoline/meta/reflection/"
     "configure-probe|a configure-time probe is compiled by try_compile alone, and decides which of the engine's files compile, each hashed where it does|^src/isoline/interpreter/ThreadedProbe[.]cpp$"
-    "enum-tables|the table of enum-first tables is read by the reflection checks alone|^src/isoline/meta/EnumTables[.]def$")
+    "enum-tables|the table of enum-first tables is read by the reflection checks alone|^src/isoline/meta/EnumTables[.]def$"
+    "beside-the-engine|a library that neither links the engine nor is linked by it, and the hash refuses this row should the engine ever link it|^src/isoline/dwarf/")
 
 ## @brief Sets @p outVar to the name of the first row of ISOLINE_BUILD_IDENTITY_EXCLUSIONS whose pattern
 ## matches @p path (relative to the source root, or `binary:`-prefixed), or to "" if none does.
