@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <isoline/debug/CodeLocation.hpp>
+#include <isoline/debug/Debugger.hpp>
+#include <isoline/dwarf/Error.hpp>
+
+/// The source behind a module's code, for a debugger's client: files and lines, functions, the logical call
+/// stack, and variables. ISymbolSource is the interface; DwarfSymbols reads all of it from DWARF.
+namespace isoline::symbols
+{
+
+class IGuest;
+class IStack;
+
+/// Why a question about the source, or a change of a value, was refused.
+///
+/// The enumerators are the rows of SymbolErrorTable, in the same order; adding an error is adding an
+/// enumerator here and a row there.
+enum class SymbolErrorCode : uint8_t
+{
+    /// The module has no debug information.
+    NoDebugInformation,
+    /// The module names another file that has it: SymbolError::files holds that name, a path or a URL as the
+    /// linker was given it. A client that has the file opens its sections itself.
+    ExternalDebugInformation,
+    /// No file of the debug information has that path.
+    NoSuchFile,
+    /// The path fits several files equally well: SymbolError::files lists them.
+    AmbiguousFile,
+    /// Neither the line nor any later one of the file has code that can be reached.
+    NoCode,
+    /// No function with code has that name.
+    NoSuchFunction,
+    /// The value cannot be changed: it is computed, a structure, or not available.
+    NotWritable,
+    /// The value's type does not hold what was to be written, or the text is no value of that type.
+    OutOfRange,
+    /// The debug information is damaged: SymbolError::cause says where.
+    Damaged,
+    /// The answer needs more memory than the source may keep.
+    TooLarge,
+};
+
+/// The last SymbolErrorCode enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastSymbolErrorCode = SymbolErrorCode::TooLarge;
+
+/// One row of SymbolErrorTable: an error and what to tell a person about it.
+struct SymbolErrorRow
+{
+    SymbolErrorCode code;     ///< The error this row describes; equal to the row's index.
+    std::string_view message; ///< What is wrong.
+};
+
+/// Every error, one row per SymbolErrorCode enumerator, in enumerator order.
+inline constexpr auto SymbolErrorTable = std::to_array<SymbolErrorRow>({
+    { .code = SymbolErrorCode::NoDebugInformation, .message = "the module has no debug information" },
+    { .code = SymbolErrorCode::ExternalDebugInformation,
+      .message = "the debug information is in another file" },
+    { .code = SymbolErrorCode::NoSuchFile, .message = "the debug information has no such file" },
+    { .code = SymbolErrorCode::AmbiguousFile, .message = "several files have such a path" },
+    { .code = SymbolErrorCode::NoCode, .message = "there is no code at this line or below it" },
+    { .code = SymbolErrorCode::NoSuchFunction, .message = "there is no such function" },
+    { .code = SymbolErrorCode::NotWritable, .message = "the value cannot be changed" },
+    { .code = SymbolErrorCode::OutOfRange, .message = "this is no value of the variable's type" },
+    { .code = SymbolErrorCode::Damaged, .message = "the debug information is damaged" },
+    { .code = SymbolErrorCode::TooLarge, .message = "the debug information is too large" },
+});
+
+// As many rows as enumerators, whose codes only rise: each row is at its enumerator's index.
+static_assert(SymbolErrorTable.size() == static_cast<std::size_t>(std::to_underlying(LastSymbolErrorCode)) + 1
+                  && std::ranges::adjacent_find(SymbolErrorTable,
+                                                std::ranges::greater_equal {},
+                                                &SymbolErrorRow::code)
+                         == SymbolErrorTable.end(),
+              "SymbolErrorTable must hold one row per SymbolErrorCode, at the index of its enumerator");
+
+/// A refused question or change: why.
+struct SymbolError
+{
+    SymbolErrorCode code = SymbolErrorCode::NoDebugInformation; ///< Why.
+
+    /// For AmbiguousFile the files that fit, in the client's form, and for ExternalDebugInformation the file
+    /// that has the debug information; else empty.
+    std::vector<std::string> files {};
+
+    /// What could not be read, if something could not: the reason for Damaged, and for any other code a hint
+    /// that the answer may be missing because of it.
+    std::optional<dwarf::Error> cause {};
+
+    /// Equal when all are.
+    [[nodiscard]] bool operator==(SymbolError const&) const = default;
+};
+
+/// Describes a failure for a person.
+/// @param error The failure.
+/// @return Its message, with the files and the cause it names: "several files have such a path: a/x.c,
+///         b/x.c".
+[[nodiscard]] std::string describe(SymbolError const& error);
+
+/// A place in the source.
+struct SourcePosition
+{
+    std::string path;    ///< The file, in the client's form (ISymbolSource::files()).
+    uint32_t line = 0;   ///< The line, from 1.
+    uint32_t column = 0; ///< The column, from 1; 0 if it is not known, or if the whole line is meant.
+
+    /// Equal when all are.
+    [[nodiscard]] bool operator==(SourcePosition const&) const = default;
+};
+
+/// Where the breakpoints for a line or a function go. Each place is one the debugger can stop at
+/// (debug::Debugger::setBreakpoint()), none is there twice, and they are in the order of the code.
+struct BreakpointPlaces
+{
+    /// The line really used: the one asked for, or the next with code. For a function, the line at which its
+    /// places stop, or 0 where they stop at several.
+    uint32_t line = 0;
+    std::vector<debug::CodeLocation> places {}; ///< The places, at least one.
+
+    /// Equal when both are.
+    [[nodiscard]] bool operator==(BreakpointPlaces const&) const = default;
+};
+
+/// What a source needs to find a frame again. Only the source that made it reads it.
+struct FrameToken
+{
+    uint64_t first = 0;  ///< The source's own.
+    uint64_t second = 0; ///< The source's own.
+
+    /// Equal when both are.
+    [[nodiscard]] bool operator==(FrameToken const&) const = default;
+};
+
+/// What a source needs to find a scope again. Only the source that made it reads it.
+struct ScopeToken
+{
+    uint64_t first = 0;  ///< The source's own.
+    uint64_t second = 0; ///< The source's own.
+
+    /// Equal when both are.
+    [[nodiscard]] bool operator==(ScopeToken const&) const = default;
+};
+
+/// A frame as the source has it: a function, a call that the compiler inlined, or whatever an interpreter's
+/// language calls a frame.
+struct LogicalFrame
+{
+    std::string function;                   ///< The function's name; empty if it is not known.
+    std::optional<SourcePosition> position; ///< Where it stands; nothing for code without source.
+    uint32_t physicalFrame = 0;             ///< The frame of the IStack its variables are read through.
+    uint32_t inlineDepth = 0;               ///< How many inlined calls deep it is in that frame; 0 for none.
+    std::vector<debug::OffsetRange> ranges; ///< Its own code: of an inlined call, that of the copy.
+    FrameToken token;                       ///< What the source finds it again by.
+
+    /// Equal when all are.
+    [[nodiscard]] bool operator==(LogicalFrame const&) const = default;
+};
+
+/// What the variables of a scope are: a hint for how a client shows it. A source names its scopes as it
+/// likes.
+enum class ScopeKind : uint8_t
+{
+    Arguments, ///< The function's arguments.
+    Locals,    ///< Variables of the function or a block in it.
+    Statics,   ///< Variables that live outside of frames; there may be many.
+    Other,     ///< Anything else.
+};
+
+/// A group of variables of a frame.
+struct Scope
+{
+    std::string name;                  ///< What to call it.
+    ScopeKind kind = ScopeKind::Other; ///< What it is.
+    ScopeToken token;                  ///< What the source finds it again by.
+
+    /// Equal when all are.
+    [[nodiscard]] bool operator==(Scope const&) const = default;
+};
+
+/// How to go on for a step in the source: the answer for debug::IDebugHandler::onStop().
+using StepPlan = debug::Resume;
+
+/// Why a page of children ends where it does.
+///
+/// The enumerators are the rows of WalkEndTable, in the same order.
+enum class WalkEnd : uint8_t
+{
+    Complete,      ///< The last child was reached.
+    PageFull,      ///< There may be more: ask for the children behind these.
+    SizeReached,   ///< The container goes on, but has as many children as it says it has.
+    StepLimit,     ///< Finding the next child took too many steps.
+    Cycle,         ///< The container leads back to a child given before.
+    OutsideMemory, ///< The next child is outside of the memory.
+};
+
+/// The last WalkEnd enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastWalkEnd = WalkEnd::OutsideMemory;
+
+/// One row of WalkEndTable: an end and what to tell a person about it.
+struct WalkEndRow
+{
+    WalkEnd end;              ///< The end this row describes; equal to the row's index.
+    std::string_view message; ///< What to show behind the last child; empty where nothing is wrong.
+};
+
+/// Every end, one row per WalkEnd enumerator, in enumerator order.
+inline constexpr auto WalkEndTable = std::to_array<WalkEndRow>({
+    { .end = WalkEnd::Complete, .message = "" },
+    { .end = WalkEnd::PageFull, .message = "" },
+    { .end = WalkEnd::SizeReached, .message = "there are more elements than the container's size says" },
+    { .end = WalkEnd::StepLimit, .message = "stopped after too many steps" },
+    { .end = WalkEnd::Cycle, .message = "the elements lead in a circle" },
+    { .end = WalkEnd::OutsideMemory, .message = "the next element is outside of the memory" },
+});
+
+// As many rows as enumerators, whose ends only rise: each row is at its enumerator's index.
+static_assert(WalkEndTable.size() == static_cast<std::size_t>(std::to_underlying(LastWalkEnd)) + 1
+                  && std::ranges::adjacent_find(WalkEndTable, std::ranges::greater_equal {}, &WalkEndRow::end)
+                         == WalkEndTable.end(),
+              "WalkEndTable must hold one row per WalkEnd, at the index of its enumerator");
+
+/// How many children a value has: 0 for none, nothing where only a walk over them can tell.
+using ChildCount = std::optional<uint64_t>;
+
+class Value;
+
+/// A page of a value's children.
+struct Children
+{
+    std::vector<Value> values;       ///< The children, in their order.
+    WalkEnd end = WalkEnd::Complete; ///< Why there are no more of them.
+};
+
+/// What stands behind a Value: a source's own kind of value, or a formatter's view of one.
+class IValue
+{
+  public:
+    IValue() = default;
+    IValue(IValue const&) = delete;
+    IValue& operator=(IValue const&) = delete;
+    IValue(IValue&&) = delete;
+    IValue& operator=(IValue&&) = delete;
+    virtual ~IValue() = default;
+
+    /// Value::name().
+    [[nodiscard]] virtual std::string name() const = 0;
+    /// Value::typeName().
+    [[nodiscard]] virtual std::string typeName() const = 0;
+    /// Value::text().
+    [[nodiscard]] virtual std::string text() = 0;
+    /// Value::childCount().
+    [[nodiscard]] virtual ChildCount childCount() = 0;
+    /// Value::children().
+    [[nodiscard]] virtual Children children(uint64_t first, uint32_t count) = 0;
+    /// Value::write().
+    [[nodiscard]] virtual std::expected<void, SymbolError> write(std::string_view text) = 0;
+    /// Value::raw(): nothing where no formatter is at work.
+    [[nodiscard]] virtual std::optional<Value> raw() = 0;
+};
+
+/// A variable, or a part of one: a name, a type, a text, and children.
+///
+/// It reads the guest when it is asked, through the IGuest it came from, and is used no longer than that: at
+/// the latest until debug::IDebugHandler::onStop() returns. After a write, or a call of the guest, values
+/// read before are read again from the frame. Copies are the same value.
+///
+/// Every text it gives is valid UTF-8. What cannot be read is no failure: the text says so.
+class Value
+{
+  public:
+    /// A value a source gives.
+    /// @param value What stands behind it; not null.
+    explicit Value(std::shared_ptr<IValue> value) noexcept: _value { std::move(value) } {}
+
+    /// What the source calls it.
+    /// @return The name of the variable or member, `[3]` for an element, or `*` for what a pointer leads to.
+    [[nodiscard]] std::string name() const { return _value->name(); }
+
+    /// Its type, as the source's language writes it.
+    /// @return The type's name.
+    [[nodiscard]] std::string typeName() const { return _value->typeName(); }
+
+    /// The value for a person.
+    /// @return The text, or why there is none: `not available`.
+    [[nodiscard]] std::string text() const { return _value->text(); }
+
+    /// How many children it has.
+    /// @return Their count; nothing where only children() can tell.
+    [[nodiscard]] ChildCount childCount() const { return _value->childCount(); }
+
+    /// Some of its children. Reading them one page behind the other costs no walk from the start each time.
+    /// @param first The first one, counted from 0.
+    /// @param count How many at most. The source may give fewer, with WalkEnd::PageFull.
+    /// @return The children and why they end; none past the last one.
+    [[nodiscard]] Children children(uint64_t first, uint32_t count) const
+    {
+        return _value->children(first, count);
+    }
+
+    /// Changes it in the guest.
+    /// @param text The new value, as text() writes one: a number, `true`, `'x'`, an enumerator, `null`.
+    /// @return Nothing; NotWritable or OutOfRange, and nothing was changed.
+    [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) const
+    {
+        return _value->write(text);
+    }
+
+    /// The value as the language has it, where a formatter shows it as something else, such as a container by
+    /// its elements. It is no child: a client shows it beside them.
+    /// @return It; the value itself where no formatter is at work.
+    [[nodiscard]] Value raw() const { return _value->raw().value_or(*this); }
+
+  private:
+    std::shared_ptr<IValue> _value; ///< Never null.
+};
+
+/// The source behind one module, which a debugger's client asks. Every path it gives is in the client's form,
+/// and every code location is one of the module's.
+///
+/// Frames, scopes, places and positions are plain data, good as long as the source lives. A Value is not (see
+/// there). A source is used by one thread at a time.
+///
+/// Not covered are breakpoints and steps of an interpreted language: a line of a script is no code location.
+/// It needs a place in the interpreter with a condition on its memory, and a step a decision at every stop. A
+/// source for such a language gives its frames and variables here, and NoSuchFile for its lines.
+class ISymbolSource
+{
+  public:
+    ISymbolSource() = default;
+    ISymbolSource(ISymbolSource const&) = delete;
+    ISymbolSource& operator=(ISymbolSource const&) = delete;
+    ISymbolSource(ISymbolSource&&) = delete;
+    ISymbolSource& operator=(ISymbolSource&&) = delete;
+    virtual ~ISymbolSource() = default;
+
+    /// The source files, also those that turn out to have no code. What cannot be read is left out.
+    /// @return Their paths, sorted, each once.
+    [[nodiscard]] virtual std::vector<std::string> files() = 0;
+
+    /// Where to stop for a line: one place in each function that holds the line, such as each instance of a
+    /// template, and one in each copy of an inlined function. No place is in the part of a function that sets
+    /// its variables up: it is behind it instead.
+    /// @param path The file, as the client has it.
+    /// @param line The line, from 1.
+    /// @return The places, and the line they are of: the first one with code from @p line on. NoSuchFile,
+    ///         AmbiguousFile, NoCode or TooLarge.
+    [[nodiscard]] virtual std::expected<BreakpointPlaces, SymbolError> placesOf(std::string_view path,
+                                                                                uint32_t line) = 0;
+
+    /// Where to stop for a function: behind the part of it that sets its variables up.
+    /// @param name Its name, with or without what it is in (`length`, `Point::length`).
+    /// @return A place in each function of that name; NoSuchFunction or TooLarge.
+    [[nodiscard]] virtual std::expected<BreakpointPlaces, SymbolError> placesOfFunction(
+        std::string_view name) = 0;
+
+    /// The lines placesOf() takes as they are, for a client that offers them.
+    /// @param path The file, as the client has it.
+    /// @param firstLine The first line to look at.
+    /// @param lastLine The last one.
+    /// @return A position for each line with code, by line, of column 0; none if there are none. NoSuchFile,
+    ///         AmbiguousFile or TooLarge, or NoCode if the debug information has no lines at all.
+    [[nodiscard]] virtual std::expected<std::vector<SourcePosition>, SymbolError> linesWithCode(
+        std::string_view path, uint32_t firstLine, uint32_t lastLine) = 0;
+
+    /// The call stack as the source has it. A physical frame may stand for several, one for each call inlined
+    /// where it stands; a source for an interpreted language makes them of the interpreter's data.
+    /// @param physical The engine's frames.
+    /// @return The frames, the innermost first. A physical frame without source, a host function's included,
+    ///         is one without a position.
+    [[nodiscard]] virtual std::vector<LogicalFrame> stack(IStack& physical) = 0;
+
+    /// The part of a function that sets its variables up, if a place lies in it. A client that stepped into a
+    /// function steps over the range before it shows the stop.
+    /// @param where The place.
+    /// @return The range; nothing for a place outside of any.
+    [[nodiscard]] virtual std::optional<debug::OffsetRange> prologueAt(debug::CodeLocation const& where) = 0;
+
+    /// How to step by a line.
+    /// @param frame The innermost frame, which the step is seen from.
+    /// @param where Where the guest stands.
+    /// @param kind StepIn, StepOver or StepOut.
+    /// @return The answer for the debugger, whose kind may be another: leaving an inlined call is a StepOver
+    ///         within its code. Without source it is a step of one instruction, or out.
+    [[nodiscard]] virtual StepPlan stepPlan(LogicalFrame const& frame,
+                                            debug::CodeLocation const& where,
+                                            debug::ResumeKind kind) = 0;
+
+    /// The groups of variables a frame has.
+    /// @param frame The frame, as stack() gave it.
+    /// @return The scopes, in the order to show them; none for a frame without source.
+    [[nodiscard]] virtual std::vector<Scope> scopes(LogicalFrame const& frame) = 0;
+
+    /// The variables of a scope.
+    /// @param frame The frame, as stack() gave it.
+    /// @param scope One of its scopes().
+    /// @param guest What to read them through: IStack::guest() of LogicalFrame::physicalFrame.
+    /// @return The variables, in the order of the source.
+    [[nodiscard]] virtual std::vector<Value> variables(LogicalFrame const& frame,
+                                                       Scope const& scope,
+                                                       IGuest& guest) = 0;
+};
+
+} // namespace isoline::symbols
