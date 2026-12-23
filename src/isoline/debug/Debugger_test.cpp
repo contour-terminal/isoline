@@ -44,6 +44,7 @@
 #include <isoline/execution/PageSizeProbe.hpp>
 #include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
 #include <isoline/interpreter/Lowering.hpp>
@@ -55,6 +56,7 @@
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/StoredValues.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -251,6 +253,8 @@ class RecordingHook final: public runtime::IDebugHook
         if (!running.empty())
             running.pop_back();
         ++leftCount;
+        if (atLeft)
+            atLeft(invocation);
         return DebugVerdict::Continue;
     }
 
@@ -276,12 +280,13 @@ class RecordingHook final: public runtime::IDebugHook
     /// Asks for no stop but the breakpoints' from now on.
     void stopAsking() noexcept { _attention.store(0, std::memory_order_relaxed); }
 
-    std::vector<std::vector<DebugPosition>> stops; ///< Each stop's frames, the newest first.
-    std::vector<uint32_t> depths;                  ///< The depth each stop was given.
-    std::vector<IDebuggedInvocation*> running;     ///< The invocations entered and not left.
-    uint32_t leftCount = 0;                        ///< The invocations left.
-    std::vector<TrapCode> traps;                   ///< The traps told of.
-    std::function<void()> atTrap;                  ///< What onTrap() does after recording, where set.
+    std::vector<std::vector<DebugPosition>> stops;    ///< Each stop's frames, the newest first.
+    std::vector<uint32_t> depths;                     ///< The depth each stop was given.
+    std::vector<IDebuggedInvocation*> running;        ///< The invocations entered and not left.
+    uint32_t leftCount = 0;                           ///< The invocations left.
+    std::vector<TrapCode> traps;                      ///< The traps told of.
+    std::function<void()> atTrap;                     ///< What onTrap() does after recording, where set.
+    std::function<void(IDebuggedInvocation&)> atLeft; ///< What left() does after recording, where set.
     bool balanced = true; ///< Whether every stop and leave named the newest invocation running.
 
   private:
@@ -1128,6 +1133,9 @@ class PausedAtAStop
         };
     }
 
+    /// Has the hook do @p look as it is told that the invocation ended.
+    void lookAtLeft(std::function<void(IDebuggedInvocation&)> look) { _hook.atLeft = std::move(look); }
+
     /// The store.
     [[nodiscard]] runtime::Store& store() noexcept { return _guest->store(); }
 
@@ -1203,6 +1211,38 @@ TEST_CASE("Debugger.aTrapFindsACollectionPausedAndMayCompleteIt")
     guest.completeAtTrap();
     CHECK(isInterrupted(guest.call(0)));
     CHECK_FALSE(guest.store().isCollectionPaused());
+    CHECK(guest.store().completedCollections() == 1);
+}
+
+TEST_CASE("Debugger.anInvocationIsLeftWithItsCollectionPaused")
+{
+    // What left() reads before it completes the collection is where the object was, not where it is.
+    auto guest = PausedAtAStop { PausedAgainBySlice, DebugVerdict::Continue };
+    auto looked = 0;
+    guest.lookAtLeft([&](IDebuggedInvocation& invocation) {
+        ++looked;
+        auto& store = guest.store();
+        auto const kept = [&] {
+            auto locals = std::vector<Value> {};
+            invocation.readLocals(0, locals);
+            return std::get<runtime::Ref>(locals.at(1));
+        };
+        CHECK(store.isCollectionPaused());
+        auto const early = kept();
+        CHECK(store.completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+        auto const settled = kept();
+        CHECK(early.address != settled.address);
+        auto const type = store.objectTypeAt(settled.address);
+        CHECK(type.has_value());
+        if (type)
+            CHECK(runtime::readStored(store.objectAt(settled.address)
+                                          + store.objectLayouts().layoutOf(*type).fieldOffsets[0],
+                                      isoline::garbagecollection::StorageKind::I32,
+                                      isoline::binary::Extension::Zero)
+                  == Value { I32 { 42 } });
+    });
+    CHECK(isInterrupted(guest.call(0)));
+    CHECK(looked == 1);
     CHECK(guest.store().completedCollections() == 1);
 }
 
