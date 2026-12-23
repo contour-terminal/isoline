@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
+// A stuck thread and the end of the process under it are testing/StuckServer.cpp's, in a process of its own.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_exception.hpp>
 
 #include <atomic>
+#include <exception>
 #include <functional>
 #include <latch>
 #include <stdexcept>
-#include <string>
 #include <thread>
 
 #include <isoline/cli/ServerThreads.hpp>
 
 using isoline::cli::runServerJobs;
 using isoline::cli::ServerJobs;
+using isoline::cli::ServerThreadsEnd;
 
 TEST_CASE("ServerThreads.eachJobHasAThreadAndTheGuestTheCallers")
 {
@@ -28,8 +30,10 @@ TEST_CASE("ServerThreads.eachJobHasAThreadAndTheGuestTheCallers")
         };
     };
     auto ends = std::atomic<int> { 0 };
-    runServerJobs(ServerJobs {
+    auto const end = runServerJobs(ServerJobs {
         .read = job(reader), .serve = job(server), .run = job(guest), .end = [&ends] { ++ends; } });
+    CHECK(end.threads == ServerThreadsEnd::Joined);
+    CHECK(end.failure == nullptr);
     CHECK(guest == std::this_thread::get_id());
     CHECK(reader != guest);
     CHECK(server != guest);
@@ -58,5 +62,9 @@ TEST_CASE("ServerThreads.aJobThatThrowsEndsTheOthers")
     {
         jobs.run = throws;
     }
-    CHECK_THROWS_MATCHES(runServerJobs(jobs), std::runtime_error, Catch::Matchers::Message("broken"));
+    auto const end = runServerJobs(jobs);
+    CHECK(end.threads == ServerThreadsEnd::Joined);
+    REQUIRE(end.failure != nullptr);
+    CHECK_THROWS_MATCHES(
+        std::rethrow_exception(end.failure), std::runtime_error, Catch::Matchers::Message("broken"));
 }
