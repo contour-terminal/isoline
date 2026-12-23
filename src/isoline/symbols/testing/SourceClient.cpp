@@ -16,7 +16,7 @@
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/dwarf/testing/DebugGuest.hpp>
-#include <isoline/symbols/PausedGuestTarget.hpp>
+#include <isoline/symbols/PausedGuestStack.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 
 namespace isoline::symbols::testing

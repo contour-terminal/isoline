@@ -53,7 +53,7 @@ target_sources(isoline_symbols
         detail/Wide.cpp
         detail/Wide.hpp
         DwarfSymbols.cpp
-        PausedGuestTarget.cpp
+        PausedGuestStack.cpp
         SymbolSource.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
@@ -66,7 +66,7 @@ target_sources(isoline_symbols
             detail/RecentlyUsed.hpp
             detail/SourceFiles.hpp
             DwarfSymbols.hpp
-            PausedGuestTarget.hpp
+            PausedGuestStack.hpp
             SymbolSource.hpp
             Target.hpp)
 target_link_libraries(isoline_symbols PUBLIC isoline::core isoline::dwarf isoline::json)

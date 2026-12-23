@@ -2361,7 +2361,7 @@ src/isoline/runtime/WaitingLinux.cpp                      89.83 83.33
 src/isoline/runtime/WaitingPosix.cpp                      85.71 68.18
 src/isoline/symbols/DwarfSymbols.cpp                      100.00 96.36
 src/isoline/symbols/DwarfSymbols.hpp                      100.00 100.00
-src/isoline/symbols/PausedGuestTarget.cpp                 98.33 89.23
+src/isoline/symbols/PausedGuestStack.cpp                  98.33 89.23
 src/isoline/symbols/SymbolSource.cpp                      100.00 100.00
 src/isoline/symbols/SymbolSource.hpp                      100.00 -
 src/isoline/symbols/Target.hpp                            100.00 -
