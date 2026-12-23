@@ -62,8 +62,9 @@ struct SymbolOptions
 ///
 /// Opening it reads the headers of the units alone. The first question about a file reads which files the
 /// line tables name. A question about a line reads the rows of the tables that name its file, and entries of
-/// a unit only where a function has more rows of the line than the one that begins it. A stack and a step read
-/// the units of the functions they are in, and the first question for a function's name reads all entries.
+/// a unit only where a function has more rows of the line than the one that begins it. A stack and a step
+/// read the units of the functions they are in, and the first question for a function's name reads all
+/// entries.
 ///
 /// Functions whose rows do not fit their body have no lines, as LineIndex says.
 ///
@@ -213,6 +214,12 @@ class DwarfSymbols final: public ISymbolSource
     [[nodiscard]] std::shared_ptr<InlinedCalls const> readCalls(LineIndex const& lines,
                                                                 uint32_t table,
                                                                 Question& question);
+
+    /// Reads the ranges of the units, once.
+    void readUnits();
+
+    /// Lets go of decoded things until each kind takes no more than its share of the memory.
+    void shareOut();
 
     /// The units that may describe a function, whose ranges are read by the first call.
     /// @param function The function, which the module defines.

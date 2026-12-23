@@ -544,12 +544,12 @@ std::shared_ptr<UnitIndex const> Names::indexOf(dwarf::Unit const& unit)
         return known->index;
     auto slot = std::make_shared<Slot>();
     if (auto index = UnitIndex::of(unit, _limits.unitBytes))
-        if (index->keptBytes() <= _limits.keptBytes)
+        if (index->keptBytes() <= _room)
             slot->index = std::make_shared<UnitIndex const>(*std::move(index));
     auto const result = slot->index;
     // That there is none is kept, too: finding it out again would read as much.
-    _indexes.keep(
-        key, std::move(slot), result != nullptr ? result->keptBytes() : sizeof(Slot), _limits.keptBytes);
+    _indexes.keep(key, std::move(slot), result != nullptr ? result->keptBytes() : sizeof(Slot), _room);
+    makeRoom();
     return result;
 }
 
@@ -562,7 +562,10 @@ std::string Names::typeName(std::optional<dwarf::Entry> const& type, DefaultArgu
             return *known;
     auto name = Writer { *this, defaults }.type(type, {});
     if (isKept)
-        _names.keep(key, std::make_shared<std::string const>(name), name.size(), _limits.keptBytes);
+        _names.keep(key,
+                    std::make_shared<std::string const>(name),
+                    name.size(),
+                    _room - _indexes.keptBytes() - _foundBytes);
     return name;
 }
 
@@ -617,9 +620,9 @@ std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit, std::strin
     // A row of the map, its string and its links.
     constexpr auto RowBytes = uint64_t { 128 };
     auto const bytes = RowBytes + name.size();
-    if (_foundBytes + bytes > _limits.keptBytes)
+    if (keptBytes() + bytes > _room)
         forgetFound();
-    if (bytes <= _limits.keptBytes)
+    if (keptBytes() + bytes <= _room)
     {
         _found[key].emplace(name, type.transform([](dwarf::Entry const& found) {
             return static_cast<uint32_t>(found.offset());

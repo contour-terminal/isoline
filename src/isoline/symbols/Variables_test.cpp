@@ -474,8 +474,10 @@ TEST_CASE("Variables.functionPointersAreNamedAsFramesAre", "[symbols]")
 {
     auto const map = guestMap("shapes-o0-v4");
     auto const symbols = DwarfSymbols::create(map).value();
+    // Another source looks the places up, so that this one names a function that it has not seen.
+    auto const others = DwarfSymbols::create(map).value();
     auto const placeIn = [&](std::string_view function) {
-        return symbols->placesOfFunction(function).value().places.front().location;
+        return others->placesOfFunction(function).value().places.front().location;
     };
     auto stack = FakeStack { { placeIn("run") } };
     auto const frame = symbols->stack(stack).front();
@@ -492,6 +494,9 @@ TEST_CASE("Variables.functionPointersAreNamedAsFramesAre", "[symbols]")
     };
     CHECK(pointer() == "0x1010101");
     guest.functions[Pointer] = placeIn("weighted").offset - map.codeSectionOffset();
+    CHECK(pointer() == "&geometry::weighted");
+    auto weighted = FakeStack { { placeIn("weighted") } };
+    CHECK(symbols->stack(weighted).front().function == "geometry::weighted");
     CHECK(pointer() == "&geometry::weighted");
     // An address of no code.
     guest.functions[Pointer] = 0xffff'ffff;
@@ -515,6 +520,27 @@ TEST_CASE("Variables.areNotAvailableInAPrologue", "[symbols]")
     };
     CHECK(argumentAt(first) == Texts { "value = not available" });
     CHECK(argumentAt(behind) == Texts { "value = 0" });
+}
+
+TEST_CASE("Variables.sayWhyTheirPlaceCouldNotBeRead", "[symbols]")
+{
+    // The place itself is in memory: DW_OP_addr, DW_OP_deref.
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    auto const function = made.begin(Tag::Subprogram, { named("f"), from(0), length(0x40) });
+    made.add(
+        Tag::Variable,
+        { named("far"), ofType(integer), expression(At::Location, Bytes {}.u8(3).u32(0xffff'fff0).u8(6)) });
+    made.end();
+    auto stopped = Stopped { made };
+    auto const entry = stopped.info.entryAt(function).value();
+    auto const view = FrameView { .scope = entry, .function = entry, .pc = 0x10 };
+    auto lists = LocationLists { stopped.info.counters() };
+    auto reader = VariableReader { stopped.context, lists, view };
+    auto const locals = variablesOf(view).locals;
+    CHECK(shownAll(reader.page(locals, 0, 100)) == Texts { "far = outside of the memory" });
+    stopped.guest.memory.clear();
+    CHECK(shownAll(reader.page(locals, 0, 100)) == Texts { "far = no memory" });
 }
 
 TEST_CASE("Variables.sizeTellsTheWidth", "[symbols]")

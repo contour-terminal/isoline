@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -60,7 +61,7 @@ struct NameLimits
     uint64_t unitBytes =
         uint64_t { 256 } << 20U; ///< Of a larger unit there is no index: its names are short.
     uint64_t keptBytes =
-        uint64_t { 16 } << 20U; ///< For indexes, for names, and for look-ups: each may keep so much.
+        uint64_t { 16 } << 20U; ///< For indexes, names and look-ups together. A larger index is not made.
 };
 
 /// The names of types and functions, as C++ writes them.
@@ -71,7 +72,7 @@ class Names
 {
   public:
     /// @param limits What it may read and keep.
-    explicit Names(NameLimits const& limits = {}) noexcept: _limits { limits } {}
+    explicit Names(NameLimits const& limits = {}) noexcept: _limits { limits }, _room { limits.keptBytes } {}
 
     /// The index of a unit, made by the first call.
     /// @param unit The unit, which must outlive this object.
@@ -126,14 +127,13 @@ class Names
         return _indexes.keptBytes() + _names.keptBytes() + _foundBytes;
     }
 
-    /// Lets go of what can be read again, until the rest takes no more than @p allowance.
-    /// @param allowance The bytes.
+    /// Lets go of what can be read again, until the rest takes no more than @p allowance, and keeps no more
+    /// than that until the next call.
+    /// @param allowance The bytes; NameLimits::keptBytes bounds them, too.
     void trim(uint64_t allowance)
     {
-        _indexes.trim(allowance);
-        _names.trim(allowance - _indexes.keptBytes());
-        if (keptBytes() > allowance)
-            forgetFound();
+        _room = std::min(allowance, _limits.keptBytes);
+        makeRoom();
     }
 
   private:
@@ -143,6 +143,15 @@ class Names
     [[nodiscard]] std::optional<dwarf::Entry> search(dwarf::Unit const& unit,
                                                      UnitIndex const& index,
                                                      std::string_view name);
+
+    /// Lets go of names and look-ups, which cost less than an index, and then of indexes, until all fits.
+    void makeRoom()
+    {
+        _indexes.trim(_room);
+        _names.trim(_room - _indexes.keptBytes());
+        if (keptBytes() > _room)
+            forgetFound();
+    }
 
     /// Lets go of what typeNamed() found.
     void forgetFound() noexcept
@@ -158,6 +167,7 @@ class Names
     };
 
     NameLimits _limits;
+    uint64_t _room;                   ///< What all that is kept may take now.
     RecentlyUsed<Slot> _indexes;      ///< By the place of the unit.
     RecentlyUsed<std::string> _names; ///< Those of types without default arguments, by the place of the type.
 

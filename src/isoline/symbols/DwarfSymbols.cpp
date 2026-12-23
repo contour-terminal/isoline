@@ -46,6 +46,10 @@ namespace isoline::symbols
 namespace
 {
 
+    /// The kinds of decoded things that share the memory: the rows of line tables, inlined calls, names, and
+    /// what is known of functions.
+    constexpr auto Kinds = 3 + detail::CodeFunctions::Kinds;
+
     /// The custom section that names the file with the debug information of a module.
     constexpr auto ExternalSection = std::string_view { "external_debug_info" };
 
@@ -126,7 +130,7 @@ DwarfSymbols::DwarfSymbols(debug::CodeMap map, dwarf::DebugInfo info, SymbolOpti
     _info { std::move(info) },
     _variables { std::make_unique<detail::VariableSource>(
         _info,
-        detail::NameLimits { .unitBytes = _options.readBudget, .keptBytes = _options.memoryBudget / 8 },
+        detail::NameLimits { .unitBytes = _options.readBudget, .keptBytes = _options.memoryBudget / Kinds },
         [this](uint64_t address) { return _functions->nameAt(address, room()); }) },
     _functions { std::make_unique<detail::FunctionView>(
         _info,
@@ -152,12 +156,18 @@ std::expected<std::reference_wrapper<LineIndex>, SymbolError> DwarfSymbols::line
     if (!_lines->has_value())
         return std::unexpected { _lines->error() };
     // Entries read since the last question may have taken memory that was free then.
+    shareOut();
+    return std::ref(**_lines);
+}
+
+void DwarfSymbols::shareOut()
+{
     auto const allowed = allowance();
-    (*_lines)->trim(allowed);
+    if (_lines.has_value() && _lines->has_value())
+        (*_lines)->trim(allowed);
     _calls.trim(allowed);
     _functions->trim(allowed);
     _variables->trim(allowed);
-    return std::ref(**_lines);
 }
 
 uint64_t DwarfSymbols::fixedBytes() const noexcept
@@ -172,9 +182,6 @@ uint64_t DwarfSymbols::fixedBytes() const noexcept
 
 uint64_t DwarfSymbols::allowance() const noexcept
 {
-    // The rows of line tables, inlined calls, names and what else variables need, and what is known of
-    // functions.
-    constexpr auto Kinds = 3 + detail::CodeFunctions::Kinds;
     auto const fixed = fixedBytes();
     return fixed >= _options.memoryBudget ? 0 : (_options.memoryBudget - fixed) / Kinds;
 }
@@ -458,18 +465,23 @@ std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithC
     return positions;
 }
 
+void DwarfSymbols::readUnits()
+{
+    if (_units.has_value())
+        return;
+    // A quarter of what is left: the caches that share the rest are of more use. Without room for the least
+    // that it takes no function has lines or a name.
+    auto const room = (_options.memoryBudget - std::min(_options.memoryBudget, fixedBytes())) / 4;
+    if (room < FunctionUnits::leastBytes(_info))
+        return;
+    _units.emplace(_info, _map, room, _options.readBudget);
+    shareOut();
+}
+
 std::vector<dwarf::Unit const*> DwarfSymbols::unitsOf(uint32_t function)
 {
-    if (!_units.has_value())
-    {
-        // A quarter of what is left: the caches that share the rest are of more use. Without room for the
-        // least that it takes no function has lines or a name.
-        auto const room = (_options.memoryBudget - std::min(_options.memoryBudget, fixedBytes())) / 4;
-        if (room < FunctionUnits::leastBytes(_info))
-            return {};
-        _units.emplace(_info, _map, room, _options.readBudget);
-    }
-    return _units->candidates(function);
+    readUnits();
+    return _units.has_value() ? _units->candidates(function) : std::vector<dwarf::Unit const*> {};
 }
 
 std::optional<uint32_t> DwarfSymbols::visitFunction(uint32_t function,
@@ -524,10 +536,11 @@ detail::Room DwarfSymbols::room()
 {
     // Without line tables functions still have names.
     auto const index = lines();
-    auto const allowed = allowance();
-    _functions->trim(allowed);
+    // What they take is kept for good, so the rest is shared out after them.
+    readUnits();
+    shareOut();
     return { .lines = index.has_value() ? &index->get() : nullptr,
-             .allowance = allowed,
+             .allowance = allowance(),
              .rowsOf =
                  [this](uint32_t function, std::function<void(FunctionLines const&)> const& visitor) {
                      return visitFunction(function, visitor);

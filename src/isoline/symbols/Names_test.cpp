@@ -409,11 +409,20 @@ TEST_CASE("Names.typesAreLookedUpOnce", "[symbols]")
     names.trim(0);
     CHECK(kept > 0);
     CHECK(names.keptBytes() == 0);
+    // Without room there is no index, and with it one again.
+    CHECK_FALSE(names.typeNamed(first, "Node<499>").has_value());
+    names.trim(kept);
     CHECK(names.typeNamed(first, "Node<499>").has_value());
 
     // However many names are asked for, they stay within what may be kept.
     auto small = Names { { .keptBytes = 20'000 } };
     for (auto const index: std::views::iota(0, 1000))
         CHECK_FALSE(small.typeNamed(second, std::format("Missing{}", index)).has_value());
-    CHECK(small.keptBytes() <= 40'000);
+    CHECK(small.keptBytes() > 10'000);
+    CHECK(small.keptBytes() <= 20'000);
+    // Indexes, names and look-ups together keep no more than they were last trimmed to.
+    small.trim(10'000);
+    for (auto const index: std::views::iota(1000, 2000))
+        CHECK_FALSE(small.typeNamed(second, std::format("Missing{}", index)).has_value());
+    CHECK(small.keptBytes() <= 10'000);
 }
