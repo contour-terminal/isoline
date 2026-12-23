@@ -50,12 +50,16 @@ struct CoveringPlace
 /// the debugger, takes it for reachable, and a key without other code has its place there.
 ///
 /// **Each copy has one.** A run that has no place yet gets one at its beginning if it is a copy of a run with
-/// a place. It is one if both do the same work at one column: the same instruction, and none that only moves
-/// values or control. A line that is merely left and come back to within one run, such as `a = b` / `? c` /
-/// `: d;`, goes on with other work. And it is taken for one if a statement begins in both at one column, or
-/// at one that is not known, and the run is in a loop that has no place yet. So a loop that an optimiser
-/// unrolled, split or began outside of itself is stopped in as often as its line runs. The head of a loop is
-/// not, where its parts have columns of their own.
+/// a place. It is one if it does more than half of that run's work: the same instructions at the same
+/// columns, those that only move values or control aside. Half is enough if the other run is a copy itself. A
+/// line that is merely left and come back to within one run, such as `a = b` / `? c` / `: d;`, goes on with
+/// other work, and repeats a single addition or store at most. And it is taken for one if a statement begins
+/// in both at one column, or at one that is not known, and the run is in a loop that has no place yet. So a
+/// loop that an optimiser unrolled, split or began outside of itself is stopped in as often as its line runs.
+///
+/// **Limits.** The head of a loop is not stopped in at every turn where its parts have columns of their own,
+/// nor always where an optimiser wrote some turns of the loop before it. A line whose run has little work, or
+/// whose later part repeats all of it, may be stopped in twice a run.
 ///
 /// **Never where a block begins.** A branch back to a loop goes behind its `loop` instruction, so a place
 /// there would be passed once however often the loop turns. The place is the next instruction, which every

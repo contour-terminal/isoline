@@ -308,6 +308,13 @@ constexpr auto KnownLines = std::to_array<KnownStops>({
     { "o0", "loops.c", "parted", "// runs: ternary", [](int) { return 1; } },
     { "o0", "loops.c", "parted", "// runs: chain", [](int) { return 1; } },
     { "o0", "loops.c", "parted", "// runs: turning", [](int count) { return std::max(count, 1); } },
+    { "o0", "loops.c", "listed", "// runs: macro", [](int) { return 1; } },
+    { "o0", "loops.c", "listed", "// runs: middle", [](int count) { return count > 2 ? 1 : 0; } },
+    { "o0 o2 o3 os", "loops.c", "listed", "// runs: list", [](int) { return 1; } },
+    { "o2 o3 os", "loops.c", "listed", "int const before = source;", [](int) { return 1; } },
+    { "o0", "loops.c", "run", "// runs: macro", [](int) { return 1; } },
+    { "o0 o2 o3 os", "loops.c", "run", "// runs: list", [](int) { return 1; } },
+    { "o2 o3 os", "loops.c", "run", "int const before = source;", [](int) { return 1; } },
     { "o0", "loops.c", "run", "// runs: ternary", [](int) { return 1; } },
     { "o0", "loops.c", "run", "// runs: turning", [](int) { return 2; } },
     { "o2", "blocks.cpp", "run", "// runs: first", [](int) { return 1; } },
@@ -319,6 +326,7 @@ constexpr auto KnownLines = std::to_array<KnownStops>({
     // The line of a class is that of the constructors the compiler made: behind the members they come back to
     // it only to return.
     { "o0", "shapes.cpp", "run", "struct Animal", [](int) { return 1; } },
+    { "o0", "shapes.cpp", "run", "struct Duck:", [](int) { return 3; } },
     { "o0", "shapes.cpp", "run", "struct Swimmer:", [](int) { return 2; } },
     { "o0", "shapes.cpp", "run", "struct Walker:", [](int) { return 2; } },
     // One stop too few in each turn of the outer loop: the last look at the condition is at `hole > 0` alone,
@@ -337,6 +345,15 @@ constexpr auto KnownLines = std::to_array<KnownStops>({
       "leaving",
       "if (values[other] > 12)",
       [](int count) { return askedInLeaving(count) + (count > 0 && count < 13 ? 6 : 3); } },
+    // The head of a loop whose first turn the optimiser wrote before it, and which it then unrolled by two:
+    // the
+    // look that goes on behind the first turn is left out.
+    { "o2 o3",
+      "loops.c",
+      "peeled",
+      "// runs: peeled",
+      [](int count) { return std::max((count + 1) / 2, 1); } },
+    { "o2 o3", "loops.c", "run", "// runs: peeled", [](int) { return 2; } },
     // The head of a loop whose parts have one column: it stops where the loop begins, and at every turn, of
     // which the unrolled loop makes one of four.
     { "o2 o3",
@@ -407,6 +424,7 @@ enum class Asked : uint8_t
         calls.push_back({ .name = "leaving", .arguments = { count } });
         calls.push_back({ .name = "copied", .arguments = { count }, .takesTable = false });
         calls.push_back({ .name = "parted", .arguments = { count }, .takesTable = false });
+        calls.push_back({ .name = "listed", .arguments = { count }, .takesTable = false });
         calls.push_back({ .name = "collatz", .arguments = { count + 1 }, .takesTable = false });
     }
     return calls;

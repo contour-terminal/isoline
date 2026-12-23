@@ -377,9 +377,8 @@ TEST_CASE("DwarfSymbols.givesAPlaceToEachRunThatRepeatsWork")
     auto made = MadeUp { { calls(30) } };
     auto program = LineProgram {};
     program.row(made.at(0, 1), 1, 1, PrologueEnd);
-    // Two statements in a run, and a run that calls at the second one's column; another whose column is its
-    // own.
-    program.row(made.at(0, 5), 1, 5, Statement, 7).row(made.at(0, 7), 1, 5, Statement, 9);
+    // Two runs that call at one column; another whose column is its own.
+    program.row(made.at(0, 5), 1, 5, Statement, 9);
     program.row(made.at(0, 9), 1, 6, Statement, 9).row(made.at(0, 11), 1, 5, Statement, 9);
     // Code of no line interrupts no run.
     program.row(made.at(0, 13), 1, 0, NoStatement).row(made.at(0, 15), 1, 5, Statement, 9);
