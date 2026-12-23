@@ -73,9 +73,9 @@ namespace
                                                 std::string_view path,
                                                 uint32_t line)
 {
-    auto const places = symbols.placesOf(path, line);
+    auto const places = placesOf(symbols, path, line);
     REQUIRE(places.has_value());
-    REQUIRE(places->line == line);
+    REQUIRE(places->position.line == line);
     auto addresses = std::vector<uint64_t> {};
     for (auto const& place: places->places)
     {
@@ -142,9 +142,9 @@ TEST_CASE("DwarfSymbols.givesAPlaceToEachInstanceOfATemplate")
         auto const symbols = guest(name);
         auto const line = lineWith("shapes.cpp", "// stop: template");
         CAPTURE(line);
-        auto const places = symbols->placesOf("/guest/shapes.cpp", line);
+        auto const places = placesOf(*symbols, "/guest/shapes.cpp", line);
         REQUIRE(places.has_value());
-        CHECK(places->line == line);
+        CHECK(places->position.line == line);
         REQUIRE(places->places.size() == 2);
         CHECK(places->places[0].function != places->places[1].function);
     }
@@ -166,7 +166,9 @@ TEST_CASE("DwarfSymbols.givesAPlaceToEachInlinedCopy")
     // The head of the loop: before it, and in it again, but one place.
     CHECK(at("for (int index = 0;") == std::vector<uint64_t> { 116 });
     // A function that was dropped has no place.
-    CHECK(symbols->placesOf("/guest/inlined.cpp", lineWith("inlined.cpp", "int const never")).value().line
+    CHECK(placesOf(*symbols, "/guest/inlined.cpp", lineWith("inlined.cpp", "int const never"))
+              .value()
+              .position.line
           > lineWith("inlined.cpp", "return never * source;"));
 }
 
@@ -191,24 +193,26 @@ TEST_CASE("DwarfSymbols.givesTheNextLineWithCode")
     auto const symbols = guest("linked-o0-v5");
     // A comment above code.
     auto const comment = lineWith("linked.cpp", "// shows: here = 9");
-    auto const places = symbols->placesOf("linked.cpp", comment);
+    auto const places = placesOf(*symbols, "linked.cpp", comment);
     REQUIRE(places.has_value());
-    CHECK(places->line == comment + 1);
-    CHECK(*places == symbols->placesOf("linked.cpp", comment + 1));
+    CHECK(places->position.line == comment + 1);
+    CHECK(*places == placesOf(*symbols, "linked.cpp", comment + 1));
     // The first lines of the file, and the line before the first.
-    CHECK(symbols->placesOf("linked.cpp", 1).value().line
+    CHECK(placesOf(*symbols, "linked.cpp", 1).value().position.line
           == 1 + lineWith("linked.cpp", "int sameName(int value)"));
-    CHECK(symbols->placesOf("linked.cpp", 0) == symbols->placesOf("linked.cpp", 1));
+    CHECK(placesOf(*symbols, "linked.cpp", 0) == placesOf(*symbols, "linked.cpp", 1));
     // A function that the linker dropped, and what is behind it.
-    CHECK(symbols->placesOf("linked-other.cpp", lineWith("linked-other.cpp", "int dropped")).value().line
+    CHECK(placesOf(*symbols, "linked-other.cpp", lineWith("linked-other.cpp", "int dropped"))
+              .value()
+              .position.line
           == 1 + lineWith("linked-other.cpp", "int otherSource"));
     // Behind the last line with code, and behind the end.
     auto const last = lineWith("linked.cpp", "// stop: run");
-    CHECK(symbols->placesOf("linked.cpp", last).has_value());
+    CHECK(placesOf(*symbols, "linked.cpp", last).has_value());
     for (auto const line: { last + 1, 100'000U, 0xffff'ffffU })
-        CHECK(symbols->placesOf("linked.cpp", line)
+        CHECK(placesOf(*symbols, "linked.cpp", line)
               == std::unexpected { SymbolError { .code = SymbolErrorCode::NoCode } });
-    CHECK(symbols->placesOf("missing.cpp", 1)
+    CHECK(placesOf(*symbols, "missing.cpp", 1)
           == std::unexpected { SymbolError { .code = SymbolErrorCode::NoSuchFile } });
 }
 
@@ -271,7 +275,7 @@ TEST_CASE("DwarfSymbols.dropsRowsThatDescribeNoFunction")
     made.unit({ "a.c" }, program);
     auto const symbols = made.open();
     CHECK(linesOf(*symbols, "a.c") == std::vector<uint32_t> { 8, 9 });
-    CHECK(symbols->placesOf("a.c", 1).value().line == 8);
+    CHECK(placesOf(*symbols, "a.c", 1).value().position.line == 8);
 }
 
 TEST_CASE("DwarfSymbols.leavesOutRowsWithoutCode")
@@ -288,8 +292,8 @@ TEST_CASE("DwarfSymbols.leavesOutRowsWithoutCode")
     auto const symbols = made.open();
     CHECK(linesOf(*symbols, "a.c") == std::vector<uint32_t> { 1, 3, 5 });
     CHECK(made.places(*symbols, "a.c", 1) == Places { { 0, 5 } });
-    CHECK(symbols->placesOf("a.c", 4).value().line == 5);
-    CHECK(symbols->placesOf("a.c", 0).value().line == 1);
+    CHECK(placesOf(*symbols, "a.c", 4).value().position.line == 5);
+    CHECK(placesOf(*symbols, "a.c", 0).value().position.line == 1);
     CHECK(linesOf(*symbols, "a.c", 0) == std::vector<uint32_t> { 1, 3, 5 });
 }
 
@@ -314,8 +318,8 @@ TEST_CASE("DwarfSymbols.leavesOutDeadCode")
     auto const symbols = made.open();
     CHECK(linesOf(*symbols, "a.c") == std::vector<uint32_t> { 1, 2, 10, 11, 13, 14, 20, 21 });
     CHECK(made.places(*symbols, "b.h", 22) == Places { { 2, 9 } });
-    CHECK(symbols->placesOf("a.c", 3).value().line == 10);
-    CHECK(symbols->placesOf("a.c", 12).value().line == 13);
+    CHECK(placesOf(*symbols, "a.c", 3).value().position.line == 10);
+    CHECK(placesOf(*symbols, "a.c", 12).value().position.line == 13);
     CHECK(made.places(*symbols, "a.c", 13) == Places { { 1, 9 } });
 }
 
@@ -491,7 +495,7 @@ TEST_CASE("DwarfSymbols.readsTheModulesOwnSections")
             dwarf::Error { .code = dwarf::ErrorCode::NoSection, .section = SectionId::Line, .offset = 0 }),
     };
     CHECK((*symbols)->files().empty());
-    CHECK((*symbols)->placesOf("a.c", 1) == std::unexpected { noLines });
+    CHECK(placesOf(**symbols, "a.c", 1) == std::unexpected { noLines });
     CHECK((*symbols)->linesWithCode("a.c", 1, 9) == std::unexpected { noLines });
 }
 
@@ -541,7 +545,7 @@ TEST_CASE("DwarfSymbols.oneDamagedUnitCostsNoOther")
     for (auto const& [path, code]:
          { std::pair { "a.c", SymbolErrorCode::NoCode }, std::pair { "c.c", SymbolErrorCode::NoSuchFile } })
     {
-        auto const error = symbols->placesOf(path, 7).error();
+        auto const error = placesOf(*symbols, path, 7).error();
         CHECK(error.code == code);
         CHECK(error.detail.contains(messageOf(dwarf::ErrorCode::BadOffset)));
     }
@@ -558,7 +562,7 @@ TEST_CASE("DwarfSymbols.saysWhereARowOfTheFileCannotBeRead")
     // The second time the rows are not decoded again, and the failure is remembered.
     for ([[maybe_unused]] auto const round: std::views::iota(0, 2))
     {
-        auto const error = symbols->placesOf("a.c", 1).error();
+        auto const error = placesOf(*symbols, "a.c", 1).error();
         CHECK(error.code == SymbolErrorCode::NoCode);
         CHECK(error.detail.contains(messageOf(dwarf::ErrorCode::Truncated)));
     }
@@ -581,13 +585,13 @@ TEST_CASE("DwarfSymbols.readsOnlyTheUnitsConcerned")
     CHECK(rootsRead < opened + 200);
 
     // A line of one unit takes its rows alone, and no entry.
-    CHECK(symbols->placesOf("linked.cpp", 28).has_value());
+    CHECK(placesOf(*symbols, "linked.cpp", 28).has_value());
     CHECK(bytesRead(*symbols, SectionId::Info) == rootsRead);
     auto const oneRead = bytesRead(*symbols, SectionId::Line) - headersRead;
     CHECK(oneRead > 0);
-    CHECK(symbols->placesOf("linked.cpp", 30).has_value());
+    CHECK(placesOf(*symbols, "linked.cpp", 30).has_value());
     CHECK(bytesRead(*symbols, SectionId::Line) == headersRead + oneRead);
-    CHECK(symbols->placesOf("linked.hpp", 19).has_value());
+    CHECK(placesOf(*symbols, "linked.hpp", 19).has_value());
     CHECK(bytesRead(*symbols, SectionId::Line) > headersRead + oneRead);
 }
 
@@ -615,7 +619,7 @@ TEST_CASE("DwarfSymbols.scalesToManyUnits")
     CHECK(bytesRead(*symbols, SectionId::Info) <= Units * (11 + (4 * 11)));
     auto const read = bytesRead(*symbols, SectionId::Line);
     CHECK(read <= Units * 80);
-    CHECK(symbols->placesOf("f1.c", 1).error().code == SymbolErrorCode::NoCode);
+    CHECK(placesOf(*symbols, "f1.c", 1).error().code == SymbolErrorCode::NoCode);
     CHECK(bytesRead(*symbols, SectionId::Line) <= read + 100);
     CHECK(symbols->keptBytes() < 8'000'000);
 }
@@ -665,7 +669,7 @@ TEST_CASE("DwarfSymbols.keepsWithinItsBudget")
 
     auto const symbols = made.open({ .memoryBudget = 10'000 });
     for ([[maybe_unused]] auto const round: std::views::iota(0, 2))
-        CHECK(symbols->placesOf("f0.c", 1)
+        CHECK(placesOf(*symbols, "f0.c", 1)
               == std::unexpected { SymbolError { .code = SymbolErrorCode::TooLarge } });
     CHECK(symbols->files().empty());
 }

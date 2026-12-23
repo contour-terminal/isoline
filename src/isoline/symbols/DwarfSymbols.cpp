@@ -200,7 +200,17 @@ std::shared_ptr<InlinedCalls const> DwarfSymbols::callsOf(LineIndex const& lines
     return kept;
 }
 
-std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOf(std::string_view path, uint32_t line)
+std::vector<std::expected<BreakpointPlaces, SymbolError>> DwarfSymbols::placesOf(
+    std::string_view path, std::span<uint32_t const> lines)
+{
+    auto answers = std::vector<std::expected<BreakpointPlaces, SymbolError>> {};
+    answers.reserve(lines.size());
+    for (auto const line: lines)
+        answers.push_back(placesOfLine(path, line));
+    return answers;
+}
+
+std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOfLine(std::string_view path, uint32_t line)
 {
     auto const index = lines();
     if (!index.has_value())
@@ -230,7 +240,8 @@ std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOf(std::string_
         return std::unexpected { SymbolError { .code = SymbolErrorCode::NoCode,
                                                .detail = detailOf(failure) } };
 
-    auto result = BreakpointPlaces { .line = *nearest, .places = {} };
+    auto result = BreakpointPlaces { .position = { .path = file->path, .line = *nearest },
+                                     .detail = detailOf(failure) };
     // Code that several units describe, such as an instance of a template that their sources share, is taken
     // from the first of them.
     auto described = std::unordered_set<uint32_t> {};
@@ -298,6 +309,11 @@ std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithC
 std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOfFunction(std::string_view /*name*/)
 {
     return std::unexpected { SymbolError { .code = SymbolErrorCode::NoSuchFunction } };
+}
+
+std::optional<SourcePosition> DwarfSymbols::positionOf(debug::CodeLocation const& /*where*/)
+{
+    return std::nullopt;
 }
 
 std::vector<LogicalFrame> DwarfSymbols::stack(IStack& physical)

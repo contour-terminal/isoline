@@ -20,6 +20,7 @@
 #include <isoline/json/Value.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SourceFiles.hpp>
+#include <isoline/symbols/testing/MadeUp.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 
 // The places of every line of every debug guest, against what llvm-dwarfdump's record of the guest says of
@@ -173,9 +174,9 @@ TEST_CASE("SymbolsOracle.placesOfEveryLine")
             for (auto const line: found)
             {
                 INFO(line);
-                auto const places = (*symbols)->placesOf(path, line);
+                auto const places = testing::placesOf(**symbols, path, line);
                 REQUIRE(places.has_value());
-                REQUIRE(places->line == line);
+                REQUIRE(places->position.line == line);
                 // Where the debugger cannot stop at the address itself, it is the next stop.
                 auto wanted = std::vector<uint32_t> {};
                 for (auto const address: expected.at({ path, line }))
