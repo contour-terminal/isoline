@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
-#include <limits>
+#include <map>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -16,7 +16,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -28,6 +27,7 @@
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Sections.hpp>
+#include <isoline/symbols/FunctionTables.hpp>
 #include <isoline/symbols/InlinedCalls.hpp>
 #include <isoline/symbols/LineIndex.hpp>
 #include <isoline/symbols/LinePlaces.hpp>
@@ -43,6 +43,10 @@ namespace
 
     /// The custom section that names the file with the debug information of a module.
     constexpr auto ExternalSection = std::string_view { "external_debug_info" };
+
+    /// What BreakpointPlaces::detail says where copies of a line cannot be told apart.
+    constexpr auto UnknownCopies =
+        std::string_view { "inlined copies are not told apart, so there may be more places than needed" };
 
     /// The name in a section ExternalSection: its length and its bytes; nothing if it is malformed.
     [[nodiscard]] std::optional<std::string> externalName(std::span<std::byte const> section)
@@ -133,18 +137,26 @@ std::expected<std::reference_wrapper<LineIndex>, SymbolError> DwarfSymbols::line
     return std::ref(**_lines);
 }
 
+uint64_t DwarfSymbols::fixedBytes() const noexcept
+{
+    auto bytes = _info.keptBytes();
+    if (_lines.has_value() && _lines->has_value())
+        bytes += (*_lines)->fixedBytes();
+    if (_functionTables.has_value() && _functionTables->has_value())
+        bytes += (*_functionTables)->keptBytes();
+    return bytes;
+}
+
 uint64_t DwarfSymbols::allowance() const noexcept
 {
-    auto const fixed =
-        _info.keptBytes() + (_lines.has_value() && _lines->has_value() ? (*_lines)->fixedBytes() : 0);
+    auto const fixed = fixedBytes();
     return fixed >= _options.memoryBudget ? 0 : (_options.memoryBudget - fixed) / 2;
 }
 
 uint64_t DwarfSymbols::keptBytes() const noexcept
 {
-    auto const lines =
-        _lines.has_value() && _lines->has_value() ? (*_lines)->fixedBytes() + (*_lines)->rowBytes() : 0;
-    return _info.keptBytes() + lines + _calls.keptBytes();
+    auto const rows = _lines.has_value() && _lines->has_value() ? (*_lines)->rowBytes() : 0;
+    return fixedBytes() + rows + _calls.keptBytes();
 }
 
 std::vector<std::string> DwarfSymbols::files()
@@ -153,48 +165,78 @@ std::vector<std::string> DwarfSymbols::files()
     return index.has_value() ? index->get().files().paths() : std::vector<std::string> {};
 }
 
-std::optional<dwarf::Error> DwarfSymbols::visitFile(
-    LineIndex& lines,
-    SourceFiles::File const& file,
-    std::function<void(uint32_t, std::span<SourceFiles::Use const>, FunctionLines const&)> const& visitor)
+std::expected<DwarfSymbols::FileInTables, SymbolError> DwarfSymbols::fileOf(std::string_view path)
 {
-    auto failure = lines.firstFailure();
-    auto const allowed = allowance();
+    auto const index = lines();
+    if (!index.has_value())
+        return std::unexpected { index.error() };
+    auto& tables = index->get();
+    auto file = tables.files().find(path);
+    if (!file.has_value())
+    {
+        auto error = std::move(file).error();
+        error.detail = detailOf(tables.firstFailure());
+        return std::unexpected { std::move(error) };
+    }
+    auto result = FileInTables { .lines = tables, .path = std::move(file->path), .uses = {} };
     // The uses of one table are next to each other.
-    auto rest = file.uses;
+    auto rest = file->uses;
     while (!rest.empty())
     {
-        auto const table = rest.front().table;
-        auto const other =
-            std::ranges::find_if(rest, [table](SourceFiles::Use const& use) { return use.table != table; });
+        auto const other = std::ranges::find_if(
+            rest, [&rest](SourceFiles::Use const& use) { return use.table != rest.front().table; });
         auto const uses = rest.first(static_cast<std::size_t>(other - rest.begin()));
+        result.uses.push_back(uses);
         rest = rest.subspan(uses.size());
-        auto const read = lines.visit(
-            table, allowed, [&](FunctionLines const& function) { visitor(table, uses, function); });
-        if (!read.has_value() && !failure.has_value())
-            failure = read.error();
     }
-    return failure;
+    return result;
+}
+
+std::expected<void, SymbolError> DwarfSymbols::visitFile(
+    FileInTables const& file,
+    Question& question,
+    std::function<void(std::span<SourceFiles::Use const>, FunctionLines const&)> const& visitor)
+{
+    auto const allowed = allowance();
+    for (auto const uses: file.uses)
+    {
+        auto const read = file.lines.get().visit(
+            uses.front().table, allowed, question.tableBytes, [&](FunctionLines const& function) {
+                visitor(uses, function);
+            });
+        if (question.tableBytes == 0 || question.steps == 0)
+            return std::unexpected { SymbolError { .code = SymbolErrorCode::TooLarge } };
+        if (!read.has_value())
+            question.lose(dwarf::describe(read.error()));
+    }
+    return {};
 }
 
 std::shared_ptr<InlinedCalls const> DwarfSymbols::callsOf(LineIndex const& lines,
                                                           uint32_t table,
-                                                          uint64_t& readBudget)
+                                                          Question& question)
 {
     if (auto known = _calls.find(table))
         return known;
+    // Of a table that several units name, the unit of a function is not known.
     auto const* const unit = lines.unitOf(table);
-    if (unit == nullptr || readBudget == 0)
+    if (unit == nullptr || question.entryBytes == 0)
+    {
+        question.lose(std::string { UnknownCopies });
         return nullptr;
+    }
     auto const bytesRead = [this] {
         auto const& bytes = _info.counters().bytes;
         return std::accumulate(bytes.begin(), bytes.end(), uint64_t { 0 });
     };
     auto const before = bytesRead();
-    auto calls = InlinedCalls::of(_info, *unit, _map, readBudget);
-    readBudget -= std::min(readBudget, bytesRead() - before);
+    auto calls = InlinedCalls::of(_info, *unit, _map, question.entryBytes);
+    question.entryBytes -= std::min(question.entryBytes, bytesRead() - before);
     if (!calls.has_value())
+    {
+        question.lose(std::string { UnknownCopies }.append(": ").append(dwarf::describe(calls.error())));
         return nullptr;
+    }
     auto kept = std::make_shared<InlinedCalls const>(*std::move(calls));
     _calls.keep(table, kept, kept->keptBytes(), allowance());
     return kept;
@@ -205,71 +247,133 @@ std::vector<std::expected<BreakpointPlaces, SymbolError>> DwarfSymbols::placesOf
 {
     auto answers = std::vector<std::expected<BreakpointPlaces, SymbolError>> {};
     answers.reserve(lines.size());
+    auto const refuse = [&answers, &lines](SymbolError const& error) {
+        answers.assign(lines.size(), std::unexpected { error });
+        return std::move(answers);
+    };
+    auto file = fileOf(path);
+    if (!file.has_value())
+        return refuse(file.error());
+    auto question = Question { _options.readBudget, detailOf(file->lines.get().firstFailure()) };
+
+    // First which lines have code, the same for all functions, then where that is.
+    auto const nearest = nearestLines(*file, lines, question);
+    if (!nearest.has_value())
+        return refuse(nearest.error());
+    auto const places = placesByLine(*file, *nearest, question);
+    if (!places.has_value())
+        return refuse(places.error());
+
     for (auto const line: lines)
-        answers.push_back(placesOfLine(path, line));
+    {
+        auto const found = places->lower_bound(line);
+        if (found == places->end())
+            answers.emplace_back(std::unexpect,
+                                 SymbolError { .code = SymbolErrorCode::NoCode, .detail = question.lost });
+        else
+            answers.emplace_back(BreakpointPlaces { .position = { .path = file->path, .line = found->first },
+                                                    .places = found->second,
+                                                    .detail = question.lost });
+    }
     return answers;
 }
 
-std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOfLine(std::string_view path, uint32_t line)
+std::expected<std::vector<uint32_t>, SymbolError> DwarfSymbols::nearestLines(FileInTables& file,
+                                                                             std::span<uint32_t const> lines,
+                                                                             Question& question)
 {
-    auto const index = lines();
-    if (!index.has_value())
-        return std::unexpected { index.error() };
-    auto& tables = index->get();
-    auto const file = tables.files().find(path);
-    if (!file.has_value())
-    {
-        auto error = file.error();
-        error.detail = detailOf(tables.firstFailure());
-        return std::unexpected { std::move(error) };
-    }
+    auto wanted = std::vector<uint32_t> { lines.begin(), lines.end() };
+    std::ranges::sort(wanted);
+    auto const repeated = std::ranges::unique(wanted);
+    wanted.erase(repeated.begin(), repeated.end());
 
-    // First which line has code, the same for all functions, then where that is.
-    auto nearest = std::optional<uint32_t> {};
-    auto const failure = visitFile(
-        tables, *file, [&](uint32_t, std::span<SourceFiles::Use const> uses, FunctionLines const& function) {
-            auto const wanted = WantedLines {
-                .files = uses,
-                .first = std::max(line, 1U),
-                .last = nearest.value_or(std::numeric_limits<uint32_t>::max()),
+    // For each line wanted, the first with code before the next line wanted.
+    auto nearest = std::vector<std::optional<uint32_t>>(wanted.size());
+    auto const answerOf = [&](uint32_t line) -> std::optional<uint32_t>* {
+        auto const behind = std::ranges::upper_bound(wanted, line);
+        if (behind == wanted.begin())
+            return nullptr;
+        auto& answer = nearest[static_cast<std::size_t>(behind - wanted.begin()) - 1];
+        return answer.has_value() && *answer < line ? nullptr : &answer;
+    };
+    // The tables where such a line has code: the others have none of the places.
+    auto tables = std::vector<std::span<SourceFiles::Use const>> {};
+    auto const read =
+        visitFile(file, question, [&](std::span<SourceFiles::Use const> uses, FunctionLines const& function) {
+            auto live = LiveCode { function, _map };
+            auto const isWanted = [&answerOf](uint32_t line) {
+                return answerOf(line) != nullptr;
             };
-            for (auto const& place: placesIn(function, wanted, _map))
-                nearest = std::min(place.line, nearest.value_or(place.line));
+            for (auto const& code: statementsIn(function, uses, isWanted))
+                if (auto* const answer = answerOf(code.line); answer != nullptr && live.has(code))
+                {
+                    *answer = code.line;
+                    if (tables.empty() || tables.back().data() != uses.data())
+                        tables.push_back(uses);
+                }
         });
-    if (!nearest.has_value())
-        return std::unexpected { SymbolError { .code = SymbolErrorCode::NoCode,
-                                               .detail = detailOf(failure) } };
+    if (!read.has_value())
+        return std::unexpected { read.error() };
+    file.uses = std::move(tables);
+    auto result = std::vector<uint32_t> {};
+    for (auto const& line: nearest)
+        if (line.has_value())
+            result.push_back(*line);
+    return result;
+}
 
-    auto result = BreakpointPlaces { .position = { .path = file->path, .line = *nearest },
-                                     .detail = detailOf(failure) };
+std::expected<std::map<uint32_t, std::vector<debug::CodeLocation>>, SymbolError> DwarfSymbols::placesByLine(
+    FileInTables const& file, std::span<uint32_t const> lines, Question& question)
+{
+    auto result = std::map<uint32_t, std::vector<debug::CodeLocation>> {};
     // Code that several units describe, such as an instance of a template that their sources share, is taken
-    // from the first of them.
-    auto described = std::unordered_set<uint32_t> {};
-    auto readBudget = _options.readBudget;
+    // from the first of them that has the line.
+    auto described = std::set<std::pair<uint32_t, uint32_t>> {};
     // The calls of the table looked at last, which may be too many to be kept from one question to the next.
     auto calls = std::shared_ptr<InlinedCalls const> {};
     auto callsTable = std::optional<uint32_t> {};
-    static_cast<void>(
-        visitFile(tables,
-                  *file,
-                  [&](uint32_t table, std::span<SourceFiles::Use const> uses, FunctionLines const& function) {
-                      if (described.contains(function.function))
-                          return;
-                      auto const wanted = WantedLines { .files = uses, .first = *nearest, .last = *nearest };
-                      auto const places = placesIn(function, wanted, _map);
-                      if (places.empty())
-                          return;
-                      described.insert(function.function);
-                      // One place needs no telling apart, and so no entry.
-                      if (places.size() > 1 && callsTable != table)
-                      {
-                          calls = callsOf(tables, table, readBudget);
-                          callsTable = table;
-                      }
-                      for (auto const offset: onePerCopy(places, callsTable == table ? calls.get() : nullptr))
-                          result.places.push_back({ .function = function.function, .offset = offset });
-                  }));
-    std::ranges::sort(result.places, {}, &debug::CodeLocation::offset);
+    auto const read =
+        visitFile(file, question, [&](std::span<SourceFiles::Use const> uses, FunctionLines const& function) {
+            if (question.steps == 0)
+                return;
+            auto const code = statementsIn(function, uses, [&](uint32_t line) {
+                return std::ranges::binary_search(lines, line)
+                       && !described.contains({ function.function, line });
+            });
+            if (code.empty())
+                return;
+            // Only a line that begins more than once needs its copies told apart, and so the entries.
+            auto statements = std::map<uint32_t, uint32_t> {};
+            auto const isRepeated = std::ranges::any_of(code, [&statements](StatementCode const& each) {
+                return statements.try_emplace(each.line, each.statement).first->second != each.statement;
+            });
+            auto const table = uses.front().table;
+            if (isRepeated && callsTable != table)
+            {
+                calls = callsOf(file.lines, table, question);
+                callsTable = table;
+            }
+            auto const places = symbols::placesOf(
+                function, code, callsTable == table ? calls.get() : nullptr, _map, question.steps);
+            if (!places.has_value())
+            {
+                question.steps = 0;
+                return;
+            }
+            for (auto const& place: *places)
+            {
+                described.emplace(function.function, place.line);
+                result[place.line].push_back({ .function = function.function, .offset = place.offset });
+            }
+        });
+    if (!read.has_value())
+        return std::unexpected { read.error() };
+    for (auto& [line, places]: result)
+    {
+        std::ranges::sort(places, {}, &debug::CodeLocation::offset);
+        auto const repeated = std::ranges::unique(places);
+        places.erase(repeated.begin(), repeated.end());
+    }
     return result;
 }
 
@@ -277,26 +381,23 @@ std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithC
                                                                                     uint32_t firstLine,
                                                                                     uint32_t lastLine)
 {
-    auto const index = lines();
-    if (!index.has_value())
-        return std::unexpected { index.error() };
-    auto& tables = index->get();
-    auto const file = tables.files().find(path);
+    auto const file = fileOf(path);
     if (!file.has_value())
-    {
-        auto error = file.error();
-        error.detail = detailOf(tables.firstFailure());
-        return std::unexpected { std::move(error) };
-    }
-
+        return std::unexpected { file.error() };
+    auto question = Question { _options.readBudget, {} };
     auto found = std::set<uint32_t> {};
-    static_cast<void>(visitFile(
-        tables, *file, [&](uint32_t, std::span<SourceFiles::Use const> uses, FunctionLines const& function) {
-            auto const wanted =
-                WantedLines { .files = uses, .first = std::max(firstLine, 1U), .last = lastLine };
-            for (auto const& place: placesIn(function, wanted, _map))
-                found.insert(place.line);
-        }));
+    auto const isMissing = [&](uint32_t line) {
+        return firstLine <= line && line <= lastLine && !found.contains(line);
+    };
+    auto const read = visitFile(
+        *file, question, [&](std::span<SourceFiles::Use const> uses, FunctionLines const& function) {
+            auto live = LiveCode { function, _map };
+            for (auto const& code: statementsIn(function, uses, isMissing))
+                if (live.has(code))
+                    found.insert(code.line);
+        });
+    if (!read.has_value())
+        return std::unexpected { read.error() };
     if (found.size() * (sizeof(SourcePosition) + file->path.size()) > _options.memoryBudget)
         return std::unexpected { SymbolError { .code = SymbolErrorCode::TooLarge } };
     auto positions = std::vector<SourcePosition> {};
@@ -306,14 +407,59 @@ std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithC
     return positions;
 }
 
+std::optional<uint32_t> DwarfSymbols::visitFunction(uint32_t function,
+                                                    std::function<void(FunctionLines const&)> const& visitor)
+{
+    auto const index = lines();
+    auto const body = _map.bodyOf(function);
+    if (!index.has_value() || !body.has_value())
+        return std::nullopt;
+    auto& tables = index->get();
+    if (!_functionTables.has_value())
+    {
+        auto const fixed = fixedBytes();
+        _functionTables = FunctionTables::of(
+            _info, tables, _map, _options.memoryBudget - std::min(_options.memoryBudget, fixed));
+    }
+    if (!_functionTables->has_value())
+        return std::nullopt;
+    auto readBudget = _options.readBudget;
+    for (auto const table: (*_functionTables)->candidates(function, *body))
+    {
+        auto isFound = false;
+        auto const read = tables.visit(table, allowance(), readBudget, [&](FunctionLines const& lines) {
+            if (isFound || lines.function != function)
+                return;
+            isFound = true;
+            visitor(lines);
+        });
+        // A table that breaks off behind the function has told all that is asked.
+        if (isFound)
+            return table;
+        if (!read.has_value() && readBudget == 0)
+            break;
+    }
+    return std::nullopt;
+}
+
+std::optional<SourcePosition> DwarfSymbols::positionOf(debug::CodeLocation const& where)
+{
+    auto row = std::optional<SourceRow> {};
+    auto const table = visitFunction(where.function, [&](FunctionLines const& lines) {
+        auto const behind = std::ranges::upper_bound(lines.rows, where.offset, {}, &SourceRow::offset);
+        if (where.offset < lines.body.end && behind != lines.rows.begin())
+            row = *std::ranges::prev(behind);
+    });
+    if (!table.has_value() || !row.has_value() || row->line == 0)
+        return std::nullopt;
+    return (*_lines)->pathOf(*table, row->file).transform([&row](std::string path) {
+        return SourcePosition { .path = std::move(path), .line = row->line, .column = row->column };
+    });
+}
+
 std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOfFunction(std::string_view /*name*/)
 {
     return std::unexpected { SymbolError { .code = SymbolErrorCode::NoSuchFunction } };
-}
-
-std::optional<SourcePosition> DwarfSymbols::positionOf(debug::CodeLocation const& /*where*/)
-{
-    return std::nullopt;
 }
 
 std::vector<LogicalFrame> DwarfSymbols::stack(IStack& physical)

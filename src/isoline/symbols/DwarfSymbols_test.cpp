@@ -11,6 +11,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <random>
 #include <ranges>
 #include <span>
 #include <string>
@@ -56,15 +57,6 @@ namespace
     auto symbols = DwarfSymbols::create(guestMap(name), std::move(options));
     REQUIRE(symbols.has_value());
     return *std::move(symbols);
-}
-
-/// The line of @p file, a source of the guests, that has @p text, counted from 1 (REQUIRE: one has).
-[[nodiscard]] uint32_t lineWith(std::string_view file, std::string_view text)
-{
-    auto const source = dwarf::testing::readGuestFile(file);
-    auto const at = source.find(text);
-    REQUIRE(at != std::string::npos);
-    return 1 + static_cast<uint32_t>(std::ranges::count(source | std::views::take(at), '\n'));
 }
 
 /// The addresses of the places of a line, as DWARF counts them (REQUIRE: the line has code itself).
@@ -230,6 +222,20 @@ TEST_CASE("DwarfSymbols.goesBehindThePrologue")
 
 // Made-up modules.
 
+TEST_CASE("DwarfSymbols.keepsAStatementOfTheSameLineAtOneAddress")
+{
+    auto made = MadeUp { { nops(20) } };
+    auto program = LineProgram {};
+    program.row(made.at(0, 1), 1, 1, PrologueEnd);
+    program.row(made.at(0, 5), 1, 5, Statement).row(made.at(0, 5), 1, 5, NoStatement);
+    program.row(made.at(0, 7), 1, 6, Statement).row(made.at(0, 7), 1, 7, NoStatement);
+    program.row(made.at(0, 9), 1, 8, Statement).row(made.at(0, 9), 2, 8, NoStatement).end(made.at(0, 22));
+    made.unit({ "a.c", "b.h" }, program);
+    auto const symbols = made.open();
+    CHECK(linesOf(*symbols, "a.c") == std::vector<uint32_t> { 1, 5 });
+    CHECK(linesOf(*symbols, "b.h").empty());
+}
+
 TEST_CASE("DwarfSymbols.findsThePrologueWithoutItsMark")
 {
     auto made = MadeUp { { nops(20), nops(20), nops(20), nops(20) } };
@@ -302,6 +308,7 @@ TEST_CASE("DwarfSymbols.leavesOutDeadCode")
     // nop, return, and dead code from byte 3 on; block, br 0, dead nops, end, and live code from byte 8 on.
     auto made = MadeUp { { { 0x01, 0x0F, 0x01, 0x01, 0x01, 0x01 },
                            { 0x01, 0x02, 0x40, 0x0C, 0x00, 0x01, 0x01, 0x0B, 0x01, 0x01 },
+                           { 0x01, 0x02, 0x40, 0x0C, 0x00, 0x01, 0x01, 0x0B, 0x01, 0x01 },
                            { 0x01, 0x02, 0x40, 0x0C, 0x00, 0x01, 0x01, 0x0B, 0x01, 0x01 } } };
     auto program = LineProgram {};
     program.row(made.at(0, 0), 1, 1, Statement).row(made.at(0, 1), 1, 2, PrologueEnd);
@@ -311,12 +318,15 @@ TEST_CASE("DwarfSymbols.leavesOutDeadCode")
     program.row(made.at(1, 6), 1, 12, Statement).row(made.at(1, 7), 1, 13, Statement);
     program.row(made.at(1, 8), 1, 0, NoStatement).row(made.at(1, 9), 1, 13, NoStatement);
     program.row(made.at(1, 10), 1, 14, Statement).end(made.at(1, 12));
+    // Dead code of a line right before live code of another.
+    program.row(made.at(3, 0), 1, 30, Statement).row(made.at(3, 1), 1, 31, PrologueEnd);
+    program.row(made.at(3, 6), 1, 32, Statement).row(made.at(3, 9), 1, 33, Statement).end(made.at(3, 12));
     // Dead code of a line, with live code of the same line of another file behind it.
     program.row(made.at(2, 0), 1, 20, Statement).row(made.at(2, 1), 1, 21, PrologueEnd);
     program.row(made.at(2, 6), 1, 22, Statement).row(made.at(2, 8), 2, 22, Statement).end(made.at(2, 12));
     made.unit({ "a.c", "b.h" }, program);
     auto const symbols = made.open();
-    CHECK(linesOf(*symbols, "a.c") == std::vector<uint32_t> { 1, 2, 10, 11, 13, 14, 20, 21 });
+    CHECK(linesOf(*symbols, "a.c") == std::vector<uint32_t> { 1, 2, 10, 11, 13, 14, 20, 21, 30, 31, 33 });
     CHECK(made.places(*symbols, "b.h", 22) == Places { { 2, 9 } });
     CHECK(placesOf(*symbols, "a.c", 3).value().position.line == 10);
     CHECK(placesOf(*symbols, "a.c", 12).value().position.line == 13);
@@ -347,11 +357,14 @@ TEST_CASE("DwarfSymbols.tellsInlinedCopiesApart")
 
     CHECK(made.places(*made.open(), "a.c", 5) == Places { { 0, 5 }, { 0, 10 }, { 0, 20 }, { 0, 25 } });
 
-    // Where the entries may not be read, each run is a place: too many, but none is missing.
-    auto const poor = made.open({ .readBudget = 0 });
-    CHECK(made.places(*poor, "a.c", 5) == Places { { 0, 5 }, { 0, 10 }, { 0, 15 }, { 0, 40 } });
-    auto const interrupted = made.open({ .readBudget = 10 });
-    CHECK(made.places(*interrupted, "a.c", 5) == made.places(*poor, "a.c", 5));
+    // Where the copies are not known, each statement is a place: too many, but none is missing.
+    auto const table = made.unit({ "b.c" }, program);
+    made.unitWithTable(table);
+    auto const poor = made.open();
+    CHECK(made.places(*poor, "b.c", 5)
+          == Places { { 0, 5 }, { 0, 10 }, { 0, 15 }, { 0, 20 }, { 0, 25 }, { 0, 40 } });
+    CHECK(placesOf(*poor, "b.c", 5).value().detail.contains("not told apart"));
+    CHECK(placesOf(*poor, "b.c", 7).value().detail.empty());
 }
 
 TEST_CASE("DwarfSymbols.tellsCopiesApartByWhereTheirRowsAre")
@@ -376,21 +389,21 @@ TEST_CASE("DwarfSymbols.readsNoMoreEntriesThanOneQuestionMay")
         program.row(made.at(function, 1), 1, 1, PrologueEnd).row(made.at(function, 5), 1, 5, Statement);
         program.row(made.at(function, 10), 1, 6, Statement).row(made.at(function, 15), 1, 5, Statement);
         made.unit({ "all.h" }, program.end(made.at(function, 32)));
-        for ([[maybe_unused]] auto const call: std::views::iota(0, 10))
+        for ([[maybe_unused]] auto const call: std::views::iota(0, 200))
             made.inlined(made.at(function, 20), made.at(function, 21));
     }
-    // With a rising budget no unit is read, then the first, then both.
+    // With a rising budget no unit is read, then the first, then both. The least is enough for the lines.
     auto counts = std::vector<std::size_t> {};
-    for (auto const step: std::views::iota(0U, 200U))
+    for (auto const step: std::views::iota(5U, 200U))
         counts.push_back(
-            made.places(*made.open({ .readBudget = uint64_t { step } * 20 }), "all.h", 5).size());
+            made.places(*made.open({ .readBudget = uint64_t { step } * 100 }), "all.h", 5).size());
     CHECK(std::ranges::is_sorted(counts, std::ranges::greater {}));
     auto const repeated = std::ranges::unique(counts);
     counts.erase(repeated.begin(), repeated.end());
     CHECK(counts == std::vector<std::size_t> { 4, 3, 2 });
 }
 
-TEST_CASE("DwarfSymbols.givesEachRunWhereTheEntriesAreDamaged")
+TEST_CASE("DwarfSymbols.givesEachStatementWhereTheEntriesAreDamaged")
 {
     auto made = MadeUp { { nops(30) } };
     auto program = LineProgram {};
@@ -409,6 +422,239 @@ TEST_CASE("DwarfSymbols.givesEachRunWhereTheEntriesAreDamaged")
     auto const symbols = made.open();
     CHECK(made.places(*symbols, "a.c", 5) == Places { { 0, 5 }, { 0, 15 } });
     CHECK(symbols->files() == std::vector<std::string> { "/work/a.c" });
+}
+
+TEST_CASE("DwarfSymbols.givesAPlaceToEachCopyOfUnrolledCode")
+{
+    // block; const; br_if 0; line 5 and 6; end; line 5 and 7: what an optimiser makes of a loop and its rest.
+    auto made = MadeUp { { { 0x01, 0x02, 0x40, 0x41, 0x00, 0x0D, 0x00, 0x01, 0x01, 0x0B, 0x01, 0x01 } } };
+    auto program = LineProgram {};
+    program.row(made.at(0, 1), 1, 1, PrologueEnd).row(made.at(0, 8), 1, 5, Statement);
+    program.row(made.at(0, 9), 1, 6, Statement).row(made.at(0, 11), 1, 5, Statement);
+    program.row(made.at(0, 12), 1, 7, Statement).end(made.at(0, 14));
+    made.unit({ "a.c" }, program);
+    auto const symbols = made.open();
+    CHECK(made.places(*symbols, "a.c", 5) == Places { { 0, 8 }, { 0, 11 } });
+    CHECK(made.places(*symbols, "a.c", 1) == Places { { 0, 1 } });
+}
+
+TEST_CASE("DwarfSymbols.givesMorePlacesWithoutTheCopiesButNoFewer")
+{
+    auto more = 0;
+    for (auto const seed: std::views::iota(0U, 200U))
+    {
+        CAPTURE(seed);
+        auto random = std::mt19937 { seed };
+        auto const below = [&random](uint32_t bound) {
+            return static_cast<uint32_t>(random() % bound);
+        };
+        // Six times block; const; br_if 0; two nops; end; two nops.
+        auto body = std::vector<uint8_t> {};
+        for ([[maybe_unused]] auto const part: std::views::iota(0, 6))
+            for (auto const byte: { 0x02, 0x40, 0x41, 0x00, 0x0D, 0x00, 0x01, 0x01, 0x0B, 0x01, 0x01 })
+                body.push_back(static_cast<uint8_t>(byte));
+        auto const size = static_cast<uint32_t>(body.size()) + 2;
+        auto made = MadeUp { { body } };
+        auto program = LineProgram {};
+        program.row(made.at(0, 1), 1, 1, PrologueEnd);
+        for (auto byte = 2 + below(4); byte < size - 1; byte += 1 + below(5))
+            program.row(made.at(0, byte), 1, below(4), below(4) == 0 ? NoStatement : Statement);
+        program.end(made.at(0, size));
+        made.unit({ "good.c" }, program);
+        for ([[maybe_unused]] auto const call: std::views::iota(0, 3))
+        {
+            auto const begin = 1 + below(size - 20);
+            auto const middle = begin + 5 + below(5);
+            made.inlined(
+                made.at(0, begin), made.at(0, middle + 5), { { made.at(0, begin + 1), made.at(0, middle) } });
+        }
+        made.unitWithTable(made.unit({ "poor.c" }, program));
+        auto const symbols = made.open();
+        CHECK(linesOf(*symbols, "good.c") == linesOf(*symbols, "poor.c"));
+        for (auto const line: linesOf(*symbols, "good.c"))
+        {
+            CAPTURE(line);
+            auto const good = made.places(*symbols, "good.c", line);
+            auto const poor = made.places(*symbols, "poor.c", line);
+            CHECK(std::ranges::includes(poor, good));
+            more += poor.size() > good.size() ? 1 : 0;
+        }
+    }
+    CHECK(more > 50);
+}
+
+TEST_CASE("DwarfSymbols.answersForSeveralLinesTogether")
+{
+    auto made = MadeUp { { nops(30), nops(30) } };
+    auto program = LineProgram {};
+    program.row(made.at(0, 1), 1, 10, PrologueEnd).row(made.at(0, 5), 1, 12, Statement).end(made.at(0, 32));
+    program.row(made.at(1, 1), 1, 20, PrologueEnd).row(made.at(1, 5), 1, 12, Statement).end(made.at(1, 32));
+    made.unit({ "a.c" }, program);
+    auto const symbols = made.open();
+    auto const lines = std::to_array<uint32_t>({ 13, 0, 21, 12, 11, 13, 0xffff'ffff });
+    auto const answers = symbols->placesOf("a.c", lines);
+    REQUIRE(answers.size() == lines.size());
+    for (auto const& [line, answer]: std::views::zip(lines, answers))
+    {
+        CAPTURE(line);
+        CHECK(answer == placesOf(*made.open(), "a.c", line));
+    }
+    CHECK(answers[0].value().position == SourcePosition { .path = "/work/a.c", .line = 20 });
+    CHECK(answers[1].value().position.line == 10);
+    CHECK(answers[2].error().code == SymbolErrorCode::NoCode);
+    CHECK(answers[3].value().places.size() == 2);
+    CHECK(answers[4] == answers[3]);
+
+    CHECK(symbols->placesOf("a.c", {}).empty());
+    auto const missing = symbols->placesOf("b.c", lines);
+    REQUIRE(missing.size() == lines.size());
+    CHECK(missing.back().error().code == SymbolErrorCode::NoSuchFile);
+}
+
+TEST_CASE("DwarfSymbols.decodesTheTablesOfAFileOnceForAllLines")
+{
+    // More tables than are kept.
+    auto made = MadeUp { std::vector<std::vector<uint8_t>>(40, nops(30)) };
+    for (auto const function: std::views::iota(0U, 40U))
+    {
+        auto program = LineProgram {};
+        for (auto const byte: std::views::iota(1U, 30U))
+            program.row(made.at(function, byte), 1, byte, Statement);
+        made.unit({ "all.h" }, program.end(made.at(function, 32)));
+    }
+    auto const decodedFor = [&made](std::vector<uint32_t> const& lines) {
+        auto const symbols = made.open();
+        CHECK(symbols->files().size() == 1);
+        auto const before = bytesRead(*symbols, SectionId::Line);
+        for (auto const& answer: symbols->placesOf("all.h", lines))
+            CHECK(answer.value().places.size() == 40);
+        return bytesRead(*symbols, SectionId::Line) - before;
+    };
+    CHECK(decodedFor({ 5 }) == decodedFor({ 5, 6, 7, 8, 9, 20 }));
+}
+
+TEST_CASE("DwarfSymbols.saysWhichFileItTook")
+{
+    auto made = MadeUp { { nops(20) } };
+    auto program = LineProgram {};
+    program.row(made.at(0, 1), 1, 7, Statement).end(made.at(0, 22));
+    made.unit({ "/guest/app/main.c" }, program);
+    // Another file of the same name: the client can see it.
+    CHECK(placesOf(*made.open(), "/other/project/main.c", 7).value().position
+          == SourcePosition { .path = "/guest/app/main.c", .line = 7 });
+}
+
+TEST_CASE("DwarfSymbols.takesALineFromTheUnitThatHasIt")
+{
+    // Two units describe the function, and only the second knows line 5 of it.
+    auto made = MadeUp { { nops(20) } };
+    auto first = LineProgram {};
+    first.row(made.at(0, 1), 1, 1, PrologueEnd).row(made.at(0, 9), 1, 9, Statement).end(made.at(0, 22));
+    auto second = LineProgram {};
+    second.row(made.at(0, 1), 1, 1, PrologueEnd).row(made.at(0, 5), 1, 5, Statement);
+    second.row(made.at(0, 7), 1, 9, Statement).end(made.at(0, 22));
+    made.unit({ "a.h" }, first);
+    made.unit({ "a.h" }, second);
+    auto const symbols = made.open();
+    CHECK(made.places(*symbols, "a.h", 5) == Places { { 0, 5 } });
+    CHECK(made.places(*symbols, "a.h", 9) == Places { { 0, 9 } });
+}
+
+TEST_CASE("DwarfSymbols.givesThePositionOfALocation")
+{
+    auto made = MadeUp { { nops(20), nops(20), nops(20) } };
+    auto program = LineProgram {};
+    program.row(made.at(0, 1), 1, 1, PrologueEnd).row(made.at(0, 5), 2, 7, NoStatement);
+    program.row(made.at(0, 9), 1, 0, Statement).row(made.at(0, 12), 9, 3, Statement).end(made.at(0, 22));
+    auto other = LineProgram {};
+    other.row(made.at(2, 1), 1, 12, Statement).end(made.at(2, 22)); // Its unit does not name this one.
+    other.row(made.at(1, 1), 1, 11, Statement).end(made.at(1, 22));
+    // The first unit names more code than it has rows for, and less than the whole function.
+    made.unitOfCode({ "wrong.c" }, LineProgram {}, 0, made.at(1, 22));
+    made.unitOfCode({ "wrong.c" }, LineProgram {}, made.at(0, 0), made.at(0, 22));
+    made.unitOfCode({ "wrong.c" }, LineProgram {}, made.at(0, 0), made.at(0, 9));
+    made.unitOfCode({ "a.c", "b.h" }, program, made.at(0, 0), made.at(0, 22));
+    made.unitOfCode({ "c.c" }, other, made.at(0, 0), made.at(1, 22));
+    auto const symbols = made.open({ .prefixes = { { .debugInformation = "/work", .client = R"(C:\w)" } } });
+    auto const at = [&](uint32_t function, uint32_t byte) {
+        return symbols->positionOf(
+            { .function = function, .offset = made.map().bodyOf(function).value().begin + byte });
+    };
+    CHECK(at(0, 1) == SourcePosition { .path = R"(C:\w\a.c)", .line = 1 });
+    CHECK(at(0, 4) == at(0, 1));
+    CHECK(at(0, 5) == SourcePosition { .path = R"(C:\w\b.h)", .line = 7 });
+    CHECK(at(1, 21) == SourcePosition { .path = R"(C:\w\c.c)", .line = 11 });
+    // Before the first row, code of no line, a file that is not there, behind the body, a function without
+    // rows, and none.
+    for (auto const& [function, byte]: Places { { 0, 0 }, { 0, 9 }, { 0, 12 }, { 0, 22 }, { 2, 3 } })
+    {
+        CAPTURE(function, byte);
+        CHECK_FALSE(at(function, byte).has_value());
+    }
+    CHECK_FALSE(symbols->positionOf({ .function = 3, .offset = 0 }).has_value());
+    CHECK(symbols->keptBytes() < 100'000);
+
+    // Without the memory or the reading for it there is no answer. The files alone fit here.
+    auto const filesAlone = [&made] {
+        auto const source = made.open();
+        CHECK(source->files().size() == 4);
+        return source->keptBytes();
+    }();
+    auto const narrow = made.open({ .memoryBudget = filesAlone });
+    CHECK_FALSE(
+        narrow->positionOf({ .function = 0, .offset = made.map().bodyOf(0).value().begin + 1 }).has_value());
+    CHECK(narrow->files().size() == 4);
+    CHECK_FALSE(made.open({ .memoryBudget = 1500 })
+                    ->positionOf({ .function = 0, .offset = made.map().bodyOf(0).value().begin + 1 })
+                    .has_value());
+    CHECK_FALSE(made.open({ .readBudget = 1 })
+                    ->positionOf({ .function = 0, .offset = made.map().bodyOf(0).value().begin + 1 })
+                    .has_value());
+}
+
+TEST_CASE("DwarfSymbols.boundsTheWorkOfAQuestionOverHostileTables")
+{
+    // Each table goes on to the end of the section: behind its header is an opcode nobody knows, whose
+    // operands are the next table's header.
+    constexpr auto Tables = 1000U;
+    auto made = MadeUp { { nops(20) } };
+    auto& section = made.builder().section(SectionId::Line);
+    auto offsets = std::vector<uint32_t> {};
+    auto header = uint32_t { 0 };
+    for ([[maybe_unused]] auto const table: std::views::iota(0U, Tables))
+    {
+        offsets.push_back(lineTable(made.builder(), std::vector<std::string_view> { "a.c" }, LineProgram {}));
+        header = section.size() - offsets.back();
+        section.u8(0).uleb(header + 1).u8(0x80);
+    }
+    for ([[maybe_unused]] auto const byte: std::views::iota(0U, header))
+        section.u8(0);
+    for (auto const offset: offsets)
+        section.patch(offset, section.size() - offset - 4, 4);
+    for (auto const offset: offsets)
+        made.unitWithTable(offset);
+    constexpr auto Budget = uint64_t { 1 } << 20U;
+    auto const symbols = made.open({ .readBudget = Budget });
+    auto const before = bytesRead(*symbols, SectionId::Line);
+    CHECK(placesOf(*symbols, "a.c", 1).error().code == SymbolErrorCode::TooLarge);
+    CHECK(symbols->linesWithCode("a.c", 1, 9).error().code == SymbolErrorCode::TooLarge);
+    CHECK(bytesRead(*symbols, SectionId::Line) - before < 3 * Budget);
+}
+
+TEST_CASE("DwarfSymbols.looksAtNoMoreInstructionsThanOneQuestionMay")
+{
+    auto made = MadeUp { { nops(2000), nops(2000) } };
+    auto program = LineProgram {};
+    for (auto const function: { 0U, 1U })
+    {
+        program.row(made.at(function, 1), 1, 1, PrologueEnd).row(made.at(function, 5), 1, 2, Statement);
+        program.row(made.at(function, 1900), 1, 5, Statement);
+        program.end(made.at(function, 2002));
+    }
+    made.unit({ "a.c" }, program);
+    CHECK(placesOf(*made.open({ .readBudget = 1000 }), "a.c", 1).value().places.size() == 2);
+    CHECK(placesOf(*made.open({ .readBudget = 1000 }), "a.c", 5).error().code == SymbolErrorCode::TooLarge);
+    CHECK(placesOf(*made.open({ .readBudget = 5000 }), "a.c", 5).value().places.size() == 2);
 }
 
 TEST_CASE("DwarfSymbols.joinsRelativeNamesToTheCompilationDirectory")
@@ -483,11 +729,12 @@ TEST_CASE("DwarfSymbols.readsTheModulesOwnSections")
         return std::vector<std::byte> { sections[id].begin(), sections[id].end() };
     };
     auto const bodies = std::vector<std::vector<uint8_t>> { nops(1) };
-    auto const symbols =
-        DwarfSymbols::create(codeMapOf(moduleOf(bodies,
-                                                { { ".debug_info", copy(SectionId::Info) },
-                                                  { ".debug_abbrev", copy(SectionId::Abbrev) },
-                                                  { ".debug_info", { std::byte { 1 } } } })));
+    auto const symbols = DwarfSymbols::create(
+        codeMapOf(moduleOf(bodies,
+                           { { ".debug_info", copy(SectionId::Info) },
+                             { ".debug_abbrev", copy(SectionId::Abbrev) },
+                             { ".debug_info", { std::byte { 1 } } },
+                             { "external_debug_info", { std::byte { 1 }, std::byte { 0x78 } } } })));
     REQUIRE(symbols.has_value());
     auto const noLines = SymbolError {
         .code = SymbolErrorCode::NoCode,
@@ -541,6 +788,8 @@ TEST_CASE("DwarfSymbols.oneDamagedUnitCostsNoOther")
 
     CHECK(made.places(*symbols, "a.c", 1) == Places { { 0, 1 } });
     CHECK(made.places(*symbols, "b.c", 5) == Places { { 1, 1 } });
+    // A result says it too.
+    CHECK(placesOf(*symbols, "b.c", 5).value().detail.contains(messageOf(dwarf::ErrorCode::BadOffset)));
     // What is not found may be missing because of the damage, which the error says.
     for (auto const& [path, code]:
          { std::pair { "a.c", SymbolErrorCode::NoCode }, std::pair { "c.c", SymbolErrorCode::NoSuchFile } })

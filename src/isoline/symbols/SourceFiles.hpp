@@ -77,6 +77,11 @@ class SourceFiles
     ///         the name.
     [[nodiscard]] std::expected<File, SymbolError> find(std::string_view path) const;
 
+    /// The path a file of the debug information has for the client, whether it was added or not.
+    /// @param path Its path in the debug information, as for add().
+    /// @return The path, as find() and paths() give it.
+    [[nodiscard]] std::string clientPathFor(std::string_view path) const;
+
     /// All files.
     /// @return Their paths in the client's form, sorted, each once.
     [[nodiscard]] std::vector<std::string> paths() const;

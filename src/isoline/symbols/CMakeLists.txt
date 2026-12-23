@@ -7,21 +7,24 @@ add_library(isoline_symbols STATIC)
 add_library(isoline::symbols ALIAS isoline_symbols)
 target_sources(isoline_symbols
     PRIVATE
-        # Not installed: what the DWARF source alone uses.
-        detail/RecentlyUsed.hpp
         DwarfSymbols.cpp
+        FunctionTables.cpp
         InlinedCalls.cpp
         LineIndex.cpp
         LinePlaces.cpp
+        PathCover.cpp
         SourceFiles.cpp
         SymbolSource.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            detail/RecentlyUsed.hpp
             DwarfSymbols.hpp
+            FunctionTables.hpp
             InlinedCalls.hpp
             LineIndex.hpp
             LinePlaces.hpp
+            PathCover.hpp
             SourceFiles.hpp
             SymbolSource.hpp
             Target.hpp)

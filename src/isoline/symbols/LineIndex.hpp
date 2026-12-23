@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include <isoline/debug/CodeLocation.hpp>
@@ -58,7 +59,8 @@ struct FunctionLines
 /// **What counts.** Rows of code that is not in the module are left out: a sequence of rows counts only if it
 /// begins in the body of a function, its addresses never fall, and it ends where that body ends. So what a
 /// linker or another tool dropped is out, whatever address it was given, and so is what describes another
-/// compilation of an inline function than the one the linker kept.
+/// compilation of an inline function than the one the linker kept. A tool that rewrites a module (Binaryen's
+/// wasm-opt) may end the rows of a function before its body: such a function has no lines.
 class LineIndex
 {
   public:
@@ -86,16 +88,29 @@ class LineIndex
     /// The unit that has a line table.
     /// @param table The table's number.
     /// @return The unit; null if several share the table.
-    [[nodiscard]] dwarf::Unit const* unitOf(uint32_t table) const noexcept { return _tables[table].unit; }
+    [[nodiscard]] dwarf::Unit const* unitOf(uint32_t table) const noexcept
+    {
+        return _tables[table].use == TableUse::Shared ? nullptr : _tables[table].unit;
+    }
+
+    /// The path of a file, as files() has it.
+    /// @param table The number of a line table.
+    /// @param number The file's number in it: SourceRow::file.
+    /// @return The path; nothing if it is not known.
+    [[nodiscard]] std::optional<std::string> pathOf(uint32_t table, uint32_t number) const;
 
     /// Gives the rows of each function that a table describes, in the table's order. A table whose rows are
     /// not kept is decoded, and kept if @p allowance has room.
     /// @param table The table's number.
     /// @param allowance What the rows kept, of all tables, may take, in bytes.
+    /// @param readBudget How many bytes of .debug_line may be decoded; afterwards what is left, 0 if it did
+    ///                   not suffice. Tables of a hostile module may overlap, so that each one is long.
     /// @param visitor Is called with the rows of each function, which are good until it returns.
-    /// @return Nothing, or why the table could not be read to its end, after what comes before was given.
+    /// @return Nothing, or why the table could not be read to its end, after what comes before was given;
+    ///         LimitReached if @p readBudget did not suffice.
     [[nodiscard]] dwarf::Expected<void> visit(uint32_t table,
                                               uint64_t allowance,
+                                              uint64_t& readBudget,
                                               std::function<void(FunctionLines const&)> const& visitor);
 
     /// The first thing that could not be read: a unit's root, a table's header or the name of a file.
@@ -115,11 +130,19 @@ class LineIndex
     void trim(uint64_t allowance) { _decoded.trim(allowance); }
 
   private:
+    /// How many units name a line table.
+    enum class TableUse : uint8_t
+    {
+        Own,    ///< One.
+        Shared, ///< Several.
+    };
+
     /// A line table.
     struct Table
     {
-        dwarf::Unit const* unit = nullptr; ///< Its unit; null if several name it.
-        dwarf::LineCursor rows;            ///< Before its first row.
+        dwarf::Unit const* unit = nullptr; ///< The first unit that names it.
+        TableUse use = TableUse::Own;
+        dwarf::LineCursor rows; ///< Before its first row.
     };
 
     /// The rows of a table, one function behind the other.
@@ -145,12 +168,13 @@ class LineIndex
         }
     };
 
-    LineIndex(debug::CodeMap const& map, std::span<PathPrefix const> prefixes);
+    LineIndex(dwarf::DebugInfo const& info, debug::CodeMap const& map, std::span<PathPrefix const> prefixes);
 
     /// Adds the table of @p unit with its files, unless another unit named it before.
     [[nodiscard]] dwarf::Expected<void> add(dwarf::Unit const& unit);
 
-    debug::CodeMap const* _map; ///< Never null.
+    dwarf::DebugInfo const* _info; ///< Never null.
+    debug::CodeMap const* _map;    ///< Never null.
     SourceFiles _files;
     std::vector<Table> _tables;            ///< By number.
     std::map<uint64_t, uint32_t> _numbers; ///< The tables' numbers by their offsets.

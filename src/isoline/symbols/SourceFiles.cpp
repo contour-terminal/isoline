@@ -239,6 +239,11 @@ std::expected<SourceFiles::File, SymbolError> SourceFiles::find(std::string_view
     return std::unexpected { std::move(error) };
 }
 
+std::string SourceFiles::clientPathFor(std::string_view path) const
+{
+    return written(clientPathOf(normalizedPath(path)));
+}
+
 std::vector<std::string> SourceFiles::paths() const
 {
     auto paths = std::vector<std::string> {};

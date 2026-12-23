@@ -59,6 +59,7 @@ TEST_CASE("LineIndex.givesTheRowsOfEachFunction")
     CHECK(index->unitOf(0) == &info.units().front());
     CHECK_FALSE(index->firstFailure().has_value());
 
+    auto readBudget = Budget;
     // Decoded, then as they were kept: the same.
     for (auto const round: { 0, 1 })
     {
@@ -67,7 +68,7 @@ TEST_CASE("LineIndex.givesTheRowsOfEachFunction")
         auto functions = std::vector<uint32_t> {};
         auto rows = std::vector<SourceRow> {};
         auto prologues = std::vector<std::optional<OffsetRange>> {};
-        auto const read = index->visit(0, Budget, [&](FunctionLines const& lines) {
+        auto const read = index->visit(0, Budget, readBudget, [&](FunctionLines const& lines) {
             functions.push_back(lines.function);
             CHECK(lines.body == made.map().bodyOf(lines.function));
             rows.insert(rows.end(), lines.rows.begin(), lines.rows.end());
@@ -93,9 +94,25 @@ TEST_CASE("LineIndex.givesTheRowsOfEachFunction")
 
     // Rows that may not be kept are given all the same.
     auto count = 0;
-    auto const given = index->visit(0, 1, [&count](FunctionLines const&) { ++count; });
+    auto const given = index->visit(0, 1, readBudget, [&count](FunctionLines const&) { ++count; });
     CHECK(given.has_value());
     CHECK(count == 2);
+    CHECK(index->rowBytes() == 0);
+    // Twice decoded, and not a byte for those kept.
+    auto const size = (Budget - readBudget) / 2;
+    CHECK(size > 0);
+    CHECK(size < 200);
+
+    auto exact = size;
+    CHECK(index->visit(0, Budget, exact, [](FunctionLines const&) {}).has_value());
+    CHECK(exact == 0);
+    index->trim(0);
+    auto tooLittle = size - 1;
+    auto const stopped = index->visit(0, Budget, tooLittle, [](FunctionLines const&) {});
+    REQUIRE_FALSE(stopped.has_value());
+    CHECK(stopped.error().code == dwarf::ErrorCode::LimitReached);
+    CHECK(tooLittle == 0);
+    // What was not read to its end is not kept.
     CHECK(index->rowBytes() == 0);
 }
 
@@ -194,7 +211,7 @@ TEST_CASE("LineIndex.staysWithinTheMemoryBudget")
     for ([[maybe_unused]] auto const unit: std::views::iota(0, 3000))
         made.unit({ "a.c" }, LineProgram {});
     auto const info = openedInfo(made);
-    auto const all = LineIndex::of(info, made.map(), {}, Budget);
+    auto const all = LineIndex::of(info, made.map(), {}, 4 * Budget);
     REQUIRE(all.has_value());
     auto const tooLarge = SymbolError { .code = SymbolErrorCode::TooLarge };
     // Too little for the tables alone; for them with the units; and by a byte.
@@ -207,4 +224,12 @@ TEST_CASE("LineIndex.staysWithinTheMemoryBudget")
         CHECK(index.error() == tooLarge);
     }
     CHECK(LineIndex::of(info, made.map(), {}, info.keptBytes() + all->fixedBytes()).has_value());
+
+    // Where the units take too much, it stops on the way and not behind all of them.
+    auto const fresh = openedInfo(made);
+    auto const before = fresh.counters()[dwarf::SectionId::Info];
+    CHECK_FALSE(LineIndex::of(fresh, made.map(), {}, fresh.keptBytes()).has_value());
+    auto const stopped = fresh.counters()[dwarf::SectionId::Info] - before;
+    CHECK(LineIndex::of(fresh, made.map(), {}, 4 * Budget).has_value());
+    CHECK(stopped < (fresh.counters()[dwarf::SectionId::Info] - before - stopped) / 2);
 }

@@ -145,6 +145,8 @@ using Expected = std::map<std::pair<std::string, uint64_t>, std::set<uint64_t>>;
 
 TEST_CASE("SymbolsOracle.placesOfEveryLine")
 {
+    auto lineCount = 0;
+    auto moreCount = 0;
     for (auto const& name: isoline::dwarf::testing::guestNames())
     {
         INFO(name);
@@ -197,8 +199,16 @@ TEST_CASE("SymbolsOracle.placesOfEveryLine")
                     CHECK(map.functionAt(place.offset) == place.function);
                     given.push_back(place.offset);
                 }
-                CHECK(given == wanted);
+                // There may be more of them: where one is not passed on every way over the line. That they
+                // are enough is what PathCover_test.cpp asks.
+                std::ranges::sort(wanted);
+                CHECK(std::ranges::includes(given, wanted));
+                ++lineCount;
+                moreCount += given.size() > wanted.size() ? 1 : 0;
             }
         }
     }
+    // The guests are not optimised for the most part, so that one place a copy is the rule.
+    CHECK(lineCount > 1000);
+    CHECK(moreCount < lineCount / 50);
 }
