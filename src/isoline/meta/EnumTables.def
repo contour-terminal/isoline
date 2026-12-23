@@ -74,6 +74,11 @@ ISOLINE_ENUM_TABLE(cache::StorageLayout, cache::LastStorageDirectory, cache::Sto
 ISOLINE_ENUM_TABLE(cache::EnvelopeFields, cache::LastEnvelopeField, cache::EnvelopeFieldRow::field)
 ISOLINE_LAST_ENUMERATOR(cache::detail::LastDirectoryRefusal, "the DirectoryRefusals tables are source-local, each static_asserting detail::coversEveryRefusal()")
 ISOLINE_LAST_ENUMERATOR(cache::LastObjectError, "indexed by Cache.cpp's source-local ObjectErrorMisses, which static_asserts that its rows cover every enumerator")
+
+// isoline::dwarf
+ISOLINE_ENUM_TABLE(dwarf::ErrorTable, dwarf::LastErrorCode, dwarf::ErrorRow::code)
+ISOLINE_ENUM_TABLE(dwarf::SectionTable, dwarf::LastSectionId, dwarf::SectionRow::section)
+
 // isoline::garbagecollection
 ISOLINE_ENUM_TABLE(garbagecollection::CollectionCauseTable, garbagecollection::LastCollectionCause, garbagecollection::CollectionCauseRow::cause)
 ISOLINE_ENUM_TABLE(garbagecollection::CollectorTable, garbagecollection::LastCollectorKind, garbagecollection::CollectorRow::kind)
