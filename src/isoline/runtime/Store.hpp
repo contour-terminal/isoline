@@ -1550,6 +1550,7 @@ class Store
     friend class InvocationScope;
     friend class ExecutionContextSwitch;
     friend class SharedInvocationScope;
+    friend class StepBudgetScope;
     friend class PollGate;
     friend class execution::TypedLane; // a typed call's entry: the scopes' work, its checks made ahead
 
@@ -2112,6 +2113,35 @@ class SharedInvocationScope
     uint32_t _depth;                     ///< The invocation depth it was opened at.
     std::optional<uint32_t> _outerDepth; ///< The held depth it found, given back when it ends.
     GrowthRecord _outer;                 ///< The record saved when it began holding.
+};
+
+/// Lends the calls made while it lives a step budget of their own, within a call in progress: what a debugger
+/// calls the paused guest under, so that evaluating an expression uses up none of the guest's steps. The
+/// steps taken are put back as it ends. Scopes nest, each lending its own.
+///
+/// Meanwhile Store::used(Limit::Steps) reads as if all of StoreLimits::maxSteps but the budget were taken. It
+/// costs only who opens one: a poll counts as it always does.
+class StepBudgetScope
+{
+  public:
+    /// Lends @p steps, or StoreLimits::maxSteps where that is less. Preconditions (checked): a step budget is
+    /// running (Store::isStepBudgetRunning()), as the next call would begin one of its own otherwise, and it
+    /// is Settled (Store::budgetState()), as in every host call.
+    /// @param store The store; must outlive the scope.
+    /// @param steps The steps the calls may take together.
+    StepBudgetScope(Store& store, uint64_t steps) noexcept;
+
+    /// Puts back the steps taken before. Precondition (checked): the budget is Settled.
+    ~StepBudgetScope();
+
+    StepBudgetScope(StepBudgetScope const&) = delete;
+    StepBudgetScope(StepBudgetScope&&) = delete;
+    StepBudgetScope& operator=(StepBudgetScope const&) = delete;
+    StepBudgetScope& operator=(StepBudgetScope&&) = delete;
+
+  private:
+    Store* _store;
+    uint64_t _taken; ///< The steps the call in progress took before.
 };
 
 /// Who defined a host function (IHostFunction::origin()): whether its locals may hold exceptions no sweep

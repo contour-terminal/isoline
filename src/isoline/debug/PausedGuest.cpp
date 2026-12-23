@@ -315,6 +315,49 @@ std::expected<DebugValue, DebugError> PausedGuest::arrayElement(api::Ref const& 
         .transform_error(debugErrorOf);
 }
 
+std::expected<api::Function, DebugError> PausedGuest::function(uint32_t instance, uint32_t index)
+{
+    return addressOf(settledStore(), instance, &ModuleInstance::functions, index)
+        .transform([&](uint32_t address) {
+            return std::get<api::Function>(
+                _store->entity({}, { .kind = ExternKind::Func, .address = address }));
+        });
+}
+
+std::expected<void, api::CallError> PausedGuest::call(api::Function const& function,
+                                                      std::span<api::Value const> args,
+                                                      std::span<api::Value> results,
+                                                      StepBudget budget)
+{
+    // Every loan ends first, also where no debug code is entered, which the debugger would be told of.
+    ++*_period;
+    _given.clear();
+    auto outcome = [&] {
+        auto const steps = runtime::StepBudgetScope { _store->runtimeStore({}), budget.steps };
+        return _store->callForDebugger({}, function, args, results);
+    }();
+    auto const lend = [&](std::span<api::Value const> values) {
+        for (auto const& value: values)
+            if (isException(value))
+                _given.push_back(std::get<BorrowedException>(lent(value)));
+    };
+    if (outcome)
+        lend(results);
+    else if (auto const* const thrown = std::get_if<api::UncaughtException>(&outcome.error().detail))
+        lend(thrown->payload);
+    return outcome;
+}
+
+std::expected<BorrowedException, DebugError> PausedGuest::borrow(api::Ref const& given) const
+{
+    // Only the last call's, so that a reference kept from an earlier one, whose exception may be gone, is not
+    // taken for whatever has its address now.
+    auto const asked = BorrowedException { currentLoan(), given.address };
+    if (given.kind != runtime::RefKind::Exn || !std::ranges::contains(_given, asked))
+        return std::unexpected { DebugError::Expired };
+    return asked;
+}
+
 runtime::Store& PausedGuest::settledStore()
 {
     auto& store = _store->runtimeStore({});

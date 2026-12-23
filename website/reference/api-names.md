@@ -339,6 +339,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::debug::PausedGuest` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1PausedGuest.html) |
 | `isoline::debug::Resume` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1Resume.html) |
 | `isoline::debug::ResumeKind` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::StepBudget` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1StepBudget.html) |
 | `isoline::debug::StepDecision` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::StepKind` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::StepPoint` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1StepPoint.html) |
