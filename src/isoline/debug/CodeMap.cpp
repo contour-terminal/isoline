@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -147,6 +148,13 @@ OffsetRange CodeMap::bodyAt(uint32_t codeIndex) const noexcept
 std::expected<OffsetRange, BreakpointError> CodeMap::bodyOf(uint32_t function) const noexcept
 {
     return codeIndexOf(function).transform([this](uint32_t codeIndex) { return bodyAt(codeIndex); });
+}
+
+std::expected<std::reference_wrapper<binary::Function const>, BreakpointError> CodeMap::codeOf(
+    uint32_t function) const noexcept
+{
+    return codeIndexOf(function).transform(
+        [this](uint32_t codeIndex) { return std::cref(_module->code[codeIndex]); });
 }
 
 std::optional<uint32_t> CodeMap::functionAt(uint32_t offset) const noexcept
