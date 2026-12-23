@@ -88,7 +88,8 @@ class IDebugHandler
     /// - this thread, and any other while this one waits for it, may read and write @p guest, set and clear
     ///   breakpoints, and request a pause;
     /// - this thread alone may call the guest (PausedGuest::call()), which has a step budget of its own, and
-    ///   use the store itself (PausedGuest::store()), as a host function may.
+    ///   use the store itself (PausedGuest::store()), as a host function may. An api::RootScope around some
+    ///   of the reading is part of the reading: whichever thread reads may open and end one.
     ///
     /// Guest code that runs meanwhile, however the client started it, stops nowhere and is not reported,
     /// whatever breakpoints, throws and traps it meets, and leaves a step in progress and a pause requested
