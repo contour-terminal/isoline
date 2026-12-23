@@ -2,35 +2,52 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "Oracle.hpp"
 #include "ScriptRunner.hpp"
 #include "SpecEngine.hpp"
 #include "StateTrace.hpp"
+#include "StopRelay.hpp"
 #include "WastReader.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/interpreter/Interpreter.hpp>
+#include <isoline/interpreter/Lowering.hpp>
+#include <isoline/interpreter/testing/Lowering.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
+#include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/ExecutionEngine.hpp>
+#include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
+#include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::binary::AbstractHeapType;
 using isoline::runtime::DebugPosition;
@@ -44,15 +61,20 @@ using isoline::runtime::V128;
 using isoline::runtime::Value;
 using isoline::spectest::compareStates;
 using isoline::spectest::IStopObserver;
-using isoline::spectest::readsFrame;
+using isoline::spectest::NewestFramesRead;
 using isoline::spectest::SpecEngine;
+using isoline::spectest::StackReading;
+using isoline::spectest::StackSweep;
 using isoline::spectest::StateParts;
 using isoline::spectest::StateTrace;
+using isoline::spectest::StopRelay;
 using isoline::spectest::StopsPerBlock;
+using isoline::spectest::SweptFramesRead;
 using isoline::spectest::TracedRun;
 using isoline::spectest::TraceFocus;
 using isoline::spectest::TraceOptions;
 using isoline::spectest::Verdict;
+using isoline::spectest::WholeStackFrames;
 
 namespace
 {
@@ -445,28 +467,37 @@ TEST_CASE("StateTrace.readsTheInvocationsBelow")
     CHECK(digestOver(twoFrames()) != digestOver(changed));
 }
 
-TEST_CASE("StateTrace.readsEveryFrameOfADeepStackInTurn")
+TEST_CASE("StateTrace.sweepsADeepStack")
 {
-    for (auto const count:
-         { std::size_t { 1 }, std::size_t { 32 }, std::size_t { 33 }, std::size_t { 1000 } })
+    // A stack that grows by a frame every @p stops stops, then stays as it is for one sweep: every frame is
+    // read at least once after the stack last grew, or while the sweep passed it.
+    for (auto const stops: { 1U, 3U, 50U })
     {
-        CAPTURE(count);
-        auto seen = std::vector<std::size_t>(count);
-        auto most = std::ptrdiff_t { 0 };
-        for (auto const ordinal: std::views::iota(uint64_t { 0 }, uint64_t { 200 }))
-        {
-            auto const reads = [&](std::size_t frame) {
-                return readsFrame(frame, count, ordinal);
-            };
-            auto const frames = std::views::iota(std::size_t { 0 }, count);
-            most = std::max(most, static_cast<std::ptrdiff_t>(std::ranges::count_if(frames, reads)));
-            CHECK(reads(0));
-            CHECK(reads(count - 1));
-            for (auto const frame: frames | std::views::filter(reads))
-                ++seen[frame];
-        }
-        CHECK(most <= 32);
-        CHECK(std::ranges::min(seen) > 0);
+        CAPTURE(stops);
+        constexpr auto Deepest = std::size_t { 600 };
+        auto sweep = StackSweep {};
+        auto swept = std::vector<bool>(Deepest);
+        auto const read = [&](std::size_t count) {
+            sweep.advance(count);
+            auto frames = std::size_t { 0 };
+            for (auto const frame: std::views::iota(std::size_t { 0 }, count))
+                if (sweep.reads(frame, count))
+                {
+                    ++frames;
+                    if (frame >= NewestFramesRead)
+                        swept[count - 1 - frame] = true;
+                }
+            CHECK(frames <= WholeStackFrames);
+            CHECK(sweep.reads(0, count));
+            CHECK(sweep.reads(count - 1, count));
+        };
+        for (auto const count: std::views::iota(std::size_t { 1 }, Deepest + 1))
+            for ([[maybe_unused]] auto const stop: std::views::iota(0U, stops))
+                read(count);
+        for ([[maybe_unused]] auto const stop:
+             std::views::iota(std::size_t { 0 }, 2 * Deepest / SweptFramesRead))
+            read(Deepest);
+        CHECK(std::cmp_equal(std::ranges::count(swept, false), NewestFramesRead));
     }
 }
 
@@ -487,5 +518,320 @@ TEST_CASE("StateTrace.debugCodeShowsTheReferencesStates")
             FAIL("stop " << compared.error().stop << "\n"
                          << compared.error().expected << compared.error().actual);
         CHECK(*compared > 100);
+    }
+}
+
+TEST_CASE("StateTrace.printsBothStatesOfEveryKindOfDifference")
+{
+    // A wrong value of each kind, planted at one stop: found there, and shown.
+    struct Planted
+    {
+        std::string_view expected; ///< What the right state's text has, and the other's lacks.
+        std::string_view actual;   ///< What the wrong one's has.
+        std::function<void(std::vector<FakeFrame>&, uint32_t&)> change;
+    };
+    auto const reference = [](RefKind kind, AbstractHeapType heap, uint32_t address) {
+        return Value { Ref { .kind = kind, .heap = { .kind = heap }, .address = address } };
+    };
+    // The second frame is one of an invocation below.
+    auto const right =
+        std::vector { FakeFrame { .position = { .instance = 11, .codeIndex = 12, .instruction = 13 },
+                                  .locals = { I32 { 0x21 },
+                                              I64 { 0x22 },
+                                              F32 { 0x7FC0'0000 },
+                                              Value { isoline::runtime::F64 { 0x24 } } },
+                                  .operands = { V128 { .lanes = { 0x25, 0x26 } },
+                                                reference(RefKind::Func, AbstractHeapType::Func, 27),
+                                                reference(RefKind::Null, AbstractHeapType::None, 0),
+                                                reference(RefKind::I31, AbstractHeapType::Any, 28) } },
+                      FakeFrame { .position = { .instance = 31, .codeIndex = 32, .instruction = 33 },
+                                  .locals = { I32 { 0x34 } },
+                                  .operands = { I32 { 0x35 } } } };
+    auto const table = std::vector<Planted> {
+        { "depth 2", "depth 3", [](auto&, auto& depth) { ++depth; } },
+        { "instance 11", "instance 9", [](auto& frames, auto&) { frames[0].position.instance = 9; } },
+        { "function 12", "function 9", [](auto& frames, auto&) { frames[0].position.codeIndex = 9; } },
+        { "instruction 13",
+          "instruction 9",
+          [](auto& frames, auto&) { frames[0].position.instruction = 9; } },
+        { "i32:0x21", "i32:0x9", [](auto& frames, auto&) { frames[0].locals[0] = I32 { 9 }; } },
+        { "i64:0x22", "i64:0x9", [](auto& frames, auto&) { frames[0].locals[1] = I64 { 9 }; } },
+        { "f32:0x7fc00000",
+          "f32:0x7fc00001",
+          [](auto& frames, auto&) { frames[0].locals[2] = F32 { 0x7FC0'0001 }; } },
+        { "f64:0x0000000000000024",
+          "f64:0x0000000000000009",
+          [](auto& frames, auto&) { frames[0].locals[3] = isoline::runtime::F64 { 9 }; } },
+        { "v128:0x0000000000000026'0000000000000025",
+          "v128:0x0000000000000009'0000000000000025",
+          [](auto& frames, auto&) { frames[0].operands[0] = V128 { .lanes = { 0x25, 9 } }; } },
+        { "ref.func 27",
+          "ref.func 9",
+          [&](auto& frames, auto&) {
+              frames[0].operands[1] = reference(RefKind::Func, AbstractHeapType::Func, 9);
+          } },
+        { "ref.null",
+          "ref.struct at 8, which is none of the store's",
+          [&](auto& frames, auto&) {
+              frames[0].operands[2] = reference(RefKind::Struct, AbstractHeapType::Any, 8);
+          } },
+        { "ref.i31 28",
+          "ref.i31 9",
+          [&](auto& frames, auto&) {
+              frames[0].operands[3] = reference(RefKind::I31, AbstractHeapType::Any, 9);
+          } },
+        { "i32:0x35", "operands: none", [](auto& frames, auto&) { frames[1].operands.clear(); } },
+        { "instruction 33",
+          "instruction 9",
+          [](auto& frames, auto&) { frames[1].position.instruction = 9; } },
+        { "i32:0x34", "i32:0x9", [](auto& frames, auto&) { frames[1].locals[0] = I32 { 9 }; } },
+        { "i32:0x35", "i32:0x9", [](auto& frames, auto&) { frames[1].operands[0] = I32 { 9 }; } },
+    };
+    constexpr auto Wrong = uint64_t { 5 };
+    auto const running = [&](Planted const* planted) -> TracedRun {
+        return [&, planted](IStopObserver& observer) {
+            auto empty = EmptyStore {};
+            for (auto const stop: std::views::iota(uint64_t { 0 }, uint64_t { 8 }))
+            {
+                auto frames = right;
+                auto depth = uint32_t { 2 };
+                if (planted != nullptr && stop == Wrong)
+                    planted->change(frames, depth);
+                auto const below = FakeInvocation { { frames[1] } };
+                auto const newest = FakeInvocation { { frames[0] } };
+                // Every invocation's first instruction is told of; the even stops are the outer one's.
+                observer.stopped(empty.store, below, 1);
+                observer.stopped(empty.store, newest, depth);
+            }
+        };
+    };
+    for (auto const& planted: table)
+    {
+        CAPTURE(planted.expected, planted.actual);
+        auto const compared = compareStates(running(nullptr), running(&planted), TraceOptions {});
+        REQUIRE_FALSE(compared.has_value());
+        // The outer frame shows first at the stop of its own.
+        CHECK((compared.error().stop == (2 * Wrong) || compared.error().stop == (2 * Wrong) + 1));
+        CHECK(compared.error().expected.contains(planted.expected));
+        CHECK_FALSE(compared.error().actual.contains(planted.expected));
+        CHECK(compared.error().actual.contains(planted.actual));
+        CHECK_FALSE(compared.error().expected.contains(planted.actual));
+    }
+}
+
+namespace
+{
+
+/// A guest whose host functions call it again, on the reference interpreter or on debug code. Its imports are
+/// "host" "pass" and "host" "swallow" of type (i32) -> (i32): each calls the function exported as "inner" of
+/// the instance that called it with its argument, and gives back what that gives. Where the call traps or
+/// throws, "pass" does so too, and "swallow" returns 1000.
+class ReentrantGuest
+{
+  public:
+    /// @param wat The module.
+    /// @param dispatch The dispatch of debug code; none for the reference interpreter.
+    /// @param stops Told of every instruction.
+    ReentrantGuest(std::string_view wat,
+                   std::optional<isoline::interpreter::Dispatch> dispatch,
+                   IStopObserver& stops):
+        _relay { stops, _store }
+    {
+        if (dispatch)
+            _executor = std::make_unique<isoline::interpreter::Interpreter>(
+                *dispatch, isoline::runtime::DebugCode::Emitted);
+        else
+            _executor = std::make_unique<isoline::reference::ReferenceInterpreter>(
+                static_cast<isoline::reference::IInstructionObserver&>(_relay));
+        auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+        REQUIRE(bytes.has_value());
+        auto const module = isoline::validate::ValidatedModule::load(
+            *bytes, isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+        REQUIRE(module.has_value());
+        auto const code =
+            dispatch ? isoline::interpreter::testing::lowered(
+                           *module,
+                           isoline::interpreter::LoweringConfig {
+                               .dispatch = *dispatch, .debugCode = isoline::runtime::DebugCode::Emitted })
+                     : nullptr;
+        auto const imports = std::array { reentering(OnFailure::Pass), reentering(OnFailure::Swallow) };
+        auto const instance = isoline::runtime::instantiate(_store, *_executor, *module, code, imports);
+        REQUIRE(instance.has_value());
+        _instance = *instance;
+    }
+
+    /// Calls the exported function @p name of type (i32) -> (i32).
+    /// @return Its result; "trap" or "exception" where it gives none.
+    std::string call(std::string_view name, uint32_t argument)
+    {
+        auto const arguments = std::array { Value { I32 { argument } } };
+        auto results = std::array<Value, 1> {};
+        auto const called = isoline::runtime::invokeChecked(
+            _store, *_executor, exported(_store, _instance, name), arguments, results);
+        if (called.outcome)
+            return std::to_string(std::get<I32>(results[0]).bits);
+        return std::holds_alternative<isoline::runtime::Thrown>(called.outcome.error()) ? "exception"
+                                                                                        : "trap";
+    }
+
+  private:
+    /// What a host function makes of a call that traps or throws.
+    enum class OnFailure : uint8_t
+    {
+        Pass,
+        Swallow,
+    };
+
+    [[nodiscard]] static isoline::runtime::FuncAddr exported(Store const& store,
+                                                             uint32_t instance,
+                                                             std::string_view name)
+    {
+        for (auto const& [exportName, value]: store.moduleInstance(instance).exports)
+            if (exportName == name)
+                return value.address;
+        throw std::out_of_range { std::string { name } };
+    }
+
+    [[nodiscard]] isoline::runtime::ExternValue reentering(OnFailure onFailure)
+    {
+        auto function = isoline::runtime::makeHostFunction(
+            [onFailure](isoline::runtime::HostContext& context,
+                        std::span<Value const> args,
+                        std::span<Value> results) noexcept -> std::expected<void, isoline::runtime::Abrupt> {
+                auto called = context.invoke(
+                    exported(context.store(), context.callerInstance().value(), "inner"), args, results);
+                if (called || onFailure == OnFailure::Pass)
+                    return called;
+                results[0] = I32 { 1000 };
+                return {};
+            });
+        auto const address =
+            _store.addHostFunction(isoline::binary::FuncType { .params = { isoline::binary::I32 },
+                                                               .results = { isoline::binary::I32 } },
+                                   std::move(function));
+        REQUIRE(address.has_value());
+        return { .kind = isoline::binary::ExternKind::Func, .address = *address };
+    }
+
+    isoline::runtime::HeapMemoryAllocator _allocator;
+    StopRelay _relay;
+    Store _store { isoline::runtime::StoreLimits {},
+                   isoline::runtime::StoreServices { .allocator = _allocator, .debugHook = &_relay } };
+    std::unique_ptr<isoline::runtime::ICodeExecutor> _executor;
+    uint32_t _instance = 0;
+};
+
+/// A module whose exports call a host function in one way each: "only" with the caller the one frame of its
+/// invocation, "below" with another frame and its operands below it, "caught" with that one catching what is
+/// thrown. "inner", which the host functions call, calls the host function again as often as its argument
+/// says, then ends as "ending" was told: it returns (0), traps (1) or throws (2).
+/// @param host $pass or $swallow.
+/// @param way The call, of the argument in local 0.
+[[nodiscard]] std::string reentrantModule(std::string_view host, std::string_view way)
+{
+    return std::format(R"((module
+        (type $t (func (param i32) (result i32)))
+        (import "host" "pass" (func $pass (type $t)))
+        (import "host" "swallow" (func $swallow (type $t)))
+        (tag $e (param i32))
+        (global $ending (mut i32) (i32.const 0))
+        (table funcref (elem {0}))
+        (func (export "ending") (type $t) (global.set $ending (local.get 0)) (i32.const 0))
+        (func (export "inner") (type $t) (local $mark i64)
+            (local.set $mark (i64.const 77))
+            (if (local.get 0)
+                (then (return (i32.add (i32.const 3) (call {0} (i32.sub (local.get 0) (i32.const 1)))))))
+            (if (i32.eq (global.get $ending) (i32.const 1)) (then (unreachable)))
+            (if (i32.eq (global.get $ending) (i32.const 2)) (then (throw $e (i32.const 9))))
+            (i32.const 5))
+        (func $only (export "only") (type $t) (local $mark f64)
+            (nop) (nop) ;; so that no call of a host function has the index of a call of $only
+            (local.set $mark (f64.const 1.5))
+            (i64.const 41)
+            {1}
+            (local.set 0)
+            (drop)
+            (i32.add (local.get 0) (i32.const 1)))
+        (func (export "below") (type $t) (local $mark i64)
+            (local.set $mark (i64.const 88))
+            (i32.add (i32.const 42) (call $only (local.get 0))))
+        (func (export "caught") (type $t)
+            (block $h (result i32)
+                (i32.add (i32.const 43) (try_table (result i32) (catch $e $h) (call $only (local.get 0))))))))",
+                       host,
+                       way);
+}
+
+} // namespace
+
+TEST_CASE("StateTrace.debugCodeShowsTheInvocationsBelow")
+{
+    // Every way the guest reaches a host function that calls it again, with the invocations that wait read at
+    // each stop of the nested ones.
+    for (auto const host: { "$pass", "$swallow" })
+        for (auto const way: { "(call {} (local.get 0))",
+                               "(return_call {} (local.get 0))",
+                               "(return_call_indirect (type $t) (local.get 0) (i32.const 0))",
+                               "(return_call_ref $t (local.get 0) (ref.func {}))" })
+        {
+            auto const module = reentrantModule(host, std::vformat(way, std::make_format_args(host)));
+            auto const running = [&](std::optional<isoline::interpreter::Dispatch> dispatch,
+                                     std::vector<std::string>& outcomes) -> TracedRun {
+                return [&module, &outcomes, dispatch](IStopObserver& stops) {
+                    outcomes.clear();
+                    auto guest = ReentrantGuest { module, dispatch, stops };
+                    for (auto const ending: { 0U, 1U, 2U })
+                    {
+                        guest.call("ending", ending);
+                        for (auto const name: { "only", "below", "caught" })
+                            for (auto const levels: { 0U, 1U, 2U })
+                                outcomes.push_back(guest.call(name, levels));
+                    }
+                };
+            };
+            for (auto const dispatch: isoline::interpreter::availableDispatches())
+            {
+                CAPTURE(host, way, static_cast<int>(dispatch));
+                auto expected = std::vector<std::string> {};
+                auto actual = std::vector<std::string> {};
+                auto const compared = compareStates(
+                    running(std::nullopt, expected), running(dispatch, actual), TraceOptions {});
+                if (!compared)
+                    FAIL("stop " << compared.error().stop << "\n"
+                                 << compared.error().expected << compared.error().actual);
+                CHECK(*compared > 300);
+                CHECK(actual == expected);
+                // A failure passes through the host function or is swallowed there.
+                CHECK(std::ranges::contains(expected, "trap") == (host == std::string_view { "$pass" }));
+            }
+        }
+}
+
+TEST_CASE("StateTrace.debugCodeShowsEveryFrameOfADeepStack")
+{
+    // What StackSweep leaves out of a deep stack is read here: every frame at every stop of a recursion that
+    // goes deep and comes back.
+    constexpr auto Deep = std::string_view { R"((module
+        (func $sum (export "sum") (param i32) (result i64) (local $mine i64)
+            (local.set $mine (i64.extend_i32_u (local.get 0)))
+            (if (result i64) (local.get 0)
+                (then (i64.add (local.get $mine) (call $sum (i32.sub (local.get 0) (i32.const 1)))))
+                (else (i64.const 0)))))
+        (assert_return (invoke "sum" (i32.const 300)) (i64.const 45150)))" };
+    for (auto const dispatch: isoline::interpreter::availableDispatches())
+    {
+        CAPTURE(static_cast<int>(dispatch));
+        auto const debug =
+            SpecEngine { .row = isoline::api::engines::rowOf(isoline::runtime::ExecutionEngine::Interpreter),
+                         .dispatch = dispatch,
+                         .debugCode = isoline::runtime::DebugCode::Emitted };
+        auto const compared =
+            compareStates([&](IStopObserver& stops) { runScript(Deep, SpecEngine {}, stops); },
+                          [&](IStopObserver& stops) { runScript(Deep, debug, stops); },
+                          TraceOptions { .stack = StackReading::Whole });
+        if (!compared)
+            FAIL("stop " << compared.error().stop << "\n"
+                         << compared.error().expected << compared.error().actual);
+        CHECK(*compared > 3000);
     }
 }
