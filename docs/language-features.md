@@ -901,6 +901,7 @@ and one that deletes a registered table's row, which must fail.
 - `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take
 - `debug/PausedGuest.cpp`: `RefusalOf`, one DebugError per runtime::RefError, no row struct; read by the file's debugErrorOf() alone
 - `dwarf/Expression.cpp`: `Convertibles`, a set of Encoding with a sign each, not a table by enumerator: the integer types DW_OP_convert is followed to, read by the file alone
+- `symbols/PathCover.cpp`: `IdleInstructions`, keyed by binary::Opcode, a subset: the instructions that do no work, which a line may have again without being copied, read by the file alone
 - `symbols/detail/Place.cpp`: `MissingTable`, indexed by Missing, which the file asserts; the words for a value that cannot be read, read by the file's textOf() alone
 - `symbols/detail/Type.cpp`: `Encodings`, keyed by dwarf::Encoding, a subset: the TypeKind of a base type, read by the file alone
 - `symbols/detail/Type.cpp`: `Wrappers`, a set of dwarf::Tag, no row struct: the types that only wrap another, which the file looks through
