@@ -17,6 +17,13 @@ int sameName(int value)
 
 } // namespace
 
+/// Nobody calls it: the linker drops its code, and its debug information stays.
+int dropped(int value)
+{
+    int const never = value * 2;
+    return never;
+}
+
 int otherSource(int value)
 {
     // shows: value = 5

@@ -83,14 +83,15 @@ template <typename T>
 }
 
 /// `pair` lies in pieces: each member has a place of its own, and at the first stop one has none yet.
+///
+/// At the second stop clang's debug information still names the Wasm locals of `left` and `right`, though
+/// `pair` has overwritten both: a reader shows 6 and 10, and cannot know better.
 [[gnu::noinline]] int pieces(int left, int right)
 {
     // shows at pieces: left = 1
     // shows at pieces: right = 2
     // shows at pieces: pair = { first = 6, second = not available }
     // shows at pieces-changed: pair = { first = 16, second = 10 }
-    // At the second stop clang's debug information still names the Wasm locals of `left` and `right`, though
-    // `pair` has overwritten both: a reader shows 6 and 10, and cannot know better.
     Pair pair { left + source, right * source };
     sink = pair.first; // stop: pieces
     pair.first += pair.second;
@@ -120,6 +121,25 @@ template <typename T>
     return wide + narrow; // stop: templates
 }
 
+/// A line with two calls of one inlined function: two copies, both with this line as their caller's.
+[[gnu::noinline]] int twoCalls(int value)
+{
+    // shows: value = 2
+    int const both = innermost(value) + innermost(value + 10); // calls: innermost
+    sink = both;                                               // stop: two-calls
+    return both;
+}
+
+/// `fixed` has no place: the debug information holds its value.
+[[gnu::noinline]] int constant(int value)
+{
+    // shows: value = 4
+    // shows: fixed = 12
+    int const fixed = 12;
+    sink = value * fixed; // stop: constant
+    return sink + fixed;
+}
+
 /// Nobody calls it: the linker drops its code, its ranges and its locations, and their entries stay.
 [[gnu::noinline]] int dropped(int value)
 {
@@ -141,6 +161,10 @@ extern "C" __attribute__((export_name("run"))) int run()
         return -4;
     if (templates(2) != (10LL << 32) + 10)
         return -5;
+    if (twoCalls(2) != 44)
+        return -6;
+    if (constant(4) != 60)
+        return -7;
     sink = 1; // stop: run
     return 1;
 }

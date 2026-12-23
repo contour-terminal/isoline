@@ -18,16 +18,20 @@
 #   shows: NAME = VALUE the variable NAME of this block (or a global, outside of all functions) has this value. It
 #                       holds at every stop in the block below the variable's declaration, and in the functions called
 #                       from there. Where a stop is met several times, it is the value at the first. The comment
-#                       stands above the declaration; an argument's stands first in its function. It goes on over
-#                       the next lines until code or another such comment; a line break is one space.
+#                       stands above the declaration; an argument's stands first in its function. It names one
+#                       variable and goes on over the next lines until code or another such comment; a line
+#                       break is one space. Prose has no place there: the script's self-test refuses it.
 #   shows at STOP: NAME = VALUE
 #                       the same, but at the stop STOP only.
 #   calls: NAME         The line at which the caller of the inlined function NAME stands while NAME is at a stop.
 #
-# A line may have code at several addresses; at its lowest in each function or inlined copy the values are as stated.
+# A line may have code at several addresses, in several instances of a template or inlined copies of a function. The
+# values are as stated at the first hit alone: at the lowest address of the copy that runs first.
 #
 # VALUE is the text a debugger shows, then, optionally, `{ CHILD = VALUE, … }` with children in their order; children
-# without a stated value (a pointer to the virtual functions, the raw view) are not in the list. In a text,
+# without a stated value (a pointer to the virtual functions, the raw view) are not in the list. A text is one of
+#   a number, `true`, `false`, `null`, `empty`; a number and its character, 65 'A'; a string, "text", with C's escapes;
+#   `size N`; enumerators, Read | Execute; `error TEXT`; or a list in parentheses, (1, 2.5, "z"). In it,
 #   &NAME               is the address of the variable or the function NAME,
 #   *                   as a child's name is what a pointer points to, and
 #   not available       says that the optimiser left the variable no place there.
@@ -39,4 +43,4 @@ shapes-o0-v4      | shapes.cpp     | -O0 -gdwarf-4
 shapes-o0-v5      | shapes.cpp     | -O0 -gdwarf-5
 inlined-o2-v5     | inlined.cpp    | -O2 -gdwarf-5
 linked-o0-v5      | linked.cpp linked-other.cpp | -O0 -gdwarf-5
-containers-o0-v4  | containers.cpp | -O0 -gdwarf-4 | without names
+containers-o0-v4  | containers.cpp | -O0 -gdwarf-4 | without names, without operators

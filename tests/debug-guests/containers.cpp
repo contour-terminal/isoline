@@ -436,11 +436,14 @@ int growing()
     // The storage is full: this one moves the others to a new place.
     std::vector<int> numbers { 1, 2 };
     numbers.push_back(3); // stop: push-back-grows
+    // shows at insert: names = size 0
+    std::map<int, std::string> names;
+    names.insert({ 1, "one" }); // stop: insert
     // shows: last = 3
     int const last = numbers.back();
 
     EXPECT(tracked.size() == 2 && tracked[0].id == 101 && tracked[1].id == 102); // stop: grown
-    EXPECT(numbers.size() == 3 && last == 3);
+    EXPECT(numbers.size() == 3 && last == 3 && names.begin()->second == "one");
     return 0;
 }
 
@@ -460,6 +463,13 @@ int nested(std::vector<Item> const& items)
 }
 
 } // namespace
+
+/// Nobody calls it: the linker drops its code, and its debug information stays.
+int dropped(std::vector<int> const& values)
+{
+    int const never = values.front();
+    return never;
+}
 
 /// returns: 63
 extern "C" __attribute__((export_name("run"))) int run()

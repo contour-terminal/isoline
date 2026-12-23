@@ -71,6 +71,15 @@ struct Point: Named, Colored
 // shows: count = 2
 int Point::count = 2;
 
+/// A function in a namespace that has a name.
+int weighted(Point const& point, int weight)
+{
+    // shows: weight = 4
+    // shows: product = 40
+    int const product = point.x * weight;
+    return product; // stop: namespace-function
+}
+
 } // namespace geometry
 
 using geometry::Access;
@@ -141,7 +150,8 @@ using Operation = int (*)(int, int);
 
 int add(int left, int right)
 {
-    // shows: left = 2, right = 3
+    // shows: left = 2
+    // shows: right = 3
     return left + right; // stop: callback
 }
 
@@ -172,6 +182,15 @@ int sumOf(Triple triple, int factor)
     return sum * factor; // stop: by-value
 }
 
+/// A structure returned by value: the caller passes the address at which it is to lie.
+Triple tripleFrom(int first)
+{
+    // shows: first = 1
+    // shows: made = { first = 1, second = 20, third = 300 }
+    Triple const made { first, first * 20, first * 300 };
+    return made; // stop: returned-by-value
+}
+
 /// A constructor with a body, and a function in one line.
 struct Built
 {
@@ -192,7 +211,7 @@ struct Built
 int calls()
 {
     // shows: triple = { first = 1, second = 20, third = 300 }
-    Triple triple { 1, 20, 300 };
+    Triple triple = tripleFrom(1);
     // shows: built = { first = 6, second = 12 }
     Built built { 6 };
 
@@ -226,6 +245,7 @@ int structures()
     EXPECT(point.id == 5 && point.color == Color::Blue); // stop: structures
     EXPECT(point.x == 10 && point.y == 2.5);
     EXPECT(Point::count == 2 && point.length(3) == 65 && point.length() == 10);
+    EXPECT(geometry::weighted(point, 4) == 40);
     EXPECT(animal.legs == 4 && animal.noise() == 1106);
     EXPECT(tagged.first == 1 && tagged.second == 2 && tagged.tag == 1);
     EXPECT(number.bits == 1065353216 && number.bytes[2] == 128 && number.bytes[3] == '?');
@@ -327,6 +347,13 @@ Point globalPoint { 9, Color::Green, 8, 0.25 };
 Point* globalPointer = &globalPoint;
 // shows: globalOperation = &add
 Operation globalOperation = &add;
+
+/// Nobody calls it: the linker drops its code, and its debug information stays.
+int dropped(Point const& point)
+{
+    int const never = point.x * 2;
+    return never;
+}
 
 /// returns: 42
 extern "C" __attribute__((export_name("run"))) int run()

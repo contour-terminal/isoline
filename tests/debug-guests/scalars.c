@@ -37,6 +37,8 @@ struct Node
 
 // shows: globalCounter = 41
 int globalCounter = 41;
+// shows: globalAdded = 5
+int globalAdded = 5;
 // shows: globalWide = 18446744073709551615
 static uint64_t globalWide = UINT64_MAX;
 // shows: globalText = "wasm"
@@ -192,10 +194,59 @@ static int summed(int count)
     return sum;
 }
 
+/* Three members: too many for one Wasm value, so that a caller passes the address of a copy. */
+struct Triple
+{
+    int first;
+    int second;
+    int third;
+};
+
+/* An argument passed by value whose Wasm local holds its address, and not its value. */
+static int sumOf(struct Triple triple, int factor)
+{
+    // shows: triple = { first = 1, second = 20, third = 300 }
+    // shows: factor = 2
+    // shows: sum = 321
+    int sum = triple.first + triple.second + triple.third;
+    return sum * factor; // stop: by-value
+}
+
+/* A structure returned by value: the caller passes the address at which it is to lie. */
+static struct Triple tripleFrom(int first)
+{
+    // shows: first = 1
+    // shows: made = { first = 1, second = 20, third = 300 }
+    struct Triple made = { first, first * 20, first * 300 };
+    return made; // stop: returned-by-value
+}
+
+static int structures(void)
+{
+    // shows: returned = { first = 1, second = 20, third = 300 }
+    struct Triple returned = tripleFrom(1);
+
+    EXPECT(sumOf(returned, 2) == 642); // stop: structures
+    return 0;
+}
+
+/* What a debugger may change here: adding N to the local, to the member behind the pointer or to globalAdded
+ * makes run() return N more. */
+static int changeable(struct Node* node)
+{
+    // shows: node = &added { * = { value = 4, next = null } }
+    // shows: local = 3
+    int local = 3;
+    return local + node->value + globalAdded; // stop: changeable
+}
+
 /* Arguments of every value type of WebAssembly. */
 static double mixed(int a, long long b, float c, double d)
 {
-    // shows: a = 1, b = 2, c = 3.5, d = 4.25
+    // shows: a = 1
+    // shows: b = 2
+    // shows: c = 3.5
+    // shows: d = 4.25
     // shows: total = 10.75
     double total = a + b + c + d;
     return total; // stop: mixed
@@ -219,12 +270,16 @@ __attribute__((export_name("run"))) int run(void)
         failure = pointers();
     if (failure == 0)
         failure = shadowed(1);
+    if (failure == 0)
+        failure = structures();
     if (failure != 0)
         return failure;
     EXPECT(globalWide + 1 == 0 && globalText[3] == 'm');
     EXPECT(globalHead.next->value == 2 && globalTail.next == NULL && globalGrid[1][2] == 6);
     EXPECT(mixed(1, 2, 3.5F, 4.25) == 10.75);
+    // shows: added = { value = 4, next = null }
+    struct Node added = { 4, NULL };
     // shows: total = 77
-    int total = globalCounter + counted() + summed(3) + 19;
+    int total = globalCounter + counted() + summed(3) + changeable(&added) + 7;
     return total; // stop: run
 }

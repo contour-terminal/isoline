@@ -20,18 +20,19 @@ The record is one JSON object, a row a line:
   tool       what --version of the llvm-dwarfdump says
   units      {offset, version, addressSize, entries}; entries does not count the null ones
   lines      a line table each: {offset, version, files, rows}. files has [number, path] as the table numbers them,
-             the directory joined and `.` left out;
-             a row is [address, file, line, column, flags], flags being LLVM's words, in the order of the table's
-             program; LLVM leaves out the rows of code the linker dropped
+             the directory joined and `.` left out. A row is [address, file, line, column, flags], in the order of
+             the table's program; flags has a letter for each that is set: s is_stmt, b basic_block, p prologue_end,
+             x epilogue_begin, e end_sequence. LLVM leaves out the rows of code the linker dropped
   functions  a DW_TAG_subprogram with code each: {offset, name, ranges}, ranges being [begin, end) pairs. One the
              linker dropped has "dropped": true and no ranges.
   inlined    a DW_TAG_inlined_subroutine each: {offset, name, caller, ranges, callFile, callLine, callColumn};
              caller is the offset of the entry it was inlined into
   variables  a variable or an argument each, but those of declarations and of abstract functions:
-             {offset, kind, function, name, type, location}. function is the offset of the innermost function or
-             inlined call around it, or null. location is null where it has none; {bytes, text} for an expression, in
-             hexadecimal and as LLVM writes it; a list of [begin, end, bytes, text] for a location list, dropped
-             ranges left out; or {constant: text}.
+             {offset, kind, function, name, location}. kind is variable or argument. function is the offset of the
+             innermost function or inlined call around it, or null. location is null where it has none; {bytes, text}
+             for an expression, in hexadecimal and as LLVM writes it; a list of [begin, end, bytes, text] for a
+             location list, dropped ranges left out; or {constant: text}. A guest `without operators` has no text in
+             either.
 Addresses count from the start of the code section's contents, as DWARF has them. llvm-dwarfdump writes an
 expression as text only, so its bytes are encoded here from that text, and are then found in the guest's section
 where LLVM says that they are; a mismatch fails.
@@ -58,8 +59,8 @@ CXX_RUNTIME = ROOT / "benchmarks" / "shim" / "cxx-runtime.c"
 
 # What CTest takes for a skipped test (SKIP_RETURN_CODE).
 SKIP_STATUS = 77
-# The committed modules together stay below this.
-MAX_TOTAL_BYTES = 2_000_000
+# The committed files of a kind together stay below this many bytes, by the ends of their names.
+MAX_TOTAL_BYTES = {".wasm": 2_000_000, ".dwarfdump.json": 1_000_000}
 
 # The host whose SDK the committed guests are built with, as tools.lock names it.
 BUILD_PLATFORM = "x86_64-linux"
@@ -76,9 +77,11 @@ WARNINGS = ["-Wall", "-Wextra", "-Werror"]
 # (but for compiler-rt, whose path the driver tells). Copies without debug information are linked.
 SYSROOT_LIBRARIES = ["crt1-reactor.o", "noeh/libc++.a", "noeh/libc++abi.a", "libc.a"]
 
-# The options a row of guests.txt may have after its flags.
+# The options a row of guests.txt may have after its flags: a module without its name section, and a record with an
+# expression's bytes but not its text.
 WITHOUT_NAMES = "without names"
-OPTIONS = {WITHOUT_NAMES}
+WITHOUT_OPERATORS = "without operators"
+OPTIONS = {WITHOUT_NAMES, WITHOUT_OPERATORS}
 
 
 class GuestError(Exception):
@@ -124,12 +127,13 @@ def parseGuests(text):
 
 
 def run(command, cwd=None):
-    """The standard output of @p command, which must succeed. Its PATH is its own directory alone: clang's driver runs
+    """The standard output of @p command, which must succeed and have nothing to say on the standard error: a warning
+    may tell that llvm-dwarfdump left something out. Its PATH is its own directory alone: clang's driver runs
     helpers it finds there, a wasm-opt among them."""
     environment = {"PATH": str(pathlib.Path(command[0]).parent), "LC_ALL": "C"}
     done = subprocess.run([str(part) for part in command], cwd=cwd, env=environment, check=False,
                           capture_output=True, encoding="utf-8")
-    if done.returncode != 0:
+    if done.returncode != 0 or done.stderr:
         raise GuestError(f"{pathlib.Path(command[0]).name} failed ({done.returncode}):\n{done.stderr.strip()}")
     return done.stdout
 
@@ -243,6 +247,10 @@ def uleb(value):
         encoded.append(byte | (0x80 if value else 0))
         if not value:
             return bytes(encoded)
+
+
+# The most bytes a number of 64 bits takes.
+MAX_ULEB = 10
 
 
 def sleb(value):
@@ -382,13 +390,16 @@ def parseInfo(text):
     return units, ends
 
 
+# What a record calls the entries it has among its variables.
+VARIABLE_KINDS = {"DW_TAG_variable": "variable", "DW_TAG_formal_parameter": "argument"}
 ORIGINS = ("DW_AT_abstract_origin", "DW_AT_specification")
 
 
 class Recorder:
     """Makes the record of a module out of what llvm-dwarfdump says about it."""
 
-    def __init__(self, module, info, lines):
+    def __init__(self, module, info, lines, options=()):
+        self.withOperators = WITHOUT_OPERATORS not in options
         self.sections = sectionsOf(module)
         self.units, self.ends = parseInfo(info)
         self.lines = lines
@@ -418,13 +429,14 @@ class Recorder:
         return [[begin, end] for begin, end in ranges if not unit.isDead(begin) and begin != end]
 
     def expression(self, unit, text, section, begin, end, prefix):
-        """The bytes of the expression @p text, found behind @p prefix(length) between @p begin and @p end of
-        @p section, and the offset after them."""
+        """The bytes of the expression @p text, found behind @p prefix(length), beginning between @p begin and
+        @p end of @p section, and the offset after them."""
         encoded = encodeExpression(text, unit.addressSize)
-        found = self.sections[section].find(prefix(len(encoded)) + encoded, begin, end)
+        whole = prefix(len(encoded)) + encoded
+        found = self.sections[section].find(whole, begin, end + len(whole))
         if found < 0:
             raise GuestError(f"{section}: no bytes of '{text}' from 0x{begin:x} on")
-        return encoded.hex(), found + len(prefix(len(encoded))) + len(encoded)
+        return encoded.hex(), found + len(whole)
 
     def locationOf(self, unit, entry):
         """What the record says of @p entry's place."""
@@ -434,18 +446,22 @@ class Recorder:
             return None if constant is None else {"constant": constant}
         if "\n" not in text:
             encoded, _ = self.expression(unit, text, ".debug_info", entry.offset, self.ends[entry.offset], uleb)
-            return {"bytes": encoded, "text": text}
+            return {"bytes": encoded, **({"text": text} if self.withOperators else {})}
         if unit.version >= 5:
             section, prefix = ".debug_loclists", uleb
+            # A base address entry (its kind and an address or an index) and the kind and two numbers of the next.
+            header = (1 + MAX_ULEB) + (1 + 2 * MAX_ULEB)
         else:
             section, prefix = ".debug_loc", lambda length: length.to_bytes(2, "little")
+            # A base address entry and the two addresses of the next.
+            header = 4 * unit.addressSize
         offset = int(LIST_OFFSET.search(text)[1], 16)
         rows = []
         for match in LOCATION_RANGE.finditer(text):
             begin, end = int(match[1], 16), int(match[2], 16)
-            encoded, offset = self.expression(unit, match[3], section, offset, None, prefix)
+            encoded, offset = self.expression(unit, match[3], section, offset, offset + header, prefix)
             if not unit.isDead(begin):
-                rows.append([begin, end, encoded, match[3]])
+                rows.append([begin, end, encoded, *([match[3]] if self.withOperators else [])])
         return rows
 
     @staticmethod
@@ -477,17 +493,15 @@ class Recorder:
     def variables(self, unit):
         """The rows of `variables`."""
         for entry in unit.entries:
-            if entry.tag not in ("DW_TAG_variable", "DW_TAG_formal_parameter"):
+            if entry.tag not in VARIABLE_KINDS:
                 continue
             if entry.parent.tag == "DW_TAG_subroutine_type" or "DW_AT_declaration" in entry.attributes:
                 continue
             function = self.functionAround(entry)
             if function is not None and self.rangesOf(unit, function) is None:
                 continue
-            typeText = self.inherited(entry, "DW_AT_type")
-            yield {"offset": entry.offset, "kind": entry.tag.removeprefix("DW_TAG_"),
+            yield {"offset": entry.offset, "kind": VARIABLE_KINDS[entry.tag],
                    "function": function.offset if function else None, "name": self.inherited(entry, "DW_AT_name"),
-                   "type": REFERENCE.match(typeText)[2] if typeText else None,
                    "location": self.locationOf(unit, entry)}
 
     def record(self, tool):
@@ -503,6 +517,9 @@ class Recorder:
                                  ("variables", self.variables))},
         }
 
+
+# The letter a record has for each of the words llvm-dwarfdump writes for a row's flags.
+LINE_FLAGS = {"is_stmt": "s", "basic_block": "b", "prologue_end": "p", "epilogue_begin": "x", "end_sequence": "e"}
 
 LINE_ROW = re.compile(r"^0x([0-9a-f]+) +(\d+) +(\d+) +(\d+) +\d+ +\d+ +\d+ *(.*?) *$")
 
@@ -527,7 +544,8 @@ def parseLines(text, directories):
             path = tables[-1]["files"][-1]
             path[1] = joined(includes[0], includes[int(match[1])], path[1])
         elif match := LINE_ROW.match(line):
-            tables[-1]["rows"].append([int(match[1], 16), int(match[4]), int(match[2]), int(match[3]), match[5]])
+            flags = "".join(LINE_FLAGS[word] for word in match[5].split())
+            tables[-1]["rows"].append([int(match[1], 16), int(match[4]), int(match[2]), int(match[3]), flags])
     return tables
 
 
@@ -541,25 +559,24 @@ def writeRecord(record):
     def rowOf(value):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
-    def listOf(rows, indent):
-        separator = ",\n" + indent
-        return f"[\n{indent}{separator.join(rows)}\n{indent[:-1]}]" if rows else "[]"
+    def listOf(rows):
+        return "[\n" + ",\n".join(rows) + "\n]" if rows else "[]"
 
     fields = []
     for key, value in record.items():
         if key == "lines":
             tables = []
             for table in value:
-                inner = ",".join(f'"{name}":' + (listOf([rowOf(row) for row in part], "   ")
+                inner = ",".join(f'"{name}":' + (listOf([rowOf(row) for row in part])
                                                  if isinstance(part, list) else rowOf(part))
                                  for name, part in table.items())
                 tables.append("{" + inner + "}")
-            fields.append(f'"{key}":{listOf(tables, "  ")}')
+            fields.append(f'"{key}":{listOf(tables)}')
         elif isinstance(value, list):
-            fields.append(f'"{key}":{listOf([rowOf(row) for row in value], "  ")}')
+            fields.append(f'"{key}":{listOf([rowOf(row) for row in value])}')
         else:
             fields.append(f'"{key}":{rowOf(value)}')
-    return "{\n " + ",\n ".join(fields) + "\n}\n"
+    return "{\n" + ",\n".join(fields) + "\n}\n"
 
 
 def foreignPath(data, paths=()):
@@ -572,7 +589,7 @@ def recordOf(toolchain, guest, module):
     dwarfdump = toolchain.tool("llvm-dwarfdump")
     version = re.search(r"LLVM version \S+", run([dwarfdump, "--version"]))[0]
     recorder = Recorder(module.read_bytes(), run([dwarfdump, "--debug-info", module]),
-                        run([dwarfdump, "--debug-line", module]))
+                        run([dwarfdump, "--debug-line", module]), guest.options)
     if IMPORT_SECTION in recorder.sections:
         raise GuestError(f"{module.name} imports something; a guest imports nothing")
     if len(recorder.units) != len(guest.sources):
@@ -614,15 +631,20 @@ def buildAll(clang, directory, scratch):
             files[f"{guest.name}.dwarfdump.json"] = recordOf(toolchain, guest, module).encode("utf-8")
         except GuestError as error:
             raise GuestError(f"{guest.name}: {error}") from error
-    total = totalOfModules(files)
-    if total >= MAX_TOTAL_BYTES:
-        raise GuestError(f"the guests are {total} bytes, and must stay below {MAX_TOTAL_BYTES}")
+    checkSizes(files)
     return files
 
 
-def totalOfModules(files):
-    """The bytes of all modules of @p files."""
-    return sum(len(data) for name, data in files.items() if name.endswith(".wasm"))
+def totalOf(files, suffix):
+    """The bytes of all files of @p files whose names end in @p suffix."""
+    return sum(len(data) for name, data in files.items() if name.endswith(suffix))
+
+
+def checkSizes(files):
+    """Refuses @p files that are too large to commit."""
+    for suffix, limit in MAX_TOTAL_BYTES.items():
+        if (total := totalOf(files, suffix)) >= limit:
+            raise GuestError(f"the {suffix} files are {total} bytes, and must stay below {limit}")
 
 
 def generatedNames(directory):
@@ -679,7 +701,8 @@ def main():
             (directory / name).unlink()
         for name, data in files.items():
             (directory / name).write_bytes(data)
-    print(f"{len(files) // 2} guests, {totalOfModules(files)} bytes of modules")
+    print(f"{len(files) // 2} guests, {totalOf(files, '.wasm')} bytes of modules, "
+          f"{totalOf(files, '.dwarfdump.json')} of records")
     return 0
 
 

@@ -187,12 +187,24 @@ class Recording(unittest.TestCase):
 
     def test_variables(self):
         self.assertEqual(self.record["variables"], [
-            {"offset": 14, "kind": "formal_parameter", "function": 10, "name": "argument",
-             "type": "char const (&)[4]", "location": {"bytes": "910c", "text": "DW_OP_fbreg +12"}},
-            {"offset": 21, "kind": "variable", "function": 10, "name": "listed", "type": None,
+            {"offset": 14, "kind": "argument", "function": 10, "name": "argument",
+             "location": {"bytes": "910c", "text": "DW_OP_fbreg +12"}},
+            {"offset": 21, "kind": "variable", "function": 10, "name": "listed",
              "location": [[16, 24, "ed00019f", "DW_OP_WASM_location 0x0 0x1, DW_OP_stack_value"]]},
-            {"offset": 44, "kind": "variable", "function": None, "name": "constant", "type": None,
+            {"offset": 44, "kind": "variable", "function": None, "name": "constant",
              "location": {"constant": "7"}}])
+
+    def test_withoutOperatorsTheBytesAreLeft(self):
+        record = builder.Recorder(module(), INFO, LINES, {builder.WITHOUT_OPERATORS}).record("LLVM")
+        self.assertEqual([row["location"] for row in record["variables"]],
+                         [{"bytes": "910c"}, [[16, 24, "ed00019f"]], {"constant": "7"}])
+
+    def test_bytesOfALaterListAreNotTaken(self):
+        far = module().replace(bytes.fromhex("0400ed00019f"), bytes(40) + bytes.fromhex("0400ed00019f"))
+        size = far.index(b".debug_loc") - 2  # The section's size, one byte, grows with it.
+        far = far[:size] + bytes([far[size] + 40]) + far[size + 1:]
+        with self.assertRaisesRegex(builder.GuestError, r"\.debug_loc: no bytes of 'DW_OP_WASM_location"):
+            builder.Recorder(far, INFO, LINES).record("LLVM")
 
     def test_bytesThatAreNotInTheSectionFail(self):
         with self.assertRaisesRegex(builder.GuestError, r"\.debug_info: no bytes of 'DW_OP_fbreg \+12'"):
@@ -202,12 +214,12 @@ class Recording(unittest.TestCase):
         self.assertEqual(self.record["lines"], [
             {"offset": 0, "version": 4,
              "files": [[1, "/guest/a.c"], [2, "/guest/include/b.h"], [3, "/sdk/include/c.h"]],
-             "rows": [[16, 1, 3, 5, "is_stmt prologue_end"], [24, 2, 4, 0, ""], [32, 2, 4, 0, "is_stmt end_sequence"]]}])
+             "rows": [[16, 1, 3, 5, "sp"], [24, 2, 4, 0, ""], [32, 2, 4, 0, "se"]]}])
 
     def test_theWrittenRecordReadsBackAndHasARowALine(self):
         text = builder.writeRecord(self.record)
         self.assertEqual(json.loads(text), self.record)
-        self.assertIn('\n  {"offset":28,"name":"gone","dropped":true}\n', text)
+        self.assertIn('\n{"offset":28,"name":"gone","dropped":true}\n', text)
 
 
 class Promises(unittest.TestCase):
@@ -223,6 +235,15 @@ class Promises(unittest.TestCase):
             tool.write_text('#!/bin/sh\necho "$PATH"\n', encoding="utf-8")
             tool.chmod(0o755)
             self.assertEqual(builder.run([tool]), f"{name}\n")
+            tool.write_text("#!/bin/sh\necho careful >&2\n", encoding="utf-8")
+            with self.assertRaisesRegex(builder.GuestError, "careful"):
+                builder.run([tool])
+
+    def test_eachKindOfFileHasABound(self):
+        builder.checkSizes({"a.wasm": bytes(10), "a.dwarfdump.json": bytes(10)})
+        for suffix, limit in builder.MAX_TOTAL_BYTES.items():
+            with self.assertRaisesRegex(builder.GuestError, f"the {re.escape(suffix)} files are {limit} bytes"):
+                builder.checkSizes({f"a{suffix}": bytes(limit - 1), f"b{suffix}": bytes(1)})
 
     def test_aHostWithoutANameIsNotTheBuildPlatform(self):
         class Host:
@@ -251,7 +272,187 @@ class Differences(unittest.TestCase):
 
 
 STOP = re.compile(r"// stop: (\S+)$")
-SHOWS = re.compile(r"// shows(?: at (\S+))?: (\w+) = (.*)$")
+SHOWS = re.compile(r"^\s*// shows(?: at (\S+))?: (\w+) = (.*)$")
+COMMENT = re.compile(r"^\s*// (.*)$")
+KEYWORD = re.compile(r"^(stop|shows|calls|returns)\b.*?: ")
+
+# The texts guests.txt allows for a value.
+CHARACTER = r"'(?:[^'\\]|\\.[0-9a-f]*)'"
+NUMBER = r"-?(?:0x[0-9a-f]+|inf|\d+(?:\.\d+)?(?:e[+-]\d+)?)"
+STRING = r'"(?:[^"\\]|\\.)*"'
+NAME = r"[A-Za-z_]\w*"
+TEXT = re.compile(rf"not available|size \d+|&{NAME}|{NUMBER}(?: {CHARACTER})?|{STRING}|{NAME}(?: \| {NAME})*")
+CHILD = re.compile(rf"\*|\[(?:\d+|{STRING})\]|\(anonymous (?:union|struct)\)|{NAME}(?:::{NAME})*")
+
+
+# The head of a function: a name with arguments that no statement ends, and no statement itself.
+FUNCTION = re.compile(r"^(?! *(?:if|for|while|return|//|#)\b)(?! *//)[^=;]*?(\w+)\([^;]*$")
+
+
+class GrammarError(Exception):
+    """A comment that is not as guests.txt says."""
+
+
+class Shown:
+    """A value of a `shows:` comment: its text, or None, and its children, (name, value) each."""
+
+    def __init__(self, text, children):
+        self.text = text
+        self.children = children
+
+
+class ValueParser:
+    """Reads the value of a `shows:` comment by the grammar of guests.txt."""
+
+    def __init__(self, text):
+        self.text = text
+        self.offset = 0
+
+    def parse(self):
+        """The value, which must be all of the text."""
+        value = self.value()
+        if self.offset != len(self.text):
+            raise GrammarError(f"left over: '{self.text[self.offset:]}'")
+        return value
+
+    def takes(self, literal):
+        """Whether @p literal comes next, which is then read."""
+        found = self.text.startswith(literal, self.offset)
+        self.offset += len(literal) if found else 0
+        return found
+
+    def match(self, pattern, what):
+        """What @p pattern matches next."""
+        if not (match := pattern.match(self.text, self.offset)):
+            raise GrammarError(f"expected {what} at '{self.text[self.offset:]}'")
+        self.offset = match.end()
+        return match[0]
+
+    def value(self):
+        """A text, children in braces, or both."""
+        if self.takes("{ "):
+            return Shown(None, self.children())
+        text = self.shownText()
+        return Shown(text, self.children() if self.takes(" { ") else [])
+
+    def shownText(self):
+        """A text without children: a list in parentheses, an error, or one of TEXT."""
+        start = self.offset
+        if self.takes("("):
+            while not self.takes(")"):
+                self.shownText()
+                if not self.takes(", ") and self.text[self.offset:self.offset + 1] != ")":
+                    raise GrammarError(f"expected ', ' or ')' at '{self.text[self.offset:]}'")
+        else:
+            self.takes("error ")
+            self.match(TEXT, "a text")
+        return self.text[start:self.offset]
+
+    def children(self):
+        """The children up to the closing brace."""
+        children = []
+        while True:
+            name = self.match(CHILD, "a child's name")
+            if not self.takes(" = "):
+                raise GrammarError(f"expected ' = ' at '{self.text[self.offset:]}'")
+            children.append((name, self.value()))
+            if self.takes(" }"):
+                return children
+            if not self.takes(", "):
+                raise GrammarError(f"expected ', ' or ' }}' at '{self.text[self.offset:]}'")
+
+
+class ShowsComment:
+    """A `shows:` comment: the stop it is for, or None, the variable, its value, the source's function around it, or
+    None, and the stops below it in its block."""
+
+    def __init__(self, stop, name, value, function, stops):
+        self.stop = stop
+        self.name = name
+        self.value = ValueParser(value).parse()
+        self.function = function
+        self.stops = stops
+
+
+def showsOf(lines):
+    """The `shows:` comments of a source's @p lines."""
+    shown = []
+    code = [re.sub(r"//.*|/\*.*?\*/|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'", "", line) for line in lines]
+    for number, line in enumerate(lines):
+        if not (match := SHOWS.match(line)):
+            if re.search(r"// shows\b", line) and "`" not in line:
+                raise GrammarError(f"not a comment of its own, or no NAME = VALUE: '{line.strip()}'")
+            continue
+        value = match[3]
+        for following in lines[number + 1:]:
+            if not (comment := COMMENT.match(following)) or KEYWORD.match(comment[1]):
+                break
+            value += " " + comment[1]
+        depth, stops = 0, []
+        for below, text in zip(lines[number:], code[number:]):
+            if found := STOP.search(below):
+                stops.append(found[1])
+            depth += text.count("{") - text.count("}")
+            if depth < 0:
+                break
+        # The function: the nearest line above that is the head of one, without its attributes.
+        heads = (re.sub(r"__attribute__\(\(.*?\)\)\)?|\[\[.*?\]\]", "", above) for above in reversed(lines[:number]))
+        function = next((found[1] for head in heads if (found := FUNCTION.match(head))), None)
+        isGlobal = not line.startswith(" ")
+        shown.append(ShowsComment(match[1], match[2], value, None if isGlobal else function, stops))
+    return shown
+
+
+class Grammar(unittest.TestCase):
+    def test_valuesHaveATextAndChildren(self):
+        text = 'size 2 { ["a b"] = &x { * = 7 }, [1] = { n::Base = { c = 65 \'A\' }, y = "q\\"}" } }'
+        value = ValueParser(text).parse()
+        self.assertEqual(value.text, "size 2")
+        self.assertEqual([name for name, _ in value.children], ['["a b"]', "[1]"])
+        self.assertEqual(value.children[0][1].children[0][1].text, "7")
+        self.assertEqual([name for name, _ in value.children[1][1].children], ["n::Base", "y"])
+
+    def test_everyKindOfTextIsRead(self):
+        for text in ["-5 '\\xfb'", "10 '\\n'", "39 '\\''", "0 '\\0'", "8364 '€'", "0xfffffff0", "1e+100", "-0", "inf",
+                     "-2.25", "Read | Execute", "null", "not available", 'error "bad"', "()", '(1, 2.5, "z")', '""']:
+            with self.subTest(text):
+                self.assertEqual(ValueParser(text).parse().text, text)
+
+    def test_whatDoesNotFitIsRefused(self):
+        for text in ["", "1, b = 2", "{ first = 16 } At the second stop", "not available here", "{ a = 1", "{ a = 1, }",
+                     "{ a 1 }", "{ }", "(1", "(1 2)", '"open', "{ a = 1 } }", "4000 (wasm64: 8000)"]:
+            with self.subTest(text), self.assertRaises(GrammarError):
+                ValueParser(text).parse()
+
+    def test_commentsGoOnAndKnowTheirBlock(self):
+        lines = textwrap.dedent("""\
+            // shows: global = 1
+            int global = 1;
+            int f(int a)
+            {
+                // shows: a = { x = 1,
+                // y = 2 }
+                // shows at two: b = 3
+                int b = 3; // stop: one
+                {
+                    // shows: c = 4
+                    int c = 4; // stop: two
+                }
+                g("}"); // stop: three
+            }
+            // stop: four
+            """).splitlines()
+        shown = showsOf(lines)
+        self.assertEqual([(each.stop, each.name, each.function, each.stops) for each in shown],
+                         [(None, "global", None, ["one", "two", "three", "four"]),
+                          (None, "a", "f", ["one", "two", "three"]), ("two", "b", "f", ["one", "two", "three"]),
+                          (None, "c", "f", ["two"])])
+        self.assertEqual([name for name, _ in shown[1].value.children], ["x", "y"])
+
+    def test_proseAfterAValueAndCommentsBehindCodeAreRefused(self):
+        for text in ["    // shows: a = 1\n    // Prose.\n", "int a = 1; // shows: a = 1\n", "// shows: a\n"]:
+            with self.subTest(text), self.assertRaises(GrammarError):
+                showsOf(text.splitlines())
 
 
 class CommittedGuests(unittest.TestCase):
@@ -265,30 +466,30 @@ class CommittedGuests(unittest.TestCase):
                        for guest in cls.guests}
 
     @staticmethod
-    def linesOf(guest):
-        """The lines of a guest's sources and of the headers beside them: (the file's name, the number, the line)."""
+    def filesOf(guest):
+        """The sources of a guest and the headers beside them: (the file's name, its lines)."""
         names = list(guest.sources)
         for name in names:
             text = (builder.GUESTS / name).read_text(encoding="utf-8")
             names += [header for header in re.findall(r'^#include "(.*)"$', text, re.MULTILINE) if header not in names]
-            for number, line in enumerate(text.splitlines(), 1):
-                yield name, number, line
+            yield name, text.splitlines()
 
     def stopsOf(self, guest):
         """The stops of a guest's sources with the addresses at which their lines begin a statement."""
-        for name, number, line in self.linesOf(guest):
-            if match := STOP.search(line):
-                yield match[1], [address for table in self.records[guest.name]["lines"]
-                                 for address, file, row, _, flags in table["rows"]
-                                 if row == number and [file, f"/guest/{name}"] in table["files"]
-                                 and "is_stmt" in flags.split() and "end_sequence" not in flags]
+        for name, lines in self.filesOf(guest):
+            for number, line in enumerate(lines, 1):
+                if match := STOP.search(line):
+                    yield match[1], [address for table in self.records[guest.name]["lines"]
+                                     for address, file, row, _, flags in table["rows"]
+                                     if row == number and [file, f"/guest/{name}"] in table["files"]
+                                     and "s" in flags and "e" not in flags]
 
     def test_theFilesAreThoseOfTheRows(self):
         self.assertEqual(builder.generatedNames(builder.GUESTS),
                          {guest.name + suffix for guest in self.guests for suffix in (".wasm", ".dwarfdump.json")})
 
     def test_theyAreSmall(self):
-        self.assertLess(sum(map(len, self.modules.values())), builder.MAX_TOTAL_BYTES)
+        builder.checkSizes({path.name: path.read_bytes() for path in builder.GUESTS.iterdir() if path.is_file()})
 
     def test_eachImportsNothingAndHasAUnitASource(self):
         for guest in self.guests:
@@ -314,37 +515,55 @@ class CommittedGuests(unittest.TestCase):
                 with self.subTest(guest.name, stop=name):
                     self.assertTrue(addresses)
 
-    def test_everyShownVariableIsInTheRecord(self):
+    def scopesOf(self, record):
+        """The name and the ranges of each function and inlined call of a record, by its offset."""
+        return {row["offset"]: (row["name"], row.get("ranges", [])) for row in record["functions"] + record["inlined"]}
+
+    def test_everyShownVariableIsInTheRecordOfItsFunction(self):
         for guest in self.guests:
-            names = {row["name"] for row in self.records[guest.name]["variables"]}
-            stops = {name for name, _ in self.stopsOf(guest)}
-            shown = [match for _, _, line in self.linesOf(guest) if (match := SHOWS.search(line))]
-            self.assertTrue(shown)
-            for stop, name, _ in (match.groups() for match in shown):
-                with self.subTest(guest.name, variable=name):
-                    self.assertIn(name, names)
-                    self.assertTrue(stop is None or stop in stops)
+            record = self.records[guest.name]
+            scopes = self.scopesOf(record)
+            known = {(re.sub("<.*", "", scopes[row["function"]][0] or "") if row["function"] else None, row["name"])
+                     for row in record["variables"]}
+            for name, lines in self.filesOf(guest):
+                for shown in showsOf(lines):
+                    with self.subTest(guest.name, file=name, variable=shown.name, function=shown.function):
+                        self.assertIn((shown.function, shown.name), known)
+                        self.assertTrue(shown.stops)
+                        if shown.stop is not None:
+                            self.assertIn(shown.stop, {stop for stop, _ in self.stopsOf(guest)})
 
     def test_theOptimisedGuestSaysWhatHasNoPlace(self):
-        """Of the values stated for one stop of inlined.cpp, exactly those `not available` have no location there."""
+        """In inlined.cpp a value is `not available` exactly where the record has no place for it, a member too."""
         guest = next(guest for guest in self.guests if guest.sources == ["inlined.cpp"])
         record = self.records[guest.name]
+        scopes = self.scopesOf(record)
         first = {name: min(addresses) for name, addresses in self.stopsOf(guest)}
-        scopes = {row["offset"]: row.get("ranges", []) for row in record["functions"] + record["inlined"]}
         checked = 0
-        for _, _, line in self.linesOf(guest):
-            if not (match := SHOWS.search(line)) or match[1] is None:
+        for shown in showsOf(dict(self.filesOf(guest))["inlined.cpp"]):
+            if shown.function is None:
                 continue
-            stop, name, value = match.groups()
-            address = first[stop]
-            places = [row["location"] for row in record["variables"] if row["name"] == name
-                      and any(begin <= address < end for begin, end in scopes.get(row["function"], []))]
-            hasPlace = [isinstance(place, dict) or any(row[0] <= address < row[1] for row in place or [])
-                        for place in places]
-            with self.subTest(stop, variable=name):
-                self.assertIn(value != "not available", hasPlace)
-            checked += 1
-        self.assertGreater(checked, 0)
+            for stop in [shown.stop] if shown.stop else shown.stops:
+                places = [placeAt(row["location"], first[stop]) for row in record["variables"]
+                          if row["name"] == shown.name and row["function"] in scopes
+                          and re.sub("<.*", "", scopes[row["function"]][0]) == shown.function
+                          and any(begin <= first[stop] < end for begin, end in scopes[row["function"]][1])]
+                with self.subTest(stop, variable=shown.name):
+                    # One copy of the function is at the address, so there is one such variable.
+                    self.assertEqual(len(places), 1)
+                    self.assertEqual(shown.value.text == "not available", places[0] is None)
+                    if places[0] is not None and "DW_OP_piece" in places[0]:
+                        available = [name for name, value in shown.value.children if value.text != "not available"]
+                        self.assertEqual(places[0].count("DW_OP_piece"), len(available))
+                checked += 1
+        self.assertGreater(checked, 20)
+
+
+def placeAt(location, address):
+    """The text of a record's @p location at @p address, or None where there is none."""
+    if isinstance(location, dict):
+        return location.get("text", "constant")
+    return next((text for begin, end, _, text in location or [] if begin <= address < end), None)
 
 
 if __name__ == "__main__":
