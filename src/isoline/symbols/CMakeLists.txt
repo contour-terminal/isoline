@@ -93,8 +93,10 @@ if(ISOLINE_TESTING)
                    testing/SourceClient.cpp
                    testing/SourceComments.cpp
                    testing/TestModule.cpp)
-    # isoline::json reads the records of the debug guests, isoline::text makes modules.
-    target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols isoline::json isoline::text core::platform
+    # isoline::json reads the records of the debug guests, isoline::text makes modules, and the expressions are
+    # read on a small stack.
+    target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols isoline::json isoline::text
+                          isoline_small_stack_thread core::platform
                           Catch2::Catch2WithMain core::testing_dialogs)
     # Where tests/debug-guests/ is.
     target_compile_definitions(isoline_symbols_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

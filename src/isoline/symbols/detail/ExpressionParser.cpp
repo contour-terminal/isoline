@@ -105,8 +105,25 @@ namespace
         return error.offset + error.length == size || std::ranges::contains(Unclosed, error.code);
     }
 
-    /// Reads an expression, one level of precedence within the other. A function of it calls itself only
-    /// for an operator of a higher precedence, or through enter().
+    /// Something that waits for the value behind it.
+    enum class PendingKind : uint8_t
+    {
+        Infix,
+        Prefix,
+        Parenthesis,
+        Index, ///< A `[`.
+    };
+
+    struct Pending
+    {
+        PendingKind kind;
+        TextRange range;   ///< Its token.
+        Operator op {};    ///< The operator, of all but a Parenthesis.
+        NodeIndex left {}; ///< The left operand of an Infix, or what an Index is behind.
+    };
+
+    /// Reads an expression in one loop. What waits for a value is on a stack of its own, and none of it is on
+    /// the thread's: a text cannot make that one grow.
     class Parser
     {
       public:
@@ -122,11 +139,9 @@ namespace
                 return std::unexpected { begun.error() };
             if (_current.kind == TokenKind::End)
                 return failure(ExpressionErrorCode::Empty, _current.range);
-            auto const root = infix(LowestPrecedence);
+            auto const root = readAll();
             if (!root)
                 return std::unexpected { root.error() };
-            if (_current.kind != TokenKind::End)
-                return std::unexpected { missingOperator() };
             if (auto const checked = refuseString(*root); !checked)
                 return std::unexpected { checked.error() };
             if (_end == ExpressionEnd::Brace && _current.range.end == _text.size())
@@ -149,16 +164,15 @@ namespace
             return {};
         }
 
-        /// Goes one level down, into a bracket or behind a prefix operator, at @p range. leave() ends it.
-        [[nodiscard]] Step enter(TextRange range)
+        /// Puts a bracket or a prefix operator on the stack, one level down, and goes on behind it.
+        [[nodiscard]] Step open(Pending pending)
         {
             if (_level == MaxExpressionDepth)
-                return failure(ExpressionErrorCode::TooDeep, range, tooDeepHint());
+                return failure(ExpressionErrorCode::TooDeep, pending.range, tooDeepHint());
             ++_level;
-            return {};
+            _pending.push_back(pending);
+            return advance();
         }
-
-        void leave() noexcept { --_level; }
 
         [[nodiscard]] static std::string tooDeepHint()
         {
@@ -187,27 +201,111 @@ namespace
             return {};
         }
 
-        /// Reads operands and the infix operators between them, of @p lowest precedence and above.
-        [[nodiscard]] Operand infix(uint8_t lowest)
+        /// Reads values and what is between them, to the end.
+        [[nodiscard]] Operand readAll()
         {
-            auto left = prefix();
-            while (left)
+            while (true)
             {
-                auto const row = operatorOf(_current, OperatorForm::Infix);
-                if (!row || row->precedence < lowest)
-                    break;
-                if (auto const next = advance(); !next)
-                    return std::unexpected { next.error() };
-                auto const right = infix(static_cast<uint8_t>(row->precedence + 1));
-                if (!right)
-                    return right;
-                if (auto const checked = checkOperands(*row, *left, *right); !checked)
-                    return std::unexpected { checked.error() };
-                left = add({ .content = BinaryNode { .op = row->op, .left = *left, .right = *right },
-                             .range = { .begin = rangeOf(*left).begin, .end = rangeOf(*right).end } },
-                           std::array { *left, *right });
+                auto const value = readValue();
+                if (!value)
+                    return value;
+                auto const ended = readBehind(*value);
+                if (!ended)
+                    return std::unexpected { ended.error() };
+                if (ended->has_value())
+                    return **ended;
             }
-            return left;
+        }
+
+        /// Reads the prefix operators and parentheses before a value, and the value.
+        [[nodiscard]] Operand readValue()
+        {
+            while (true)
+            {
+                auto const row = operatorOf(_current, OperatorForm::Prefix);
+                if (!row && !_current.is("("))
+                    return primary();
+                auto const pending =
+                    row ? Pending { .kind = PendingKind::Prefix, .range = _current.range, .op = row->op }
+                        : Pending { .kind = PendingKind::Parenthesis, .range = _current.range };
+                if (auto const opened = open(pending); !opened)
+                    return std::unexpected { opened.error() };
+            }
+        }
+
+        /// Reads what stands behind a value, up to where the next value belongs.
+        /// @return The whole expression, if it ends here.
+        [[nodiscard]] std::expected<std::optional<NodeIndex>, ExpressionError> readBehind(NodeIndex value)
+        {
+            while (true)
+            {
+                if (auto const postfix = operatorOf(_current, OperatorForm::Postfix))
+                {
+                    if (auto const checked = refuseString(value); !checked)
+                        return std::unexpected { checked.error() };
+                    if (postfix->op == Operator::Index)
+                    {
+                        auto const index = Pending { .kind = PendingKind::Index,
+                                                     .range = _current.range,
+                                                     .op = postfix->op,
+                                                     .left = value };
+                        return open(index).transform([] { return std::optional<NodeIndex> {}; });
+                    }
+                    auto const named = member(postfix->op, value);
+                    if (!named)
+                        return std::unexpected { named.error() };
+                    value = *named;
+                    continue;
+                }
+
+                auto const infix = operatorOf(_current, OperatorForm::Infix);
+                auto const left = reduce(value, infix ? infix->precedence : LowestPrecedence);
+                if (!left)
+                    return std::unexpected { left.error() };
+                if (infix)
+                {
+                    _pending.push_back({ .kind = PendingKind::Infix,
+                                         .range = _current.range,
+                                         .op = infix->op,
+                                         .left = *left });
+                    return advance().transform([] { return std::optional<NodeIndex> {}; });
+                }
+                if (_pending.empty() && _current.kind == TokenKind::End)
+                    return *left;
+                auto const closed = close(*left, value);
+                if (!closed)
+                    return std::unexpected { closed.error() };
+                value = *closed;
+            }
+        }
+
+        /// Gives @p value to the operators that wait for it and bind at least as tightly as @p lowest, up to
+        /// the innermost open bracket.
+        [[nodiscard]] Operand reduce(NodeIndex value, uint8_t lowest)
+        {
+            auto result = Operand { value };
+            while (result && !_pending.empty())
+            {
+                auto const pending = _pending.back();
+                auto const isOperator =
+                    pending.kind == PendingKind::Infix || pending.kind == PendingKind::Prefix;
+                if (!isOperator || rowOf(pending.op).precedence < lowest)
+                    break;
+                _pending.pop_back();
+                result = pending.kind == PendingKind::Infix ? infixed(pending, *result)
+                                                            : prefixed(pending, *result);
+            }
+            return result;
+        }
+
+        [[nodiscard]] Operand infixed(Pending const& pending, NodeIndex right)
+        {
+            auto const left = pending.left;
+            if (auto const checked = checkOperands(rowOf(pending.op), left, right); !checked)
+                return std::unexpected { checked.error() };
+            return add({ .content = BinaryNode { .op = pending.op, .left = left, .right = right },
+                         .range = { .begin = rangeOf(left).begin, .end = rangeOf(right).end } },
+                       std::array { left, right });
         }
 
         /// Whether a node is an infix operator of @p mixing without parentheses.
@@ -278,28 +376,16 @@ namespace
                 ExpressionErrorCode::ChainedComparison, whole, std::format("write {}", inBackquotes(both)));
         }
 
-        /// Reads prefix operators and what they work on.
-        [[nodiscard]] Operand prefix()
+        [[nodiscard]] Operand prefixed(Pending const& pending, NodeIndex operand)
         {
-            auto const row = operatorOf(_current, OperatorForm::Prefix);
-            if (!row)
-                return postfix();
-            auto const begin = _current.range.begin;
-            if (auto const entered = enter(_current.range); !entered)
-                return std::unexpected { entered.error() };
-            if (auto const next = advance(); !next)
-                return std::unexpected { next.error() };
-            auto const operand = prefix();
-            if (!operand)
-                return operand;
-            leave();
-            if (auto const checked = refuseString(*operand); !checked)
+            --_level;
+            if (auto const checked = refuseString(operand); !checked)
                 return std::unexpected { checked.error() };
-            auto const range = TextRange { .begin = begin, .end = rangeOf(*operand).end };
-            if (row->op == Operator::Negate && _beyondSigned == *operand)
-                return negateLargest(*operand, range);
-            return add({ .content = UnaryNode { .op = row->op, .operand = *operand }, .range = range },
-                       std::array { *operand });
+            auto const range = TextRange { .begin = pending.range.begin, .end = rangeOf(operand).end };
+            if (pending.op == Operator::Negate && _beyondSigned == operand)
+                return negateLargest(operand, range);
+            return add({ .content = UnaryNode { .op = pending.op, .operand = operand }, .range = range },
+                       std::array { operand });
         }
 
         /// Makes `-` and a number that only an unsigned integer holds one number: C would give a large
@@ -317,24 +403,6 @@ namespace
             return number;
         }
 
-        /// Reads a value and the members and elements behind it.
-        [[nodiscard]] Operand postfix()
-        {
-            auto object = primary();
-            while (object)
-            {
-                auto const row = operatorOf(_current, OperatorForm::Postfix);
-                if (!row)
-                    break;
-                if (auto const checked = refuseString(*object); !checked)
-                    return std::unexpected { checked.error() };
-                object = row->op == Operator::Index ? element(*object) : member(row->op, *object);
-            }
-            if (object)
-                _operand = *object;
-            return object;
-        }
-
         [[nodiscard]] Operand member(Operator op, NodeIndex object)
         {
             if (auto const next = advance(); !next)
@@ -350,42 +418,37 @@ namespace
                        std::array { object });
         }
 
-        [[nodiscard]] Operand element(NodeIndex object)
+        /// Closes the innermost bracket behind @p inner, all that is in it.
+        /// @param inner The value.
+        /// @param last The part of it that the current token stands behind.
+        /// @return What has the brackets: the value itself, or an element.
+        [[nodiscard]] Operand close(NodeIndex inner, NodeIndex last)
         {
-            auto const index = bracketed("]");
-            if (!index)
-                return index;
-            return add({ .content = BinaryNode { .op = Operator::Index, .left = object, .right = *index },
-                         .range = { .begin = rangeOf(object).begin, .end = _previous.range.end } },
-                       std::array { object, *index });
-        }
-
-        /// Reads an expression in brackets, from the opening one to behind the closing one.
-        [[nodiscard]] Operand bracketed(std::string_view closing)
-        {
-            auto const open = _current;
-            if (auto const entered = enter(open.range); !entered)
-                return std::unexpected { entered.error() };
-            if (auto const next = advance(); !next)
-                return std::unexpected { next.error() };
-            auto const inner = infix(LowestPrecedence);
-            if (!inner)
-                return inner;
+            if (_pending.empty())
+                return std::unexpected { missingOperator(last) };
+            auto const pending = _pending.back();
+            auto const isIndex = pending.kind == PendingKind::Index;
             if (_current.kind == TokenKind::End)
-                return failure(ExpressionErrorCode::UnclosedBracket, open.range);
-            if (!_current.is(closing))
-                return std::unexpected { missingOperator() };
-            leave();
+                return failure(ExpressionErrorCode::UnclosedBracket, pending.range);
+            if (!_current.is(isIndex ? "]" : ")"))
+                return std::unexpected { missingOperator(last) };
+            _pending.pop_back();
+            --_level;
+            auto const end = _current.range.end;
             if (auto const next = advance(); !next)
                 return std::unexpected { next.error() };
+            if (isIndex)
+                return add({ .content = BinaryNode { .op = pending.op, .left = pending.left, .right = inner },
+                             .range = { .begin = rangeOf(pending.left).begin, .end = end } },
+                           std::array { pending.left, inner });
+            _nodes[inner].range = { .begin = pending.range.begin, .end = end };
+            _nodes[inner].grouping = Grouping::Parentheses;
             return inner;
         }
 
-        /// Reads a value that is no operation, or one in parentheses.
+        /// Reads a value that is no operation.
         [[nodiscard]] Operand primary()
         {
-            if (_current.is("("))
-                return parenthesized();
             if (_current.kind == TokenKind::End || _current.kind == TokenKind::Symbol)
                 return std::unexpected { missingOperand() };
             auto node = ExpressionNode { .content = NameNode {}, .range = _current.range };
@@ -414,18 +477,6 @@ namespace
             return added;
         }
 
-        [[nodiscard]] Operand parenthesized()
-        {
-            auto const begin = _current.range.begin;
-            auto const inner = bracketed(")");
-            if (inner)
-            {
-                _nodes[*inner].range = { .begin = begin, .end = _previous.range.end };
-                _nodes[*inner].grouping = Grouping::Parentheses;
-            }
-            return inner;
-        }
-
         /// The error where a value belongs and the current token begins none.
         [[nodiscard]] ExpressionError missingOperand() const
         {
@@ -440,13 +491,13 @@ namespace
             return failure(ExpressionErrorCode::MissingOperand, _current.range, std::move(detail)).error();
         }
 
-        /// The error where an operator belongs, behind the value _operand, and the current token is none.
-        [[nodiscard]] ExpressionError missingOperator() const
+        /// The error where an operator belongs, behind the value @p last, and the current token is none.
+        [[nodiscard]] ExpressionError missingOperator(NodeIndex last) const
         {
             auto const range = _current.range;
             if (_current.is(")") || _current.is("]"))
                 return failure(ExpressionErrorCode::UnopenedBracket, range).error();
-            auto const& operand = _nodes[_operand];
+            auto const& operand = _nodes[last];
             auto const* const name = std::get_if<NameNode>(&operand.content);
             if (auto refused = refusalOf(WordsBehindValues, _current.text, range))
                 return *std::move(refused);
@@ -471,9 +522,9 @@ namespace
         ExpressionEnd _end;
         Token _previous {};
         Token _current {};
-        uint32_t _level = 0; ///< How many brackets and prefix operators are open.
+        std::vector<Pending> _pending {}; ///< What waits for a value, the innermost last.
+        uint32_t _level = 0;              ///< How many of them are no infix operators.
         std::vector<ExpressionNode> _nodes {};
-        NodeIndex _operand = 0;                    ///< The value that ended last, once there is one.
         std::optional<NodeIndex> _beyondSigned {}; ///< The last number of IntegerSize::BeyondSigned.
     };
 
