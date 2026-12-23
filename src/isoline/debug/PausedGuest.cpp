@@ -327,6 +327,22 @@ std::expected<api::Function, DebugError> PausedGuest::function(uint32_t instance
         });
 }
 
+std::expected<FunctionDefinition, DebugError> PausedGuest::definitionOf(api::Ref const& function)
+{
+    if (function.kind != runtime::RefKind::Func)
+        return std::unexpected { DebugError::TypeMismatch };
+    auto const& store = settledStore();
+    if (function.address >= store.functionCount())
+        return std::unexpected { DebugError::ForeignReference };
+    auto const& found = store.function(function.address);
+    if (found.isHost())
+        return std::unexpected { DebugError::NoSuchEntity };
+    auto const& module = *store.moduleInstance(found.moduleInstance).module;
+    return FunctionDefinition { .instance = found.moduleInstance,
+                                .function = static_cast<uint32_t>(module.importedCount(ExternKind::Func))
+                                            + found.codeIndex };
+}
+
 std::expected<api::Tag, DebugError> PausedGuest::tag(uint32_t instance, uint32_t index)
 {
     return addressOf(settledStore(), instance, &ModuleInstance::tags, index).transform([&](uint32_t address) {
