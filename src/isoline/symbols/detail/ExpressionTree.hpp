@@ -48,17 +48,31 @@ enum class IntegerSign : uint8_t
     Unsigned, ///< As a uint64_t.
 };
 
-/// An integer, a character, or one of the words that stand for one.
+/// `true` or `false`.
+struct BoolNode
+{
+    bool isTrue = false; ///< Which of them.
+};
+
+/// An integer, a character, or one of the words for a null pointer.
 struct IntegerNode
 {
     uint64_t bits = 0;                      ///< The value.
     IntegerSign sign = IntegerSign::Signed; ///< How to read it.
 };
 
+/// How precise a number with a fraction is.
+enum class RealPrecision : uint8_t
+{
+    Double,
+    Single, ///< It is a float: `0.1f` is not `0.1`.
+};
+
 /// A number with a fraction or an exponent. It is finite.
 struct RealNode
 {
-    double value = 0; ///< The value.
+    double value = 0;                                ///< The value.
+    RealPrecision precision = RealPrecision::Double; ///< What it was written for.
 };
 
 /// A string, an operand of `==` or `!=`, or what is between `[` and `]`.
@@ -106,7 +120,8 @@ enum class Grouping : uint8_t
 /// One value of an expression, and how it comes about.
 struct ExpressionNode
 {
-    std::variant<NameNode, IntegerNode, RealNode, StringNode, UnaryNode, BinaryNode, MemberNode> content;
+    std::variant<NameNode, BoolNode, IntegerNode, RealNode, StringNode, UnaryNode, BinaryNode, MemberNode>
+        content;
     TextRange range {};                 ///< Its text, with its parentheses, for an error about it.
     Grouping grouping = Grouping::None; ///< Whether the range begins and ends with parentheses.
     uint32_t depth = 1;                 ///< The nodes on the longest way down from it, itself included.

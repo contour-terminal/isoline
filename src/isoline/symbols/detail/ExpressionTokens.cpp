@@ -100,25 +100,18 @@ namespace
         return static_cast<double>(static_cast<float>(std::clamp(value, -Largest, Largest)));
     }
 
-    /// How many bits a number with a fraction is written for.
-    enum class RealWidth : uint8_t
-    {
-        Double,
-        Float, ///< It is the nearest float, as `0.1f` is not `0.1`.
-    };
-
     struct RealSuffixRow
     {
         std::string_view text;
-        RealWidth width;
+        RealPrecision precision;
     };
 
     constexpr auto RealSuffixes = std::to_array<RealSuffixRow>({
-        { .text = "", .width = RealWidth::Double },
-        { .text = "f64", .width = RealWidth::Double },
-        { .text = "f", .width = RealWidth::Float },
-        { .text = "F", .width = RealWidth::Float },
-        { .text = "f32", .width = RealWidth::Float },
+        { .text = "", .precision = RealPrecision::Double },
+        { .text = "f64", .precision = RealPrecision::Double },
+        { .text = "f", .precision = RealPrecision::Single },
+        { .text = "F", .precision = RealPrecision::Single },
+        { .text = "f32", .precision = RealPrecision::Single },
     });
 
     /// An escape of one letter.
@@ -514,14 +507,14 @@ ExpressionTokens::Result ExpressionTokens::readReal(std::size_t begin, std::stri
     // JSON writes these numbers alike, and its reader rounds the same on every platform.
     auto const number = json::read(digits);
     auto value = number.has_value() ? number->asReal() : std::nullopt;
-    if (value.has_value() && row->width == RealWidth::Float)
+    if (value.has_value() && row->precision == RealPrecision::Single)
     {
         value = nearestFloat(*value);
     }
     if (!value.has_value())
         return failure(ExpressionErrorCode::NumberTooLarge, range);
     auto result = tokenFrom(TokenKind::Literal, begin);
-    result.value = RealNode { .value = *value };
+    result.value = RealNode { .value = *value, .precision = row->precision };
     return result;
 }
 

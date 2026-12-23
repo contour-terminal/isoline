@@ -27,20 +27,20 @@ namespace isoline::symbols::detail
 namespace
 {
 
-    /// A name that is a number.
+    /// A name that is a value of its own.
     struct WordRow
     {
         std::string_view text;
-        uint64_t value;
+        std::variant<BoolNode, IntegerNode> value;
     };
 
     constexpr auto Words = std::to_array<WordRow>({
-        { .text = "true", .value = 1 },
-        { .text = "false", .value = 0 },
-        { .text = "null", .value = 0 },
-        { .text = "nullptr", .value = 0 },
+        { .text = "true", .value = BoolNode { .isTrue = true } },
+        { .text = "false", .value = BoolNode { .isTrue = false } },
+        { .text = "null", .value = IntegerNode {} },
+        { .text = "nullptr", .value = IntegerNode {} },
         // A macro, which no debug information has.
-        { .text = "NULL", .value = 0 },
+        { .text = "NULL", .value = IntegerNode {} },
     });
 
     /// The error a row of @p table makes of @p text, if it has one.
@@ -501,7 +501,7 @@ namespace
                     return std::unexpected { *std::move(refused) };
                 auto const word = std::ranges::find(Words, _current.text, &WordRow::text);
                 if (word != Words.end())
-                    node.content = IntegerNode { .bits = word->value };
+                    std::visit([&node](auto const& value) { node.content = value; }, word->value);
                 else
                     node.content = NameNode { .name = std::string { _current.text } };
             }
@@ -557,7 +557,8 @@ namespace
             if (name != nullptr)
                 if (auto refused = refusalOf(WordsBeforeValues, name->name, operand.range))
                     return *std::move(refused);
-            auto const isLiteral = std::holds_alternative<IntegerNode>(operand.content)
+            auto const isLiteral = std::holds_alternative<BoolNode>(operand.content)
+                                   || std::holds_alternative<IntegerNode>(operand.content)
                                    || std::holds_alternative<RealNode>(operand.content);
             if (_current.is("(") && !isLiteral)
                 return failure(ExpressionErrorCode::Call, operand.range).error();

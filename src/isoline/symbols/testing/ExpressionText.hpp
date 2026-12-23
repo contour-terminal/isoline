@@ -60,6 +60,8 @@ namespace isoline::symbols::testing
         [&]<typename Node>(Node const& node) -> std::string {
             if constexpr (std::is_same_v<Node, detail::NameNode>)
                 return node.name;
+            else if constexpr (std::is_same_v<Node, detail::BoolNode>)
+                return node.isTrue ? "true" : "false";
             else if constexpr (std::is_same_v<Node, detail::IntegerNode>)
                 return integerLiteral(node);
             else if constexpr (std::is_same_v<Node, detail::RealNode>)

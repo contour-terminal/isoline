@@ -34,6 +34,8 @@ target_sources(isoline_symbols
         detail/Entries.hpp
         detail/Formatter.cpp
         detail/Formatter.hpp
+        detail/ExpressionNumber.cpp
+        detail/ExpressionNumber.hpp
         detail/ExpressionOperators.hpp
         detail/ExpressionParser.cpp
         detail/ExpressionParser.hpp
