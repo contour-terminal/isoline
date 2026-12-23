@@ -85,8 +85,8 @@ class AddressListCursor
 
 /// The ranges of an entry, as rangesOf() gives them.
 /// @param entry The entry.
-/// @param budget How many entries of lists may still be read, those that give nothing included; lowered by
-///               those that were.
+/// @param budget How many ranges may still be read, those that give nothing included; lowered by those that
+///               were.
 /// @return The ranges, or why they cannot be read; LimitReached once the budget is spent.
 [[nodiscard]] Expected<std::vector<AddressRange>> readRanges(Entry const& entry, uint32_t& budget);
 

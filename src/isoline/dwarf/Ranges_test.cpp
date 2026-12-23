@@ -219,6 +219,30 @@ TEST_CASE("DwarfRanges.version4ListCountsFromItsBase", "[dwarf]")
     CHECK(rangesIn(Bytes {}.u32(3).u32(0x63).u32(0).u32(0), unit).value().empty());
 }
 
+TEST_CASE("DwarfRanges.version4EntryThatEndsAt0IsNotTheEnd", "[dwarf]")
+{
+    CHECK(rangesIn(Bytes {}.u32(5).u32(0).u32(1).u32(2).u32(0).u32(0), version4()) == Ranges { { 1, 2 } });
+}
+
+TEST_CASE("DwarfRanges.listWinsOverHighPc", "[dwarf]")
+{
+    auto builder = SectionBuilder {};
+    builder.abbreviation(1,
+                         Tag::CompileUnit,
+                         HasChildren::No,
+                         { { .name = At::LowPc, .form = Form::Addr },
+                           { .name = At::HighPc, .form = Form::Data4 },
+                           { .name = At::Ranges, .form = Form::SecOffset } });
+    builder.unit({ .version = 4 });
+    builder.entry(1, Bytes {}.u32(0).u32(0x100).u32(0));
+    builder.section(SectionId::Ranges).u32(1).u32(2).u32(0).u32(0);
+    auto const info = DebugInfo::of(builder.sections());
+    REQUIRE(info.has_value());
+    auto const root = info->units().front().root();
+    REQUIRE(root.has_value());
+    CHECK(rangesOf(*root) == Ranges { { 1, 2 } });
+}
+
 TEST_CASE("DwarfRanges.version5ListHasEveryKindOfEntry", "[dwarf]")
 {
     auto const unit = UnitUnderTest { .low = 0x100 };

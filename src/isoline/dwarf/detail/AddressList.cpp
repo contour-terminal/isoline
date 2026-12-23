@@ -143,6 +143,16 @@ namespace
         }
     }
 
+    /// Takes one from @p budget for a range of @p unit.
+    [[nodiscard]] Expected<void> spend(uint32_t& budget, Unit const& unit)
+    {
+        if (budget == 0)
+            return std::unexpected { Error {
+                .code = ErrorCode::LimitReached, .section = SectionId::Info, .offset = unit.offset() } };
+        --budget;
+        return {};
+    }
+
     /// The ranges of the list @p attribute gives.
     [[nodiscard]] Expected<std::vector<AddressRange>> readList(Attribute const& attribute, uint32_t& budget)
     {
@@ -159,10 +169,8 @@ namespace
                 return std::unexpected { entry.error() };
             if (!entry->has_value())
                 return ranges;
-            if (budget == 0)
-                return std::unexpected { Error {
-                    .code = ErrorCode::LimitReached, .section = SectionId::Info, .offset = unit.offset() } };
-            --budget;
+            if (auto const spent = spend(budget, unit); !spent.has_value())
+                return std::unexpected { spent.error() };
             if ((*entry)->kind == ListEntryKind::Range)
                 ranges.push_back((*entry)->range);
         }
@@ -300,6 +308,8 @@ Expected<std::vector<AddressRange>> readRanges(Entry const& entry, uint32_t& bud
         return readList(*code->list, budget);
     if (!code->low.has_value() || !code->high.has_value())
         return std::vector<AddressRange> {};
+    if (auto const spent = spend(budget, entry.unit()); !spent.has_value())
+        return std::unexpected { spent.error() };
     auto const begin = code->low->asAddress();
     if (!begin.has_value())
         return std::unexpected { begin.error() };

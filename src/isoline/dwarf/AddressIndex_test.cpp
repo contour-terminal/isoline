@@ -168,6 +168,28 @@ TEST_CASE("DwarfAddressIndex.functionsSpendTheBudget", "[dwarf]")
     CHECK(none.error().code == ErrorCode::LimitReached);
 }
 
+TEST_CASE("DwarfAddressIndex.rangesWithoutAListCount", "[dwarf]")
+{
+    auto builder = builderWithAbbreviations();
+    builder.unit({ .version = 4, .abbreviations = 0 });
+    builder.entry(RootWithoutCode);
+    builder.entry(Function, code(0x100, 0x10));
+    builder.entry(Function, code(0x200, 0x10));
+    builder.endChildren();
+    auto const sections = builder.sections();
+    auto const enough = DebugInfo::of(sections, Limits { .addressRanges = 2 });
+    REQUIRE(enough.has_value());
+    auto const index = AddressIndex::of(*enough);
+    REQUIRE(index.has_value());
+    // Two rows of two addresses and a unit each, and nothing to spare.
+    CHECK(index->keptBytes() == 2 * ((2 * sizeof(uint64_t)) + sizeof(uint64_t)));
+    auto const tooFew = DebugInfo::of(sections, Limits { .addressRanges = 1 });
+    REQUIRE(tooFew.has_value());
+    auto const none = AddressIndex::of(*tooFew);
+    REQUIRE(!none.has_value());
+    CHECK(none.error().code == ErrorCode::LimitReached);
+}
+
 TEST_CASE("DwarfAddressIndex.readsRootsAlone", "[dwarf]")
 {
     constexpr auto Units = 10'000U;
