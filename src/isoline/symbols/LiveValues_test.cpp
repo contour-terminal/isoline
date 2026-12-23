@@ -168,7 +168,8 @@ void checkVariables(LiveGuest& live,
                     Seen& run,
                     std::vector<std::pair<std::string, std::string>>& addresses)
 {
-    if (!frame.position.has_value())
+    // The library's functions between those of the guest state nothing.
+    if (!frame.position.has_value() || !comments.contains(frame.position->path))
         return;
     auto const& stated = comments.at(frame.position->path);
     auto const line = frame.position->line;
@@ -224,10 +225,9 @@ void checkVariables(LiveGuest& live,
 TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
 {
     auto const guest = GENERATE(from_range(guestRows()));
-    // containers.cpp states what formatters show.
-    auto const hasValues = guest.name != "containers-o0-v4";
     // What a guest shows is no matter of the dispatch, as is what stops it: one is enough for the largest.
-    auto const dispatches = hasValues ? api::availableDispatches() : api::availableDispatches().last(1);
+    auto const isLargest = guest.name == "containers-o0-v4";
+    auto const dispatches = isLargest ? api::availableDispatches().last(1) : api::availableDispatches();
     for (auto const dispatch: dispatches)
     {
         INFO(guest.name << " dispatch " << static_cast<int>(dispatch));
@@ -271,9 +271,8 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             checkStack(driver.shown());
             auto physical = PausedGuestStack { paused, live.module() };
             auto addresses = std::vector<std::pair<std::string, std::string>> {};
-            if (hasValues)
-                for (auto const& frame: driver.shown())
-                    checkVariables(live, physical, frame, comments, stop->second, run, addresses);
+            for (auto const& frame: driver.shown())
+                checkVariables(live, physical, frame, comments, stop->second, run, addresses);
             // One name has one address, and no two have the same.
             auto byName = std::map<std::string, std::string> {};
             auto byAddress = std::map<std::string, std::string> {};
@@ -297,7 +296,7 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             for (auto const& stated: own.variables())
             {
                 CAPTURE(path, stated.line, stated.name);
-                CHECK((!hasValues || run.compared.contains({ path, stated.line })));
+                CHECK(run.compared.contains({ path, stated.line }));
             }
     }
 }
