@@ -1,44 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
-#include <algorithm>
-#include <array>
-#include <cstddef>
-#include <cstdint>
 #include <format>
-#include <memory>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-#include <isoline/Features.hpp>
-#include <isoline/api/Engine.hpp>
-#include <isoline/api/Imports.hpp>
-#include <isoline/api/Module.hpp>
-#include <isoline/api/Store.hpp>
-#include <isoline/api/TypedCall.hpp>
-#include <isoline/debug/CodeLocation.hpp>
-#include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
-#include <isoline/dwarf/testing/DebugGuest.hpp>
-#include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
-#include <isoline/symbols/testing/FakeStack.hpp>
+#include <isoline/symbols/testing/LiveGuest.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
+#include <isoline/symbols/testing/SourceClient.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 
 // Steps through debug guests that run: what a person sees who steps line by line.
 
 using namespace isoline::symbols;
 using testing::lineWith;
-namespace api = isoline::api;
 namespace debug = isoline::debug;
-namespace dwarf = isoline::dwarf;
 using debug::ResumeKind;
 
 namespace
@@ -46,110 +29,54 @@ namespace
 
 using Texts = std::vector<std::string>;
 
-/// A client that steps as it is told, the way ISymbolSource::stepPlan() and LogicalFrame::entry say, and
-/// writes down what it shows.
-class Walker final: public debug::IDebugHandler
+/// Steps as it is told, and writes down what is shown.
+class Walker
 {
   public:
-    Walker(ISymbolSource& symbols, SourcePosition breakpoint, std::vector<ResumeKind> steps):
-        _symbols { &symbols }, _breakpoint { std::move(breakpoint) }, _steps { std::move(steps) }
+    Walker(testing::LiveGuest& guest, SourcePosition breakpoint, std::vector<ResumeKind> steps):
+        _client { guest.symbols(), guest.module() },
+        _breakpoint { std::move(breakpoint) },
+        _steps { std::move(steps) }
     {
     }
 
-    [[nodiscard]] debug::Resume onStop(debug::PausedGuest& guest) override
+    [[nodiscard]] debug::Resume onStop(debug::PausedGuest& guest)
     {
         // The breakpoint may be met again after the last step.
-        if (seen.size() > _steps.size())
+        if (_isDone)
             return {};
-        auto places = std::vector<std::optional<debug::CodeLocation>> {};
-        for (auto const& frame: guest.frames())
-            places.push_back(frame.kind == debug::FrameKind::Wasm ? std::optional { frame.location }
-                                                                  : std::nullopt);
-        auto const where = guest.frames().front().location;
-        auto const kind = seen.empty() ? ResumeKind::Continue : _steps[seen.size() - 1];
-        if (guest.reason() == debug::StopReason::Step)
-            if (auto plan = _symbols->finishStep(where, kind); plan.has_value() && ++turns < MostTurns)
-                return *std::move(plan);
-
-        auto stack = testing::FakeStack { std::move(places) };
-        auto const frames = _symbols->stack(stack);
-        auto hidden = static_cast<std::size_t>(
-            std::ranges::find(frames, FrameEntry::Inside, &LogicalFrame::entry) - frames.begin());
-        if (guest.reason() == debug::StopReason::Breakpoint)
+        if (auto resume = _client.stopped(guest, std::span { &_breakpoint, 1 }))
+            return *std::move(resume);
+        show();
+        while (seen.size() <= _steps.size())
         {
-            auto const asked = std::ranges::find_if(frames, [this](LogicalFrame const& frame) {
-                return frame.position.has_value() && frame.position->path == _breakpoint.path
-                       && frame.position->line == _breakpoint.line;
-            });
-            hidden = std::min(hidden, static_cast<std::size_t>(asked - frames.begin()));
+            if (auto resume = _client.step(_steps[seen.size() - 1]))
+                return *std::move(resume);
+            show();
         }
-        auto const stackFrom = [&frames](std::size_t innermost) {
-            return std::span { frames }.subspan(innermost);
-        };
-        auto isShownNext = kind == ResumeKind::StepIn && hidden > 0 && isSameFrame(stackFrom(hidden), _shown)
-                           && lineOf(frames[hidden]) == lineOf(_shown.front());
-        if (!isShownNext)
-            show(stackFrom(hidden));
-        // Going in where a call is about to begin runs nothing, but where the call has no line yet.
-        while (
-            isShownNext
-            || (seen.size() <= _steps.size() && _steps[seen.size() - 1] == ResumeKind::StepIn && hidden > 0))
-        {
-            --hidden;
-            isShownNext = false;
-            if (!frames[hidden].position.has_value())
-                break;
-            show(stackFrom(hidden));
-        }
-        if (seen.size() > _steps.size())
-            return {};
-        return _symbols->stepPlan(frames[hidden], where, _steps[seen.size() - 1]);
+        _isDone = true;
+        return {};
     }
 
-    Texts seen {};         ///< The stops: how many frames are shown, the innermost one's function and line.
-    std::size_t turns = 0; ///< How often a step was not done where it stopped.
+    [[nodiscard]] bool hasGivenUp() const noexcept { return _client.hasGivenUp(); }
 
-    static constexpr auto MostTurns = std::size_t { 1000 };
+    Texts seen {}; ///< The stops: how many frames are shown, the innermost one's function and line.
 
   private:
-    [[nodiscard]] static uint32_t lineOf(LogicalFrame const& frame)
+    void show()
     {
-        return frame.position.has_value() ? frame.position->line : 0;
-    }
-
-    /// Writes down a stack without its hidden frames.
-    void show(std::span<LogicalFrame const> stack)
-    {
-        _shown.assign(stack.begin(), stack.end());
-        seen.push_back(std::format("{} {}", stack.size(), shown(stack.front())));
-    }
-
-    [[nodiscard]] std::string shown(LogicalFrame const& frame) const
-    {
+        auto const& frame = _client.shown().front();
         // Nothing here is told apart by a namespace without a name.
         constexpr auto Nameless = std::string_view { "(anonymous namespace)::" };
         auto const function = std::string_view { frame.function }.substr(
             frame.function.starts_with(Nameless) ? Nameless.size() : 0);
-        if (!frame.position.has_value())
-            return std::format("{}: ?", function);
-        auto const file = frame.position->path.substr(frame.position->path.rfind('/') + 1);
-        if (!frame.position->path.starts_with("/guest/"))
-            return std::format("{}: {}", function, file);
-        auto const source = dwarf::testing::readGuestFile(file);
-        auto line = std::string {};
-        for (auto const each: source | std::views::split('\n') | std::views::drop(frame.position->line - 1)
-                                  | std::views::take(1))
-            line = std::string { std::string_view { each } };
-        auto const text =
-            std::string_view { line }.substr(std::min(line.find_first_not_of(' '), line.size()));
-        auto const code = text.substr(0, text.find("//"));
-        return std::format("{}: {}", function, code.substr(0, code.find_last_not_of(' ') + 1));
+        seen.push_back(std::format("{} {}: {}", _client.shown().size(), function, testing::lineOf(frame)));
     }
 
-    ISymbolSource* _symbols;
+    testing::SourceClient _client;
     SourcePosition _breakpoint; ///< The line that the only breakpoint was set for.
     std::vector<ResumeKind> _steps;
-    std::vector<LogicalFrame> _shown; ///< What was shown last.
+    bool _isDone = false;
 };
 
 /// Where a walk begins.
@@ -160,45 +87,31 @@ struct Start
 };
 
 /// Runs a guest up to a breakpoint and steps from there.
-/// @param guest The guest.
+/// @param name The guest.
 /// @param source The file its functions are in.
 /// @param start Where the breakpoint is.
 /// @param steps The steps.
-[[nodiscard]] std::unique_ptr<Walker> walked(std::string_view guest,
-                                             std::string_view source,
-                                             Start const& start,
-                                             std::vector<ResumeKind> steps)
+/// @return What a person sees at each stop.
+[[nodiscard]] Texts walked(std::string_view name,
+                           std::string_view source,
+                           Start const& start,
+                           std::vector<ResumeKind> steps)
 {
-    auto const engine = api::Engine { api::EngineConfig { .features = isoline::FeatureSet::wasm3(),
-                                                          .engine = api::ExecutionEngine::Interpreter,
-                                                          .debugCode = api::DebugCode::Emitted } };
-    auto const bytes = dwarf::testing::readGuestFile(std::string { guest } + ".wasm");
-    auto const module = engine.load(std::as_bytes(std::span { bytes }));
-    REQUIRE(module.has_value());
-    auto const symbols = DwarfSymbols::create(debug::CodeMap::of(*module).value());
-    REQUIRE(symbols.has_value());
-    auto const places =
-        start.function.empty()
-            ? testing::placesOf(**symbols, std::format("/guest/{}", source), lineWith(source, start.line))
-            : (*symbols)->placesOfFunction(start.function);
+    auto guest = testing::LiveGuest { name };
+    auto const places = start.function.empty() ? testing::placesOf(guest.symbols(),
+                                                                   std::format("/guest/{}", source),
+                                                                   lineWith(source, start.line))
+                                               : guest.symbols().placesOfFunction(start.function);
     REQUIRE(places.has_value());
-
-    auto walker = std::make_unique<Walker>(**symbols, places->places.front().position, std::move(steps));
-    auto debugger = debug::Debugger { *walker };
+    auto walker = Walker { guest, places->places.front().position, std::move(steps) };
+    guest.onStopped = [&walker](debug::PausedGuest& paused) {
+        return walker.onStop(paused);
+    };
     // The first place alone: what stops the guest after it are the steps.
-    REQUIRE(debugger.setBreakpoint(*module, places->places.front().location).has_value());
-    auto allocator = api::HeapMemoryAllocator {};
-    auto store =
-        api::Store { engine, allocator, api::StoreOptions { .limits = std::nullopt, .debugger = &debugger } };
-    auto const instance = store.instantiate(*module, api::Imports {});
-    REQUIRE(instance.has_value());
-    if (auto const initialize = instance->typed<void()>("_initialize"))
-        REQUIRE(initialize->call(store).has_value());
-    auto const run = instance->typed<int32_t()>("run");
-    REQUIRE(run.has_value());
-    CHECK(run->call(store).has_value());
-    CHECK(walker->turns < Walker::MostTurns);
-    return walker;
+    REQUIRE(guest.debugger().setBreakpoint(guest.module(), places->places.front().location).has_value());
+    CHECK(guest.run() > 0);
+    CHECK_FALSE(walker.hasGivenUp());
+    return std::move(walker.seen);
 }
 
 constexpr auto In = ResumeKind::StepIn;
@@ -433,6 +346,16 @@ struct Walk
             "2 templates: long long const wide = scaled(static_cast<long long>(value) << 32);",
             "2 templates: return wide + narrow;",
             "1 run: if (templates(2) != (10LL << 32) + 10)" } },
+        // What adjusts `this` for the function of the virtual base is code of no line.
+        { "intoAVirtualFunctionOfAVirtualBase",
+          "shapes-o0-v4",
+          "shapes.cpp",
+          { .line = "animal.noise() == 1106" },
+          { In, Over, Over },
+          { "2 structures: EXPECT(animal.legs == 4 && animal.noise() == 1106);",
+            "4 Duck::noise: return legs + fins + steps + feathers;",
+            "2 structures: EXPECT(animal.legs == 4 && animal.noise() == 1106);",
+            "2 structures: EXPECT(tagged.first == 1 && tagged.second == 2 && tagged.tag == 1);" } },
         // The step from the middle of the line, behind the first call, comes to the second.
         { "intoAndOutOfFunctions",
           "shapes-o0-v4",
@@ -491,7 +414,6 @@ TEST_CASE("LiveSteps.showWhatAPersonExpects")
     for (auto const& walk: walks())
         DYNAMIC_SECTION(walk.name)
         {
-            auto const walker = walked(walk.guest, walk.source, walk.start, walk.steps);
-            CHECK(walker->seen == walk.seen);
+            CHECK(walked(walk.guest, walk.source, walk.start, walk.steps) == walk.seen);
         }
 }

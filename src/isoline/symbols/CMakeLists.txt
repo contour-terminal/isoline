@@ -77,6 +77,9 @@ if(ISOLINE_TESTING)
     file(GLOB isolineSymbolsTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     add_executable(isoline_symbols_test ${isolineSymbolsTestSources}
                    "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp"
+                   testing/LiveGuest.cpp
+                   testing/SourceClient.cpp
+                   testing/SourceComments.cpp
                    testing/TestModule.cpp)
     target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols isoline::text core::platform Catch2::Catch2WithMain
                           core::testing_dialogs)

@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <map>
+#include <optional>
+#include <ranges>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <isoline/api/Types.hpp>
+#include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
+#include <isoline/dwarf/testing/DebugGuest.hpp>
+#include <isoline/symbols/PausedGuestTarget.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/testing/LiveGuest.hpp>
+#include <isoline/symbols/testing/MadeUp.hpp>
+#include <isoline/symbols/testing/SourceClient.hpp>
+#include <isoline/symbols/testing/SourceComments.hpp>
+
+// Every stop of every debug guest while it runs: the line, the call stack and the variables of each frame,
+// against what the comments in the sources state (guests.txt).
+
+using namespace isoline::symbols;
+using namespace isoline::symbols::testing;
+namespace api = isoline::api;
+namespace debug = isoline::debug;
+
+namespace
+{
+
+/// A row of guests.txt.
+struct GuestRow
+{
+    std::string name;
+    std::vector<std::string> sources;
+};
+
+[[nodiscard]] std::vector<GuestRow> guestRows()
+{
+    auto rows = std::vector<GuestRow> {};
+    for (auto const each: isoline::dwarf::testing::readGuestFile("guests.txt") | std::views::split('\n'))
+    {
+        auto const line = std::string_view { each };
+        if (line.empty() || line.starts_with('#'))
+            continue;
+        auto fields = std::vector<std::vector<std::string>> {};
+        for (auto const field: line | std::views::split('|'))
+        {
+            auto& words = fields.emplace_back();
+            for (auto const word: field | std::views::split(' '))
+                if (!std::ranges::empty(word))
+                    words.emplace_back(std::string_view { word });
+        }
+        rows.push_back({ .name = fields.at(0).at(0), .sources = fields.at(1) });
+        if (std::ranges::contains(rows.back().sources, "linked.cpp"))
+            rows.back().sources.emplace_back("linked.hpp");
+    }
+    return rows;
+}
+
+/// The comments of a guest's sources, by the path that the debug information has.
+using Comments = std::map<std::string, SourceComments>;
+
+/// Where a call does not write the name of the function that it comes to: a pointer, or a virtual function.
+constexpr auto CalledAs = std::to_array<std::pair<std::string_view, std::string_view>>({
+    { "add", "operation(2, 3)" },
+    { "inTheGuest", "operation(value)" },
+});
+
+/// Variables that the optimiser keeps on the operand stack, which PausedGuestStack does not read, with the
+/// stop.
+constexpr auto OnOperandStack = std::to_array<std::pair<std::string_view, std::string_view>>({
+    { "middle", "inner" },
+    { "scaled", "result" },
+    { "pieces", "pair" },
+    { "pieces-changed", "pair" },
+    { "partial", "half" },
+});
+
+/// Checks the call stack at a stop: the innermost frame stands on the line of the stop, every other on a line
+/// that calls the one before, and the outermost is run().
+void checkStack(std::span<LogicalFrame const> shown)
+{
+    auto called = std::string {};
+    for (auto const& frame: shown)
+    {
+        // Between a virtual call and what it comes to is code that the compiler made.
+        if (!frame.position.has_value())
+        {
+            CHECK(called == "noise");
+            continue;
+        }
+        auto const line = lineOf(frame);
+        auto const isOfGuest = frame.position->path.starts_with("/guest/");
+        CAPTURE(frame.function, frame.position->line, line, called);
+        auto const isCalledHere =
+            !isOfGuest || line.contains(called) || std::ranges::any_of(CalledAs, [&](auto const& row) {
+                return row.first == called && line.contains(row.second);
+            });
+        CHECK(isCalledHere);
+        called = simpleName(frame.function);
+        CHECK_FALSE(called.empty());
+    }
+    CHECK(called == "run");
+}
+
+/// Checks the variables of a frame against what is stated where it stands.
+/// @param addresses Receives the texts of the addresses, each with the name of what is there.
+void checkVariables(LiveGuest& live,
+                    PausedGuestStack& physical,
+                    LogicalFrame const& frame,
+                    Comments const& comments,
+                    std::string_view stop,
+                    std::vector<std::pair<std::string, std::string>>& addresses)
+{
+    if (!frame.position.has_value())
+        return;
+    auto const& stated = comments.at(frame.position->path);
+    auto const line = frame.position->line;
+    CAPTURE(frame.function, line);
+    auto seen = std::multiset<std::string> {};
+    auto scopes = live.symbols().scopes(frame);
+    // A local hides an argument of its name.
+    std::ranges::stable_partition(scopes, [](Scope const& scope) { return scope.kind == ScopeKind::Locals; });
+    for (auto const& scope: scopes)
+    {
+        auto const page =
+            live.symbols().variables(frame, scope, physical.guest(frame.physicalFrame), 0, 1000);
+        CHECK(page.end == WalkEnd::Complete);
+        for (auto const& variable: page.values)
+        {
+            auto const name = simpleName(variable.name());
+            auto const all = stated.statedAt(name, line, stop);
+            // The innermost of several of a name comes first. A static of another file or function has no
+            // statement here.
+            auto const index = scope.kind == ScopeKind::Statics ? 0 : seen.count(name);
+            seen.insert(name);
+            CAPTURE(scope.name, variable.name(), index);
+            CHECK_FALSE(variable.text().empty());
+            CHECK_FALSE(variable.typeName().empty());
+            if (index >= all.size())
+                continue;
+            // What a line declares has its value behind it.
+            if (scope.kind == ScopeKind::Locals && all[index].codeLine == line)
+                continue;
+            auto const difference = differenceOf(variable, all[index].value, addresses);
+            if (std::ranges::contains(OnOperandStack, std::pair { stop, std::string_view { name } }))
+                CHECK(difference.contains("is not available"));
+            else if (all[index].isSure || !difference.contains("is not available"))
+                CHECK(difference == "");
+        }
+    }
+    for (auto const& name: stated.namesAt(line, stop))
+    {
+        CAPTURE(name);
+        CHECK(seen.contains(name));
+    }
+}
+
+} // namespace
+
+TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
+{
+    auto const guest = GENERATE(from_range(guestRows()));
+    // containers.cpp states what formatters show.
+    auto const hasValues = guest.name != "containers-o0-v4";
+    for (auto const dispatch: api::availableDispatches())
+    {
+        INFO(guest.name << " dispatch " << static_cast<int>(dispatch));
+        auto live = LiveGuest { guest.name, dispatch };
+        auto client = SourceClient { live.symbols(), live.module() };
+        auto comments = Comments {};
+        auto stops =
+            std::map<SourcePosition, std::string, decltype([](auto const& left, auto const& right) {
+                         return std::pair { left.path, left.line } < std::pair { right.path, right.line };
+                     })> {};
+        for (auto const& source: guest.sources)
+        {
+            auto const path = std::format("/guest/{}", source);
+            auto const& own = comments.try_emplace(path, source).first->second;
+            for (auto const& stop: own.stops())
+            {
+                CAPTURE(stop.name);
+                auto const places = placesOf(live.symbols(), path, stop.line);
+                REQUIRE(places.has_value());
+                CHECK(places->position == SourcePosition { .path = path, .line = stop.line });
+                live.breakAt(*places);
+                stops.emplace(places->position, stop.name);
+            }
+        }
+        auto met = std::set<std::string> {};
+        live.onStopped = [&](debug::PausedGuest& paused) {
+            auto lines = std::vector<SourcePosition> {};
+            for (auto const& each: stops)
+                lines.push_back(each.first);
+            CHECK_FALSE(client.stopped(paused, lines).has_value());
+            auto const& front = client.shown().front();
+            auto const where = front.position.value_or(SourcePosition {});
+            auto const stop = stops.find(where);
+            CAPTURE(front.function, where.path, where.line);
+            // Nothing may be thrown here.
+            CHECK(stop != stops.end());
+            if (stop == stops.end() || !met.insert(stop->second).second)
+                return debug::Resume {};
+            CAPTURE(stop->second);
+            checkStack(client.shown());
+            auto physical = PausedGuestStack { paused, live.module() };
+            auto addresses = std::vector<std::pair<std::string, std::string>> {};
+            if (hasValues)
+                for (auto const& frame: client.shown())
+                    checkVariables(live, physical, frame, comments, stop->second, addresses);
+            // One name has one address, and no two have the same.
+            auto byName = std::map<std::string, std::string> {};
+            auto byAddress = std::map<std::string, std::string> {};
+            for (auto const& [name, address]: addresses)
+            {
+                CAPTURE(name, address);
+                CHECK(byName.try_emplace(name, address).first->second == address);
+                CHECK(byAddress.try_emplace(address, name).first->second == name);
+            }
+            return debug::Resume {};
+        };
+        CHECK(live.run() > 0);
+        CHECK(met.size() == stops.size());
+    }
+}
