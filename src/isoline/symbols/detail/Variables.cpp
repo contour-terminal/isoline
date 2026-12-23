@@ -152,6 +152,7 @@ FrameVariables variablesOf(FrameView const& frame)
 
     auto result = FrameVariables {};
     auto locals = std::vector<Local> {};
+    auto leftOut = std::vector<Local> {}; // Those of the origin that the copy says nothing about.
     auto const originOf = [](dwarf::Entry const& entry) -> std::optional<dwarf::Entry> {
         auto const attribute = entry.attribute(At::AbstractOrigin);
         if (!attribute.has_value() || !attribute->has_value())
@@ -204,16 +205,21 @@ FrameVariables variablesOf(FrameView const& frame)
             if (tag == Tag::FormalParameter)
                 arguments.push_back(copy != copies.end() ? copy->second : entry);
             else if (copy == copies.end())
-                locals.push_back({ .depth = entry.depth(), .entry = entry });
+                leftOut.push_back({ .depth = entry.depth(), .entry = entry });
             return false;
         });
         if (arguments.size() >= result.arguments.size())
             result.arguments = std::move(arguments);
     }
 
-    std::ranges::stable_sort(locals, std::ranges::greater {}, &Local::depth);
-    for (auto const& local: locals)
-        result.locals.push_back(local.entry);
+    // Nobody can tell whether the frame stands in the block of one that is left out. So these come last, and
+    // hide none of their name that the copy has.
+    for (auto* const list: { &locals, &leftOut })
+    {
+        std::ranges::stable_sort(*list, std::ranges::greater {}, &Local::depth);
+        for (auto const& local: *list)
+            result.locals.push_back(local.entry);
+    }
     return result;
 }
 

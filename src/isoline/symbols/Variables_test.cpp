@@ -213,6 +213,7 @@ TEST_CASE("Variables.inlinedCopy", "[symbols]")
     // nothing of the second.
     made.begin(Tag::LexicalBlock, {});
     auto const inBlock = made.add(Tag::Variable, { named("inBlock"), ofType(integer) });
+    made.add(Tag::Variable, { named("inner"), ofType(integer) }); // Hides the other one there.
     made.end();
     made.begin(Tag::LexicalBlock, {});
     made.add(Tag::Variable, { named("goneInBlock"), ofType(integer) });
@@ -258,11 +259,12 @@ TEST_CASE("Variables.inlinedCopy", "[symbols]")
           == Texts { "first = not available", "second = 4", "third = not available" });
     // One with a list says itself where it is not: its line does not count.
     CHECK(shownAll(reader.page(found.locals, 0, 100))
-          == Texts { "goneInBlock = not available", "inner = 5", "gone = not available" });
+          == Texts {
+              "inner = 5", "inner = not available", "goneInBlock = not available", "gone = not available" });
     view.pc = 0x24;
     auto later = VariableReader { stopped.context, lists, view };
-    CHECK(later.valueOf(found.locals.at(1)).text() == "not available");
-    CHECK(later.valueOf(found.locals.at(1)).typeName() == "int");
+    CHECK(later.valueOf(found.locals.at(0)).text() == "not available");
+    CHECK(later.valueOf(found.locals.at(0)).typeName() == "int");
 }
 
 TEST_CASE("Variables.scopesEndByTheirDepth", "[symbols]")
@@ -361,6 +363,33 @@ TEST_CASE("Variables.statics", "[symbols]")
                      "geometry::Point::older = 3",
                      "dropped = not available" });
     CHECK(shownAll(reader.page(unit, index->statics(), 1, 1)) == Texts { "geometry::Point::count = 2" });
+}
+
+TEST_CASE("Variables.pagesRenewTheirShare", "[symbols]")
+{
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    auto const large = made.begin(Tag::StructureType, { named("Large"), number(At::ByteSize, 4) });
+    for ([[maybe_unused]] auto const index: std::views::iota(0U, 3000U))
+        made.member("m", integer, 0);
+    made.end();
+    made.add(Tag::Variable,
+             { named("large"),
+               ofType(large),
+               expression(At::Location, Bytes {}.u8(std::to_underlying(Op::Addr)).u32(0x40)) });
+    auto stopped = Stopped { made };
+    auto const& unit = stopped.info.units().front();
+    auto const places = stopped.names.indexOf(unit)->statics();
+    auto lists = LocationLists { stopped.info.counters() };
+    auto reader = VariableReader { stopped.context, lists };
+    stopped.context->types.beginPage(0);
+    CHECK(reader.page(unit, places, 0, 1).values.at(0).childCount() == 3000U);
+    // The other kind of page, of the entries themselves; the list of members is one that was not kept.
+    auto const fresh = Stopped { made };
+    auto const entry = stopped.info.entryAt(places.front()).value();
+    auto other = VariableReader { fresh.context, lists };
+    fresh.context->types.beginPage(0);
+    CHECK(other.page(std::span { &entry, 1 }, 0, 1).values.at(0).childCount() == 3000U);
 }
 
 TEST_CASE("Variables.longLists", "[symbols]")

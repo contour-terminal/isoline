@@ -1017,3 +1017,26 @@ TEST_CASE("Value.largeTypes", "[symbols]")
     spent.beginPage();
     CHECK(spent.enumeratorsOf(stopped.type(large))->size() == 5'000);
 }
+
+TEST_CASE("Value.pagesRenewTheirShare", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const large = made.begin(Tag::StructureType, { named("Large"), number(At::ByteSize, 4) });
+    for ([[maybe_unused]] auto const index: std::views::iota(0U, 3000U))
+        made.member("m", integer, 0);
+    made.end();
+    auto const pair = made.array(large, { 2 });
+    auto stopped = Stopped { made };
+    // With nothing left the members are cut short, and the last child says so.
+    stopped.context->types.beginPage(0);
+    auto const cut = stopped.at(large, 0x40);
+    auto const count = cut->childCount();
+    REQUIRE(count.has_value());
+    CHECK(*count > 1);
+    CHECK(*count < 3000);
+    // Reading a page of children gives a new share, and what was cut before is not taken for the whole.
+    auto const page = stopped.at(pair, 0x40)->children(0, 1);
+    REQUIRE(page.values.size() == 1);
+    CHECK(page.values.front().childCount() == 3000U);
+}

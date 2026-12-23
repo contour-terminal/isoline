@@ -74,7 +74,8 @@ struct FrameView
 struct FrameVariables
 {
     std::vector<dwarf::Entry> arguments {}; ///< In their order.
-    /// Those of the innermost block first, so that the first of a name is the one the program means.
+    /// Those of the innermost block first, so that the first of a name is the one the program means; behind
+    /// them those that an inlined copy says nothing about.
     std::vector<dwarf::Entry> locals {};
 };
 
