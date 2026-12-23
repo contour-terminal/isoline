@@ -480,7 +480,7 @@ TEST_CASE("StateTrace.samplesOtherStopsOfAnotherScript")
     static_assert(Fac == optionsFor(SparseStops, "fac") && Fac.offset < Fac.sample);
     CHECK(Fac.offset != optionsFor(SparseStops, "call").offset);
     // The stop it reads past the first ones is its offset's.
-    for (auto const [stop, isFound]:
+    for (auto const& [stop, isFound]:
          { std::pair { 4096U + Fac.offset, true }, std::pair { 4097U + Fac.offset, false } })
     {
         auto const compared = compareStates(
@@ -495,10 +495,10 @@ TEST_CASE("StateTrace.samplesOtherStopsOfAnotherScript")
 TEST_CASE("StateTrace.reportsAGuestThatEndsEarlier")
 {
     // Within a block, at a block's end, and by stops a sample leaves out.
-    for (auto const [left, right, sample, stop]: { std::tuple { 100U, 90U, 1U, 90U },
-                                                   std::tuple { 4097U, 4096U, 1U, 4096U },
-                                                   std::tuple { 0U, 1U, 1U, 0U },
-                                                   std::tuple { 100U, 99U, 64U, 99U } })
+    for (auto const& [left, right, sample, stop]: { std::tuple { 100U, 90U, 1U, 90U },
+                                                    std::tuple { 4097U, 4096U, 1U, 4096U },
+                                                    std::tuple { 0U, 1U, 1U, 0U },
+                                                    std::tuple { 100U, 99U, 64U, 99U } })
     {
         CAPTURE(left, right, sample);
         auto const compared =
