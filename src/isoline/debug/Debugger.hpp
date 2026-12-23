@@ -194,8 +194,8 @@ class Debugger
     /// Without a guest running, the next call into it stops at once; while one is paused, it pauses again
     /// right after it goes on. It does not wait, and does not end a wait or a host function the guest is in.
     ///
-    /// A request nobody answered ends with the store, if that has instantiated a module. Else it is kept for
-    /// the next store, as where api::Store::create() refused one.
+    /// A request nobody answered ends with the store, if that has begun to instantiate a module. Else it is
+    /// kept for the next store, as where api::Store::create() refused one.
     void requestPause() noexcept;
 
   private:
