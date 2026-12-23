@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <cstdint>
+
+namespace isoline::dwarf
+{
+
+/// What the reader refuses to go beyond, so that no input makes it run or grow without bound. What passes a
+/// limit gives LimitReached, entries nested too deeply give TooDeep.
+struct Limits
+{
+    /// Entries nested in one another, the outermost included.
+    uint16_t entryDepth = 512;
+    /// Attributes of one abbreviation. An attribute may take no byte in its entry, so without this bound
+    /// entries of one byte could each cost a walk over a whole section.
+    uint16_t entryAttributes = 512;
+    /// Units of .debug_info: each takes memory from the start.
+    uint32_t units = 1U << 18U;
+    /// Bytes of one string.
+    uint32_t stringLength = 64U << 10U;
+    /// Operators one expression may execute.
+    uint32_t expressionSteps = 4096;
+    /// Values on the stack of an expression.
+    uint32_t expressionStack = 256;
+    /// References followed from one entry to the next.
+    uint32_t referenceChain = 32;
+    /// Bytes of one section. Offsets are kept in 32 bits, as Wasm and the 32-bit DWARF format write them.
+    uint32_t sectionSize = 0xffff'ffff;
+};
+
+} // namespace isoline::dwarf

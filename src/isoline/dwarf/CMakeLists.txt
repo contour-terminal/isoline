@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# The debug information format DWARF, isoline::dwarf: reads versions 4 and 5 from sections in memory. A library
+# of its own on core-cpp alone, for what is built beside the engine (a debugger's view of the source);
+# isoline_core never links it.
+add_library(isoline_dwarf STATIC)
+add_library(isoline::dwarf ALIAS isoline_dwarf)
+target_sources(isoline_dwarf
+    PRIVATE
+        Attribute.cpp
+        ByteReader.cpp
+        DebugInfo.cpp
+        # Not installed: what the reader's own sources share.
+        detail/Abbreviations.cpp
+        detail/Abbreviations.hpp
+        detail/Context.hpp
+        detail/Forms.cpp
+        detail/Forms.hpp
+        Entry.cpp
+        Error.cpp
+        Sections.cpp
+        Unit.cpp
+    PUBLIC FILE_SET HEADERS
+        BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
+        FILES
+            Attribute.hpp
+            ByteReader.hpp
+            Constants.hpp
+            DebugInfo.hpp
+            Entry.hpp
+            Error.hpp
+            Limits.hpp
+            Sections.hpp
+            Unit.hpp)
+target_link_libraries(isoline_dwarf PUBLIC core::base)
+isoline_apply_target_policy(isoline_dwarf)
+isoline_apply_language_features(isoline_dwarf)
+
+if(ISOLINE_TESTING)
+    # Every *_test.cpp in this directory is one translation unit of the DWARF library's test binary.
+    file(GLOB isolineDwarfTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
+    add_executable(isoline_dwarf_test ${isolineDwarfTestSources})
+    target_link_libraries(isoline_dwarf_test PRIVATE isoline::dwarf Catch2::Catch2WithMain)
+    isoline_apply_target_policy(isoline_dwarf_test TEST)
+    add_test(NAME isoline_dwarf_test COMMAND isoline_dwarf_test)
+    set_tests_properties(isoline_dwarf_test PROPERTIES LABELS unit TIMEOUT 300)
+endif()
