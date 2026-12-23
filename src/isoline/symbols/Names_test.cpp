@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <ranges>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <isoline/dwarf/Constants.hpp>
+#include <isoline/dwarf/DebugInfo.hpp>
+#include <isoline/dwarf/Entry.hpp>
+#include <isoline/dwarf/testing/DebugGuest.hpp>
+#include <isoline/symbols/detail/Names.hpp>
+#include <isoline/symbols/detail/UnitIndex.hpp>
+#include <isoline/symbols/testing/Description.hpp>
+
+using namespace isoline::symbols::detail;
+using namespace isoline::symbols::testing;
+namespace dwarf = isoline::dwarf;
+using dwarf::At;
+using dwarf::Encoding;
+using dwarf::Tag;
+
+namespace
+{
+
+/// The name of the type at @p place.
+[[nodiscard]] std::string typeName(dwarf::DebugInfo const& info,
+                                   uint32_t place,
+                                   DefaultArguments defaults = DefaultArguments::Hidden)
+{
+    auto const entry = info.entryAt(place);
+    REQUIRE(entry.has_value());
+    auto names = Names {};
+    return names.typeName(*entry, defaults);
+}
+
+/// The name of the function at @p place.
+[[nodiscard]] std::string functionName(dwarf::DebugInfo const& info, uint32_t place)
+{
+    auto const entry = info.entryAt(place);
+    REQUIRE(entry.has_value());
+    auto names = Names {};
+    return names.functionName(*entry);
+}
+
+/// The template arguments of a name; one that says so for a name without any.
+[[nodiscard]] std::vector<std::string> argumentsOf(std::string_view name)
+{
+    auto const split = splitTemplate(name);
+    if (!split.has_value())
+        return { "no template" };
+    return { split->arguments.begin(), split->arguments.end() };
+}
+
+using Texts = std::vector<std::string>;
+
+} // namespace
+
+TEST_CASE("Names.declarators", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const character = made.base("char", Encoding::SignedChar, 1);
+    auto const point = made.add(Tag::StructureType, { named("Point"), number(At::ByteSize, 8) });
+    auto const constInteger = made.leading(Tag::ConstType, integer);
+    auto const toConst = made.leading(Tag::PointerType, constInteger);
+    auto const pointer = made.leading(Tag::PointerType, integer);
+    auto const constPointer = made.leading(Tag::ConstType, pointer);
+    auto const toConstPointer = made.leading(Tag::PointerType, constPointer);
+    auto const constVolatile = made.leading(Tag::ConstType, made.leading(Tag::VolatileType, integer));
+    auto const restricted = made.leading(Tag::RestrictType, pointer);
+    auto const anything = made.add(Tag::PointerType, {});
+    auto const constAnything = made.leading(Tag::PointerType, made.add(Tag::ConstType, {}));
+    auto const points = made.array(point, { 3 });
+    auto const toPoints = made.leading(Tag::ReferenceType, points);
+    auto const grid = made.array(integer, { 2, 3 });
+    auto const toGrid = made.leading(Tag::PointerType, grid);
+    auto const pointers = made.array(pointer, { 4 });
+    auto const constants = made.array(constInteger, { 5 });
+    auto const constArray = made.leading(Tag::ConstType, made.array(integer, { 6 }));
+    auto const unbounded = made.begin(Tag::ArrayType, { ofType(integer) });
+    made.add(Tag::SubrangeType, {});
+    made.end();
+    auto const function = made.begin(Tag::SubroutineType, { ofType(integer) });
+    made.add(Tag::FormalParameter, { ofType(integer) });
+    made.add(Tag::FormalParameter, { ofType(character) });
+    made.end();
+    auto const toFunction = made.leading(Tag::PointerType, function);
+    auto const toToFunction = made.leading(Tag::PointerType, toFunction);
+    auto const functions = made.array(toFunction, { 2 });
+    auto const variadic = made.begin(Tag::SubroutineType, {});
+    made.add(Tag::FormalParameter, { ofType(toConst) });
+    made.add(Tag::UnspecifiedParameters, {});
+    made.end();
+    auto const giving = made.leading(Tag::PointerType, made.add(Tag::SubroutineType, { ofType(toFunction) }));
+    auto const toMember =
+        made.add(Tag::PtrToMemberType, { ofType(integer), refers(At::ContainingType, point) });
+    auto const self = made.leading(Tag::PointerType, made.leading(Tag::ConstType, point));
+    auto const method = made.begin(Tag::SubroutineType, { ofType(integer) });
+    made.add(Tag::FormalParameter, { ofType(self), flag(At::Artificial) });
+    made.add(Tag::FormalParameter, { ofType(character) });
+    made.end();
+    auto const toMethod =
+        made.add(Tag::PtrToMemberType, { ofType(method), refers(At::ContainingType, point) });
+    auto const moved = made.leading(Tag::RvalueReferenceType, point);
+    auto const nothing = made.add(Tag::UnspecifiedType, { named("decltype(nullptr)") });
+
+    auto const info = made.open();
+    auto const rows = std::to_array<std::pair<uint32_t, std::string_view>>({
+        { integer, "int" },
+        { toConst, "int const*" },
+        { constPointer, "int* const" },
+        { toConstPointer, "int* const*" },
+        { constVolatile, "int volatile const" },
+        { restricted, "int* __restrict" },
+        { anything, "void*" },
+        { constAnything, "void const*" },
+        { points, "Point[3]" },
+        { toPoints, "Point (&)[3]" },
+        { grid, "int[2][3]" },
+        { toGrid, "int (*)[2][3]" },
+        { pointers, "int*[4]" },
+        { constants, "int const[5]" },
+        { constArray, "int const[6]" },
+        { unbounded, "int[]" },
+        { function, "int (int, char)" },
+        { toFunction, "int (*)(int, char)" },
+        { toToFunction, "int (**)(int, char)" },
+        { functions, "int (*[2])(int, char)" },
+        { variadic, "void (int const*, ...)" },
+        { giving, "int (*(*)())(int, char)" },
+        { toMember, "int Point::*" },
+        { toMethod, "int (Point::*)(char) const" },
+        { moved, "Point&&" },
+        { nothing, "std::nullptr_t" },
+    });
+    for (auto const& [place, expected]: rows)
+        CHECK(typeName(info, place) == expected);
+    auto names = Names {};
+    CHECK(names.typeName(std::nullopt) == "void");
+    CHECK(names.arrayName(info.entryAt(grid).value(), 1) == "int[3]");
+}
+
+TEST_CASE("Names.scopesAndTemplates", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    made.begin(Tag::Namespace, { named("std") });
+    made.begin(Tag::Namespace, { named("__2"), flag(At::ExportSymbols) });
+    auto const vector = made.begin(
+        Tag::ClassType, { named("vector<int, std::__2::allocator<int> >"), number(At::ByteSize, 12) });
+    made.add(Tag::TemplateTypeParameter, { named("T"), ofType(integer) });
+    made.add(Tag::TemplateTypeParameter, { named("Allocator"), ofType(integer), flag(At::DefaultValue) });
+    auto const nested = made.add(Tag::StructureType, { named("iterator"), number(At::ByteSize, 4) });
+    auto const method = made.add(Tag::Subprogram, { named("push_back"), flag(At::Declaration) });
+    made.end();
+    auto const map = made.begin(Tag::ClassType,
+                                { named("map<int, std::__2::vector<int, std::__2::allocator<int> >, 3UL>"),
+                                  number(At::ByteSize, 12) });
+    made.add(Tag::TemplateTypeParameter, { named("K"), flag(At::DefaultValue) });
+    made.add(Tag::TemplateTypeParameter, { named("V") });
+    made.add(Tag::TemplateValueParameter, { named("N") });
+    made.end();
+    auto const string = made.add(Tag::Typedef, { named("string"), ofType(vector) });
+    made.end();
+    made.end();
+    made.begin(Tag::Namespace, { flag(At::ExportSymbols) });
+    auto const hidden = made.add(Tag::StructureType, { named("Hidden"), number(At::ByteSize, 1) });
+    auto const hiddenVariable = made.add(Tag::Variable, { named("state"), ofType(integer) });
+    made.end();
+    auto const unnamed = made.begin(Tag::StructureType, { number(At::ByteSize, 4) });
+    auto const inUnnamed = made.add(Tag::EnumerationType, { number(At::ByteSize, 4) });
+    made.end();
+    auto const definition = made.begin(Tag::Subprogram, { refers(At::Specification, method) });
+    auto const local = made.add(Tag::StructureType, { named("Local"), number(At::ByteSize, 4) });
+    made.end();
+    auto const copy = made.add(Tag::InlinedSubroutine, { refers(At::AbstractOrigin, definition) });
+    auto const linked = made.add(Tag::Subprogram, { named("_Z1fv", At::LinkageName) });
+    auto const nameless = made.add(Tag::Subprogram, {});
+
+    auto const info = made.open();
+    CHECK(typeName(info, vector) == "std::vector<int>");
+    CHECK(typeName(info, vector, DefaultArguments::Shown) == "std::vector<int, std::allocator<int>>");
+    CHECK(typeName(info, nested) == "std::vector<int>::iterator");
+    // A default argument before one that is none stays, and so do those within arguments.
+    CHECK(typeName(info, map) == "std::map<int, std::vector<int, std::allocator<int>>, 3>");
+    CHECK(typeName(info, string) == "std::string");
+    CHECK(typeName(info, hidden) == "(anonymous namespace)::Hidden");
+    CHECK(typeName(info, unnamed) == "(anonymous struct)");
+    CHECK(typeName(info, inUnnamed) == "(anonymous enum)");
+    CHECK(typeName(info, local) == "Local");
+    CHECK(functionName(info, method) == "std::vector<int>::push_back");
+    CHECK(functionName(info, definition) == "std::vector<int>::push_back");
+    CHECK(functionName(info, copy) == "std::vector<int>::push_back");
+    CHECK(functionName(info, linked) == "_Z1fv");
+    CHECK(functionName(info, nameless).empty());
+
+    auto names = Names {};
+    auto const& unit = info.units().front();
+    CHECK(names.variableName(info.entryAt(hiddenVariable).value()) == "state");
+    for (auto const* const name: { "std::vector<int>",
+                                   "std::vector<int, std::allocator<int>>",
+                                   " std::__2::vector< int, std::__2::allocator<int> > " })
+        CHECK(names.typeNamed(unit, name).transform(&dwarf::Entry::offset) == vector);
+    CHECK(names.typeNamed(unit, "int").transform(&dwarf::Entry::offset) == integer);
+    CHECK_FALSE(names.typeNamed(unit, "vector<int>").has_value());
+    CHECK_FALSE(names.typeNamed(unit, "std::vector<char>").has_value());
+    CHECK_FALSE(names.typeNamed(unit, "").has_value());
+}
+
+TEST_CASE("Names.templateArguments", "[symbols]")
+{
+    CHECK(argumentsOf("map<int, std::pair<int, char> >") == Texts { "int", "std::pair<int, char>" });
+    CHECK(argumentsOf("tuple<>").empty());
+    CHECK(argumentsOf("function<void (int, char)>") == Texts { "void (int, char)" });
+    CHECK(argumentsOf("chars<'<', ',', '\\'', '>'>") == Texts { "'<'", "','", "'\\''", "'>'" });
+    CHECK(argumentsOf("visit<(lambda at /a,b/it's<x.cpp:7:9), int>")
+          == Texts { "(lambda at /a,b/it's<x.cpp:7:9)", "int" });
+    CHECK(argumentsOf("base<(std::__2::__variant_detail::_Trait)1, int>")
+          == Texts { "(std::__2::__variant_detail::_Trait)1", "int" });
+    CHECK(argumentsOf("holds<&Point::operator<, &Point::operator->, 3>")
+          == Texts { "&Point::operator<", "&Point::operator->", "3" });
+    CHECK(argumentsOf("compare<(3 > 2), int[2]>") == Texts { "(3 > 2)", "int[2]" });
+    CHECK(argumentsOf("operator<<int>") == Texts { "int" });
+    CHECK(argumentsOf("operator<< <int>") == Texts { "int" });
+    CHECK(splitTemplate("vector<int>::rebind<char>").value().base == "vector<int>::rebind");
+    for (auto const* const name: { "",
+                                   "int",
+                                   "operator<",
+                                   "operator<<",
+                                   "vector<int>::iterator",
+                                   "a<b",
+                                   "a>b",
+                                   "a<b)>",
+                                   "a<'",
+                                   "a<(lambda at /x" })
+        CHECK(argumentsOf(name) == Texts { "no template" });
+
+    auto const inlined = std::array<std::string, 2> { "std::__2::__cpo", "std::__2" };
+    CHECK(plainName("std::__2::pair<const char *, std::__2::__cpo::x &&>", inlined)
+          == "std::pair<const char*, std::x&&>");
+    CHECK(plainName("my::std::__2::pair<unsigned long, 10UL, -1L, '>', x3U>", inlined)
+          == "my::std::__2::pair<unsigned long, 10, -1, '>', x3U>");
+    CHECK(plainName("a<b,c<d > >", inlined) == "a<b, c<d>>");
+}
+
+TEST_CASE("Names.hostile", "[symbols]")
+{
+    auto made = Description {};
+    // Types that lead to themselves.
+    auto const pointer = made.leading(Tag::PointerType, 0);
+    made.retarget(pointer, pointer);
+    auto const alias = made.leading(Tag::ConstType, 0);
+    made.retarget(alias, alias);
+    // A function type whose 40 parameters are the function type before it, 40 times over.
+    auto function = made.integer();
+    for ([[maybe_unused]] auto const level: std::views::iota(0, 40))
+    {
+        auto const next = made.begin(Tag::SubroutineType, { ofType(function) });
+        for ([[maybe_unused]] auto const parameter: std::views::iota(0, 40))
+            made.add(Tag::FormalParameter, { ofType(function) });
+        made.end();
+        function = next;
+    }
+    auto const damaged = made.leading(Tag::PointerType, 0xffff'fff0);
+    auto const loop = made.add(Tag::Subprogram, { refers(At::Specification, 0) });
+    made.retarget(loop, loop);
+    auto const longest =
+        made.add(Tag::StructureType, { named(std::string(20'000, 'x')), number(At::ByteSize, 1) });
+    auto const large = made.begin(
+        Tag::ClassType, { named(std::string { "deep" } + std::string(8'000, '<')), number(At::ByteSize, 1) });
+    made.add(Tag::TemplateTypeParameter, { flag(At::DefaultValue) });
+    made.end();
+
+    auto const info = made.open();
+    CHECK(typeName(info, pointer).size() < 1000);
+    CHECK(typeName(info, alias).size() < 3000);
+    CHECK(typeName(info, function).size() < 100'000);
+    CHECK(typeName(info, damaged) == "(unknown type)*");
+    CHECK(functionName(info, loop).empty());
+    CHECK(typeName(info, longest) == "...");
+    CHECK(typeName(info, large).starts_with("deep<"));
+}
+
+TEST_CASE("Names.withoutAnIndex", "[symbols]")
+{
+    // A unit too large for its index has the names its entries say themselves.
+    auto made = Description {};
+    made.begin(Tag::Namespace, { named("geometry") });
+    auto const point = made.add(Tag::StructureType, { named("Point"), number(At::ByteSize, 1) });
+    made.end();
+    auto const info = made.open();
+    auto names = Names { { .unitBytes = 4 } };
+    CHECK(names.indexOf(info.units().front()) == nullptr);
+    CHECK(names.typeName(info.entryAt(point).value()) == "Point");
+    // Finding out that there is no index is not done twice.
+    auto const before = info.counters();
+    CHECK(names.indexOf(info.units().front()) == nullptr);
+    CHECK(info.counters().bytes == before.bytes);
+}
+
+TEST_CASE("Names.guests", "[symbols]")
+{
+    // Every type of the debug guests has a name, and one that is found by it.
+    for (auto const& guest: dwarf::testing::guestNames())
+    {
+        CAPTURE(guest);
+        auto const module = dwarf::testing::readGuestFile(guest + ".wasm");
+        auto const info = dwarf::DebugInfo::of(dwarf::testing::sectionsOf(module));
+        REQUIRE(info.has_value());
+        auto names = Names {};
+        auto seen = std::set<std::string> {};
+        for (auto const& unit: info->units())
+        {
+            auto const index = names.indexOf(unit);
+            REQUIRE(index != nullptr);
+            for (auto const place: index->types())
+            {
+                auto const name = names.typeName(unit.entryAt(place).value());
+                CHECK_FALSE(name.contains("__2"));
+                CHECK_FALSE(name.contains("unknown type"));
+                CHECK_FALSE(name.contains("..."));
+                CHECK_FALSE(name.contains("> >"));
+                seen.insert(name);
+            }
+        }
+        if (guest == "shapes-o0-v4")
+            for (auto const* const name:
+                 { "geometry::Point", "geometry::Color", "(anonymous namespace)::Duck" })
+                CHECK(seen.contains(name));
+        if (guest != "containers-o0-v4")
+            continue;
+        for (auto const* const name: { "std::vector<int>", "std::string", "std::basic_string<char>" })
+            CHECK(seen.contains(name));
+        auto const& unit = info->units().front();
+        for (auto const* const name: { "std::__list_node<int, void *>", "std::__tree_node_base<void*>" })
+            CHECK(names.typeNamed(unit, name).has_value());
+    }
+}

@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <isoline/dwarf/Entry.hpp>
+#include <isoline/dwarf/Unit.hpp>
+#include <isoline/symbols/detail/RecentlyUsed.hpp>
+#include <isoline/symbols/detail/UnitIndex.hpp>
+
+namespace isoline::symbols::detail
+{
+
+/// A name with template arguments, taken apart: views into the name.
+struct TemplateName
+{
+    std::string_view base {};                   ///< What stands before the arguments, `std::vector`.
+    std::vector<std::string_view> arguments {}; ///< The arguments, without blanks around them.
+};
+
+/// Takes the template arguments at the end of a name apart. It knows what else has angle brackets, commas and
+/// quotes in it: arguments with arguments of their own, function types, characters (`'<'`), operators
+/// (`operator<`) and the places clang names lambdas by.
+/// @param name The name, `std::map<int, std::pair<int, char>>`.
+/// @return Its parts; nothing for a name that does not end in template arguments.
+[[nodiscard]] std::optional<TemplateName> splitTemplate(std::string_view name);
+
+/// Writes a name the way Names does, whoever wrote it: without inline namespaces and the suffixes of numbers
+/// (`3UL`), `>>` without a blank between, and none before `*` and `&`.
+/// @param name The name, as a compiler or a person wrote it.
+/// @param inlineNamespaces What to leave out: UnitIndex::inlineNamespaces().
+/// @return The name.
+[[nodiscard]] std::string plainName(std::string_view name, std::span<std::string const> inlineNamespaces);
+
+/// Whether template arguments that equal the default ones are in a name.
+enum class DefaultArguments : uint8_t
+{
+    Hidden, ///< Not those of the named thing and of what it is in; those within arguments are.
+    Shown,  ///< All.
+};
+
+/// What Names may read and keep.
+struct NameLimits
+{
+    uint64_t unitBytes =
+        uint64_t { 256 } << 20U;                 ///< Of a larger unit there is no index: its names are short.
+    uint64_t keptBytes = uint64_t { 16 } << 20U; ///< For all indexes, and once more for all names.
+};
+
+/// The names of types and functions, as C++ writes them.
+///
+/// It keeps the index of the units and the names used last. What it cannot tell, it leaves out: a name of a
+/// unit without an index stands without what it is in.
+class Names
+{
+  public:
+    /// @param limits What it may read and keep.
+    explicit Names(NameLimits const& limits = {}) noexcept: _limits { limits } {}
+
+    /// The index of a unit, made by the first call.
+    /// @param unit The unit, which must outlive this object.
+    /// @return The index; null for a unit that is too large or cannot be read.
+    [[nodiscard]] std::shared_ptr<UnitIndex const> indexOf(dwarf::Unit const& unit);
+
+    /// The name of a type.
+    /// @param type Its entry; nothing for `void`, which has none.
+    /// @param defaults Whether to write default template arguments.
+    /// @return The name, `int const*`, `Point (&)[3]` or `std::vector<int>`. One without a name is
+    ///         `(anonymous struct)`, whatever it is in.
+    [[nodiscard]] std::string typeName(std::optional<dwarf::Entry> const& type,
+                                       DefaultArguments defaults = DefaultArguments::Hidden);
+
+    /// The name of an array without its first dimensions, which is what its elements are.
+    /// @param array The entry of the array type.
+    /// @param dimension How many dimensions to leave out.
+    /// @return The name; that of the innermost element if none is left.
+    [[nodiscard]] std::string arrayName(dwarf::Entry const& array, uint32_t dimension);
+
+    /// The name of a function with what it is in and its template arguments: `Point::length`, `twice<int>`.
+    /// @param function The entry of a function, of a copy inlined somewhere, or of a declaration.
+    /// @return The name; the linker's where it has no other, else empty.
+    [[nodiscard]] std::string functionName(dwarf::Entry const& function);
+
+    /// The name of a variable with what it is in: `Point::count`. A namespace without a name is left out.
+    /// @param variable The entry of a variable outside of functions.
+    /// @return The name; empty if it has none.
+    [[nodiscard]] std::string variableName(dwarf::Entry const& variable);
+
+    /// Finds a type by its name in one unit.
+    /// @param unit The unit.
+    /// @param name The name, with or without default arguments, inline namespaces and blanks.
+    /// @return The first type of that name that is not just declared; nothing if there is none.
+    [[nodiscard]] std::optional<dwarf::Entry> typeNamed(dwarf::Unit const& unit, std::string_view name);
+
+  private:
+    class Writer;
+
+    /// An index, or that there is none.
+    struct Slot
+    {
+        std::shared_ptr<UnitIndex const> index;
+    };
+
+    NameLimits _limits;
+    RecentlyUsed<Slot> _indexes;      ///< By the place of the unit.
+    RecentlyUsed<std::string> _names; ///< Those of types without default arguments, by the place of the type.
+};
+
+} // namespace isoline::symbols::detail
