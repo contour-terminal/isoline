@@ -2042,7 +2042,7 @@ its budget runs out, in the same order:
 - **instantiation** (one step): on entry to instantiation, and before the start function when the module has one.
 - **unwind** (no step): every 4096 labels, catch clauses and frames an exception unwinds past.
 - **collection** (no step): before every 4096 units of a collection's work, never before its first; a collection runs at an allocation once the bytes allocated since the last real collection reach the bytes live after it (1 MiB at the least) or the heap has no room, when an exception is allocated on a full arena, and when the host asks (Store::collect), under a host function too; its units, in order: each escaped exception, each global, each slot of each table whose element type is in the any, extern or exn hierarchy, each item of each element segment not dropped, each operand and each local of every active frame of every invocation in progress, the earliest first (every one, none pruned as dead), each slot of the host's root table, each value of the object or the payload being allocated; under the null collector, each reference field of each object of the heap; then what those reach: each 64 bytes of each object copied, and each payload value of each exception reached, once per exception; it charges no step, so only an interrupt stops it, before it reclaims anything: the copying collector pauses, and the next access to the heap (an entry into guest code, a host function's return, the host's use of the store) completes it, the null collector abandons it; the allocation, throw or Store::collect ends with Interrupted.
-- **host bulk** (a step per 65536 bytes, at least one): where the embedder polls its own bulk work (Store::poll), at least every 65536 bytes of a component call's copies and transcodes; it charges the step budget of the invocation in progress, which an invocation scope (Store::openInvocation) shares between the calls made directly in it, and a charge the budget cannot take whole is refused, charging nothing.
+- **host bulk** (a step per 65536 bytes, at least one): where the embedder polls its own bulk work (Store::poll), at least every 65536 bytes of a component call's copies and transcodes, and before every 65536 bytes of a larger Store::arrayReadBytes or arrayWriteBytes; it charges the step budget of the invocation in progress, which an invocation scope (Store::openInvocation) shares between the calls made directly in it, and a charge the budget cannot take whole is refused, charging nothing.
 - **atomic** (no step): before every atomic instruction other than memory.atomic.wait32 and memory.atomic.wait64, memory.atomic.notify and atomic.fence included, once its operands are popped and before its bounds and alignment checks, so a trapping access polls too; only when the store has a poll observer, so it charges nothing and an unobserved run takes none.
 - **atomic wait** (one step): before every memory.atomic.wait32 and memory.atomic.wait64, after its bounds, alignment and sharing checks and before its wait policy is applied: the only poll a wait takes, so a spin on a wait whose timeout is 0 is metered as a loop is.
 - **allocation** (a step per 64 bytes allocated, rounded up): before every allocation of a GC object (struct.new*, array.new*, a constant expression's), before it bumps, whether or not it then collects; it charges a step per 64 bytes of the object's size, rounded up, the size its type's layout gives, the same in every engine.
@@ -2071,6 +2071,7 @@ module's size but not interruptible midway:
 - a `HeapMemoryAllocator` grow, resizing and zero-filling its vector (bounded by `maxMemoryBytes`); an
   embedder's own allocator decides how long its grow takes;
 - allocating a table, and filling a `table.grow`'s new elements (bounded by `maxTableElements`);
+- filling the array `Store::newArray()` or `newArrayFromBytes()` allocated (bounded by `maxGcHeapBytes`);
 - at instantiation, by the module's size and the decode limits: interning its types (`maxTypes`),
   resolving and checking its imports, allocating its functions and its tags (`maxTags`), evaluating
   its globals' initializers and allocating the globals (up to `DecodeLimits::maxGlobals`, a million),
@@ -2227,6 +2228,8 @@ auto kept = std::optional<OwnedRoot> {};
 | `newStruct(type, fields)`, `newArray(type, length, init)` | a handle to the new object, as `struct.new` and `array.new` make it | `WrongStore`, `TypeMismatch`, `Released`, `LimitExceeded` (the heap or the roots) |
 | `structGet(object, field)`, `structSet(object, field, value)` | the field, a packed one zero-extended; nothing | `NotAnObject`, `TypeMismatch`, `Released`, `WrongStore`, `FieldIndex`, `Immutable`, `LimitExceeded` |
 | `arrayLength(array)`, `arrayGet(array, index)`, `arraySet(array, index, value)` | the length; the element, as `array.get_u` reads it; nothing | as above, `OutOfBounds` for the index |
+| `newArrayFromBytes(type, bytes)` | a handle to a new array whose elements are the bytes | `WrongStore`, `TypeMismatch`, `LimitExceeded` (the heap or the roots, or a poll that stopped the allocation) |
+| `arrayReadBytes(array, first, destination)`, `arrayWriteBytes(array, first, source)` | nothing: the elements from `first` on copied to the buffer, or from it, whose size says how many | as `arrayLength()`, `TypeMismatch` for the elements or the buffer's size, `OutOfBounds` for the range, `Immutable` for a write, `LimitExceeded` for a poll that stopped it |
 | `matches(reference, type)` | whether the reference is of the type, as `ref.test` asks | `Released`, `WrongStore` |
 | `own(reference)` | an `OwnedRoot` | `NotAnObject`, `Released`, `WrongStore`, `LimitExceeded` |
 | `collect()` | nothing: the heap and the exception arena collected now | the `CallError` of an interrupt that paused it |
@@ -2235,6 +2238,25 @@ auto kept = std::optional<OwnedRoot> {};
 allocation runs cannot leave them stale. Outside a call they poll nothing and charge no step. Types are in store
 form: a concrete heap names a `TypeId` (`StructTypeHandle::id()`). A packed field reads back zero-extended, as
 Wasmtime reads it.
+
+**Bytes of an array.** `newArrayFromBytes()`, `arrayReadBytes()` and `arrayWriteBytes()` copy the elements of an
+array of numbers or of a packed type in one call, where `arrayGet()` and `arraySet()` cross once per element.
+
+- The bytes are **little-endian on every host**, a float as its bits, as linear memory and `array.new_data` have
+  them, so a buffer may be a `memoryRange()` view. A single-byte element has no order.
+- Elements that are references are refused `TypeMismatch`, and so are `v128`s, which no bulk copy carries yet, and
+  a buffer whose size is no whole number of elements.
+- The range is checked before anything is copied. An empty one is allowed, at the array's end too.
+- Inside a call, or an open invocation, a read or a write of more than `BulkPollBytes` (65536) bytes polls before
+  every `BulkPollBytes` of them (the `host bulk` row of *Interrupts and poll sites*). A poll that stops it, for an
+  interrupt or a spent step budget, is `LimitExceeded`, and the bytes before it are copied. A shorter copy polls
+  nothing, so a host function that makes many polls for itself (`Store::poll()`).
+- `newArrayFromBytes()` polls and charges as `newArray()` does: once, at its allocation, a step per 64 bytes, and
+  an interrupt or a spent step budget there is `LimitExceeded`, nothing allocated. Its copy is not interruptible
+  midway; `maxGcHeapBytes` bounds it. A buffer larger than the whole of `maxGcHeapBytes` is refused before the
+  allocation, so it polls nothing and charges nothing. One that only exceeds the half that can be live is refused
+  by the allocation, after its poll and its charge.
+- A poll observer calls none of the three (checked): it may run while a collection moves the array.
 
 **Host functions.** Every object argument a host function receives is a handle rooted for the call, in a scope of
 its own, so it may allocate, call back into the guest or `collect()`: collections run under host functions, and

@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -277,12 +278,28 @@ std::vector<RefusedAct> const& refusedActs()
         { "api::Store::newArray",
           {},
           [](ObservedApi& a) { std::ignore = a.store.newArray(a.words, 1, I32 { .bits = 1 }); } },
+        { "api::Store::newArrayFromBytes",
+          {},
+          [](ObservedApi& a) {
+              std::ignore = a.store.newArrayFromBytes(a.words, std::array<std::byte, 4> {});
+          } },
         { "api::Store::structSet",
           {},
           [](ObservedApi& a) { std::ignore = a.store.structSet(a.boxed, 0, I32 { .bits = 1 }); } },
         { "api::Store::arraySet",
           {},
           [](ObservedApi& a) { std::ignore = a.store.arraySet(a.array, 0, I32 { .bits = 1 }); } },
+        { "api::Store::arrayReadBytes",
+          {},
+          [](ObservedApi& a) {
+              auto bytes = std::array<std::byte, 4> {};
+              std::ignore = a.store.arrayReadBytes(a.array, 0, bytes);
+          } },
+        { "api::Store::arrayWriteBytes",
+          {},
+          [](ObservedApi& a) {
+              std::ignore = a.store.arrayWriteBytes(a.array, 0, std::array<std::byte, 4> {});
+          } },
         { "api::Instance::call",
           {},
           [](ObservedApi& a) { std::ignore = a.instance->call(*a.polls, {}, {}); } },
@@ -475,6 +492,10 @@ TEST_CASE("Contract.Observer.newArray", "[.contract]")
 {
     refuse("api::Store::newArray");
 }
+TEST_CASE("Contract.Observer.newArrayFromBytes", "[.contract]")
+{
+    refuse("api::Store::newArrayFromBytes");
+}
 TEST_CASE("Contract.Observer.structSet", "[.contract]")
 {
     refuse("api::Store::structSet");
@@ -482,6 +503,14 @@ TEST_CASE("Contract.Observer.structSet", "[.contract]")
 TEST_CASE("Contract.Observer.arraySet", "[.contract]")
 {
     refuse("api::Store::arraySet");
+}
+TEST_CASE("Contract.Observer.arrayReadBytes", "[.contract]")
+{
+    refuse("api::Store::arrayReadBytes");
+}
+TEST_CASE("Contract.Observer.arrayWriteBytes", "[.contract]")
+{
+    refuse("api::Store::arrayWriteBytes");
 }
 
 // A frame Requires both states at once (Store::chargeFrame(), releaseFrame()): no observer running, and the

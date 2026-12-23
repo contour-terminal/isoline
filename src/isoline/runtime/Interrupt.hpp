@@ -97,7 +97,8 @@ enum class PollSite : uint8_t
     Unwind,        ///< Every UnwindPollItems labels and catch clauses an exception unwinds past.
     Collection,    ///< Before every garbagecollection::CollectionPollItems units of a collection's work.
     HostBulk,      ///< The embedder's poll of its own bulk work (api::Store::poll()): a component
-                   ///< call's copies and transcodes, at least every BulkPollBytes bytes.
+                   ///< call's copies and transcodes, at least every BulkPollBytes bytes; and the host's
+                   ///< copies to and from an array (api::Store::arrayReadBytes(), arrayWriteBytes()).
     Atomic,        ///< Every atomic instruction but a wait, when the store has a poll observer (D7, D10).
     AtomicWait,    ///< Every memory.atomic.wait32 and wait64: the only poll a wait takes (D7).
     Allocation,    ///< Every allocation of a GC object, before it bumps (D5): GC work is charged here.
@@ -259,7 +260,8 @@ inline constexpr auto PollSiteTable = std::to_array<PollSiteRow>({
     { .site = PollSite::HostBulk,
       .name = "host bulk",
       .rule = "where the embedder polls its own bulk work (Store::poll), at least every 65536 bytes of a "
-              "component call's copies and transcodes; it charges the step budget of the invocation in "
+              "component call's copies and transcodes, and before every 65536 bytes of a larger "
+              "Store::arrayReadBytes or arrayWriteBytes; it charges the step budget of the invocation in "
               "progress, which an invocation scope (Store::openInvocation) shares between the calls made "
               "directly in it, and a charge the budget cannot take whole is refused, charging nothing",
       .charge = StepCharge::PerGranule },
@@ -301,7 +303,8 @@ enum class PollObservation : uint8_t
 };
 
 /// One entry point a poll observer must not call: it writes the store, which an executor may hold in its
-/// own state across the poll (memory 0's base and bound, a table's view, a global it cached, the countdown).
+/// own state across the poll (memory 0's base and bound, a table's view, a global it cached, the countdown),
+/// or, a read of the GC heap, would complete a paused collection, or read an object one is moving.
 struct ObserverRefusalRow
 {
     std::string_view entryPoint; ///< The entry point, qualified.
@@ -346,8 +349,13 @@ inline constexpr auto ObserverRefusedEntryPoints = std::to_array<ObserverRefusal
     { .entryPoint = "api::Store::collect", .writes = "the GC heap: moves every object" },
     { .entryPoint = "api::Store::newStruct", .writes = "the GC heap: a new object, maybe a collection" },
     { .entryPoint = "api::Store::newArray", .writes = "the GC heap: a new object, maybe a collection" },
+    { .entryPoint = "api::Store::newArrayFromBytes",
+      .writes = "the GC heap: a new object, maybe a collection" },
     { .entryPoint = "api::Store::structSet", .writes = "a struct's field" },
     { .entryPoint = "api::Store::arraySet", .writes = "an array's element" },
+    { .entryPoint = "api::Store::arrayReadBytes",
+      .writes = "the GC heap: completes a paused collection (and reads what a running one moves)" },
+    { .entryPoint = "api::Store::arrayWriteBytes", .writes = "an array's elements" },
     { .entryPoint = "api::Instance::call", .writes = "anything: an invocation re-enters the guest" },
     { .entryPoint = "api::Instance::memoryRange", .writes = "a memory's bytes (the mutable view)" },
 });

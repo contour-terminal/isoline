@@ -25,8 +25,8 @@ enum class RefError : uint8_t
     FieldIndex,    ///< The field index is not below the struct's field count.
     Immutable,     ///< Only a mutable field or element is set: it is immutable.
     TypeMismatch,  ///< The object, or the value, is not of the type the access needs.
-    OutOfBounds,   ///< The element index is not below the array's length.
-    LimitExceeded, ///< A limit refused it: StoreLimits::maxHostRoots, or the GC heap's.
+    OutOfBounds,   ///< The element index is not below the array's length, or a range ends past it.
+    LimitExceeded, ///< A limit refused it: StoreLimits::maxHostRoots, or the GC heap's; or a poll stopped it.
 };
 
 /// The last RefError enumerator; it must name whichever enumerator is listed last above.
