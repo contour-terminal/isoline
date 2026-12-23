@@ -219,10 +219,12 @@ std::expected<DwarfValue::Subject, std::string_view> DwarfValue::subject() const
     return std::unexpected { textOf(Missing::NotAvailable) };
 }
 
-std::optional<std::string> DwarfValue::textAt(uint64_t address, uint32_t characterSize) const
+std::optional<QuotedString> DwarfValue::stringAt(uint64_t address,
+                                                 uint32_t characterSize,
+                                                 uint32_t longest) const
 {
     // A character takes at most 4 bytes in each encoding. One more unit tells whether there are more.
-    auto const wanted = (LongestText * uint32_t { 4 }) + characterSize;
+    auto const wanted = (longest * uint32_t { 4 }) + characterSize;
     auto bytes = std::vector<std::byte> {};
     auto isAtEnd = false;
     constexpr auto Chunk = std::size_t { 64 };
@@ -245,16 +247,15 @@ std::optional<std::string> DwarfValue::textAt(uint64_t address, uint32_t charact
             }
         }
         // Without an end it may be no text at all, and then its address says more.
-        if (!isAtEnd && read < Chunk
-            && stringText(bytes, characterSize, LongestText).characters < LongestText)
+        if (!isAtEnd && read < Chunk && stringText(bytes, characterSize, longest).characters < longest)
             return std::nullopt;
         if (read < Chunk)
             break;
     }
-    auto const shown = stringText(bytes, characterSize, LongestText);
-    auto const isWhole =
-        isAtEnd && stringText(bytes, characterSize, LongestText + 1).characters <= LongestText;
-    return std::format("\"{}\"{}", shown.text, isWhole ? "" : "...");
+    auto shown = stringText(bytes, characterSize, longest);
+    auto const isWhole = isAtEnd && stringText(bytes, characterSize, longest + 1).characters <= longest;
+    return QuotedString { .text = std::move(shown.text),
+                          .extent = isWhole ? TextExtent::Whole : TextExtent::Cut };
 }
 
 std::string DwarfValue::pointerText(Type const& type, uint64_t address) const
@@ -270,8 +271,8 @@ std::string DwarfValue::pointerText(Type const& type, uint64_t address) const
             return std::format("&{}", name);
     }
     if (target.kind == TypeKind::Character && target.textCharacter == TextCharacter::Yes)
-        if (auto text = textAt(address, target.bits / 8))
-            return *std::move(text);
+        if (auto const string = stringAt(address, target.bits / 8, LongestText))
+            return inQuotes(*string);
     return std::format("0x{:x}", address);
 }
 
@@ -700,7 +701,11 @@ std::optional<AnyNumber> DwarfValue::number()
         return std::nullopt;
     auto const& type = found->type;
     if (type.kind == TypeKind::NullPointer)
-        return uint64_t { 0 };
+        return Address {};
+    if (type.kind == TypeKind::Pointer)
+        return asUnsigned().transform([](uint64_t address) { return AnyNumber { Address { address } }; });
+    if (type.kind == TypeKind::Boolean)
+        return wholeNumber().transform([](Wide const& number) { return AnyNumber { !number.isZero() }; });
     if (type.kind == TypeKind::Float)
         return found->place.read(_context->guest, found->bits)
             .transform([&](Wide const& value) { return realNumber(found->bits, value); })
@@ -710,6 +715,19 @@ std::optional<AnyNumber> DwarfValue::number()
         if (auto const number = asSigned())
             return *number;
     return asUnsigned().transform([](uint64_t number) { return AnyNumber { number }; });
+}
+
+std::optional<QuotedString> DwarfValue::quoted(uint32_t longest)
+{
+    auto const found = subject();
+    if (!found.has_value() || found->type.kind != TypeKind::Pointer)
+        return std::nullopt;
+    auto const target = _context->types.targetOf(found->type);
+    auto const address = asUnsigned();
+    if (target.kind != TypeKind::Character || target.textCharacter != TextCharacter::Yes
+        || address.value_or(0) == 0)
+        return std::nullopt;
+    return stringAt(*address, target.bits / 8, longest);
 }
 
 Lookup DwarfValue::child(std::string_view name)

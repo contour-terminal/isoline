@@ -328,7 +328,7 @@ bool isScalar(TypeKind kind) noexcept
     }
 }
 
-std::optional<double> realNumber(uint32_t count, Wide const& value) noexcept
+std::optional<AnyNumber> realNumber(uint32_t count, Wide const& value) noexcept
 {
     switch (count)
     {
