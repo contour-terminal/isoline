@@ -245,7 +245,9 @@ Some rules a client keeps:
 - A breakpoint whose condition does not hold is answered with `ResumeKind::Proceed`, without asking the driver: a step in
   progress then goes on.
 - The driver always shows a stop that answers a `Debugger::requestPause()`, whatever its reason is.
-  `PausedGuest::answersPauseRequest()` tells the client that it was one.
+  `PausedGuest::answersPauseRequest()` tells the client that it was one. A client that also pauses the guest for reasons
+  of its own, such as to set a breakpoint, tells the driver of a person's pauses alone
+  (`IStoppedProgram::answersPauseRequest()`), or a step ends early.
 - A step that comes to no line for 10,000 turns is given up (`StepLimits::turns`), and `hasGivenUp()` says so. A step out
   helps from there.
 - One source, and one `StepDriver` for each thread of the guest, are used by one thread at a time.
@@ -395,6 +397,8 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   about 2 % were such. No debugger can tell. Trust values at `-O0`.
 - Variables that the optimiser keeps on WebAssembly's operand stack are `not available`.
 - Steps follow the compiler's line table, which may go back and forth between lines.
+- A breakpoint can stop on a line that did not run: at `-Os` the compiler gives some of the code behind a loop to a line
+  in it.
 
 **At any level**
 

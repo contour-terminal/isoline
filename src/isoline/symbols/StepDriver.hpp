@@ -52,6 +52,11 @@ class IStoppedProgram
 
     /// Whether this stop answers a request to pause (debug::PausedGuest::answersPauseRequest()). A step ends
     /// there, or the person who asked would wait for a stop that never comes.
+    ///
+    /// A client that also calls debug::Debugger::requestPause() for reasons of its own, such as a server that
+    /// parks the guest to set a breakpoint, answers here for a person's pause alone, or a step ends early.
+    /// PausedProgram knows of no reasons and answers for each: such a client gives the driver an
+    /// IStoppedProgram of its own, which passes the other questions on to a PausedProgram.
     /// @return Whether it does.
     [[nodiscard]] virtual bool answersPauseRequest() = 0;
 
