@@ -41,6 +41,7 @@ target_sources(isoline_cli
         FaultHandlerProvider.cpp
         FileAccess.cpp
         GrantOptions.cpp
+        GuestDrive.cpp
         ${isolineCliHandleStream}
         IsolineApp.cpp
         ModuleRun.cpp
@@ -157,6 +158,17 @@ if(ISOLINE_TESTING)
     isoline_apply_target_policy(isoline_cli_test TEST)
     add_test(NAME isoline_cli_test COMMAND isoline_cli_test "~[guardpages]")
     set_tests_properties(isoline_cli_test PROPERTIES LABELS unit TIMEOUT 120)
+    # A server's thread that nothing ends, and the end of the process under it: a process of its own.
+    add_executable(isoline_cli_stuck_server testing/StuckServer.cpp)
+    target_link_libraries(isoline_cli_stuck_server PRIVATE isoline::cli isoline_cache_testing isoline_file_testing
+                          core::testing)
+    isoline_apply_target_policy(isoline_cli_stuck_server TEST)
+    string(REPLACE ";" "|" isolineCliEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
+    add_test(NAME cli-stuck-server
+             COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:isoline_cli_stuck_server>"
+                     "-DEMULATOR=${isolineCliEmulator}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/testing/ExpectStuckServer.cmake")
+    set_tests_properties(cli-stuck-server PROPERTIES LABELS unit TIMEOUT 120)
     # The [guardpages] cases reserve guard-page memories and install the process's real fault handler, so
     # they run apart, under the memory cap and with the guardpages label (sanitizer jobs do not run guard
     # mode); where the host's backend withholds guard-page code, every case skips, a run that exits 4.

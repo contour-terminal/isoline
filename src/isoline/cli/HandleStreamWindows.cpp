@@ -9,6 +9,7 @@
 #include <expected>
 #include <memory>
 #include <mutex>
+#include <ranges>
 #include <span>
 
 #include <isoline/cli/HandleStream.hpp>
@@ -31,6 +32,9 @@ namespace
     /// before the call began to wait cancels nothing, and nothing tells of that.
     constexpr auto CancelAgainAfter = std::chrono::milliseconds { 1 };
 
+    /// How long close() cancels before it gives up on a call that no cancellation ends.
+    constexpr auto CancelFor = std::chrono::seconds { 5 };
+
     /// What reading or writing fails with where the client is gone, or the input is at its end.
     constexpr auto ClientGoneErrors = std::to_array<DWORD>(
         { ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED });
@@ -43,54 +47,61 @@ namespace
                                                               : dap::StreamError::Failed;
     }
 
-    /// The calls of one direction, made by one thread, and their end, asked for by any.
+    /// Which way a call moves bytes.
+    enum class Direction : uint8_t
+    {
+        Read,
+        Write,
+    };
+
+    /// The calls of a stream, one at a time in each direction, and their end, asked for by any thread.
     class CancellableCalls
     {
       public:
-        CancellableCalls() = default;
-        CancellableCalls(CancellableCalls const&) = delete;
-        CancellableCalls(CancellableCalls&&) = delete;
-        CancellableCalls& operator=(CancellableCalls const&) = delete;
-        CancellableCalls& operator=(CancellableCalls&&) = delete;
-        ~CancellableCalls() = default;
-
         /// Makes one synchronous call, ReadFile() or WriteFile(), that end() cancels.
+        /// @param direction Which of the two; one thread at a time makes those of a direction.
         /// @param call Makes it, given where the count of bytes goes. @return its result.
         /// @return The count; or Closed after end() or without a client, else Failed.
         template <typename Call>
-        [[nodiscard]] std::expected<std::size_t, dap::StreamError> make(Call const& call)
+        [[nodiscard]] std::expected<std::size_t, dap::StreamError> make(Direction direction, Call const& call)
         {
             // THREAD_TERMINATE is the access CancelSynchronousIo() asks for.
-            auto const thread = OpenThread(THREAD_TERMINATE, FALSE, GetCurrentThreadId());
+            auto* const thread = OpenThread(THREAD_TERMINATE, FALSE, GetCurrentThreadId());
             // A call that could not be ended is not made.
             if (thread == nullptr)
                 return std::unexpected { dap::StreamError::Failed };
             auto result =
                 std::expected<std::size_t, dap::StreamError> { std::unexpected { dap::StreamError::Closed } };
-            if (enter(thread) == State::Calling)
+            if (enter(direction, thread) == State::Calling)
             {
                 auto count = DWORD { 0 };
                 if (call(&count) != FALSE)
                     result = static_cast<std::size_t>(count);
                 else
                     result = std::unexpected { streamErrorOf(GetLastError()) };
-                if (leave() == State::Ended && !result)
+                if (leave(direction) == State::Ended && !result)
                     result = std::unexpected { dap::StreamError::Closed };
             }
             CloseHandle(thread);
             return result;
         }
 
-        /// Ends the call in progress and refuses every later one. Returns once none is in progress.
+        /// Refuses every later call and cancels those in progress, both directions alike: one that cannot be
+        /// cancelled holds up neither the other's end nor, for longer than CancelFor, the caller.
         void end() noexcept
         {
             auto lock = std::unique_lock { _mutex };
             _isEnded = true;
-            // Cancelled under the lock, which the calling thread takes before it goes on: so this never
-            // reaches what that thread does next.
-            while (_calling != nullptr)
+            auto const isCalling = [](HANDLE thread) {
+                return thread != nullptr;
+            };
+            auto const deadline = std::chrono::steady_clock::now() + CancelFor;
+            while (std::ranges::any_of(_calling, isCalling) && std::chrono::steady_clock::now() < deadline)
             {
-                CancelSynchronousIo(_calling);
+                // Cancelled under the lock, which a calling thread takes before it goes on: so this never
+                // reaches what that thread does next.
+                for (auto* const thread: _calling | std::views::filter(isCalling))
+                    CancelSynchronousIo(thread);
                 _left.wait_for(lock, CancelAgainAfter);
             }
         }
@@ -104,28 +115,28 @@ namespace
         };
 
         /// Begins a call on @p thread, unless they were ended.
-        [[nodiscard]] State enter(HANDLE thread) noexcept
+        [[nodiscard]] State enter(Direction direction, HANDLE thread) noexcept
         {
             auto const lock = std::scoped_lock { _mutex };
             if (_isEnded)
                 return State::Ended;
-            _calling = thread;
+            _calling[static_cast<std::size_t>(direction)] = thread;
             return State::Calling;
         }
 
         /// The call returned. @return Ended: end() was called meanwhile.
-        [[nodiscard]] State leave() noexcept
+        [[nodiscard]] State leave(Direction direction) noexcept
         {
             auto const lock = std::scoped_lock { _mutex };
-            _calling = nullptr;
+            _calling[static_cast<std::size_t>(direction)] = nullptr;
             _left.notify_all();
             return _isEnded ? State::Ended : State::Calling;
         }
 
-        std::mutex _mutex;             ///< Guards what follows.
-        std::condition_variable _left; ///< Notified when a call returned.
-        HANDLE _calling = nullptr;     ///< The thread in a call; null: none is.
-        bool _isEnded = false;         ///< Whether end() was called.
+        std::mutex _mutex;                 ///< Guards what follows.
+        std::condition_variable _left;     ///< Notified when a call returned.
+        std::array<HANDLE, 2> _calling {}; ///< The thread in a call, by Direction; null: none is.
+        bool _isEnded = false;             ///< Whether end() was called.
     };
 
     /// @param size A count of bytes.
@@ -144,7 +155,7 @@ namespace
         {
             while (true)
             {
-                auto const count = _reads.make([&](DWORD* got) {
+                auto const count = _calls.make(Direction::Read, [&](DWORD* got) {
                     return ReadFile(_handles.input, into.data(), callBytes(into.size()), got, nullptr);
                 });
                 if (!count || *count > 0)
@@ -159,7 +170,7 @@ namespace
         {
             while (!from.empty())
             {
-                auto const count = _writes.make([&](DWORD* put) {
+                auto const count = _calls.make(Direction::Write, [&](DWORD* put) {
                     return WriteFile(_handles.output, from.data(), callBytes(from.size()), put, nullptr);
                 });
                 if (!count)
@@ -172,16 +183,11 @@ namespace
             return {};
         }
 
-        void close() noexcept override
-        {
-            _reads.end();
-            _writes.end();
-        }
+        void close() noexcept override { _calls.end(); }
 
       private:
-        StreamHandles _handles;   ///< What is read and written.
-        CancellableCalls _reads;  ///< The calls that read.
-        CancellableCalls _writes; ///< The calls that write.
+        StreamHandles _handles;  ///< What is read and written.
+        CancellableCalls _calls; ///< The calls on them.
     };
 } // namespace
 

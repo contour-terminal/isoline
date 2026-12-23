@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The transport over two handles on POSIX: poll() on the handle and on what close() signals.
+#include <isoline/cli/HandleStreamPosix.hpp>
+
 #include <core/platform/Wakeup.hpp>
 
 #include <algorithm>
@@ -9,6 +11,7 @@
 #include <cstddef>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 
 #include <poll.h>
@@ -29,14 +32,6 @@ namespace
     /// non-blocking one, and something else took the bytes or the room.
     constexpr auto PassingErrors = std::to_array<int>({ EINTR, EAGAIN, EWOULDBLOCK });
 
-    /// @param error A failed call's errno.
-    /// @return What the stream says of it.
-    [[nodiscard]] dap::StreamError streamErrorOf(int error) noexcept
-    {
-        return std::ranges::contains(ClientGoneErrors, error) ? dap::StreamError::Closed
-                                                              : dap::StreamError::Failed;
-    }
-
     class HandleStream final: public dap::IByteStream
     {
       public:
@@ -53,8 +48,8 @@ namespace
                     return static_cast<std::size_t>(count);
                 if (count == 0)
                     return std::unexpected { dap::StreamError::Closed };
-                if (auto const error = errno; !std::ranges::contains(PassingErrors, error))
-                    return std::unexpected { streamErrorOf(error) };
+                if (auto const error = streamErrorAfter(errno))
+                    return std::unexpected { *error };
             }
         }
 
@@ -68,8 +63,8 @@ namespace
                 auto const count = ::write(_handles.output, chunk.data(), chunk.size());
                 if (count >= 0)
                     from = from.subspan(static_cast<std::size_t>(count));
-                else if (auto const error = errno; !std::ranges::contains(PassingErrors, error))
-                    return std::unexpected { streamErrorOf(error) };
+                else if (auto const error = streamErrorAfter(errno))
+                    return std::unexpected { *error };
             }
             return {};
         }
@@ -106,6 +101,14 @@ namespace
         core::platform::Wakeup _closed; ///< Signalled by close() and never reset, so every later wait ends.
     };
 } // namespace
+
+std::optional<dap::StreamError> streamErrorAfter(int error) noexcept
+{
+    if (std::ranges::contains(PassingErrors, error))
+        return std::nullopt;
+    return std::ranges::contains(ClientGoneErrors, error) ? dap::StreamError::Closed
+                                                          : dap::StreamError::Failed;
+}
 
 std::unique_ptr<dap::IByteStream> makeHandleStream(StreamHandles handles)
 {

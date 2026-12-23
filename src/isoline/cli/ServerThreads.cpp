@@ -1,25 +1,37 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/cli/ServerThreads.hpp>
 
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdlib>
 #include <exception>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <ostream>
 #include <thread>
 #include <utility>
+#include <vector>
+
+#include <isoline/cli/Verbs.hpp>
 
 namespace isoline::cli
 {
 
 namespace
 {
-    /// Runs jobs on the threads that call it, and keeps the first exception.
-    class GuardedJobs
+    /// The jobs and how far they are. The threads share it, so that it outlives the caller of a stuck one.
+    class RunningJobs
     {
       public:
-        /// @param end Has the jobs return soon; outlives this.
-        explicit GuardedJobs(std::function<void()> const& end) noexcept: _end { &end } {}
+        /// @param jobs The jobs.
+        explicit RunningJobs(ServerJobs jobs) noexcept: _jobs { std::move(jobs) } {}
 
-        /// Runs @p job. What it throws is kept, and ends the others.
+        /// @return The jobs.
+        [[nodiscard]] ServerJobs const& jobs() const noexcept { return _jobs; }
+
+        /// Runs @p job on this thread. What it throws is kept, and ends the others.
         void run(std::function<void()> const& job) noexcept
         {
             try
@@ -33,52 +45,69 @@ namespace
                     if (_failure == nullptr)
                         _failure = std::current_exception();
                 }
-                (*_end)();
+                _jobs.end();
             }
         }
 
-        /// Throws what a job threw, once every job is over.
-        void rethrow()
+        /// Runs @p job on a thread made for it, which has nothing left to do afterwards.
+        void runOnThread(std::function<void()> const& job) noexcept
         {
-            if (_failure != nullptr)
-                std::rethrow_exception(std::exchange(_failure, nullptr));
+            run(job);
+            auto const lock = std::scoped_lock { _mutex };
+            ++_over;
+            _changed.notify_all();
+        }
+
+        /// Waits for the threads.
+        /// @param count How many were made.
+        /// @param patience How long to wait.
+        /// @return How the jobs ended.
+        [[nodiscard]] ServerJobsEnd wait(std::size_t count, std::chrono::milliseconds patience)
+        {
+            auto lock = std::unique_lock { _mutex };
+            auto const areOver = _changed.wait_for(lock, patience, [&] { return _over == count; });
+            return ServerJobsEnd { .threads = areOver ? ServerThreadsEnd::Joined : ServerThreadsEnd::Stuck,
+                                   .failure = _failure };
         }
 
       private:
-        std::function<void()> const* _end;
-        std::mutex _mutex;                     ///< Guards what follows while jobs run.
+        ServerJobs _jobs;
+        std::mutex _mutex;                     ///< Guards what follows.
+        std::condition_variable _changed;      ///< Notified when a thread is over.
+        std::size_t _over = 0;                 ///< The threads that are over.
         std::exception_ptr _failure = nullptr; ///< The first exception; null: none.
-    };
-
-    /// A thread that is joined at the end of its scope: Apple's libc++ has no std::jthread.
-    class JoinedThread
-    {
-      public:
-        explicit JoinedThread(std::thread thread) noexcept: _thread { std::move(thread) } {}
-        JoinedThread(JoinedThread const&) = delete;
-        JoinedThread(JoinedThread&&) = delete;
-        JoinedThread& operator=(JoinedThread const&) = delete;
-        JoinedThread& operator=(JoinedThread&&) = delete;
-        ~JoinedThread() { _thread.join(); }
-
-      private:
-        std::thread _thread;
     };
 } // namespace
 
-void runServerJobs(ServerJobs const& jobs)
+ServerJobsEnd runServerJobs(ServerJobs jobs, std::chrono::milliseconds patience)
 {
-    auto guarded = GuardedJobs { jobs.end };
-    // The jobs that run on the calling thread: a thread the system refuses, in here, ends the one that was
-    // made.
-    guarded.run([&] {
-        auto const reader = JoinedThread { std::thread { [&] { guarded.run(jobs.read); } } };
-        guarded.run([&] {
-            auto const server = JoinedThread { std::thread { [&] { guarded.run(jobs.serve); } } };
-            guarded.run(jobs.run);
-        });
+    auto const running = std::make_shared<RunningJobs>(std::move(jobs));
+    auto threads = std::vector<std::thread> {};
+    // A thread the system refuses, in here, ends the one that was made.
+    running->run([&] {
+        threads.reserve(2);
+        threads.emplace_back([running] { running->runOnThread(running->jobs().read); });
+        threads.emplace_back([running] { running->runOnThread(running->jobs().serve); });
+        running->jobs().run();
     });
-    guarded.rethrow();
+    auto end = running->wait(threads.size(), patience);
+    for (auto& thread: threads)
+    {
+        if (end.threads == ServerThreadsEnd::Joined)
+            thread.join();
+        else
+            thread.detach();
+    }
+    return end;
 }
+
+// uncovered-begin(process-ends)
+void endProcessAtOnce(VerbContext const& context, ExitCode code)
+{
+    context.output.flush();
+    context.diagnostics.flush();
+    std::_Exit(static_cast<int>(code));
+}
+// uncovered-end(process-ends)
 
 } // namespace isoline::cli

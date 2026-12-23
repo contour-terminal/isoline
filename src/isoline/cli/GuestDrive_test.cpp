@@ -196,6 +196,24 @@ struct World
                        nanoseconds);
 }
 
+/// A command whose core module does @p start when it is instantiated and @p run when it is called.
+[[nodiscard]] std::string command(std::string_view start, std::string_view run)
+{
+    return std::format(R"((component
+  (core func $return (canon task.return (result (result))))
+  (core module $m
+    (import "" "return" (func $return (param i32)))
+    (func $start {})
+    (start $start)
+    (func (export "run") {}))
+  (core instance $i (instantiate $m (with "" (instance (export "return" (func $return))))))
+  (func $run async (result (result)) (canon lift (core func $i "run") async))
+  (instance $run-instance (export "run" (func $run)))
+  (export "wasi:cli/run@0.3.2" (instance $run-instance))))",
+                       start,
+                       run);
+}
+
 /// A module whose start function traps, so that its instantiation tells whether guest code ran.
 constexpr auto TrapsAtItsStart =
     std::string_view { R"((module (func $start unreachable) (start $start) (func (export "f"))))" };
@@ -280,6 +298,40 @@ TEST_CASE("GuestDrive.aComponentThatWaitsIsAskedBetweenItsTurns")
     }
 }
 
+TEST_CASE("GuestDrive.aComponentThatIsAlwaysReadyIsAskedBetweenItsTurns")
+{
+    // It never waits for the host, and yields more often than the drive goes on without a turn of the loop.
+    constexpr auto Guest = std::string_view { R"((component
+  (core func $yield (canon thread.yield))
+  (core func $return (canon task.return (result (result))))
+  (core module $m
+    (import "" "yield" (func $yield (result i32)))
+    (import "" "return" (func $return (param i32)))
+    (func (export "run") (local $left i32)
+      (local.set $left (i32.const 200))
+      (loop $more
+        (drop (call $yield))
+        (br_if $more (local.tee $left (i32.sub (local.get $left) (i32.const 1)))))
+      (call $return (i32.const 0))))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "yield" (func $yield))
+    (export "return" (func $return))))))
+  (func $run async (result (result)) (canon lift (core func $i "run") async))
+  (instance $run-instance (export "run" (func $run)))
+  (export "wasi:cli/run@0.3.2" (instance $run-instance))))" };
+    auto world = World {};
+    auto hook = CountingHook {};
+    auto const end = world.runComponent(Guest, &hook);
+    INFO((end ? std::string {} : end.error().message));
+    REQUIRE(end.has_value());
+    CHECK(end->kind == GuestEndKind::Finished);
+    CHECK(hook.asked() > 200);
+    auto ends = CountingHook { 100 };
+    auto const stopped = world.runComponent(Guest, &ends);
+    REQUIRE(stopped.has_value());
+    CHECK(stopped->kind == GuestEndKind::Stopped);
+}
+
 TEST_CASE("GuestDrive.aComponentIsEndedWhileItWaits")
 {
     // It sleeps for an hour: the case ends because the hook ends it, and the waiting thread is released.
@@ -298,6 +350,32 @@ TEST_CASE("GuestDrive.aComponentIsEndedWhileItWaits")
     auto const again = world.runComponent(sleeper("1000000"), nullptr);
     REQUIRE(again.has_value());
     CHECK(again->kind == GuestEndKind::Finished);
+}
+
+TEST_CASE("GuestDrive.aComponentEndedBeforeItsFirstInstruction")
+{
+    // Each question before the call guards the guest code that would follow it: that code traps at once.
+    struct Row
+    {
+        std::string guest; ///< The component.
+        int goesOn;        ///< How often the hook lets it go on before the code that traps.
+    };
+    auto world = World {};
+    for (auto const& [guest, goesOn]: { Row { command("unreachable", "(call $return (i32.const 0))"), 1 },
+                                        Row { command("", "unreachable"), 2 } })
+    {
+        CAPTURE(goesOn);
+        auto lets = CountingHook {};
+        auto const trapped = world.runComponent(guest, &lets);
+        REQUIRE_FALSE(trapped.has_value());
+        CHECK(trapped.error().refusal == Refusal::Trapped);
+        CHECK(lets.asked() == goesOn);
+        auto ends = CountingHook { goesOn - 1 };
+        auto const end = world.runComponent(guest, &ends);
+        INFO((end ? std::string {} : end.error().message));
+        REQUIRE(end.has_value());
+        CHECK(end->kind == GuestEndKind::Stopped);
+    }
 }
 
 TEST_CASE("GuestDrive.aComponentThatIsPreparedAndNeverDriven")
