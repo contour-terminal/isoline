@@ -18,7 +18,7 @@ namespace isoline::symbols::testing
 {
 
 /// What a debugger's client does to show a guest as its source and to step through it: nothing but what
-/// ISymbolSource::stepPlan() and LogicalFrame::entry say.
+/// ISymbolSource::stepPlan(), LogicalFrame::entry and PausedGuestStack say.
 class SourceClient
 {
   public:
@@ -59,9 +59,10 @@ class SourceClient
 
     ISymbolSource* _symbols;
     api::Module _module;
-    std::vector<LogicalFrame> _frames;                     ///< At the last stop shown.
-    std::size_t _hidden = 0;                               ///< How many of them are not shown.
-    debug::CodeLocation _where {};                         ///< Where the guest stands.
+    std::vector<LogicalFrame> _frames; ///< At the last stop shown.
+    std::size_t _hidden = 0;           ///< How many of them are not shown.
+    /// Where the guest stands; nothing in another module, of which the source knows nothing.
+    std::optional<debug::CodeLocation> _where {};
     debug::ResumeKind _kind = debug::ResumeKind::Continue; ///< The step in progress.
     std::size_t _turns = 0;                                ///< How often it went on by itself.
 };

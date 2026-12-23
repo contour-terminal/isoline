@@ -80,8 +80,10 @@ namespace
                 }
                 else if (letter == '"' || letter == '\'')
                     quote = letter;
-                else
-                    parentheses += letter == '(' ? 1 : letter == ')' ? -1 : 0;
+                else if (letter == '(')
+                    ++parentheses;
+                else if (letter == ')')
+                    --parentheses;
             }
             auto const found = trimmed(_rest.substr(0, length));
             _rest.remove_prefix(length);
