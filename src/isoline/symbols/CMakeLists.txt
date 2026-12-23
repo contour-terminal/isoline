@@ -28,6 +28,8 @@ target_sources(isoline_symbols
         detail/UnitIndex.hpp
         detail/ValueWriter.cpp
         detail/ValueWriter.hpp
+        detail/Variables.cpp
+        detail/Variables.hpp
         detail/Wide.cpp
         detail/Wide.hpp
         DwarfSymbols.cpp

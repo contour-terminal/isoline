@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <isoline/dwarf/Constants.hpp>
+#include <isoline/dwarf/Expression.hpp>
+#include <isoline/dwarf/testing/SectionBuilder.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/UnitIndex.hpp>
+#include <isoline/symbols/detail/Variables.hpp>
+#include <isoline/symbols/testing/Description.hpp>
+#include <isoline/symbols/testing/FakeGuest.hpp>
+#include <isoline/symbols/testing/Stopped.hpp>
+
+using namespace isoline::symbols;
+using namespace isoline::symbols::testing;
+using namespace isoline::symbols::detail;
+namespace dwarf = isoline::dwarf;
+using dwarf::At;
+using dwarf::Form;
+using dwarf::Op;
+using dwarf::Tag;
+using dwarf::testing::Bytes;
+
+namespace
+{
+
+/// `DW_OP_fbreg offset`.
+[[nodiscard]] Given onFrame(int64_t offset)
+{
+    return expression(At::Location, Bytes {}.u8(std::to_underlying(Op::Fbreg)).sleb(offset));
+}
+
+/// The value of a local.
+[[nodiscard]] Bytes valueOfLocal(uint32_t index)
+{
+    return Bytes {}
+        .u8(std::to_underlying(Op::WASMLocation))
+        .u8(0)
+        .uleb(index)
+        .u8(std::to_underlying(Op::StackValue));
+}
+
+/// The code an entry has.
+[[nodiscard]] Given from(uint32_t address)
+{
+    return { .name = At::LowPc, .form = Form::Addr, .value = Bytes {}.u32(address) };
+}
+[[nodiscard]] Given length(uint32_t bytes)
+{
+    return { .name = At::HighPc, .form = Form::Data4, .value = Bytes {}.u32(bytes) };
+}
+
+/// `name = text` for each value.
+[[nodiscard]] std::vector<std::string> shownAll(Children const& page)
+{
+    auto result = std::vector<std::string> {};
+    for (auto const& value: page.values)
+        result.push_back(value.name() + " = " + shown(value));
+    return result;
+}
+
+using Texts = std::vector<std::string>;
+
+} // namespace
+
+TEST_CASE("Variables.scopes", "[symbols]")
+{
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    auto const declared = [&](std::string_view name, int64_t offset, uint64_t line) {
+        made.add(Tag::Variable,
+                 { named(name),
+                   ofType(integer),
+                   onFrame(offset),
+                   number(At::DeclFile, 1),
+                   number(At::DeclLine, line) });
+    };
+    auto const function = made.begin(
+        Tag::Subprogram,
+        { named("shadowed"), from(0x100), length(0x100), expression(At::FrameBase, valueOfLocal(2)) });
+    made.add(
+        Tag::FormalParameter,
+        { named("value"), ofType(integer), onFrame(0), number(At::DeclFile, 1), number(At::DeclLine, 99) });
+    made.add(Tag::FormalParameter, { named("this"), ofType(integer), onFrame(4), flag(At::Artificial) });
+    declared("result", 8, 3);
+    made.begin(Tag::LexicalBlock, { from(0x120), length(0x40) });
+    declared("value", 12, 5);
+    made.begin(Tag::LexicalBlock, { from(0x130), length(0x10) });
+    declared("value", 16, 7);
+    made.add(Tag::Variable, { named("__range"), ofType(integer), onFrame(4), flag(At::Artificial) });
+    made.end();
+    made.begin(Tag::LexicalBlock, { from(0x140), length(0x10) });
+    declared("elsewhere", 16, 7);
+    made.end();
+    declared("behind", 20, 6);
+    made.end();
+    // What a copy of another function and a structure hold is not this function's.
+    made.begin(Tag::InlinedSubroutine, { from(0x130), length(0x10) });
+    made.add(Tag::Variable, { named("copied"), ofType(integer), onFrame(4) });
+    made.end();
+    made.begin(Tag::StructureType, { named("Local") });
+    made.add(Tag::Variable, { named("member"), ofType(integer), onFrame(4) });
+    made.end();
+    declared("late", 24, 20);
+    made.add(Tag::Variable, { named("fixed"), ofType(integer), negative(At::ConstValue, 12) });
+    made.add(Tag::Variable, { named("dropped"), ofType(integer), number(At::DeclLine, 4) });
+    made.end();
+    made.add(Tag::Variable, { named("outside"), ofType(integer), onFrame(4) });
+    auto stopped = Stopped { made };
+    auto& guest = stopped.guest;
+    guest.setLocal(2, 0x80, 4);
+    for (auto const index: std::views::iota(0U, 8U))
+        guest.put(0x80 + (4 * uint64_t { index }), index + 1, 4);
+
+    auto const entry = stopped.info.entryAt(function).value();
+    auto view = FrameView { .scope = entry, .function = entry, .pc = 0x134, .line = 8, .files = { 0, 1 } };
+    auto lists = LocationLists { stopped.info.counters() };
+    auto const read = [&] {
+        auto const found = variablesOf(view);
+        auto reader = VariableReader { stopped.context, lists, view };
+        auto texts = shownAll(reader.page(found.arguments, 0, 100));
+        for (auto& text: shownAll(reader.page(found.locals, 0, 100)))
+            texts.push_back(std::move(text));
+        return texts;
+    };
+    CHECK(read()
+          == Texts { "value = 1",
+                     "this = 2",
+                     "value = 5",
+                     "value = 4",
+                     "behind = 6",
+                     "result = 3",
+                     "late = not yet declared",
+                     "fixed = 12",
+                     "dropped = not available" });
+    // Behind the blocks, and on a line behind the last declaration.
+    view.pc = 0x190;
+    view.line = 21;
+    CHECK(read()
+          == Texts {
+              "value = 1", "this = 2", "result = 3", "late = 7", "fixed = 12", "dropped = not available" });
+    // In another file, or on an unknown line, nobody can say what comes later.
+    view.line = 2;
+    view.files = { 3 };
+    CHECK(read().at(3) == "late = 7");
+    view.files = { 1 };
+    view.line = 0;
+    CHECK(read().at(3) == "late = 7");
+    // In the prologue the frame base is not set.
+    view.frameBase = FrameBase::NotSet;
+    CHECK(read()
+          == Texts { "value = not available",
+                     "this = not available",
+                     "result = not available",
+                     "late = not available",
+                     "fixed = 12",
+                     "dropped = not available" });
+
+    // In pages.
+    view.frameBase = FrameBase::Set;
+    auto const found = variablesOf(view);
+    auto reader = VariableReader { stopped.context, lists, view };
+    auto const page = reader.page(found.locals, 1, 2);
+    CHECK(shownAll(page) == Texts { "late = 7", "fixed = 12" });
+    CHECK(page.end == WalkEnd::PageFull);
+    CHECK(reader.page(found.locals, 2, 2).end == WalkEnd::Complete);
+    CHECK(reader.page(found.locals, 4, 2).values.empty());
+    CHECK(reader.page(found.locals, 0, 1).values.at(0).write("9").has_value());
+    CHECK(guest.get(0x88, 4) == 9);
+}
+
+TEST_CASE("Variables.inlinedCopy", "[symbols]")
+{
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    auto const origin = made.begin(Tag::Subprogram, { named("middle"), number(At::Inline, 1) });
+    auto const argument = [&](std::string_view name) {
+        return made.add(Tag::FormalParameter,
+                        { named(name), ofType(integer), number(At::DeclFile, 1), number(At::DeclLine, 5) });
+    };
+    argument("first");
+    auto const second = argument("second");
+    argument("third");
+    auto const inner = made.add(
+        Tag::Variable, { named("inner"), ofType(integer), number(At::DeclFile, 1), number(At::DeclLine, 7) });
+    made.add(Tag::Variable, { named("gone"), ofType(integer) });
+    made.end();
+    // A list of places: from 0x10 to 0x20 in local 1.
+    auto const list = made.builder().section(dwarf::SectionId::Loc).size();
+    auto const inLocal = valueOfLocal(1);
+    made.builder()
+        .section(dwarf::SectionId::Loc)
+        .u32(0x10)
+        .u32(0x20)
+        .u16(inLocal.size())
+        .append(inLocal)
+        .u32(0)
+        .u32(0);
+    auto const outer = made.begin(Tag::Subprogram, { named("outer"), from(0), length(0x40) });
+    auto const copy =
+        made.begin(Tag::InlinedSubroutine, { refers(At::AbstractOrigin, origin), from(0x10), length(0x20) });
+    made.add(Tag::Variable,
+             { refers(At::AbstractOrigin, inner),
+               Given { .name = At::Location, .form = Form::SecOffset, .value = Bytes {}.u32(list) } });
+    made.add(Tag::FormalParameter,
+             { refers(At::AbstractOrigin, second), expression(At::Location, valueOfLocal(0)) });
+    made.end();
+    made.end();
+    auto stopped = Stopped { made };
+    stopped.guest.setLocal(0, 4, 4);
+    stopped.guest.setLocal(1, 5, 4);
+    auto view = FrameView { .scope = stopped.info.entryAt(copy).value(),
+                            .function = stopped.info.entryAt(outer).value(),
+                            .pc = 0x14,
+                            .line = 6,
+                            .files = { 1 } };
+    auto lists = LocationLists { stopped.info.counters() };
+    auto const found = variablesOf(view);
+    auto reader = VariableReader { stopped.context, lists, view };
+    CHECK(shownAll(reader.page(found.arguments, 0, 100))
+          == Texts { "first = not available", "second = 4", "third = not available" });
+    // One with a list says itself where it is not: its line does not count.
+    CHECK(shownAll(reader.page(found.locals, 0, 100)) == Texts { "inner = 5", "gone = not available" });
+    view.pc = 0x24;
+    auto later = VariableReader { stopped.context, lists, view };
+    CHECK(later.valueOf(found.locals.at(0)).text() == "not available");
+    CHECK(later.valueOf(found.locals.at(0)).typeName() == "int");
+}
+
+TEST_CASE("Variables.statics", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const at = [](uint32_t address) {
+        return expression(At::Location, Bytes {}.u8(std::to_underlying(Op::Addr)).u32(address));
+    };
+    made.begin(Tag::Namespace, { named("geometry") });
+    auto const point = made.begin(Tag::StructureType, { named("Point"), number(At::ByteSize, 1) });
+    auto const count = made.add(Tag::Variable, { named("count"), ofType(integer), flag(At::Declaration) });
+    auto const older =
+        made.add(Tag::Member, { named("older"), ofType(integer), flag(At::Declaration), flag(At::External) });
+    auto const table =
+        made.add(Tag::Member, { named("__clang_vtable"), flag(At::Declaration), flag(At::Artificial) });
+    made.end();
+    made.add(Tag::Variable, { named("scale"), ofType(integer), at(0x44) });
+    made.end();
+    static_cast<void>(point);
+    made.add(Tag::Variable, { refers(At::Specification, count), at(0x40) });
+    made.add(Tag::Variable, { refers(At::Specification, older), at(0x44) });
+    made.add(Tag::Variable, { refers(At::Specification, table), at(0x44) });
+    made.add(Tag::Variable, { ofType(integer), at(0x40) }); // A string literal has no name.
+    made.begin(Tag::Subprogram, { named("counted") });
+    made.add(Tag::Variable, { named("calls"), ofType(integer), at(0x40) });
+    made.end();
+    made.add(Tag::Variable, { named("declared"), ofType(integer), flag(At::Declaration) });
+    made.add(Tag::Variable, { named("dropped"), ofType(integer), at(0xffff'ffff) });
+    auto stopped = Stopped { made };
+    stopped.guest.put(0x40, 2, 4);
+    stopped.guest.put(0x44, 3, 4);
+    auto const& unit = stopped.info.units().front();
+    auto const index = stopped.names.indexOf(unit);
+    REQUIRE(index != nullptr);
+    auto lists = LocationLists { stopped.info.counters() };
+    auto reader = VariableReader { stopped.context, lists };
+    CHECK(shownAll(reader.page(unit, index->statics(), 0, 100))
+          == Texts { "geometry::scale = 3",
+                     "geometry::Point::count = 2",
+                     "geometry::Point::older = 3",
+                     "dropped = not available" });
+    CHECK(shownAll(reader.page(unit, index->statics(), 1, 1)) == Texts { "geometry::Point::count = 2" });
+}
+
+TEST_CASE("Variables.longLists", "[symbols]")
+{
+    // Many variables that name one long list do not read it over and over.
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    auto& section = made.builder().section(dwarf::SectionId::Loc);
+    for ([[maybe_unused]] auto const row: std::views::iota(0, 10'000))
+        section.u32(1).u32(2).u16(0);
+    section.u32(0).u32(0);
+    auto const function = made.begin(Tag::Subprogram, { named("f"), from(0), length(0x40) });
+    for ([[maybe_unused]] auto const variable: std::views::iota(0, 100))
+        made.add(Tag::Variable,
+                 { named("x"),
+                   ofType(integer),
+                   Given { .name = At::Location, .form = Form::SecOffset, .value = Bytes {}.u32(0) } });
+    made.end();
+    auto stopped = Stopped { made };
+    auto const entry = stopped.info.entryAt(function).value();
+    auto const view = FrameView { .scope = entry, .function = entry, .pc = 0x10 };
+    auto lists = LocationLists { stopped.info.counters(), 250'000 };
+    auto const found = variablesOf(view);
+    auto reader = VariableReader { stopped.context, lists, view };
+    auto const page = reader.page(found.locals, 0, 100);
+    CHECK(page.values.size() == 100);
+    CHECK(page.values.back().text() == "not available");
+    CHECK(stopped.info.counters()[dwarf::SectionId::Loc] < 400'000);
+}
