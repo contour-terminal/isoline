@@ -23,16 +23,29 @@ using Code = ExpressionErrorCode;
 namespace
 {
 
+constexpr auto LeastInt = std::numeric_limits<int32_t>::min();
+constexpr auto LargestInt = std::numeric_limits<int32_t>::max();
+constexpr auto LargestUnsignedInt = std::numeric_limits<uint32_t>::max();
 constexpr auto Least = std::numeric_limits<int64_t>::min();
 constexpr auto Largest = std::numeric_limits<int64_t>::max();
 constexpr auto LargestUnsigned = std::numeric_limits<uint64_t>::max();
 
-[[nodiscard]] constexpr Number i(int64_t value)
+[[nodiscard]] constexpr Number i(int32_t value)
 {
     return value;
 }
 
-[[nodiscard]] constexpr Number u(uint64_t value)
+[[nodiscard]] constexpr Number u(uint32_t value)
+{
+    return value;
+}
+
+[[nodiscard]] constexpr Number ll(int64_t value)
+{
+    return value;
+}
+
+[[nodiscard]] constexpr Number ull(uint64_t value)
 {
     return value;
 }
@@ -49,10 +62,14 @@ constexpr auto LargestUnsigned = std::numeric_limits<uint64_t>::max();
         []<typename Type>(Type value) -> std::string {
             if constexpr (std::is_same_v<Type, bool>)
                 return value ? "true" : "false";
-            else if constexpr (std::is_same_v<Type, int64_t>)
+            else if constexpr (std::is_same_v<Type, int32_t>)
                 return std::format("{}", value);
-            else if constexpr (std::is_same_v<Type, uint64_t>)
+            else if constexpr (std::is_same_v<Type, uint32_t>)
                 return std::format("{}u", value);
+            else if constexpr (std::is_same_v<Type, int64_t>)
+                return std::format("{}ll", value);
+            else if constexpr (std::is_same_v<Type, uint64_t>)
+                return std::format("{}ull", value);
             else if constexpr (std::is_same_v<Type, float>)
                 return std::format("{} float", value);
             else if constexpr (std::is_same_v<Type, double>)
@@ -103,7 +120,7 @@ void checkErrors(std::span<ErrorRow const> rows)
 
 } // namespace
 
-TEST_CASE("ExpressionNumber.integersAreCountedAsInCOf64Bits")
+TEST_CASE("ExpressionNumber.integersHaveTheTypesOfC")
 {
     using enum Operator;
     checkResults(std::to_array<ResultRow>({
@@ -116,42 +133,82 @@ TEST_CASE("ExpressionNumber.integersAreCountedAsInCOf64Bits")
         { i(7), Remainder, i(-2), "1" },
         { u(7), Divide, i(2), "3u" },
         { i(7), Remainder, u(4), "3u" },
-        // An unsigned one makes the result unsigned.
-        { u(0), Subtract, i(1), "18446744073709551615u" },
+        // The common type: the wider one, and of two alike the unsigned one.
+        { i(1), Add, ll(1), "2ll" },
+        { u(1), Add, ll(-2), "-1ll" },
+        { u(6), Divide, ll(-2), "-3ll" },
+        { u(1), Add, ull(1), "2ull" },
+        { i(-1), Add, ull(3), "2ull" },
+        { ll(-1), Add, ull(3), "2ull" },
         { i(-1), Add, u(3), "2u" },
         { true, Add, true, "2" },
         { true, Subtract, u(1), "0u" },
-        // They wrap.
-        { i(Largest), Add, i(1), "-9223372036854775808" },
-        { i(Least), Subtract, i(1), "9223372036854775807" },
-        { i(Least), Multiply, i(-1), "-9223372036854775808" },
-        { i(Least), Divide, i(-1), "-9223372036854775808" },
-        { i(Least), Remainder, i(-1), "0" },
-        { u(LargestUnsigned), Add, u(1), "0u" },
+        // An unsigned one wraps at its own bits.
+        { u(LargestUnsignedInt), Add, i(1), "0u" },
+        { u(0), Subtract, i(1), "4294967295u" },
+        { u(LargestUnsignedInt), Multiply, u(LargestUnsignedInt), "1u" },
+        { u(LargestUnsignedInt), Add, ll(1), "4294967296ll" },
+        { ull(LargestUnsigned), Add, i(1), "0ull" },
+        { ull(0), Subtract, u(1), "18446744073709551615ull" },
         { i(6), BitAnd, i(3), "2" },
         { i(6), BitOr, u(3), "7u" },
         { i(6), BitXor, i(3), "5" },
         { i(-1), BitAnd, i(0xff), "255" },
-        { i(1), ShiftLeft, i(40), "1099511627776" },
-        { i(1), ShiftLeft, i(63), "-9223372036854775808" },
-        // The type is the left one's.
+        { i(-1), BitAnd, u(LargestUnsignedInt), "4294967295u" },
+        { i(-1), BitXor, ll(0), "-1ll" },
+        // Up to the last number of a type.
+        { i(LargestInt - 1), Add, i(1), "2147483647" },
+        { i(LeastInt + 1), Subtract, i(1), "-2147483648" },
+        { i(LeastInt), Add, i(LargestInt), "-1" },
+        { i(0x4000'0000), Multiply, i(-2), "-2147483648" },
+        { ll(Largest), Subtract, i(0), "9223372036854775807ll" },
+        { ll(int64_t { 1 } << 62U), Multiply, i(-2), "-9223372036854775808ll" },
+        { i(0), Multiply, i(LeastInt), "0" },
+        { i(LeastInt), Multiply, i(1), "-2147483648" },
+        // A shift has the type of what is shifted.
+        { i(1), ShiftLeft, ll(4), "16" },
+        { i(1), ShiftLeft, i(31), "-2147483648" },
+        { u(1), ShiftLeft, i(31), "2147483648u" },
+        { u(3), ShiftLeft, i(31), "2147483648u" },
+        { ll(1), ShiftLeft, i(40), "1099511627776ll" },
         { i(-8), ShiftRight, u(1), "-4" },
         { u(8), ShiftRight, i(1), "4u" },
-        { u(LargestUnsigned), ShiftRight, i(63), "1u" },
+        { ull(LargestUnsigned), ShiftRight, i(63), "1ull" },
         { true, ShiftLeft, i(3), "8" },
         { true, ShiftRight, i(1), "0" },
     }));
     checkErrors(std::to_array<ErrorRow>({
+        { i(LargestInt), Add, i(1), Code::Overflow },
+        { i(LargestInt), Add, true, Code::Overflow },
+        { i(LeastInt), Add, i(-1), Code::Overflow },
+        { i(LeastInt), Subtract, i(1), Code::Overflow },
+        { i(0), Subtract, i(LeastInt), Code::Overflow },
+        { i(LeastInt), Multiply, i(-1), Code::Overflow },
+        { i(-1), Multiply, i(LeastInt), Code::Overflow },
+        { i(0x1'0000), Multiply, i(0x1'0000), Code::Overflow },
+        { i(LeastInt), Divide, i(-1), Code::Overflow },
+        { i(LeastInt), Remainder, i(-1), Code::Overflow },
+        { ll(Largest), Add, i(1), Code::Overflow },
+        { ll(Least), Subtract, i(1), Code::Overflow },
+        { ll(Least), Multiply, i(-1), Code::Overflow },
+        { i(-1), Multiply, ll(Least), Code::Overflow },
+        { ll(int64_t { 1 } << 32U), Multiply, ll(int64_t { 1 } << 31U), Code::Overflow },
+        { ll(Least), Divide, i(-1), Code::Overflow },
         { i(1), Divide, i(0), Code::DivisionByZero },
         { u(1), Remainder, u(0), Code::DivisionByZero },
         { i(-1), Divide, u(0), Code::DivisionByZero },
         { i(1), Divide, false, Code::DivisionByZero },
-        { i(1), ShiftLeft, i(64), Code::ShiftOutOfRange },
+        { i(1), ShiftLeft, i(32), Code::ShiftOutOfRange },
+        { u(1), ShiftRight, i(32), Code::ShiftOutOfRange },
+        { ll(1), ShiftLeft, i(64), Code::ShiftOutOfRange },
         { i(1), ShiftLeft, i(-1), Code::ShiftOutOfRange },
-        { u(1), ShiftRight, u(LargestUnsigned), Code::ShiftOutOfRange },
+        { u(1), ShiftRight, ull(LargestUnsigned), Code::ShiftOutOfRange },
         { i(-6), Divide, u(2), Code::MixedSigns },
         { u(6), Remainder, i(-2), Code::MixedSigns },
+        { ll(-6), Divide, ull(2), Code::MixedSigns },
     }));
+    CHECK(compute(Add, i(LargestInt), i(1)).error().detail
+          == "it has 32 bits, write `ll` behind a number for 64");
 }
 
 TEST_CASE("ExpressionNumber.realsAreFloatsAmongFloats")
@@ -179,10 +236,12 @@ TEST_CASE("ExpressionNumber.areComparedByWhatTheyAre")
     // In each row the left one is less.
     auto const ordered = std::to_array<std::pair<Number, Number>>({
         { i(-1), i(0) },
-        { i(Least), i(-1) },
-        { i(-1), u(0) },
-        { i(-1), u(LargestUnsigned) },
-        { i(Largest), u(uint64_t { 1 } << 63U) },
+        { ll(Least), i(-1) },
+        { i(-1), ll(0) },
+        { u(LargestUnsignedInt), ll(int64_t { 1 } << 32U) },
+        { ll(-1), u(0) },
+        { i(LargestInt), u(1U << 31U) },
+        { ll(Largest), ull(uint64_t { 1 } << 63U) },
         { false, true },
         { true, i(2) },
         { i(-1), false },
@@ -193,13 +252,9 @@ TEST_CASE("ExpressionNumber.areComparedByWhatTheyAre")
         { -1.5, i(-1) },
         { -0.5, i(0) },
         { i(0), 0.5F },
-        // Where the integer has more digits than a double.
-        { 0x1p53, i((int64_t { 1 } << 53U) + 1) },
-        { i(Largest), 0x1p63 },
-        { u(LargestUnsigned), 0x1p64 },
-        { -0x1.8p63, i(Least) },
+        { -0x1.8p63, ll(Least) },
         { i(0), std::numeric_limits<double>::infinity() },
-        { -std::numeric_limits<double>::infinity(), i(Least) },
+        { -std::numeric_limits<double>::infinity(), ll(Least) },
         { at(0), at(16) },
         { at(16), i(17) },
         { i(0), at(16) },
@@ -225,10 +280,12 @@ TEST_CASE("ExpressionNumber.areComparedByWhatTheyAre")
 
     auto const equal = std::to_array<std::pair<Number, Number>>({
         { i(5), u(5) },
+        { i(5), ull(5) },
+        { ll(-5), i(-5) },
         { true, i(1) },
         { i(-3), -3.0 },
-        { u(uint64_t { 1 } << 63U), 0x1p63 },
-        { i(Least), -0x1p63 },
+        { ull(uint64_t { 1 } << 63U), 0x1p63 },
+        { ll(Least), -0x1p63 },
         { 0.0, -0.0 },
         { i(0), -0.0 },
         { 0.5F, 0.5 },
@@ -262,6 +319,44 @@ TEST_CASE("ExpressionNumber.areComparedByWhatTheyAre")
     // The nearest float is not the double.
     CHECK(isHeld(0.1F, NotEqual, 0.1));
     CHECK(isHeld(0.1F, Equal, static_cast<double>(0.1F)));
+}
+
+TEST_CASE("ExpressionNumber.aConversionThatDecidesIsNoAnswer")
+{
+    using enum Operator;
+    struct ConversionRow
+    {
+        Number left;
+        Operator op;
+        Number right;
+        Code code;
+        std::string_view detail;
+    };
+    // `x == -1` of the largest one is true in C, and `i < size` of -1 is false.
+    for (auto const& row: std::to_array<ConversionRow>({
+             { u(LargestUnsignedInt), Equal, i(-1), Code::MixedSigns, "it is 4294967295 there" },
+             { i(-1), NotEqual, u(LargestUnsignedInt), Code::MixedSigns, "it is 4294967295 there" },
+             { i(-1), Less, u(3), Code::MixedSigns, "it is 4294967295 there" },
+             { u(3), Greater, i(-2), Code::MixedSigns, "it is 4294967294 there" },
+             { ll(-1), GreaterEqual, ull(3), Code::MixedSigns, "it is 18446744073709551615 there" },
+             { ll((int64_t { 1 } << 53U) + 1), Equal, 0x1p53, Code::RoundedInteger, "" },
+             { i((1 << 24U) + 1), Greater, 0x1p24F, Code::RoundedInteger, "" },
+             { 0x1p63, Greater, ll(Largest), Code::RoundedInteger, "" },
+         }))
+    {
+        INFO(textOf(row.left) << ' ' << rowOf(row.op).text << ' ' << textOf(row.right));
+        auto const result = compute(row.op, row.left, row.right);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error() == NumberError { .code = row.code, .detail = std::string { row.detail } });
+    }
+    // Where both say the same there is one.
+    checkResults(std::to_array<ResultRow>({
+        { u(3), Equal, i(-1), "false" },
+        { u(3), NotEqual, i(-1), "true" },
+        { u(LargestUnsignedInt), Equal, ll(-1), "false" },
+        { i((1 << 24U) + 1), Equal, 0x1p24, "false" },
+        { i((1 << 24U) + 1), GreaterEqual, 0x1p24F, "true" },
+    }));
 }
 
 TEST_CASE("ExpressionNumber.addressesAreOnlyCompared")
@@ -303,13 +398,16 @@ TEST_CASE("ExpressionNumber.prefixOperators")
              { Not, 0.5, "false" },
              { Not, false, "true" },
              { Negate, i(5), "-5" },
-             { Negate, i(Least), "-9223372036854775808" },
-             { Negate, u(1), "18446744073709551615u" },
+             { Negate, ll(5), "-5ll" },
+             { Negate, u(1), "4294967295u" },
+             { Negate, ull(1), "18446744073709551615ull" },
              { Negate, true, "-1" },
              { Negate, 1.5, "-1.5 double" },
              { Negate, 1.5F, "-1.5 float" },
              { Complement, i(0), "-1" },
-             { Complement, u(0), "18446744073709551615u" },
+             { Complement, u(0), "4294967295u" },
+             { Complement, ll(0), "-1ll" },
+             { Complement, ull(0), "18446744073709551615ull" },
              { Complement, true, "-2" },
          }))
     {
@@ -318,6 +416,8 @@ TEST_CASE("ExpressionNumber.prefixOperators")
         REQUIRE(result.has_value());
         CHECK(textOf(*result) == row.result);
     }
+    CHECK(compute(Negate, i(LeastInt)).error().code == Code::Overflow);
+    CHECK(compute(Negate, ll(Least)).error().code == Code::Overflow);
     CHECK(compute(Complement, 1.5).error().code == Code::NeedsInteger);
     CHECK(compute(Complement, at(1)).error().code == Code::PointerArithmetic);
     CHECK(compute(Negate, at(1)).error().code == Code::PointerArithmetic);
@@ -325,9 +425,11 @@ TEST_CASE("ExpressionNumber.prefixOperators")
 
 TEST_CASE("ExpressionNumber.truth")
 {
-    for (auto const& number: { i(1), i(-1), u(LargestUnsigned), at(4), Number { true }, Number { 0.5F } })
+    for (auto const& number:
+         { i(1), i(-1), u(1), ll(-1), ull(LargestUnsigned), at(4), Number { true }, Number { 0.5F } })
         CHECK(isTrue(number));
-    for (auto const& number: { i(0), u(0), at(0), Number { false }, Number { -0.0 }, Number { 0.0F } })
+    for (auto const& number:
+         { i(0), u(0), ll(0), ull(0), at(0), Number { false }, Number { -0.0 }, Number { 0.0F } })
         CHECK_FALSE(isTrue(number));
     // As in C.
     CHECK(isTrue(std::numeric_limits<double>::quiet_NaN()));

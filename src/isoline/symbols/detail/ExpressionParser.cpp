@@ -414,7 +414,7 @@ namespace
             auto& integer = std::get<IntegerNode>(node.content);
             if (integer.bits != uint64_t { 1 } << 63U)
                 return failure(ExpressionErrorCode::NumberTooLarge, range, "integers have 64 bits");
-            integer.sign = IntegerSign::Signed;
+            integer.type = IntegerType::Signed64;
             node.range = range;
             node.grouping = Grouping::None;
             _beyondSigned.reset();

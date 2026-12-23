@@ -43,11 +43,13 @@ struct NameNode
     std::string name; ///< The name.
 };
 
-/// How the bits of an IntegerNode are read.
-enum class IntegerSign : uint8_t
+/// The type of an integer, which is C's: an `int`, an `unsigned int`, or one of the two of 64 bits.
+enum class IntegerType : uint8_t
 {
-    Signed,   ///< As an int64_t.
-    Unsigned, ///< As a uint64_t.
+    Signed32,
+    Unsigned32,
+    Signed64,
+    Unsigned64,
 };
 
 /// `true` or `false`.
@@ -66,9 +68,9 @@ enum class IntegerForm : uint8_t
 /// An integer, a character, or one of the words for a null pointer.
 struct IntegerNode
 {
-    uint64_t bits = 0;                      ///< The value.
-    IntegerSign sign = IntegerSign::Signed; ///< How to read it.
-    IntegerForm form = IntegerForm::Digits; ///< How it is written.
+    uint64_t bits = 0;                        ///< The value; a negative one as an int64_t has it.
+    IntegerType type = IntegerType::Signed32; ///< Its type, which holds the value.
+    IntegerForm form = IntegerForm::Digits;   ///< How it is written.
 };
 
 /// How precise a number with a fraction is.

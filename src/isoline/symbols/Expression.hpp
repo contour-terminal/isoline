@@ -77,8 +77,12 @@ enum class ExpressionErrorCode : uint8_t
     /// An operator for integers, and a real number or a pointer.
     NeedsInteger,
     PointerArithmetic,
-    /// A division of a negative number and an unsigned one.
+    /// A negative number beside an unsigned one, where C makes a large one of it, and that matters.
     MixedSigns,
+    /// An integer beside a real number that does not hold it, where C rounds it, and that matters.
+    RoundedInteger,
+    /// A signed result that its type does not hold: C has none, and Rust panics.
+    Overflow,
     /// A pointer compared with a negative number.
     NegativeAddress,
     /// A float compared with a number that is not one, to which it is the nearest: Rust calls them equal.
@@ -143,11 +147,15 @@ inline constexpr auto ExpressionErrorTable = std::to_array<ExpressionErrorRow>({
     { .code = ExpressionErrorCode::UnsupportedOperator, .message = "this operator is not supported" },
     { .code = ExpressionErrorCode::UnsupportedWord, .message = "this keyword is not supported" },
     { .code = ExpressionErrorCode::DivisionByZero, .message = "division by zero" },
-    { .code = ExpressionErrorCode::ShiftOutOfRange, .message = "a shift is by 0 to 63 bits" },
+    { .code = ExpressionErrorCode::ShiftOutOfRange,
+      .message = "a shift is by fewer bits than the number has" },
     { .code = ExpressionErrorCode::NeedsInteger, .message = "this operator works on integers only" },
     { .code = ExpressionErrorCode::PointerArithmetic, .message = "arithmetic on pointers is not supported" },
     { .code = ExpressionErrorCode::MixedSigns,
-      .message = "a negative number and an unsigned one cannot be divided" },
+      .message = "C makes a large number of a negative one beside an unsigned one" },
+    { .code = ExpressionErrorCode::RoundedInteger,
+      .message = "C rounds the integer beside a real number, and it is not the same then" },
+    { .code = ExpressionErrorCode::Overflow, .message = "the result is too large for its type" },
     { .code = ExpressionErrorCode::NegativeAddress, .message = "an address is never negative" },
     { .code = ExpressionErrorCode::RoundedReal,
       .message = "C and Rust read this number differently beside a float" },
@@ -256,10 +264,13 @@ class Expression
 
     /// Evaluates it where a frame stands.
     ///
-    /// Integers have 64 bits, so a `uint32_t` does not wrap at 32 bits as in C: `~x` of one has 64 of them.
-    /// Numbers are compared by what they are, -1 is less than any unsigned one. `!x` is whether x is 0, also
-    /// where it is the whole expression: a watch on `!5` shows false, where Rust gives -6. `&&` and `||`
-    /// leave out their right side where the left one decides.
+    /// Numbers have the types of C, and results the type that C gives them: an unsigned one wraps at the bits
+    /// of its type, and a signed one that is too large is an error. Where C converts a number so that a
+    /// comparison says something else than the numbers do, as for `x < -1` with an unsigned x, that is an
+    /// error, too.
+    ///
+    /// `!x` is whether x is 0, also where it is the whole expression: a watch on `!5` shows false, where Rust
+    /// gives -6. `&&` and `||` leave out their right side where the left one decides.
     /// @param source The source of the frame's module.
     /// @param frame The frame, as ISymbolSource::stack() gave it.
     /// @param guest What to read it through, as for ISymbolSource::variables().

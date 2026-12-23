@@ -289,24 +289,26 @@ TEST_CASE("Expression.readsNumbers")
         { "0b1010'0101", "165" },
         { "0B11", "3" },
         { "5u", "5u" },
-        { "5UL", "5u" },
-        { "5uLL", "5u" },
-        { "5llu", "5u" },
-        { "5LL", "5" },
-        { "5l", "5" },
-        { "5u8", "5u" },
-        { "5usize", "5u" },
-        { "5u16", "5u" },
+        { "5uLL", "5ull" },
+        { "5LLU", "5ull" },
+        { "5LL", "5ll" },
+        { "5u8", "5" },
+        { "5u16", "5" },
         { "5u32", "5u" },
-        { "5u64", "5u" },
-        { "5ul", "5u" },
-        { "5lu", "5u" },
+        { "5u64", "5ull" },
         { "5i8", "5" },
         { "5i16", "5" },
-        { "5i64", "5" },
+        { "5i64", "5ll" },
         { "5i32", "5" },
-        { "5isize", "5" },
-        { "0b1u8", "1u" },
+        { "0b1u8", "1" },
+        // The first of C's types that holds it.
+        { "2147483647", "2147483647" },
+        { "2147483648", "2147483648" },
+        { "4294967295u", "4294967295u" },
+        { "4294967296u", "4294967296u" },
+        { "0x80000000", "2147483648u" },
+        { "0xffffffff", "4294967295u" },
+        { "0x100000000", "4294967296" },
         { "9223372036854775807", "9223372036854775807" },
         { "9223372036854775808", "9223372036854775808u" },
         { "0xffffffffffffffff", "18446744073709551615u" },
@@ -333,6 +335,39 @@ TEST_CASE("Expression.readsNumbers")
         { "3.4028235e38f32", "3.4028234663852886e+38" },
         { "3.40282355e38f", "3.4028234663852886e+38" },
     }));
+}
+
+TEST_CASE("Expression.integersHaveATypeOfC")
+{
+    using enum IntegerType;
+    for (auto const& [text, type]: std::to_array<std::pair<std::string_view, IntegerType>>({
+             { "0", Signed32 },
+             { "2147483647", Signed32 },
+             { "2147483648", Signed64 },
+             { "4294967295", Signed64 },
+             { "0x7fffffff", Signed32 },
+             { "0x80000000", Unsigned32 },
+             { "0o40000000000", Signed64 },
+             { "0b1", Signed32 },
+             { "9223372036854775808", Unsigned64 },
+             { "-9223372036854775808", Signed64 },
+             { "4294967295u", Unsigned32 },
+             { "4294967296u", Unsigned64 },
+             { "1ll", Signed64 },
+             { "1ull", Unsigned64 },
+             { "1u16", Signed32 },
+             { "1u32", Unsigned32 },
+             { "'a'", Signed32 },
+             { "NULL", Signed32 },
+         }))
+    {
+        INFO("expression: " << text);
+        auto const tree = parseExpression(text);
+        REQUIRE(tree.has_value());
+        auto const* const integer = std::get_if<IntegerNode>(&tree->nodes.back().content);
+        REQUIRE(integer != nullptr);
+        CHECK(integer->type == type);
+    }
 }
 
 TEST_CASE("Expression.readsCharactersAndStrings")
@@ -568,7 +603,18 @@ TEST_CASE("Expression.refusesDamagedTokens")
         { "t.1_0", Code::InvalidNumber, "1_0", TupleMember },
         { "a > .5", Code::InvalidNumber, ".", "write a digit before the `.`" },
         { "18446744073709551616", Code::NumberTooLarge, "18446744073709551616", "integers have 64 bits" },
-        { "9223372036854775808i64", Code::NumberTooLarge, "9223372036854775808i64", "integers have 64 bits" },
+        { "9223372036854775808i64",
+          Code::NumberTooLarge,
+          "9223372036854775808i64",
+          "`i64` holds none above 9223372036854775807" },
+        { "300u8", Code::NumberTooLarge, "300u8", "`u8` holds none above 255" },
+        { "0xffffffffi32", Code::NumberTooLarge, "0xffffffffi32", "`i32` holds none above 2147483647" },
+        { "5l", Code::InvalidNumber, "5l", "the memory decides how many bits this type has, write `5ll`" },
+        { "5UL", Code::InvalidNumber, "5UL", "the memory decides how many bits this type has, write `5ull`" },
+        { "5usize",
+          Code::InvalidNumber,
+          "5usize",
+          "the memory decides how many bits this type has, write `5u64`" },
         { "-9223372036854775809", Code::NumberTooLarge, "-9223372036854775809", "integers have 64 bits" },
         { "1e999", Code::NumberTooLarge, "1e999" },
         { "1e39f", Code::NumberTooLarge, "1e39f" },

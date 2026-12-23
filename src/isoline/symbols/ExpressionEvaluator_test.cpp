@@ -93,12 +93,12 @@ class MadeValue final: public IValue
     Made _made;
 };
 
-[[nodiscard]] Made i(int64_t value)
+[[nodiscard]] Made i(int32_t value)
 {
     return { .text = std::format("{}", value), .number = value };
 }
 
-[[nodiscard]] Made u(uint64_t value)
+[[nodiscard]] Made u(uint32_t value)
 {
     return { .text = std::format("{}", value), .number = value };
 }
@@ -124,7 +124,7 @@ class MadeValue final: public IValue
     auto const point =
         Made { .text = "{ x = 3, y = -4 }", .children = { named("x", i(3)), named("y", i(-4)) } };
     auto const pair = Made { .text = "(2, 3)", .children = { named("__0", i(2)), named("__1", i(3)) } };
-    auto const running = Made { .text = "Running", .number = int64_t { 2 } };
+    auto const running = Made { .text = "Running", .number = int32_t { 2 } };
     auto const map = Made { .text = "size 5",
                             .children = { named("[7]", i(70)),
                                           named(R"(["key"])", i(71)),
@@ -140,8 +140,13 @@ class MadeValue final: public IValue
         { "no", { .text = "false", .number = false } },
         { "ratio", { .text = "0.1", .number = 0.1F } },
         { "half", { .text = "0.5", .number = 0.5F } },
+        // The largest and the least of their types.
+        { "full", u(std::numeric_limits<uint32_t>::max()) },
+        { "none", u(0) },
+        { "wide", { .text = "4294967295", .number = uint64_t { 0xffff'ffff } } },
+        { "top", i(std::numeric_limits<int32_t>::max()) },
         { "exact", { .text = "0.1", .number = 0.1 } },
-        { "letter", { .text = "97 'a'", .number = int64_t { 'a' } } },
+        { "letter", { .text = "97 'a'", .number = int32_t { 'a' } } },
         { "state", running },
         { "ns::State::Running", running },
         { "point", point },
@@ -278,6 +283,30 @@ TEST_CASE("ExpressionEvaluator.computesWithNumbersAndValues")
     }));
 }
 
+TEST_CASE("ExpressionEvaluator.countsInTheBitsThatCCountsIn")
+{
+    checkResults(std::to_array<ResultRow>({
+        { "full + 1 == 0", "true" },
+        { "none - 1 == 4294967295", "true" },
+        { "none - 1 == 0xffffffff", "true" },
+        { "~none == 0xffffffff", "true" },
+        { "~full == 0", "true" },
+        { "full * 31 == 4294967265", "true" },
+        { "full + 1ll", "4294967296" },
+        { "wide + 1", "4294967296" },
+        { "full << 4 == 0xfffffff0", "true" },
+        { "top + 1u", "2147483648" },
+        { "numbers[none + 1]", "11" },
+        { "none == -1", "false" },
+    }));
+    checkErrors(std::to_array<ErrorRow>({
+        { "top + 1 < 0", Code::Overflow, "top + 1", "it has 32 bits, write `ll` behind a number for 64" },
+        { "full == -1", Code::MixedSigns, "full == -1", "it is 4294967295 there" },
+        { "0 - i < size", Code::MixedSigns, "0 - i < size", "it is 4294967293 there" },
+        { "1 << 40", Code::ShiftOutOfRange, "1 << 40", "it has 32, write `ll` behind a number for 64" },
+    }));
+}
+
 TEST_CASE("ExpressionEvaluator.followsMembersPointersAndElements")
 {
     checkResults(std::to_array<ResultRow>({
@@ -393,7 +422,7 @@ TEST_CASE("ExpressionEvaluator.saysWhatHasNoResult")
         { "gone && i", Code::NoNumber, "gone", "`not available`" },
         { "i && gone", Code::NoNumber, "gone", "`not available`" },
         { "1 + i / (size - 3)", Code::DivisionByZero, "i / (size - 3)" },
-        { "i << 64", Code::ShiftOutOfRange, "i << 64" },
+        { "i << 64", Code::ShiftOutOfRange, "i << 64", "it has 32, write `ll` behind a number for 64" },
         { "p + 1", Code::PointerArithmetic, "p + 1", "an element is written `p[1]`" },
         { "p == -1", Code::NegativeAddress, "p == -1", "write it as `0xffffffff`" },
     }));

@@ -6,6 +6,7 @@
 #include <bit>
 #include <cctype>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -61,13 +62,15 @@ namespace
     /// The number of an element; nothing if no element can have it.
     [[nodiscard]] std::optional<int64_t> elementNumberOf(Number const& number)
     {
-        if (auto const* const integer = std::get_if<int64_t>(&number))
-            return *integer;
-        auto const* const unsignedInteger = std::get_if<uint64_t>(&number);
-        if (unsignedInteger == nullptr
-            || *unsignedInteger > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
-            return std::nullopt;
-        return static_cast<int64_t>(*unsignedInteger);
+        return std::visit(
+            []<typename Type>(Type value) -> std::optional<int64_t> {
+                if constexpr (std::integral<Type> && !std::is_same_v<Type, bool>)
+                    return std::in_range<int64_t>(value) ? std::optional { static_cast<int64_t>(value) }
+                                                         : std::nullopt;
+                else
+                    return std::nullopt;
+            },
+            number);
     }
 
     /// The characters of a string as Value::text() writes them, without quotes.
@@ -257,8 +260,14 @@ namespace
 
         [[nodiscard]] static Evaluated evaluate(NodeIndex /*index*/, IntegerNode const& node)
         {
-            return node.sign == IntegerSign::Unsigned ? Number { node.bits }
-                                                      : Number { std::bit_cast<int64_t>(node.bits) };
+            switch (node.type)
+            {
+                case IntegerType::Signed32: return Number { static_cast<int32_t>(node.bits) };
+                case IntegerType::Unsigned32: return Number { static_cast<uint32_t>(node.bits) };
+                case IntegerType::Signed64: return Number { std::bit_cast<int64_t>(node.bits) };
+                case IntegerType::Unsigned64: break;
+            }
+            return Number { node.bits };
         }
 
         [[nodiscard]] static Evaluated evaluate(NodeIndex /*index*/, RealNode const& node)
