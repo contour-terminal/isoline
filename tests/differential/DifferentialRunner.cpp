@@ -455,12 +455,19 @@ namespace
         }
     };
 
-    /// Whether a body of @p module has an instruction with an Atomic poll, which debug code does not take.
-    [[nodiscard]] bool pollsAtomic(binary::Module const& module)
+    /// Whether an observed run of @p module would count other polls for one of @p participants than for the
+    /// others: debug code, whose participants are the traced ones, takes no Atomic poll. No participant is
+    /// observed then, so that they all make the same calls.
+    [[nodiscard]] bool lacksPolls(std::span<Participant const> participants, binary::Module const& module)
     {
-        return std::ranges::any_of(module.code, [](binary::Function const& function) {
-            return std::ranges::any_of(function.body, &binary::pollsAtomic, &binary::Instruction::opcode);
-        });
+        auto const isTraced = [](Participant const& participant) {
+            return static_cast<bool>(participant.makeTracedExecutor);
+        };
+        return std::ranges::any_of(participants, isTraced)
+               && std::ranges::any_of(module.code, [](binary::Function const& function) {
+                      return std::ranges::any_of(
+                          function.body, &binary::pollsAtomic, &binary::Instruction::opcode);
+                  });
     }
 
     /// Everything one participant does with one module, @p lowered as the participant lowered it for the
@@ -480,8 +487,6 @@ namespace
             return std::unexpected { lowered.error() };
         auto const& code = *lowered;
         auto const isTraced = static_cast<bool>(participant.makeTracedExecutor);
-        if (isTraced && pollsAtomic(validated->module()))
-            mode = ObservationMode::Unobserved;
 
         // A guard-page participant's memories reserved with its layout, which its code relies on; every other
         // one's on the heap. The Capped layout reserves the memory cap it was laid out for, so a store may
@@ -1269,7 +1274,8 @@ std::vector<ParticipantObservation> DifferentialRunner::observe(
     auto lowered = std::vector<std::optional<LoweredCode>>(_participants.size());
     for (auto const mode: { ObservationMode::Unobserved, ObservationMode::Observed })
     {
-        if (mode == ObservationMode::Observed && !isObserved(_observers, argumentSeed))
+        if (mode == ObservationMode::Observed
+            && (!isObserved(_observers, argumentSeed) || lacksPolls(_participants, module->module())))
             continue;
         for (auto const [index, participant]: core::views::enumerate(_participants))
         {

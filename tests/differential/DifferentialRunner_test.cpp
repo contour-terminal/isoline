@@ -1478,6 +1478,37 @@ TEST_CASE("Differential.debugCodeAgreesInOutcomesAndStates")
     }
 }
 
+TEST_CASE("Differential.debugCodeAgreesOnAtomics")
+{
+    // Debug code takes no Atomic poll: beside the plain reference, which takes them when it is observed, the
+    // module is not observed at all. run() compares no module with atomics, so it is loaded here.
+    auto const bytes = compiled(R"((module (memory 1)
+        (func (export "add") (param i32) (result i32)
+            (i32.atomic.rmw.add (i32.const 8) (local.get 0)))))");
+    auto const module = isoline::validate::ValidatedModule::load(bytes,
+                                                                 isoline::FeatureSet::all(),
+                                                                 isoline::binary::DecodeLimits {},
+                                                                 isoline::validate::BodyOrder::InSectionOrder,
+                                                                 isoline::FeatureSet::none());
+    REQUIRE(module.has_value());
+    auto const seed = seedBytes(1);
+    auto const runnerOf = [](std::vector<Participant> participants) {
+        return DifferentialRunner {
+            std::move(participants), Lane::Deterministic, FuzzLimits, InterruptionPlan {}
+        };
+    };
+    // Alone, the reference is observed too.
+    CHECK(runnerOf({ referenceParticipant() }).observe(*module, seed).size() == 2);
+
+    auto participants = debugCodeParticipants(Lane::Deterministic);
+    participants.insert(participants.begin(), referenceParticipant());
+    auto const count = participants.size();
+    auto const runner = runnerOf(std::move(participants));
+    auto const observed = runner.observe(*module, seed);
+    CHECK(observed.size() == count);
+    requireNoFinding(runner.compare(bytes, seed, observed), "a module with an atomic");
+}
+
 TEST_CASE("Differential.agreesWithItself")
 {
     // The perturbed module, unperturbed: the reference twice, and every engine.
