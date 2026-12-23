@@ -51,14 +51,8 @@ using Texts = std::vector<std::string>;
 class Walker final: public debug::IDebugHandler
 {
   public:
-    Walker(ISymbolSource& symbols,
-           std::string source,
-           SourcePosition breakpoint,
-           std::vector<ResumeKind> steps):
-        _symbols { &symbols },
-        _source { std::move(source) },
-        _breakpoint { std::move(breakpoint) },
-        _steps { std::move(steps) }
+    Walker(ISymbolSource& symbols, SourcePosition breakpoint, std::vector<ResumeKind> steps):
+        _symbols { &symbols }, _breakpoint { std::move(breakpoint) }, _steps { std::move(steps) }
     {
     }
 
@@ -89,13 +83,24 @@ class Walker final: public debug::IDebugHandler
             });
             hidden = std::min(hidden, static_cast<std::size_t>(asked - frames.begin()));
         }
-        if (kind == ResumeKind::StepIn && hidden > 0 && frames.size() - hidden == _depth
-            && lineOf(frames[hidden]) == _line)
+        auto const stackFrom = [&frames](std::size_t innermost) {
+            return std::span { frames }.subspan(innermost);
+        };
+        auto isShownNext = kind == ResumeKind::StepIn && hidden > 0 && isSameFrame(stackFrom(hidden), _shown)
+                           && lineOf(frames[hidden]) == lineOf(_shown.front());
+        if (!isShownNext)
+            show(stackFrom(hidden));
+        // Going in where a call is about to begin runs nothing, but where the call has no line yet.
+        while (
+            isShownNext
+            || (seen.size() <= _steps.size() && _steps[seen.size() - 1] == ResumeKind::StepIn && hidden > 0))
+        {
             --hidden;
-        show(frames, hidden);
-        // Going in where a call is about to begin runs nothing.
-        while (seen.size() <= _steps.size() && _steps[seen.size() - 1] == ResumeKind::StepIn && hidden > 0)
-            show(frames, --hidden);
+            isShownNext = false;
+            if (!frames[hidden].position.has_value())
+                break;
+            show(stackFrom(hidden));
+        }
         if (seen.size() > _steps.size())
             return {};
         return _symbols->stepPlan(frames[hidden], where, _steps[seen.size() - 1]);
@@ -112,12 +117,11 @@ class Walker final: public debug::IDebugHandler
         return frame.position.has_value() ? frame.position->line : 0;
     }
 
-    /// Writes down the stack from the frame @p innermost on.
-    void show(std::vector<LogicalFrame> const& frames, std::size_t innermost)
+    /// Writes down a stack without its hidden frames.
+    void show(std::span<LogicalFrame const> stack)
     {
-        _line = lineOf(frames[innermost]);
-        _depth = frames.size() - innermost;
-        seen.push_back(std::format("{} {}", _depth, shown(frames[innermost])));
+        _shown.assign(stack.begin(), stack.end());
+        seen.push_back(std::format("{} {}", stack.size(), shown(stack.front())));
     }
 
     [[nodiscard]] std::string shown(LogicalFrame const& frame) const
@@ -129,7 +133,7 @@ class Walker final: public debug::IDebugHandler
         if (!frame.position.has_value())
             return std::format("{}: ?", function);
         auto const file = frame.position->path.substr(frame.position->path.rfind('/') + 1);
-        if (file != _source)
+        if (!frame.position->path.starts_with("/guest/"))
             return std::format("{}: {}", function, file);
         auto const source = dwarf::testing::readGuestFile(file);
         auto line = std::string {};
@@ -143,11 +147,9 @@ class Walker final: public debug::IDebugHandler
     }
 
     ISymbolSource* _symbols;
-    std::string _source;
     SourcePosition _breakpoint; ///< The line that the only breakpoint was set for.
     std::vector<ResumeKind> _steps;
-    uint32_t _line = 0;     ///< The line shown last.
-    std::size_t _depth = 0; ///< How many frames were shown there.
+    std::vector<LogicalFrame> _shown; ///< What was shown last.
 };
 
 /// Where a walk begins.
@@ -181,8 +183,7 @@ struct Start
             : (*symbols)->placesOfFunction(start.function);
     REQUIRE(places.has_value());
 
-    auto walker =
-        std::make_unique<Walker>(**symbols, std::string { source }, places->position, std::move(steps));
+    auto walker = std::make_unique<Walker>(**symbols, places->position, std::move(steps));
     auto debugger = debug::Debugger { *walker };
     // The first place alone: what stops the guest after it are the steps.
     REQUIRE(debugger.setBreakpoint(*module, places->places.front()).has_value());
@@ -353,9 +354,9 @@ struct Walk
             "4 innermost: sink = tripled;",
             "4 innermost: return tripled + 1;",
             "3 middle: sink = inner;",
+            "4 innermost: sink = tripled;",
             "2 outer: sink = first;",
-            "2 outer: return first + argument;",
-            "1 run: if (outer(source) != 321)" } },
+            "2 outer: return first + argument;" } },
         { "overAnInlinedCallThreeDeep",
           "inlined-o2-v5",
           "inlined.cpp",
@@ -472,14 +473,14 @@ struct Walk
           { .function = "run" },
           std::vector(8, In),
           { "1 run: int const here = larger(4, 9);",
-            "2 larger<int>: linked.hpp",
-            "2 larger<int>: linked.hpp",
+            "2 larger<int>: T const result = left < right ? right : left;",
+            "2 larger<int>: return result;",
             "1 run: int const here = larger(4, 9);",
             "1 run: int const there = otherSource(5);",
-            "2 otherSource: linked-other.cpp",
-            "3 sameName: linked-other.cpp",
-            "3 sameName: linked-other.cpp",
-            "2 otherSource: linked-other.cpp" } },
+            "2 otherSource: int const most = larger(sameName(value), linkedCalls);",
+            "3 sameName: int const local = value * 2;",
+            "3 sameName: return local;",
+            "2 otherSource: int const most = larger(sameName(value), linkedCalls);" } },
     };
 }
 

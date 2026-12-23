@@ -226,11 +226,21 @@ std::optional<uint32_t> LineIndex::tableOf(dwarf::Unit const& unit) const
 
 std::optional<std::string> LineIndex::pathOf(uint32_t table, uint32_t number) const
 {
-    auto const header = dwarf::LineTable::of(*_tables[table].unit);
-    auto const* const file = header.has_value() ? header->file(number) : nullptr;
+    auto const header = headerOf(table);
+    return header.has_value() ? pathOf(*header, number) : std::nullopt;
+}
+
+dwarf::Expected<dwarf::LineTable> LineIndex::headerOf(uint32_t table) const
+{
+    return dwarf::LineTable::of(*_tables[table].unit);
+}
+
+std::optional<std::string> LineIndex::pathOf(dwarf::LineTable const& header, uint32_t number) const
+{
+    auto const* const file = header.file(number);
     if (file == nullptr || file->problem.has_value())
         return std::nullopt;
-    auto const path = header->pathOf(*file);
+    auto const path = header.pathOf(*file);
     return path.has_value() ? std::optional { _files.clientPathFor(*path) } : std::nullopt;
 }
 

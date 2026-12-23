@@ -142,7 +142,10 @@ std::vector<debug::OffsetRange> codeOfStep(FunctionCode const& code,
         auto const isFrame = copy == frame;
         auto const isAround = copy == FunctionCode::Itself ? !isFrame : relations[copy] == Relation::Around;
         auto const statement = row != nullptr && row->offset == begin ? statementOf(row) : FileLine {};
-        if (statement.line != 0 && (isAround || (isFrame && way != StepWay::Out && !isLine(statement))))
+        auto const isOther = !isFrame && !isAround;
+        if (statement.line != 0
+            && (isAround || (isFrame && way != StepWay::Out && !isLine(statement))
+                || (isOther && way == StepWay::In)))
             continue;
         if (!ranges.empty() && ranges.back().end == begin)
             ranges.back().end = bounds[index];

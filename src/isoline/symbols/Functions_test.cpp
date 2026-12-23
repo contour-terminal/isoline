@@ -451,12 +451,21 @@ TEST_CASE("Steps.goOnInAllRunsOfTheLineUpToTheStartOfACall")
     // Bytes 14 to 20 are of no line or begin no statement: no step ends there. The call of middle in line 12
     // begins at byte 8 and ends a step; that inner begins at byte 10 is of no concern to outer.
     auto const line = Bytes { { 5, 8 }, { 9, 24 } };
-    CHECK(stepFrom(symbols, nested.program, 6, ResumeKind::StepIn) == std::pair { ResumeKind::StepIn, line });
-    CHECK(stepFrom(symbols, nested.program, 21, ResumeKind::StepIn).second == line);
     CHECK(stepFrom(symbols, nested.program, 6, ResumeKind::StepOver)
           == std::pair { ResumeKind::StepOver, line });
     CHECK(stepFrom(symbols, nested.program, 25, ResumeKind::StepOver).second
           == Bytes { { 9, 20 }, { 24, 32 } });
+}
+
+TEST_CASE("Steps.intoEndAtEveryStatementOfCallsTheyAreNotIn")
+{
+    // A compiler may describe several calls by one copy: here line 30 at byte 10, a statement of inner, in
+    // middle, is met without coming by a start that outer calls.
+    auto nested = Nested {};
+    auto const line = Bytes { { 5, 8 }, { 9, 10 }, { 14, 24 } };
+    CHECK(stepFrom(*nested.symbols, nested.program, 6, ResumeKind::StepIn)
+          == std::pair { ResumeKind::StepIn, line });
+    CHECK(stepFrom(*nested.symbols, nested.program, 21, ResumeKind::StepIn).second == line);
 }
 
 TEST_CASE("Steps.areSeenFromTheInlinedCallTheGuestStandsIn")
@@ -1232,4 +1241,60 @@ TEST_CASE("Steps.leaveOutCopiesWhoseCodeIsNotThere")
     auto const symbols = program.open();
     CHECK(stackOf(*symbols, { program.place(0, 3) }) == Texts { "0 f /work/a.cpp:3:0" });
     CHECK(stepFrom(*symbols, program, 1, ResumeKind::StepIn).second == Bytes { { 0, 6 } });
+}
+
+TEST_CASE("Steps.readTheHeaderOfALineTableOnce")
+{
+    // Every byte is of line 3 of a file of its own.
+    constexpr auto Files = uint32_t { 300 };
+    auto program = Program { { nops(Files) } };
+    auto names = std::vector<std::string> {};
+    auto lines = LineProgram {};
+    for (auto const file: std::views::iota(1U, Files + 1))
+    {
+        names.push_back(std::format("file{}.cpp", file));
+        lines.row(program.at(0, file), file, 3, file == 1 ? PrologueEnd : Statement);
+    }
+    lines.end(program.at(0, Files + 2));
+    auto const views = std::vector<std::string_view> { names.begin(), names.end() };
+    program.sourceWithTable(lineTable(program.builder(), views, lines));
+    program.code("f", program.whole(0));
+    program.end();
+
+    auto const symbols = program.open();
+    // The first question reads the tables and the rows.
+    CHECK(stackOf(*symbols, { program.place(0, 1) }) == Texts { "0 f /work/file1.cpp:3:0" });
+    auto const read = [&] {
+        return symbols->counters()[dwarf::SectionId::Line];
+    };
+    auto const before = read();
+    CHECK(stepFrom(*symbols, program, 1, ResumeKind::StepOver).second == Bytes { { 0, 2 } });
+    // Once for the stack, and once for the step; the program of the table is not read.
+    CHECK(read() - before <= 2 * uint64_t { program.builder().section(dwarf::SectionId::Line).size() });
+}
+
+TEST_CASE("Steps.intoACallThatBeginsWithoutALineGoOnToOne")
+{
+    // The copy begins with code of no line: a client has nothing to show there, and steps on from its frame.
+    auto program = Program { { nops(18) } };
+    program.source({ "a.cpp" },
+                   LineProgram {}
+                       .row(program.at(0, 0), 1, 3, PrologueEnd)
+                       .row(program.at(0, 4), 1, 0, Statement)
+                       .row(program.at(0, 6), 1, 20, Statement)
+                       .row(program.at(0, 10), 1, 4, Statement)
+                       .end(program.at(0, 20)));
+    auto const copied = program.declared("copied");
+    program.code("f", program.whole(0));
+    program.inlined(copied, { 0, 4, 10 }, { .file = 1, .line = 3 });
+    program.end();
+    program.end();
+    auto const symbols = program.open();
+    auto const frames = framesOf(*symbols, { program.place(0, 4) });
+    REQUIRE(frames.size() == 2);
+    CHECK(frames.front().entry == FrameEntry::AtEntry);
+    CHECK_FALSE(frames.front().position.has_value());
+    auto const [kind, within] = stepFrom(*symbols, program, 4, ResumeKind::StepIn);
+    CHECK(kind == ResumeKind::StepIn);
+    CHECK(within == Bytes { { 5, 6 } });
 }
