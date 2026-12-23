@@ -222,12 +222,14 @@ class Debugger::Hook final: public runtime::IDebugHook
         _reportedTrapIn = _running.size();
         if (isPassedOn)
             return;
-        auto requests = uint32_t { 0 };
-        auto const resume = ask({ .reason = StopReason::Trap, .trap = trap }, invocation, requests);
-        // The trap ends the invocation whatever the answer, which is as Proceed: it keeps a step in progress.
-        // Any other answers the pause requests, as at every stop.
-        if (resume.kind == ResumeKind::Proceed)
-            _attention.fetch_or(requests, std::memory_order_relaxed);
+        // The invocation ends whatever the answer: left(), told next, takes a step on to the frames below it,
+        // and carries out a termination. So a step begins at the invocation's first frame, whichever of its
+        // frames are left, if any.
+        auto stop = Stop { .invocation = &invocation, .point = { .depth = _running.back().firstDepth } };
+        auto const verdict = report(stop, { .reason = StopReason::Trap, .trap = trap });
+        // Answered by Proceed, the stop leaves the requests it took to the next.
+        if (!verdict)
+            _attention.fetch_or(stop.requests, std::memory_order_relaxed);
         _attention.fetch_or(TrapReported, std::memory_order_relaxed);
     }
 
@@ -274,23 +276,6 @@ class Debugger::Hook final: public runtime::IDebugHook
         return _stack;
     }
 
-    /// Pauses the guest for @p cause, its newest frames those of @p invocation, and asks the handler how it
-    /// goes on.
-    /// @param requests Gets PauseRequested where the attention word had it, which has it no longer.
-    /// @return The answer.
-    [[nodiscard]] Resume ask(PausedGuest::Cause const& cause,
-                             runtime::IDebuggedInvocation const& invocation,
-                             uint32_t& requests)
-    {
-        // Taken before the handler is asked: a request made while it runs is for after it.
-        requests |= _attention.fetch_and(~PauseRequested, std::memory_order_acquire) & PauseRequested;
-        auto guest = PausedGuest { cause, stackFrom(invocation), _table };
-        _handling = Handling::InProgress;
-        auto resume = _handler->onStop(guest);
-        _handling = Handling::No;
-        return resume;
-    }
-
     /// Forgets the trap reported last: the next is another.
     void forgetReportedTrap() noexcept
     {
@@ -303,7 +288,12 @@ class Debugger::Hook final: public runtime::IDebugHook
     /// @return How it goes on; nothing for ResumeKind::Proceed.
     [[nodiscard]] std::optional<runtime::DebugVerdict> report(Stop& stop, PausedGuest::Cause const& cause)
     {
-        auto const resume = ask(cause, *stop.invocation, stop.requests);
+        // Taken before the handler is asked: a request made while it runs is for after it.
+        stop.requests |= _attention.fetch_and(~PauseRequested, std::memory_order_acquire) & PauseRequested;
+        auto guest = PausedGuest { cause, stackFrom(*stop.invocation), _table };
+        _handling = Handling::InProgress;
+        auto const resume = _handler->onStop(guest);
+        _handling = Handling::No;
         if (resume.kind == ResumeKind::Proceed)
             return std::nullopt;
         pursue(goalOf(resume, stop.point));
