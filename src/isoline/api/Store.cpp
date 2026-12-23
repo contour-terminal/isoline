@@ -609,7 +609,8 @@ std::expected<Instance, InstantiateError> Store::link(Module const& module,
                 [this, &refusedGrowth]<typename End>
                     requires AlternativeOf<End, Abrupt>
                 (End const& abrupt) {
-                    return InstantiateError { callError(Abrupt { abrupt }, refusedGrowth) };
+                    return InstantiateError { callError(
+                        Abrupt { abrupt }, refusedGrowth, GivenExceptions::Escaped) };
                 },
                 },
                 error);
@@ -874,7 +875,8 @@ std::expected<void, CallError> Store::collect() noexcept
     // Polled in an invocation, as a guest entry polls; outside one, a collection runs unpolled.
     return _runtime.completePausedCollection(garbagecollection::PollMode::Polls)
         .and_then([&] { return _runtime.collect(garbagecollection::CollectionCause::HostRequest); })
-        .transform_error([&](Trap const& trap) { return callError(Abrupt { trap }, {}); });
+        .transform_error(
+            [&](Trap const& trap) { return callError(Abrupt { trap }, {}, GivenExceptions::Escaped); });
 }
 
 std::expected<Value, GlobalAccessError> Store::globalValue(Global const& global) noexcept
@@ -1008,17 +1010,17 @@ std::expected<void, CallError> Store::callThrough(Function const& function,
     // Until the store has a struct or array type it holds no GC object, so no argument is a handle: the
     // arguments enter as the host passed them, unscanned. Code without GC pays nothing for it.
     if (_runtime.hasObjectTypes()) [[unlikely]]
-        return callWithObjects(function, args, results);
+        return callWithObjects(function, args, results, GivenExceptions::Escaped);
     auto const invoked = runtime::invokeChecked(_runtime, *_executor, function.address(), args, results);
     if (!invoked.outcome) [[unlikely]]
-        return std::unexpected { failedCall(invoked) };
+        return std::unexpected { failedCall(invoked, GivenExceptions::Escaped) };
     // Numbers and vectors are the embedder's as they are; a reference among the results is escaped, and
     // perhaps rooted: a host function the call reached may have interned the store's first struct or array
     // type, and made an object that a result now holds.
     for (auto const& value: results)
     {
         if (std::holds_alternative<Ref>(value)) [[unlikely]]
-            return holdResults(results, invoked.refusedGrowth);
+            return holdResults(results, invoked.refusedGrowth, GivenExceptions::Escaped);
     }
     return {};
 }
@@ -1037,7 +1039,7 @@ std::expected<void, CallError> Store::callWithObjects(Function const& function,
     {
         if (auto const completed = _runtime.completePausedCollection(garbagecollection::PollMode::Polls);
             !completed)
-            return std::unexpected { callError(Abrupt { completed.error() }, {}) };
+            return std::unexpected { callError(Abrupt { completed.error() }, {}, exceptions) };
         resolved.reserve(args.size());
         for (auto const [index, arg]: core::views::enumerate(args))
         {
@@ -1109,8 +1111,9 @@ execution::TypedTarget const* Store::typedTarget(Function const& function)
 std::optional<CallError> Store::abandonTypedCall(execution::TypedLane& lane) noexcept
 {
     auto const ending = lane.abandon();
-    return ending.abrupt.transform(
-        [&](Abrupt const& abrupt) { return callError(abrupt, ending.refusedGrowth); });
+    return ending.abrupt.transform([&](Abrupt const& abrupt) {
+        return callError(abrupt, ending.refusedGrowth, GivenExceptions::Escaped);
+    });
 }
 
 std::expected<void, CallError> Store::poll(BulkGranule granule) noexcept
