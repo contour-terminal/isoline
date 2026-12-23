@@ -66,6 +66,11 @@ enum class WriteError : uint8_t
 /// The last WriteError enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastWriteError = WriteError::PageSizeNotWritable;
 
+namespace testing
+{
+    struct InstructionPrinterAccess;
+} // namespace testing
+
 /// Why an instruction has no text.
 enum class InstructionTextError : uint8_t
 {
@@ -108,7 +113,16 @@ class InstructionPrinter
                                                                           uint32_t instruction) const;
 
   private:
+    /// Reads how much textOf() writes before it gives up.
+    friend struct testing::InstructionPrinterAccess;
+
     struct Prepared; ///< The module, and what was decided about its names.
+
+    /// textOf(), which also counts into @p pieces the pieces of text it offered to the output, those
+    /// the limit refused included.
+    [[nodiscard]] std::expected<std::string, InstructionTextError> textOf(uint32_t function,
+                                                                          uint32_t instruction,
+                                                                          std::size_t& pieces) const;
 
     std::unique_ptr<Prepared const> _prepared; ///< What textOf() reads.
 };
