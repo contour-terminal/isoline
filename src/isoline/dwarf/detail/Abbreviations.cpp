@@ -43,7 +43,7 @@ namespace
         auto const* const row = rowOf(form);
         auto const isKnown =
             row != nullptr && (row->shape == ValueShape::Fixed || row->shape == ValueShape::Address);
-        auto const bytes = abbreviation.fixedBytes + (isKnown ? row->size : 0);
+        auto const bytes = uint32_t { abbreviation.fixedBytes } + (isKnown ? row->size : 0U);
         // A sum beyond its member, which only raised limits allow, is found by walking too.
         if (!isKnown || bytes > std::numeric_limits<uint16_t>::max()
             || abbreviation.addresses == std::numeric_limits<uint16_t>::max())

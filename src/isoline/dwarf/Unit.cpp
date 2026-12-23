@@ -24,22 +24,22 @@ namespace isoline::dwarf
 namespace detail
 {
 
-    /// What the elements of a table are.
-    enum class IndexElement : uint8_t
-    {
-        Offset,  ///< Offsets into another section, as many as the table's length says.
-        Address, ///< Addresses, as many as the table's length says.
-        List,    ///< Offsets from the first of them, as many as a number before it says.
-    };
-
     /// A section in which each unit has a table of its own, and names its elements by number.
     struct IndexTable
     {
-        std::size_t base;     ///< Which of Unit::_bases is the unit's.
-        SectionId section;    ///< The section.
-        At attribute;         ///< The root's attribute that says where the elements begin.
-        uint8_t headerSize;   ///< The bytes of the table before them.
-        IndexElement element; ///< What they are.
+        /// What the elements of a table are.
+        enum class Element : uint8_t
+        {
+            Offset,  ///< Offsets into another section, as many as the table's length says.
+            Address, ///< Addresses, as many as the table's length says.
+            List,    ///< Offsets from the first of them, as many as a number before it says.
+        };
+
+        std::size_t base;   ///< Which of Unit::_bases is the unit's.
+        SectionId section;  ///< The section.
+        At attribute;       ///< The root's attribute that says where the elements begin.
+        uint8_t headerSize; ///< The bytes of the table before them.
+        Element element;    ///< What they are.
     };
 
 } // namespace detail
@@ -47,29 +47,28 @@ namespace detail
 namespace
 {
 
-    using detail::IndexElement;
     using detail::IndexTable;
 
     constexpr auto Strings = IndexTable { .base = 0,
                                           .section = SectionId::StrOffsets,
                                           .attribute = At::StrOffsetsBase,
                                           .headerSize = 8,
-                                          .element = IndexElement::Offset };
+                                          .element = IndexTable::Element::Offset };
     constexpr auto Addresses = IndexTable { .base = 1,
                                             .section = SectionId::Addr,
                                             .attribute = At::AddrBase,
                                             .headerSize = 8,
-                                            .element = IndexElement::Address };
+                                            .element = IndexTable::Element::Address };
     constexpr auto RangeLists = IndexTable { .base = 2,
                                              .section = SectionId::RngLists,
                                              .attribute = At::RnglistsBase,
                                              .headerSize = 12,
-                                             .element = IndexElement::List };
+                                             .element = IndexTable::Element::List };
     constexpr auto LocationLists = IndexTable { .base = 3,
                                                 .section = SectionId::LocLists,
                                                 .attribute = At::LoclistsBase,
                                                 .headerSize = 12,
-                                                .element = IndexElement::List };
+                                                .element = IndexTable::Element::List };
     constexpr auto IndexTables = std::array { Strings, Addresses, RangeLists, LocationLists };
     static_assert(IndexTables.size() == Unit::IndexTableCount);
 
@@ -98,7 +97,7 @@ namespace
         auto content = header.take(length->bytes);
         if (!content.has_value() || content->readU16() != IndexTableVersion)
             return std::nullopt;
-        if (table.element == IndexElement::Offset)
+        if (table.element == IndexTable::Element::Offset)
         {
             constexpr auto Size = uint8_t { sizeof(uint32_t) };
             // Two unused bytes.
@@ -109,7 +108,7 @@ namespace
         // The address size, and that of a segment, which Wasm has none of.
         if (content->readU8() != addressSize || content->readU8() != uint8_t { 0 })
             return std::nullopt;
-        if (table.element == IndexElement::Address)
+        if (table.element == IndexTable::Element::Address)
             return Elements { .count = content->remaining() / addressSize, .size = addressSize };
         constexpr auto Size = uint8_t { sizeof(uint32_t) };
         auto const count = content->readU32();
@@ -244,7 +243,7 @@ Expected<uint64_t> Unit::indexed(detail::IndexTable const& table, uint64_t index
     auto const size = (*elements)->size;
     auto const end = uint64_t { _context->sections[table.section].size() };
     auto const value = readerWithin(table.section, base + (index * size), end).readWord(size);
-    if (table.element != IndexElement::List || !value.has_value())
+    if (table.element != IndexTable::Element::List || !value.has_value())
         return value;
     if (*value >= end - base)
         return lookupFailure(ErrorCode::BadOffset, table.section, base + (index * size));
