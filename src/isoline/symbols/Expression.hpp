@@ -54,6 +54,8 @@ enum class ExpressionErrorCode : uint8_t
     MixedBitwise,
     ChainedComparison,
     MisplacedString,
+    /// `!x` as a number, which is `x == 0` in C and `~x` in Rust.
+    MisplacedNot,
     Assignment,
     Increment,
     Conditional,
@@ -101,6 +103,7 @@ inline constexpr auto ExpressionErrorTable = std::to_array<ExpressionErrorRow>({
     { .code = ExpressionErrorCode::ChainedComparison, .message = "comparisons cannot be chained" },
     { .code = ExpressionErrorCode::MisplacedString,
       .message = "a string can only be compared by `==` and `!=`, or be a key in `[]`" },
+    { .code = ExpressionErrorCode::MisplacedNot, .message = "C and Rust read `!` of a number differently" },
     { .code = ExpressionErrorCode::Assignment, .message = "assignments are not supported" },
     { .code = ExpressionErrorCode::Increment, .message = "`++` and `--` are not supported" },
     { .code = ExpressionErrorCode::Conditional, .message = "`?:` is not supported" },
@@ -149,7 +152,8 @@ struct ExpressionError
 /// watch: `a.b[3] > 5 && *p == 2`. It runs none of the guest's code and changes nothing.
 ///
 /// Its operators are those that C, C++ and Rust share, in the order that these agree on. Where they do not,
-/// at `&`, `^` or `|` beside a comparison, it asks for parentheses: `(flags & 4) == 0`.
+/// at `&`, `^` or `|` beside a comparison, it asks for parentheses: `(flags & 4) == 0`. A `!x` that is not
+/// asked for its truth alone, as in `flags & !4`, is refused: it is `4 == 0` in C and `~4` in Rust.
 ///
 /// Copies are the same expression and share its memory. One that was moved from can only be assigned to or
 /// destroyed.

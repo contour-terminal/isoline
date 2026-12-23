@@ -173,6 +173,9 @@ TEST_CASE("Expression.prefixOperatorsBindTighterThanInfixOnes")
     {
         for (auto const& infix: Languages)
         {
+            // `!` is refused beside most of them.
+            if (prefix.op == Operator::Not && !isComparison(infix) && infix.inC > 2)
+                continue;
             auto const before = std::format("{} a {} b", prefix.text, infix.text);
             INFO("expression: " << before);
             CHECK(readingOf(before) == std::format("(({} a) {} b)", prefix.text, infix.text));
@@ -410,6 +413,45 @@ TEST_CASE("Expression.refusesByName")
         { "\"x\"[0]", Code::MisplacedString, "\"x\"" },
         { "(\"x\").a", Code::MisplacedString, "(\"x\")" },
     }));
+}
+
+TEST_CASE("Expression.notIsReadWhereOnlyItsTruthCounts")
+{
+    checkReadings(std::to_array<ReadingRow>({
+        { "!a", "(! a)" },
+        { "!!a", "(! (! a))" },
+        { "!(a & 4)", "(! (a & 4))" },
+        { "!a || !b && !(!c)", "((! a) || ((! b) && (! (! c))))" },
+        // The evaluator refuses these unless the operand is a bool.
+        { "a == !b", "(a == (! b))" },
+        { "!a == b", "((! a) == b)" },
+        { "!a < b", "((! a) < b)" },
+    }));
+    checkRefusals(std::to_array<RefusalRow>({
+        { "flags & !4", Code::MisplacedNot, "!4", "write `~4` for its bits, or `(4 == 0)`" },
+        { "(flags & !MASK) == 2",
+          Code::MisplacedNot,
+          "!MASK",
+          "write `~MASK` for its bits, or `(MASK == 0)`" },
+        { "a & (!b.c)", Code::MisplacedNot, "(!b.c)", "write `~b.c` for its bits, or `(b.c == 0)`" },
+        { "!!(a & 4) + b", Code::MisplacedNot, "!!(a & 4)", "write `((a & 4) != 0)`" },
+        { "~!a", Code::MisplacedNot, "!a", "write `~a` for its bits, or `(a == 0)`" },
+        { "-!a", Code::MisplacedNot, "!a", "write `~a` for its bits, or `(a == 0)`" },
+        { "*!a", Code::MisplacedNot, "!a", "write `~a` for its bits, or `(a == 0)`" },
+        { "v[!a]", Code::MisplacedNot, "!a", "write `~a` for its bits, or `(a == 0)`" },
+        { "(!a)[0]", Code::MisplacedNot, "(!a)", "write `~a` for its bits, or `(a == 0)`" },
+        { "(!a).b", Code::MisplacedNot, "(!a)", "write `~a` for its bits, or `(a == 0)`" },
+    }));
+    // On either side of every infix operator but those that ask for a truth, or compare.
+    for (auto const& row: Languages)
+    {
+        auto const isRead = isComparison(row) || row.text == "&&" || row.text == "||";
+        for (auto const& text: { std::format("!a {} b", row.text), std::format("a {} !b", row.text) })
+        {
+            INFO("expression: " << text);
+            CHECK(parseExpression(text).has_value() == isRead);
+        }
+    }
 }
 
 TEST_CASE("Expression.saysWhatIsMissing")
