@@ -148,6 +148,62 @@ TEST_CASE("PathCover.takesAPlaceForEachRunThatRepeatsWork")
     CHECK(placesWith(7) == Found { { 0, 7 }, { 0, 9 }, { 0, 12 }, { 0, 14 } });
 }
 
+TEST_CASE("PathCover.takesMoreThanHalfOfTheWorkForACopy")
+{
+    constexpr auto CountLeading = uint8_t { 0x67 };  // i32.clz
+    constexpr auto CountTrailing = uint8_t { 0x68 }; // i32.ctz
+    constexpr auto CountOnes = uint8_t { 0x69 };     // i32.popcnt
+    constexpr auto Drop = uint8_t { 0x1A };
+    // Two runs, each a constant, what is computed of it, and a drop.
+    auto const hasTwoPlaces = [&](Bytes const& first, Bytes const& second) {
+        auto body = Bytes { Const, 0 };
+        body.insert(body.end(), first.begin(), first.end());
+        body.insert(body.end(), { Drop, Nop });
+        auto const between = static_cast<uint32_t>(body.size());
+        body.insert(body.end(), { Const, 0 });
+        body.insert(body.end(), second.begin(), second.end());
+        body.push_back(Drop);
+        auto const end = static_cast<uint32_t>(body.size()) + 1;
+        auto const places = placesIn(body,
+                                     { { .begin = 1, .end = between, .column = 7 },
+                                       { .begin = between + 1, .end = end, .column = 7 } });
+        REQUIRE(places.front() == std::pair { 0U, 1U });
+        return places.size() == 2;
+    };
+    CHECK(hasTwoPlaces({ CountLeading }, { CountLeading }));
+    CHECK(hasTwoPlaces({ CountLeading, CountTrailing, CountOnes }, { CountTrailing, CountOnes }));
+    // Half is not enough, and how much the later one does beside it does not matter.
+    CHECK_FALSE(hasTwoPlaces({ CountLeading, CountTrailing }, { CountTrailing }));
+    CHECK_FALSE(hasTwoPlaces({ CountLeading, CountTrailing, CountOnes }, { CountOnes }));
+    CHECK(hasTwoPlaces({ CountLeading }, { CountOnes, CountTrailing, CountLeading }));
+    // Doing a thing twice counts once.
+    CHECK_FALSE(hasTwoPlaces({ CountLeading, CountTrailing }, { CountOnes, CountTrailing, CountTrailing }));
+    // Without work there is no copy.
+    CHECK_FALSE(hasTwoPlaces({}, {}));
+
+    // But half of a copy's work is: here a third of what the first run does.
+    auto const worksOf = [&](std::vector<Bytes> const& works) {
+        auto body = Bytes {};
+        auto pieces = std::vector<Piece> {};
+        for (auto const& work: works)
+        {
+            auto const begin = static_cast<uint32_t>(body.size()) + 1;
+            body.insert(body.end(), { Const, 0 });
+            body.insert(body.end(), work.begin(), work.end());
+            body.push_back(Drop);
+            pieces.push_back({ .begin = begin, .end = static_cast<uint32_t>(body.size()) + 1, .column = 7 });
+            body.push_back(Nop);
+        }
+        return placesIn(body, pieces).size();
+    };
+    CHECK(worksOf({ { CountLeading, CountTrailing, CountOnes },
+                    { CountLeading, CountTrailing },
+                    { CountTrailing } })
+          == 3);
+    CHECK(worksOf({ { CountLeading, CountTrailing, CountOnes }, { CountTrailing } }) == 1);
+    CHECK(worksOf({ { CountLeading, CountTrailing }, { CountTrailing }, { CountTrailing } }) == 1);
+}
+
 TEST_CASE("PathCover.takesAPlaceInALoopThatHasNone")
 {
     // one; loop; nop; another; const; br_if 0; end; a third
@@ -207,27 +263,35 @@ TEST_CASE("PathCover.takesNoColumnForTheSame")
     CHECK(countFor(7, 7, StatementPart::Continues) == 1);
 }
 
-TEST_CASE("PathCover.countsTheStepsOfBothPasses")
+TEST_CASE("PathCover.countsAllItsSteps")
 {
-    auto const map = codeMapOf(moduleOf(std::vector<Bytes> { nops(10) }));
+    // Three runs that do the same.
+    auto const map = codeMapOf(moduleOf(std::vector<Bytes> { { Call, 0, Nop, Call, 0, Nop, Call, 0 } }));
     auto const begin = map.bodyOf(0).value().begin;
-    auto code = std::vector<CodeToCover> { { .range = { .begin = begin + 1, .end = begin + 2 }, .run = 0 },
-                                           { .range = { .begin = begin + 3, .end = begin + 4 }, .run = 1 } };
-    // Three instructions up to the last code, then all eleven for what the runs have in common.
-    for (auto const& [given, left]: std::vector<std::pair<uint64_t, uint64_t>> { { 2, 0 }, { 13, 0 } })
+    auto code = std::vector<CodeToCover> {};
+    for (auto const run: { 0U, 1U, 2U })
+        code.push_back({ .range = { .begin = begin + 1 + (3 * run), .end = begin + 3 + (3 * run) },
+                         .run = run,
+                         .column = 7 });
+    auto const stepsFor = [&map](std::span<CodeToCover const> wanted) {
+        auto budget = Plenty;
+        CHECK(placesOnEveryWay(map.codeOf(0).value(), wanted, 0, budget).has_value());
+        return Plenty - budget;
+    };
+    // Whichever step the budget ends at, there is no answer, and nothing is left.
+    auto const all = stepsFor(code);
+    for (auto const given: std::views::iota(uint64_t { 0 }, all))
     {
+        CAPTURE(given);
         auto budget = given;
         CHECK_FALSE(placesOnEveryWay(map.codeOf(0).value(), code, 0, budget).has_value());
-        CHECK(budget == left);
+        CHECK(budget == 0);
     }
-    auto enough = Plenty;
-    CHECK(placesOnEveryWay(map.codeOf(0).value(), code, 0, enough).has_value());
-    CHECK(Plenty - enough >= 14);
-    // A run alone needs no second pass.
-    code.pop_back();
-    enough = Plenty;
-    CHECK(placesOnEveryWay(map.codeOf(0).value(), code, 0, enough).has_value());
-    CHECK(Plenty - enough < 11);
+    // Each run with a place looks at the three of its column and at the three of its work.
+    auto const bodySize = map.codeOf(0).value().get().body.size();
+    CHECK(all >= bodySize + 18);
+    // A run alone needs one pass, up to its end.
+    CHECK(stepsFor(std::span { code }.first(1)) < bodySize);
 }
 
 TEST_CASE("PathCover.takesNoPlaceWhereABlockBegins")
@@ -821,7 +885,11 @@ struct RandomCase
         if (std::ranges::any_of(random.runs, [&](RandomRun const& other) {
                 return other.key == run.key && other.begin != run.begin
                        && hasStop(run.key, other.begin, other.end)
-                       && (isShared(run.calls, other.calls)
+                       && (2
+                                   * std::ranges::count_if(
+                                       other.calls,
+                                       [&run](uint32_t each) { return run.calls.contains(each); })
+                               > std::ssize(other.calls)
                            || (isIdleLoop && (isUnknown || isShared(run.columns, other.columns))));
             }))
             result.emplace(run.begin, run.key);

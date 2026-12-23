@@ -96,7 +96,7 @@ constexpr auto EnteredFunctions = std::to_array<Entered>({
       "wideSignedRemainder wideSignedLess wideUnsignedLess wideShift wideProduct" },
     { "inlined", "run outer middle innermost looped pieces partial templates scaled twoCalls constant" },
     { "linked", "run larger otherSource sameName countCall" },
-    { "loops", "run reset unrolled split collatz sorted peeled leaving copied put parted doubled" },
+    { "loops", "run reset unrolled split collatz sorted peeled leaving copied put parted doubled listed" },
     { "scalars",
       "run integers floats pointers shadowed structures tripleFrom sumOf mixed counted summed changeable" },
     { "shapes",

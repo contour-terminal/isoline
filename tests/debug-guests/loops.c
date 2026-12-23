@@ -71,7 +71,7 @@ __attribute__((noinline, export_name("sorted"))) int sorted(int count, int* valu
 __attribute__((noinline, export_name("peeled"))) int peeled(int count, int* values)
 {
     int sum = 0;
-    for (int index = 0; index < count; ++index)
+    for (int index = 0; index < count; ++index) // runs: peeled
     {
         if (index == 0)
             sum = values[index] * 5;
@@ -155,6 +155,33 @@ __attribute__((noinline, export_name("parted"))) int parted(int count)
     return larger + size + turns;
 }
 
+/// Two statements of a macro.
+#define ADD_ALL(first, second)    \
+    do                            \
+    {                             \
+        source = (first);         \
+        source = source + (second); \
+    } while (0)
+
+/// More lines that are come back to within one run, and there repeat one instruction of what they did: a store, or a
+/// comparison.
+__attribute__((noinline, export_name("listed"))) int listed(int count)
+{
+    int const before = source;
+    ADD_ALL(count, // runs: macro
+            doubled(count));
+    int result = source;
+    source = before;
+    if (count > 2 &&
+        doubled(count) > 3 && // runs: middle
+        count != 50)
+        ++result;
+    int const numbers[4] = { doubled(1),             // runs: list
+                             doubled(2), doubled(3), // runs: list
+                             4 };
+    return result + numbers[count & 3];
+}
+
 /// Gives the table its first values, and says where it is.
 __attribute__((noinline, export_name("reset"))) int* reset(void)
 {
@@ -185,6 +212,8 @@ __attribute__((export_name("run"))) int run(void)
     if (copied(2) != 1)
         return -__LINE__;
     if (parted(2) != 11)
+        return -__LINE__;
+    if (listed(2) != 12)
         return -__LINE__;
     source = 2; // stop: run
     return 1;
