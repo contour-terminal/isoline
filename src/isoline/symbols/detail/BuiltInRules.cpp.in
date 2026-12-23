@@ -11,7 +11,8 @@ namespace isoline::symbols::detail
 namespace
 {
 
-    constexpr auto Text = std::to_array<char>({ @isolineBuiltInRules@ });
+    // With its size, as std::to_array() would make a sequence of so many numbers for the compiler.
+    constexpr auto Text = std::array<char, @isolineBuiltInRulesBytes@> { @isolineBuiltInRules@ };
 
 } // namespace
 
