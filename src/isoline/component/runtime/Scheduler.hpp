@@ -33,6 +33,14 @@ enum class StoreState : uint8_t
     LockedDown,    ///< A trap ended a call or an instantiation: no guest code of it runs again.
 };
 
+/// What a thread of the guest does, as a debugger's client shows it.
+enum class GuestThreadState : uint8_t
+{
+    Waiting, ///< It waits for the host, or for another thread.
+    Ready,   ///< It waits for its turn alone: the store's loop resumes it.
+    Running, ///< Its code runs, or is stopped at.
+};
+
 /// Whether a tick found a thread to run.
 enum class TickOutcome : uint8_t
 {
@@ -329,6 +337,10 @@ class Scheduler
     /// Whether the scheduler unwinds its threads (unwindAll()): a block then returns Unwound at once.
     /// @return Whether it does.
     [[nodiscard]] bool isUnwinding() const noexcept { return _unwinding == Unwinding::Yes; }
+
+    /// What the first made of the live threads does.
+    /// @return It; nothing where none lives, as while a call runs on the host's stack.
+    [[nodiscard]] std::optional<GuestThreadState> oldestThread() const noexcept;
 
     /// @return The live threads.
     [[nodiscard]] std::size_t liveThreads() const noexcept { return _threads.size(); }

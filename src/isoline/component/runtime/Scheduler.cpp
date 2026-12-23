@@ -327,6 +327,16 @@ std::expected<void, CallError> Scheduler::runOnlyUntil(uint32_t instance,
     return {};
 }
 
+std::optional<GuestThreadState> Scheduler::oldestThread() const noexcept
+{
+    if (_threads.empty())
+        return std::nullopt;
+    auto const& oldest = _threads.front();
+    if (oldest.state() == ThreadState::Running)
+        return GuestThreadState::Running;
+    return oldest.ready() ? GuestThreadState::Ready : GuestThreadState::Waiting;
+}
+
 Thread* Scheduler::firstReady(std::optional<uint32_t> instance) const noexcept
 {
     // With an instance, definitions.py picks from inst.threads (2122-2125): only a thread that entered it,

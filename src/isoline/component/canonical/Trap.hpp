@@ -340,6 +340,10 @@ class PendingTrap
     /// @return true between a raise() and the take() that returns it.
     [[nodiscard]] bool isPending() const noexcept { return _trap.has_value(); }
 
+    /// The pending trap, left where it is.
+    /// @return It, valid until take(); null when none is pending.
+    [[nodiscard]] Trap const* peek() const noexcept { return _trap ? &*_trap : nullptr; }
+
   private:
     std::optional<Trap> _trap {};
 };
