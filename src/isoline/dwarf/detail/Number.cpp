@@ -37,6 +37,8 @@ namespace
     /// @p bits of a number of @p width, extended by its highest one.
     [[nodiscard]] uint64_t extended(uint64_t bits, uint8_t width) noexcept
     {
+        if (width == 0 || width >= MaxNumberWidth)
+            return bits;
         auto const unused = static_cast<unsigned>(MaxNumberWidth - width);
         return static_cast<uint64_t>(static_cast<int64_t>(bits << unused) >> unused);
     }
@@ -152,12 +154,6 @@ namespace
         return std::unexpected { ErrorCode::BadForm };
     }
 
-    /// Whether @p op gives @p wide in 8 bytes and the low half of it in 4.
-    [[nodiscard]] bool isSameNarrow(Op op, uint64_t left, uint64_t right, uint64_t wide)
-    {
-        return !readsAllBits(op) || computeIn(op, left, right, NarrowWidth) == truncated(wide, NarrowWidth);
-    }
-
     /// Whether a number of @p width can be computed with together with @p number: any but a literal that is
     /// not the extension of one so wide.
     [[nodiscard]] bool fits(Number const& number, uint8_t width) noexcept
@@ -167,21 +163,13 @@ namespace
                || number.bits == extended(low, width);
     }
 
-    /// Whether a comparison gives @p result at every width the program may compare in, down to one byte.
-    [[nodiscard]] bool holdsNarrowed(Op op, Number const& left, Number const& right, uint64_t result)
-    {
-        return std::ranges::all_of(std::array { uint8_t { 8 }, uint8_t { 16 }, NarrowWidth },
-                                   [&](uint8_t width) {
-                                       return !fits(left, width) || !fits(right, width)
-                                              || computeIn(op, left.bits, right.bits, width) == result;
-                                   });
-    }
+    /// The widths of the numbers of a program, from the widest.
+    constexpr auto Widths = std::array { MaxNumberWidth, NarrowWidth, uint8_t { 16 }, uint8_t { 8 } };
 
-    /// Whether only numbers of 8 bytes are computed with like this.
-    [[nodiscard]] bool isMeantWide(Op op, Number const& left, Number const& right) noexcept
+    /// Whether the program may compute like this with numbers of @p width.
+    [[nodiscard]] bool isPossible(Op op, Number const& left, Number const& right, uint8_t width) noexcept
     {
-        return !fits(left, NarrowWidth) || !fits(right, NarrowWidth)
-               || (isShift(op) && right.bits >= NarrowWidth);
+        return fits(left, width) && fits(right, width) && (!isShift(op) || right.bits < width);
     }
 
     /// What is certain about the width of two numbers together.
@@ -237,6 +225,69 @@ namespace
         return right.kind == NumberKind::Literal && right.bits == ~uint64_t { 0 } && left.bits > 1;
     }
 
+    /// The width of an operation, as far as it is told.
+    struct Operation
+    {
+        Op op;           ///< What is computed.
+        uint8_t width;   ///< The bits known of the numbers.
+        Extent extent;   ///< What is certain about their width.
+        NumberKind kind; ///< Their sign.
+    };
+
+    /// Whether the program's numbers are exactly as wide as those known: of a type, or 8 bytes.
+    [[nodiscard]] bool isWidthTold(Operation const& operation) noexcept
+    {
+        return operation.extent == Extent::Exact
+               && (operation.width == MaxNumberWidth || operation.kind != NumberKind::Plain);
+    }
+
+    /// The narrowest numbers the program may compute with in @p operation.
+    [[nodiscard]] uint8_t narrowestOf(Operation const& operation,
+                                      Number const& left,
+                                      Number const& right) noexcept
+    {
+        if (operation.extent == Extent::Lost)
+            return MaxNumberWidth;
+        auto narrowest = operation.width;
+        if (!isWidthTold(operation))
+            for (auto const width: Widths)
+                if (width < narrowest && isPossible(operation.op, left, right, width))
+                    narrowest = width;
+        return narrowest;
+    }
+
+    /// The bits the program's numbers must have for @p result to be right, given their full width; 0 if any
+    /// will do.
+    [[nodiscard]] uint8_t leastWidthOf(Operation const& operation,
+                                       Number const& left,
+                                       Number const& right,
+                                       uint64_t result)
+    {
+        if (isWidthTold(operation) || !readsAllBits(operation.op))
+            return 0;
+        auto least = operation.width;
+        for (auto const width: Widths)
+        {
+            if (width >= operation.width || !isPossible(operation.op, left, right, width))
+                continue;
+            auto const expected = isComparison(operation.op) ? result : truncated(result, width);
+            if (computeIn(operation.op, left.bits, right.bits, width) != expected)
+                return least;
+            least = width;
+        }
+        return 0;
+    }
+
+    /// Whether @p left or @p right joins the bit 1 with what extends it by its sign, to -1.
+    ///
+    /// Where clang has made one bit of a variable that is only ever 0 or 1, it extends it by the sign of the
+    /// variable's type and not by its own: a short that is 1 becomes -1. In `-(x < y)` it is meant.
+    [[nodiscard]] bool isNegatedBit(Number const& left, Number const& right) noexcept
+    {
+        return left.bits == 1
+               && truncated(right.bits, NarrowWidth) == truncated(~uint64_t { 1 }, NarrowWidth);
+    }
+
 } // namespace
 
 Number numberOf(uint64_t bits, uint8_t width, NumberKind kind, Extent extent) noexcept
@@ -244,58 +295,60 @@ Number numberOf(uint64_t bits, uint8_t width, NumberKind kind, Extent extent) no
     return Number { .bits = truncated(bits, width), .width = width, .kind = kind, .extent = extent };
 }
 
-NumberResult compute(Op op, Number const& left, Number const& right, Narrowing narrowing)
+NumberResult compute(Op op, Number const& left, Number const& right)
 {
     auto const common = commonOf(left, right);
     if (!common.has_value() || (op == Op::Mul && isFailedExtension(left, right)))
         return std::unexpected { ErrorCode::BadForm };
-    auto [width, extent] = *common;
-    auto const isWide = isMeantWide(op, left, right);
-    if (width == NarrowWidth && isWide)
-        extent = Extent::Lost;
-    if (readsAllBits(op) && (extent == Extent::Unstated || extent == Extent::Lost))
-        return std::unexpected { ErrorCode::BadForm };
-
-    auto const isMasked = op == Op::And && (isMask(left) || isMask(right));
-    auto const isJoined =
-        op == Op::Or && left.kind != NumberKind::Literal && right.kind != NumberKind::Literal;
-    auto const bits = computeIn(op, left.bits, right.bits, width);
-    if (!bits.has_value())
-        return std::unexpected { bits.error() };
-    if (extent == Extent::Either && !isWide && !isSameNarrow(op, left.bits, right.bits, *bits))
-        extent = Extent::OnlyWide;
-    // Where such a number is compared or, by a mask or its sign, extended, it may have been one of 4 bytes,
-    // and nothing behind that tells.
-    if (extent == Extent::OnlyWide && (isComparison(op) || isMasked || isJoined))
-        return std::unexpected { ErrorCode::BadForm };
-    if (isComparison(op))
-    {
-        if (narrowing == Narrowing::Unstated && !holdsNarrowed(op, left, right, *bits))
-            return std::unexpected { ErrorCode::BadForm };
-        return numberOf(*bits, MaxNumberWidth, NumberKind::Plain, Extent::Either);
-    }
-
     auto kind = kindOf(left.kind, right.kind);
     // What is computed is no literal any more, since it may have overflowed; but ~0 is written like this.
     if (kind == NumberKind::Literal && op != Op::Not)
         kind = NumberKind::Plain;
-    auto result = numberOf(*bits, width, kind, extent);
+    auto operation = Operation { .op = op, .width = common->width, .extent = common->extent, .kind = kind };
+    if (operation.width == NarrowWidth && !isPossible(op, left, right, NarrowWidth))
+        operation.extent = Extent::Lost;
+    if (readsAllBits(op) && (operation.extent == Extent::Unstated || operation.extent == Extent::Lost))
+        return std::unexpected { ErrorCode::BadForm };
+    auto const bits = computeIn(op, left.bits, right.bits, operation.width);
+    if (!bits.has_value())
+        return std::unexpected { bits.error() };
+
+    auto const isMasked = op == Op::And && (isMask(left) || isMask(right));
+    auto const isJoined =
+        op == Op::Or && left.kind != NumberKind::Literal && right.kind != NumberKind::Literal;
+    // What the numbers needed so far is settled if they are as wide now. Of two joined ones, one that has
+    // lost its upper bytes is a number of 4 extended by its sign.
+    auto const needed = std::max(left.leastWidth, right.leastWidth);
+    auto const told =
+        isJoined && operation.extent == Extent::Lost ? NarrowWidth : narrowestOf(operation, left, right);
+    auto const leastWidth =
+        std::max(needed > told ? needed : uint8_t { 0 }, leastWidthOf(operation, left, right, *bits));
+    // Behind a comparison or an extension nothing tells any more how wide the numbers were.
+    if (leastWidth != 0 && (isComparison(op) || isMasked || isJoined))
+        return std::unexpected { ErrorCode::BadForm };
+    if (isJoined && isNegatedBit(left, right))
+        return std::unexpected { ErrorCode::BadForm };
+    if (isComparison(op))
+        return numberOf(*bits, MaxNumberWidth, NumberKind::Plain, Extent::Either);
+
+    auto result = numberOf(*bits, operation.width, kind, operation.extent);
     result.carry = std::max(left.carry, right.carry);
-    if (width != NarrowWidth || kind != NumberKind::Plain)
+    result.leastWidth = leastWidth;
+    if (operation.width != NarrowWidth || kind != NumberKind::Plain)
         return result;
     // From here on the number may be one of 8 bytes: this is how clang extends one of 4 or less, without its
     // sign and with it. All 8 are known then, since a mask leaves none of the upper bits, and the sign gives
     // them.
     if (isMasked)
-        result = numberOf(*bits, MaxNumberWidth, kind, Extent::Either);
-    else if (isJoined && extent == Extent::Exact)
-        result = numberOf(extended(*bits, width), MaxNumberWidth, kind, Extent::Either);
+        return numberOf(*bits, MaxNumberWidth, kind, Extent::Either);
+    if (isJoined && operation.extent == Extent::Exact)
+        return numberOf(extended(*bits, NarrowWidth), MaxNumberWidth, kind, Extent::Either);
     return result;
 }
 
 NumberResult addOffset(Number const& number, uint64_t offset)
 {
-    return compute(Op::Plus, number, Number { .bits = offset }, Narrowing::Stated).transform([&](Number sum) {
+    return compute(Op::Plus, number, Number { .bits = offset }).transform([&](Number sum) {
         // Compared as the width has it: an offset beyond it carries as well.
         if (sum.bits < number.bits || sum.bits - number.bits != offset)
             sum.carry = Carry::Yes;
@@ -305,14 +358,20 @@ NumberResult addOffset(Number const& number, uint64_t offset)
 
 NumberResult convert(Number const& number, uint8_t width, NumberKind kind)
 {
-    if (number.extent == Extent::Lost || number.extent == Extent::OnlyWide)
+    // clang converts from the type the number has. What it takes for one bit is 0 or 1; where there is more,
+    // it has made one bit of a larger variable, and the expression is wrong.
+    if (number.extent == Extent::Lost || number.leastWidth > width || (width == 1 && number.bits > 1))
         return std::unexpected { ErrorCode::BadForm };
     if (width <= number.width)
         return numberOf(number.bits, width, kind);
     switch (number.kind)
     {
         case NumberKind::Unsigned: return numberOf(number.bits, width, kind);
-        case NumberKind::Signed: return numberOf(signExtended(number), width, kind);
+        case NumberKind::Signed:
+            // As isNegatedBit() tells of version 4.
+            if (number.width == 1 && number.bits == 1)
+                return std::unexpected { ErrorCode::BadForm };
+            return numberOf(signExtended(number), width, kind);
         default: return std::unexpected { ErrorCode::BadForm };
     }
 }

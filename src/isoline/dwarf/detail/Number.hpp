@@ -9,13 +9,16 @@
 
 // Numbers as clang describes them to a debugger.
 //
-// An expression does not say how wide the numbers of the program are. Before DWARF 5 clang writes nothing
-// where a long long becomes an int; where an int becomes a long long it writes a mask or a few shifts, which
-// in 4 bytes do nothing. The same operators then stand for programs with different results, and an int
-// computed in 8 bytes is as wrong as a long long computed in 4. The low bytes of a sum, a product or a mask
-// are right in either case; what a shift to the right, a division or a comparison gives is not. So a number
-// knows what is certain about its width (Extent), and an operator whose result depends on what is not gives
-// none.
+// An expression does not say how wide the numbers of the program are. A local of 4 bytes may hold a short,
+// with anything above it; before DWARF 5 clang writes nothing where a long long becomes an int, and where an
+// int becomes a long long it writes a mask or a few shifts, which in 4 bytes do nothing. The same operators
+// then stand for programs with different results. The low bytes of a sum, a product or a mask are right in
+// either case; what a shift to the right, a division or a comparison gives is not. So a number knows what is
+// certain about its width (Extent), and from which width on it is right (Number::leastWidth).
+//
+// Two things settle a width. What cannot be of a narrower number shows it: a larger constant, a shift by more
+// bits. And a number never becomes wider unsaid: so one that is of 4 bytes now had as many before, up to
+// where it was extended.
 
 namespace isoline::dwarf::detail
 {
@@ -32,12 +35,10 @@ enum class NumberKind : uint8_t
 /// How wide the program's number is, of which a Number has the low bits.
 enum class Extent : uint8_t
 {
-    Exact,    ///< As wide as the Number.
+    Exact,    ///< As wide as the Number; one of 32 bits that no type is known of may be narrower, too.
     Either,   ///< 8 bytes, which are all here, or 4 of them.
     Unstated, ///< At least as wide as the Number: what a memory cell holds may be a part of the program's.
-    /// 8 bytes, or else what is here is wrong: a result that is another one in 4 bytes.
-    OnlyWide,
-    Lost, ///< 8 bytes, of which the upper 4 are not known.
+    Lost,     ///< 8 bytes, of which the upper 4 are not known.
 };
 
 /// Whether an offset without a sign carried a number beyond its width, as no address is meant.
@@ -45,13 +46,6 @@ enum class Carry : uint8_t
 {
     No,
     Yes,
-};
-
-/// Whether an expression says where the program goes on with the low bytes of a number.
-enum class Narrowing : uint8_t
-{
-    Stated,   ///< It does, by DW_OP_convert.
-    Unstated, ///< It does not: DWARF 4 has no operator for it, and clang writes none.
 };
 
 /// The bits of the widest number that is computed with.
@@ -65,6 +59,8 @@ struct Number
     NumberKind kind = NumberKind::Literal; ///< Its sign.
     Extent extent = Extent::Either;        ///< What is known about the program's width.
     Carry carry = Carry::No;               ///< Whether it is no address any more.
+    /// The bits the program's number must have for this one to be right; 0 if any will do.
+    uint8_t leastWidth = 0;
 };
 
 /// A number, or why there is none.
@@ -85,13 +81,11 @@ using NumberResult = std::expected<Number, ErrorCode>;
 /// @param op An operator of OperatorKind::Unary, for which both are the same number, or of Binary.
 /// @param left The number that was pushed first.
 /// @param right The topmost number.
-/// @param narrowing Whether a comparison may be one of fewer bytes than its numbers have, as clang makes of
-///                  `(short) x != 0`.
-/// @return The result. BadForm if it depends on what is not known, the program's width or, for a comparison
-/// and
-///         DW_OP_mod, whether the numbers have a sign, and for numbers of two widths. LimitReached for a
-///         division by zero.
-[[nodiscard]] NumberResult compute(Op op, Number const& left, Number const& right, Narrowing narrowing);
+/// @return The result. BadForm if it depends on what is not known and cannot be told any more: whether the
+/// numbers
+///         have a sign, for a comparison and DW_OP_mod, or their width, for a comparison and where the result
+///         is extended. BadForm, too, for numbers of two widths; LimitReached for a division by zero.
+[[nodiscard]] NumberResult compute(Op op, Number const& left, Number const& right);
 
 /// Adds an offset without a sign, as DW_OP_plus_uconst does.
 /// @param number The number.

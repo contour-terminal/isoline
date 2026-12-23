@@ -35,7 +35,6 @@ namespace
 
     using detail::Carry;
     using detail::Extent;
-    using detail::Narrowing;
     using detail::Number;
     using detail::NumberKind;
     using detail::NumberResult;
@@ -65,8 +64,8 @@ namespace
     struct Place
     {
         decltype(Piece::where) where;
-        uint32_t width = 0;            ///< The bits that are there: of a Wasm value or a constant.
-        Extent extent = Extent::Exact; ///< Extent::OnlyWide for a constant that is right for 8 bytes alone.
+        uint32_t width = 0;      ///< The bits that are there: of a Wasm value or a constant.
+        uint32_t leastWidth = 0; ///< The bits a variable must have there for this to be its value; 0: any.
     };
 
     /// A value on the stack: a number, or a Wasm value too wide to compute with, which has no bits here.
@@ -91,7 +90,9 @@ namespace
         auto const bits = number.kind == NumberKind::Signed ? detail::signExtended(number) : number.bits;
         for (auto const index: std::views::iota(uint8_t { 0 }, constant.size))
             constant.bytes[index] = static_cast<std::byte>(bits >> (BitsPerByte * index));
-        return Place { .where = constant, .width = constant.size * BitsPerByte, .extent = number.extent };
+        return Place { .where = constant,
+                       .width = constant.size * BitsPerByte,
+                       .leastWidth = number.leastWidth };
     }
 
     /// The integer types DW_OP_convert is followed to.
@@ -166,7 +167,6 @@ namespace
             _target { target },
             _limits { limits },
             _addressWidth { static_cast<uint8_t>(unit.addressSize() * BitsPerByte) },
-            _narrowing { unit.version() < ConvertVersion ? Narrowing::Unstated : Narrowing::Stated },
             _reader { expression, SectionId::Info, _counters }
         {
         }
@@ -270,7 +270,7 @@ namespace
         [[nodiscard]] Place placeOf(uint64_t size) const
         {
             auto const found = place();
-            if (found.extent == Extent::OnlyWide && size != detail::MaxNumberWidth)
+            if (found.leastWidth > size)
                 return Place { .where = Unavailable { ErrorCode::BadForm } };
             return found;
         }
@@ -345,7 +345,7 @@ namespace
                 case OperatorKind::Branch:
                     return popNumber()
                         .and_then([](Number const& condition) {
-                            return detail::compute(Op::Ne, condition, Number {}, Narrowing::Stated);
+                            return detail::compute(Op::Ne, condition, Number {});
                         })
                         .and_then([&](Number const& holds) {
                             return holds.bits != 0 ? jump(operand) : Outcome {};
@@ -380,7 +380,7 @@ namespace
 
         [[nodiscard]] Outcome pushResult(Op op, Number const& left, Number const& right)
         {
-            return detail::compute(op, left, right, _narrowing).and_then([this](Number const& result) {
+            return detail::compute(op, left, right).and_then([this](Number const& result) {
                 return push({ result });
             });
         }
@@ -426,7 +426,7 @@ namespace
             // One that is narrower does not tell all of the address; one that does not fit is none, nor is
             // one that is meant wider.
             if (number.width < _addressWidth || number.extent == Extent::Lost
-                || number.extent == Extent::OnlyWide
+                || number.leastWidth > _addressWidth
                 || detail::numberOf(number.bits, _addressWidth).bits != number.bits)
                 return std::unexpected { ErrorCode::BadForm };
             return number.bits;
@@ -449,7 +449,7 @@ namespace
         {
             if (size > sizeof(uint64_t))
                 return {};
-            auto const isWidthStated = size != sizeof(uint64_t) || _narrowing == Narrowing::Stated;
+            auto const isWidthStated = size != sizeof(uint64_t) || _unit.version() >= ConvertVersion;
             return { detail::numberOf(numberIn(bytes.first(size)),
                                       static_cast<uint8_t>(size * BitsPerByte),
                                       NumberKind::Plain,
@@ -596,7 +596,6 @@ namespace
         ITarget& _target;
         Limits const& _limits;
         uint8_t _addressWidth;
-        Narrowing _narrowing;
         /// Not the unit's: the bytes were counted when the expression was taken from its section.
         ReadCounters _counters {};
         ByteReader _reader;

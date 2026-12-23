@@ -137,12 +137,12 @@ struct VariableSize
 /// computes is an address in memory, unless DW_OP_stack_value says that it is the value. InWasm is given for
 /// exactly `DW_OP_WASM_location, DW_OP_stack_value` alone, where the variable is what is kept there.
 ///
-/// **Width.** An expression does not say whether the program computes in 4 bytes or in 8, and DWARF's own
-/// rule, the size of an address, is not what clang means: for an i64 in a module of 4-byte addresses it
-/// writes `DW_OP_WASM_location, DW_OP_plus_uconst 0x123456789`. A result is given only where all the widths
-/// the expression can stand for agree on it, or where the variable has 8 bytes, so that it must be the result
-/// in 8. Before DWARF 5 clang writes a number of 4 bytes that becomes one of 8 as a mask or as shifts, and
-/// the opposite not at all; what follows is then often known in its low bytes alone, or not at all.
+/// **Width.** An expression does not say how wide the numbers of the program are, and DWARF's own rule, the
+/// size of an address, is not what clang means: for an i64 in a module of 4-byte addresses it writes
+/// `DW_OP_WASM_location, DW_OP_plus_uconst 0x123456789`. A short is kept in a local of 4 bytes, with anything
+/// above it. Before DWARF 5 clang writes a number of 4 bytes that becomes one of 8 as a mask or as shifts,
+/// and the opposite not at all. A result is given only where all the widths the expression can stand for
+/// agree on it, or where the size of the variable tells the width.
 ///
 /// **What is unavailable.** Whatever is not certain, with the reason: malformed expressions, unknown
 /// operators, and those that no compiler writes for WebAssembly (registers, entry values, implicit pointers,
@@ -152,19 +152,20 @@ struct VariableSize
 /// offset carried beyond the last one. A failure concerns its piece alone where the next piece can be found,
 /// otherwise the whole variable.
 ///
-/// **Known limits.** No reader can see where clang describes a value wrongly. A shift or a division of a
-/// number of 1 or 2 bytes that the program does not make an int first takes other bits above it in its local
-/// for a part of it; before DWARF 5, so does one of a number that was cut to so few bytes.
+/// The value -1 made of one bit is not available either: clang makes it of a variable that is 1, too.
+///
+/// **Known limits.** No reader of the debug information can see where clang describes a place wrongly, which
+/// it does in optimised loops: a local may hold the variable's next value already, and an operand may be on
+/// the stack no more. Before DWARF 5 it may also write `x & 1` for a variable that is x.
 /// @param expression The bytes, as expressionAt() and Attribute::asExpression() give them; it may be empty.
 /// @param unit The unit it belongs to.
 /// @param frameBase Where the DW_AT_frame_base of the function leads: the result of evaluate() for it.
 /// @param target What to read.
 /// @param limits What to refuse: Limits::expressionSteps and Limits::expressionStack give LimitReached.
 /// @param firstOnStack The address of the object, for the DW_AT_data_member_location of a virtual base.
-/// @param variable The size of the variable. Without it some numbers of 8 bytes are not available: before
-/// DWARF 5
-///                 `x / 3` and `(int) x / 3` are written alike, and the variable's size alone tells them
-///                 apart.
+/// @param variable The size of the variable. Without it some numbers are not available: a shift of an int and
+///                 one of a short are written alike, and before DWARF 5 so are `x / 3` and `(int) x / 3` of a
+///                 long long. The variable's size alone tells them apart.
 /// @return The location.
 [[nodiscard]] Location evaluate(std::span<std::byte const> expression,
                                 Unit const& unit,

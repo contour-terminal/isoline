@@ -2064,7 +2064,7 @@ src/isoline/dwarf/Entry.cpp                                100.00 98.00
 src/isoline/dwarf/Entry.hpp                                100.00 -
 src/isoline/dwarf/Error.cpp                                100.00 -
 src/isoline/dwarf/Error.hpp                                100.00 -
-src/isoline/dwarf/Expression.cpp                           100.00 95.22
+src/isoline/dwarf/Expression.cpp                           100.00 95.14
 src/isoline/dwarf/Expression.hpp                           100.00 -
 src/isoline/dwarf/LineTable.cpp                            100.00 99.14
 src/isoline/dwarf/LineTable.hpp                            100.00 -
@@ -2076,10 +2076,10 @@ src/isoline/dwarf/Unit.cpp                                 100.00 98.76
 src/isoline/dwarf/Unit.hpp                                 100.00 -
 src/isoline/dwarf/detail/Abbreviations.cpp                 100.00 97.26
 src/isoline/dwarf/detail/Abbreviations.hpp                 100.00 -
-src/isoline/dwarf/detail/AddressList.cpp                   100.00 97.45
+src/isoline/dwarf/detail/AddressList.cpp                   100.00 97.54
 src/isoline/dwarf/detail/AddressList.hpp                   100.00 -
 src/isoline/dwarf/detail/Forms.cpp                         100.00 100.00
-src/isoline/dwarf/detail/Number.cpp                        100.00 97.43
+src/isoline/dwarf/detail/Number.cpp                        100.00 98.14
 src/isoline/dwarf/detail/Operators.cpp                     98.46 95.45
 src/isoline/execution/CompiledExecutor.cpp                99.50 78.43
 src/isoline/execution/AlternateSignalStack.cpp            100.00 81.69

@@ -471,7 +471,8 @@ TEST_CASE("DwarfExpression.arithmeticIsAsWideAsItsOperands", "[dwarf]")
         { "i32 *", with(1, lit(2), Op::Mul), is4(0xffff'fff0) },
         { "i32 / has a sign", with(1, lit(2), Op::Div), is4(0xffff'fffc) },
         { "i32 / -1", with(1, consts(-1), Op::Div), is4(8) },
-        { "i32 %", with(0, lit(7), Op::Mod), is4(0x1000 % 7) },
+        { "i32 %", with(4, lit(7), Op::Mod), is4(2) },
+        { "i32 % that a short has not", with(0, lit(7), Op::Mod), nowhere(ErrorCode::BadForm) },
         // Such a mask may make a number of 8 bytes, whose upper ones are then 0.
         { "i32 &", with(1, constu(0xffff), Op::And), is8(0xfff8) },
         { "i32 & -16", with(1, consts(-16), Op::And), is4(0xffff'fff0) },
@@ -479,7 +480,9 @@ TEST_CASE("DwarfExpression.arithmeticIsAsWideAsItsOperands", "[dwarf]")
         { "i32 ^ ~0", value({ local(4), lit(0), op(Op::Not), op(Op::Xor) }), is4(0xffff'fffd) },
         { "i32 <<", with(1, lit(4), Op::Shl), is4(0xffff'ff80) },
         { "i32 << 32", with(1, constu(32), Op::Shl), is4(0) },
-        { "i32 >>", with(1, lit(4), Op::Shr), is4(0x0fff'ffff) },
+        { "i32 >>", with(0, lit(4), Op::Shl), is4(0x1'0000) },
+        { "i32 >> that a short has not", with(1, lit(4), Op::Shr), nowhere(ErrorCode::BadForm) },
+        { "i32 >> 16, which no short is", with(1, lit(16), Op::Shr), is4(0xffff) },
         { "i32 >> 32", with(1, constu(32), Op::Shr), nowhere(ErrorCode::BadForm) },
         { "i32 >> with a sign", with(1, lit(1), Op::Shra), is4(0xffff'fffc) },
         { "i32 >> 99 with a sign", with(1, constu(99), Op::Shra), nowhere(ErrorCode::BadForm) },
@@ -816,8 +819,8 @@ TEST_CASE("DwarfExpression.convertsBetweenIntegers", "[dwarf]")
           whole(constant(0xffff'fff8, 8)) },
         { "i64 to i32", through(2, "DW_ATE_unsigned_64", "DW_ATE_unsigned_32"), whole(constant(0x10, 4)) },
         // One bit, for which LLVM writes a size of one byte: the name alone tells.
-        { "i1 to u8", through(5, "DW_ATE_unsigned_1", "DW_ATE_unsigned_8"), whole(constant(1, 1)) },
-        { "i1 to i8", through(5, "DW_ATE_signed_1", "DW_ATE_signed_8"), whole(constant(0xff, 1)) },
+        { "i1 to u8", through(5, "DW_ATE_unsigned_1", "DW_ATE_unsigned_8"), nowhere(ErrorCode::BadForm) },
+        { "i1 to i8", through(5, "DW_ATE_signed_1", "DW_ATE_signed_8"), nowhere(ErrorCode::BadForm) },
         { "3 bits with a sign",
           value({ local(1), convert("three bits"), op(Op::Not) }),
           whole(constant(0xff, 1)) },
@@ -1130,9 +1133,97 @@ TEST_CASE("DwarfExpression.sizeOfTheVariableTellsItsWidth", "[dwarf]")
     CHECK(as(quotient, 8) == unknown);
 }
 
-TEST_CASE("DwarfExpression.comparisonsBeforeVersion5MayBeNarrower", "[dwarf]")
+TEST_CASE("DwarfExpression.shortsAreComputedAsSuch", "[dwarf]")
 {
-    // The pinned clang writes `_Bool b = (short) i` like `_Bool b = i` with -gdwarf-4.
+    auto const units = Units {};
+    auto const as = [&](Bytes const& expression, uint32_t number, uint64_t size, uint16_t version) {
+        auto target = FakeTarget {};
+        target.set(WasmSpace::Local, 0, number, 4);
+        return evaluate(value({ expression }).view(),
+                        units.unitOf(4, version),
+                        std::nullopt,
+                        target,
+                        Limits {},
+                        std::nullopt,
+                        VariableSize { size });
+    };
+    auto const convert = [&](std::string_view type) {
+        return op(Op::Convert).uleb(units.type(type));
+    };
+    auto const signExtended = [](uint8_t bits) {
+        return join({ op(Op::Dup),
+                      lit(static_cast<uint8_t>(bits - 1)),
+                      op(Op::Shr),
+                      lit(0),
+                      op(Op::Not),
+                      op(Op::Mul),
+                      lit(bits),
+                      op(Op::Shl),
+                      op(Op::Or) });
+    };
+    auto const unknown = nowhere(ErrorCode::BadForm);
+
+    // The pinned clang writes this of `int16_t r; r >>= 1; int i = r;` in a loop, with 0xfffe on the stack.
+    auto const halved = join({ local(0), lit(1), op(Op::Shra) });
+    CHECK(as(join({ halved, signExtended(16) }), 0xfffe, 4, 4) == unknown);
+    CHECK(as(join({ halved, convert("DW_ATE_signed_16"), convert("DW_ATE_signed_32") }), 0xfffe, 4, 5)
+          == unknown);
+    // `signed char c; _Bool b = c < 0;`
+    CHECK(as(join({ local(0), consts(0), op(Op::Lt) }), 0x80, 1, 5) == unknown);
+    // Where the short is right as well.
+    CHECK(as(join({ halved, signExtended(16) }), 0x7ffe, 4, 4) == whole(constant(0x3fff, 8)));
+
+    for (auto const version: { uint16_t { 4 }, uint16_t { 5 } })
+    {
+        INFO("version " << version);
+        // `int j = i >> 4`: a variable of 4 bytes is no short.
+        auto const shifted = join({ local(0), lit(4), op(Op::Shra) });
+        CHECK(as(shifted, 0x12345, 4, version) == whole(constant(0x1234, 4)));
+        CHECK(as(shifted, 0x12345, 2, version) == unknown);
+        CHECK(as(shifted, 0x12345, 0, version) == unknown);
+        CHECK(as(shifted, 0x1234, 2, version) == whole(constant(0x123, 4)));
+        CHECK(as(shifted, 0x1234, 1, version) == unknown);
+        CHECK(as(shifted, 0x12, 1, version) == whole(constant(1, 4)));
+        // What only an int is computed with tells as much, for all that was computed before.
+        CHECK(as(join({ shifted, constu(100'000), op(Op::Plus) }), 0x12345, 0, version)
+              == whole(constant(0x1234 + 100'000, 4)));
+        CHECK(as(join({ shifted, constu(0xffff'ffff), op(Op::And) }), 0x12345, 0, version)
+              == whole(constant(0x1234, 8)));
+        CHECK(as(join({ shifted, constu(0xffff), op(Op::And) }), 0x12345, 4, version) == unknown);
+    }
+    // `long long w = i >> 4`, which only an int is extended to like this.
+    auto const shifted = join({ local(0), lit(4), op(Op::Shra) });
+    auto const wide = join({ op(Op::Dup),
+                             lit(31),
+                             op(Op::Shr),
+                             lit(0),
+                             op(Op::Not),
+                             op(Op::Mul),
+                             constu(32),
+                             op(Op::Shl),
+                             op(Op::Or) });
+    CHECK(as(join({ shifted, wide }), 0x12345, 8, 4) == whole(constant(0x1234, 4)));
+    CHECK(as(join({ shifted, convert("DW_ATE_signed_32"), convert("DW_ATE_signed_64") }), 0x12345, 8, 5)
+          == whole(constant(0x1234, 8)));
+    // Of `short b = b == 3;` in a loop clang makes one bit, and of `int v = b;` this, which is 1 in the
+    // program.
+    CHECK(as(join({ local(0), signExtended(1) }), 1, 4, 4) == unknown);
+    CHECK(as(join({ local(0), signExtended(1) }), 0, 4, 4) == whole(constant(0, 8)));
+    CHECK(as(join({ local(0), convert("DW_ATE_signed_1"), convert("DW_ATE_signed_32") }), 0, 4, 5)
+          == whole(constant(0, 4)));
+    // `long long w = (signed char) c` is known whole.
+    CHECK(as(join({ local(0), signExtended(8) }), 0xfe, 8, 4)
+          == whole(constant(static_cast<uint64_t>(-2), 8)));
+    // A number computed from literals may have overflowed: it does not tell a width as a written one does.
+    CHECK(as(join({ constu(0xffff'ffff), lit(1), op(Op::Plus), local(0), op(Op::Plus) }), 5, 4, 4)
+          == whole(constant(5, 4)));
+    CHECK(as(join({ constu(0xffff'ffff), lit(1), op(Op::Plus), lit(4), op(Op::Shr) }), 5, 4, 4) == unknown);
+}
+
+TEST_CASE("DwarfExpression.comparisonsMayBeNarrower", "[dwarf]")
+{
+    // The pinned clang writes `_Bool b = (short) i` like `_Bool b = i` with -gdwarf-4, and with either
+    // version a comparison of a short, above which its local holds anything, like one of an int.
     auto const units = Units {};
     auto const compare = [&](uint32_t number, Bytes const& with, Op which, uint16_t version) {
         auto target = FakeTarget {};
@@ -1146,7 +1237,7 @@ TEST_CASE("DwarfExpression.comparisonsBeforeVersion5MayBeNarrower", "[dwarf]")
     CHECK(compare(0x1'0000, lit(0), Op::Ne, 4) == nowhere(ErrorCode::BadForm));
     CHECK(compare(0x100, lit(0), Op::Ne, 4) == nowhere(ErrorCode::BadForm));
     CHECK(compare(0x101, lit(0), Op::Ne, 4) == whole(constant(1, 8)));
-    CHECK(compare(0x1'0000, lit(0), Op::Ne, 5) == whole(constant(1, 8)));
+    CHECK(compare(0x1'0000, lit(0), Op::Ne, 5) == nowhere(ErrorCode::BadForm));
     // One byte does not hold 1000, nor do two 100000.
     CHECK(compare(1000, constu(1000), Op::Ge, 4) == whole(constant(1, 8)));
     CHECK(compare(0x1'0000, constu(100'000), Op::Lt, 4) == whole(constant(1, 8)));
@@ -1238,11 +1329,18 @@ class Random
     uint64_t _state = 0x9e37'79b9'7f4a'7c15;
 };
 
+/// Whether a number has a sign.
+enum class Sign : uint8_t
+{
+    Unsigned,
+    Signed,
+};
+
 /// A C integer type.
 struct CType
 {
-    uint8_t bits;  ///< Its size.
-    bool isSigned; ///< Whether it has a sign.
+    uint8_t bits; ///< Its size.
+    Sign sign;    ///< Whether it has a sign.
 };
 
 [[nodiscard]] uint64_t lowBits(uint64_t number, unsigned bits)
@@ -1255,21 +1353,26 @@ struct CType
     return static_cast<int64_t>(number << (64 - bits)) >> (64 - bits);
 }
 
+/// One sign or the other.
+[[nodiscard]] Sign anySign(Random& random)
+{
+    return random.below(2) == 0 ? Sign::Unsigned : Sign::Signed;
+}
+
 /// A C expression over one local, computed as the program does and written as clang describes it to a
 /// debugger once the optimiser has dropped it.
 class Program
 {
   public:
-    /// The local itself, an int or a long long with or without a sign.
+    /// The local itself, of any type. Above a number of 1 or 2 bytes it holds anything.
     Program(Units const& units, uint16_t version, Random& random):
         _units { units },
         _version { version },
         _random { random },
-        _type { .bits = static_cast<uint8_t>(random.below(2) == 0 ? 32 : 64),
-                .isSigned = random.below(2) == 0 },
-        _start { _type.bits },
+        _type { .bits = Sizes[random.below(4)], .sign = anySign(random) },
+        _start { std::max(_type.bits, uint8_t { 32 }) },
         _local { lowBits(random.number(), _start) },
-        _number { _local },
+        _number { lowBits(_local, _type.bits) },
         _text { local(0) }
     {
     }
@@ -1301,11 +1404,15 @@ class Program
     void fill(FakeTarget& target) const { target.set(WasmSpace::Local, 0, _local, _start / 8); }
 
   private:
+    static constexpr auto Sizes =
+        std::array { uint8_t { 8 }, uint8_t { 16 }, uint8_t { 32 }, uint8_t { 64 } };
+
     void add(Bytes const& operators) { _text.append(operators); }
 
     void addConvert(CType const& type)
     {
-        auto const name = std::format("DW_ATE_{}_{}", type.isSigned ? "signed" : "unsigned", type.bits);
+        auto const name =
+            std::format("DW_ATE_{}_{}", type.sign == Sign::Signed ? "signed" : "unsigned", type.bits);
         add(op(Op::Convert).uleb(_units.type(name)));
     }
 
@@ -1315,13 +1422,13 @@ class Program
         if (from.bits == to.bits)
             return;
         auto const isWider = to.bits > from.bits;
-        auto const isSigned = isWider && from.isSigned;
+        auto const sign = isWider ? from.sign : Sign::Unsigned;
         if (_version >= 5)
         {
-            addConvert({ .bits = from.bits, .isSigned = isSigned });
-            addConvert({ .bits = to.bits, .isSigned = isSigned });
+            addConvert({ .bits = from.bits, .sign = sign });
+            addConvert({ .bits = to.bits, .sign = sign });
         }
-        else if (isWider && !isSigned)
+        else if (isWider && sign == Sign::Unsigned)
             add(constu(lowBits(~uint64_t { 0 }, from.bits)).append(op(Op::And)));
         else if (isWider)
             add(join({ op(Op::Dup),
@@ -1334,27 +1441,22 @@ class Program
                        op(Op::Shl),
                        op(Op::Or) }));
         // Of what makes a number smaller nothing is written before version 5.
-        auto const wide = isSigned ? static_cast<uint64_t>(withSign(_number, from.bits)) : _number;
+        auto const wide =
+            sign == Sign::Signed ? static_cast<uint64_t>(withSign(_number, from.bits)) : _number;
         _number = lowBits(wide, to.bits);
     }
 
     void cast()
     {
-        constexpr auto Sizes = std::array { uint8_t { 8 }, uint8_t { 16 }, uint8_t { 32 }, uint8_t { 64 } };
-        auto const to = CType { .bits = Sizes[_random.below(4)], .isSigned = _random.below(2) == 0 };
+        auto const to = CType { .bits = Sizes[_random.below(4)], .sign = anySign(_random) };
         resize(_type, to);
         _type = to;
-        // But of `(short) x != 0` the optimiser makes a comparison of 2 bytes.
-        if (_random.below(4) == 0)
-        {
-            compare();
-            return;
-        }
-        // C computes in an int at least; the optimiser may go to a long long at once.
-        if (to.bits >= 32)
+        // C computes in an int at least, or the optimiser goes to a long long at once; but where it sees that
+        // the result is the same it computes with the short itself, too.
+        if (to.bits >= 32 || _random.below(3) == 0)
             return;
         auto const next =
-            CType { .bits = static_cast<uint8_t>(_random.below(2) == 0 ? 32 : 64), .isSigned = true };
+            CType { .bits = static_cast<uint8_t>(_random.below(2) == 0 ? 32 : 64), .sign = Sign::Signed };
         resize(to, next);
         _type = next;
     }
@@ -1380,7 +1482,7 @@ class Program
             add(op(Op::Shl));
             _number = lowBits(_number << count, _type.bits);
         }
-        else if (_type.isSigned)
+        else if (_type.sign == Sign::Signed)
         {
             add(op(Op::Shra));
             _number = lowBits(static_cast<uint64_t>(withSign(_number, _type.bits) >> count), _type.bits);
@@ -1396,7 +1498,7 @@ class Program
     {
         // LLVM describes divisions of numbers with a sign alone. By -1 it negates.
         auto const by = withSign(_random.number(), _type.bits);
-        if (!_type.isSigned || by == 0 || by == -1)
+        if (_type.sign == Sign::Unsigned || by == 0 || by == -1)
             return;
         addConstant(static_cast<uint64_t>(by));
         auto const left = withSign(_number, _type.bits);
@@ -1409,8 +1511,9 @@ class Program
     {
         auto const with = lowBits(_random.number(), _type.bits);
         addConstant(with);
-        auto const isLess =
-            _type.isSigned ? withSign(_number, _type.bits) < withSign(with, _type.bits) : _number < with;
+        auto const isLess = _type.sign == Sign::Signed
+                                ? withSign(_number, _type.bits) < withSign(with, _type.bits)
+                                : _number < with;
         switch (_random.below(3))
         {
             case 0:
@@ -1427,8 +1530,8 @@ class Program
                 break;
         }
         // As it is, or negated: then the optimiser extends the bit by its sign.
-        resize({ .bits = 1, .isSigned = _random.below(2) == 0 }, { .bits = 32, .isSigned = true });
-        _type = { .bits = 32, .isSigned = true };
+        resize({ .bits = 1, .sign = anySign(_random) }, { .bits = 32, .sign = Sign::Signed });
+        _type = { .bits = 32, .sign = Sign::Signed };
     }
 
     void combine()
