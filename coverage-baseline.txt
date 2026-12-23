@@ -2363,8 +2363,9 @@ src/isoline/symbols/DwarfSymbols.cpp                      100.00 96.61
 src/isoline/symbols/FormatterRules.cpp                    100.00 -
 src/isoline/symbols/FormatterRules.hpp                    100.00 -
 src/isoline/symbols/PausedGuestStack.cpp                  98.37 92.06
-src/isoline/symbols/PausedProgram.cpp                     100.00 89.18
-src/isoline/symbols/StepDriver.cpp                        100.00 94.68
+src/isoline/symbols/PausedProgram.cpp                     100.00 90.32
+src/isoline/symbols/PausedProgram.hpp                     100.00 -
+src/isoline/symbols/StepDriver.cpp                        100.00 94.89
 src/isoline/symbols/StepDriver.hpp                        100.00 -
 src/isoline/symbols/SymbolSource.cpp                      100.00 100.00
 src/isoline/symbols/SymbolSource.hpp                      100.00 -
@@ -2381,7 +2382,7 @@ src/isoline/symbols/detail/Formatter.cpp                  97.31 89.04
 src/isoline/symbols/detail/Formatter.hpp                  100.00 -
 src/isoline/symbols/detail/FunctionIndex.cpp              98.72 90.00
 src/isoline/symbols/detail/FunctionIndex.hpp              100.00 -
-src/isoline/symbols/detail/FunctionSearch.cpp             100.00 97.61
+src/isoline/symbols/detail/FunctionSearch.cpp             100.00 95.83
 src/isoline/symbols/detail/FunctionUnits.cpp              100.00 94.73
 src/isoline/symbols/detail/FunctionUnits.hpp              100.00 -
 src/isoline/symbols/detail/FunctionView.cpp               98.32 89.16
@@ -2395,7 +2396,7 @@ src/isoline/symbols/detail/Links.cpp                      96.81 86.71
 src/isoline/symbols/detail/Links.hpp                      100.00 -
 src/isoline/symbols/detail/Names.cpp                      97.93 87.63
 src/isoline/symbols/detail/Names.hpp                      100.00 100.00
-src/isoline/symbols/detail/PathCover.cpp                  100.00 99.57
+src/isoline/symbols/detail/PathCover.cpp                  100.00 99.59
 src/isoline/symbols/detail/Place.cpp                      97.01 86.98
 src/isoline/symbols/detail/Place.hpp                      100.00 -
 src/isoline/symbols/detail/QualifiedName.cpp              100.00 89.87
