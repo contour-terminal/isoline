@@ -22,6 +22,8 @@ set(ISOLINE_CONSUMER_MODES
         "isoline"
     "include-cache"  "install-include-cache-consumer"  "3.25" "CacheConsumer.cpp"   "cache"
         "isoline"
+    "include-dwarf"  "install-include-dwarf-consumer"  "3.25" "DwarfConsumer.cpp"   "dwarf"
+        "isoline"
     "import"         "install-import-consumer"         "4.3"  "ImportConsumer.cpp"  "isoline"
         "isoline"
     "import-std"     "install-import-std-consumer"     "4.3"  "ImportConsumer.cpp"  "std|isoline"
@@ -40,6 +42,7 @@ set(ISOLINE_CONSUMER_USES
     "core"                   "include" "core"           "isoline::core"
     "text"                   "include" "text"           "isoline::text"
     "cache"                  "include" "cache"          "isoline::cache"
+    "dwarf"                  "include" "dwarf"          "isoline::dwarf"
     "isoline"                "import"  "core"           "isoline::core_module"
     "isoline.recipe_fixture" "import"  "recipe_fixture" "isoline::recipe_fixture_module"
     "c"                      "include" "c"              "isoline::c")
