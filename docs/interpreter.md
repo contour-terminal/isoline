@@ -80,9 +80,18 @@ into one block that ran into the dispatch, and an x86-64 front end fetches the t
 64-byte line: at three function addresses of four (modulo 64) shootout guests took up to a third more cycles for the
 same instructions, so a change of code elsewhere could slow the switch without touching it, and no instruction count
 showed it. `interpreter/CMakeLists.txt` keeps the ends apart and starts the loops' functions on a line, and
-`scripts/check-dispatch-layout.py` (test `interpreter-dispatch-layout`) checks Clang's optimized x86-64 objects. One copy of a binary
-can still run a guest 40 % slower than the next, byte for byte the same, by the physical pages it lies in: compare
-cycles over several fresh copies of each binary, never over one.
+`scripts/check-dispatch-layout.py` (test `interpreter-dispatch-layout`) checks Clang's optimized x86-64 objects.
+The price is code: `runSwitch()` grew from 31 KB to 54 KB (Clang 22, `-O2 -fPIE`), and to 77 KB at `-O3`, where every
+case ends in a dispatch of its own. One copy of a binary can still run a guest 40 % slower than the next, byte for byte
+the same, probably by the physical pages it lies in: compare cycles over several fresh copies of each binary, never
+over one.
+
+**Header words are trusted.** No production loop checks that the word at `pc` names an operation: the threaded dispatch
+jumps to its base label plus the word, the tail-call dispatch calls the word, and the switch, built by Clang or GCC,
+indexes its jump table with it (MSVC's keeps a range check, being slower without). Every header comes from
+`headerWord()`, which takes an `OperationId` and refuses a debug stop in production code, and `loweredModuleOf()`
+refuses code that is not the interpreter's, both in release builds too. So a wrong word at `pc` is a defect of the
+interpreter, never something a guest can write.
 
 **The threaded dispatch is position-independent.** Its header words hold offsets, never addresses, so lowered code is
 alike in every process. They come from the dispatch function itself: a one-time call publishes every label's offset
