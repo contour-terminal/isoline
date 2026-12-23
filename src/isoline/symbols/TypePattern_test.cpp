@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <format>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <isoline/symbols/detail/TypePattern.hpp>
+
+using isoline::symbols::detail::TypePattern;
+
+namespace
+{
+
+using Arguments = std::optional<std::vector<std::string>>;
+
+/// What each `*` of a pattern stands for in a name.
+[[nodiscard]] Arguments match(std::string_view pattern, std::string_view name)
+{
+    auto const read = TypePattern::parse(pattern);
+    REQUIRE(read.has_value());
+    // Rules are looked up by the key first, so it must agree with the match.
+    auto found = read->match(name);
+    if (found.has_value() && !read->key().empty())
+        CHECK(read->key() == TypePattern::keyOf(name));
+    return found;
+}
+
+/// What is wrong with a pattern.
+[[nodiscard]] std::string faultOf(std::string_view pattern)
+{
+    auto const read = TypePattern::parse(pattern);
+    REQUIRE_FALSE(read.has_value());
+    return read.error();
+}
+
+} // namespace
+
+TEST_CASE("TypePattern.match", "[symbols]")
+{
+    struct Row
+    {
+        std::string_view pattern;
+        std::string_view name;
+        Arguments found;
+    };
+    auto const rows = std::to_array<Row>({
+        // Names without wildcards.
+        { "app::Point", "app::Point", Arguments { std::in_place } },
+        { "app::Point", "app::Points", std::nullopt },
+        { "app::Point", "app::Point<int>", std::nullopt },
+        { "std::tuple<>", "std::tuple<>", Arguments { std::in_place } },
+        { "std::tuple<>", "std::tuple<int>", std::nullopt },
+        { "std::vector< int >", "std::vector<int>", Arguments { std::in_place } },
+        { "Box<int *>", "Box<int*>", Arguments { std::in_place } },
+        // `*` is one argument, `**` any number.
+        { "Pair<*, *>", "Pair<int, char>", Arguments { { "int", "char" } } },
+        { "Pair<*,*>", "Pair<int, char>", Arguments { { "int", "char" } } },
+        { "Pair<*, *>", "Pair<int>", std::nullopt },
+        { "Pair<*, *>", "Pair<int, char, long>", std::nullopt },
+        { "Pair<*, *>", "Couple<int, char>", std::nullopt },
+        { "List<*, **>", "List<int>", Arguments { { "int" } } },
+        { "List<*, **>", "List<int, A<int>, 3>", Arguments { { "int" } } },
+        { "List<*, **>", "List<>", std::nullopt },
+        { "List<**>", "List<>", Arguments { std::in_place } },
+        { "List<**>", "List", std::nullopt },
+        { "*", "int", Arguments { { "int" } } },
+        // Arguments with commas, brackets and quotes in them.
+        { "Map<*, *>",
+          "Map<Pair<int, char>, Map<int, int>>",
+          Arguments { { "Pair<int, char>", "Map<int, int>" } } },
+        { "F<*, *>", "F<void (int, char), int>", Arguments { { "void (int, char)", "int" } } },
+        { "F<*, *>", "F<'<', ','>", Arguments { { "'<'", "','" } } },
+        { "F<*, *>",
+          "F<(lambda at /a,b/<x>:792:9), (E)1>",
+          Arguments { { "(lambda at /a,b/<x>:792:9)", "(E)1" } } },
+        // Wildcards within an argument.
+        { "Map<int, List<*, **>>", "Map<int, List<char, long>>", Arguments { { "char" } } },
+        { "Map<int, List<*, **>>", "Map<int, Pile<char, long>>", std::nullopt },
+        // Arrays.
+        { "char[*]", "char[16]", Arguments { { "16" } } },
+        { "char[*]", "int[16]", std::nullopt },
+        { "char[*]", "char[2][3]", std::nullopt },
+        { "char const[*]", "char const[6]", Arguments { { "6" } } },
+        { "Ptr<*[]>", "Ptr<int[]>", Arguments { { "int" } } },
+        { "Ptr<*[]>", "Ptr<int[4]>", std::nullopt },
+        { "Ptr<*[]>", "Ptr<int>", std::nullopt },
+        // The versions of a library.
+        { "std::__2::vector<*, **>", "std::vector<int, std::allocator<int>>", Arguments { { "int" } } },
+        { "std::__1::string", "std::string", Arguments { std::in_place } },
+    });
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.pattern, row.name);
+        CHECK(match(row.pattern, row.name) == row.found);
+    }
+}
+
+TEST_CASE("TypePattern.vagueness", "[symbols]")
+{
+    auto const vagueness = [](std::string_view text) {
+        return TypePattern::parse(text)->vagueness();
+    };
+    CHECK(vagueness("A<int>") < vagueness("A<*>"));
+    CHECK(vagueness("A<*, *>") < vagueness("A<**>"));
+    CHECK(vagueness("A<int, **>") < vagueness("A<*, **>"));
+    CHECK(vagueness("A<*, B<*>>") == vagueness("A<*, *>"));
+}
+
+TEST_CASE("TypePattern.faults", "[symbols]")
+{
+    CHECK(faultOf("") == "a type's name is empty");
+    CHECK(faultOf("  ") == "a type's name is empty");
+    CHECK(faultOf("**").contains("expected a type's name"));
+    CHECK(faultOf("A<**, *>") == "`**` must be the last argument in `A<**, *>`");
+    CHECK(faultOf("A<*") == "`<` and `>` are not in pairs in `A<*`");
+    CHECK(faultOf("A<*>::Node").contains("not as in `A<*>::Node`"));
+    CHECK(faultOf("A<*>::Node<*>").contains("`*` stands for a whole template argument"));
+    CHECK(faultOf("A<*> const").contains("`*` stands for a whole template argument"));
+
+    auto deep = std::string { "int" };
+    for ([[maybe_unused]] auto const level: std::array<int, 40> {})
+        deep = std::format("A<{}>", deep);
+    CHECK(faultOf(deep) == "template arguments are nested too deeply");
+}
