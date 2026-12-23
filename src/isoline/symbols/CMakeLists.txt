@@ -63,12 +63,16 @@ target_sources(isoline_symbols
         detail/Wide.hpp
         DwarfSymbols.cpp
         PausedGuestStack.cpp
+        PausedProgram.cpp
+        StepDriver.cpp
         SymbolSource.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             DwarfSymbols.hpp
             PausedGuestStack.hpp
+            PausedProgram.hpp
+            StepDriver.hpp
             SymbolSource.hpp
             Target.hpp)
 target_link_libraries(isoline_symbols PUBLIC isoline::core isoline::dwarf PRIVATE isoline::json)
@@ -82,8 +86,8 @@ if(ISOLINE_TESTING)
     add_executable(isoline_symbols_test ${isolineSymbolsTestSources}
                    "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp"
                    testing/LiveGuest.cpp
-                   testing/SourceClient.cpp
                    testing/SourceComments.cpp
+                   testing/SourceText.cpp
                    testing/TestModule.cpp)
     # isoline::json reads the records of the debug guests, isoline::text makes modules.
     target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols isoline::json isoline::text core::platform
