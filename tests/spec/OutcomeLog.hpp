@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <map>
 #include <mutex>
@@ -18,12 +19,25 @@
 namespace isoline::spectest
 {
 
+/// Whether a script's agents race, which decides what two runs of it must have in common.
+enum class Agents : uint8_t
+{
+    One, ///< It starts no thread: everything.
+    /// It starts threads. What a call returns and what a shared memory holds may then depend on how they
+    /// interleave, within what the script's assertions allow (its litmus tests are made of that): those two
+    /// are left to the assertions, whose verdicts every run has. All else is compared.
+    Several,
+};
+
 /// What a run of a script did, as far as a guest or its host can tell: per agent, each call's results or
 /// failure with the steps it took, and what the agent's memories, tables and globals hold at its end. Two
 /// runs of one script that a debugger must not tell apart have equal ones (firstDifference()).
 class OutcomeLog final: public IAgentObserver
 {
   public:
+    /// @param agents Whether the script starts threads.
+    explicit OutcomeLog(Agents agents) noexcept: _agents { agents } {}
+
     void acted(std::optional<std::size_t> thread,
                runtime::Store const& store,
                std::expected<std::span<runtime::Value const>, Failure> const& outcome) override;
@@ -41,6 +55,7 @@ class OutcomeLog final: public IAgentObserver
     /// Adds @p line to @p thread's.
     void add(std::optional<std::size_t> thread, std::string line);
 
+    Agents _agents;
     mutable std::mutex _mutex;
     /// Each agent's lines, by the ordinal of its Thread command.
     std::map<std::optional<std::size_t>, std::vector<std::string>> _lines;

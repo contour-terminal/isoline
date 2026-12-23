@@ -150,7 +150,8 @@ at every instruction. `spec.debug-compare.*` compares the call stack and every l
 reference interpreter's (`tests/spec/StateTrace.hpp`); the scripts that start threads are skipped, since no two
 engines interleave them alike. `spec.debug-step.*` steps through every script under a debugger that reads all of
 that, and compares results, traps, steps, memories, tables and globals with a run without one. On one dispatch
-both run under the stress collector too, collecting at every stop. A thread runs compiled code on a stack that holds its executor's native grant too:
+both run under the stress collector too, collecting at every stop. These runs are the ASan build's;
+every build compares every 64th state (`spec.debug-sample.*`). A thread runs compiled code on a stack that holds its executor's native grant too:
 in the deterministic mode, what the default limits' deepest call needs. [threads.md](threads.md) says what the
 suite holds the engines to.
 
