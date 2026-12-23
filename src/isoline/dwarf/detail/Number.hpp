@@ -5,7 +5,7 @@
 #include <expected>
 
 #include <isoline/dwarf/Constants.hpp>
-#include <isoline/dwarf/Error.hpp>
+#include <isoline/dwarf/Unavailable.hpp>
 
 // Numbers as clang describes them to a debugger.
 //
@@ -64,7 +64,7 @@ struct Number
 };
 
 /// A number, or why there is none.
-using NumberResult = std::expected<Number, ErrorCode>;
+using NumberResult = std::expected<Number, Unavailable>;
 
 /// Makes a number of a known width.
 /// @param bits Its bits, of which those from @p width on are dropped.
@@ -81,10 +81,10 @@ using NumberResult = std::expected<Number, ErrorCode>;
 /// @param op An operator of OperatorKind::Unary, for which both are the same number, or of Binary.
 /// @param left The number that was pushed first.
 /// @param right The topmost number.
-/// @return The result. BadForm if it depends on what is not known and cannot be told any more: whether the
-/// numbers
+/// @return The result. Reason::Uncertain if it depends on what is not known and cannot be told any more:
+/// whether the numbers
 ///         have a sign, for a comparison and DW_OP_mod, or their width, for a comparison and where the result
-///         is extended. BadForm, too, for numbers of two widths; LimitReached for a division by zero.
+///         is extended. So it is for numbers of two widths and for a division by 0.
 [[nodiscard]] NumberResult compute(Op op, Number const& left, Number const& right);
 
 /// Adds an offset without a sign, as DW_OP_plus_uconst does.
@@ -97,7 +97,7 @@ using NumberResult = std::expected<Number, ErrorCode>;
 /// @param number The number.
 /// @param width The bits of the new type.
 /// @param kind Its sign: Plain for the type without a name, of the width of an address.
-/// @return The number; BadForm for a wider type if nobody says how to extend the number.
+/// @return The number; Reason::Uncertain for a wider type if nobody says how to extend the number.
 [[nodiscard]] NumberResult convert(Number const& number, uint8_t width, NumberKind kind);
 
 /// The number as one with a sign.

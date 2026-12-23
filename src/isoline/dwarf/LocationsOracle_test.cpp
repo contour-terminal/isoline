@@ -174,7 +174,7 @@ class FullTarget final: public ITarget
 {
     return std::ranges::all_of(location.pieces, [&](Piece const& piece) {
         auto const* const unavailable = std::get_if<Unavailable>(&piece.where);
-        return unavailable == nullptr || (piece.bitSize != 0 && unavailable->why == ErrorCode::BadOffset);
+        return unavailable == nullptr || (piece.bitSize != 0 && unavailable->why == Reason::OptimizedAway);
     });
 }
 
@@ -252,14 +252,14 @@ void checkExpression(Attribute const& location,
     auto target = FullTarget { unit.addressSize() };
     auto const frameBase = std::optional { Location {
         { Piece { .where = InWasm { .space = WasmSpace::Local, .index = 0 } } } } };
-    auto const found = evaluate(**expression, unit, frameBase, target, unit.limits());
+    auto const found = evaluate(**expression, unit, frameBase, target);
     // A static variable that the linker dropped has a dead address.
     if (bytes == "03ffffffff")
-        CHECK(found == Location { { Piece { .where = Unavailable { ErrorCode::BadOffset } } } });
+        CHECK(found == Location { { Piece { .where = Unavailable { Reason::OptimizedAway } } } });
     else
     {
         // What is computed may depend on what is not told; DwarfOracle.computedVariables says when it may.
-        if (found == Location { { Piece { .where = Unavailable { ErrorCode::BadForm } } } })
+        if (found == Location { { Piece { .where = Unavailable { Reason::Uncertain } } } })
         {
             CHECK(read.contains(", DW_OP_stack_value"));
             CHECK(!isReadAlone(read));
@@ -521,8 +521,7 @@ TEST_CASE("DwarfOracle.computedVariables", "[dwarf]")
             auto target = ArgumentTarget { statedNumber(argument), sizeOf(*parameter) };
             auto const& unit = function.unit();
             auto const size = sizeOf(*variable);
-            auto const found =
-                evaluate(*expression, unit, std::nullopt, target, unit.limits(), {}, VariableSize { size });
+            auto const found = evaluate(*expression, unit, std::nullopt, target, {}, VariableSize { size });
             ++seen;
             REQUIRE(found.pieces.size() == 1);
             auto const* const constant = std::get_if<Constant>(&found.pieces.front().where);
@@ -558,13 +557,12 @@ TEST_CASE("DwarfOracle.frameBases", "[dwarf]")
             auto const expression = (*base)->asExpression();
             REQUIRE(expression.has_value());
             auto target = FullTarget { function->unit().addressSize() };
-            auto const location =
-                evaluate(*expression, function->unit(), std::nullopt, target, function->unit().limits());
+            auto const location = evaluate(*expression, function->unit(), std::nullopt, target);
             REQUIRE(location.pieces.size() == 1);
             auto const& where = location.pieces.front().where;
             auto const* const unavailable = std::get_if<Unavailable>(&where);
             CHECK((std::holds_alternative<InWasm>(where)
-                   || (unavailable != nullptr && unavailable->why == ErrorCode::BadOffset)));
+                   || (unavailable != nullptr && unavailable->why == Reason::OptimizedAway)));
         }
     });
 }

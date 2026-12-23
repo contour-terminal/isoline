@@ -77,6 +77,7 @@ ISOLINE_LAST_ENUMERATOR(cache::LastObjectError, "indexed by Cache.cpp's source-l
 
 // isoline::dwarf
 ISOLINE_ENUM_TABLE(dwarf::ErrorTable, dwarf::LastErrorCode, dwarf::ErrorRow::code)
+ISOLINE_ENUM_TABLE(dwarf::ReasonTable, dwarf::LastReason, dwarf::ReasonRow::reason)
 ISOLINE_ENUM_TABLE(dwarf::SectionTable, dwarf::LastSectionId, dwarf::SectionRow::section)
 
 // isoline::garbagecollection

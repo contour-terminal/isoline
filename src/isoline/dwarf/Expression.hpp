@@ -10,8 +10,7 @@
 #include <variant>
 #include <vector>
 
-#include <isoline/dwarf/Error.hpp>
-#include <isoline/dwarf/Limits.hpp>
+#include <isoline/dwarf/Unavailable.hpp>
 #include <isoline/dwarf/Unit.hpp>
 
 namespace isoline::dwarf
@@ -28,13 +27,6 @@ enum class WasmSpace : uint8_t
     Operand, ///< A value on the operand stack of the function, counted from the bottom.
 };
 
-/// Why memory cannot be read.
-enum class ReadError : uint8_t
-{
-    OutsideMemory,
-    NoMemory,
-};
-
 /// A Wasm value.
 struct WasmBits
 {
@@ -42,7 +34,13 @@ struct WasmBits
     uint8_t size = 0;                              ///< How many bytes it has: those of its type.
 };
 
+/// What a register of a machine holds: its low bytes, at most 16 of them, as those of a Wasm value.
+using RegisterBits = WasmBits;
+
 /// What an expression reads: the paused function and its memory.
+///
+/// A program of WebAssembly has no registers, and one for a machine has no locals: a target gives what its
+/// kind of program has, and says for the rest that there is none.
 class ITarget
 {
   public:
@@ -65,15 +63,15 @@ class ITarget
     /// @param index Its number.
     /// @return The value; nothing where there is none.
     [[nodiscard]] virtual std::optional<WasmBits> readWasm(WasmSpace space, uint32_t index) = 0;
-};
 
-/// A value that nobody can tell.
-struct Unavailable
-{
-    /// Why. BadOffset stands for a value the program does not keep, too, which an optimiser may cause.
-    ErrorCode why {};
+    /// Reads a register of the function's frame.
+    /// @param number Its number, as the machine's ABI has them for DWARF.
+    /// @return The value; nothing where there is none, as in WebAssembly.
+    [[nodiscard]] virtual std::optional<RegisterBits> readRegister(uint64_t number);
 
-    [[nodiscard]] bool operator==(Unavailable const&) const noexcept = default;
+    /// The canonical frame address: what the call frame information of a machine's program computes.
+    /// @return The address; nothing where there is none, as in WebAssembly.
+    [[nodiscard]] virtual std::optional<uint64_t> callFrameAddress();
 };
 
 /// A value in memory.
@@ -94,6 +92,15 @@ struct InWasm
     [[nodiscard]] bool operator==(InWasm const&) const noexcept = default;
 };
 
+/// A value that is the content of a register, and so can be written there. As for InWasm, it has the low
+/// bytes of a wider one.
+struct InRegister
+{
+    uint64_t number = 0; ///< The register's number, as the machine's ABI has them for DWARF.
+
+    [[nodiscard]] bool operator==(InRegister const&) const noexcept = default;
+};
+
 /// A value that was computed, or is written in the debug information.
 struct Constant
 {
@@ -108,8 +115,8 @@ struct Constant
 /// A part of a variable, or all of it.
 struct Piece
 {
-    std::variant<Unavailable, InMemory, InWasm, Constant> where; ///< Where its bits are.
-    uint32_t bitSize = 0;                                        ///< How many; 0: the whole variable.
+    std::variant<Unavailable, InMemory, InWasm, InRegister, Constant> where; ///< Where its bits are.
+    uint32_t bitSize = 0;   ///< How many; 0: the whole variable.
     uint32_t bitOffset = 0; ///< Where they begin there, counted from the lowest bit of the first byte.
 
     [[nodiscard]] bool operator==(Piece const&) const noexcept = default;
@@ -119,7 +126,8 @@ struct Piece
 struct Location
 {
     /// Its parts from the lowest bit on, never none. They may cover less than the variable: the rest is
-    /// not available. A piece of a Wasm value or a constant has no more bits than are known there.
+    /// not available. A piece of a Wasm value, a register or a constant has no more bits than are known
+    /// there.
     std::vector<Piece> pieces;
 
     [[nodiscard]] bool operator==(Location const&) const = default;
@@ -144,8 +152,13 @@ struct VariableSize
 /// and the opposite not at all. A result is given only where all the widths the expression can stand for
 /// agree on it, or where the size of the variable tells the width.
 ///
+/// **Registers.** DW_OP_reg names one (InRegister), DW_OP_breg pushes its content and an offset, and
+/// DW_OP_call_frame_cfa the canonical frame address, all through ITarget. This half was written from the
+/// standard and tried on hand-made expressions alone; what clang writes for WebAssembly was compared with
+/// running programs.
+///
 /// **What is unavailable.** Whatever is not certain, with the reason: malformed expressions, unknown
-/// operators, and those that no compiler writes for WebAssembly (registers, entry values, implicit pointers,
+/// operators, and those that no compiler writes for WebAssembly (entry values, implicit pointers,
 /// typed operators but DW_OP_convert between integers); what the target cannot read; numbers of different
 /// widths in one operation; DW_OP_mod and comparisons whose result depends on whether numbers have a sign,
 /// since clang writes the same operator for both, whatever type they were converted to; an address that an
@@ -158,10 +171,10 @@ struct VariableSize
 /// it does in optimised loops: a local may hold the variable's next value already, and an operand may be on
 /// the stack no more. Before DWARF 5 it may also write `x & 1` for a variable that is x.
 /// @param expression The bytes, as expressionAt() and Attribute::asExpression() give them; it may be empty.
-/// @param unit The unit it belongs to.
+/// @param unit The unit it belongs to. Its Limits::expressionSteps and Limits::expressionStack bound the
+/// work.
 /// @param frameBase Where the DW_AT_frame_base of the function leads: the result of evaluate() for it.
 /// @param target What to read.
-/// @param limits What to refuse: Limits::expressionSteps and Limits::expressionStack give LimitReached.
 /// @param firstOnStack The address of the object, for the DW_AT_data_member_location of a virtual base.
 /// @param variable The size of the variable. Without it some numbers are not available: a shift of an int and
 ///                 one of a short are written alike, and before DWARF 5 so are `x / 3` and `(int) x / 3` of a
@@ -171,7 +184,6 @@ struct VariableSize
                                 Unit const& unit,
                                 std::optional<Location> const& frameBase,
                                 ITarget& target,
-                                Limits const& limits,
                                 std::optional<uint64_t> firstOnStack = {},
                                 VariableSize variable = {});
 

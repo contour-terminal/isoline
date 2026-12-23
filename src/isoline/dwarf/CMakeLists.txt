@@ -46,6 +46,7 @@ target_sources(isoline_dwarf
             LineTable.hpp
             Ranges.hpp
             Sections.hpp
+            Unavailable.hpp
             Unit.hpp)
 isoline_apply_target_policy(isoline_dwarf)
 isoline_apply_language_features(isoline_dwarf)

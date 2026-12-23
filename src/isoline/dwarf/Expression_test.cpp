@@ -31,6 +31,31 @@ using namespace isoline::dwarf;
 using isoline::dwarf::testing::Bytes;
 using isoline::dwarf::testing::SectionBuilder;
 
+/// Says where a variable is, for a test that fails.
+template <>
+struct Catch::StringMaker<Location>
+{
+    static std::string convert(Location const& location)
+    {
+        auto text = std::string {};
+        for (auto const& piece: location.pieces)
+        {
+            if (auto const* const unavailable = std::get_if<Unavailable>(&piece.where))
+                text += std::format(
+                    "{}{}", messageOf(unavailable->why), unavailable->error.has_value() ? " (memory)" : "");
+            else if (auto const* const memory = std::get_if<InMemory>(&piece.where))
+                text += std::format("at {:#x}", memory->address);
+            else if (auto const* const constant = std::get_if<Constant>(&piece.where))
+                for (auto const byte: std::span { constant->bytes }.first(constant->size))
+                    text += std::format("{:02x}", std::to_integer<int>(byte));
+            else
+                text += "in the function";
+            text += std::format(" [{} bits from {}] ", piece.bitSize, piece.bitOffset);
+        }
+        return text;
+    }
+};
+
 namespace
 {
 
@@ -63,18 +88,40 @@ class FakeTarget final: public ITarget
         return found != _values.end() ? std::optional { found->second } : std::nullopt;
     }
 
+    /// Puts @p value of @p size bytes into a register.
+    void setRegister(uint64_t number, uint64_t value, uint8_t size)
+    {
+        auto bits = RegisterBits { .size = size };
+        for (auto const each: std::views::iota(std::size_t { 0 }, sizeof(value)))
+            bits.bytes[each] = static_cast<std::byte>(value >> (8 * each));
+        _registers[number] = bits;
+    }
+
+    /// Gives the function a call frame.
+    void setCallFrame(uint64_t address) { _callFrame = address; }
+
+    [[nodiscard]] std::optional<RegisterBits> readRegister(uint64_t number) override
+    {
+        auto const found = _registers.find(number);
+        return found != _registers.end() ? std::optional { found->second } : std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<uint64_t> callFrameAddress() override { return _callFrame; }
+
   private:
     /// All of memory, from address 0 on.
     static constexpr auto Memory = std::to_array<uint8_t>({ 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe });
 
     std::map<std::pair<WasmSpace, uint32_t>, WasmBits> _values;
+    std::map<uint64_t, RegisterBits> _registers;
+    std::optional<uint64_t> _callFrame;
 };
 
 /// Units of 4 and 8 byte addresses to evaluate in, with base types for DW_OP_convert.
 class Units
 {
   public:
-    Units()
+    explicit Units(Limits const& limits = {})
     {
         _builder.abbreviation(
             1, Tag::CompileUnit, HasChildren::Yes, { { .name = At::AddrBase, .form = Form::SecOffset } });
@@ -103,7 +150,7 @@ class Units
         for (auto const version: { uint16_t { 4 }, uint16_t { 5 } })
             for (auto const addressSize: { uint8_t { 4 }, uint8_t { 8 } })
                 addUnit(version, addressSize);
-        _info.emplace(DebugInfo::of(_builder.sections()).value());
+        _info.emplace(DebugInfo::of(_builder.sections(), limits).value());
     }
 
     /// The unit of @p version whose addresses have @p size bytes.
@@ -235,9 +282,12 @@ class Units
     return Location { { Piece { .where = where } } };
 }
 
-[[nodiscard]] Location nowhere(ErrorCode why)
+/// Why an address of no memory gives nothing.
+constexpr auto OutsideMemory = Unavailable { .why = Reason::NotReadable, .error = ReadError::OutsideMemory };
+
+[[nodiscard]] Location nowhere(Unavailable const& why)
 {
-    return whole(Unavailable { why });
+    return whole(why);
 }
 
 /// A frame base in local 0, as clang writes it.
@@ -269,10 +319,10 @@ void fill(FakeTarget& target)
                            uint8_t addressSize = 4,
                            std::optional<uint64_t> first = {})
 {
-    auto const units = Units {};
+    auto const units = Units { limits };
     auto target = FakeTarget {};
     fill(target);
-    return evaluate(expression.view(), units.unitOf(addressSize), frameBase, target, limits, first);
+    return evaluate(expression.view(), units.unitOf(addressSize), frameBase, target, first);
 }
 
 /// An expression and where it leads.
@@ -319,22 +369,22 @@ TEST_CASE("DwarfExpression.wasmValueIsTheVariableOnlyWithStackValue", "[dwarf]")
           whole(constant(2, 4)) },
         { "local, nop, stack_value", value({ local(4), op(Op::Nop) }), whole(constant(2, 4)) },
         // What is not there.
-        { "no such local", value({ local(99) }), nowhere(ErrorCode::BadOffset) },
-        { "a local without a size", value({ local(6) }), nowhere(ErrorCode::BadOffset) },
-        { "no such operand", value({ wasm(WasmSpace::Operand, 0) }), nowhere(ErrorCode::BadOffset) },
-        { "a dropped global", value({ relocatedGlobal(0xffff'ffff) }), nowhere(ErrorCode::BadOffset) },
+        { "no such local", value({ local(99) }), nowhere({ Reason::NotReadable }) },
+        { "a local without a size", value({ local(6) }), nowhere({ Reason::NotReadable }) },
+        { "no such operand", value({ wasm(WasmSpace::Operand, 0) }), nowhere({ Reason::NotReadable }) },
+        { "a dropped global", value({ relocatedGlobal(0xffff'ffff) }), nowhere({ Reason::OptimizedAway }) },
         { "an unknown kind",
           value({ op(Op::WASMLocation).uleb(4).uleb(0) }),
-          nowhere(ErrorCode::UnsupportedForm) },
+          nowhere({ Reason::Unsupported }) },
         { "an index of 33 bits",
           value({ op(Op::WASMLocation).uleb(0).uleb(0x1'0000'0004) }),
-          nowhere(ErrorCode::BadForm) },
+          nowhere({ Reason::Malformed }) },
         // An i64 is no 4-byte address, nor is a v128.
-        { "an i64 as an address", local(2), nowhere(ErrorCode::BadForm) },
-        { "a v128 as an address", local(3), nowhere(ErrorCode::UnsupportedForm) },
+        { "an i64 as an address", local(2), nowhere(OutsideMemory) },
+        { "a v128 as an address", local(3), nowhere({ Reason::Unsupported }) },
         { "computing with a v128",
           value({ local(3), lit(1), op(Op::Plus) }),
-          nowhere(ErrorCode::UnsupportedForm) },
+          nowhere({ Reason::Unsupported }) },
     });
 }
 
@@ -344,24 +394,24 @@ TEST_CASE("DwarfExpression.addresses", "[dwarf]")
         { "addr", op(Op::Addr).u32(0x1234), whole(InMemory { 0x1234 }) },
         { "addrx", op(Op::Addrx).uleb(0), whole(InMemory { 0x100 }) },
         { "addr, stack_value", value({ op(Op::Addr).u32(0x1234) }), whole(constant(0x1234, 4)) },
-        { "a dead addr", op(Op::Addr).u32(0xffff'ffff), nowhere(ErrorCode::BadOffset) },
-        { "a dead addrx", op(Op::Addrx).uleb(1), nowhere(ErrorCode::BadOffset) },
-        { "no such addrx", op(Op::Addrx).uleb(2), nowhere(ErrorCode::BadOffset) },
+        { "a dead addr", op(Op::Addr).u32(0xffff'ffff), nowhere({ Reason::OptimizedAway }) },
+        { "a dead addrx", op(Op::Addrx).uleb(1), nowhere({ Reason::OptimizedAway }) },
+        { "no such addrx", op(Op::Addrx).uleb(2), nowhere({ Reason::Malformed }) },
         // An offset without a sign never goes back; a number below 0 does.
-        { "carried around", join({ local(1), op(Op::PlusUconst).uleb(9) }), nowhere(ErrorCode::BadOffset) },
+        { "carried around", join({ local(1), op(Op::PlusUconst).uleb(9) }), nowhere(OutsideMemory) },
         { "carried around on the way",
           join({ local(1), op(Op::PlusUconst).uleb(9), lit(4), op(Op::Plus) }),
-          nowhere(ErrorCode::BadOffset) },
+          nowhere(OutsideMemory) },
         { "carried around as a value",
           value({ local(1), op(Op::PlusUconst).uleb(9) }),
           whole(constant(1, 4)) },
         { "back", join({ local(0), consts(-8), op(Op::Plus) }), whole(InMemory { 0xff8 }) },
-        { "a number beyond the addresses", constu(0x1'0000'0000), nowhere(ErrorCode::BadForm) },
-        { "nothing", {}, nowhere(ErrorCode::BadOffset) },
+        { "a number beyond the addresses", constu(0x1'0000'0000), nowhere(OutsideMemory) },
+        { "nothing", {}, nowhere({ Reason::OptimizedAway }) },
     });
     CHECK(run(op(Op::Addr).u64(0x1'0000'0000), {}, {}, 8) == whole(InMemory { 0x1'0000'0000 }));
     // An i32 does not hold an 8-byte address.
-    CHECK(run(local(4), {}, {}, 8) == nowhere(ErrorCode::BadForm));
+    CHECK(run(local(4), {}, {}, 8) == nowhere({ Reason::Uncertain }));
 }
 
 TEST_CASE("DwarfExpression.frameBase", "[dwarf]")
@@ -383,28 +433,28 @@ TEST_CASE("DwarfExpression.frameBase", "[dwarf]")
         { "in a local", inLocal0(), 12, whole(InMemory { 0x100c }) },
         { "below it", inLocal0(), -16, whole(InMemory { 0xff0 }) },
         { "in a global", global(0), 4, whole(InMemory { 0x2004 }) },
-        { "in a dropped global", global(0xffff'ffff), 4, nowhere(ErrorCode::BadOffset) },
+        { "in a dropped global", global(0xffff'ffff), 4, nowhere({ Reason::OptimizedAway }) },
         { "constant", whole(constant(0x300, 4)), 4, whole(InMemory { 0x304 }) },
         { "constant of 8 bytes", whole(constant(0x300, 8)), 4, whole(InMemory { 0x304 }) },
-        { "constant that is too large", whole(constant(0x1'0000'0300, 8)), 4, nowhere(ErrorCode::BadForm) },
-        { "constant that is too small", whole(constant(0x3, 2)), 4, nowhere(ErrorCode::BadForm) },
-        { "constant of 16 bytes", whole(constant(0x300, 16)), 4, nowhere(ErrorCode::UnsupportedForm) },
+        { "constant that is too large", whole(constant(0x1'0000'0300, 8)), 4, nowhere(OutsideMemory) },
+        { "constant that is too small", whole(constant(0x3, 2)), 4, nowhere({ Reason::Uncertain }) },
+        { "constant of 16 bytes", whole(constant(0x300, 16)), 4, nowhere({ Reason::Unsupported }) },
         { "an address", whole(InMemory { 0x400 }), 4, whole(InMemory { 0x404 }) },
-        { "unavailable", nowhere(ErrorCode::Truncated), 4, nowhere(ErrorCode::Truncated) },
-        { "missing", std::nullopt, 4, nowhere(ErrorCode::BadOffset) },
+        { "unavailable", nowhere({ Reason::Malformed }), 4, nowhere({ Reason::Malformed }) },
+        { "missing", std::nullopt, 4, nowhere({ Reason::Malformed }) },
         { "in pieces",
           Location { { Piece { .where = InMemory { 0 }, .bitSize = 32 } } },
           4,
-          nowhere(ErrorCode::BadOffset) },
+          nowhere({ Reason::Unsupported }) },
         { "in a v128",
           whole(InWasm { .space = WasmSpace::Local, .index = 3 }),
           4,
-          nowhere(ErrorCode::UnsupportedForm) },
+          nowhere({ Reason::Unsupported }) },
         // Never around either end of the addresses.
-        { "below 0", inLocal0(), -0x1001, nowhere(ErrorCode::BadOffset) },
-        { "beyond the last", inLocal0(), 0xffff'f000, nowhere(ErrorCode::BadOffset) },
-        { "beyond 64 bits", inLocal0(), INT64_MAX, nowhere(ErrorCode::BadOffset) },
-        { "below it by the most", inLocal0(), INT64_MIN, nowhere(ErrorCode::BadOffset) },
+        { "below 0", inLocal0(), -0x1001, nowhere(OutsideMemory) },
+        { "beyond the last", inLocal0(), 0xffff'f000, nowhere(OutsideMemory) },
+        { "beyond 64 bits", inLocal0(), INT64_MAX, nowhere(OutsideMemory) },
+        { "below it by the most", inLocal0(), INT64_MIN, nowhere(OutsideMemory) },
     };
     for (auto const& each: cases)
     {
@@ -412,14 +462,14 @@ TEST_CASE("DwarfExpression.frameBase", "[dwarf]")
         CHECK(run(fbreg(each.offset), each.base) == each.expected);
     }
     // Nor around the end of the 8-byte ones.
-    CHECK(run(fbreg(32), whole(constant(~uint64_t { 0 } - 15, 8)), {}, 8) == nowhere(ErrorCode::BadOffset));
+    CHECK(run(fbreg(32), whole(constant(~uint64_t { 0 } - 15, 8)), {}, 8) == nowhere(OutsideMemory));
     // The address of a variable, as a value.
     CHECK(run(value({ fbreg(12) })) == whole(constant(0x100c, 4)));
     // What clang writes for the frame base leads to one.
     auto const base = run(value({ relocatedGlobal(0) }), std::nullopt);
     CHECK(base == global(0));
     CHECK(run(fbreg(8), base) == whole(InMemory { 0x2008 }));
-    CHECK(run(fbreg(8), run(value({ relocatedGlobal(0xffff'ffff) }))) == nowhere(ErrorCode::BadOffset));
+    CHECK(run(fbreg(8), run(value({ relocatedGlobal(0xffff'ffff) }))) == nowhere({ Reason::OptimizedAway }));
 }
 
 TEST_CASE("DwarfExpression.constants", "[dwarf]")
@@ -442,10 +492,10 @@ TEST_CASE("DwarfExpression.constants", "[dwarf]")
         number("consts", consts(-300), static_cast<uint64_t>(-300)),
         { "constx", value({ op(Op::Constx).uleb(0) }), whole(constant(0x100, 4)) },
         { "implicit_value", op(Op::ImplicitValue).uleb(2).u8(7).u8(8), whole(constant(0x0807, 2)) },
-        { "implicit_value of nothing", op(Op::ImplicitValue).uleb(0), nowhere(ErrorCode::UnsupportedForm) },
+        { "implicit_value of nothing", op(Op::ImplicitValue).uleb(0), nowhere({ Reason::Malformed }) },
         { "implicit_value of 17 bytes",
           op(Op::ImplicitValue).uleb(17).u64(0).u64(0).u8(0),
-          nowhere(ErrorCode::UnsupportedForm) },
+          nowhere({ Reason::Unsupported }) },
         { "implicit_value of 16 bytes",
           op(Op::ImplicitValue).uleb(16).u64(5).u64(0),
           whole(constant(5, 16)) },
@@ -472,7 +522,7 @@ TEST_CASE("DwarfExpression.arithmeticIsAsWideAsItsOperands", "[dwarf]")
         { "i32 / has a sign", with(1, lit(2), Op::Div), is4(0xffff'fffc) },
         { "i32 / -1", with(1, consts(-1), Op::Div), is4(8) },
         { "i32 %", with(4, lit(7), Op::Mod), is4(2) },
-        { "i32 % that a short has not", with(0, lit(7), Op::Mod), nowhere(ErrorCode::BadForm) },
+        { "i32 % that a short has not", with(0, lit(7), Op::Mod), nowhere({ Reason::Uncertain }) },
         // Such a mask may make a number of 8 bytes, whose upper ones are then 0.
         { "i32 &", with(1, constu(0xffff), Op::And), is8(0xfff8) },
         { "i32 & -16", with(1, consts(-16), Op::And), is4(0xffff'fff0) },
@@ -481,11 +531,11 @@ TEST_CASE("DwarfExpression.arithmeticIsAsWideAsItsOperands", "[dwarf]")
         { "i32 <<", with(1, lit(4), Op::Shl), is4(0xffff'ff80) },
         { "i32 << 32", with(1, constu(32), Op::Shl), is4(0) },
         { "i32 >>", with(0, lit(4), Op::Shl), is4(0x1'0000) },
-        { "i32 >> that a short has not", with(1, lit(4), Op::Shr), nowhere(ErrorCode::BadForm) },
+        { "i32 >> that a short has not", with(1, lit(4), Op::Shr), nowhere({ Reason::Uncertain }) },
         { "i32 >> 16, which no short is", with(1, lit(16), Op::Shr), is4(0xffff) },
-        { "i32 >> 32", with(1, constu(32), Op::Shr), nowhere(ErrorCode::BadForm) },
+        { "i32 >> 32", with(1, constu(32), Op::Shr), nowhere({ Reason::Uncertain }) },
         { "i32 >> with a sign", with(1, lit(1), Op::Shra), is4(0xffff'fffc) },
-        { "i32 >> 99 with a sign", with(1, constu(99), Op::Shra), nowhere(ErrorCode::BadForm) },
+        { "i32 >> 99 with a sign", with(1, constu(99), Op::Shra), nowhere({ Reason::Uncertain }) },
         { "abs", value({ local(1), op(Op::Abs) }), is4(8) },
         { "neg", value({ local(1), op(Op::Neg) }), is4(8) },
         { "not", value({ local(1), op(Op::Not) }), is4(7) },
@@ -500,10 +550,10 @@ TEST_CASE("DwarfExpression.arithmeticIsAsWideAsItsOperands", "[dwarf]")
         { "large + 1", value({ constu(0x1'0000'0000), lit(1), op(Op::Plus) }), is8(0x1'0000'0001) },
         { "1 >> 31 with a sign", value({ lit(1), lit(31), op(Op::Shra) }), is8(0) },
         // But this differs in 4 and in 8 bytes.
-        { "-8 >> 1", value({ consts(-8), lit(1), op(Op::Shr) }), nowhere(ErrorCode::BadForm) },
+        { "-8 >> 1", value({ consts(-8), lit(1), op(Op::Shr) }), nowhere({ Reason::Uncertain }) },
         { "-8 >> 32", value({ consts(-8), constu(32), op(Op::Shr) }), is8(0xffff'ffff) },
         // An operator between values of different widths is none clang writes.
-        { "i32 + i64", value({ local(1), local(2), op(Op::Plus) }), nowhere(ErrorCode::BadForm) },
+        { "i32 + i64", value({ local(1), local(2), op(Op::Plus) }), nowhere({ Reason::Uncertain }) },
         { "i32 + address",
           join({ local(4), op(Op::Fbreg).sleb(0), op(Op::Plus) }),
           whole(InMemory { 0x1002 }) },
@@ -546,11 +596,11 @@ TEST_CASE("DwarfExpression.comparisonsThatNeedASignTheyDoNotHaveAreUnavailable",
     // Local 1 is -8 or 4294967288. clang 23 writes the same for `i > 5` and `u > 5`, and for `i % 7` what
     // DWARF defines without a sign.
     check({
-        { "above 5?", with(1, lit(5), Op::Gt), nowhere(ErrorCode::BadForm) },
+        { "above 5?", with(1, lit(5), Op::Gt), nowhere({ Reason::Uncertain }) },
         { "above -16", with(1, consts(-16), Op::Gt), whole(constant(1, 8)) },
         { "equal", with(1, consts(-8), Op::Eq), whole(constant(1, 8)) },
         { "different", with(1, lit(8), Op::Ne), whole(constant(1, 8)) },
-        { "rest", with(1, lit(7), Op::Mod), nowhere(ErrorCode::BadForm) },
+        { "rest", with(1, lit(7), Op::Mod), nowhere({ Reason::Uncertain }) },
         { "rest of 8", with(1, lit(1), Op::Mod), whole(constant(0, 4)) },
     });
     auto const units = Units {};
@@ -558,8 +608,8 @@ TEST_CASE("DwarfExpression.comparisonsThatNeedASignTheyDoNotHaveAreUnavailable",
         auto const convert = op(Op::Convert).uleb(units.type(type));
         return run(value({ local(1), convert, lit(5), op(Op::Gt) }));
     };
-    CHECK(typed("DW_ATE_signed_32") == nowhere(ErrorCode::BadForm));
-    CHECK(typed("DW_ATE_unsigned_32") == nowhere(ErrorCode::BadForm));
+    CHECK(typed("DW_ATE_signed_32") == nowhere({ Reason::Uncertain }));
+    CHECK(typed("DW_ATE_unsigned_32") == nowhere({ Reason::Uncertain }));
 }
 
 TEST_CASE("DwarfExpression.stackOperators", "[dwarf]")
@@ -589,13 +639,13 @@ TEST_CASE("DwarfExpression.stackOperators", "[dwarf]")
         { "pick 0", digits(op(Op::Pick).u8(0)), is(332) },
         { "pick 2", digits(op(Op::Pick).u8(2)), is(132) },
         { "drop", digits(join({ lit(9), op(Op::Drop) })), is(321) },
-        { "pick too deep", digits(op(Op::Pick).u8(3)), nowhere(ErrorCode::BadForm) },
-        { "drop of nothing", value({ op(Op::Drop) }), nowhere(ErrorCode::BadForm) },
-        { "swap of one", value({ lit(1), op(Op::Swap) }), nowhere(ErrorCode::BadForm) },
-        { "rot of two", value({ lit(1), lit(1), op(Op::Rot) }), nowhere(ErrorCode::BadForm) },
-        { "plus of one", value({ lit(1), op(Op::Plus) }), nowhere(ErrorCode::BadForm) },
-        { "nothing left", join({ lit(1), op(Op::Drop) }), nowhere(ErrorCode::BadForm) },
-        { "stack_value of nothing", op(Op::StackValue), nowhere(ErrorCode::BadForm) },
+        { "pick too deep", digits(op(Op::Pick).u8(3)), nowhere({ Reason::Malformed }) },
+        { "drop of nothing", value({ op(Op::Drop) }), nowhere({ Reason::Malformed }) },
+        { "swap of one", value({ lit(1), op(Op::Swap) }), nowhere({ Reason::Malformed }) },
+        { "rot of two", value({ lit(1), lit(1), op(Op::Rot) }), nowhere({ Reason::Malformed }) },
+        { "plus of one", value({ lit(1), op(Op::Plus) }), nowhere({ Reason::Malformed }) },
+        { "nothing left", join({ lit(1), op(Op::Drop) }), nowhere({ Reason::Malformed }) },
+        { "stack_value of nothing", op(Op::StackValue), nowhere({ Reason::Malformed }) },
     });
 }
 
@@ -609,17 +659,17 @@ TEST_CASE("DwarfExpression.dereferences", "[dwarf]")
         { "deref", join({ lit(0), op(Op::Deref) }), whole(InMemory { 0x7654'3210 }) },
         { "deref_size 1", value({ lit(7), sized(1) }), whole(constant(0xfe, 4)) },
         { "deref_size 2", value({ lit(6), sized(2) }), whole(constant(0xfedc, 4)) },
-        { "deref_size 0", value({ lit(6), sized(0) }), nowhere(ErrorCode::BadForm) },
-        { "deref_size 5", value({ lit(0), sized(5) }), nowhere(ErrorCode::BadForm) },
-        { "outside of memory", value({ lit(5), op(Op::Deref) }), nowhere(ErrorCode::BadOffset) },
+        { "deref_size 0", value({ lit(6), sized(0) }), nowhere({ Reason::Malformed }) },
+        { "deref_size 5", value({ lit(0), sized(5) }), nowhere({ Reason::Malformed }) },
+        { "outside of memory", value({ lit(5), op(Op::Deref) }), nowhere(OutsideMemory) },
         // Nobody says whether the program has 4 bytes there or 8.
         { "deref, shra",
           value({ local(4), op(Op::Deref), lit(1), op(Op::Shra) }),
-          nowhere(ErrorCode::BadForm) },
+          nowhere({ Reason::Uncertain }) },
         { "deref, plus",
           value({ local(4), op(Op::Deref), lit(1), op(Op::Plus) }),
           whole(constant(0xba98'7655, 4)) },
-        { "at an i64", value({ local(2), op(Op::Deref) }), nowhere(ErrorCode::BadForm) },
+        { "at an i64", value({ local(2), op(Op::Deref) }), nowhere(OutsideMemory) },
     });
     CHECK(run(value({ lit(0), op(Op::Deref) }), {}, {}, 8) == whole(constant(0xfedc'ba98'7654'3210, 8)));
 }
@@ -631,8 +681,8 @@ TEST_CASE("DwarfExpression.firstValueIsTheObjectsAddress", "[dwarf]")
     };
     auto const plus = op(Op::PlusUconst).uleb(8);
     CHECK(with(plus, 0x40) == whole(InMemory { 0x48 }));
-    CHECK(with(plus, std::nullopt) == nowhere(ErrorCode::BadForm));
-    CHECK(with(plus, 0x1'0000'0000) == nowhere(ErrorCode::BadOffset));
+    CHECK(with(plus, std::nullopt) == nowhere({ Reason::Malformed }));
+    CHECK(with(plus, 0x1'0000'0000) == nowhere(OutsideMemory));
     // As clang finds a virtual base: an offset from the table the object points to.
     auto const expression = join({ op(Op::Dup),
                                    op(Op::DerefSize).u8(1),
@@ -650,7 +700,7 @@ TEST_CASE("DwarfExpression.pieces", "[dwarf]")
                        .bitSize = bits,
                        .bitOffset = offset };
     };
-    auto const missing = [](uint32_t bits, ErrorCode why = ErrorCode::BadOffset) {
+    auto const missing = [](uint32_t bits, Reason why = Reason::OptimizedAway) {
         return Piece { .where = Unavailable { why }, .bitSize = bits };
     };
     auto const known = [](uint64_t number, uint8_t size, uint32_t bits) {
@@ -671,10 +721,10 @@ TEST_CASE("DwarfExpression.pieces", "[dwarf]")
           Location { { inLocal(2, 32) } } },
         { "a local narrower than the piece",
           join({ value({ local(1) }), piece(8) }),
-          Location { { inLocal(1, 32), missing(32) } } },
+          Location { { inLocal(1, 32), missing(32, Reason::Uncertain) } } },
         { "a constant narrower than the piece",
           join({ value({ local(4), lit(1), op(Op::Plus) }), piece(8) }),
-          Location { { known(3, 4, 32), missing(32) } } },
+          Location { { known(3, 4, 32), missing(32, Reason::Uncertain) } } },
         { "bits of a local",
           join({ value({ local(1) }),
                  bitPiece(5, 3),
@@ -682,7 +732,10 @@ TEST_CASE("DwarfExpression.pieces", "[dwarf]")
                  bitPiece(8, 28),
                  value({ local(1) }),
                  bitPiece(1, 32) }),
-          Location { { inLocal(1, 5, 3), inLocal(1, 4, 28), missing(4), missing(1) } } },
+          Location { { inLocal(1, 5, 3),
+                       inLocal(1, 4, 28),
+                       missing(4, Reason::Uncertain),
+                       missing(1, Reason::Uncertain) } } },
         { "bits of memory",
           join({ local(4), bitPiece(3, 70) }),
           Location { { Piece { .where = InMemory { 2 }, .bitSize = 3, .bitOffset = 70 } } } },
@@ -691,7 +744,9 @@ TEST_CASE("DwarfExpression.pieces", "[dwarf]")
           Location { { known(9, 1, 8) } } },
         // A size of 0 must not become the whole variable.
         { "an empty piece", join({ value({ local(1) }), piece(0), piece(4) }), Location { { missing(32) } } },
-        { "an empty piece alone", join({ value({ local(1) }), piece(0) }), nowhere(ErrorCode::BadOffset) },
+        { "an empty piece alone",
+          join({ value({ local(1) }), piece(0) }),
+          nowhere({ Reason::OptimizedAway }) },
         // What a piece leaves on the stack is not the next piece.
         { "leftovers",
           join({ lit(1), lit(2), piece(4), piece(4) }),
@@ -705,35 +760,41 @@ TEST_CASE("DwarfExpression.pieces", "[dwarf]")
                  piece(4),
                  value({ local(4) }),
                  piece(4) }),
-          Location { { inLocal(1, 32), missing(32, ErrorCode::UnsupportedForm), inLocal(4, 32) } } },
+          Location { { inLocal(1, 32), missing(32, Reason::Unsupported), inLocal(4, 32) } } },
         { "a piece in an operand that is gone",
           join({ value({ wasm(WasmSpace::Operand, 9) }), piece(4), value({ local(1) }), piece(4) }),
-          Location { { missing(32), inLocal(1, 32) } } },
+          Location { { missing(32, Reason::NotReadable), inLocal(1, 32) } } },
         // But not one behind which the next piece cannot be found.
         { "an unknown operator",
           join({ value({ local(1) }), piece(4), Bytes {}.u8(0x02), piece(4) }),
-          nowhere(ErrorCode::UnsupportedForm) },
+          nowhere({ Reason::Unsupported }) },
         { "a jump after a failure",
-          join({ value({ local(1) }), piece(4), op(Op::Reg0), op(Op::Skip).u16(0), piece(4) }),
-          nowhere(ErrorCode::UnsupportedForm) },
+          join({ value({ local(1) }), piece(4), op(Op::CallRef).u32(1), op(Op::Skip).u16(0), piece(4) }),
+          nowhere({ Reason::Unsupported }) },
         { "no size for the last",
           join({ value({ local(1) }), piece(4), value({ local(1) }) }),
-          nowhere(ErrorCode::BadForm) },
-        { "too large", join({ value({ local(1) }), piece(0x2000'0000) }), nowhere(ErrorCode::LimitReached) },
+          nowhere({ Reason::Malformed }) },
+        { "too large", join({ value({ local(1) }), piece(0x2000'0000) }), nowhere({ Reason::LimitReached }) },
         { "a size that would wrap",
           join({ value({ local(1) }), op(Op::Piece).uleb(uint64_t { 1 } << 61U) }),
-          nowhere(ErrorCode::LimitReached) },
+          nowhere({ Reason::LimitReached }) },
         { "too many bits",
           join({ value({ local(1) }), op(Op::BitPiece).uleb(0x1'0000'0001).uleb(0) }),
-          nowhere(ErrorCode::LimitReached) },
+          nowhere({ Reason::LimitReached }) },
         { "too far in",
           join({ value({ local(1) }), op(Op::BitPiece).uleb(1).uleb(0x1'0000'0000) }),
-          nowhere(ErrorCode::LimitReached) },
-        { "a limit in one piece",
+          nowhere({ Reason::LimitReached }) },
+        // Division by 0 in one piece leaves the others alone.
+        { "a division by 0 in one piece",
           join({ value({ local(1), lit(0), op(Op::Div) }), piece(4), value({ local(1) }), piece(4) }),
-          nowhere(ErrorCode::LimitReached) },
-        { "operators behind a value", join({ value({ local(1) }), lit(1) }), nowhere(ErrorCode::BadForm) },
-        { "the value twice", join({ value({ local(1) }), op(Op::StackValue) }), nowhere(ErrorCode::BadForm) },
+          Location { { missing(32, Reason::Uncertain), inLocal(1, 32) } } },
+        { "a limit in one piece",
+          join({ value({ local(1) }), piece(4), op(Op::Skip).u16(static_cast<uint16_t>(-3)), piece(4) }),
+          nowhere({ Reason::LimitReached }) },
+        { "operators behind a value", join({ value({ local(1) }), lit(1) }), nowhere({ Reason::Malformed }) },
+        { "the value twice",
+          join({ value({ local(1) }), op(Op::StackValue) }),
+          nowhere({ Reason::Malformed }) },
     });
 }
 
@@ -769,9 +830,9 @@ TEST_CASE("DwarfExpression.jumps", "[dwarf]")
           is(10) },
         { "skip backwards", value({ skip(4), lit(7), skip(3), skip(-7) }), is(7) },
         { "to the end", join({ local(4), skip(0) }), whole(InMemory { 2 }) },
-        { "past the end", join({ lit(1), skip(1) }), nowhere(ErrorCode::BadOffset) },
-        { "before the start", join({ lit(1), skip(-5) }), nowhere(ErrorCode::BadOffset) },
-        { "bra on nothing", bra(0), nowhere(ErrorCode::BadForm) },
+        { "past the end", join({ lit(1), skip(1) }), nowhere({ Reason::Malformed }) },
+        { "before the start", join({ lit(1), skip(-5) }), nowhere({ Reason::Malformed }) },
+        { "bra on nothing", bra(0), nowhere({ Reason::Malformed }) },
     });
 }
 
@@ -783,15 +844,15 @@ TEST_CASE("DwarfExpression.limits", "[dwarf]")
             all.append(what);
         return all;
     };
-    auto const limit = nowhere(ErrorCode::LimitReached);
+    auto const limit = nowhere({ Reason::LimitReached });
     check({
-        { "division by zero", value({ local(1), lit(0), op(Op::Div) }), limit },
-        { "rest by zero", value({ lit(1), lit(0), op(Op::Mod) }), limit },
+        { "division by zero", value({ local(1), lit(0), op(Op::Div) }), nowhere({ Reason::Uncertain }) },
+        { "rest by zero", value({ lit(1), lit(0), op(Op::Mod) }), nowhere({ Reason::Uncertain }) },
         { "endless", op(Op::Skip).u16(static_cast<uint16_t>(-3)), limit },
         { "endless in pieces", join({ piece(1), op(Op::Skip).u16(static_cast<uint16_t>(-5)) }), limit },
         { "256 values", value({ repeated(lit(3), 256) }), whole(constant(3, 8)) },
         { "257 values", value({ repeated(lit(3), 257) }), limit },
-        { "4096 steps", repeated(op(Op::Nop), 4096), nowhere(ErrorCode::BadForm) },
+        { "4096 steps", repeated(op(Op::Nop), 4096), nowhere({ Reason::Malformed }) },
         { "4096 useful steps", join({ lit(5), repeated(op(Op::Nop), 4095) }), whole(InMemory { 5 }) },
         { "4097 steps", join({ lit(5), repeated(op(Op::Nop), 4096) }), limit },
     });
@@ -819,8 +880,8 @@ TEST_CASE("DwarfExpression.convertsBetweenIntegers", "[dwarf]")
           whole(constant(0xffff'fff8, 8)) },
         { "i64 to i32", through(2, "DW_ATE_unsigned_64", "DW_ATE_unsigned_32"), whole(constant(0x10, 4)) },
         // One bit, for which LLVM writes a size of one byte: the name alone tells.
-        { "i1 to u8", through(5, "DW_ATE_unsigned_1", "DW_ATE_unsigned_8"), nowhere(ErrorCode::BadForm) },
-        { "i1 to i8", through(5, "DW_ATE_signed_1", "DW_ATE_signed_8"), nowhere(ErrorCode::BadForm) },
+        { "i1 to u8", through(5, "DW_ATE_unsigned_1", "DW_ATE_unsigned_8"), nowhere({ Reason::Uncertain }) },
+        { "i1 to i8", through(5, "DW_ATE_signed_1", "DW_ATE_signed_8"), nowhere({ Reason::Uncertain }) },
         { "3 bits with a sign",
           value({ local(1), convert("three bits"), op(Op::Not) }),
           whole(constant(0xff, 1)) },
@@ -831,7 +892,7 @@ TEST_CASE("DwarfExpression.convertsBetweenIntegers", "[dwarf]")
                   convert("DW_ATE_unsigned_8"),
                   op(Op::Or),
                   convert("DW_ATE_signed_32") }),
-          nowhere(ErrorCode::BadForm) },
+          nowhere({ Reason::Uncertain }) },
         { "3 bits",
           value({ local(1), convert("three bits"), convert("DW_ATE_signed_8") }),
           whole(constant(0, 1)) },
@@ -851,8 +912,8 @@ TEST_CASE("DwarfExpression.convertsBetweenIntegers", "[dwarf]")
           value({ local(1), convert("DW_ATE_signed_12") }),
           whole(constant(0xffff'fff8, 4)) },
         { "no name", value({ local(1), convert("no name") }), whole(constant(0xffff'fff8, 4)) },
-        { "no size", value({ local(1), convert("no size") }), nowhere(ErrorCode::UnsupportedForm) },
-        { "of nothing", value({ convert("DW_ATE_signed_32") }), nowhere(ErrorCode::BadForm) },
+        { "no size", value({ local(1), convert("no size") }), nowhere({ Reason::Unsupported }) },
+        { "of nothing", value({ convert("DW_ATE_signed_32") }), nowhere({ Reason::Malformed }) },
         { "a comparison to bool",
           value({ local(4), lit(1), op(Op::Gt), convert("DW_ATE_unsigned_1"), convert("DW_ATE_unsigned_8") }),
           whole(constant(1, 1)) },
@@ -865,35 +926,154 @@ TEST_CASE("DwarfExpression.convertsBetweenIntegers", "[dwarf]")
         // Nobody says how to extend it.
         { "i32 to 64 bits at once",
           value({ local(1), convert("DW_ATE_signed_64") }),
-          nowhere(ErrorCode::BadForm) },
-        { "128 bits",
-          through(2, "DW_ATE_signed_64", "DW_ATE_signed_128"),
-          nowhere(ErrorCode::UnsupportedForm) },
-        { "float", value({ local(1), convert("float") }), nowhere(ErrorCode::UnsupportedForm) },
+          nowhere({ Reason::Uncertain }) },
+        { "128 bits", through(2, "DW_ATE_signed_64", "DW_ATE_signed_128"), nowhere({ Reason::Unsupported }) },
+        { "float", value({ local(1), convert("float") }), nowhere({ Reason::Unsupported }) },
         { "what is meant wider",
           value({ local(1), constu(32), op(Op::Shl), convert("DW_ATE_signed_32") }),
-          nowhere(ErrorCode::BadForm) },
-        { "no base type", value({ local(1), convert("pointer") }), nowhere(ErrorCode::BadForm) },
+          nowhere({ Reason::Uncertain }) },
+        { "no base type", value({ local(1), convert("pointer") }), nowhere({ Reason::Malformed }) },
         { "outside of the unit",
           value({ local(1), op(Op::Convert).uleb(~uint64_t { 0 }) }),
-          nowhere(ErrorCode::BadOffset) },
+          nowhere({ Reason::Malformed }) },
         { "in the unit's header",
           value({ local(1), op(Op::Convert).uleb(1) }),
-          nowhere(ErrorCode::BadOffset) },
+          nowhere({ Reason::Malformed }) },
         // A type narrower than an address is none.
-        { "u8 as an address", join({ local(5), convert("DW_ATE_unsigned_8") }), nowhere(ErrorCode::BadForm) },
+        { "u8 as an address",
+          join({ local(5), convert("DW_ATE_unsigned_8") }),
+          nowhere({ Reason::Uncertain }) },
     });
+}
+
+TEST_CASE("DwarfExpression.registersOfAMachine", "[dwarf]")
+{
+    // As a program for x86-64 has them, made up by hand.
+    auto const units = Units {};
+    auto target = FakeTarget {};
+    target.setRegister(0, 0x1234, 8);
+    target.setRegister(5, 0xffff'ffff'ffff'fff8, 8);
+    target.setRegister(6, 0x7000, 8); // the frame pointer
+    target.setRegister(31, 0x31, 4);
+    target.setRegister(300, 7, 16);
+    target.setCallFrame(0x7100);
+    auto const at = [&](Bytes const& expression,
+                        std::optional<Location> const& frameBase = std::nullopt,
+                        uint64_t size = 0,
+                        uint8_t addressSize = 8) {
+        return evaluate(expression.view(),
+                        units.unitOf(addressSize),
+                        frameBase,
+                        target,
+                        std::nullopt,
+                        VariableSize { size });
+    };
+    auto const reg = [](uint8_t number) {
+        return Bytes {}.u8(std::to_underlying(Op::Reg0) + number);
+    };
+    auto const breg = [](uint8_t number, int64_t offset) {
+        return Bytes {}.u8(std::to_underlying(Op::Breg0) + number).sleb(offset);
+    };
+    auto const missing = nowhere({ Reason::NotReadable });
+
+    // The variable is the register.
+    CHECK(at(reg(0)) == whole(InRegister { 0 }));
+    CHECK(at(reg(31)) == whole(InRegister { 31 }));
+    CHECK(at(op(Op::Regx).uleb(300)) == whole(InRegister { 300 }));
+    CHECK(at(reg(1)) == missing);
+    CHECK(at(join({ reg(0), lit(1) })) == nowhere({ Reason::Malformed }));
+    CHECK(at(join({ reg(0), piece(4), reg(31), piece(8) }))
+          == Location { { Piece { .where = InRegister { 0 }, .bitSize = 32 },
+                          Piece { .where = InRegister { 31 }, .bitSize = 32 },
+                          Piece { .where = Unavailable { Reason::Uncertain }, .bitSize = 32 } } });
+
+    // The register holds an address, or a number to compute with.
+    CHECK(at(breg(6, -16)) == whole(InMemory { 0x6ff0 }));
+    CHECK(at(op(Op::Bregx).uleb(6).sleb(16)) == whole(InMemory { 0x7010 }));
+    CHECK(at(breg(5, 16)) == nowhere(OutsideMemory));
+    CHECK(at(value({ breg(5, 16) })) == whole(constant(8, 8)));
+    CHECK(at(value({ breg(0, 0) })) == whole(constant(0x1234, 8)));
+    CHECK(at(value({ breg(31, -0x32) })) == whole(constant(0xffff'ffff, 4)));
+    CHECK(at(breg(1, 0)) == missing);
+    CHECK(at(op(Op::Bregx).uleb(300).sleb(0)) == nowhere({ Reason::Unsupported }));
+    // An address of 8 bytes does not lie in a register of 4.
+    CHECK(at(breg(31, 0)) == nowhere({ Reason::Uncertain }));
+    // An int in it is not told from a long.
+    auto const shifted = value({ breg(5, 0), lit(1), op(Op::Shr) });
+    CHECK(at(shifted) == nowhere({ Reason::Uncertain }));
+    CHECK(at(shifted, std::nullopt, 8) == whole(constant(0x7fff'ffff'ffff'fffc, 8)));
+
+    // Frame bases: a register, and the canonical frame address.
+    auto const local = op(Op::Fbreg).sleb(-8);
+    CHECK(at(local, at(reg(6))) == whole(InMemory { 0x6ff8 }));
+    CHECK(at(local, at(op(Op::CallFrameCfa))) == whole(InMemory { 0x70f8 }));
+    CHECK(at(local, at(reg(1))) == missing);
+    CHECK(at(local, at(op(Op::Regx).uleb(300))) == nowhere({ Reason::Unsupported }));
+    target.setCallFrame(0x1'0000'0000);
+    CHECK(at(op(Op::CallFrameCfa), std::nullopt, 0, 4) == nowhere(OutsideMemory));
+    // A program of WebAssembly has none of these.
+    CHECK(run(reg(0)) == missing);
+    CHECK(run(breg(0, 0)) == missing);
+    CHECK(run(op(Op::CallFrameCfa)) == missing);
+}
+
+TEST_CASE("DwarfExpression.typeIsReadOnce", "[dwarf]")
+{
+    // The name of a type may be as long as the section, and an expression may name it at each of its steps.
+    constexpr auto Length = 1'000'000U;
+    auto builder = SectionBuilder {};
+    builder.abbreviation(1, Tag::CompileUnit, HasChildren::Yes);
+    builder.abbreviation(2,
+                         Tag::BaseType,
+                         HasChildren::No,
+                         { { .name = At::Name, .form = Form::String },
+                           { .name = At::Encoding, .form = Form::Data1 },
+                           { .name = At::ByteSize, .form = Form::Data1 } });
+    builder.unit();
+    builder.entry(1);
+    auto const name = std::string(Length, 'x');
+    auto const type =
+        builder.entry(2, Bytes {}.string(name).u8(std::to_underlying(Encoding::Unsigned)).u8(4));
+    auto others = std::vector<uint32_t> {};
+    for ([[maybe_unused]] auto const each: std::views::iota(0, 17))
+        others.push_back(
+            builder.entry(2, Bytes {}.string("int").u8(std::to_underlying(Encoding::Signed)).u8(4)));
+    builder.endChildren();
+    auto const info = DebugInfo::of(builder.sections());
+    REQUIRE(info.has_value());
+    auto const& unit = info->units().front();
+    auto target = FakeTarget {};
+    auto const at = [&](Bytes const& expression) {
+        return evaluate(expression.view(), unit, std::nullopt, target);
+    };
+    auto const convert = [](uint32_t offset) {
+        return op(Op::Convert).uleb(offset);
+    };
+
+    auto const once = convert(type);
+    auto const back = op(Op::Skip).u16(static_cast<uint16_t>(-3 - static_cast<int>(once.size())));
+    auto const before = info->counters()[SectionId::Info];
+    CHECK(at(join({ lit(1), once, back })) == nowhere({ Reason::LimitReached }));
+    CHECK(info->counters()[SectionId::Info] - before <= 3 * uint64_t { Length });
+
+    // No program has so many types of integers.
+    auto many = lit(1);
+    for (auto const offset: others | std::views::take(16))
+        many.append(convert(offset));
+    CHECK(at(value({ many })) == whole(constant(1, 4)));
+    CHECK(at(value({ many, convert(others.back()) })) == nowhere({ Reason::LimitReached }));
+}
+
+TEST_CASE("DwarfExpression.reasonsHaveWords", "[dwarf]")
+{
+    CHECK(messageOf(Reason::OptimizedAway) == "optimized away");
+    CHECK(messageOf(LastReason) == ReasonTable.back().message);
 }
 
 TEST_CASE("DwarfExpression.whatIsNotSupportedIsUnavailable", "[dwarf]")
 {
     // Each has a piece behind it, which is found all the same.
     auto const known = std::vector<std::pair<std::string_view, Bytes>> {
-        { "reg0", op(Op::Reg0) },
-        { "reg31", op(Op::Reg31) },
-        { "breg0", op(Op::Breg0).sleb(-300) },
-        { "regx", op(Op::Regx).uleb(300) },
-        { "bregx", op(Op::Bregx).uleb(300).sleb(-300) },
         { "xderef", op(Op::Xderef) },
         { "xderef_size", op(Op::XderefSize).u8(1) },
         { "push_object_address", op(Op::PushObjectAddress) },
@@ -901,7 +1081,6 @@ TEST_CASE("DwarfExpression.whatIsNotSupportedIsUnavailable", "[dwarf]")
         { "call4", op(Op::Call4).u32(1) },
         { "call_ref", op(Op::CallRef).u32(1) },
         { "form_tls_address", op(Op::FormTlsAddress) },
-        { "call_frame_cfa", op(Op::CallFrameCfa) },
         { "implicit_pointer", op(Op::ImplicitPointer).u32(1).sleb(-300) },
         { "entry_value", op(Op::EntryValue).uleb(3).append(local(1)) },
         { "const_type", op(Op::ConstType).uleb(300).u8(2).u16(1) },
@@ -918,16 +1097,16 @@ TEST_CASE("DwarfExpression.whatIsNotSupportedIsUnavailable", "[dwarf]")
     for (auto const& [name, expression]: known)
     {
         INFO(name);
-        CHECK(run(expression) == nowhere(ErrorCode::UnsupportedForm));
+        CHECK(run(expression) == nowhere({ Reason::Unsupported }));
         CHECK(run(join({ expression, piece(1), value({ lit(1) }), piece(1) }))
-              == Location { { Piece { .where = Unavailable { ErrorCode::UnsupportedForm }, .bitSize = 8 },
+              == Location { { Piece { .where = Unavailable { Reason::Unsupported }, .bitSize = 8 },
                               Piece { .where = constant(1, 8), .bitSize = 8 } } });
     }
     for (auto const code: { 0x00, 0x01, 0x02, 0x04, 0x05, 0x07, 0xaa, 0xdf, 0xe1, 0xe9, 0xee, 0xf4, 0xff })
     {
         INFO("operator " << code);
         CHECK(run(join({ lit(1), Bytes {}.u8(static_cast<uint8_t>(code)), lit(1), op(Op::StackValue) }))
-              == nowhere(ErrorCode::UnsupportedForm));
+              == nowhere({ Reason::Unsupported }));
     }
 }
 
@@ -951,7 +1130,7 @@ TEST_CASE("DwarfExpression.operandsThatAreCutOffAreUnavailable", "[dwarf]")
         {
             auto part = whole;
             part.truncate(size);
-            CHECK(run(part) == nowhere(ErrorCode::Truncated));
+            CHECK(run(part) == nowhere({ Reason::Malformed }));
         }
     }
 }
@@ -965,8 +1144,8 @@ TEST_CASE("DwarfExpression.unitThatCannotBeReadHasNoLocations", "[dwarf]")
     auto const info = DebugInfo::of(builder.sections());
     REQUIRE(info.has_value());
     auto target = FakeTarget {};
-    CHECK(evaluate(lit(1).view(), info->units().front(), std::nullopt, target, Limits {})
-          == nowhere(ErrorCode::UnsupportedUnit));
+    CHECK(evaluate(lit(1).view(), info->units().front(), std::nullopt, target)
+          == nowhere({ Reason::Unsupported }));
 }
 
 TEST_CASE("DwarfExpression.anyBytesGiveALocation", "[dwarf]")
@@ -993,7 +1172,7 @@ TEST_CASE("DwarfExpression.anyBytesGiveALocation", "[dwarf]")
             bytes.u8(random() % 3U == 0 ? number % 8U : number);
         }
         auto const& unit = units.unitOf(random() % 2U == 0 ? 4 : 8);
-        auto const location = evaluate(bytes.view(), unit, inLocal0(), target, Limits {}, random() % 64U);
+        auto const location = evaluate(bytes.view(), unit, inLocal0(), target, random() % 64U);
         auto const isWhole = location.pieces.size() == 1 && location.pieces.front().bitSize == 0;
         auto const isSound = std::ranges::all_of(location.pieces, [&](Piece const& piece) {
             auto const* const constant = std::get_if<Constant>(&piece.where);
@@ -1025,7 +1204,7 @@ TEST_CASE("DwarfExpression.whatIsMeantWiderIsNeverComputedNarrow", "[dwarf]")
     auto const is = [](uint64_t bits) {
         return whole(constant(bits, 8));
     };
-    auto const unknown = nowhere(ErrorCode::BadForm);
+    auto const unknown = nowhere({ Reason::Uncertain });
     struct Case
     {
         std::string_view source;
@@ -1089,12 +1268,9 @@ TEST_CASE("DwarfExpression.whatIsMeantWiderIsNeverComputedNarrow", "[dwarf]")
                 INFO(each.source << ", version " << version << ", addresses of " << int { addressSize });
                 auto target = FakeTarget {};
                 target.set(WasmSpace::Local, 0, each.local, 4);
-                CHECK(evaluate(each.expression.view(),
-                               units.unitOf(addressSize, version),
-                               std::nullopt,
-                               target,
-                               Limits {})
-                      == each.expected);
+                CHECK(
+                    evaluate(each.expression.view(), units.unitOf(addressSize, version), std::nullopt, target)
+                    == each.expected);
             }
 }
 
@@ -1108,15 +1284,10 @@ TEST_CASE("DwarfExpression.sizeOfTheVariableTellsItsWidth", "[dwarf]")
     auto const as = [&](Bytes const& expression, uint64_t size) {
         auto target = FakeTarget {};
         target.set(WasmSpace::Local, 0, Number, 8);
-        return evaluate(expression.view(),
-                        units.unitOf(4, 4),
-                        std::nullopt,
-                        target,
-                        Limits {},
-                        std::nullopt,
-                        VariableSize { size });
+        return evaluate(
+            expression.view(), units.unitOf(4, 4), std::nullopt, target, std::nullopt, VariableSize { size });
     };
-    auto const unknown = nowhere(ErrorCode::BadForm);
+    auto const unknown = nowhere({ Reason::Uncertain });
     CHECK(as(value({ quotient }), 8) == whole(constant(Quotient, 8)));
     CHECK(as(value({ quotient, lit(1), op(Op::Plus) }), 8) == whole(constant(Quotient + 1, 8)));
     CHECK(as(value({ quotient }), 4) == unknown);
@@ -1125,12 +1296,12 @@ TEST_CASE("DwarfExpression.sizeOfTheVariableTellsItsWidth", "[dwarf]")
     CHECK(as(join({ value({ quotient }), piece(8) }), 16)
           == Location { { Piece { .where = constant(Quotient, 8), .bitSize = 64 } } });
     CHECK(as(join({ value({ quotient }), piece(4) }), 8)
-          == Location { { Piece { .where = Unavailable { ErrorCode::BadForm }, .bitSize = 32 } } });
+          == Location { { Piece { .where = Unavailable { Reason::Uncertain }, .bitSize = 32 } } });
     // One that begins further in gives no value that depends on the width, but any other.
     auto const bitsFrom8 = op(Op::BitPiece).uleb(56).uleb(8);
     CHECK(as(join({ value({ quotient }), bitsFrom8 }), 8)
           == Location {
-              { Piece { .where = Unavailable { ErrorCode::BadForm }, .bitSize = 56, .bitOffset = 8 } } });
+              { Piece { .where = Unavailable { Reason::Uncertain }, .bitSize = 56, .bitOffset = 8 } } });
     CHECK(as(join({ value({ local(0), lit(1), op(Op::Plus) }), bitsFrom8 }), 8)
           == Location { { Piece { .where = constant(Number + 1, 8), .bitSize = 56, .bitOffset = 8 } } });
     // The bits of so large a size do not fit 64 bits: they would be those of 4 bytes.
@@ -1145,7 +1316,7 @@ TEST_CASE("DwarfExpression.sizeOfTheVariableTellsItsWidth", "[dwarf]")
     auto target = FakeTarget {};
     target.set(WasmSpace::Local, 0, 0x1'0000'0005, 8);
     auto const third = join({ local(0), lit(3), op(Op::Div) });
-    CHECK(evaluate(third.view(), units.unitOf(4, 4), std::nullopt, target, Limits {}) == unknown);
+    CHECK(evaluate(third.view(), units.unitOf(4, 4), std::nullopt, target) == unknown);
 }
 
 TEST_CASE("DwarfExpression.shortsAreComputedAsSuch", "[dwarf]")
@@ -1158,7 +1329,6 @@ TEST_CASE("DwarfExpression.shortsAreComputedAsSuch", "[dwarf]")
                         units.unitOf(4, version),
                         std::nullopt,
                         target,
-                        Limits {},
                         std::nullopt,
                         VariableSize { size });
     };
@@ -1176,7 +1346,7 @@ TEST_CASE("DwarfExpression.shortsAreComputedAsSuch", "[dwarf]")
                       op(Op::Shl),
                       op(Op::Or) });
     };
-    auto const unknown = nowhere(ErrorCode::BadForm);
+    auto const unknown = nowhere({ Reason::Uncertain });
 
     // The pinned clang writes this of `int16_t r; r >>= 1; int i = r;` in a loop, with 0xfffe on the stack.
     auto const halved = join({ local(0), lit(1), op(Op::Shra) });
@@ -1245,16 +1415,13 @@ TEST_CASE("DwarfExpression.comparisonsMayBeNarrower", "[dwarf]")
     auto const compare = [&](uint32_t number, Bytes const& with, Op which, uint16_t version) {
         auto target = FakeTarget {};
         target.set(WasmSpace::Local, 0, number, 4);
-        return evaluate(value({ local(0), with, op(which) }).view(),
-                        units.unitOf(4, version),
-                        std::nullopt,
-                        target,
-                        Limits {});
+        return evaluate(
+            value({ local(0), with, op(which) }).view(), units.unitOf(4, version), std::nullopt, target);
     };
-    CHECK(compare(0x1'0000, lit(0), Op::Ne, 4) == nowhere(ErrorCode::BadForm));
-    CHECK(compare(0x100, lit(0), Op::Ne, 4) == nowhere(ErrorCode::BadForm));
+    CHECK(compare(0x1'0000, lit(0), Op::Ne, 4) == nowhere({ Reason::Uncertain }));
+    CHECK(compare(0x100, lit(0), Op::Ne, 4) == nowhere({ Reason::Uncertain }));
     CHECK(compare(0x101, lit(0), Op::Ne, 4) == whole(constant(1, 8)));
-    CHECK(compare(0x1'0000, lit(0), Op::Ne, 5) == nowhere(ErrorCode::BadForm));
+    CHECK(compare(0x1'0000, lit(0), Op::Ne, 5) == nowhere({ Reason::Uncertain }));
     // One byte does not hold 1000, nor do two 100000.
     CHECK(compare(1000, constu(1000), Op::Ge, 4) == whole(constant(1, 8)));
     CHECK(compare(0x1'0000, constu(100'000), Op::Lt, 4) == whole(constant(1, 8)));
@@ -1283,11 +1450,11 @@ TEST_CASE("DwarfExpression.aTypesSignIsNotTheOperators", "[dwarf]")
         { "_Bool small = (unsigned long long)(long long)i < 100ULL",
           0xffff'ffff,
           value({ isSigned, constu(100), op(Op::Lt), toBool }),
-          nowhere(ErrorCode::BadForm) },
+          nowhere({ Reason::Uncertain }) },
         { "_Bool b = (unsigned long long)(long long)i > 5ULL",
           0xffff'ffff,
           value({ isSigned, lit(5), op(Op::Gt), toBool }),
-          nowhere(ErrorCode::BadForm) },
+          nowhere({ Reason::Uncertain }) },
         { "long long q = (long long)u / -3",
           6,
           value({ isUnsigned, minus3, op(Op::Div) }),
@@ -1295,7 +1462,7 @@ TEST_CASE("DwarfExpression.aTypesSignIsNotTheOperators", "[dwarf]")
         { "long long r = (long long)u % -3",
           7,
           value({ isUnsigned, minus3, op(Op::Mod) }),
-          nowhere(ErrorCode::BadForm) },
+          nowhere({ Reason::Uncertain }) },
         { "_Bool small = (unsigned long long)(long long)i < 100ULL, for 7",
           7,
           value({ isSigned, constu(100), op(Op::Lt), toBool }),
@@ -1307,7 +1474,7 @@ TEST_CASE("DwarfExpression.aTypesSignIsNotTheOperators", "[dwarf]")
             INFO(each.source);
             auto target = FakeTarget {};
             target.set(WasmSpace::Local, 0, each.local, 4);
-            CHECK(evaluate(each.expression.view(), units.unitOf(addressSize), std::nullopt, target, Limits {})
+            CHECK(evaluate(each.expression.view(), units.unitOf(addressSize), std::nullopt, target)
                   == each.expected);
         }
 }
@@ -1605,13 +1772,8 @@ TEST_CASE("DwarfExpression.whatClangWritesGivesTheProgramsValueOrNothing", "[dwa
             auto const text = program.text();
             // Every other time as a caller who does not know the size of the variable.
             auto const variable = VariableSize { number % 2 == 0 ? program.size() : uint64_t { 0 } };
-            auto const location = evaluate(text.view(),
-                                           units.unitOf(addressSize, version),
-                                           std::nullopt,
-                                           target,
-                                           Limits {},
-                                           {},
-                                           variable);
+            auto const location =
+                evaluate(text.view(), units.unitOf(addressSize, version), std::nullopt, target, {}, variable);
             REQUIRE(location.pieces.size() == 1);
             auto const& where = location.pieces.front().where;
             CHECK_FALSE(std::holds_alternative<InMemory>(where));

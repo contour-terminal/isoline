@@ -8,7 +8,7 @@
 #include <optional>
 
 #include <isoline/dwarf/Constants.hpp>
-#include <isoline/dwarf/Error.hpp>
+#include <isoline/dwarf/Unavailable.hpp>
 
 namespace isoline::dwarf::detail
 {
@@ -19,7 +19,7 @@ namespace
     /// The smaller of the two widths the numbers of a program have, unless a type says otherwise.
     constexpr auto NarrowWidth = uint8_t { 32 };
 
-    using BitsResult = std::expected<uint64_t, ErrorCode>;
+    using BitsResult = std::expected<uint64_t, Unavailable>;
 
     /// How the operands of an operator are read.
     enum class Reading : uint8_t
@@ -53,7 +53,7 @@ namespace
     [[nodiscard]] BitsResult divide(Op op, uint64_t left, uint64_t right, uint8_t width, Reading reading)
     {
         if (right == 0)
-            return std::unexpected { ErrorCode::LimitReached };
+            return std::unexpected { Unavailable { Reason::Uncertain } };
         auto const isQuotient = op == Op::Div;
         if (reading == Reading::Unsigned)
             return isQuotient ? left / right : left % right;
@@ -151,7 +151,7 @@ namespace
         // tell: it is that of the last cast.
         if (op == Op::Div || result == as(Reading::Unsigned))
             return result;
-        return std::unexpected { ErrorCode::BadForm };
+        return std::unexpected { Unavailable { Reason::Uncertain } };
     }
 
     /// Whether a number of @p width can be computed with together with @p number: any but a literal that is
@@ -299,7 +299,7 @@ NumberResult compute(Op op, Number const& left, Number const& right)
 {
     auto const common = commonOf(left, right);
     if (!common.has_value() || (op == Op::Mul && isFailedExtension(left, right)))
-        return std::unexpected { ErrorCode::BadForm };
+        return std::unexpected { Unavailable { Reason::Uncertain } };
     auto kind = kindOf(left.kind, right.kind);
     // What is computed is no literal any more, since it may have overflowed; but ~0 is written like this.
     if (kind == NumberKind::Literal && op != Op::Not)
@@ -308,7 +308,7 @@ NumberResult compute(Op op, Number const& left, Number const& right)
     if (operation.width == NarrowWidth && !isPossible(op, left, right, NarrowWidth))
         operation.extent = Extent::Lost;
     if (readsAllBits(op) && (operation.extent == Extent::Unstated || operation.extent == Extent::Lost))
-        return std::unexpected { ErrorCode::BadForm };
+        return std::unexpected { Unavailable { Reason::Uncertain } };
     auto const bits = computeIn(op, left.bits, right.bits, operation.width);
     if (!bits.has_value())
         return std::unexpected { bits.error() };
@@ -323,9 +323,9 @@ NumberResult compute(Op op, Number const& left, Number const& right)
         std::max(needed > told ? needed : uint8_t { 0 }, leastWidthOf(operation, left, right, *bits));
     // Behind a comparison or an extension nothing tells any more how wide the numbers were.
     if (leastWidth != 0 && (isComparison(op) || isMasked || isJoined))
-        return std::unexpected { ErrorCode::BadForm };
+        return std::unexpected { Unavailable { Reason::Uncertain } };
     if (isJoined && isNegatedBit(left, right))
-        return std::unexpected { ErrorCode::BadForm };
+        return std::unexpected { Unavailable { Reason::Uncertain } };
     if (isComparison(op))
         return numberOf(*bits, MaxNumberWidth, NumberKind::Plain, Extent::Either);
 
@@ -359,7 +359,7 @@ NumberResult convert(Number const& number, uint8_t width, NumberKind kind)
     // clang converts from the type the number has. What it takes for one bit is 0 or 1; where there is more,
     // it has made one bit of a larger variable, and the expression is wrong.
     if (number.extent == Extent::Lost || number.leastWidth > width || (width == 1 && number.bits > 1))
-        return std::unexpected { ErrorCode::BadForm };
+        return std::unexpected { Unavailable { Reason::Uncertain } };
     if (width <= number.width)
         return numberOf(number.bits, width, kind);
     switch (number.kind)
@@ -368,9 +368,9 @@ NumberResult convert(Number const& number, uint8_t width, NumberKind kind)
         case NumberKind::Signed:
             // As isNegatedBit() tells of version 4.
             if (number.width == 1 && number.bits == 1)
-                return std::unexpected { ErrorCode::BadForm };
+                return std::unexpected { Unavailable { Reason::Uncertain } };
             return numberOf(signExtended(number), width, kind);
-        default: return std::unexpected { ErrorCode::BadForm };
+        default: return std::unexpected { Unavailable { Reason::Uncertain } };
     }
 }
 

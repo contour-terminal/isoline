@@ -23,7 +23,10 @@ enum class OperatorKind : uint8_t
     PushAddress,      ///< Its operand, an address.
     PushAddressIndex, ///< The address whose number is its operand.
     PushFrameOffset,  ///< The frame base and its operand.
-    PushWasm,         ///< The content of a Wasm local, global or operand.
+    PushCallFrameAddress,
+    NameRegister, ///< The variable is in a register.
+    PushRegister, ///< The content of a register, and an operand.
+    PushWasm,     ///< The content of a Wasm local, global or operand.
     Duplicate,
     Drop,
     Over,
