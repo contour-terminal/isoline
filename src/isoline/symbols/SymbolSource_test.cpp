@@ -223,6 +223,7 @@ TEST_CASE("SymbolSource.aSourceThatKnowsNoMoreFindsNamesInItsScopes")
     auto guest = isoline::symbols::testing::FakeGuest {};
     auto source = Plain {};
     CHECK_FALSE(source.lookup({}, "3", guest).value.has_value());
+    CHECK(source.addressBits() == 32);
     source.scopesOfFrames = { scope(5, WalkEnd::Complete), scope(9, WalkEnd::Complete) };
     CHECK(source.lookup({}, "3", guest).value.value().name() == "3");
     CHECK(source.lookup({}, "8", guest).value.value().name() == "8");

@@ -255,3 +255,15 @@ TEST_CASE("LiveNames.ofFormattedValues")
         CHECK(shown(find("globalShortString")) == R"("hello")");
     });
 }
+
+TEST_CASE("LiveNames.anAddressIsAsWideAsTheModulesMemoryHasIt")
+{
+    CHECK(LiveGuest { "scalars-o0-v4" }.symbols().addressBits() == 32);
+    CHECK(LiveGuest { "scalars-o0-v4-m64" }.symbols().addressBits() == 64);
+    stopAt("scalars-o0-v4-m64", "scalars.c", "// stop: pointers", [](Find const& find) {
+        auto const target = valueOf(find("target"));
+        CHECK(numberOf(find("pointer")) == AnyNumber { Address { target.address().value() } });
+        CHECK(numberOf(find("target")) == AnyNumber { 7 });
+        CHECK(valueOf(find("pointer")).element(0).value().text() == "7");
+    });
+}
