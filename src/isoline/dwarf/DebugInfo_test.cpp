@@ -1658,7 +1658,10 @@ TEST_CASE("DwarfIndexes.headersThatLie", "[dwarf]")
                 case SectionId::Addr: return unit.addressAt(0);
                 case SectionId::RngLists: return unit.rangeListAt(0);
                 case SectionId::LocLists: return unit.locationListAt(0);
-                default: return unit.stringAt(0).transform(&std::string_view::size);
+                // uint64_t, not size_t: they differ on libc++ (unsigned long long against unsigned long).
+                default:
+                    return unit.stringAt(0).transform(
+                        [](std::string_view text) -> uint64_t { return text.size(); });
             }
         }();
         if (row.element.has_value())
