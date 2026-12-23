@@ -235,6 +235,14 @@ class RecordingHook final: public runtime::IDebugHook
         return _answer ? _answer(invocation) : DebugVerdict::Continue;
     }
 
+    void onTrap(IDebuggedInvocation& invocation, Trap const& trap) noexcept override
+    {
+        balanced = balanced && !running.empty() && running.back() == &invocation;
+        traps.push_back(trap.code);
+        if (atTrap)
+            atTrap();
+    }
+
     /// Asks for no stop but the breakpoints' from now on.
     void stopAsking() noexcept { _attention.store(0, std::memory_order_relaxed); }
 
@@ -242,6 +250,8 @@ class RecordingHook final: public runtime::IDebugHook
     std::vector<uint32_t> depths;                  ///< The depth each stop was given.
     std::vector<IDebuggedInvocation*> running;     ///< The invocations entered and not left.
     uint32_t leftCount = 0;                        ///< The invocations left.
+    std::vector<TrapCode> traps;                   ///< The traps told of.
+    std::function<void()> atTrap;                  ///< What onTrap() does after recording, where set.
     bool balanced = true; ///< Whether every stop and leave named the newest invocation running.
 
   private:
@@ -918,9 +928,47 @@ TEST_CASE("Debugger.hookIsToldOfAnInvocationThatTraps")
     auto const trapped = guest.call(1, 0);
     REQUIRE_FALSE(trapped.has_value());
     CHECK(std::get<Trap>(trapped.error()).code == TrapCode::IntegerDivideByZero);
+    CHECK(hook.traps == std::vector { TrapCode::IntegerDivideByZero });
     CHECK(hook.leftCount == 1);
     CHECK(hook.running.empty());
     CHECK(hook.balanced);
+}
+
+TEST_CASE("Debugger.aCollectionAtATrapKeepsTheLocalsAlone")
+{
+    // The table.set traps with an object among its operands, which it may have used: only the one in the
+    // local is kept.
+    auto hook = RecordingHook { 0, 0 };
+    auto guest = HookedGuest { R"((module (type $box (struct (field i32)))
+        (table 1 (ref null $box))
+        (func (param i32) (result i32) (local $kept (ref null $box))
+            (local.set $kept (struct.new $box (local.get 0)))
+            (table.set 0 (i32.const 1) (struct.new $box (i32.const 7)))
+            (struct.get $box 0 (local.get $kept)))))",
+                               eachDispatch(),
+                               hook };
+    // Where the next object goes, from the heap's start: how many bytes the objects before it take.
+    auto const taken = [&guest]() -> uint64_t {
+        auto& store = guest.store();
+        auto const next = store.allocateDefaultStruct(store.moduleInstance(guest.address()).types.at(0));
+        REQUIRE(next.has_value());
+        return next->address - store.heapWindow().start;
+    };
+    auto before = uint64_t { 0 };
+    auto after = uint64_t { 0 };
+    hook.atTrap = [&] {
+        before = taken();
+        CHECK(guest.store().collect(isoline::garbagecollection::CollectionCause::HostRequest).has_value());
+        after = taken();
+    };
+    auto const trapped = guest.call(0, 42);
+    REQUIRE_FALSE(trapped.has_value());
+    CHECK(std::get<Trap>(trapped.error()).code == TrapCode::OutOfBoundsTableAccess);
+    CHECK(hook.traps.size() == 1);
+    CHECK(after > 0);
+    CHECK(before == 2 * after);
+    // The store runs on.
+    CHECK(guest.store().collect(isoline::garbagecollection::CollectionCause::HostRequest).has_value());
 }
 
 TEST_CASE("Debugger.terminateEndsTheInvocation")
@@ -1047,6 +1095,16 @@ class PausedAtAStop
         return outcome;
     }
 
+    /// Has the hook complete the paused collection as it is told of the trap (REQUIRE: it is paused).
+    void completeAtTrap()
+    {
+        _hook.atTrap = [this] {
+            auto& store = _guest->store();
+            REQUIRE(store.isCollectionPaused());
+            CHECK(store.completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+        };
+    }
+
     /// The store.
     [[nodiscard]] runtime::Store& store() noexcept { return _guest->store(); }
 
@@ -1089,6 +1147,16 @@ TEST_CASE("Debugger.aStopEndsTheCallWhereItsCollectionPausesAgain")
     CHECK(guest.store().isCollectionPaused());
     // The frames are gone from the end of the roots, so the collection still completes.
     CHECK(guest.store().completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+    CHECK(guest.store().completedCollections() == 1);
+}
+
+TEST_CASE("Debugger.aTrapFindsACollectionPausedAndMayCompleteIt")
+{
+    // The frame that trapped still stands: the collection visits it again.
+    auto guest = PausedAtAStop { PausedAgainBySlice, DebugVerdict::Continue };
+    guest.completeAtTrap();
+    CHECK(isInterrupted(guest.call(0)));
+    CHECK_FALSE(guest.store().isCollectionPaused());
     CHECK(guest.store().completedCollections() == 1);
 }
 
