@@ -224,8 +224,10 @@ struct Outcome
         .engine = isoline::api::ExecutionEngine::Interpreter,
         .dispatch = dispatch } };
     auto allocator = isoline::api::HeapMemoryAllocator {};
-    auto const store =
-        isoline::api::Store::create(engine, allocator, isoline::api::StoreOptions { .limits = limits });
+    auto const store = isoline::api::Store::create(
+        engine,
+        allocator,
+        isoline::api::StoreOptions { .limits = limits, .stackFit = isoline::api::StackFit::FitToThisThread });
     REQUIRE(store.has_value());
     auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
     REQUIRE(bytes.has_value());
