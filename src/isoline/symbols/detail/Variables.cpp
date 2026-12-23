@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -24,6 +25,7 @@
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/Characters.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
 #include <isoline/symbols/detail/Entries.hpp>
 #include <isoline/symbols/detail/Names.hpp>
@@ -150,7 +152,6 @@ FrameVariables variablesOf(FrameView const& frame)
 
     auto result = FrameVariables {};
     auto locals = std::vector<Local> {};
-    auto described = std::vector<uint64_t> {}; // The entries of the origin that the copy names.
     auto const originOf = [](dwarf::Entry const& entry) -> std::optional<dwarf::Entry> {
         auto const attribute = entry.attribute(At::AbstractOrigin);
         if (!attribute.has_value() || !attribute->has_value())
@@ -158,15 +159,27 @@ FrameVariables variablesOf(FrameView const& frame)
         auto const origin = (*attribute)->asReference();
         return origin.has_value() ? std::optional { *origin } : std::nullopt;
     };
+    auto const functionOrigin = originOf(frame.scope);
+    // What the copy says of the variables of its origin, by their places there: also of those in blocks the
+    // frame does not stand in, which are not optimised out.
+    auto copies = std::map<uint64_t, dwarf::Entry> {};
+    auto outside =
+        std::optional<uint16_t> {}; // The depth of the block around the entry that it stands not in.
     visitBlocks(frame.scope, [&](dwarf::Entry const& entry) {
+        if (outside.has_value() && entry.depth() <= *outside)
+            outside.reset();
         auto const tag = entry.tag();
         if (tag == Tag::LexicalBlock)
-            return containsPc(entry, frame.pc);
+        {
+            if (!outside.has_value() && !containsPc(entry, frame.pc))
+                outside = entry.depth();
+            return !outside.has_value() || functionOrigin.has_value();
+        }
         if (tag != Tag::FormalParameter && tag != Tag::Variable)
             return false;
         if (auto const origin = originOf(entry))
-            described.push_back(origin->offset());
-        if (!isOfTheSource(entry))
+            copies.emplace(origin->offset(), entry);
+        if (outside.has_value() || !isOfTheSource(entry))
             return false;
         if (tag == Tag::FormalParameter)
             result.arguments.push_back(entry);
@@ -175,28 +188,23 @@ FrameVariables variablesOf(FrameView const& frame)
         return false;
     });
 
-    if (auto const origin = originOf(frame.scope))
+    if (functionOrigin.has_value())
     {
-        std::ranges::sort(described);
         // The arguments keep the order of the origin, whichever of them the copy has.
         auto arguments = std::vector<dwarf::Entry> {};
-        visitBlocks(*origin, [&](dwarf::Entry const& entry) {
-            auto const isArgument = entry.tag() == Tag::FormalParameter;
-            if ((!isArgument && entry.tag() != Tag::Variable) || !isOfTheSource(entry))
+        visitBlocks(*functionOrigin, [&](dwarf::Entry const& entry) {
+            auto const tag = entry.tag();
+            // The copy does not say of its blocks which ones of the origin they are, so a variable it leaves
+            // out may be of any.
+            if (tag == Tag::LexicalBlock)
+                return true;
+            if ((tag != Tag::FormalParameter && tag != Tag::Variable) || !isOfTheSource(entry))
                 return false;
-            auto const isMissing = !std::ranges::binary_search(described, entry.offset());
-            if (!isArgument && isMissing)
+            auto const copy = copies.find(entry.offset());
+            if (tag == Tag::FormalParameter)
+                arguments.push_back(copy != copies.end() ? copy->second : entry);
+            else if (copy == copies.end())
                 locals.push_back({ .depth = entry.depth(), .entry = entry });
-            if (!isArgument)
-                return false;
-            auto const copy = std::ranges::find_if(result.arguments, [&](dwarf::Entry const& argument) {
-                auto const named = originOf(argument);
-                return named.has_value() && named->offset() == entry.offset();
-            });
-            if (isMissing)
-                arguments.push_back(entry);
-            else if (copy != result.arguments.end())
-                arguments.push_back(*copy);
             return false;
         });
         if (arguments.size() >= result.arguments.size())
@@ -281,7 +289,7 @@ Place VariableReader::placeOf(dwarf::Entry const& variable, Type const& type)
 Value VariableReader::valueOf(dwarf::Entry const& variable)
 {
     auto const& types = _context->types;
-    auto name = _frame.has_value() ? std::string { nameOf(declarationOf(variable)) }
+    auto name = _frame.has_value() ? shownName(nameOf(declarationOf(variable)))
                                    : types.names().variableName(variable);
     auto const type = types.typeOf(variable);
     auto const location = variable.attribute(At::Location);
@@ -296,6 +304,7 @@ Value VariableReader::valueOf(dwarf::Entry const& variable)
 
 Children VariableReader::page(std::span<dwarf::Entry const> variables, uint64_t first, uint32_t count)
 {
+    _context->types.beginPage();
     return pageOf(variables.size(), first, count, [&](std::size_t index) {
         return std::optional { valueOf(variables[index]) };
     });
@@ -306,6 +315,7 @@ Children VariableReader::page(dwarf::Unit const& unit,
                               uint64_t first,
                               uint32_t count)
 {
+    _context->types.beginPage();
     return pageOf(places.size(), first, count, [&](std::size_t index) {
         auto const entry = unit.entryAt(places[index]);
         return entry.has_value() ? std::optional { valueOf(*entry) } : std::nullopt;

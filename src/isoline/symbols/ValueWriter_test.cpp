@@ -119,6 +119,15 @@ TEST_CASE("ValueWriter.scalars", "[symbols]")
         { single, "0.1", "0.1" },
         { single, "-0", "-0" },
         { single, "1e39", "" },
+        // Beside the middle of two floats, where the nearest double lies.
+        { single, "1.0000000596046447754", "1.0000001" },
+        { single, "10000000596046447754e-19", "1.0000001" },
+        { single, "1.000000059604644775390625", "1" },
+        { single, "-1.17549435e-38", "-1.1754944e-38" },
+        { single, "3.4028235677973366e+38", "3.4028235e+38" },
+        { single, "3.4028235677973367e+38", "" },
+        { single, "0e99999999999999999999", "0" },
+        { single, "1.5e-1000", "0" },
         { twice, "-2.5e-3", "-0.0025" },
         { twice, "12", "12" },
         { twice, "inf", "inf" },
@@ -167,6 +176,7 @@ TEST_CASE("ValueWriter.refused", "[symbols]")
     made.end();
     auto const array = made.array(integer, { 1 });
     auto const reference = made.leading(Tag::ReferenceType, integer);
+    auto const toFunction = made.leading(Tag::ReferenceType, made.add(Tag::SubroutineType, {}));
     auto const longer = made.base("long long", Encoding::Signed, 8);
     auto stopped = Stopped { made };
     auto& guest = stopped.guest;
@@ -196,6 +206,10 @@ TEST_CASE("ValueWriter.refused", "[symbols]")
     CHECK(guest.local(0) == 7);
     // Through a reference; a null one leads nowhere.
     CHECK(refusal(stopped.at(reference, 0x40)->write("1")) == NotWritable);
+    // A reference to a function refers to that one for good.
+    guest.put(0x60, 5, 4);
+    CHECK(refusal(stopped.at(toFunction, 0x60)->write("6")) == NotWritable);
+    CHECK(guest.get(0x60, 4) == 5);
     guest.put(0x40, 0x80, 4);
     CHECK_FALSE(refusal(stopped.at(reference, 0x40)->write("9")).has_value());
     CHECK(guest.get(0x80, 4) == 9);
@@ -212,9 +226,28 @@ TEST_CASE("ValueWriter.bitFields", "[symbols]")
              { named("small"), ofType(integer), number(At::BitSize, 7), number(At::DataBitOffset, 3) });
     made.add(Tag::Member,
              { named("large"), ofType(wide), number(At::BitSize, 61), number(At::DataBitOffset, 13) });
+    auto const color = made.begin(Tag::EnumerationType, { ofType(integer), number(At::ByteSize, 4) });
+    made.add(Tag::Enumerator, { named("Small"), number(At::ConstValue, 1) });
+    made.add(Tag::Enumerator, { named("Large"), number(At::ConstValue, 4) });
+    made.end();
+    auto const letter = made.base("char16_t", Encoding::UTF, 2);
+    made.add(Tag::Member,
+             { named("color"), ofType(color), number(At::BitSize, 2), number(At::DataBitOffset, 80) });
+    made.add(Tag::Member,
+             { named("letter"), ofType(letter), number(At::BitSize, 7), number(At::DataBitOffset, 82) });
     made.end();
     auto stopped = Stopped { made };
     auto& guest = stopped.guest;
+    std::ranges::fill(guest.memory, std::byte { 0xff });
+    // What the type has, but not so few bits of it.
+    auto const narrow = stopped.at(flags, 0x40);
+    CHECK_FALSE(refusal(narrow->member("color")->write("Small")).has_value());
+    CHECK(narrow->member("color")->text() == "Small");
+    CHECK(refusal(narrow->member("color")->write("Large")) == OutOfRange);
+    CHECK_FALSE(refusal(narrow->member("letter")->write("'A'")).has_value());
+    CHECK(refusal(narrow->member("letter")->write("'\u00e9'")) == OutOfRange);
+    CHECK(narrow->member("letter")->text() == "65 'A'");
+    CHECK(narrow->member("color")->text() == "Small");
     std::ranges::fill(guest.memory, std::byte { 0xff });
 
     auto const value = stopped.at(flags, 0x40);
@@ -265,6 +298,17 @@ TEST_CASE("ValueWriter.locals", "[symbols]")
     guest.setLocal(0, 5, 4);
     CHECK_FALSE(refusal(stopped.value(pair, wholeLocal(0))->member("first")->write("-1")).has_value());
     CHECK(guest.local(0) == 0xff);
+
+    // Two parts of one local.
+    guest.setLocal(2, 0x1111'2222'3333'4444, 8);
+    auto const swapped = stopped.value(
+        integer,
+        Place::of(
+            { .pieces = {
+                  { .where = dwarf::InWasm { dwarf::WasmSpace::Local, 2 }, .bitSize = 16, .bitOffset = 32 },
+                  { .where = dwarf::InWasm { dwarf::WasmSpace::Local, 2 }, .bitSize = 16 } } }));
+    CHECK_FALSE(refusal(swapped->write("0x0abc0def")).has_value());
+    CHECK(guest.local(2) == 0x1111'0def'3333'0abc);
 
     // In two pieces: both are changed, or none is.
     auto const inTwo = [](dwarf::Piece const& upper) {

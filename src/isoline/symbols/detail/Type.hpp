@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -9,6 +10,7 @@
 
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/symbols/detail/Names.hpp>
+#include <isoline/symbols/detail/RecentlyUsed.hpp>
 #include <isoline/symbols/detail/Wide.hpp>
 
 namespace isoline::symbols::detail
@@ -82,14 +84,18 @@ struct MemberList
 class Types
 {
   public:
-    /// The most entries of one type that are looked at.
+    /// The most entries that are looked at for the members and enumerators of a page of values, beside the
+    /// first FreeEntries of each type.
     static constexpr auto MostEntries = uint32_t { 1'000'000 };
+
+    /// How many entries of each type are looked at in any case.
+    static constexpr auto FreeEntries = uint32_t { 1024 };
 
     /// The most members, and the most enumerators, of one type.
     static constexpr auto MostMembers = uint32_t { 65'536 };
 
     /// @param names What gives the names, which must outlive this object.
-    explicit Types(Names& names) noexcept: _names { &names } {}
+    explicit Types(Names& names): _names { &names }, _walks { std::make_shared<Walks>() } {}
 
     /// Looks through a type.
     /// @param entry Its entry; nothing for `void`.
@@ -111,15 +117,20 @@ class Types
     /// @return The name.
     [[nodiscard]] std::string nameOf(Type const& type) const;
 
-    /// The entries of a Structure's children, in their order.
-    /// @param type The structure.
-    /// @return Them.
-    [[nodiscard]] static MemberList membersOf(Type const& type);
+    /// Begins a page of values, whose types share what may be looked at.
+    /// @param entries How many entries they may take together.
+    void beginPage(uint32_t entries = MostEntries) const noexcept { _walks->left = entries; }
 
-    /// The enumerators of an Enumeration, in their order.
+    /// The entries of a Structure's children, in their order. Those of the types asked for last are kept.
+    /// @param type The structure.
+    /// @return Them; cut short where the page has taken too many entries.
+    [[nodiscard]] std::shared_ptr<MemberList const> membersOf(Type const& type) const;
+
+    /// The enumerators of an Enumeration, in their order. Those of the types asked for last are kept.
     /// @param type The enumeration.
-    /// @return Them; none if there are more than MostMembers or if one cannot be read.
-    [[nodiscard]] static std::vector<Enumerator> enumeratorsOf(Type const& type);
+    /// @return Them, never null; none if there are more than MostMembers, if one cannot be read, or if the
+    ///         page has taken too many entries.
+    [[nodiscard]] std::shared_ptr<std::vector<Enumerator> const> enumeratorsOf(Type const& type) const;
 
     /// What names the types.
     /// @return The object given to the constructor.
@@ -135,7 +146,19 @@ class Types
     static void lookAtArray(Type& type, uint32_t depth);
     static void lookAtMemberPointer(Type& type, uint32_t depth);
 
+    /// What walks over the entries of types found, shared by the copies of this object.
+    struct Walks
+    {
+        uint32_t left = MostEntries;                       ///< What the page may still take.
+        RecentlyUsed<MemberList> members;                  ///< By the place of the type.
+        RecentlyUsed<std::vector<Enumerator>> enumerators; ///< By the place of the type.
+    };
+
+    /// What the lists of either kind may take that are kept, in bytes.
+    static constexpr auto KeptLists = uint64_t { 4 } << 20U;
+
     Names* _names;
+    std::shared_ptr<Walks> _walks; ///< Never null.
 };
 
 } // namespace isoline::symbols::detail

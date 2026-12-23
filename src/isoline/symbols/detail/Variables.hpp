@@ -79,8 +79,8 @@ struct FrameVariables
 };
 
 /// Finds the variables of a frame. Those of blocks it does not stand in are left out, and so are those the
-/// compiler made for itself. One of an inlined function that the copy says nothing about is there too: it
-/// was optimised out.
+/// compiler made for itself. One of an inlined function that the copy says nothing about is there too,
+/// whichever block of the function it is in: it was optimised out.
 /// @param frame The frame.
 /// @return Them; those found so far if one cannot be read.
 [[nodiscard]] FrameVariables variablesOf(FrameView const& frame);

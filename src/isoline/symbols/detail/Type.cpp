@@ -107,6 +107,95 @@ namespace
         return std::nullopt;
     }
 
+    /// Counts the entries of one type: the first ones are free, the others are taken from what the page has.
+    class Walk
+    {
+      public:
+        /// @param left What the page has left, which the walk takes from.
+        explicit Walk(uint32_t& left) noexcept: _left { &left } {}
+
+        /// Whether one more entry may be looked at.
+        [[nodiscard]] bool step() noexcept
+        {
+            if (_free > 0)
+                --_free;
+            else if (*_left > 0)
+                --*_left;
+            else
+                _isSpent = true;
+            return !_isSpent;
+        }
+
+        /// Whether a step was refused.
+        [[nodiscard]] bool isSpent() const noexcept { return _isSpent; }
+
+      private:
+        uint32_t* _left;
+        uint32_t _free = Types::FreeEntries;
+        bool _isSpent = false;
+    };
+
+    /// Whether an entry of a structure is one of its children, and not a type or a function in it.
+    [[nodiscard]] bool isMember(dwarf::Entry const& entry)
+    {
+        auto const tag = entry.tag();
+        // A static one that the compiler made for itself, such as clang's `__clang_vtable`, is no member that
+        // the source has. A pointer to the virtual functions is a part of the object, and stays.
+        auto const isStatic = tag == Tag::Variable || (tag == Tag::Member && hasFlag(entry, At::Declaration));
+        if (isStatic)
+            return !hasFlag(entry, At::Artificial);
+        return tag == Tag::Member || tag == Tag::Inheritance || tag == Tag::VariantPart;
+    }
+
+    [[nodiscard]] MemberList readMembers(dwarf::Entry const& structure, Walk& walk)
+    {
+        auto result = MemberList {};
+        // next() goes through what is below each member once, and ends where the structure does. The entry
+        // may have been met in a walk, whose next() goes on behind it.
+        auto const first = structure.unit().entryAt(structure.offset());
+        auto entry = first.and_then([](dwarf::Entry const& root) { return root.next(); });
+        while (entry.has_value() && walk.step())
+        {
+            if (!entry->has_value())
+                return result;
+            // The structure itself has depth 1.
+            if ((*entry)->depth() == 2 && isMember(**entry))
+            {
+                if (result.places.size() == Types::MostMembers)
+                    break;
+                result.places.push_back(static_cast<uint32_t>((*entry)->offset()));
+            }
+            entry = (*entry)->next();
+        }
+        result.extent = MemberList::Extent::Cut;
+        return result;
+    }
+
+    /// The enumerators of an enumeration of @p bits bits; nothing if these are too many, or cannot be read.
+    [[nodiscard]] std::optional<std::vector<Enumerator>> readEnumerators(dwarf::Entry const& enumeration,
+                                                                         uint32_t bits,
+                                                                         Walk& walk)
+    {
+        auto result = std::vector<Enumerator> {};
+        auto child = enumeration.firstChild();
+        while (child.has_value() && child->has_value())
+        {
+            if (!walk.step())
+                return std::nullopt;
+            if ((*child)->tag() == Tag::Enumerator)
+            {
+                auto const value = valueOf(**child);
+                if (!value.has_value() || result.size() == Types::MostMembers)
+                    return std::nullopt;
+                result.push_back({ .name = detail::nameOf(**child),
+                                   .value = value->lowest(bits),
+                                   .isNegative = value->testBit(Wide::Bits - 1) });
+            }
+            child = (*child)->nextSibling();
+        }
+        return child.has_value() ? std::optional { std::move(result) } : std::nullopt;
+    }
+
 } // namespace
 
 Type Types::of(std::optional<dwarf::Entry> const& entry) const
@@ -218,11 +307,17 @@ void Types::lookAtEnumeration(Type& type, uint32_t depth)
     type.kind = TypeKind::Enumeration;
     type.bits = static_cast<uint32_t>(8 * *type.bytes);
     type.signedness = underlying.signedness;
-    // Without an underlying type the enumerators tell: a negative one is written as such.
-    if (underlying.kind == TypeKind::Unknown || underlying.kind == TypeKind::Void)
-        if (std::ranges::any_of(enumeratorsOf(type),
-                                [&](Enumerator const& enumerator) { return enumerator.isNegative; }))
-            type.signedness = Signedness::Signed;
+    // Without an underlying type the enumerators tell: a negative one is written as such. No compiler leaves
+    // it out of a large enumeration, so few are looked at.
+    if (underlying.kind != TypeKind::Unknown && underlying.kind != TypeKind::Void)
+        return;
+    auto none = uint32_t { 0 };
+    auto walk = Walk { none };
+    auto const enumerators = readEnumerators(*type.actual, type.bits, walk);
+    if (!enumerators.has_value())
+        type.kind = TypeKind::Unknown;
+    else if (std::ranges::any_of(*enumerators, &Enumerator::isNegative))
+        type.signedness = Signedness::Signed;
 }
 
 void Types::lookAtArray(Type& type, uint32_t depth)
@@ -298,64 +393,34 @@ std::string Types::nameOf(Type const& type) const
                                : _names->arrayName(*type.actual, type.dimension);
 }
 
-MemberList Types::membersOf(Type const& type)
+std::shared_ptr<MemberList const> Types::membersOf(Type const& type) const
 {
-    auto result = MemberList {};
     if (!type.actual.has_value())
-        return result;
-    // next() goes through what is below each member once, and ends where the structure does.
-    // The entry may have been met in a walk, whose next() goes on behind it.
-    auto const first = type.actual->unit().entryAt(type.actual->offset());
-    auto entry = first.and_then([](dwarf::Entry const& structure) { return structure.next(); });
-    auto const isMember = [](dwarf::Entry const& each) {
-        auto const tag = each.tag();
-        // A static one that the compiler made for itself, such as clang's `__clang_vtable`, is no member that
-        // the source has. A pointer to the virtual functions is a part of the object, and stays.
-        auto const isStatic = tag == Tag::Variable || (tag == Tag::Member && hasFlag(each, At::Declaration));
-        if (isStatic)
-            return !hasFlag(each, At::Artificial);
-        return tag == Tag::Member || tag == Tag::Inheritance || tag == Tag::VariantPart;
-    };
-    for ([[maybe_unused]] auto const step: std::views::iota(0U, MostEntries))
-    {
-        if (!entry.has_value())
-            break;
-        if (!entry->has_value())
-            return result;
-        // The structure itself has depth 1.
-        if ((*entry)->depth() == 2 && isMember(**entry))
-        {
-            if (result.places.size() == MostMembers)
-                break;
-            result.places.push_back(static_cast<uint32_t>((*entry)->offset()));
-        }
-        entry = (*entry)->next();
-    }
-    result.extent = MemberList::Extent::Cut;
+        return std::make_shared<MemberList const>();
+    auto const key = static_cast<uint32_t>(type.actual->offset());
+    if (auto known = _walks->members.find(key))
+        return known;
+    auto walk = Walk { _walks->left };
+    auto result = std::make_shared<MemberList>(readMembers(*type.actual, walk));
+    // What this page had no room for, another may have.
+    if (!walk.isSpent())
+        _walks->members.keep(
+            key, result, sizeof(MemberList) + (result->places.capacity() * sizeof(uint32_t)), KeptLists);
     return result;
 }
 
-std::vector<Enumerator> Types::enumeratorsOf(Type const& type)
+std::shared_ptr<std::vector<Enumerator> const> Types::enumeratorsOf(Type const& type) const
 {
-    auto result = std::vector<Enumerator> {};
     if (type.kind != TypeKind::Enumeration)
-        return result;
-    auto child = type.actual->firstChild();
-    while (child.has_value() && child->has_value())
-    {
-        if ((*child)->tag() == Tag::Enumerator)
-        {
-            auto const value = valueOf(**child);
-            if (!value.has_value() || result.size() == MostMembers)
-                return {};
-            result.push_back({ .name = detail::nameOf(**child),
-                               .value = value->lowest(type.bits),
-                               .isNegative = value->testBit(Wide::Bits - 1) });
-        }
-        child = (*child)->nextSibling();
-    }
-    if (!child.has_value())
-        return {};
+        return std::make_shared<std::vector<Enumerator> const>();
+    auto const key = static_cast<uint32_t>(type.actual->offset());
+    if (auto known = _walks->enumerators.find(key))
+        return known;
+    auto walk = Walk { _walks->left };
+    auto result = std::make_shared<std::vector<Enumerator>>(
+        readEnumerators(*type.actual, type.bits, walk).value_or(std::vector<Enumerator> {}));
+    if (!walk.isSpent())
+        _walks->enumerators.keep(key, result, result->capacity() * sizeof(Enumerator), KeptLists);
     return result;
 }
 

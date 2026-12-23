@@ -152,6 +152,8 @@ TEST_CASE("Value.numbers", "[symbols]")
     CHECK(stopped.at(signed16, 0x80)->text() == "-1267650600228229401496703205376");
     stopped.guest.put(0x80, ~uint64_t { 0 }, 8);
     stopped.guest.put(0x88, ~uint64_t { 0 }, 8);
+    CHECK_FALSE(stopped.at(unsigned16, 0x80)->asSigned().has_value());
+    CHECK_FALSE(stopped.at(unsigned16, 0x80)->asUnsigned().has_value());
     CHECK(stopped.at(unsigned16, 0x80)->text() == "340282366920938463463374607431768211455");
 }
 
@@ -223,6 +225,13 @@ TEST_CASE("Value.enumerations", "[symbols]")
     // As C had it before the underlying type was written: the enumerators alone tell the sign.
     auto const old = enumeration({ number(At::ByteSize, 4) }, { { "Least", -2 } });
     auto const one = enumeration({ ofType(natural), number(At::ByteSize, 4) }, { { "Only", 1 } });
+    // Two single bits, and a value they do not make up: no flags.
+    auto const codes = enumeration({ ofType(natural), number(At::ByteSize, 4) },
+                                   { { "One", 1 }, { "Two", 2 }, { "Twelve", 12 } });
+    auto const broken =
+        enumeration({ ofType(natural), number(At::ByteSize, 4) }, { { "A\xff\xc3\n", 1 }, { "B\xff", 2 } });
+    auto const inTypeUnit =
+        made.add(Tag::EnumerationType, { number(At::ByteSize, 4), number(At::Signature, 1) });
     auto const declared = made.add(Tag::EnumerationType, { ofType(natural), flag(At::Declaration) });
     auto stopped = Stopped { made };
 
@@ -243,6 +252,11 @@ TEST_CASE("Value.enumerations", "[symbols]")
     CHECK(stopped.text(old, 0xffff'ffff) == "-1");
     CHECK(stopped.text(one, 1) == "Only");
     CHECK(stopped.text(one, 2) == "2");
+    CHECK(stopped.text(codes, 2) == "Two");
+    CHECK(stopped.text(codes, 3) == "3");
+    CHECK(stopped.text(broken, 1) == "A\\xff\\xc3\\x0a");
+    CHECK(stopped.text(broken, 3) == "A\\xff\\xc3\\x0a | B\\xff");
+    CHECK(stopped.text(inTypeUnit, 2) == "incomplete type");
     CHECK(stopped.text(declared, 2) == "incomplete type");
 }
 
@@ -291,6 +305,9 @@ TEST_CASE("Value.bitFields", "[symbols]")
         shown(Value { stopped.at(flags, 0x40) })
         == "{ low = 5, middle = -9, across = 715827882, set = true, wide = 2223857479997207056, beyond = not "
            "available }");
+    // A bit field has no address, not even at the start of a byte.
+    CHECK(stopped.at(flags, 0x40)->address() == 0x40U);
+    CHECK_FALSE(stopped.at(flags, 0x40)->member("low")->address().has_value());
     CHECK(shown(Value { stopped.at(older, 0x40) })
           == "{ low = 5, middle = -9, across = 715827882, beyond = not available }");
 }
@@ -814,6 +831,7 @@ TEST_CASE("Value.constants", "[symbols]")
     auto const natural = made.base("unsigned int", Encoding::Unsigned, 4);
     auto const wide = made.base("__int128", Encoding::Signed, 16);
     auto const real = made.base("double", Encoding::Float, 8);
+    auto const quad = made.base("long double", Encoding::Float, 16);
     auto const letter = made.base("char", Encoding::SignedChar, 1);
     using dwarf::Form;
     struct Row
@@ -840,6 +858,10 @@ TEST_CASE("Value.constants", "[symbols]")
         { real, Form::Udata, Bytes {}.uleb(std::bit_cast<uint64_t>(-2.5)), "-2.5" },
         { real, Form::Block1, Bytes {}.u8(8).u64(std::bit_cast<uint64_t>(0.5)), "0.5" },
         { real, Form::Block1, Bytes {}.u8(4).u32(0), "not available" },
+        { real, Form::Data4, Bytes {}.u32(0x3f80'0000), "not available" },
+        { quad, Form::Data8, Bytes {}.u64(1), "not available" },
+        { quad, Form::Udata, Bytes {}.uleb(1), "not available" },
+        { quad, Form::Data16, Bytes {}.u64(0).u64(0x3fff'8000'0000'0000), "1.5" },
         { letter, Form::Sdata, Bytes {}.sleb(-5), "-5 '\\xfb'" },
         { integer, Form::String, Bytes {}.string("text"), "not available" },
     };
@@ -919,4 +941,67 @@ TEST_CASE("Value.unusualDescriptions", "[symbols]")
     CHECK(Value { stopped.at(integer, 0x40) }.raw().text() == "65");
     CHECK(stopped.at(bounded, 0x200)->children(0, 9).values.at(1).text() == "9");
     CHECK(stopped.at(bounded, 0x200)->plainTypeName() == "int[2]");
+}
+
+TEST_CASE("Value.brokenNames", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const structure = made.begin(Tag::StructureType, { named("S\xff"), number(At::ByteSize, 4) });
+    made.member("m\xc3", integer, 0);
+    made.add(Tag::Variable, { named("s\xff"), ofType(integer), flag(At::Declaration) });
+    made.end();
+    auto stopped = Stopped { made };
+    CHECK(stopped.at(structure, 0x40)->typeName() == "S\\xff");
+    CHECK(shown(Value { stopped.at(structure, 0x40) }) == "{ m\\xc3 = 0, s\\xff = not available }");
+}
+
+TEST_CASE("Value.staticMemberOfComputedWidth", "[symbols]")
+{
+    // Before DWARF 5 the size of the variable alone tells that a quotient is one of 8 bytes.
+    auto made = Description { { .version = 4 } };
+    auto const wide = made.base("long long", Encoding::Signed, 8);
+    auto const structure = made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 1) });
+    auto const member = made.add(Tag::Member, { named("part"), ofType(wide), flag(At::Declaration) });
+    made.end();
+    made.add(Tag::Variable,
+             { refers(At::Specification, member), expression(At::Location, quotientOfLocal(0)) });
+    auto stopped = Stopped { made };
+    stopped.guest.setLocal(0, 600'000'000'000, 8);
+    CHECK(shown(Value { stopped.at(structure, 0x40) }) == "{ part = -200000000000 }");
+}
+
+TEST_CASE("Value.largeTypes", "[symbols]")
+{
+    // The types of a page share what they may read; one that is met again is not read again.
+    auto made = Description {};
+    auto const natural = made.base("unsigned int", Encoding::Unsigned, 4);
+    auto const enumeration = [&](uint32_t values) {
+        auto const entry = made.begin(Tag::EnumerationType, { ofType(natural), number(At::ByteSize, 4) });
+        for (auto const value: std::views::iota(0U, values))
+            made.add(Tag::Enumerator, { named("E"), number(At::ConstValue, value) });
+        made.end();
+        return entry;
+    };
+    // Asked for once, it is kept for the texts of all its values.
+    auto const large = enumeration(5'000);
+    auto const small = enumeration(1'000);
+    auto stopped = Stopped { made };
+    auto const& types = stopped.context->types;
+    auto const bytes = [&] {
+        return stopped.info.counters()[dwarf::SectionId::Info];
+    };
+    CHECK(types.enumeratorsOf(stopped.type(large))->size() == 5'000);
+    auto const before = bytes();
+    for ([[maybe_unused]] auto const step: std::views::iota(0, 100))
+        CHECK(stopped.text(large, 4'999) == "E");
+    CHECK(bytes() - before < 20'000);
+
+    // A page that spent its share still knows what small types are; a new one knows all again.
+    auto spent = detail::Types { stopped.names };
+    spent.beginPage(10);
+    CHECK(spent.enumeratorsOf(stopped.type(large))->empty());
+    CHECK(spent.enumeratorsOf(stopped.type(small))->size() == 1'000);
+    spent.beginPage();
+    CHECK(spent.enumeratorsOf(stopped.type(large))->size() == 5'000);
 }

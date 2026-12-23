@@ -149,7 +149,7 @@ class DwarfValue final: public ITypedValue
     Type _type;
     Place _place;
     std::optional<uint32_t> _bits;
-    std::optional<MemberList> _members; ///< So that a page does not walk what lies before it.
+    std::shared_ptr<MemberList const> _members; ///< So that a page does not walk what lies before it.
 };
 
 } // namespace isoline::symbols::detail

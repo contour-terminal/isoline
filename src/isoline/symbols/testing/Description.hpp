@@ -67,6 +67,23 @@ struct Given
     return { name, dwarf::Form::Exprloc, dwarf::testing::Bytes {}.uleb(bytes.size()).append(bytes) };
 }
 
+/// A place that is a value: a local of 8 bytes divided by -3, as clang writes `x / -3`.
+[[nodiscard]] inline dwarf::testing::Bytes quotientOfLocal(uint32_t local)
+{
+    using dwarf::Op;
+    auto const code = [](Op op) {
+        return std::to_underlying(op);
+    };
+    return dwarf::testing::Bytes {}
+        .u8(code(Op::WASMLocation))
+        .u8(0)
+        .uleb(local)
+        .u8(code(Op::Consts))
+        .sleb(-3)
+        .u8(code(Op::Div))
+        .u8(code(Op::StackValue));
+}
+
 /// Debug information made by hand, entry by entry, in units.
 class Description
 {

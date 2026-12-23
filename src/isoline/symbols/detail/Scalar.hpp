@@ -20,12 +20,16 @@ namespace isoline::symbols::detail
 [[nodiscard]] bool isScalar(TypeKind kind) noexcept;
 
 /// The text of a number, a character, a `bool`, an enumeration or a pointer.
+/// @param types What looks through types.
 /// @param type Its type.
 /// @param count How many bits it has: Type::bits, or fewer for a bit field.
 /// @param value Them, with 0 above.
 /// @return `-5`, `65 'A'`, `true`, `1.5`, `Read | Execute`, `null` or `0x1040`; nothing for a number in a
 ///         form that is not known.
-[[nodiscard]] std::optional<std::string> scalarText(Type const& type, uint32_t count, Wide const& value);
+[[nodiscard]] std::optional<std::string> scalarText(Types const& types,
+                                                    Type const& type,
+                                                    uint32_t count,
+                                                    Wide const& value);
 
 /// Reads what a person wrote for a value: what scalarText() gives for one, or another way to write it.
 /// @param types What looks through types.

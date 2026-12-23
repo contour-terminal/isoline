@@ -209,6 +209,14 @@ TEST_CASE("Variables.inlinedCopy", "[symbols]")
     auto const inner = made.add(
         Tag::Variable, { named("inner"), ofType(integer), number(At::DeclFile, 1), number(At::DeclLine, 7) });
     made.add(Tag::Variable, { named("gone"), ofType(integer) });
+    // Blocks of the origin: the copy has a variable of the first, where the frame does not stand, and says
+    // nothing of the second.
+    made.begin(Tag::LexicalBlock, {});
+    auto const inBlock = made.add(Tag::Variable, { named("inBlock"), ofType(integer) });
+    made.end();
+    made.begin(Tag::LexicalBlock, {});
+    made.add(Tag::Variable, { named("goneInBlock"), ofType(integer) });
+    made.end();
     made.end();
     // A list of places: from 0x10 to 0x20 in local 1.
     auto const list = made.builder().section(dwarf::SectionId::Loc).size();
@@ -227,6 +235,10 @@ TEST_CASE("Variables.inlinedCopy", "[symbols]")
     made.add(Tag::Variable,
              { refers(At::AbstractOrigin, inner),
                Given { .name = At::Location, .form = Form::SecOffset, .value = Bytes {}.u32(list) } });
+    made.begin(Tag::LexicalBlock, { from(0x28), length(4) });
+    made.add(Tag::Variable,
+             { refers(At::AbstractOrigin, inBlock), expression(At::Location, valueOfLocal(0)) });
+    made.end();
     made.add(Tag::FormalParameter,
              { refers(At::AbstractOrigin, second), expression(At::Location, valueOfLocal(0)) });
     made.end();
@@ -245,11 +257,12 @@ TEST_CASE("Variables.inlinedCopy", "[symbols]")
     CHECK(shownAll(reader.page(found.arguments, 0, 100))
           == Texts { "first = not available", "second = 4", "third = not available" });
     // One with a list says itself where it is not: its line does not count.
-    CHECK(shownAll(reader.page(found.locals, 0, 100)) == Texts { "inner = 5", "gone = not available" });
+    CHECK(shownAll(reader.page(found.locals, 0, 100))
+          == Texts { "goneInBlock = not available", "inner = 5", "gone = not available" });
     view.pc = 0x24;
     auto later = VariableReader { stopped.context, lists, view };
-    CHECK(later.valueOf(found.locals.at(0)).text() == "not available");
-    CHECK(later.valueOf(found.locals.at(0)).typeName() == "int");
+    CHECK(later.valueOf(found.locals.at(1)).text() == "not available");
+    CHECK(later.valueOf(found.locals.at(1)).typeName() == "int");
 }
 
 TEST_CASE("Variables.statics", "[symbols]")
@@ -393,10 +406,67 @@ TEST_CASE("Variables.functionNames", "[symbols]")
     auto source = VariableSource { info, {} };
     CHECK(source.functionNameAt(0x12) == "first");
     CHECK(source.functionNameAt(0x20) == "second");
+    CHECK(source.functionNameAt(0x2f) == "second");
+    auto const index = source.names().indexOf(info.units().front());
+    CHECK(index->functionAt(0x2f).has_value());
+    CHECK_FALSE(index->functionAt(0x30).has_value());
     CHECK_FALSE(source.functionNameAt(0x30).has_value());
     CHECK_FALSE(source.functionNameAt(0xffff'ffff).has_value());
     CHECK(source.keptBytes() > 0);
     source.trim(0);
     CHECK(source.keptBytes() == 0);
     CHECK(source.functionNameAt(0x12) == "first");
+}
+
+TEST_CASE("Variables.sizeTellsTheWidth", "[symbols]")
+{
+    // Before DWARF 5 some expressions have a value only for who says how large the variable is.
+    auto made = Description { { .version = 4, .addressSize = 8 } };
+    auto const wide = made.base("long long", dwarf::Encoding::Signed, 8);
+    auto const code = [](dwarf::At at, uint64_t value, std::size_t bytes) {
+        return Given { .name = at,
+                       .form = bytes == 8 ? Form::Addr : Form::Data4,
+                       .value = Bytes {}.word(value, bytes) };
+    };
+    auto const function = made.begin(
+        Tag::Subprogram,
+        { code(At::LowPc, 0, 8), code(At::HighPc, 0x40, 4), expression(At::FrameBase, quotientOfLocal(1)) });
+    made.add(Tag::Variable, { named("part"), ofType(wide), expression(At::Location, quotientOfLocal(0)) });
+    made.add(Tag::Variable, { named("onFrame"), ofType(wide), onFrame(0x108 - 200'000'000'000) });
+    made.end();
+    auto stopped = Stopped { made };
+    stopped.guest.setLocal(0, 600'000'000'000, 8);
+    stopped.guest.setLocal(1, static_cast<uint64_t>(-600'000'000'000), 8);
+    stopped.guest.put(0x108, 42, 8);
+    auto const entry = stopped.info.entryAt(function).value();
+    auto const view = FrameView { .scope = entry, .function = entry, .pc = 0x10 };
+    auto lists = LocationLists { stopped.info.counters() };
+    auto reader = VariableReader { stopped.context, lists, view };
+    CHECK(shownAll(reader.page(variablesOf(view).locals, 0, 100))
+          == Texts { "part = -200000000000", "onFrame = 42" });
+}
+
+TEST_CASE("Variables.declaredInAnotherUnit", "[symbols]")
+{
+    // The numbers of files are a unit's own: a declaration in another one says nothing about this line.
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    auto const declaration = made.add(Tag::Variable,
+                                      { named("moved\xff"),
+                                        ofType(integer),
+                                        flag(At::Declaration),
+                                        number(At::DeclFile, 1),
+                                        number(At::DeclLine, 50) });
+    made.unit();
+    auto const function = made.begin(Tag::Subprogram, { named("f"), from(0), length(0x40) });
+    made.add(Tag::Variable,
+             { refers(At::Specification, declaration), expression(At::Location, valueOfLocal(0)) });
+    made.end();
+    auto stopped = Stopped { made };
+    stopped.guest.setLocal(0, 3, 4);
+    auto const entry = stopped.info.entryAt(function).value();
+    auto const view = FrameView { .scope = entry, .function = entry, .pc = 0x10, .line = 10, .files = { 1 } };
+    auto lists = LocationLists { stopped.info.counters() };
+    auto reader = VariableReader { stopped.context, lists, view };
+    CHECK(shownAll(reader.page(variablesOf(view).locals, 0, 100)) == Texts { "moved\\xff = 3" });
 }

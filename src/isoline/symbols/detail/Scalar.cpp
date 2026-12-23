@@ -9,6 +9,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <format>
 #include <limits>
@@ -17,6 +18,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -141,18 +143,19 @@ namespace
             if ((rest.low & flag.value.low) == 0 && (rest.high & flag.value.high) == 0)
                 continue;
             rest = { .low = rest.low & ~flag.value.low, .high = rest.high & ~flag.value.high };
-            text += std::format("{}{}", text.empty() ? "" : " | ", flag.name);
+            text += std::format("{}{}", text.empty() ? "" : " | ", shownName(flag.name));
         }
         return text.empty() ? std::nullopt : std::optional { std::move(text) };
     }
 
-    [[nodiscard]] std::string enumerationText(Type const& type, Wide const& value)
+    [[nodiscard]] std::string enumerationText(Types const& types, Type const& type, Wide const& value)
     {
-        auto const enumerators = Types::enumeratorsOf(type);
+        auto const list = types.enumeratorsOf(type);
+        auto const& enumerators = *list;
         auto const bits = value.lowest(type.bits);
         auto const row = std::ranges::find(enumerators, bits, &Enumerator::value);
         if (row != enumerators.end() && !row->name.empty())
-            return std::string { row->name };
+            return shownName(row->name);
         return flagsText(enumerators, bits).value_or(value.decimal(type.signedness));
     }
 
@@ -200,6 +203,39 @@ namespace
         return bits;
     }
 
+    /// The float nearest to a number. That nearest to the nearest double may be another.
+    /// @param number The number, as JSON writes one, without a sign, and within a double's range.
+    /// @return The float; an infinity beyond a float's range.
+    [[nodiscard]] float nearestFloat(std::string_view number)
+    {
+        auto const mark = number.find_first_of("eE");
+        auto const mantissa = number.substr(0, mark);
+        auto exponent = int64_t { 0 };
+        if (mark != std::string_view::npos)
+        {
+            auto digits = number.substr(mark + 1);
+            digits.remove_prefix(digits.starts_with('+') ? 1 : 0);
+            // One beyond 64 bits belongs to a 0, or to a number too small for a double.
+            if (std::from_chars(digits.data(), digits.data() + digits.size(), exponent).ec != std::errc {})
+                return 0;
+        }
+        // Far beyond what a float has, and what the length of a text can make up for.
+        constexpr auto MostExponent = int64_t { 1 } << 40U;
+        exponent = std::clamp(exponent, -MostExponent, MostExponent);
+        // Without a point std::strtof() reads the same in every locale. std::from_chars() for floats is not
+        // in every standard library that is supported.
+        auto const point = mantissa.find('.');
+        auto text = std::string { mantissa.substr(0, point) };
+        if (point != std::string_view::npos)
+        {
+            auto const fraction = mantissa.substr(point + 1);
+            text += fraction;
+            exponent -= static_cast<int64_t>(fraction.size());
+        }
+        text += std::format("e{}", exponent);
+        return std::strtof(text.c_str(), nullptr);
+    }
+
     [[nodiscard]] std::expected<Wide, SymbolError> parseReal(std::string_view text, uint32_t count)
     {
         if (count != 32 && count != 64)
@@ -220,9 +256,12 @@ namespace
         auto const number = std::copysign(*value, isNegative ? -1.0 : 1.0);
         if (count == 64)
             return Wide { .low = std::bit_cast<uint64_t>(number) };
-        if (std::isfinite(number) && std::abs(number) > double { std::numeric_limits<float>::max() })
+        if (!std::isfinite(number))
+            return Wide { .low = std::bit_cast<uint32_t>(static_cast<float>(number)) };
+        auto const single = nearestFloat(text);
+        if (!std::isfinite(single))
             return refused(SymbolErrorCode::OutOfRange);
-        return Wide { .low = std::bit_cast<uint32_t>(static_cast<float>(number)) };
+        return Wide { .low = std::bit_cast<uint32_t>(std::copysign(single, isNegative ? -1.0F : 1.0F)) };
     }
 
     /// The enumerator a person means by @p text, which may stand behind the name of its enumeration.
@@ -254,7 +293,8 @@ namespace
         auto const isNumber = !text.empty() && std::string_view { "+-0123456789" }.contains(text.front());
         if (isNumber)
             return parseNumber(text, count, type.signedness);
-        auto const enumerators = Types::enumeratorsOf(type);
+        auto const list = types.enumeratorsOf(type);
+        auto const& enumerators = *list;
         auto const enumeration = types.nameOf(Type { .written = type.actual, .actual = type.actual });
         auto result = Wide {};
         for (auto const part: std::views::split(text, '|'))
@@ -288,7 +328,7 @@ bool isScalar(TypeKind kind) noexcept
     }
 }
 
-std::optional<std::string> scalarText(Type const& type, uint32_t count, Wide const& value)
+std::optional<std::string> scalarText(Types const& types, Type const& type, uint32_t count, Wide const& value)
 {
     auto const number = value.extended(count, type.signedness);
     switch (type.kind)
@@ -305,7 +345,7 @@ std::optional<std::string> scalarText(Type const& type, uint32_t count, Wide con
                                characterText(static_cast<uint32_t>(number.lowest(type.bits).low), size));
         }
         case TypeKind::Float: return realText(count, value);
-        case TypeKind::Enumeration: return enumerationText(type, number);
+        case TypeKind::Enumeration: return enumerationText(types, type, number);
         case TypeKind::Pointer:
             return value.isZero() ? std::string { "null" } : std::format("0x{:x}", value.low);
         default: return std::nullopt;

@@ -74,6 +74,10 @@ namespace
         };
         auto const row = std::ranges::find(FixedForms, constant.form(), &FixedFormRow::form);
         auto const size = row != FixedForms.end() ? row->bytes : 0U;
+        // The bytes of a floating-point number that are not there are not 0. A form without a size leaves out
+        // those that are, in 8 bytes at most.
+        if (type.kind == TypeKind::Float && ((size != 0 && 8 * size < type.bits) || type.bits > 64))
+            return std::nullopt;
         if (auto const number = constant.asUnsigned())
         {
             auto const bits = Wide { .low = *number };
@@ -317,13 +321,13 @@ std::string DwarfValue::text()
         return std::string { textOf(value.error()) };
     if (type.kind == TypeKind::Pointer && !value->isZero())
         return pointerText(type, value->low);
-    return scalarText(type, found->bits, *value).value_or(notAvailable);
+    return scalarText(_context->types, type, found->bits, *value).value_or(notAvailable);
 }
 
 MemberList const& DwarfValue::members(Type const& type)
 {
-    if (!_members.has_value())
-        _members = Types::membersOf(type);
+    if (_members == nullptr)
+        _members = _context->types.membersOf(type);
     return *_members;
 }
 
@@ -348,6 +352,7 @@ ChildCount DwarfValue::childCount()
 Children DwarfValue::children(uint64_t first, uint32_t count)
 {
     auto result = Children {};
+    _context->types.beginPage();
     auto const total = childCount().value_or(0);
     if (first >= total)
         return result;
@@ -386,7 +391,7 @@ std::shared_ptr<DwarfValue> DwarfValue::childAt(Subject const& structure, uint32
     if (isStatic)
         return staticMember(entry);
     auto const type = _context->types.typeOf(entry);
-    auto name = std::string { nameOf(entry) };
+    auto name = shownName(nameOf(entry));
     if (name.empty() || entry.tag() == Tag::Inheritance)
     {
         constexpr auto Anonymous = std::string_view { "(anonymous namespace)::" };
@@ -406,7 +411,7 @@ std::shared_ptr<DwarfValue> DwarfValue::childAt(Subject const& structure, uint32
 
 std::shared_ptr<DwarfValue> DwarfValue::staticMember(dwarf::Entry const& declaration) const
 {
-    auto name = std::string { nameOf(declaration) };
+    auto name = shownName(nameOf(declaration));
     auto type = _context->types.typeOf(declaration);
     auto const index = _context->types.names().indexOf(declaration.unit());
     auto const definition = index != nullptr ? index->definitionOf(declaration) : std::nullopt;
@@ -484,6 +489,9 @@ std::expected<void, SymbolError> DwarfValue::write(std::string_view text)
     auto const found = subject();
     if (!found.has_value())
         return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
+    // A reference to a function counts as a pointer to it, but refers to the same one for good.
+    if (found->type.kind == TypeKind::Pointer && found->type.actual->tag() != Tag::PointerType)
+        return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
     return writeScalar(_context->types, _context->guest, found->place, found->type, found->bits, text);
 }
 
@@ -507,7 +515,8 @@ std::shared_ptr<DwarfValue> DwarfValue::memberOf(Subject const& structure,
     if (seen.size() > MostStructures)
         return nullptr;
     auto const& unit = structure.type.actual->unit();
-    auto const places = Types::membersOf(structure.type).places;
+    auto const list = _context->types.membersOf(structure.type);
+    auto const& places = list->places;
     for (auto const place: places)
         if (auto const entry = unit.entryAt(place);
             entry.has_value() && entry->tag() != Tag::Inheritance && nameOf(*entry) == name)
