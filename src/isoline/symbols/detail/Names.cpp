@@ -52,6 +52,25 @@ namespace
         return colons == std::string_view::npos ? name : name.substr(colons + 2);
     }
 
+    /// Goes through the children of an entry.
+    /// @param left How many entries may still be read, of which it takes some.
+    /// @return Whether all were read.
+    [[nodiscard]] bool forEachChild(dwarf::Entry const& entry,
+                                    uint32_t& left,
+                                    std::function<void(dwarf::Entry const&)> const& visitor)
+    {
+        auto child = entry.firstChild();
+        while (child.has_value() && child->has_value())
+        {
+            if (left == 0)
+                return false;
+            --left;
+            visitor(**child);
+            child = (*child)->nextSibling();
+        }
+        return child.has_value();
+    }
+
     /// What a typedef stands for, or the type itself.
     [[nodiscard]] dwarf::Entry withoutTypedefs(dwarf::Entry type)
     {
@@ -652,7 +671,7 @@ std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit,
         unit, std::string { name }, [&](UnitIndex const& index) { return search(unit, index, name); });
     if (places.empty())
         return std::nullopt;
-    auto const wanted = user.has_value() ? argumentTypesOf(*user) : ArgumentTypes {};
+    auto const wanted = user.has_value() ? argumentTypesOf(*user, Beginning::Arguments) : ArgumentTypes {};
     if (!wanted.has_value())
         return std::nullopt;
     // One that is made of a type of the user's by name must be made of the very type.
@@ -670,7 +689,7 @@ std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit,
             return std::nullopt;
         if (user.has_value())
         {
-            auto const types = argumentTypesOf(*type);
+            auto const types = argumentTypesOf(*type, Beginning::ArgumentsAndMembers);
             if (!types.has_value())
                 return std::nullopt;
             if (!fits(*types))
@@ -704,16 +723,18 @@ std::vector<std::string> Names::instancesOf(dwarf::Unit const& unit, std::string
     return result;
 }
 
-std::optional<Names::ArgumentTypes> Names::argumentTypesOf(dwarf::Entry const& type)
+std::optional<Names::ArgumentTypes> Names::argumentTypesOf(dwarf::Entry const& type, Beginning beginning)
 {
     // No type that a person wrote is made of so many.
-    constexpr auto MostEntries = std::size_t { 65'536 };
+    auto left = uint32_t { 65'536 };
     auto result = ArgumentTypes {};
     auto seen = std::set<uint64_t> {};
     auto open = std::vector { type };
-    auto entries = std::size_t { 0 };
+    auto isWhole = true;
     auto const add = [&](dwarf::Entry const& holder) {
-        if (auto const target = typeOf(holder); target.has_value() && target->has_value())
+        auto const target = typeOf(holder);
+        isWhole = isWhole && target.has_value();
+        if (target.has_value() && target->has_value())
             open.push_back(**target);
     };
     while (!open.empty())
@@ -739,31 +760,20 @@ std::optional<Names::ArgumentTypes> Names::argumentTypesOf(dwarf::Entry const& t
         }
         else if (entry.offset() != type.offset())
             result[Writer { *this, DefaultArguments::Shown }.qualified(entry)].insert(entry.offset());
-        auto child = entry.firstChild();
-        while (child.has_value() && child->has_value())
-        {
-            if (++entries > MostEntries)
-                return std::nullopt;
-            auto const& part = **child;
-            if (std::ranges::contains(ArgumentTags, part.tag()))
+        // A member without a name, such as the union around a node's value, is a part of the type itself.
+        auto const hasMembers = beginning == Beginning::ArgumentsAndMembers
+                                && (entry.offset() == type.offset() || nameOf(entry).empty());
+        auto packs = std::vector<dwarf::Entry> {};
+        auto const isRead = forEachChild(entry, left, [&](dwarf::Entry const& part) {
+            if (std::ranges::contains(ArgumentTags, part.tag()) || (hasMembers && part.tag() == Tag::Member))
                 add(part);
             // The arguments of a pack are children of its own.
             if (part.tag() == Tag::GNUTemplateParameterPack)
-            {
-                auto packed = part.firstChild();
-                while (packed.has_value() && packed->has_value())
-                {
-                    if (++entries > MostEntries)
-                        return std::nullopt;
-                    add(**packed);
-                    packed = (*packed)->nextSibling();
-                }
-                if (!packed.has_value())
-                    return std::nullopt;
-            }
-            child = part.nextSibling();
-        }
-        if (!child.has_value())
+                packs.push_back(part);
+        });
+        auto const arePacksRead = std::ranges::all_of(
+            packs, [&](dwarf::Entry const& pack) { return forEachChild(pack, left, add); });
+        if (!isRead || !arePacksRead || !isWhole)
             return std::nullopt;
     }
     return result;
