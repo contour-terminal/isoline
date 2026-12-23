@@ -111,7 +111,9 @@ if(ISOLINE_TESTING)
     file(GLOB isolineSymbolsTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     add_executable(isoline_symbols_test ${isolineSymbolsTestSources}
                    "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp"
+                   "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/ReadEverything.cpp"
                    testing/LiveGuest.cpp
+                   testing/ReadEverything.cpp
                    testing/SourceComments.cpp
                    testing/SourceText.cpp
                    testing/TestModule.cpp)
@@ -121,12 +123,21 @@ if(ISOLINE_TESTING)
     # Where tests/debug-guests/ is.
     target_compile_definitions(isoline_symbols_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     isoline_apply_target_policy(isoline_symbols_test TEST)
-    # Five minutes natively, which ISOLINE_TEST_TIMEOUT_FACTOR multiplies under a sanitizer or an emulator.
-    math(EXPR isolineSymbolsTestTimeout "300 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
-    add_test(NAME isoline_symbols_test COMMAND isoline_symbols_test "~[oracle]")
-    # The [oracle] cases compare every line, function and instruction of the debug guests with LLVM's records:
-    # about half of the time, so they run apart, and a slow lane shows which half is slow.
+    add_test(NAME isoline_symbols_test
+             COMMAND isoline_symbols_test "~[oracle]" "~LiveContainers.*" "~MutatedGuests.*")
+    # Three parts take about as long as all other cases together, so they run apart, and a slow lane shows which
+    # one is slow. The [oracle] cases compare every line, function and instruction of the debug guests with LLVM's
+    # records, LiveContainers steps through a guest that changes every container of the C++ library, and
+    # MutatedGuests reads guests with some 2,000 changes.
     add_test(NAME isoline_symbols_oracle_test COMMAND isoline_symbols_test "[oracle]")
-    set_tests_properties(isoline_symbols_test isoline_symbols_oracle_test
+    add_test(NAME isoline_symbols_test.LiveContainers COMMAND isoline_symbols_test "LiveContainers.*")
+    add_test(NAME isoline_symbols_test.MutatedGuests COMMAND isoline_symbols_test "MutatedGuests.*")
+    # Five minutes natively, which ISOLINE_TEST_TIMEOUT_FACTOR multiplies under a sanitizer or an emulator; the
+    # changed guests took as long as that beside other builds.
+    math(EXPR isolineSymbolsTestTimeout "300 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+    math(EXPR isolineMutatedGuestsTimeout "600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
+    set_tests_properties(isoline_symbols_test isoline_symbols_oracle_test isoline_symbols_test.LiveContainers
                          PROPERTIES LABELS unit TIMEOUT ${isolineSymbolsTestTimeout})
+    set_tests_properties(isoline_symbols_test.MutatedGuests
+                         PROPERTIES LABELS unit TIMEOUT ${isolineMutatedGuestsTimeout})
 endif()
