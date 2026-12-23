@@ -2,10 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """The dispatch layout check's decisions, on disassembly fixtures: no compiler or object needed."""
 
+import contextlib
 import importlib.util
+import io
 import pathlib
 import struct
 import unittest
+import unittest.mock
 
 _spec = importlib.util.spec_from_file_location(
     "check_dispatch_layout", pathlib.Path(__file__).resolve().parent / "check-dispatch-layout.py")
@@ -83,6 +86,13 @@ class DispatchLayoutTest(unittest.TestCase):
         self.assertEqual(check.sectionAlignments(elf)[".text"], 64)
         self.assertIsNone(check.sectionAlignments(elf[:18] + struct.pack("<H", 183) + elf[20:]))
         self.assertIsNone(check.sectionAlignments(b"\xcf\xfa\xed\xfe" + elf[4:]))
+
+    def test_a_skip_gives_its_reason_and_reads_no_object(self):
+        arguments = ["check-dispatch-layout.py", "--object", "missing.o", "--skip", "no such option"]
+        output = io.StringIO()
+        with unittest.mock.patch("sys.argv", arguments), contextlib.redirect_stdout(output):
+            self.assertEqual(check.main(), check.SKIP_STATUS)
+        self.assertEqual(output.getvalue(), "check-dispatch-layout: no such option, nothing checked\n")
 
 
 if __name__ == "__main__":

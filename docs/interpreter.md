@@ -90,8 +90,8 @@ over one.
 jumps to its base label plus the word, the tail-call dispatch calls the word, and the switch, built by Clang or GCC,
 indexes its jump table with it (MSVC's keeps a range check, being slower without). Every header comes from
 `headerWord()`, which takes an `OperationId` and refuses a debug stop in production code, and `loweredModuleOf()`
-refuses code that is not the interpreter's, both in release builds too. So a wrong word at `pc` is a defect of the
-interpreter, never something a guest can write.
+refuses code of another engine or another dispatch, and debug code in a production interpreter (and the reverse), both
+in release builds too. So a wrong word at `pc` is a defect of the interpreter, never something a guest can write.
 
 **The threaded dispatch is position-independent.** Its header words hold offsets, never addresses, so lowered code is
 alike in every process. They come from the dispatch function itself: a one-time call publishes every label's offset
