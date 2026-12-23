@@ -379,6 +379,7 @@ using isoline::debug::DebugValue;
 using isoline::debug::ExceptionInfo;
 using isoline::debug::FrameInfo;
 using isoline::debug::FrameKind;
+using isoline::debug::FunctionDefinition;
 using isoline::debug::IDebugHandler;
 using isoline::debug::OffsetRange;
 using isoline::debug::PausedGuest;

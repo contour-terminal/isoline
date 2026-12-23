@@ -371,6 +371,7 @@ machinery:
 | `isoline.cache` | `isoline::cache` | the ahead-of-time compilation cache (`isoline::cache`, installed already) | none | its library is installed as component `cache`, and is engine-free: it links core-cpp alone, so its module imports nothing of `isoline`; the module row is still to come |
 | `isoline.dwarf` | `isoline::dwarf` | a reader of DWARF debug information (`isoline::dwarf`, installed already) | none | its library is installed as component `dwarf`, and links no other library, so its module imports nothing of `isoline`; the module row is still to come |
 | `isoline.json` | `isoline::json` | JSON values (`isoline::json`, installed already) | none | its library is installed as component `json`, and links no other library, so its module imports nothing of `isoline`; the module row is still to come |
+| `isoline.symbols` | `isoline::symbols` | the source behind a module's code, for a debugger (`isoline::symbols`, installed already) | `isoline`, `isoline.dwarf`, `isoline.json` | its library is installed as component `symbols`; the module row is still to come |
 | `isoline.component` | `isoline::component` | the component model (P11, P12) | `isoline` | |
 | `isoline.wasi` | `isoline::wasi` | WASI 0.3 (P14) | to be decided, likely `isoline.component` | its binding headers are generated from WIT, so `--write` regenerates the purview after each regeneration of them |
 
