@@ -2,7 +2,7 @@
 #pragma once
 
 #include <cstddef>
-#include <functional>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -31,27 +31,31 @@ class FormatContext
     /// @param formatters The rules of the user and of the embedder.
     explicit FormatContext(Formatters formatters): _formatters { std::move(formatters) } {}
 
+    /// A rule and where it is from.
+    struct Choice
+    {
+        RuleSet::Match match {};
+        std::string origin {}; ///< Whose rules, for a person.
+    };
+
     /// Finds the rule for a type.
     /// @param typeName The type's name, as ITypedValue::plainTypeName() gives it.
     /// @return It, as long as this object lives; nothing if there is none.
-    [[nodiscard]] std::optional<RuleSet::Match> ruleFor(std::string_view typeName) const;
+    [[nodiscard]] std::optional<Choice> ruleFor(std::string_view typeName) const;
 
     /// An object of a type that a rule names, to make others of by ITypedValue::at().
     /// @param holder The container.
-    /// @param holderType The name of its type.
     /// @param name The name of the wanted type.
-    /// @return One at address 0; null if there is no such type.
-    [[nodiscard]] TypedValuePtr prototype(ITypedValue& holder,
-                                          std::string_view holderType,
-                                          std::string const& name);
+    /// @return One at address 0; null if there is no such type, or if it cannot be told which.
+    [[nodiscard]] TypedValuePtr prototype(ITypedValue& holder, std::string const& name);
 
   private:
     /// How many types are kept.
     static constexpr auto MostPrototypes = std::size_t { 256 };
 
     Formatters _formatters;
-    /// By the name of the holder's type and its own: finding a type goes through all of a unit.
-    std::map<std::string, TypedValuePtr, std::less<>> _prototypes;
+    /// By the holder's type and the name: finding a type goes through all of a unit.
+    std::map<std::pair<uint64_t, std::string>, TypedValuePtr> _prototypes;
 };
 
 /// A value as the rules show it, and its children alike. One without a rule, or whose rule does not fit its

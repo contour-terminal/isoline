@@ -9,6 +9,8 @@ add_library(isoline_symbols STATIC)
 # 16,380 bytes. The file is ASCII (FormatterRules_test.cpp), so each byte is a `char`.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/BuiltInRules.json")
 file(READ BuiltInRules.json isolineBuiltInRules HEX)
+string(LENGTH "${isolineBuiltInRules}" isolineBuiltInRulesBytes)
+math(EXPR isolineBuiltInRulesBytes "${isolineBuiltInRulesBytes} / 2")
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," isolineBuiltInRules "${isolineBuiltInRules}")
 configure_file(detail/BuiltInRules.cpp.in "${CMAKE_CURRENT_BINARY_DIR}/BuiltInRules.cpp" @ONLY)
 

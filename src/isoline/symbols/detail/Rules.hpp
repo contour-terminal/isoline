@@ -80,10 +80,11 @@ enum class Comparison : uint8_t
     Greater,
     AnyBit, ///< Whether they have a bit in common.
     Is,     ///< Whether the left one's type is described by the pattern on the right.
+    Exists, ///< Whether the program names a type that is described by the pattern.
 };
 
 /// The last Comparison enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastComparison = Comparison::Is;
+inline constexpr auto LastComparison = Comparison::Exists;
 
 /// One row of ComparisonTable: a comparison and how a rule writes it.
 struct ComparisonRow
@@ -102,6 +103,7 @@ inline constexpr auto ComparisonTable = std::to_array<ComparisonRow>({
     { .comparison = Comparison::Greater, .text = ">" },
     { .comparison = Comparison::AnyBit, .text = "&" },
     { .comparison = Comparison::Is, .text = "is" },
+    { .comparison = Comparison::Exists, .text = "exists" },
 });
 
 // As many rows as enumerators, whose comparisons only rise: each row is at its enumerator's index.
@@ -117,8 +119,10 @@ struct Condition
 {
     Operand left {};                              ///< What is compared.
     Comparison comparison = Comparison::NotEqual; ///< How.
-    Operand right {};                             ///< With what; not for Comparison::Is.
+    Operand right {};                             ///< With what; not where a type is compared.
     std::optional<TypePattern> type {};           ///< For Comparison::Is.
+    std::string typeName {};                      ///< For Comparison::Exists: a pattern that may hold `$N`.
+    std::string text {};                          ///< As the rule has it.
 };
 
 /// Where a summary has the number of children, `{size}`.
@@ -235,12 +239,19 @@ struct NamedPath
     Path path {};
 };
 
+/// Whether the children of a value may be changed.
+enum class ChildAccess : uint8_t
+{
+    ReadWrite,
+    ReadOnly, ///< Changing one would leave the container out of order.
+};
+
 /// Some members, or members of the bases.
 struct FieldsKind
 {
     std::vector<NamedPath> members {}; ///< The children.
     std::optional<Path> basesOf {};    ///< Or a member, for each of whose bases there is a child…
-    Path value {};                     ///< …which is this member of the base, or else the base.
+    Path value {}; ///< …which is this member of the base, or else its own base, or itself.
 };
 
 /// One of several things, or nothing.
@@ -268,10 +279,12 @@ using KindRule =
 /// One layout, or one state, of a type.
 struct VariantRule
 {
-    std::vector<Condition> when {};    ///< All must hold, or it is passed over.
-    std::vector<Condition> valid {};   ///< All must hold, or the value is damaged.
-    std::optional<Summary> summary {}; ///< The value's text; else the rule's.
-    KindRule kind {};                  ///< The value's children.
+    std::vector<Condition> when {};                ///< All must hold, or it is passed over.
+    std::vector<Condition> valid {};               ///< All must hold, or the value is damaged.
+    std::optional<Summary> summary {};             ///< The value's text; else the rule's.
+    KindRule kind {};                              ///< The value's children.
+    ChildAccess children = ChildAccess::ReadWrite; ///< Whether they may be changed.
+    uint32_t line = 0;                             ///< Where it is in its file.
 };
 
 /// How values of some types are shown.
@@ -280,6 +293,7 @@ struct Rule
     std::vector<TypePattern> types {};    ///< Which types.
     std::optional<Summary> summary {};    ///< The value's text; else the kind's.
     std::vector<VariantRule> variants {}; ///< The first that fits is taken; if none does, the raw view is.
+    uint32_t line = 0;                    ///< Where it is in its file.
 };
 
 /// The rules of one source.
