@@ -165,8 +165,13 @@ class DebuggedGuest final: public IDebugHandler
     void openStore()
     {
         _store.reset();
-        auto store = api::Store::create(
-            _engine, _allocator, api::StoreOptions { .limits = _limits, .debugger = &_debugger });
+        // Fitted: the default nestings need more stack than a thread of 1 MiB has, as a Windows program's
+        // first one.
+        auto store = api::Store::create(_engine,
+                                        _allocator,
+                                        api::StoreOptions { .limits = _limits,
+                                                            .stackFit = api::StackFit::FitToThisThread,
+                                                            .debugger = &_debugger });
         REQUIRE(store.has_value());
         _store = std::move(*store);
     }
