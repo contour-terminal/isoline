@@ -15,6 +15,8 @@
 #include <vector>
 
 #include <isoline/binary/NameSection.hpp>
+#include <isoline/binary/Types.hpp>
+#include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
@@ -980,9 +982,9 @@ TEST_CASE("LogicalStack.namesWithinTheReadBudget")
     auto const frames = framesOf(*symbols, places);
     // One name may still take a walk over its unit.
     CHECK(symbols->counters()[dwarf::SectionId::Info] - before < 2 * Budget);
-    REQUIRE(frames.size() == 2 * Units);
+    REQUIRE(frames.size() == 2 * places.size());
     CHECK(frames.front().function == "n::copied");
-    CHECK(frames[(2 * Units) - 2].function == "copied");
+    CHECK(frames[frames.size() - 2].function == "copied");
 }
 
 TEST_CASE("LogicalStack.tellsWhereACallIsAboutToBegin")
@@ -1188,4 +1190,46 @@ TEST_CASE("Steps.passAPrologue")
         CHECK(plan->kind == ResumeKind::StepOver);
         CHECK(nested.program.bytes(0, plan->within) == Bytes { { 0, 5 } });
     }
+}
+
+TEST_CASE("Steps.behindACallThroughATableAreDoneInItsLine")
+{
+    // i32.const 0; call_indirect 0 0; nop; nop: nobody can tell which function was called.
+    auto const body = std::vector<uint8_t> { 0x41, 0, 0x11, 0, 0, 1, 1 };
+    auto const map = codeMapOf(isoline::binary::testing::ModuleBuilder {}
+                                   .type(isoline::binary::FuncType {})
+                                   .table(isoline::binary::TableType {})
+                                   .function(0, {}, body)
+                                   .build());
+    auto program = Program { { nops(7) } };
+    program.source({ "a.cpp" },
+                   LineProgram {}.row(program.at(0, 0), 1, 3, PrologueEnd).end(program.at(0, 9)));
+    program.code("f", program.whole(0));
+    program.end();
+    auto const symbols = DwarfSymbols::createFrom(map, program.sections());
+    REQUIRE(symbols.has_value());
+    auto const behind = debug::CodeLocation { .function = 0, .offset = map.bodyOf(0).value().begin + 6 };
+    CHECK_FALSE((*symbols)->finishStep(behind, ResumeKind::StepIn).has_value());
+}
+
+TEST_CASE("Steps.leaveOutCopiesWhoseCodeIsNotThere")
+{
+    auto program = Program { { nops(10), nops(10) } };
+    program.source({ "a.cpp" },
+                   LineProgram {}
+                       .row(program.at(0, 0), 1, 3, PrologueEnd)
+                       .row(program.at(0, 6), 1, 4, Statement)
+                       .end(program.at(0, 12)));
+    auto const copied = program.declared("copied");
+    program.code("f", program.whole(0));
+    // One was dropped, one has the code of another function, and one that of both sides of the call in it.
+    program.builder().entry(24,
+                            dwarf::testing::Bytes {}.u32(copied).u32(0xffff'ffff).u32(4).u8(1).u32(3).u8(7));
+    program.end();
+    program.inlined(copied, { 1, 2, 6 }, { .file = 1, .line = 3 });
+    program.end();
+    program.end();
+    auto const symbols = program.open();
+    CHECK(stackOf(*symbols, { program.place(0, 3) }) == Texts { "0 f /work/a.cpp:3:0" });
+    CHECK(stepFrom(*symbols, program, 1, ResumeKind::StepIn).second == Bytes { { 0, 6 } });
 }

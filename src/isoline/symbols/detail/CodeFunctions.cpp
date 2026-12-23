@@ -11,9 +11,9 @@
 #include <iterator>
 #include <limits>
 #include <memory>
-#include <numeric>
 #include <optional>
 #include <queue>
+#include <ranges>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -110,8 +110,10 @@ namespace
     {
         auto const prologue = prologueOf(code.lines());
         auto const setUpEnd = prologue.has_value() ? prologue->end : 0;
-        auto order = std::vector<uint32_t>(code.copies.size());
-        std::iota(order.begin(), order.end(), uint32_t { 0 });
+        auto order = std::vector<uint32_t> {};
+        order.reserve(code.copies.size());
+        for (auto const number: std::views::iota(std::size_t { 0 }, code.copies.size()))
+            order.push_back(static_cast<uint32_t>(number));
         std::ranges::sort(order, {}, [&code](uint32_t copy) { return code.copies[copy].start; });
         // Asked in this order, dead code is looked through once, however many copies are in it.
         auto from = uint32_t { 0 };
@@ -127,9 +129,12 @@ namespace
             {
                 from = begin;
                 auto const ordinal = map.ordinalOf({ .function = code.function, .offset = begin });
-                stop = ordinal.has_value()                    ? begin
-                       : ordinal.error().nextStop.has_value() ? ordinal.error().nextStop->offset
-                                                              : InlinedCopy::NoStart;
+                stop = begin;
+                if (!ordinal.has_value())
+                    stop =
+                        ordinal.error()
+                            .nextStop.transform([](debug::CodeLocation const& next) { return next.offset; })
+                            .value_or(InlinedCopy::NoStart);
             }
             copy.start = isWithin(copy.ranges, stop) ? stop : InlinedCopy::NoStart;
         }
