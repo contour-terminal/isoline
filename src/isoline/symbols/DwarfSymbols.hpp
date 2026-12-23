@@ -80,9 +80,11 @@ class DwarfSymbols final: public ISymbolSource
                                     debug::CodeLocation const& where,
                                     debug::ResumeKind kind) override;
     [[nodiscard]] std::vector<Scope> scopes(LogicalFrame const& frame) override;
-    [[nodiscard]] std::vector<Value> variables(LogicalFrame const& frame,
-                                               Scope const& scope,
-                                               IGuest& guest) override;
+    [[nodiscard]] Children variables(LogicalFrame const& frame,
+                                     Scope const& scope,
+                                     IGuest& guest,
+                                     uint64_t first,
+                                     uint32_t count) override;
 
     /// How much was read so far: what laziness is measured by.
     /// @return The counts, which go on rising.

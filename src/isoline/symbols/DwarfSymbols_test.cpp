@@ -106,6 +106,12 @@ constexpr auto NoStatement = LineFlags::None;
     return lines;
 }
 
+/// What the reader says of an error.
+[[nodiscard]] std::string_view messageOf(dwarf::ErrorCode code)
+{
+    return dwarf::ErrorTable[std::to_underlying(code)].message;
+}
+
 /// How many bytes of a section were decoded.
 [[nodiscard]] uint64_t bytesRead(DwarfSymbols const& symbols, SectionId section)
 {
@@ -481,8 +487,8 @@ TEST_CASE("DwarfSymbols.readsTheModulesOwnSections")
     REQUIRE(symbols.has_value());
     auto const noLines = SymbolError {
         .code = SymbolErrorCode::NoCode,
-        .cause =
-            dwarf::Error { .code = dwarf::ErrorCode::NoSection, .section = SectionId::Line, .offset = 0 },
+        .detail = dwarf::describe(
+            dwarf::Error { .code = dwarf::ErrorCode::NoSection, .section = SectionId::Line, .offset = 0 }),
     };
     CHECK((*symbols)->files().empty());
     CHECK((*symbols)->placesOf("a.c", 1) == std::unexpected { noLines });
@@ -497,7 +503,7 @@ TEST_CASE("DwarfSymbols.refusesDamagedDebugInformation")
     auto const damaged = DwarfSymbols::createFrom(codeMapOf(moduleOf(bodies)), builder.sections());
     REQUIRE_FALSE(damaged.has_value());
     CHECK(damaged.error().code == SymbolErrorCode::Damaged);
-    CHECK(damaged.error().cause.has_value());
+    CHECK(damaged.error().detail == "the data ends too early (.debug_info+0x0)");
 
     auto units = SectionBuilder {};
     units.abbreviation(3, Tag::CompileUnit, HasChildren::No);
@@ -537,10 +543,9 @@ TEST_CASE("DwarfSymbols.oneDamagedUnitCostsNoOther")
     {
         auto const error = symbols->placesOf(path, 7).error();
         CHECK(error.code == code);
-        REQUIRE(error.cause.has_value());
-        CHECK(error.cause->code == dwarf::ErrorCode::BadOffset);
+        CHECK(error.detail.contains(messageOf(dwarf::ErrorCode::BadOffset)));
     }
-    CHECK(symbols->linesWithCode("c.c", 1, 7).error().cause.has_value());
+    CHECK_FALSE(symbols->linesWithCode("c.c", 1, 7).error().detail.empty());
 }
 
 TEST_CASE("DwarfSymbols.saysWhereARowOfTheFileCannotBeRead")
@@ -555,8 +560,7 @@ TEST_CASE("DwarfSymbols.saysWhereARowOfTheFileCannotBeRead")
     {
         auto const error = symbols->placesOf("a.c", 1).error();
         CHECK(error.code == SymbolErrorCode::NoCode);
-        REQUIRE(error.cause.has_value());
-        CHECK(error.cause->code == dwarf::ErrorCode::Truncated);
+        CHECK(error.detail.contains(messageOf(dwarf::ErrorCode::Truncated)));
     }
 }
 
@@ -718,7 +722,7 @@ TEST_CASE("DwarfSymbols.answersForFramesAsForCodeWithoutSource")
     REQUIRE(frames.size() == 2);
     CHECK(frames[1] == LogicalFrame { .function = "", .physicalFrame = 1 });
     CHECK(symbols->scopes(frames[1]).empty());
-    CHECK(symbols->variables(frames[1], Scope {}, physical.guest(1)).empty());
+    CHECK(symbols->variables(frames[1], Scope {}, physical.guest(1), 0, 100).values.empty());
     CHECK_FALSE(symbols->prologueAt({}).has_value());
     CHECK(symbols->stepPlan(frames[1], {}, debug::ResumeKind::StepOut).kind == debug::ResumeKind::StepOut);
     CHECK(symbols->placesOfFunction("no function").error().code == SymbolErrorCode::NoSuchFunction);
