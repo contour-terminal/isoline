@@ -100,3 +100,25 @@ TEST_CASE("BlockingExecutor.tooFewThreadsRefused")
         made.error()
         == TooFewBlockingThreads { .given = MinimumBlockingThreads - 1, .minimum = MinimumBlockingThreads });
 }
+
+TEST_CASE("BlockingExecutor.finishedPoolRunsCallsOnTheCallersThread")
+{
+    // A host's end joins its pool and then runs its loop dry: a call a chain makes then runs at once, here.
+    auto made = BlockingExecutor::create(BlockingPool {});
+    REQUIRE(made.has_value());
+    (*made)->finish();
+    (*made)->finish(); // idempotent
+    auto home = core::async::testing::ManualExecutor {};
+    auto const ranOn = threadOfACall(home, (*made)->executor());
+    REQUIRE(ranOn.has_value());
+    CHECK(*ranOn == std::this_thread::get_id());
+}
+
+TEST_CASE("BlockingExecutor.finishWithEmbeddersExecutorDoesNothing")
+{
+    auto embedder = core::async::testing::ManualExecutor {};
+    auto made = BlockingExecutor::create(std::ref<core::async::IExecutor>(embedder));
+    REQUIRE(made.has_value());
+    (*made)->finish();
+    CHECK(&(*made)->executor() == &embedder);
+}

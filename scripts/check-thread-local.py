@@ -49,6 +49,7 @@ SWITCH_SITES = {
     "api/Store.cpp": {"resumeFiber"},
     "c/detail/SynchronousDrive.cpp": {"runOne", "startTask"},
     "c/Wasi.cpp": {"runParked"},
+    "wasi/BlockingExecutor.cpp": {"runInline"},
     "component/runtime/AsyncBuiltins.cpp": {"threadSwitch"},
     "component/runtime/Calls.cpp": {"liftCall", "requestCancellation"},
     "component/runtime/Scheduler.cpp": {"resumeWith"},

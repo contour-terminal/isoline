@@ -349,7 +349,8 @@ extern "C"
     /**
      * Runs @p work, once, and deletes it; on a thread of the embedder's executor. NULL is nothing to do. Work
      * run after its host is gone (isoline_wasi_host_delete() and the host's last store) does nothing but end:
-     * the host, as it ends, waits for the work running then and lets go of the rest.
+     * the host, as it ends, waits for the work running then and runs the rest itself, on its own thread, as
+     * its own pool runs what is queued at its end, so that what waits for the work ends.
      */
     ISOLINE_API void ISOLINE_CALL isoline_blocking_work_run(isoline_blocking_work_t* work) ISOLINE_NOEXCEPT;
 

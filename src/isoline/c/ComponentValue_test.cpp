@@ -411,7 +411,7 @@ TEST_CASE("ValueBuilder.wrongKindNamesPath", "[c-api][component-values]")
     auto* const error = isoline_component_value_builder_scalar(builder.get(), 5);
     REQUIRE(error != nullptr);
     CHECK(isoline_error_code(error) == ISOLINE_ERROR_VALUE_TYPE_MISMATCH);
-    CHECK(std::string_view { isoline_error_message(error) }.find("[0][1][0]") != std::string_view::npos);
+    CHECK(std::string_view { isoline_error_message(error) }.contains("[0][1][0]"));
     isoline_error_delete(error);
 }
 

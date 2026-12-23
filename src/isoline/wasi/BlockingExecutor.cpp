@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/wasi/BlockingExecutor.hpp>
 
+#include <core/async/ExecutorContext.hpp>
+
 #include <memory>
 #include <utility>
 
@@ -27,6 +29,39 @@ std::expected<std::unique_ptr<BlockingExecutor>, TooFewBlockingThreads> Blocking
     auto pool = std::make_unique<core::async::ThreadPoolExecutor>(threads);
     auto& executor = *pool;
     return std::make_unique<BlockingExecutor>(Key {}, std::move(pool), executor);
+}
+
+void BlockingExecutor::PoolFront::submit(std::coroutine_handle<> handle)
+{
+    submit(core::async::ParkedWork { .resume = handle });
+}
+
+void BlockingExecutor::PoolFront::submit(core::async::ParkedWork work)
+{
+    if (!_isFinished.load(std::memory_order_acquire))
+    {
+        // While the pool joins, it runs work submitted to it inline: it is stopped, never yet gone.
+        _pool->submit(std::move(work));
+        return;
+    }
+    runInline(core::async::detail::Parked { std::move(work) });
+}
+
+ISOLINE_FIBER_SWITCH_SITE void BlockingExecutor::PoolFront::runInline(core::async::detail::Parked parked)
+{
+    // The pool is gone: the work runs here, with this executor current, as a stopped pool runs it.
+    auto const scope = core::async::ExecutorScope { *this };
+    parked.resume();
+}
+
+void BlockingExecutor::finish() noexcept
+{
+    if (_pool == nullptr)
+        return;
+    // Joined first, the pool's work done (each thread of it may still submit to it while it joins), and only
+    // then does the front stop naming it.
+    _pool.reset();
+    _front.finish();
 }
 
 } // namespace isoline::wasi

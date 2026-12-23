@@ -25,6 +25,7 @@
 #include <ranges>
 #include <thread>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -71,22 +72,41 @@ struct StdioCallbacks
     Finalizer finalizer;                  ///< Finalizes the context last.
 };
 
-/// The embedder's executor of the blocking calls (isoline_wasi_options_set_blocking_executor()), shared by
-/// the options and every host made with them.
-/// Whether blocking work an embedder holds may still run: open while its WASI host lives. The host closes it
-/// as it ends, waiting for the work running then; work run later does nothing (wasi.h).
+/// Whether blocking work an embedder holds may still run: open while its WASI host lives. It keeps the work
+/// itself, so that the host can take back what the embedder has not run yet. The host closes it as it ends:
+/// it waits for the work running then and takes the rest, which it runs on its own thread, as its own pool
+/// runs what is queued at its end; work the embedder runs later does nothing (wasi.h). Left unrun, a
+/// call's chain would never end, and nobody would free it.
 class BlockingGate
 {
   public:
-    /// Lets one piece of work in.
-    /// @return Whether it may run; when so, leave() follows once it ran.
-    [[nodiscard]] auto enter() -> bool
+    /// A piece of work the gate keeps.
+    using Ticket = uint64_t;
+
+    /// Keeps @p work until it runs, is let go of, or the host ends, unless the gate is closed.
+    /// @return Its ticket; none, @p work untouched, when the gate is closed. Throws std::bad_alloc.
+    [[nodiscard]] auto admit(core::async::ParkedWork& work) -> std::optional<Ticket>
     {
         auto const lock = std::scoped_lock { _mutex };
         if (_state == State::Closed)
-            return false;
+            return std::nullopt;
+        auto const ticket = _nextTicket++;
+        _kept.emplace(ticket, std::move(work));
+        return ticket;
+    }
+
+    /// Lets the work of @p ticket in, unless the host took it as it ended.
+    /// @return The work to run, after which leave() follows; none when it is not the embedder's to run.
+    [[nodiscard]] auto enter(Ticket ticket) -> std::optional<core::async::detail::Parked>
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        auto const kept = _kept.find(ticket);
+        if (kept == _kept.end())
+            return std::nullopt;
+        auto parked = core::async::detail::Parked { std::move(kept->second) };
+        _kept.erase(kept);
         ++_running;
-        return true;
+        return parked;
     }
 
     /// Lets out the work enter() let in.
@@ -99,12 +119,32 @@ class BlockingGate
         _left.notify_all();
     }
 
-    /// Lets no more work in, and waits for the work running.
-    void close()
+    /// The embedder lets the work of @p ticket go unrun.
+    /// @return It, for the caller to drop outside the lock; none when the host took it.
+    [[nodiscard]] auto discard(Ticket ticket) -> std::optional<core::async::detail::Parked>
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        auto const kept = _kept.find(ticket);
+        if (kept == _kept.end())
+            return std::nullopt;
+        auto parked = core::async::detail::Parked { std::move(kept->second) };
+        _kept.erase(kept);
+        return parked;
+    }
+
+    /// Lets no more work in, waits for the work running, and takes what the embedder has not run.
+    /// @return The work kept, for the host to run. Throws std::bad_alloc.
+    [[nodiscard]] auto close() -> std::vector<core::async::detail::Parked>
     {
         auto lock = std::unique_lock { _mutex };
         _state = State::Closed;
         _left.wait(lock, [this] { return _running == 0; });
+        auto taken = std::vector<core::async::detail::Parked> {};
+        taken.reserve(_kept.size());
+        for (auto& work: _kept | std::views::values)
+            taken.emplace_back(std::move(work));
+        _kept.clear();
+        return taken;
     }
 
   private:
@@ -118,9 +158,13 @@ class BlockingGate
     std::mutex _mutex;
     std::condition_variable _left;
     State _state = State::Open;
-    std::size_t _running = 0; ///< The work entered and not yet left.
+    std::size_t _running = 0;                                     ///< The work entered and not yet left.
+    Ticket _nextTicket = 0;                                       ///< The next admit()'s.
+    std::unordered_map<Ticket, core::async::ParkedWork> _kept {}; ///< The work not yet run nor let go of.
 };
 
+/// The embedder's executor of the blocking calls (isoline_wasi_options_set_blocking_executor()), shared by
+/// the options and every host made with them.
 class CallbackBlockingExecutor final: public core::async::IExecutor
 {
   public:
@@ -140,7 +184,8 @@ class CallbackBlockingExecutor final: public core::async::IExecutor
     /// Hands @p work to the embedder. Throws std::bad_alloc.
     void submit(core::async::ParkedWork work) override;
 
-    /// Hands @p work to the embedder, to run while @p gate lets it. Throws std::bad_alloc.
+    /// Hands @p work to the embedder, to run while @p gate lets it; once @p gate is closed, runs it on the
+    /// calling thread, as a stopped pool does. Throws std::bad_alloc.
     void submit(core::async::ParkedWork work, std::shared_ptr<BlockingGate> gate);
 
   private:
@@ -350,8 +395,10 @@ struct isoline_wasi_options_t
 /// A blocking call handed to the embedder (wasi.h).
 struct isoline_blocking_work_t
 {
-    core::async::ParkedWork work;                              ///< What runs.
-    std::shared_ptr<isoline::c::detail::BlockingGate> gate {}; ///< Open while its host lives; none: always.
+    core::async::ParkedWork work {}; ///< What runs, where no gate keeps it.
+    /// Keeps the work while its host lives (BlockingGate); none: the work is here, and always runs.
+    std::shared_ptr<isoline::c::detail::BlockingGate> gate {};
+    isoline::c::detail::BlockingGate::Ticket ticket = 0; ///< The work's, in the gate.
 };
 
 /// A WASI host (wasi.h): one owner of its state; every store it serves holds another.

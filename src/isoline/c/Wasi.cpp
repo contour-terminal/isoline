@@ -296,10 +296,22 @@ void CallbackBlockingExecutor::submit(core::async::ParkedWork work)
 
 void CallbackBlockingExecutor::submit(core::async::ParkedWork work, std::shared_ptr<BlockingGate> gate)
 {
-    _submit(_context,
-            std::make_unique<isoline_blocking_work_t>(
-                isoline_blocking_work_t { .work = std::move(work), .gate = std::move(gate) })
-                .release());
+    auto item = std::make_unique<isoline_blocking_work_t>();
+    if (gate == nullptr)
+        item->work = std::move(work);
+    else if (auto const ticket = gate->admit(work))
+    {
+        item->gate = std::move(gate);
+        item->ticket = *ticket;
+    }
+    else
+    {
+        // The host ends, and runs its chains dry on its own thread: so does this work, which no embedder
+        // would run any more.
+        runParked(core::async::detail::Parked { std::move(work) });
+        return;
+    }
+    _submit(_context, item.release());
 }
 
 auto WasiHostState::create(isoline_wasi_options_t const& options)
@@ -389,9 +401,16 @@ WasiHostState::~WasiHostState()
     auto const deadline = std::chrono::steady_clock::now() + HostDrainDeadline;
     while (_loop->spawnedCount() > 0 && std::chrono::steady_clock::now() < deadline)
         std::ignore = _loop->runOnce(std::chrono::milliseconds { 1 });
-    // Work the embedder still holds does nothing from now on; work it runs now ends first.
+    // Work the embedder still holds does nothing from now on; work it runs now ends first, and what it has
+    // not run yet runs here, so that the chains waiting for it end.
     if (_gatedExecutor != nullptr)
-        _gatedExecutor->gate().close();
+        for (auto& parked: _gatedExecutor->gate().close())
+            runParked(std::move(parked));
+    // The pool's work in flight, and what is queued for it, runs to its end; the call chains it resumes come
+    // back to the loop, which runs them dry (a blocking call they make now runs here), so that they end, and
+    // let go of what they hold, while the services they use live. Left parked, nobody would free them.
+    _blocking->finish();
+    std::ignore = _loop->runUntilIdle();
 }
 
 void WasiHostState::inputReady()
@@ -711,21 +730,31 @@ void ISOLINE_CALL isoline_blocking_work_run(isoline_blocking_work_t* work) noexc
 {
     if (work == nullptr)
         return;
-    // Resumed, the chain goes back to its owner: the claim is disarmed first, so nothing frees what runs.
-    auto parked = core::async::detail::Parked { std::move(work->work) };
-    auto const gate = std::move(work->gate);
-    std::unique_ptr<isoline_blocking_work_t> { work }.reset();
-    // Its host gone, the work is let go: its chain is freed where the executor owns it, never resumed.
-    if (gate != nullptr && !gate->enter())
+    auto item = std::unique_ptr<isoline_blocking_work_t> { work };
+    if (item->gate == nullptr)
+    {
+        // Resumed, the chain goes back to its owner: the claim is disarmed first, so nothing frees what runs.
+        auto parked = core::async::detail::Parked { std::move(item->work) };
+        item.reset();
+        detail::runParked(std::move(parked));
         return;
-    detail::runParked(std::move(parked));
-    if (gate != nullptr)
-        gate->leave();
+    }
+    auto const gate = std::move(item->gate);
+    auto const ticket = item->ticket;
+    item.reset();
+    // Its host gone, the work is not the embedder's any more: the host ran it as it ended.
+    auto parked = gate->enter(ticket);
+    if (!parked)
+        return;
+    detail::runParked(std::move(*parked));
+    gate->leave();
 }
 
 void ISOLINE_CALL isoline_blocking_work_delete(isoline_blocking_work_t* work) noexcept
 {
-    std::unique_ptr<isoline_blocking_work_t> { work }.reset();
+    auto item = std::unique_ptr<isoline_blocking_work_t> { work };
+    if (item != nullptr && item->gate != nullptr)
+        std::ignore = item->gate->discard(item->ticket);
 }
 
 // --- the host -----------------------------------------------------------------

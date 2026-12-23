@@ -224,7 +224,7 @@ struct Rig
     }
 
     /// Starts `host` with @p x.
-    auto callHost(uint32_t x) const -> isoline_call_t*
+    [[nodiscard]] auto callHost(uint32_t x) const -> isoline_call_t*
     {
         auto* builder = static_cast<isoline_component_value_builder_t*>(nullptr);
         REQUIRE(isoline_component_func_arguments(hostFunc, &builder) == nullptr);

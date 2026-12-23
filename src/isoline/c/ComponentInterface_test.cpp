@@ -314,7 +314,7 @@ TEST_CASE("interface.hostErrorMessageReachesCaller", "[c-api][component]")
     CHECK(isoline_trap_failure(trap) == ISOLINE_CALL_FAILURE_HOST_FAILURE);
     auto message = wasm_message_t {};
     wasm_trap_message(trap, &message);
-    CHECK(std::string_view { message.data, message.size }.find(host.failMessage) != std::string_view::npos);
+    CHECK(std::string_view { message.data, message.size }.contains(host.failMessage));
     wasm_byte_vec_delete(&message);
     wasm_trap_delete(trap);
     CHECK(isoline_component_store_lockdown_state(rig.store) == ISOLINE_STORE_LOCKED_DOWN);
@@ -327,7 +327,7 @@ TEST_CASE("interface.unboundFunctionRefused", "[c-api][component]")
     auto* const error = isoline_component_linker_define_interface(rig.linker, rig.hostInterface);
     REQUIRE(error != nullptr);
     CHECK(isoline_error_code(error) == ISOLINE_ERROR_WIT);
-    CHECK(messageOf(error).find("fail") != std::string::npos);
+    CHECK(messageOf(error).contains("fail"));
 }
 
 TEST_CASE("interface.unboundResourceRefused", "[c-api][component]")
@@ -337,7 +337,7 @@ TEST_CASE("interface.unboundResourceRefused", "[c-api][component]")
     auto* const error = isoline_component_linker_define_interface(rig.linker, rig.hostInterface);
     REQUIRE(error != nullptr);
     CHECK(isoline_error_code(error) == ISOLINE_ERROR_WIT);
-    CHECK(messageOf(error).find("counter") != std::string::npos);
+    CHECK(messageOf(error).contains("counter"));
 }
 
 TEST_CASE("interface.unknownItemRefused", "[c-api][component]")

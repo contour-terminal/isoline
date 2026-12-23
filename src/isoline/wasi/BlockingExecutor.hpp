@@ -7,6 +7,8 @@
 #include <core/async/IExecutor.hpp>
 #include <core/async/ThreadPoolExecutor.hpp>
 
+#include <atomic>
+#include <coroutine>
 #include <cstddef>
 #include <expected>
 #include <functional>
@@ -66,10 +68,14 @@ class BlockingExecutor
     [[nodiscard]] static std::unique_ptr<BlockingExecutor> defaultPool();
 
     /// For create() only.
+    /// @param pool The library's pool; null for the embedder's executor.
+    /// @param embedder The embedder's executor; ignored when @p pool is given.
     BlockingExecutor(Key /*key*/,
                      std::unique_ptr<core::async::ThreadPoolExecutor> pool,
-                     core::async::IExecutor& executor) noexcept:
-        _pool { std::move(pool) }, _executor { &executor }
+                     core::async::IExecutor& embedder) noexcept:
+        _front { pool.get() },
+        _executor { pool != nullptr ? static_cast<core::async::IExecutor*>(&_front) : &embedder },
+        _pool { std::move(pool) }
     {
     }
 
@@ -80,12 +86,43 @@ class BlockingExecutor
     /// Stops and joins its pool, if it owns one, after running what is queued.
     ~BlockingExecutor() = default;
 
+    /// Stops and joins its pool, if it owns one, after running what is queued; blocking work submitted
+    /// afterwards runs at once on the submitting thread, as a stopped pool's does. What a host's end calls
+    /// before it runs its loop dry, so that the chains the pool's work resumes end while the services they
+    /// use still live. Idempotent; the host's thread only.
+    void finish() noexcept;
+
     /// Where the blocking calls run: what WasiServices::blocking and makeNativeWasiServices() are given.
     [[nodiscard]] core::async::IExecutor& executor() const noexcept { return *_executor; }
 
   private:
-    std::unique_ptr<core::async::ThreadPoolExecutor> _pool; ///< The library's pool; null for the embedder's.
-    core::async::IExecutor* _executor;                      ///< The pool, or the embedder's executor.
+    /// The pool as the services see it: the pool until finish(), and then the submitting thread.
+    class PoolFront final: public core::async::IExecutor
+    {
+      public:
+        /// @param pool The pool; null for none.
+        explicit PoolFront(core::async::ThreadPoolExecutor* pool) noexcept: _pool { pool } {}
+
+        void submit(std::coroutine_handle<> handle) override;
+        void submit(core::async::ParkedWork work) override;
+
+        /// From now on, work runs on the submitting thread: the pool is gone.
+        void finish() noexcept { _isFinished.store(true, std::memory_order_release); }
+
+      private:
+        /// Resumes @p parked on the calling thread, this executor current: a switch site
+        /// (scripts/check-thread-local.py), as the coroutine may go on on another thread.
+        void runInline(core::async::detail::Parked parked);
+
+        core::async::ThreadPoolExecutor* _pool;  ///< Until finish(); stopped work runs inline there too.
+        std::atomic<bool> _isFinished { false }; ///< Whether the pool is gone.
+    };
+
+    PoolFront _front;                  ///< The pool, as executor() names it; outlives the pool's threads.
+    core::async::IExecutor* _executor; ///< _front, or the embedder's executor.
+    /// The library's pool; null for the embedder's. Last, so that it joins first, while _front, which its
+    /// threads submit to, lives.
+    std::unique_ptr<core::async::ThreadPoolExecutor> _pool;
 };
 
 } // namespace isoline::wasi
