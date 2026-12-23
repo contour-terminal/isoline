@@ -125,12 +125,16 @@ class DebuggedGuest final: public IDebugHandler
 
     /// @param dispatch The interpreter's dispatch.
     /// @param options The debugger's.
-    explicit DebuggedGuest(interpreter::Dispatch dispatch, DebuggerOptions const& options = {}):
+    /// @param limits Its store's; the engine's where there are none.
+    explicit DebuggedGuest(interpreter::Dispatch dispatch,
+                           DebuggerOptions const& options = {},
+                           std::optional<api::StoreLimits> const& limits = std::nullopt):
         _engine { api::EngineConfig { .features = FeatureSet::all(),
                                       .engine = api::ExecutionEngine::Interpreter,
                                       .dispatch = dispatch,
                                       .debugCode = api::DebugCode::Emitted } },
-        _debugger { *this, options }
+        _debugger { *this, options },
+        _limits { limits }
     {
         openStore();
     }
@@ -162,7 +166,7 @@ class DebuggedGuest final: public IDebugHandler
     {
         _store.reset();
         auto store = api::Store::create(
-            _engine, _allocator, api::StoreOptions { .limits = std::nullopt, .debugger = &_debugger });
+            _engine, _allocator, api::StoreOptions { .limits = _limits, .debugger = &_debugger });
         REQUIRE(store.has_value());
         _store = std::move(*store);
     }
@@ -280,6 +284,7 @@ class DebuggedGuest final: public IDebugHandler
     api::HeapMemoryAllocator _allocator;
     std::deque<NamedModule> _modules;
     Debugger _debugger;
+    std::optional<api::StoreLimits> _limits;
     std::unique_ptr<api::Store> _store;
 };
 
