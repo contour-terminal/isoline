@@ -28,7 +28,7 @@
 //
 // The one row only debug code holds (runtime::DebugCode), the last, is spelled with
 // ISOLINE_INTERPRETER_DEBUG_OPERATION, of the same columns: a row like every other, unless the includer defines
-// it. The production switch and threaded functions define it empty, so that they hold no code for it.
+// it. The production switch and threaded functions define it apart, so that they hold no code for it.
 #ifndef ISOLINE_INTERPRETER_DEBUG_OPERATION
     #define ISOLINE_INTERPRETER_DEBUG_OPERATION ISOLINE_INTERPRETER_OPERATION
     #define ISOLINE_INTERPRETER_DEBUG_OPERATION_DEFAULTED
