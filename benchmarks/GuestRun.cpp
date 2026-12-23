@@ -24,6 +24,8 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/debug/CodeLocation.hpp>
+#include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -120,12 +122,51 @@ namespace
         return {};
     }
 
-    /// The client of the debugger a run of debug code has (DebugCode::Emitted): it asks for no stop.
+    /// The client of the debugger a run of debug code has (DebugCode::Emitted): it counts the stops, of which
+    /// there are to be none.
     class IdleDebugHandler final: public debug::IDebugHandler
     {
       public:
-        [[nodiscard]] debug::Resume onStop(debug::PausedGuest& /*guest*/) override { return {}; }
+        [[nodiscard]] debug::Resume onStop(debug::PausedGuest& /*guest*/) override
+        {
+            ++_stops;
+            return {};
+        }
+
+        /// How often the guest stopped.
+        [[nodiscard]] uint64_t stops() const noexcept { return _stops; }
+
+      private:
+        uint64_t _stops = 0;
     };
+
+    /// A module of one function that returns, `(module (func))`: what a debugger's breakpoint is in while a
+    /// guest runs. Not the guest's own, of whose functions no run says beforehand which it leaves out.
+    constexpr auto NeverCalledModuleBytes = std::to_array<uint8_t>({
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, // the magic number and the version
+        0x01, 0x04, 0x01, 0x60, 0x00, 0x00,             // the type section: [] -> []
+        0x03, 0x02, 0x01, 0x00,                         // the function section
+        0x0A, 0x04, 0x01, 0x02, 0x00, 0x0B,             // the code section: no locals, end
+    });
+
+    /// Instantiates NeverCalledModuleBytes in @p store and sets a breakpoint of @p debugger in its function.
+    /// @return Nothing, or that one of them failed.
+    std::expected<void, GuestRunFailure> setIdleBreakpoint(api::Engine const& engine,
+                                                           api::Store& store,
+                                                           debug::Debugger& debugger)
+    {
+        auto const module = engine.load(std::as_bytes(std::span { NeverCalledModuleBytes }));
+        if (!module)
+            return failure(GuestRunError::LoadFailed, std::string { LoadErrorNames[module.error().index()] });
+        auto const breakpoint = debug::CodeMap::of(*module)
+                                    .and_then([](debug::CodeMap const& map) { return map.locationOf(0, 0); })
+                                    .and_then([&](debug::CodeLocation const& where) {
+                                        return debugger.setBreakpoint(*module, where);
+                                    });
+        if (!breakpoint || !store.instantiate(*module, api::Imports {}))
+            return failure(GuestRunError::InstantiateFailed, "no breakpoint could be set");
+        return {};
+    }
 
     /// Splits @p text into its lines, without their line ends.
     std::vector<std::string_view> linesOf(std::string_view text)
@@ -237,10 +278,10 @@ std::expected<GuestRunResult, GuestRunFailure> runGuest(api::EngineConfig const&
                                    std::to_underlying(preparation.error())));
     auto const allocator = engine.defaultMemoryAllocator();
     auto idleHandler = IdleDebugHandler {};
-    auto debugger = debug::Debugger { idleHandler };
+    auto debugger = std::optional<debug::Debugger> {};
     auto options = api::StoreOptions {};
     if (config.debugCode == api::DebugCode::Emitted)
-        options.debugger = &debugger;
+        options.debugger = &debugger.emplace(idleHandler);
 
     auto const loadStart = clock.now();
     auto const module = engine.load(request.module);
@@ -252,6 +293,9 @@ std::expected<GuestRunResult, GuestRunFailure> runGuest(api::EngineConfig const&
         return failure(GuestRunError::InstantiateFailed,
                        std::format("instantiation failed (error kind {})", instance.error().index()));
     auto const load = clock.now() - loadStart;
+    if (debugger)
+        if (auto const set = setIdleBreakpoint(engine, store, *debugger); !set)
+            return std::unexpected { set.error() };
     if (request.onInstantiated)
         request.onInstantiated(store);
 
@@ -269,6 +313,9 @@ std::expected<GuestRunResult, GuestRunFailure> runGuest(api::EngineConfig const&
     if (!called)
         return std::unexpected { called.error() };
     auto const invoke = clock.now() - invokeStart;
+    if (idleHandler.stops() != 0)
+        return failure(GuestRunError::CallFailed,
+                       "the guest stopped under a debugger that asked for nothing");
     if (request.outcome == RunOutcome::TrapsOutOfBounds)
         return GuestRunResult { .checksum = 0, .load = load, .invoke = invoke };
 
