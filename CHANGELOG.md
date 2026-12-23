@@ -32,6 +32,12 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
 - **The 100 % WASI 0.3 check covers all six packages**: every bound function is reached by the pinned
   wasi-testsuite or covered by a named test that passed, on every OS ([docs/conformance.md](docs/conformance.md)).
 
+### Fixed
+
+- **`Engine::loadPrecompiled()` and the cache no longer refuse arm64 code of a function that allocates or calls
+  out of line before a tail call** with a reference live across it (`SlotOutsideSpillRange`). The code was
+  right and ran when it was compiled in the process; only the check of a stored object was wrong.
+
 ### Changed
 
 - **A component's exports are found by semver-compatible version**, as its imports already were: `isoline run`,
