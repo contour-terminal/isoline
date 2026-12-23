@@ -31,15 +31,15 @@ namespace isoline::symbols
 ///
 /// **Variables** are what a frame has on the machine, in three scopes: `Locals`, the parameters first,
 /// `Operands`, the bottom of the stack first, and `Globals`, the imported ones first. They are called by
-/// their numbers, `local0`, `operand0`, `global0`. Their values come through IGuest::wasmValues(): an IGuest
-/// that has only the default of it shows each as not available, and no operands.
+/// their numbers, `local0`, `operand0`, `global0`. Their values come through IGuest::wasmValues(): of an
+/// IGuest that has only the default of it, each is shown as not available. Where the operands cannot be read,
+/// as those of an instruction that trapped, there are none, and the page ends with WalkEnd::NotReadable.
 ///
-/// - A whole number is shown with a sign, as the machine does not say whether it has one, and written with or
-/// without
-///   one, or as `0x…`. A vector is one number of 128 bits, `0x…`, whose lowest digits are the first lane.
+/// - A whole number is shown with a sign, as the machine does not say whether it has one, and is written with
+///   or without one, or as `0x…`. A vector is one number of 128 bits, `0x…`, whose lowest digits are the
+///   first lane.
 /// - A reference is shown by its kind, `function` or `struct`, or as `null`. What it refers to is not opened,
-/// and it
-///   cannot be written; nor can an operand, or a constant global.
+///   and it cannot be written; nor can an operand, or a constant global.
 ///
 /// Another source's LogicalFrame is not one of this: a client that shows both asks this one for the stack,
 /// too, and takes the frame of the same LogicalFrame::physicalFrame.

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -353,7 +354,8 @@ TEST_CASE("PausedGuestStack.takesNoHandlesOfTheStore")
                                                std::pair { WasmSpace::Global, 0U },
                                                std::pair { WasmSpace::Operand, 0U } })
             {
-                auto const values = guest.wasmValues(space, index, 10);
+                auto const [values, end] = guest.wasmValues(space, index, 10);
+                CHECK(end == WasmValuesEnd::Complete);
                 REQUIRE(values.size() == 1);
                 CHECK(values.front().kind == WasmValueKind::Struct);
                 CHECK(values.front().bits.size == 0);
@@ -397,4 +399,48 @@ TEST_CASE("PausedGuestStack.isReadAfterACallOfTheGuestAndOnAnotherThread")
         CHECK(written);
     });
     CHECK(outcome == 41);
+}
+
+TEST_CASE("PausedGuestStack.tellsWhyTheMachinesValuesEnd")
+{
+    auto text = std::string { "(module " };
+    for ([[maybe_unused]] auto const index: std::views::iota(0U, MostWasmValues + 5))
+        text += "(global i32 (i32.const 1))";
+    text +=
+        "(func $trap (param i32) (result i32) (i32.div_u (i32.const 1) (local.get 0)))"
+        "(func (export \"main\") (param i32) (result i32) (i32.const 9) (call $trap (i32.const 0)) i32.add))";
+    auto debugged = DebuggedGuest { api::bestDispatch(), { .traps = isoline::debug::StopOnTrap::Yes } };
+    auto const module = debugged.load("a", text);
+    auto stops = 0;
+    debugged.intercept = [&](PausedGuest& paused) -> std::optional<Resume> {
+        ++stops;
+        auto stack = PausedGuestStack { paused, module.module };
+        // How many it has from one on, and why they end.
+        auto const check = [&](uint32_t frame,
+                               WasmSpace space,
+                               uint32_t first,
+                               uint32_t count,
+                               std::size_t given,
+                               WasmValuesEnd end) {
+            CAPTURE(frame, static_cast<int>(space), first, count);
+            auto const values = stack.guest(frame).wasmValues(space, first, count);
+            CHECK(values.values.size() == given);
+            CHECK(values.end == end);
+        };
+        constexpr auto Last = std::numeric_limits<uint32_t>::max();
+        // The instruction that trapped may have used its operands.
+        check(0, WasmSpace::Operand, 0, 10, 0, WasmValuesEnd::NotReadable);
+        check(1, WasmSpace::Operand, 0, 10, 1, WasmValuesEnd::Complete);
+        check(1, WasmSpace::Operand, 1, 10, 0, WasmValuesEnd::Complete);
+        check(1, WasmSpace::Operand, 0, 0, 0, WasmValuesEnd::More);
+        check(0, WasmSpace::Local, 0, Last, 1, WasmValuesEnd::Complete);
+        check(0, WasmSpace::Local, Last, Last, 0, WasmValuesEnd::Complete);
+        check(0, WasmSpace::Global, 0, Last, MostWasmValues, WasmValuesEnd::More);
+        check(0, WasmSpace::Global, 5, Last, MostWasmValues, WasmValuesEnd::Complete);
+        check(0, WasmSpace::Global, 0, 3, 3, WasmValuesEnd::More);
+        check(0, WasmSpace::Global, Last, Last, 0, WasmValuesEnd::Complete);
+        return Resume {};
+    };
+    CHECK_FALSE(debugged.call(debugged.instantiate(module), "main", 7).has_value());
+    CHECK(stops == 1);
 }

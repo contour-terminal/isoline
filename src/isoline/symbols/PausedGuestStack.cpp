@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/symbols/PausedGuestStack.hpp>
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstddef>
@@ -212,29 +213,20 @@ class PausedGuestStack::Frame final: public IGuest
         return valueOf(space, index).and_then(bitsOf);
     }
 
-    [[nodiscard]] std::vector<WasmValue> wasmValues(WasmSpace space, uint32_t first, uint32_t count) override
+    [[nodiscard]] WasmValues wasmValues(WasmSpace space, uint32_t first, uint32_t count) override
     {
-        auto result = std::vector<WasmValue> {};
+        auto const wanted = std::min(count, MostWasmValues);
         if (space == WasmSpace::Global)
-        {
-            auto const last = uint64_t { first } + count;
-            for (auto const index: std::views::iota(uint64_t { first }, last))
-            {
-                auto const roots = api::RootScope { _guest->store() };
-                auto const value = index <= std::numeric_limits<uint32_t>::max()
-                                       ? _guest->global(_instance, static_cast<uint32_t>(index))
-                                       : std::unexpected { DebugError::NoSuchEntity };
-                if (!value.has_value())
-                    break;
-                result.push_back(machineValue(*value));
-            }
-            return result;
-        }
+            return globals(first, wanted);
         auto const roots = api::RootScope { _guest->store() };
         auto const all = space == WasmSpace::Local ? _guest->locals(_frame) : _guest->operands(_frame);
-        if (all.has_value())
-            for (auto const& value: *all | std::views::drop(first) | std::views::take(count))
-                result.push_back(machineValue(value));
+        if (!all.has_value())
+            return {};
+        auto const behind = all->size() - std::min<std::size_t>(all->size(), first);
+        auto result = WasmValues { .values = {},
+                                   .end = behind > wanted ? WasmValuesEnd::More : WasmValuesEnd::Complete };
+        for (auto const& value: *all | std::views::drop(first) | std::views::take(wanted))
+            result.values.push_back(machineValue(value));
         return result;
     }
 
@@ -269,6 +261,29 @@ class PausedGuestStack::Frame final: public IGuest
     }
 
   private:
+    /// As wasmValues(), of the instance's globals.
+    [[nodiscard]] WasmValues globals(uint32_t first, uint32_t wanted)
+    {
+        auto result = WasmValues { .values = {}, .end = WasmValuesEnd::More };
+        // One more than is wanted, which tells whether there are more.
+        for (auto const index: std::views::iota(uint64_t { first }, uint64_t { first } + wanted + 1))
+        {
+            auto const roots = api::RootScope { _guest->store() };
+            auto const value = index <= std::numeric_limits<uint32_t>::max()
+                                   ? _guest->global(_instance, static_cast<uint32_t>(index))
+                                   : std::unexpected { DebugError::NoSuchEntity };
+            if (!value.has_value())
+            {
+                result.end = value.error() == DebugError::NoSuchEntity ? WasmValuesEnd::Complete
+                                                                       : WasmValuesEnd::NotReadable;
+                break;
+            }
+            if (result.values.size() < wanted)
+                result.values.push_back(machineValue(*value));
+        }
+        return result;
+    }
+
     /// A local or a global.
     /// @return Its value, whose handle, if it is one, has ended; nothing where there is none, for an operand
     ///         (see PausedGuestStack), and for an exception.
