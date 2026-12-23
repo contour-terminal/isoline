@@ -884,6 +884,8 @@ TEST_CASE("Value.constants", "[symbols]")
         { real, Form::Block1, Bytes {}.u8(4).u32(0), "not available" },
         { real, Form::Data4, Bytes {}.u32(0x3f80'0000), "not available" },
         { quad, Form::Data8, Bytes {}.u64(1), "not available" },
+        // More bytes than any value has.
+        { real, Form::Block1, Bytes {}.u8(24).u64(0).u64(0).u64(0), "not available" },
         { quad, Form::Udata, Bytes {}.uleb(1), "not available" },
         { quad, Form::Data16, Bytes {}.u64(0).u64(0x3fff'8000'0000'0000), "1.5" },
         { letter, Form::Sdata, Bytes {}.sleb(-5), "-5 '\\xfb'" },
@@ -1331,4 +1333,46 @@ TEST_CASE("Value.aLongStringIsReadWhole", "[symbols]")
     stopped.guest.put(0x40, 0x2'0000 - 5, 4);
     CHECK_FALSE(value.quoted(100).has_value());
     CHECK(value.quoted(5) == QuotedString { "xxxxx", TextExtent::Cut });
+}
+
+TEST_CASE("Value.atTheEndOfTheAddressesIsNoValue", "[symbols]")
+{
+    auto made = Description { { .addressSize = 8 } };
+    auto const letter = made.base("char", Encoding::SignedChar, 1);
+    auto const text = made.add(Tag::PointerType, { ofType(letter), number(At::ByteSize, 8) });
+    auto const wide = made.base("long long", Encoding::Signed, 8);
+    auto const toWide = made.add(Tag::PointerType, { ofType(wide), number(At::ByteSize, 8) });
+    auto const reference = made.add(Tag::ReferenceType, { ofType(wide), number(At::ByteSize, 8) });
+    auto const unbound = made.begin(Tag::ArrayType, { ofType(wide) });
+    made.add(Tag::SubrangeType, {});
+    made.end();
+    auto stopped = Stopped { made };
+    constexpr auto Last = std::numeric_limits<uint64_t>::max();
+    for (auto const before:
+         { uint64_t { 0 }, uint64_t { 1 }, uint64_t { 9 }, uint64_t { 64 }, uint64_t { 100 } })
+    {
+        CAPTURE(before);
+        stopped.guest.put(0x40, Last - before, 8);
+        auto const string = Value { stopped.at(text, 0x40) };
+        CHECK(string.text() == std::format("0x{:x}", Last - before));
+        CHECK_FALSE(string.quoted(200).has_value());
+        CHECK(string.number() == AnyNumber { Address { Last - before } });
+        CHECK(string.element(0).value().text() == "outside of the memory");
+    }
+    // No element is behind the last address, nor so far away that its place wraps around.
+    auto const pointer = stopped.at(toWide, 0x40);
+    CHECK(pointer->element(Last) == nullptr);
+    CHECK(pointer->element(Last / 8)->text() == "not available");
+    CHECK(stopped.at(unbound, 0x40)->element(Last) == nullptr);
+    // A reference that refers to nothing, and one whose own place nobody knows.
+    stopped.guest.put(0x40, 0, 8);
+    for (auto const& value: { stopped.at(reference, 0x40), stopped.value(reference, Place {}) })
+    {
+        CHECK_FALSE(value->probe().has_value());
+        CHECK(value->element(0) == nullptr);
+        CHECK(value->bases().empty());
+        CHECK_FALSE(value->child("x").value.has_value());
+        CHECK(value->write("1").error().code == SymbolErrorCode::NotWritable);
+        CHECK(value->children(0, 1).values.empty());
+    }
 }
