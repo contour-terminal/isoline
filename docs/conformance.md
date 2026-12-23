@@ -145,7 +145,12 @@ through sealed objects besides), 153 more; every one of them passes `--seeds 64`
 threads runs on real threads and then under the scheduler (above), whose seeded runs compile the observer's
 poll sites in (P21 D10). The fast interpreter runs the whole suite once more on debug code
 (`spec.interpreter-debug.<switch|threaded|tailcall>.*`), the threads files among it on real threads alone: the
-scheduler observes polls, and debug code has no observer-only poll sites. A thread runs compiled code on a stack that holds its executor's native grant too:
+scheduler observes polls, and debug code has no observer-only poll sites. Debug code runs it twice more, stopping
+at every instruction. `spec.debug-compare.*` compares the call stack and every local and operand there with the
+reference interpreter's (`tests/spec/StateTrace.hpp`); the scripts that start threads are skipped, since no two
+engines interleave them alike. `spec.debug-step.*` steps through every script under a debugger that reads all of
+that, and compares results, traps, steps, memories, tables and globals with a run without one. On one dispatch
+both run under the stress collector too, collecting at every stop. A thread runs compiled code on a stack that holds its executor's native grant too:
 in the deterministic mode, what the default limits' deepest call needs. [threads.md](threads.md) says what the
 suite holds the engines to.
 

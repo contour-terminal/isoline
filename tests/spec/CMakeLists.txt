@@ -104,6 +104,13 @@ set(specSeeds_threads 64)
 # emulator, as it does each unit-test area's.
 math(EXPR isolineSpecTestTimeout "120 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 
+# The bound of a run that reads every value at every instruction (SpecRunner --debug without a sample): 15 times as
+# much, over twice the slowest one under ASan with five beside it (return_call_ref's step run, 13 minutes).
+math(EXPR isolineSpecEveryStopTimeout "15 * ${isolineSpecTestTimeout}")
+# The runner's status for a script no two engines' states can be compared on, as it starts threads (SpecRunner.cpp's
+# SeveralAgentsStatus), which its test counts as skipped.
+set(specSeveralAgentsStatus 5)
+
 # The guard-page layouts the compiled engine's spec runs leave bounds checks to (SpecRunner --bounds), by the
 # name a test carries: Wasmtime parity (checks elided) and Contour's 32 MiB cap (index checked, offsets
 # folded). Their faults need Isoline's handler over AddressSanitizer's (ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT).
@@ -130,7 +137,14 @@ set(specGuardWithheldStatus 4)
 ## (label spec), the interpreter on every dispatch, as spec.interpreter-stress.<dispatch>.<source>.<path> (labels
 ## spec and interpreter), and the compiled engine in each mode, as spec.compiled-stress.<mode>.<source>.<path>
 ## (labels spec and compiled).
-## @param engine reference, reference-stress, interpreter, interpreter-debug, interpreter-stress, compiled, compiled-stress,
+## Debug code also runs every file with its state before every instruction compared with the reference interpreter's, as
+## spec.debug-compare.<dispatch>.<source>.<path>, and under a debugger that steps through it, compared with a run
+## without one, as spec.debug-step.<dispatch>.<source>.<path>; under the stress collector, every stop collecting too, as
+## spec.debug-compare-stress.* and spec.debug-step-stress.*; and with every 64th state compared, as
+## spec.debug-sample.<dispatch>.<source>.<path>, which stands in for all of these in CI's quick lane
+## (scripts/ctest-shards.py). Each has the labels spec and interpreter.
+## @param engine debug-compare, debug-compare-stress, debug-step, debug-step-stress, debug-sample,
+##               reference, reference-stress, interpreter, interpreter-debug, interpreter-stress, compiled, compiled-stress,
 ##               compiled-guard, compiled-object or compiled-object-guard.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
 ##                (production or deterministic), the guard-page run's <layout>.<mode> (specGuardLayouts);
@@ -169,6 +183,22 @@ function(isoline_add_spec_test engine variant source path skips pending)
         set(engineArguments --engine interpreter --dispatch ${variant} --debug-code emitted)
         set(seedArguments)
         set(labels spec interpreter)
+    elseif(engine MATCHES "^debug-(compare|step|sample)(-stress)?$")
+        # Not under seeds, as on debug code without a debugger.
+        set(debugRun "${CMAKE_MATCH_1}")
+        set(debugStress "${CMAKE_MATCH_2}")
+        set(testName "spec.${engine}.${variant}.${testName}")
+        set(engineArguments --engine interpreter --dispatch ${variant} --debug-code emitted)
+        set(seedArguments)
+        if(debugRun STREQUAL "sample")
+            list(APPEND engineArguments --debug compare --debug-sample 64)
+        else()
+            list(APPEND engineArguments --debug ${debugRun})
+        endif()
+        if(debugStress)
+            list(APPEND engineArguments --collector stress)
+        endif()
+        set(labels spec interpreter)
     elseif(engine STREQUAL "interpreter-stress")
         # The whole suite under the stress collector on every dispatch (P20 Task 17), as the reference's: a root
         # the interpreter fails to report, or a heap window or display index it fails to read again after a
@@ -206,6 +236,12 @@ function(isoline_add_spec_test engine variant source path skips pending)
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/${source}/${path}" "${skips}"
                      --features "${specFeatures_${source}}" --pending "${pending}" ${engineArguments} ${seedArguments})
     set_tests_properties(${testName} PROPERTIES LABELS "${labels}" TIMEOUT ${isolineSpecTestTimeout})
+    if(engine MATCHES "^debug-(compare|step)")
+        set_tests_properties(${testName} PROPERTIES TIMEOUT ${isolineSpecEveryStopTimeout})
+    endif()
+    if(engine MATCHES "^debug-(compare|sample)")
+        set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE ${specSeveralAgentsStatus})
+    endif()
     if(engine MATCHES "-guard$")
         set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE ${specGuardWithheldStatus})
         if(specGuardEnvironment)
@@ -305,6 +341,13 @@ foreach(entry IN LISTS specFiles)
         isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
         isoline_add_spec_test(interpreter-debug "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
         isoline_add_spec_test(interpreter-stress "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        isoline_add_spec_test(debug-compare "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        isoline_add_spec_test(debug-step "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+    endforeach()
+    # Collecting at a stop reads the stops' own records, which every dispatch shares: on one of them. So the sample.
+    list(GET specDispatches 0 dispatch)
+    foreach(engine IN ITEMS debug-compare-stress debug-step-stress debug-sample)
+        isoline_add_spec_test(${engine} "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
     endforeach()
     list(REMOVE_ITEM specCompiledSkipFiles "${source}/${path}")
     if(DEFINED specUncompiled_${source})
