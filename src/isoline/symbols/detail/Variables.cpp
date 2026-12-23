@@ -325,6 +325,16 @@ Value VariableReader::enumeratorOf(dwarf::Entry const& enumerator, dwarf::Entry 
                                                                      : Place {}) };
 }
 
+Lookup VariableReader::memberBehind(dwarf::Entry const& pointer, std::string_view name) const
+{
+    auto const& types = _context->types;
+    auto const type = types.targetOf(types.typeOf(pointer));
+    if (type.kind != TypeKind::Structure)
+        return { .certainty = Certainty::Uncertain, .detail = "the members of its type are not known" };
+    auto member = DwarfValue { _context, "*", type, Place {} }.member(name);
+    return { .value = member != nullptr ? std::optional { Value { std::move(member) } } : std::nullopt };
+}
+
 Children VariableReader::page(std::span<dwarf::Entry const> variables, uint64_t first, uint32_t count)
 {
     _context->types.beginPage();

@@ -168,9 +168,12 @@ Lookup VariableSource::lookup(LogicalFrame const& frame,
     auto const leftOut = std::ranges::find_if(locals.last(own.leftOut), isNamed);
     // What is found further out may be hidden by one that the compiler left out: nobody can tell whether the
     // frame stands in its block.
+    auto doubt = std::string {}; // Why it may be a member that was not found.
     auto const answer = [&](Lookup found) {
         if (leftOut == locals.end())
-            return found;
+            return doubt.empty() || found.certainty == Certainty::Uncertain
+                       ? found
+                       : uncertain(std::move(found.value), doubt);
         return uncertain(std::move(found.value),
                          "the compiler left out a variable of this name that may be the one meant here");
     };
@@ -198,9 +201,21 @@ Lookup VariableSource::lookup(LogicalFrame const& frame,
         auto const object = std::ranges::find_if(
             own.arguments, [](dwarf::Entry const& entry) { return nameOf(declarationOf(entry)) == "this"; });
         if (object != own.arguments.end() && wanted.parts().size() == 1 && !wanted.isFromTheRoot())
-            if (auto const target = reader.valueOf(*object).child("*"); target.value.has_value())
-                if (auto member = target.value->child(name); member.value.has_value())
-                    return answer(std::move(member));
+        {
+            constexpr auto Unreadable = std::string_view { "`this` cannot be read" };
+            auto const target = reader.valueOf(*object).child("*");
+            auto member =
+                target.value.has_value() ? target.value->child(name) : reader.memberBehind(*object, name);
+            if (member.value.has_value())
+                return target.value.has_value()
+                           ? answer(std::move(member))
+                           : uncertain(std::move(member.value),
+                                       std::format("it is a member, and {}", Unreadable));
+            if (member.certainty == Certainty::Uncertain)
+                doubt = target.value.has_value()
+                            ? std::format("it may be a member of `this`: {}", member.detail)
+                            : std::format("{}, so it may be a member", Unreadable);
+        }
     }
     if (!hits.entries.empty())
     {
@@ -223,7 +238,7 @@ Lookup VariableSource::lookup(LogicalFrame const& frame,
         return uncertain(std::nullopt, "there is too much debug information here to look for names");
     if (_info->units().size() > 1)
         return uncertain(std::nullopt, "only what was compiled together with the function was searched");
-    return {};
+    return answer({});
 }
 
 } // namespace isoline::symbols::detail

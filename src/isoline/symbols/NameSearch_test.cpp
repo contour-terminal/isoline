@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <format>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -13,6 +14,7 @@
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/Names.hpp>
+#include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/detail/VariableSource.hpp>
 #include <isoline/symbols/testing/Description.hpp>
 #include <isoline/symbols/testing/FakeGuest.hpp>
@@ -308,4 +310,49 @@ TEST_CASE("NameSearch.membersAreNearerThanWhatIsAroundButNotThanWhatIsInside", "
     CHECK(searched.shown("both", method) == "0");
     CHECK(searched.shown("::both", method) == "1");
     CHECK(searched.shown("Local", method) == "Local");
+}
+
+TEST_CASE("NameSearch.aMemberIsMeantThoughTheObjectCannotBeRead", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "member", integer, 1);
+    constant(made, "outer", integer, 2);
+    auto const type = made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 4) });
+    made.member("member", integer, 0);
+    made.end();
+    auto const forward = made.add(Tag::StructureType, { named("F"), flag(At::Declaration) });
+    auto const methodOf = [&](uint32_t object) {
+        auto const pointer = made.leading(Tag::PointerType, object);
+        auto const method = made.begin(Tag::Subprogram, { named("f") });
+        // The compiler kept no place for it.
+        made.add(Tag::FormalParameter, { named("this"), ofType(pointer), flag(At::Artificial) });
+        made.end();
+        return method;
+    };
+    auto const known = methodOf(type);
+    auto const unknown = methodOf(forward);
+    // More members than are looked at.
+    auto const huge = made.begin(Tag::StructureType, { named("Huge"), number(At::ByteSize, 4) });
+    for ([[maybe_unused]] auto const index: std::views::iota(0U, detail::Types::MostMembers + 1))
+        made.member("m", integer, 0);
+    made.end();
+    auto const toHuge = made.leading(Tag::PointerType, huge);
+    auto const ofHuge = made.begin(Tag::Subprogram, { named("f") });
+    made.add(Tag::FormalParameter,
+             { named("this"), ofType(toHuge), flag(At::Artificial), number(At::ConstValue, 0x40) });
+    made.end();
+    auto searched = Searched { made };
+
+    CHECK(searched.shown("member", known) == "?not available");
+    CHECK(searched.find("member", known).detail == "it is a member, and `this` cannot be read");
+    // The type has no such member, so this is what is around it.
+    CHECK(searched.shown("outer", known) == "2");
+    CHECK(searched.shown("nothing", known) == "-");
+    // Of this type nobody knows the members.
+    CHECK(searched.shown("outer", unknown) == "?2");
+    CHECK(searched.find("outer", unknown).detail == "`this` cannot be read, so it may be a member");
+    CHECK(searched.shown("nothing", unknown) == "?-");
+    CHECK(searched.shown("outer", ofHuge) == "?2");
+    CHECK(searched.find("outer", ofHuge).detail.contains("may be a member"));
 }
