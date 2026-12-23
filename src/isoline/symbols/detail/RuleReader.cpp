@@ -186,7 +186,8 @@ namespace
             if (!text.starts_with(std::format("{} ", qualifier)))
                 continue;
             auto const rest = trimmed(text.substr(qualifier.size()));
-            auto const bound = rest.ends_with(']') ? rest.rfind('[') : rest.size();
+            // Without a `[` there is no bound: nothing is found then, which is beyond the end.
+            auto const bound = rest.ends_with(']') ? std::min(rest.rfind('['), rest.size()) : rest.size();
             return std::unexpected { std::format("`{}` stands behind what it belongs to, and is left out of "
                                                  "a whole type: expected `{}{}{}`",
                                                  qualifier,
