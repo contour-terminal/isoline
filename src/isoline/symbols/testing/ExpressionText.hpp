@@ -40,25 +40,21 @@ namespace isoline::symbols::testing
     return text;
 }
 
-/// An integer, as an expression writes it.
+/// An integer, as an expression writes it, with the suffix that gives it its type again.
 [[nodiscard]] inline std::string integerLiteral(detail::IntegerNode const& integer)
 {
     using enum detail::IntegerType;
-    constexpr auto LargestInt = uint64_t { 0x7fff'ffff };
-    constexpr auto LargestUnsignedInt = uint64_t { 0xffff'ffff };
     auto const value = std::bit_cast<int64_t>(integer.bits);
+    if (integer.type != integer.wideType)
+        return std::format("0x{:x}{}", integer.bits, integer.wideType == Unsigned64 ? "ul" : "l");
     switch (integer.type)
     {
         case Signed32: break;
-        case Unsigned32: return std::format("{}u", integer.bits);
-        case Signed64:
-            if (integer.bits <= LargestInt)
-                return std::format("{}ll", value);
-            break;
-        case Unsigned64:
-            return std::format("{}{}", integer.bits, integer.bits <= LargestUnsignedInt ? "ull" : "u");
+        case Unsigned32: return std::format("{}u", value);
+        case Signed64: return value < 0 ? std::format("({})", value) : std::format("{}ll", value);
+        case Unsigned64: return std::format("{}ull", integer.bits);
     }
-    return value < 0 ? std::format("({})", value) : std::format("{}", value);
+    return std::format("{}", value);
 }
 
 /// The expression at a node with parentheses around every operation, so that it does not depend on any order

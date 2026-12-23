@@ -62,39 +62,37 @@ void checkAt(std::string_view guest,
 
 TEST_CASE("LiveExpressions.scalars")
 {
-    checkAt(
-        "scalars-o0-v4",
-        "scalars.c",
-        "// stop: integers",
-        {
-            { "signedChar == -5 && unsignedChar == 200", "true" },
-            { "letter == 'A' && newline == '\\n'", "true" },
-            { "lowestWide == -9223372036854775808", "true" },
-            { "highestWide == 18446744073709551615", "true" },
-            { "highest + 1 == 0", "true" },
-            { "~highest == 0", "true" },
-            { "size - 4001 == 4294967295", "true" },
-            { "highestWide + 1 == 0", "true" },
-            // Narrower than an `int`, they are one.
-            { "unsignedChar - 201 < 0", "true" },
-            { "unsignedShort + 1 == 65536", "true" },
-            { "lowest - 1 < 0",
-              "column 1: the result is too large for its type: it has 32 bits, write `ll` behind a number "
-              "for "
-              "64" },
-            { "highest == -1",
-              "column 1: C makes a large number of a negative one beside an unsigned one: it is 4294967295 "
-              "there" },
-            { "level == LevelHigh", "true" },
-            { "level == \"LevelHigh\"", "true" },
-            { "negative < 0", "true" },
-            { "yes == !no", "true" },
-            { "size / 1000", "4" },
-            { "!level == 0",
-              "column 1: C and Rust read `!` of a number differently: write `~level` for its bits, or "
-              "`(level == 0)`" },
-            { "nothing == 1", "column 1: no such name was found" },
-        });
+    checkAt("scalars-o0-v4",
+            "scalars.c",
+            "// stop: integers",
+            {
+                { "signedChar == -5 && unsignedChar == 200", "true" },
+                { "letter == 'A' && newline == '\\n'", "true" },
+                { "lowestWide == -9223372036854775808", "true" },
+                { "highestWide == 18446744073709551615", "true" },
+                { "highest + 1 == 0", "true" },
+                { "~highest == 0", "true" },
+                { "size - 4001 == 4294967295", "true" },
+                { "highestWide + 1 == 0", "true" },
+                // Narrower than an `int`, they are one.
+                { "unsignedChar - 201 < 0", "true" },
+                { "unsignedShort + 1 == 65536", "true" },
+                { "lowest - 1 > 0", "true" },
+                { "highest == -1", "true" },
+                { "highest == -1u && highest == ~0u", "true" },
+                { "lowest == 1 << 31 && lowest == 0x80000000", "true" },
+                { "level == \"Level::LevelHigh\"", "true" },
+                { "level == \"LevelHih\"", "column 1: its type has no such enumerator: in `Level`" },
+                { "level == LevelHigh", "true" },
+                { "level == \"LevelHigh\"", "true" },
+                { "negative < 0", "true" },
+                { "yes == !no", "true" },
+                { "size / 1000", "4" },
+                { "!level == 0",
+                  "column 1: C and Rust read `!` of a number differently: write `~level` for its bits, or "
+                  "`(level == 0)`" },
+                { "nothing == 1", "column 1: no such name was found" },
+            });
     checkAt("scalars-o0-v4",
             "scalars.c",
             "// stop: floats",
@@ -102,7 +100,8 @@ TEST_CASE("LiveExpressions.scalars")
                 { "single * 2 == 3", "true" },
                 { "inexact == 0.1f", "true" },
                 { "inexact == 0.1",
-                  "column 12: C and Rust read this number differently beside a float: write `0.1f`" },
+                  "column 12: C counts this as a double and Rust as a float, and they do not agree: write "
+                  "`0.1f`" },
                 { "infinite > large", "true" },
             });
 }

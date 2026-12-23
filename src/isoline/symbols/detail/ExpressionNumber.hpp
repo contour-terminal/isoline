@@ -25,6 +25,12 @@ struct NumberError
     [[nodiscard]] bool operator==(NumberError const&) const = default;
 };
 
+/// The float nearest to a number, as Rust reads a literal beside a float. The text of the number was rounded
+/// to that double before, so right beside the middle of two floats it may be the other one.
+/// @param value The number.
+/// @return It; an infinity if it is beyond the largest.
+[[nodiscard]] float nearestFloat(double value) noexcept;
+
 /// Whether a number counts as true: all but 0 do.
 /// @param number The number.
 /// @return true if it does.
@@ -36,11 +42,11 @@ struct NumberError
 /// @return The result, a bool for Not.
 [[nodiscard]] std::expected<Number, NumberError> compute(Operator op, Number const& operand);
 
-/// Computes an infix operator in the type that C's usual arithmetic conversions give the two.
+/// Computes an infix operator as C does: in the type that its usual arithmetic conversions give the two,
+/// which the compiler's std::common_type tells, and where it wraps. C has no result for a signed one that is
+/// too large; it wraps here, as compiled programs mostly do.
 ///
-/// What C has no result for is an error: a signed result that is too large, a division by zero, a shift by
-/// too many bits. So is a comparison, or a division, where a conversion makes a difference to what the
-/// numbers are: a negative one that becomes unsigned, or an integer that a real type rounds.
+/// A division by zero and a shift by as many bits as the type has are errors.
 /// @param op Any of OperatorForm::Infix. LogicalOr and LogicalAnd are given both sides here; whoever may
 /// leave
 ///           the right one out does so before.

@@ -4,8 +4,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cctype>
-#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -43,8 +41,57 @@ namespace
         "u8",       "u16",      "u32",      "u64",    "usize",   "f32",     "f64",
     });
 
+    /// A number, and what Rust makes of it where that may be something else.
+    ///
+    /// A literal without a suffix is a double in C. In Rust it is a float beside a float, and as long as only
+    /// such literals were computed with each other both are possible.
+    struct Reading
+    {
+        Number inC;
+        std::optional<Number> withFloats {}; ///< What it is if those literals are floats; else inC is it.
+        bool isOpen = false;                 ///< Whether nothing has decided yet if they are.
+    };
+
+    /// A value of the guest. Its number is read once, as the guest's other threads may go on.
+    struct Operand
+    {
+        Value value;
+        std::optional<std::optional<Number>> number {}; ///< The number, if it is one, once it was read.
+    };
+
     /// What a node is: a value of the guest, a number, or a string of the expression.
-    using Item = std::variant<Value, Number, std::string>;
+    using Item = std::variant<Operand, Reading, std::string>;
+
+    [[nodiscard]] bool isReal(Number const& number) noexcept
+    {
+        return std::holds_alternative<float>(number) || std::holds_alternative<double>(number);
+    }
+
+    /// Computes an infix operator in C's way, and in Rust's where that may differ.
+    [[nodiscard]] std::expected<Reading, NumberError> compute(Operator op,
+                                                              Reading const& left,
+                                                              Reading const& right)
+    {
+        auto const inC = detail::compute(op, left.inC, right.inC);
+        if (!inC || (!left.withFloats && !right.withFloats))
+            return inC.transform([](Number const& number) { return Reading { .inC = number }; });
+
+        auto const decides = [](Reading const& reading) {
+            return !reading.isOpen && isReal(reading.withFloats.value_or(reading.inC));
+        };
+        // An open one beside a double is one, too.
+        auto const inRust = [&](Reading const& reading, Reading const& other) {
+            auto const isDouble = reading.isOpen && decides(other)
+                                  && std::holds_alternative<double>(other.withFloats.value_or(other.inC));
+            return isDouble ? reading.inC : reading.withFloats.value_or(reading.inC);
+        };
+        auto const withFloats = detail::compute(op, inRust(left, right), inRust(right, left));
+        if (!withFloats)
+            return std::unexpected { withFloats.error() };
+        return Reading { .inC = *inC,
+                         .withFloats = *withFloats,
+                         .isOpen = (left.isOpen || right.isOpen) && !decides(left) && !decides(right) };
+    }
 
     /// A number for a person, and as the text of a key.
     [[nodiscard]] std::string textOf(Number const& number)
@@ -59,12 +106,21 @@ namespace
             number);
     }
 
+    /// Whether C and Rust have different truths for a number. Rust makes literals doubles that never met a
+    /// float.
+    [[nodiscard]] bool isAmbiguous(Reading const& reading)
+    {
+        return reading.withFloats && !reading.isOpen && isTrue(*reading.withFloats) != isTrue(reading.inC);
+    }
+
     /// The number of an element; nothing if no element can have it.
     [[nodiscard]] std::optional<int64_t> elementNumberOf(Number const& number)
     {
         return std::visit(
             []<typename Type>(Type value) -> std::optional<int64_t> {
-                if constexpr (std::integral<Type> && !std::is_same_v<Type, bool>)
+                if constexpr (std::is_same_v<Type, bool>)
+                    return value ? 1 : 0;
+                else if constexpr (std::integral<Type>)
                     return std::in_range<int64_t>(value) ? std::optional { static_cast<int64_t>(value) }
                                                          : std::nullopt;
                 else
@@ -73,70 +129,31 @@ namespace
             number);
     }
 
+    /// What is behind the last `::` of a name.
+    [[nodiscard]] std::string_view lastPartOf(std::string_view name) noexcept
+    {
+        auto const scope = name.rfind("::");
+        return scope == std::string_view::npos ? name : name.substr(scope + 2);
+    }
+
     /// The characters of a string as Value::text() writes them, without quotes.
     [[nodiscard]] std::string escaped(std::string_view string)
     {
         return stringText(std::as_bytes(std::span { string }), 1, uint32_t { MaxExpressionBytes }).text;
     }
 
-    /// The string that a value is. A source that has no Value::quoted() shows it in text(), with `...` behind
-    /// one that is cut.
-    [[nodiscard]] std::optional<QuotedString> stringOf(Value const& value)
-    {
-        constexpr auto CutEnding = std::string_view { "\"..." };
-        if (auto quoted = value.quoted(uint32_t { MaxExpressionBytes }))
-            return quoted;
-        auto const text = value.text();
-        if (text.size() < 2 || !text.starts_with('"'))
-            return std::nullopt;
-        auto const isCut = text.ends_with(CutEnding);
-        if (!isCut && !text.ends_with('"'))
-            return std::nullopt;
-        return QuotedString { .text = text.substr(1, text.size() - 1 - (isCut ? CutEnding.size() : 1)),
-                              .extent = isCut ? TextExtent::Cut : TextExtent::Whole };
-    }
-
-    /// Whether a value is a certain string.
-    enum class StringMatch : uint8_t
-    {
-        Different,
-        Same,
-        TooLong, ///< They are alike as far as the value was read.
-        NoString,
-    };
-
-    [[nodiscard]] StringMatch matchOf(Value const& value, std::string const& wanted)
-    {
-        if (auto const string = stringOf(value))
-        {
-            auto const text = escaped(wanted);
-            if (string->extent == TextExtent::Cut && text.starts_with(string->text))
-                return StringMatch::TooLong;
-            return string->extent == TextExtent::Whole && string->text == text ? StringMatch::Same
-                                                                               : StringMatch::Different;
-        }
-        auto const number = value.number();
-        if (!number.has_value())
-            return StringMatch::NoString;
-        // A null pointer to characters is no string that could be written. Any other one shows its string.
-        if (std::holds_alternative<Address>(*number))
-            return isTrue(*number) ? StringMatch::NoString : StringMatch::Different;
-        // An enumerator, by its name. Any other number, a character too, is no text to compare with.
-        auto const text = value.text();
-        auto const isName =
-            !text.empty()
-            && (std::isalpha(static_cast<unsigned char>(text.front())) != 0 || text.front() == '_');
-        if (!isName)
-            return StringMatch::NoString;
-        return text == wanted ? StringMatch::Same : StringMatch::Different;
-    }
-
     /// Evaluates the nodes in their order, in which every operand stands before what works on it.
     class Evaluator
     {
       public:
-        Evaluator(ExpressionTree const& tree, std::function<Lookup(std::string_view)> const& lookup):
-            _tree { tree }, _lookup { lookup }, _items(tree.nodes.size()), _deciding(tree.nodes.size())
+        Evaluator(ExpressionTree const& tree,
+                  std::function<Lookup(std::string_view)> const& lookup,
+                  uint32_t addressBits):
+            _tree { tree },
+            _lookup { lookup },
+            _hasWideAddresses { addressBits > 32 },
+            _items(tree.nodes.size()),
+            _deciding(tree.nodes.size())
         {
             auto index = NodeIndex { 0 };
             for (auto const& node: tree.nodes)
@@ -183,37 +200,106 @@ namespace
 
         [[nodiscard]] Item const& itemOf(NodeIndex node) const { return *_items[node]; }
 
+        [[nodiscard]] Value const* valueAt(NodeIndex node) const
+        {
+            auto const* const operand = std::get_if<Operand>(&itemOf(node));
+            return operand != nullptr ? &operand->value : nullptr;
+        }
+
+        /// The number that a node is, if it is one.
+        [[nodiscard]] std::optional<Reading> readingAt(NodeIndex node)
+        {
+            auto& item = *_items[node];
+            if (auto const* const reading = std::get_if<Reading>(&item))
+                return *reading;
+            auto* const operand = std::get_if<Operand>(&item);
+            if (operand == nullptr)
+                return std::nullopt;
+            if (!operand->number.has_value())
+                operand->number = operand->value.number();
+            return operand->number->transform([](Number const& number) { return Reading { .inC = number }; });
+        }
+
+        /// The number that a node is, or that it is none.
+        [[nodiscard]] std::expected<Reading, ExpressionError> numberAt(NodeIndex node)
+        {
+            if (auto const reading = readingAt(node))
+                return *reading;
+            auto const* const value = valueAt(node);
+            return refused(ExpressionErrorCode::NoNumber,
+                           node,
+                           value != nullptr ? inBackquotes(value->text()) : std::string {});
+        }
+
+        /// The error for a number that C and Rust count differently, at the literal that makes them.
+        [[nodiscard]] std::unexpected<ExpressionError> mixedPrecision(NodeIndex node) const
+        {
+            // The nodes of an operand are all before it, up to the first one that begins before it.
+            auto literal = node;
+            for (auto const index: std::views::iota(NodeIndex { 0 }, node + 1) | std::views::reverse)
+            {
+                if (_tree.nodes[index].range.begin < _tree.nodes[node].range.begin)
+                    break;
+                auto const* const real = std::get_if<RealNode>(&_tree.nodes[index].content);
+                if (real != nullptr && real->precision == RealPrecision::Unstated)
+                    literal = index;
+            }
+            auto text = partOf(_tree.text, _tree.nodes[literal].range);
+            // Without parentheses around it.
+            text = text.substr(text.find_first_of("0123456789"));
+            text = text.substr(0, text.find_last_of("0123456789") + 1);
+            return refused(ExpressionErrorCode::MixedPrecision,
+                           literal,
+                           std::format("write {}", inBackquotes(std::format("{}f", text))));
+        }
+
+        /// Whether a node counts as true.
+        [[nodiscard]] std::expected<bool, ExpressionError> truthAt(NodeIndex node)
+        {
+            auto const reading = numberAt(node);
+            if (!reading)
+                return std::unexpected { reading.error() };
+            if (isAmbiguous(*reading))
+                return mixedPrecision(node);
+            return isTrue(reading->inC);
+        }
+
         /// Decides each `&&` and `||` whose left operand is enough, from node @p index on.
         /// @return The node to go on with: the next, or the one behind all that is left out.
         [[nodiscard]] std::expected<NodeIndex, ExpressionError> behindDecided(NodeIndex index)
         {
             while (auto const logical = _deciding[index])
             {
-                auto const left = numberAt(index);
+                auto const left = truthAt(index);
                 if (!left)
                     return std::unexpected { left.error() };
                 auto const op = std::get<BinaryNode>(_tree.nodes[*logical].content).op;
-                if (isTrue(*left) != (op == Operator::LogicalOr))
+                if (*left != (op == Operator::LogicalOr))
                     break;
                 // The right operand's nodes are all between the left one and the operator.
                 index = *logical;
-                _items[index] = Number { op == Operator::LogicalOr };
+                _items[index] = Reading { .inC = op == Operator::LogicalOr };
             }
             return index + 1;
         }
 
-        [[nodiscard]] ExpressionResult result() const
+        [[nodiscard]] std::expected<ExpressionResult, ExpressionError> result()
         {
-            auto const& item = *_items.back();
-            if (auto const* const value = std::get_if<Value>(&item))
-                return { *value,
-                         value->text(),
-                         value->number().transform([](AnyNumber const& number) { return isTrue(number); }),
-                         _doubt };
-            // The parser takes no string for a whole expression.
-            auto const* const number = std::get_if<Number>(&item);
-            auto const computed = number != nullptr ? *number : Number { false };
-            return { std::nullopt, textOf(computed), isTrue(computed), _doubt };
+            auto const root = static_cast<NodeIndex>(_items.size() - 1);
+            auto const reading = readingAt(root);
+            auto truth = std::optional<bool> {};
+            if (reading)
+            {
+                auto const known = truthAt(root);
+                if (!known)
+                    return std::unexpected { known.error() };
+                truth = *known;
+            }
+            auto const* const value = valueAt(root);
+            return ExpressionResult { value != nullptr ? std::optional { *value } : std::nullopt,
+                                      value == nullptr && reading ? textOf(reading->inC) : std::string {},
+                                      truth,
+                                      _doubt };
         }
 
         /// Keeps why something found for a name may be the wrong one: the first such reason.
@@ -226,20 +312,6 @@ namespace
                                      found.detail);
         }
 
-        [[nodiscard]] std::expected<Number, ExpressionError> numberAt(NodeIndex node) const
-        {
-            auto const& item = itemOf(node);
-            if (auto const* const number = std::get_if<Number>(&item))
-                return *number;
-            auto const* const value = std::get_if<Value>(&item);
-            auto const number = value != nullptr ? value->number() : std::nullopt;
-            if (!number.has_value())
-                return refused(ExpressionErrorCode::NoNumber,
-                               node,
-                               value != nullptr ? inBackquotes(value->text()) : std::string {});
-            return *number;
-        }
-
         [[nodiscard]] Evaluated evaluate(NodeIndex index, NameNode const& node)
         {
             auto found = _lookup(node.name);
@@ -250,30 +322,34 @@ namespace
                 return refused(ExpressionErrorCode::UnknownName, index, std::move(found.detail));
             }
             remember(index, found);
-            return *std::move(found.value);
+            return Operand { .value = *std::move(found.value) };
         }
 
         [[nodiscard]] static Evaluated evaluate(NodeIndex /*index*/, BoolNode const& node)
         {
-            return Number { node.isTrue };
+            return Reading { .inC = node.isTrue };
         }
 
-        [[nodiscard]] static Evaluated evaluate(NodeIndex /*index*/, IntegerNode const& node)
+        [[nodiscard]] Evaluated evaluate(NodeIndex /*index*/, IntegerNode const& node) const
         {
-            switch (node.type)
+            switch (_hasWideAddresses ? node.wideType : node.type)
             {
-                case IntegerType::Signed32: return Number { static_cast<int32_t>(node.bits) };
-                case IntegerType::Unsigned32: return Number { static_cast<uint32_t>(node.bits) };
-                case IntegerType::Signed64: return Number { std::bit_cast<int64_t>(node.bits) };
+                case IntegerType::Signed32: return Reading { .inC = static_cast<int32_t>(node.bits) };
+                case IntegerType::Unsigned32: return Reading { .inC = static_cast<uint32_t>(node.bits) };
+                case IntegerType::Signed64: return Reading { .inC = std::bit_cast<int64_t>(node.bits) };
                 case IntegerType::Unsigned64: break;
             }
-            return Number { node.bits };
+            return Reading { .inC = node.bits };
         }
 
         [[nodiscard]] static Evaluated evaluate(NodeIndex /*index*/, RealNode const& node)
         {
-            return node.precision == RealPrecision::Single ? Number { static_cast<float>(node.value) }
-                                                           : Number { node.value };
+            auto const nearest = nearestFloat(node.value);
+            if (node.precision == RealPrecision::Single)
+                return Reading { .inC = nearest };
+            if (node.precision == RealPrecision::Double)
+                return Reading { .inC = node.value };
+            return Reading { .inC = node.value, .withFloats = nearest, .isOpen = true };
         }
 
         [[nodiscard]] static Evaluated evaluate(NodeIndex /*index*/, StringNode const& node)
@@ -285,17 +361,34 @@ namespace
         {
             if (node.op == Operator::Dereference)
                 return followed(index, node.operand);
+            if (node.op == Operator::Not)
+                return truthAt(node.operand).transform([](bool isTrue) {
+                    return Item { Reading { .inC = !isTrue } };
+                });
             auto const operand = numberAt(node.operand);
             if (!operand)
                 return std::unexpected { operand.error() };
-            return computed(index, compute(node.op, *operand));
+            auto const inC = detail::compute(node.op, operand->inC);
+            if (!inC)
+                return refused(inC.error().code, index, inC.error().detail);
+            auto result = Reading { .inC = *inC, .isOpen = operand->isOpen };
+            // What C can negate Rust can.
+            if (operand->withFloats)
+                result.withFloats = detail::compute(node.op, *operand->withFloats).value_or(*inC);
+            return result;
         }
 
         [[nodiscard]] Evaluated evaluate(NodeIndex index, BinaryNode const& node)
         {
             if (node.op == Operator::Index)
                 return element(index, node);
-            if (rowOf(node.op).mixing == OperatorMixing::Comparison)
+            // Its left side was read when it did not decide, so the right one does.
+            if (isLogical(node.op))
+                return truthAt(node.right).transform([](bool isTrue) {
+                    return Item { Reading { .inC = isTrue } };
+                });
+            auto const isComparison = rowOf(node.op).mixing == OperatorMixing::Comparison;
+            if (isComparison)
             {
                 for (auto const operand: { node.left, node.right })
                     if (auto const checked = checkNegation(operand); !checked)
@@ -310,19 +403,19 @@ namespace
             auto const right = numberAt(node.right);
             if (!right)
                 return std::unexpected { right.error() };
-            if (rowOf(node.op).mixing == OperatorMixing::Comparison)
-            {
-                if (auto const checked = checkRounding(*left, node.right); !checked)
-                    return std::unexpected { checked.error() };
-                if (auto const checked = checkRounding(*right, node.left); !checked)
-                    return std::unexpected { checked.error() };
-            }
-            return computed(index, compute(node.op, *left, *right));
+            auto const reading = compute(node.op, *left, *right);
+            if (!reading)
+                return refused(reading.error().code, index, reading.error().detail);
+            if (!isComparison)
+                return *reading;
+            if (isAmbiguous(*reading))
+                return mixedPrecision(index);
+            return Reading { .inC = reading->inC };
         }
 
         [[nodiscard]] Evaluated evaluate(NodeIndex index, MemberNode const& node)
         {
-            auto const* const object = std::get_if<Value>(&itemOf(node.object));
+            auto const* const object = valueAt(node.object);
             if (object == nullptr)
                 return refused(ExpressionErrorCode::UnknownMember, index, "a number has none");
             // The object's own, then those of what it points to.
@@ -330,17 +423,9 @@ namespace
             if (!found.value.has_value())
                 if (auto const target = object->child("*"); target.value.has_value())
                 {
-                    auto detail = std::exchange(found.detail, {});
-                    auto const certainty = found.certainty;
-                    found = memberOf(*target.value, node.name);
-                    // The pointer itself may have one that was not found.
-                    for (auto const& [other, reason]:
-                         { std::pair { certainty, detail }, std::pair { target.certainty, target.detail } })
-                        if (other == Certainty::Uncertain && found.certainty == Certainty::Certain)
-                        {
-                            found.certainty = other;
-                            found.detail = reason;
-                        }
+                    auto const own =
+                        orElse(std::move(found), { .certainty = target.certainty, .detail = target.detail });
+                    found = orElse(own, memberOf(*target.value, node.name));
                 }
             if (!found.value.has_value())
                 return refused(ExpressionErrorCode::UnknownMember,
@@ -350,7 +435,19 @@ namespace
                                            found.detail.empty() ? "" : ", ",
                                            found.detail));
             remember(index, found);
-            return *std::move(found.value);
+            return Operand { .value = *std::move(found.value) };
+        }
+
+        /// @p later, which was looked for because @p earlier is none. If there may be an earlier one after
+        /// all, the later one is as uncertain.
+        [[nodiscard]] static Lookup orElse(Lookup earlier, Lookup later)
+        {
+            if (earlier.certainty == Certainty::Uncertain && later.certainty == Certainty::Certain)
+            {
+                later.certainty = Certainty::Uncertain;
+                later.detail = std::move(earlier.detail);
+            }
+            return later;
         }
 
         /// The member of a value. That of a tuple, `0`, is `__0` in Rust's debug information.
@@ -360,13 +457,12 @@ namespace
             auto const isOfTuple = name.front() >= '0' && name.front() <= '9';
             if (found.value.has_value() || !isOfTuple)
                 return found;
-            auto named = object.child(std::format("__{}", name));
-            return named.value.has_value() ? named : found;
+            return orElse(std::move(found), object.child(std::format("__{}", name)));
         }
 
         [[nodiscard]] Evaluated followed(NodeIndex index, NodeIndex operand)
         {
-            auto const* const pointer = std::get_if<Value>(&itemOf(operand));
+            auto const* const pointer = valueAt(operand);
             auto found = pointer != nullptr ? pointer->child("*") : Lookup {};
             if (!found.value.has_value())
                 return refused(ExpressionErrorCode::NoPointer,
@@ -374,42 +470,30 @@ namespace
                                pointer != nullptr ? std::format("this is {}", inBackquotes(pointer->text()))
                                                   : std::string {});
             remember(index, found);
-            return *std::move(found.value);
+            return Operand { .value = *std::move(found.value) };
         }
 
         [[nodiscard]] Evaluated element(NodeIndex index, BinaryNode const& node)
         {
-            auto const* const object = std::get_if<Value>(&itemOf(node.left));
+            auto const* const object = valueAt(node.left);
             if (object == nullptr)
                 return refused(ExpressionErrorCode::UnknownElement, index, "a number has none");
-            auto const number = numberIn(itemOf(node.right));
+            auto const number =
+                readingAt(node.right).transform([](Reading const& reading) { return reading.inC; });
             if (auto const at = number.and_then(elementNumberOf))
                 if (auto const found = object->element(*at))
-                    return *found;
-            auto detail = std::string {};
+                    return Operand { .value = *found };
+            auto found = Lookup {};
             for (auto const& key: keysOf(node.right, number))
-            {
-                auto found = object->child(std::format("[{}]", key));
-                if (found.value.has_value())
-                {
-                    remember(index, found);
-                    return *std::move(found.value);
-                }
-                if (detail.empty())
-                    detail = found.detail;
-            }
-            if (detail.empty())
-                detail = std::format("in {}", inBackquotes(object->text()));
-            return refused(ExpressionErrorCode::UnknownElement, index, std::move(detail));
-        }
-
-        /// The number that an item is, if it is one.
-        [[nodiscard]] static std::optional<Number> numberIn(Item const& item)
-        {
-            if (auto const* const number = std::get_if<Number>(&item))
-                return *number;
-            auto const* const value = std::get_if<Value>(&item);
-            return value != nullptr ? value->number() : std::nullopt;
+                if (!found.value.has_value())
+                    found = orElse(std::move(found), object->child(std::format("[{}]", key)));
+            if (!found.value.has_value())
+                return refused(ExpressionErrorCode::UnknownElement,
+                               index,
+                               found.detail.empty() ? std::format("in {}", inBackquotes(object->text()))
+                                                    : std::move(found.detail));
+            remember(index, found);
+            return Operand { .value = *std::move(found.value) };
         }
 
         /// What a container may call the element of a key, the likeliest first.
@@ -418,7 +502,7 @@ namespace
         {
             auto keys = std::vector<std::string> {};
             auto const& item = itemOf(node);
-            if (auto const* const value = std::get_if<Value>(&item))
+            if (auto const* const value = valueAt(node))
                 keys.push_back(value->text());
             else if (auto const* const string = std::get_if<std::string>(&item))
                 keys.push_back(std::format("\"{}\"", escaped(*string)));
@@ -436,74 +520,90 @@ namespace
         }
 
         /// Refuses a `!x` of a number that is compared: C and Rust read it differently (UnaryNode).
-        [[nodiscard]] std::expected<void, ExpressionError> checkNegation(NodeIndex node) const
+        [[nodiscard]] std::expected<void, ExpressionError> checkNegation(NodeIndex node)
         {
             auto negated = negatedBy(_tree.nodes[node]);
             if (!negated)
                 return {};
             while (auto const inner = negatedBy(_tree.nodes[*negated]))
                 negated = inner;
-            auto const number = numberIn(itemOf(*negated));
-            if (number.has_value() && std::holds_alternative<bool>(*number))
+            auto const reading = readingAt(*negated);
+            if (reading && std::holds_alternative<bool>(reading->inC))
                 return {};
             return refused(
                 ExpressionErrorCode::MisplacedNot, node, insteadOfNot(_tree.text, _tree.nodes, node));
         }
 
-        /// Refuses to compare the float @p number with `0.1` where it is `0.1f`: Rust reads the number as a
-        /// float beside one, and calls them equal, and C does not. Of any other float both say the same.
-        [[nodiscard]] std::expected<void, ExpressionError> checkRounding(Number const& number,
-                                                                         NodeIndex literal) const
-        {
-            auto const* const single = std::get_if<float>(&number);
-            auto const* negation = std::get_if<UnaryNode>(&_tree.nodes[literal].content);
-            auto const isNegated = negation != nullptr && negation->op == Operator::Negate;
-            auto const* const real =
-                std::get_if<RealNode>(&_tree.nodes[isNegated ? negation->operand : literal].content);
-            if (single == nullptr || real == nullptr || real->precision != RealPrecision::Double)
-                return {};
-            auto const wanted = isNegated ? -real->value : real->value;
-            auto const isRounded = std::abs(wanted) <= std::numeric_limits<float>::max()
-                                   && static_cast<float>(wanted) == *single
-                                   && static_cast<double>(*single) != wanted;
-            if (!isRounded)
-                return {};
-            return refused(ExpressionErrorCode::RoundedReal,
-                           literal,
-                           std::format("write {}", inBackquotes(std::format("{}f", *single))));
-        }
-
         /// Compares with a string by `==` or `!=`; the parser refuses any other operator.
-        [[nodiscard]] Evaluated comparedStrings(BinaryNode const& node) const
+        [[nodiscard]] Evaluated comparedStrings(BinaryNode const& node)
         {
             auto const* const left = std::get_if<std::string>(&itemOf(node.left));
             auto const* const right = std::get_if<std::string>(&itemOf(node.right));
-            auto const isEqual = node.op == Operator::Equal;
-            if (left != nullptr && right != nullptr)
-                return Number { (*left == *right) == isEqual };
-            auto const other = left != nullptr ? node.right : node.left;
             auto const* const string = left != nullptr ? left : right;
-            auto const* const value = std::get_if<Value>(&itemOf(other));
-            if (string == nullptr || value == nullptr)
-                return refused(ExpressionErrorCode::NoString, other);
-            auto const match = matchOf(*value, *string);
-            if (match == StringMatch::NoString)
-                return refused(ExpressionErrorCode::NoString, other, inBackquotes(value->text()));
-            if (match == StringMatch::TooLong)
-                return refused(ExpressionErrorCode::StringTooLong, other);
-            return Number { (match == StringMatch::Same) == isEqual };
+            auto const other = left != nullptr ? node.right : node.left;
+            auto const isSame =
+                left != nullptr && right != nullptr ? *left == *right : isString(other, *string);
+            return isSame.transform([&node](bool same) {
+                return Item { Reading { .inC = same == (node.op == Operator::Equal) } };
+            });
         }
 
-        [[nodiscard]] Evaluated computed(NodeIndex index,
-                                         std::expected<Number, NumberError> const& number) const
+        /// Whether a node is a certain string: one of the guest, or an enumerator by its name.
+        [[nodiscard]] std::expected<bool, ExpressionError> isString(NodeIndex node, std::string const& wanted)
         {
-            if (!number)
-                return refused(number.error().code, index, number.error().detail);
-            return *number;
+            auto const* const value = valueAt(node);
+            if (value == nullptr)
+                return refused(ExpressionErrorCode::NoString, node);
+            // One character more than is wanted tells that it is longer.
+            auto const string = value->quoted(static_cast<uint32_t>(wanted.size() + 1));
+            if (!string)
+                return isNamed(node, *value, wanted);
+            auto const text = escaped(wanted);
+            if (string->extent == TextExtent::Whole)
+                return string->text == text;
+            if (!text.starts_with(string->text) && !string->text.starts_with(text))
+                return false;
+            // More than all of the wanted ones were read, or it is not known where the string ends.
+            if (string->text.size() > text.size())
+                return false;
+            return refused(ExpressionErrorCode::StringTooLong, node);
+        }
+
+        /// Whether a value that is no string is the enumerator @p wanted.
+        [[nodiscard]] std::expected<bool, ExpressionError> isNamed(NodeIndex node,
+                                                                   Value const& value,
+                                                                   std::string_view wanted)
+        {
+            auto const text = value.text();
+            auto const reading = readingAt(node);
+            // A null pointer to characters is no string that could be written. Any other one is one.
+            auto const* const address = reading ? std::get_if<Address>(&reading->inC) : nullptr;
+            if (address != nullptr && address->value == 0)
+                return false;
+            if (!reading || address != nullptr)
+                return refused(ExpressionErrorCode::NoString, node, inBackquotes(text));
+            auto const name = lastPartOf(wanted);
+            auto const isNumber = text.empty() || !isLetter(text.front());
+            if (!isNumber && lastPartOf(text) == name)
+                return true;
+            // A name that was mistyped would never hold, without a word.
+            auto const type = value.typeName();
+            if (_lookup(std::format("{}::{}", type, name)).value.has_value())
+                return false;
+            return refused(isNumber ? ExpressionErrorCode::NoString : ExpressionErrorCode::UnknownEnumerator,
+                           node,
+                           isNumber ? inBackquotes(text) : std::format("in {}", inBackquotes(type)));
+        }
+
+        [[nodiscard]] static bool isLetter(char character) noexcept
+        {
+            return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z')
+                   || character == '_';
         }
 
         ExpressionTree const& _tree;
         std::function<Lookup(std::string_view)> const& _lookup;
+        bool _hasWideAddresses;                  ///< Whether C's `long` has 64 bits.
         std::vector<std::optional<Item>> _items; ///< What each node is, once it was evaluated.
         /// For the left operand of an `&&` or `||` that operator.
         std::vector<std::optional<NodeIndex>> _deciding;
@@ -513,9 +613,11 @@ namespace
 } // namespace
 
 std::expected<ExpressionResult, ExpressionError> evaluateExpression(
-    ExpressionTree const& tree, std::function<Lookup(std::string_view name)> const& lookup)
+    ExpressionTree const& tree,
+    std::function<Lookup(std::string_view name)> const& lookup,
+    uint32_t addressBits)
 {
-    return Evaluator { tree, lookup }.run();
+    return Evaluator { tree, lookup, addressBits }.run();
 }
 
 } // namespace isoline::symbols::detail
