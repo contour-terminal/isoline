@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -82,6 +83,9 @@ class Editor
     /// The client sends no more, and reads on.
     void hangUp() { stream.finish(); }
 
+    /// Whether Session::run() has returned.
+    [[nodiscard]] bool isRunOver() const noexcept { return _isRunOver; }
+
     /// Waits until the session's threads are gone.
     /// @return Why it ended.
     [[nodiscard]] SessionEnd join();
@@ -97,6 +101,7 @@ class Editor
     ProgramLauncher _launcher {};
     Session _session;
     SessionEnd _end {};
+    std::atomic<bool> _isRunOver { false };
     std::string _received {};           ///< Read, and no whole message yet.
     std::deque<json::Value> _unread {}; ///< Those that came and no call took.
     int64_t _sent = 0;

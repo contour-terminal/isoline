@@ -237,4 +237,9 @@ TEST_CASE("dap.Events: a time that was asked for is an event once it has come, a
     events.setTimer(second);
     auto advancing = JoiningThread { [&] { clock.advance(second); } };
     CHECK(std::holds_alternative<TimerCame>(events.next()));
+
+    auto steady = SteadyWaitClock {};
+    auto real = Events { Limits {}, steady };
+    real.setTimer(std::chrono::milliseconds { 1 });
+    CHECK(std::holds_alternative<TimerCame>(real.next()));
 }

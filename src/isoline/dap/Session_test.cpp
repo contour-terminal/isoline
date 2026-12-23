@@ -147,8 +147,10 @@ TEST_CASE("dap.Session: a core module runs from its launch to its end", "[dap]")
     CHECK(json::write(editor.event("process")) == R"({"name":"returns.wat","startMethod":"launch"})");
     editor.awaitOutput("stdout", "hi");
     CHECK(exitCode(editor) == 0);
-    // It waits for the client all the same.
+    // It waits for the client all the same, and so does the program's thread, as whoever called run() takes
+    // its return for the session's end.
     CHECK(isSuccess(editor.ask("threads")));
+    CHECK(!editor.isRunOver());
     CHECK(isSuccess(editor.ask("disconnect")));
     CHECK(editor.rest().empty());
     CHECK(editor.join() == SessionEnd::Disconnected);
@@ -369,6 +371,15 @@ TEST_CASE("dap.Session: a host function that calls the guest is a frame of its o
     editor.run("calls-back.wat");
     static_cast<void>(editor.event("stopped"));
     CHECK(frameNames(editor) == std::vector<std::string> { "func[2]", "[host]", "func[1]" });
+}
+
+TEST_CASE("dap.Session: a frame of a module the launcher does not list is shown by its number", "[dap]")
+{
+    auto editor = Editor {};
+    editor.run("unlisted.wat");
+    static_cast<void>(editor.event("stopped"));
+    CHECK(frameNames(editor) == std::vector<std::string> { "func[0]" });
+    CHECK(!editor.hasEvent("module"));
 }
 
 TEST_CASE("dap.Session: what this version does not do yet is refused, and the session lives", "[dap]")

@@ -113,10 +113,6 @@ namespace
           .kind = ProgramKind::Module,
           .text =
               R"((module (func $spin (loop $again (br $again))) (func $run (export "run") (call $spin))))" },
-        { .name = "prints.wat",
-          .kind = ProgramKind::Module,
-          .text = R"((module (import "host" "print" (func $print (param i32)))
-                     (func (export "run") (loop $again (call $print (i32.const 120)) (br $again)))))" },
         { .name = "traps.wat",
           .kind = ProgramKind::Module,
           .text = R"((module (func $inner (unreachable)) (func $run (export "run") (call $inner))))" },
@@ -135,6 +131,9 @@ namespace
           .kind = ProgramKind::Module,
           .text =
               R"((module (func $start (loop $again (br $again))) (func (export "run")) (start $start)))" },
+        { .name = "unlisted.wat",
+          .kind = ProgramKind::Module,
+          .text = R"((module (func $run (export "run") (unreachable))))" },
         { .name = "nothing-to-run.wat", .kind = ProgramKind::Module, .text = "(module)" },
         { .name = "throws a number", .kind = ProgramKind::Module, .text = "(module)" },
         { .name = "waits.wat", .kind = ProgramKind::Module, .text = R"((module (memory 1 1 shared)
@@ -207,7 +206,11 @@ namespace
                     }));
         }
 
-        [[nodiscard]] std::span<ModuleEntry const> modules() const noexcept override { return _modules; }
+        [[nodiscard]] std::span<ModuleEntry const> modules() const noexcept override
+        {
+            // One of them keeps its module to itself, as a launcher should not.
+            return _modules.front().name == "unlisted.wat" ? std::span<ModuleEntry const> {} : _modules;
+        }
 
         [[nodiscard]] GuestEnd run(IGuestGate& gate) override
         {
