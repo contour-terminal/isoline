@@ -140,7 +140,8 @@ first byte past it, never after its peak (*Errors*, below). What a module needs 
 shapes, bodies of call sites among exnref locals, need up to about 56 bytes per body byte, so the default refuses
 such a body above about 4.6 MB, and every less dense one loads. [interpreter.md](interpreter.md) publishes the
 bound (`interpreter::loweringPeakBound()`) and the measurements. An embedder that loads larger modules raises the
-limit; one that shares a process with others lowers it.
+limit; one that shares a process with others lowers it. Debug code (`EngineConfig::debugCode`) needs more
+(*Debugging a guest*, below).
 
 **Production and deterministic agree, for now.** `EngineConfig::mode` is part of the identity, and fixed when a
 module is lowered. Today both modes compute the same results: the interpreter lowers every float operation to the
@@ -160,7 +161,7 @@ hardware choices), as the compiler will; an embedder that needs bit-identical re
   contract violation: a handle's alive-token check (see *Lifetimes*) catches a store destroyed before
   the use, on the unit's thread, and synchronizes nothing.
 - The store's `Interrupter` (`Store::interrupter()`) is the one thing another thread may use while the
-  store runs.
+  store runs, and `Debugger::requestPause()` of its debugger, if it has one (*Debugging a guest*).
 - A host function implementation defined in an `Imports` that several stores use is called on each of
   their threads at once, so it must be thread-safe.
 - A `SharedMemory` (see *Shared memories*) belongs to no store: any thread may use it at any time, while
@@ -183,8 +184,8 @@ hardware choices), as the compiler will; an embedder that needs bit-identical re
 ## Lifetimes
 
 - A `Store` copies its engine's configuration: the `Engine` may be destroyed first.
-- The `IMemoryAllocator` and the `IPollObserver` (`StoreOptions::observer`) given to a `Store` must
-  outlive it.
+- The `IMemoryAllocator`, the `IPollObserver` (`StoreOptions::observer`) and the `debug::Debugger`
+  (`StoreOptions::debugger`) given to a `Store` must outlive it.
 - A `Module` keeps its validated module alive; its descriptions (`ImportDescription`,
   `ExportDescription`, `EngineIdentity`) point into it and are valid while any copy of the module lives.
   The `const&&` overloads are deleted, so a temporary module's descriptions do not compile.
@@ -2096,6 +2097,293 @@ reference machine, a fifth of the 50 ms Contour gives a guest before it kills th
 measure it: `ctest --preset clang-release-perf` (the other test presets leave the `perf` label out, as it
 asserts wall-clock time) runs `Latency.interruptToReturnP99`, 200 trials of a spinning call that a
 watchdog thread interrupts, and prints the p50, p99 and maximum.
+
+## Debugging a guest
+
+An embedder can stop its guest at any instruction, step it, read and change its state, and call its functions
+while it is paused. The API is in `isoline::debug`, and works for every module: it knows instructions, locals and
+memory, not source lines or variable names. It is a library, not a debugger for users: no Debug Adapter Protocol,
+no command line, no DWARF.
+
+Three things take part:
+
+- an **engine that makes debug code**, `EngineConfig::debugCode = DebugCode::Emitted`, which only the interpreter
+  can (checked). It is part of the engine's identity, so a module loaded by another engine cannot be debugged
+  (`EngineMismatch` at instantiation, `NoDebugCode` for a breakpoint);
+- a **`Debugger`**, given to a store as `StoreOptions::debugger`. It holds the breakpoints and serves one live store
+  at a time. A store cannot have a poll observer beside it (`DebuggerWithObserver`);
+- its client, your **`IDebugHandler`**, whose `onStop()` is called at every stop and answers how the guest goes on.
+
+Here is a whole one. Its guest calls `$square` twice:
+
+<!-- example: examples/website/debug_guest.cpp#guest -->
+```cpp
+constexpr auto Guest = std::string_view { R"(
+    (module
+      (func $square (param $x i32) (result i32)
+        (i32.mul (local.get $x) (local.get $x)))
+      (func (export "sum_of_squares") (param $a i32) (param $b i32) (result i32)
+        local.get $a
+        call $square     ;; instruction 1: the breakpoint
+        local.get $b     ;; instruction 2: where a step over the call ends
+        call $square
+        i32.add))
+)" };
+constexpr auto Square = uint32_t { 0 };       // Both functions by index,
+constexpr auto SumOfSquares = uint32_t { 1 }; // which a compiler knows of the code it made.
+constexpr auto LocalB = uint32_t { 1 };
+```
+
+The client goes by the reason of the stop. At the breakpoint it steps over the first call. After the step it changes
+a local, asks the guest for a square, and lets it run:
+
+<!-- example: examples/website/debug_guest.cpp#handler -->
+```cpp
+/// The debugger's client: it is asked at every stop how the guest goes on.
+class Client final: public debug::IDebugHandler
+{
+  public:
+    [[nodiscard]] debug::Resume onStop(debug::PausedGuest& guest) override
+    {
+        auto const resume = answer(guest);
+        if (resume)
+            return *resume;
+        std::println(stderr, "the debugger failed: {}", resume.error());
+        return debug::Resume { .kind = debug::ResumeKind::Terminate }; // Ends the call, not the store.
+    }
+
+  private:
+    using Answer = std::expected<debug::Resume, std::string_view>;
+
+    /// Goes by why the guest stopped.
+    [[nodiscard]] static Answer answer(debug::PausedGuest& guest)
+    {
+        switch (guest.reason())
+        {
+            case debug::StopReason::Breakpoint: return atBreakpoint(guest);
+            case debug::StopReason::Step: return afterStep(guest);
+            default: return debug::Resume { .kind = debug::ResumeKind::Continue };
+        }
+    }
+
+    /// Shows the newest frame's locals, and steps over the call the guest is before.
+    [[nodiscard]] static Answer atBreakpoint(debug::PausedGuest& guest)
+    {
+        auto const locals = guest.locals(0);
+        if (!locals)
+            return std::unexpected { "no locals" };
+        std::println("breakpoint in function {}", guest.frames().front().location.function);
+        for (auto const& local: *locals)
+            if (auto const* const value = std::get_if<api::Value>(&local))
+                if (auto const* const number = std::get_if<api::I32>(value))
+                    std::println("  a local is {}", number->bits);
+        return debug::Resume { .kind = debug::ResumeKind::StepOver };
+    }
+
+    /// Makes $b 5, and asks the guest itself what the square of that is.
+    [[nodiscard]] static Answer afterStep(debug::PausedGuest& guest)
+    {
+        auto const five = api::Value { api::I32 { 5 } };
+        if (!guest.setLocal(0, LocalB, five))
+            return std::unexpected { "$b was not set" };
+
+        auto const square = guest.function(guest.frames().front().instance, Square); // It is not exported.
+        if (!square)
+            return std::unexpected { "no function $square" };
+        auto result = std::array<api::Value, 1> {};
+        // At most 1000 steps, so that a call that never ends does not hang the debugger.
+        if (!guest.call(*square, std::span { &five, 1 }, result, debug::StepBudget { .steps = 1000 }))
+            return std::unexpected { "$square failed" };
+        std::println("stepped; $b is 5 now, and its square {}", std::get<api::I32>(result[0]).bits);
+        return debug::Resume { .kind = debug::ResumeKind::Continue };
+    }
+};
+```
+
+The handler must outlive the debugger, and the debugger the store:
+
+<!-- example: examples/website/debug_guest.cpp#attach -->
+```cpp
+// Only an engine that makes debug code has guests that can stop.
+auto const engine = api::Engine { api::EngineConfig { .debugCode = api::DebugCode::Emitted } };
+auto memory = api::HeapMemoryAllocator {};
+auto client = Client {};
+auto debugger = debug::Debugger { client }; // Outlives the store, as its client outlives it.
+auto options = api::StoreOptions {};
+options.debugger = &debugger;
+options.stackFit = api::StackFit::FitToThisThread; // The first thread of a Windows program has 1 MiB.
+auto const created = api::Store::create(engine, memory, options);
+if (!created)
+    website::fail("cannot make a store");
+auto& store = **created;
+```
+
+`StackFit::FitToThisThread` matters on Windows, where a program's first thread has a stack of 1 MiB: the default
+limits do not fit it, and `Store::create()` refuses them with `NativeStackTooSmall` (*Limits*, above). The
+handler and what it calls run on the same stack, on top of the guest. If it goes deep, raise
+`StoreOptions::reservedStackBytes`.
+
+A breakpoint is set on a module, and stops every instance of it:
+
+<!-- example: examples/website/debug_guest.cpp#breakpoint -->
+```cpp
+auto const module = website::load(engine, Guest);
+auto const map = debug::CodeMap::of(module);
+if (!map)
+    website::fail("the module has no debug code");
+// Set before the module is instantiated, a breakpoint stops its start function too.
+auto const breakpoint = debugger.setBreakpoint(module, map->locationOf(SumOfSquares, 1));
+if (!breakpoint)
+    website::fail("the breakpoint was refused");
+```
+
+The guest is then called as ever. The program prints what `examples/website/debug_guest.expected.txt` holds:
+
+<!-- example: examples/website/debug_guest.cpp#run -->
+```cpp
+auto const instance = website::start(store, module);
+auto const sumOfSquares = instance.typed<int32_t(int32_t, int32_t)>("sum_of_squares");
+if (!sumOfSquares)
+    website::fail("the guest has no function sum_of_squares()");
+auto const sum = sumOfSquares->call(store, 3, 4); // The client is called within this call.
+if (!sum)
+    website::fail("sum_of_squares() failed");
+std::println("sum_of_squares(3, 4) = {}", *sum); // 3 * 3 + 5 * 5, not 3 * 3 + 4 * 4.
+```
+
+### While the guest is paused
+
+`onStop()` runs **on the guest's thread, inside the call** that runs the guest, and the guest stays paused until it
+returns. There is no other way to pause: the call never returns to its caller half done. So a debugger with a user
+interface takes one of two shapes:
+
+- **Serve the interface inside the handler.** `onStop()` reads requests and answers them, until one says how to go
+  on. This is the simplest shape, but nobody reads requests while the guest runs, so *Pause* needs a second thread.
+- **Run the guest on a thread of its own.** The interface's thread puts requests into a queue. `onStop()` announces
+  the stop, takes requests from the queue, carries them out, and returns when one resumes the guest.
+
+Prefer to carry requests out on the guest's thread. While `onStop()` waits for another thread, that one may read and
+write the `PausedGuest`, and set and clear breakpoints, but only the guest's thread may call the guest
+(`PausedGuest::call()`) or use the store.
+
+`onStop()` must not throw, which ends the process, and must not destroy the store or the debugger. The `PausedGuest`
+ends as it returns, and so do the object handles and exceptions it gave. Keep numbers, and read the rest again at the
+next stop.
+
+**Pausing a running guest.** `Debugger::requestPause()` may be called from any thread at any time. The guest stops
+before its next instruction, with `StopReason::Pause`. It does not interrupt a host function or an atomic wait the
+guest is in; the stop comes after it. With no guest running, the next call stops at once.
+
+**Breakpoints while the guest runs.** Setting or clearing one then is a data race. Call `requestPause()` first, and
+do it in the handler.
+
+**Watchdogs.** A paused guest takes no steps, but the clock goes on. An interrupt raised during a pause ends the
+guest as soon as it goes on, and is final for the store (*Interrupts and poll sites*, above). So stop a wall-clock
+watchdog when `onStop()` begins, and start it again when it returns.
+
+### Going on
+
+`onStop()` answers with a `Resume`:
+
+| `ResumeKind` | The guest |
+|---|---|
+| `Continue` | runs until something else stops it |
+| `Proceed` | goes on as if it had not stopped here; a step in progress goes on too |
+| `StepIn` | stops at the next instruction, in whatever function |
+| `StepOver` | stops at the next instruction of this function, or in a caller once it has returned |
+| `StepOut` | stops in the caller, after its call or where it catches an exception |
+| `Terminate` | ends: the outermost call fails with `Trap { Interrupted }`, and the store stays usable |
+
+**Conditions, hit counts and log points** are the client's. Its handler evaluates the condition, counts, or prints,
+and answers `Proceed` where the guest is not to stop. `Continue` would be wrong there: it ends a step in progress, so a
+step over a line with a false condition in it would run away. If several breakpoints are at one instruction,
+`PausedGuest::breakpoint()` names the one set first, and each `Proceed` brings the next.
+
+**Stepping by source line.** The API knows no lines, so the client brings a table of its own, from a compiler that
+wrote down which instructions it made for which line. `CodeMap::locationOf(codeIndex, instruction)` turns an
+instruction, counted within its function, into the `CodeLocation` the API uses, whose offset is in bytes from the start
+of the module. `codeIndex` counts the functions the module defines. `CodeLocation::function` counts the imported
+ones first, as WebAssembly does.
+
+To step a line, put its offsets into `Resume::within`. The guest then goes on while the function is within them. A line
+may have several ranges, such as the head and the tail of a loop: give them all. After a function returned, the
+guest stands in the middle of its caller's line; a client that wants to stop at the start of a line steps on from there
+within that line's ranges. Isoline reads no line tables, but gives the bytes of DWARF and of any other custom section
+(`CodeMap::customSections()`), and the place DWARF's offsets count from (`codeSectionOffset()`).
+
+**Just my code.** To step through a library without stopping in it, answer each stop there with a `StepIn` within the
+library function's whole range. The guest then stops when that function calls another, so a callback into the user's
+code is not missed, and when it returns. `PausedGuest::moduleOf()` tells whose code a frame runs. Only the frame the
+step began in is held against the ranges, so one range from 0 to the largest offset covers any function.
+
+**Breakpoints that cannot be.** Only an instruction that can run is a stop. A breakpoint elsewhere is refused with
+`NotAStop`, and `BreakpointError::nextStop` offers the function's next one. A breakpoint after a block that never ends,
+such as an endless loop, may be accepted all the same, and is then never hit.
+
+### Traps and exceptions
+
+A `Debugger` made with `DebuggerOptions { .traps = StopOnTrap::Yes }` stops where the guest traps, before its frames
+are gone. Everything can be read there but the operands of the instruction that trapped, and guest functions can be
+called. The trap ends the call whatever the handler answers.
+
+With `.throws = StopOnThrow::Yes` the guest stops at every `throw` and `throw_ref`, before anything is unwound. To stop
+at some only, look at `PausedGuest::thrown()` and answer the others with `Proceed`:
+
+- its `tag` equals `Tag::address()` of the tag to look for. Export that tag from the module: the debug API finds no tag
+  that is not exported;
+- its `instruction` is `ThrowRef` where an exception that was caught is thrown on, as clean-up code does. A client that
+  reported the `throw` lets this one go.
+
+`PausedGuest::thrownPayload()` gives the values. An exception that a host function throws is not reported.
+
+### Reading, writing and calling
+
+`frames()` is the call stack, the newest first, over every nested call; a host function between two guest functions is
+one frame without values. `locals(frame)` and `operands(frame)` read a frame, `setLocal()` changes it. Globals, tables
+and memories are reached by `FrameInfo::instance` and their index in the module, exported or not. Every refusal is a
+value, a `DebugError`, so what a user typed can be passed on.
+
+A `DebugValue` is an `api::Value`, or a `BorrowedException` for a reference to an exception, which `exception()` looks
+into. A struct or an array is a handle: `structField()`, `arrayLength()` and `arrayElement()` read it, and
+`Store::structSet()` and `arraySet()` change it. Reading through `PausedGuest` never changes what the guest can notice,
+so use it rather than the store's own functions. Exceptions can be read but not written.
+
+`PausedGuest::call()` runs a guest function, exported or not (`function(instance, index)`). This is how to format a
+value the guest knows best, or to evaluate an expression: compile it into a module, instantiate it through
+`PausedGuest::store()`, and call it. The call:
+
+- stops nowhere, whatever breakpoints and traps it meets;
+- has a step budget of its own, `StepBudget`, so that it cannot hang the debugger nor use up the guest's steps;
+- returns its trap or exception as an error, and the paused guest goes on unharmed;
+- really runs: what it changes in memory, globals and objects stays changed;
+- ends the loan of every exception read before. An exception it returns becomes readable by `borrow()`.
+
+A client that calls much at one stop opens a `RootScope` around each call, so that handles do not pile up.
+
+**Modules added while the store lives** need nothing special. Load each with the same engine, set its breakpoints
+before instantiating it, and compare `Module::code()` of `PausedGuest::moduleOf()` with that of your modules to find
+which one a frame runs. Its start function stops like any other code, unless the instantiation happens within
+`onStop()`. A breakpoint keeps its module alive, so clear the breakpoints of a module you drop.
+
+**Starting over.** Breakpoints stay with the debugger when its store ends. Give the same debugger to a new store, and
+instantiate the same `Module`s again.
+
+### What it costs, and what is missing
+
+- **Debug code is slower.** With a debugger attached and nothing to stop at, a guest takes about 6 times the
+  instructions of the production interpreter, and about 3.3 times fewer than the reference interpreter
+  ([interpreter.md](interpreter.md#debug-bodies) has the measurement). Load with an engine without debug code when
+  nobody is debugging.
+- **It is larger.** Lowering it takes more memory, so a large module may exceed `LoadLimits::maxCompileBytes` as debug
+  code alone (`CompileLimitExceeded`). Raise that limit in the engine that debugs.
+- **Stepping over a long call is slow.** Every instruction of the callee is checked meanwhile. A breakpoint after the
+  call and `Continue` is much faster.
+- **Only guests started for it.** The debugger is part of the store from its creation. It cannot be attached to a
+  running store, nor to another process.
+- **Only the interpreter.** Neither compiled code nor the reference interpreter can be debugged.
+- **No components, no suspended fibers.** A component store takes no debugger.
+- **Threads one by one.** Each thread of a guest is a store, with a debugger of its own. Pausing one leaves the others
+  running, and they may change a shared memory while you look at it.
 
 ## Bulk operations
 
