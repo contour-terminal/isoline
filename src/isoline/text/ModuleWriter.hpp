@@ -92,6 +92,8 @@ class InstructionPrinter
     /// @param options Of these, nameSection says how the writer would write the name section, and
     ///                maxTextBytes is the most text of one instruction.
     InstructionPrinter(binary::Module const& module, WriterOptions options);
+    /// A temporary would be gone before the first textOf().
+    InstructionPrinter(binary::Module const&& module, WriterOptions options) = delete;
     ~InstructionPrinter();
     InstructionPrinter(InstructionPrinter&&) noexcept;
     InstructionPrinter& operator=(InstructionPrinter&&) noexcept;
