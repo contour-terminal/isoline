@@ -193,12 +193,49 @@ namespace
         [[nodiscard]] TextRange rangeOf(NodeIndex node) const { return _nodes[node].range; }
         [[nodiscard]] std::string_view textOf(TextRange range) const { return partOf(_text, range); }
 
-        /// Refuses a string where it is no operand of a comparison and no key.
+        /// Refuses a string.
         [[nodiscard]] Step refuseString(NodeIndex node) const
         {
             if (std::holds_alternative<StringNode>(_nodes[node].content))
                 return failure(ExpressionErrorCode::MisplacedString, rangeOf(node));
             return {};
+        }
+
+        /// The operand of a node that is a `!`.
+        [[nodiscard]] std::optional<NodeIndex> negatedBy(NodeIndex node) const
+        {
+            auto const* const operation = std::get_if<UnaryNode>(&_nodes[node].content);
+            return operation != nullptr && operation->op == Operator::Not
+                       ? std::optional { operation->operand }
+                       : std::nullopt;
+        }
+
+        /// Refuses a `!`, and names both ways to write what may be meant.
+        [[nodiscard]] Step refuseNot(NodeIndex node) const
+        {
+            auto const negated = negatedBy(node);
+            if (!negated)
+                return {};
+            // `!!x`, which people write for a truth.
+            if (auto const inner = negatedBy(*negated))
+                return failure(
+                    ExpressionErrorCode::MisplacedNot,
+                    rangeOf(node),
+                    std::format("write {}", inBackquotes(std::format("({} != 0)", textOf(rangeOf(*inner))))));
+            auto const text = textOf(rangeOf(*negated));
+            return failure(ExpressionErrorCode::MisplacedNot,
+                           rangeOf(node),
+                           std::format("write {} for its bits, or {}",
+                                       inBackquotes(std::format("~{}", text)),
+                                       inBackquotes(std::format("({} == 0)", text))));
+        }
+
+        /// Refuses what an operator does not work on.
+        [[nodiscard]] Step checkOperand(Operator op, NodeIndex node) const
+        {
+            auto const operands = rowOf(op).operands;
+            auto const checked = operands == OperatorOperands::Equated ? Step {} : refuseString(node);
+            return checked && operands == OperatorOperands::Numbers ? refuseNot(node) : checked;
         }
 
         /// Reads values and what is between them, to the end.
@@ -241,7 +278,7 @@ namespace
             {
                 if (auto const postfix = operatorOf(_current, OperatorForm::Postfix))
                 {
-                    if (auto const checked = refuseString(value); !checked)
+                    if (auto const checked = checkOperand(postfix->op, value); !checked)
                         return std::unexpected { checked.error() };
                     if (postfix->op == Operator::Index)
                     {
@@ -319,10 +356,9 @@ namespace
 
         [[nodiscard]] Step checkOperands(OperatorRow const& row, NodeIndex left, NodeIndex right) const
         {
-            if (row.op != Operator::Equal && row.op != Operator::NotEqual)
-                for (auto const operand: { left, right })
-                    if (auto const checked = refuseString(operand); !checked)
-                        return checked;
+            for (auto const operand: { left, right })
+                if (auto const checked = checkOperand(row.op, operand); !checked)
+                    return checked;
             if (row.mixing != OperatorMixing::Comparison)
                 return {};
             for (auto const operand: { left, right })
@@ -379,7 +415,7 @@ namespace
         [[nodiscard]] Operand prefixed(Pending const& pending, NodeIndex operand)
         {
             --_level;
-            if (auto const checked = refuseString(operand); !checked)
+            if (auto const checked = checkOperand(pending.op, operand); !checked)
                 return std::unexpected { checked.error() };
             auto const range = TextRange { .begin = pending.range.begin, .end = rangeOf(operand).end };
             if (pending.op == Operator::Negate && _beyondSigned == operand)
@@ -438,9 +474,14 @@ namespace
             if (auto const next = advance(); !next)
                 return std::unexpected { next.error() };
             if (isIndex)
+            {
+                // A string may be a key.
+                if (auto const checked = refuseNot(inner); !checked)
+                    return std::unexpected { checked.error() };
                 return add({ .content = BinaryNode { .op = pending.op, .left = pending.left, .right = inner },
                              .range = { .begin = rangeOf(pending.left).begin, .end = end } },
                            std::array { pending.left, inner });
+            }
             _nodes[inner].range = { .begin = pending.range.begin, .end = end };
             _nodes[inner].grouping = Grouping::Parentheses;
             return inner;

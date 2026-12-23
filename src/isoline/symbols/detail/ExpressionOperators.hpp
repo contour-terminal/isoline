@@ -63,14 +63,27 @@ enum class OperatorMixing : uint8_t
     Bitwise,    ///< It is no operand of a Comparison.
 };
 
+/// What an operator may work on, with or without parentheses, as far as the text tells.
+///
+/// `!x` of an integer is `x == 0` in C and `~x` in Rust, so `flags & !MASK` means two things. The two agree
+/// on whether it is zero or not only for a bool.
+enum class OperatorOperands : uint8_t
+{
+    Numbers, ///< No string and no `!x`.
+    Truths,  ///< Any `!x`, which is asked for its truth alone; no string.
+    Ordered, ///< `!x` where x is a bool, which only the evaluator knows; no string.
+    Equated, ///< As Ordered, and strings.
+};
+
 /// One row of OperatorTable.
 struct OperatorRow
 {
-    Operator op;                                  ///< The operator; equal to the row's index.
-    std::string_view text;                        ///< How it is written.
-    uint8_t precedence;                           ///< The higher, the tighter it binds.
-    OperatorForm form;                            ///< Where it stands.
-    OperatorMixing mixing = OperatorMixing::Free; ///< What it refuses.
+    Operator op;                                           ///< The operator; equal to the row's index.
+    std::string_view text;                                 ///< How it is written.
+    uint8_t precedence;                                    ///< The higher, the tighter it binds.
+    OperatorForm form;                                     ///< Where it stands.
+    OperatorMixing mixing = OperatorMixing::Free;          ///< What it refuses.
+    OperatorOperands operands = OperatorOperands::Numbers; ///< What it works on.
 };
 
 /// The precedence of the operators that bind least.
@@ -80,14 +93,14 @@ inline constexpr auto LowestPrecedence = uint8_t { 1 };
 /// The order is the one that C and Rust share; where they differ, `mixing` refuses.
 inline constexpr auto OperatorTable = std::to_array<OperatorRow>({
     // clang-format off
-    { .op = Operator::LogicalOr,     .text = "||", .precedence = 1,  .form = OperatorForm::Infix },
-    { .op = Operator::LogicalAnd,    .text = "&&", .precedence = 2,  .form = OperatorForm::Infix },
-    { .op = Operator::Equal,         .text = "==", .precedence = 3,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Comparison },
-    { .op = Operator::NotEqual,      .text = "!=", .precedence = 3,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Comparison },
-    { .op = Operator::Less,          .text = "<",  .precedence = 3,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Comparison },
-    { .op = Operator::LessEqual,     .text = "<=", .precedence = 3,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Comparison },
-    { .op = Operator::Greater,       .text = ">",  .precedence = 3,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Comparison },
-    { .op = Operator::GreaterEqual,  .text = ">=", .precedence = 3,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Comparison },
+    { .op = Operator::LogicalOr,     .text = "||", .precedence = 1,  .form = OperatorForm::Infix, .operands = OperatorOperands::Truths },
+    { .op = Operator::LogicalAnd,    .text = "&&", .precedence = 2,  .form = OperatorForm::Infix, .operands = OperatorOperands::Truths },
+    { .op = Operator::Equal,         .text = "==", .precedence = 3,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Comparison, .operands = OperatorOperands::Equated },
+    { .op = Operator::NotEqual,      .text = "!=", .precedence = 3,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Comparison, .operands = OperatorOperands::Equated },
+    { .op = Operator::Less,          .text = "<",  .precedence = 3,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Comparison, .operands = OperatorOperands::Ordered },
+    { .op = Operator::LessEqual,     .text = "<=", .precedence = 3,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Comparison, .operands = OperatorOperands::Ordered },
+    { .op = Operator::Greater,       .text = ">",  .precedence = 3,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Comparison, .operands = OperatorOperands::Ordered },
+    { .op = Operator::GreaterEqual,  .text = ">=", .precedence = 3,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Comparison, .operands = OperatorOperands::Ordered },
     { .op = Operator::BitOr,         .text = "|",  .precedence = 4,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Bitwise },
     { .op = Operator::BitXor,        .text = "^",  .precedence = 5,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Bitwise },
     { .op = Operator::BitAnd,        .text = "&",  .precedence = 6,  .form = OperatorForm::Infix, .mixing = OperatorMixing::Bitwise },
@@ -98,7 +111,7 @@ inline constexpr auto OperatorTable = std::to_array<OperatorRow>({
     { .op = Operator::Multiply,      .text = "*",  .precedence = 9,  .form = OperatorForm::Infix },
     { .op = Operator::Divide,        .text = "/",  .precedence = 9,  .form = OperatorForm::Infix },
     { .op = Operator::Remainder,     .text = "%",  .precedence = 9,  .form = OperatorForm::Infix },
-    { .op = Operator::Not,           .text = "!",  .precedence = 10, .form = OperatorForm::Prefix },
+    { .op = Operator::Not,           .text = "!",  .precedence = 10, .form = OperatorForm::Prefix, .operands = OperatorOperands::Truths },
     { .op = Operator::Negate,        .text = "-",  .precedence = 10, .form = OperatorForm::Prefix },
     { .op = Operator::Complement,    .text = "~",  .precedence = 10, .form = OperatorForm::Prefix },
     { .op = Operator::Dereference,   .text = "*",  .precedence = 10, .form = OperatorForm::Prefix },
