@@ -43,9 +43,21 @@ namespace isoline::symbols::testing
 /// An integer, as an expression writes it.
 [[nodiscard]] inline std::string integerLiteral(detail::IntegerNode const& integer)
 {
-    if (integer.sign == detail::IntegerSign::Unsigned)
-        return std::format("{}u", integer.bits);
+    using enum detail::IntegerType;
+    constexpr auto LargestInt = uint64_t { 0x7fff'ffff };
+    constexpr auto LargestUnsignedInt = uint64_t { 0xffff'ffff };
     auto const value = std::bit_cast<int64_t>(integer.bits);
+    switch (integer.type)
+    {
+        case Signed32: break;
+        case Unsigned32: return std::format("{}u", integer.bits);
+        case Signed64:
+            if (integer.bits <= LargestInt)
+                return std::format("{}ll", value);
+            break;
+        case Unsigned64:
+            return std::format("{}{}", integer.bits, integer.bits <= LargestUnsignedInt ? "ull" : "u");
+    }
     return value < 0 ? std::format("({})", value) : std::format("{}", value);
 }
 

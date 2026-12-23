@@ -11,12 +11,8 @@
 namespace isoline::symbols::detail
 {
 
-/// A number an expression computes with. An Address is compared and asked for its truth; there is no
-/// arithmetic on it.
-///
-/// The types are C's after its promotions, but for the width: every integer has 64 bits. So a `bool` is an
-/// integer to all but `!`, a signed and an unsigned one give an unsigned one, and a float is one as long as
-/// no double is beside it.
+/// A number an expression computes with. A `bool` and whatever is narrower than an `int` is one to all
+/// operators but `!`. An Address is compared and asked for its truth; there is no arithmetic on it.
 using Number = AnyNumber;
 
 /// Why there is no result. Where it is only the expression knows.
@@ -40,8 +36,11 @@ struct NumberError
 /// @return The result, a bool for Not.
 [[nodiscard]] std::expected<Number, NumberError> compute(Operator op, Number const& operand);
 
-/// Computes an infix operator. Integers wrap at 64 bits, and are compared by what they are: -1 is less than
-/// every unsigned number, and 2^53 + 1 is not equal to the double 2^53.
+/// Computes an infix operator in the type that C's usual arithmetic conversions give the two.
+///
+/// What C has no result for is an error: a signed result that is too large, a division by zero, a shift by
+/// too many bits. So is a comparison, or a division, where a conversion makes a difference to what the
+/// numbers are: a negative one that becomes unsigned, or an integer that a real type rounds.
 /// @param op Any of OperatorForm::Infix. LogicalOr and LogicalAnd are given both sides here; whoever may
 /// leave
 ///           the right one out does so before.

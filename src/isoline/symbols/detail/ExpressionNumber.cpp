@@ -3,15 +3,13 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <compare>
 #include <concepts>
 #include <cstdint>
 #include <expected>
-#include <functional>
+#include <format>
 #include <limits>
-#include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -35,76 +33,37 @@ namespace
         return std::holds_alternative<Address>(number);
     }
 
-    [[nodiscard]] bool isReal(Number const& number) noexcept
+    [[nodiscard]] Computed refusedPointer()
     {
-        return std::holds_alternative<float>(number) || std::holds_alternative<double>(number);
+        return refused(ExpressionErrorCode::PointerArithmetic, "an element is written `p[1]`");
     }
 
-    /// Whether a number is an integer, or a bool, that is less than 0.
-    [[nodiscard]] bool isNegativeInteger(Number const& number) noexcept
+    /// The error for a signed result of @p Integer that it does not hold.
+    template <std::integral Integer>
+    [[nodiscard]] Computed tooLarge()
     {
-        auto const* const integer = std::get_if<int64_t>(&number);
-        return integer != nullptr && *integer < 0;
+        constexpr auto Bits = std::numeric_limits<std::make_unsigned_t<Integer>>::digits;
+        return refused(ExpressionErrorCode::Overflow,
+                       Bits < 64 ? std::format("it has {} bits, write `ll` behind a number for 64", Bits)
+                                 : std::format("it has {} bits", Bits));
     }
 
-    /// The bits of an integer or an address, as C converts it to a uint64_t. A real number has none here.
-    [[nodiscard]] uint64_t bitsOf(Number const& number)
+    /// Calls @p function with the number as C's operators take it: a bool is an `int`. An Address is given as
+    /// its bits; whoever may have one looks for it before.
+    template <typename Function>
+    [[nodiscard]] Computed withPromoted(Number const& number, Function const& function)
     {
         return std::visit(
-            []<typename Type>(Type value) -> uint64_t {
+            [&function]<typename Type>(Type value) -> Computed {
                 if constexpr (std::is_same_v<Type, Address>)
-                    return value.value;
-                else if constexpr (std::integral<Type>)
-                    return static_cast<uint64_t>(value);
+                    return function(value.value);
+                else if constexpr (std::is_same_v<Type, bool>)
+                    return function(static_cast<int32_t>(value));
                 else
-                    return 0;
+                    return function(value);
             },
             number);
     }
-
-    /// A number as a real one.
-    template <std::floating_point Real>
-    [[nodiscard]] Real realOf(Number const& number)
-    {
-        return std::visit(
-            []<typename Type>(Type value) -> Real {
-                if constexpr (std::is_same_v<Type, Address>)
-                    return static_cast<Real>(value.value);
-                else
-                    return static_cast<Real>(value);
-            },
-            number);
-    }
-
-    /// An integer of the type that @p left and @p right give together.
-    [[nodiscard]] Number integerLike(Number const& left, Number const& right, uint64_t bits)
-    {
-        auto const isUnsigned =
-            std::holds_alternative<uint64_t>(left) || std::holds_alternative<uint64_t>(right);
-        return isUnsigned ? Number { bits } : Number { std::bit_cast<int64_t>(bits) };
-    }
-
-    /// An operator that is the same for signed and unsigned integers, as it wraps.
-    struct WrappingRow
-    {
-        Operator op;
-        uint64_t (*compute)(uint64_t, uint64_t) noexcept;
-    };
-
-    constexpr auto WrappingOperators = std::to_array<WrappingRow>({
-        { .op = Operator::Add,
-          .compute = [](uint64_t left, uint64_t right) noexcept { return left + right; } },
-        { .op = Operator::Subtract,
-          .compute = [](uint64_t left, uint64_t right) noexcept { return left - right; } },
-        { .op = Operator::Multiply,
-          .compute = [](uint64_t left, uint64_t right) noexcept { return left * right; } },
-        { .op = Operator::BitAnd,
-          .compute = [](uint64_t left, uint64_t right) noexcept { return left & right; } },
-        { .op = Operator::BitOr,
-          .compute = [](uint64_t left, uint64_t right) noexcept { return left | right; } },
-        { .op = Operator::BitXor,
-          .compute = [](uint64_t left, uint64_t right) noexcept { return left ^ right; } },
-    });
 
     /// What a comparison says of how its operands are ordered. Those of a NaN are not.
     struct ComparisonRow
@@ -128,21 +87,27 @@ namespace
           .holds = [](std::partial_ordering order) noexcept { return std::is_gteq(order); } },
     });
 
-    /// Compares two integers by what they are.
-    [[nodiscard]] std::partial_ordering orderOfIntegers(Number const& left, Number const& right)
+    template <std::integral Left, std::integral Right>
+    [[nodiscard]] std::partial_ordering orderOf(Left left, Right right) noexcept
     {
-        auto const isLeftNegative = isNegativeInteger(left);
-        auto const isRightNegative = isNegativeInteger(right);
-        if (isLeftNegative != isRightNegative)
-            return isLeftNegative ? std::partial_ordering::less : std::partial_ordering::greater;
-        // Of two negative ones, too, the larger has the larger bits.
-        return bitsOf(left) <=> bitsOf(right);
+        if (std::cmp_less(left, right))
+            return std::partial_ordering::less;
+        return std::cmp_equal(left, right) ? std::partial_ordering::equivalent
+                                           : std::partial_ordering::greater;
     }
 
-    /// Compares an integer with a real number by what they are, without rounding the integer.
-    [[nodiscard]] std::partial_ordering orderOfIntegerAndReal(Number const& integer, double real)
+    template <std::floating_point Left, std::floating_point Right>
+    [[nodiscard]] std::partial_ordering orderOf(Left left, Right right) noexcept
+    {
+        return static_cast<double>(left) <=> static_cast<double>(right);
+    }
+
+    /// The order of what the two are, without rounding the integer.
+    template <std::integral Integer, std::floating_point Real>
+    [[nodiscard]] std::partial_ordering orderOf(Integer integer, Real number) noexcept
     {
         constexpr auto Beyond = 0x1p64;
+        auto const real = static_cast<double>(number);
         if (std::isnan(real))
             return std::partial_ordering::unordered;
         if (real >= Beyond)
@@ -150,147 +115,237 @@ namespace
         if (real < -Beyond / 2)
             return std::partial_ordering::greater;
         auto const whole = std::trunc(real);
-        auto const order = orderOfIntegers(integer,
-                                           whole < 0 ? Number { static_cast<int64_t>(whole) }
-                                                     : Number { static_cast<uint64_t>(whole) });
+        auto const order = whole < 0 ? orderOf(integer, static_cast<int64_t>(whole))
+                                     : orderOf(integer, static_cast<uint64_t>(whole));
         return std::is_eq(order) ? whole <=> real : order;
     }
 
-    /// The order with the operands exchanged.
-    [[nodiscard]] std::partial_ordering reversed(std::partial_ordering order) noexcept
+    template <std::floating_point Real, std::integral Integer>
+    [[nodiscard]] std::partial_ordering orderOf(Real number, Integer integer) noexcept
     {
+        auto const order = orderOf(integer, number);
         if (std::is_lt(order))
             return std::partial_ordering::greater;
         return std::is_gt(order) ? std::partial_ordering::less : order;
     }
 
-    [[nodiscard]] std::partial_ordering orderOf(Number const& left, Number const& right)
+    /// Whether a number is less than 0.
+    template <typename Type>
+    [[nodiscard]] bool isNegative(Type value) noexcept
     {
-        if (isReal(left) && isReal(right))
-            return realOf<double>(left) <=> realOf<double>(right);
-        if (isReal(right))
-            return orderOfIntegerAndReal(left, realOf<double>(right));
-        if (isReal(left))
-            return reversed(orderOfIntegerAndReal(right, realOf<double>(left)));
-        return orderOfIntegers(left, right);
+        if constexpr (std::is_signed_v<Type>)
+            return value < Type {};
+        else
+            return false;
     }
 
-    [[nodiscard]] Computed compared(ComparisonRow const& row, Number const& left, Number const& right)
+    /// The error for a negative number that C makes a @p Common, an unsigned type.
+    template <std::unsigned_integral Common, std::integral Left, std::integral Right>
+    [[nodiscard]] Computed mixedSigns(Left left, Right right)
     {
-        if (isAddress(left) || isAddress(right))
-        {
-            if (isReal(left) || isReal(right))
-                return refused(ExpressionErrorCode::NeedsInteger);
-            // `p == -1` means the last address, whose width is not known here.
-            if (isNegativeInteger(left) || isNegativeInteger(right))
-                return refused(ExpressionErrorCode::NegativeAddress, "write it as `0xffffffff`");
-        }
-        return row.holds(orderOf(left, right));
+        auto const converted = isNegative(left) ? static_cast<Common>(left) : static_cast<Common>(right);
+        return refused(ExpressionErrorCode::MixedSigns, std::format("it is {} there", converted));
+    }
+
+    /// Compares two numbers. C converts them to their common type before; where that changes the answer,
+    /// there is none.
+    template <typename Left, typename Right>
+    [[nodiscard]] Computed compared(ComparisonRow const& row, Left left, Right right)
+    {
+        using Common = std::common_type_t<Left, Right>;
+        auto const holds = row.holds(orderOf(left, right));
+        auto const holdsInC = row.holds(orderOf(static_cast<Common>(left), static_cast<Common>(right)));
+        if (holds == holdsInC)
+            return Number { holds };
+        if constexpr (std::unsigned_integral<Common>)
+            return mixedSigns<Common>(left, right);
+        else
+            return refused(ExpressionErrorCode::RoundedInteger);
+    }
+
+    [[nodiscard]] Computed comparedAddress(ComparisonRow const& row, Number const& left, Number const& right)
+    {
+        auto const isSuitable = [](Number const& number) {
+            return std::visit(
+                []<typename Type>(Type value) -> std::expected<void, NumberError> {
+                    if constexpr (std::floating_point<Type>)
+                        return refused(ExpressionErrorCode::NeedsInteger);
+                    else if constexpr (std::signed_integral<Type>)
+                        // `p == -1` means the last address, whose width is not known here.
+                        return value < 0
+                                   ? std::expected<void, NumberError> { refused(
+                                         ExpressionErrorCode::NegativeAddress, "write it as `0xffffffff`") }
+                                   : std::expected<void, NumberError> {};
+                    else
+                        return {};
+                },
+                number);
+        };
+        for (auto const* const number: { &left, &right })
+            if (auto const checked = isSuitable(*number); !checked)
+                return std::unexpected { checked.error() };
+        return withPromoted(left, [&](auto leftValue) {
+            return withPromoted(right, [&](auto rightValue) {
+                return Computed { row.holds(orderOf(leftValue, rightValue)) };
+            });
+        });
     }
 
     template <std::floating_point Real>
-    [[nodiscard]] Computed computedReal(Operator op, Number const& leftNumber, Number const& rightNumber)
+    [[nodiscard]] Computed computed(Operator op, Real left, Real right)
     {
-        auto const left = realOf<Real>(leftNumber);
-        auto const right = realOf<Real>(rightNumber);
         switch (op)
         {
-            case Operator::Add: return left + right;
-            case Operator::Subtract: return left - right;
-            case Operator::Multiply: return left * right;
+            case Operator::Add: return Number { left + right };
+            case Operator::Subtract: return Number { left - right };
+            case Operator::Multiply: return Number { left * right };
             case Operator::Divide:
                 if (right == 0)
                     return refused(ExpressionErrorCode::DivisionByZero);
-                return left / right;
+                return Number { left / right };
             // C has no `%` of them, and no operator for bits.
             default: return refused(ExpressionErrorCode::NeedsInteger);
         }
     }
 
-    [[nodiscard]] Computed shifted(Operator op, Number const& left, Number const& right)
+    /// Divides two integers, of which the right one is not 0.
+    template <std::integral Integer>
+    [[nodiscard]] Computed divided(Operator op, Integer left, Integer right)
     {
-        constexpr auto Bits = uint64_t { std::numeric_limits<uint64_t>::digits };
-        auto const count = bitsOf(right);
-        // A negative count has large bits.
-        if (count >= Bits)
-            return refused(ExpressionErrorCode::ShiftOutOfRange);
-        if (op == Operator::ShiftLeft)
-            return integerLike(left, left, bitsOf(left) << count);
-        // One with a sign is filled up with it.
-        if (auto const* const integer = std::get_if<int64_t>(&left))
-            return Number { *integer >> count };
-        return integerLike(left, left, bitsOf(left) >> count);
+        if constexpr (std::signed_integral<Integer>)
+            if (left == std::numeric_limits<Integer>::min() && right == -1)
+                return tooLarge<Integer>();
+        return Number { op == Operator::Divide ? static_cast<Integer>(left / right)
+                                               : static_cast<Integer>(left % right) };
     }
 
-    [[nodiscard]] Computed divided(Operator op, Number const& left, Number const& right)
+    /// Whether a sum, a difference or a product that wrapped is beyond a signed type.
+    template <std::signed_integral Integer>
+    [[nodiscard]] bool isBeyond(Operator op, Integer left, Integer right, Integer wrapped) noexcept
     {
-        auto const divisor = bitsOf(right);
-        if (divisor == 0)
+        constexpr auto Least = std::numeric_limits<Integer>::min();
+        if (op == Operator::Add)
+            return right < 0 ? wrapped > left : wrapped < left;
+        if (op == Operator::Subtract)
+            return right < 0 ? wrapped < left : wrapped > left;
+        if (left == 0 || right == 0)
+            return false;
+        if ((left == -1 && right == Least) || (right == -1 && left == Least))
+            return true;
+        return wrapped / right != left;
+    }
+
+    template <std::integral Integer>
+    [[nodiscard]] Computed computed(Operator op, Integer left, Integer right)
+    {
+        // In 64 bits nothing is undefined, and the low bits are those of any narrower type.
+        auto const leftBits = static_cast<uint64_t>(left);
+        auto const rightBits = static_cast<uint64_t>(right);
+        auto const wrappedUnlessBeyond = [&](uint64_t bits) -> Computed {
+            auto const wrapped = static_cast<Integer>(bits);
+            if constexpr (std::signed_integral<Integer>)
+                if (isBeyond(op, left, right, wrapped))
+                    return tooLarge<Integer>();
+            return Number { wrapped };
+        };
+        switch (op)
+        {
+            case Operator::Add: return wrappedUnlessBeyond(leftBits + rightBits);
+            case Operator::Subtract: return wrappedUnlessBeyond(leftBits - rightBits);
+            case Operator::Multiply: return wrappedUnlessBeyond(leftBits * rightBits);
+            case Operator::BitAnd: return Number { static_cast<Integer>(leftBits & rightBits) };
+            case Operator::BitOr: return Number { static_cast<Integer>(leftBits | rightBits) };
+            case Operator::BitXor: return Number { static_cast<Integer>(leftBits ^ rightBits) };
+            default: break;
+        }
+        // Operator::Divide or Remainder: compute() has taken the others.
+        if (right == 0)
             return refused(ExpressionErrorCode::DivisionByZero);
-        auto const isDivision = op == Operator::Divide;
-        if (!isNegativeInteger(left) && !isNegativeInteger(right))
-            return integerLike(left, right, isDivision ? bitsOf(left) / divisor : bitsOf(left) % divisor);
-        // C makes the negative one a large number, which depends on how many bits it has.
-        if (std::holds_alternative<uint64_t>(left) || std::holds_alternative<uint64_t>(right))
-            return refused(ExpressionErrorCode::MixedSigns);
-        auto const numerator = std::bit_cast<int64_t>(bitsOf(left));
-        auto const denominator = std::bit_cast<int64_t>(divisor);
-        // The least integer divided by -1 is beyond the largest, and wraps.
-        if (denominator == -1)
-            return isDivision ? integerLike(left, right, 0 - bitsOf(left)) : Number { int64_t { 0 } };
-        return Number { isDivision ? numerator / denominator : numerator % denominator };
+        return divided(op, left, right);
     }
 
-    [[nodiscard]] Computed refusedPointer()
+    /// Shifts an integer. The result has its type, whatever that of @p count is.
+    template <std::integral Integer, std::integral Count>
+    [[nodiscard]] Computed shifted(Operator op, Integer value, Count count)
     {
-        return refused(ExpressionErrorCode::PointerArithmetic, "an element is written `p[1]`");
+        constexpr auto Bits = std::numeric_limits<std::make_unsigned_t<Integer>>::digits;
+        if (std::cmp_less(count, 0) || std::cmp_greater_equal(count, Bits))
+            return refused(ExpressionErrorCode::ShiftOutOfRange,
+                           Bits < 64 ? std::format("it has {}, write `ll` behind a number for 64", Bits)
+                                     : std::format("it has {}", Bits));
+        auto const by = static_cast<uint32_t>(count);
+        // A bit that leaves a signed one to the left is lost, as in C++ and Rust.
+        if (op == Operator::ShiftLeft)
+            return Number { static_cast<Integer>(static_cast<uint64_t>(value) << by) };
+        // A negative one is filled up with its sign.
+        return Number { static_cast<Integer>(value >> by) };
+    }
+
+    /// Computes an operator that is no comparison of two promoted numbers.
+    template <typename Left, typename Right>
+    [[nodiscard]] Computed calculated(Operator op, Left left, Right right)
+    {
+        using Common = std::common_type_t<Left, Right>;
+        if constexpr (std::integral<Common>)
+        {
+            if (op == Operator::ShiftLeft || op == Operator::ShiftRight)
+                return shifted(op, left, right);
+            // What wraps is the same for a negative number and the large one that C makes of it; a quotient
+            // is not.
+            if constexpr (std::unsigned_integral<Common>)
+                if ((op == Operator::Divide || op == Operator::Remainder) && right != Right {}
+                    && (isNegative(left) || isNegative(right)))
+                    return mixedSigns<Common>(left, right);
+        }
+        return computed(op, static_cast<Common>(left), static_cast<Common>(right));
     }
 
 } // namespace
 
 bool isTrue(Number const& number)
 {
-    return isReal(number) ? realOf<double>(number) != 0 : bitsOf(number) != 0;
+    return std::visit(
+        []<typename Type>(Type value) {
+            if constexpr (std::is_same_v<Type, Address>)
+                return value.value != 0;
+            else
+                return value != Type {};
+        },
+        number);
 }
 
 std::expected<Number, NumberError> compute(Operator op, Number const& operand)
 {
     if (op == Operator::Not)
-        return !isTrue(operand);
+        return Number { !isTrue(operand) };
     if (isAddress(operand))
         return refusedPointer();
-    if (op == Operator::Complement)
-        return isReal(operand) ? Computed { refused(ExpressionErrorCode::NeedsInteger) }
-                               : integerLike(operand, operand, ~bitsOf(operand));
-    if (auto const* const single = std::get_if<float>(&operand))
-        return -*single;
-    if (auto const* const real = std::get_if<double>(&operand))
-        return -*real;
-    return integerLike(operand, operand, 0 - bitsOf(operand));
+    return withPromoted(operand, [op]<typename Type>(Type value) -> Computed {
+        if constexpr (std::floating_point<Type>)
+            return op == Operator::Negate ? Computed { Number { -value } }
+                                          : Computed { refused(ExpressionErrorCode::NeedsInteger) };
+        else
+            return op == Operator::Negate ? computed(Operator::Subtract, Type {}, value)
+                                          : Computed { Number { static_cast<Type>(~value) } };
+    });
 }
 
 std::expected<Number, NumberError> compute(Operator op, Number const& left, Number const& right)
 {
     if (op == Operator::LogicalOr)
-        return isTrue(left) || isTrue(right);
+        return Number { isTrue(left) || isTrue(right) };
     if (op == Operator::LogicalAnd)
-        return isTrue(left) && isTrue(right);
+        return Number { isTrue(left) && isTrue(right) };
     auto const comparison = std::ranges::find(Comparisons, op, &ComparisonRow::op);
-    if (comparison != Comparisons.end())
-        return compared(*comparison, left, right);
+    auto const isComparison = comparison != Comparisons.end();
     if (isAddress(left) || isAddress(right))
-        return refusedPointer();
-    if (isReal(left) || isReal(right))
-    {
-        auto const isDouble = std::holds_alternative<double>(left) || std::holds_alternative<double>(right);
-        return isDouble ? computedReal<double>(op, left, right) : computedReal<float>(op, left, right);
-    }
-    auto const wrapping = std::ranges::find(WrappingOperators, op, &WrappingRow::op);
-    if (wrapping != WrappingOperators.end())
-        return integerLike(left, right, wrapping->compute(bitsOf(left), bitsOf(right)));
-    if (op == Operator::ShiftLeft || op == Operator::ShiftRight)
-        return shifted(op, left, right);
-    return divided(op, left, right);
+        return isComparison ? comparedAddress(*comparison, left, right) : refusedPointer();
+    return withPromoted(left, [&](auto leftValue) {
+        return withPromoted(right, [&](auto rightValue) {
+            return isComparison ? compared(*comparison, leftValue, rightValue)
+                                : calculated(op, leftValue, rightValue);
+        });
+    });
 }
 
 } // namespace isoline::symbols::detail
