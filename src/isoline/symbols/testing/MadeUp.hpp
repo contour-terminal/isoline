@@ -62,6 +62,13 @@ class MadeUp
                               { { .name = dwarf::At::LowPc, .form = dwarf::Form::Addr },
                                 { .name = dwarf::At::HighPc, .form = dwarf::Form::Data4 } });
         _builder.abbreviation(3, dwarf::Tag::CompileUnit, dwarf::HasChildren::No);
+        _builder.abbreviation(4,
+                              dwarf::Tag::CompileUnit,
+                              dwarf::HasChildren::No,
+                              { { .name = dwarf::At::StmtList, .form = dwarf::Form::SecOffset },
+                                { .name = dwarf::At::CompDir, .form = dwarf::Form::String },
+                                { .name = dwarf::At::LowPc, .form = dwarf::Form::Addr },
+                                { .name = dwarf::At::HighPc, .form = dwarf::Form::Data4 } });
     }
 
     /// The address of a byte of a body: 1 is its first instruction.
@@ -86,6 +93,18 @@ class MadeUp
         _builder.unit({ .version = 4 });
         _builder.entry(1, dwarf::testing::Bytes {}.u32(table).string("/work"));
         _isOpen = true;
+    }
+
+    /// Adds a unit with a line table, whose root names the code from @p begin to @p end.
+    void unitOfCode(std::initializer_list<std::string_view> files,
+                    LineProgram const& program,
+                    uint64_t begin,
+                    uint64_t end)
+    {
+        endUnit();
+        auto const table = lineTable(_builder, files, program);
+        _builder.unit({ .version = 4 });
+        _builder.entry(4, dwarf::testing::Bytes {}.u32(table).string("/work").u32(begin).u32(end - begin));
     }
 
     /// Adds an inlined call to the last unit, with calls inlined in it.
