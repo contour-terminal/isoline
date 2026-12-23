@@ -74,6 +74,12 @@ ISOLINE_ENUM_TABLE(cache::StorageLayout, cache::LastStorageDirectory, cache::Sto
 ISOLINE_ENUM_TABLE(cache::EnvelopeFields, cache::LastEnvelopeField, cache::EnvelopeFieldRow::field)
 ISOLINE_LAST_ENUMERATOR(cache::detail::LastDirectoryRefusal, "the DirectoryRefusals tables are source-local, each static_asserting detail::coversEveryRefusal()")
 ISOLINE_LAST_ENUMERATOR(cache::LastObjectError, "indexed by Cache.cpp's source-local ObjectErrorMisses, which static_asserts that its rows cover every enumerator")
+
+// isoline::dwarf
+ISOLINE_ENUM_TABLE(dwarf::ErrorTable, dwarf::LastErrorCode, dwarf::ErrorRow::code)
+ISOLINE_ENUM_TABLE(dwarf::ReasonTable, dwarf::LastReason, dwarf::ReasonRow::reason)
+ISOLINE_ENUM_TABLE(dwarf::SectionTable, dwarf::LastSectionId, dwarf::SectionRow::section)
+
 // isoline::garbagecollection
 ISOLINE_ENUM_TABLE(garbagecollection::CollectionCauseTable, garbagecollection::LastCollectionCause, garbagecollection::CollectionCauseRow::cause)
 ISOLINE_ENUM_TABLE(garbagecollection::CollectorTable, garbagecollection::LastCollectorKind, garbagecollection::CollectorRow::kind)
@@ -471,6 +477,7 @@ ISOLINE_SOURCE_LOCAL_TABLE("cache/DirectoryCacheStorage.cpp", directories, "open
 ISOLINE_SOURCE_LOCAL_TABLE("cache/DirectoryCacheStorage.cpp", DirectoryRefusals, "indexed by detail::DirectoryRefusal; maps the shared walk's refusals to the storage's errors, read by the file alone")
 ISOLINE_SOURCE_LOCAL_TABLE("cache/IdentityEncoding.cpp", IdentityFields, "indexed by FieldId, the encoding's own field ids; each row writes and reads one field, read by the file's encodeIdentity() and decodeIdentity() alone")
 ISOLINE_SOURCE_LOCAL_TABLE("cache/KeyCustody.cpp", DirectoryRefusals, "indexed by detail::DirectoryRefusal; maps the shared walk's refusals to key errors, read by the file alone")
+ISOLINE_SOURCE_LOCAL_TABLE("dwarf/Unit.cpp", IndexTables, "keyed by the attribute of a unit's root that gives its base, a subset of At; where each offset table lies and what it holds, read by the file's Unit members alone")
 ISOLINE_SOURCE_LOCAL_TABLE("object/Structure.cpp", ArchitectureRows, "indexed by compiler::machine::Architecture; the signing and unwind-blob reading only the structure checks ask of an architecture")
 ISOLINE_SOURCE_LOCAL_TABLE("object/Structure.cpp", OperationRegisters, "indexed by compiler::UnwindOperation; the registers a record names and where it saves them, which only the structure checks read")
 ISOLINE_SOURCE_LOCAL_TABLE("object/Structure.cpp", LandingPadEntries, "indexed by compiler::machine::Architecture; the instruction a landing pad starts with, which only the structure checks read")
@@ -600,6 +607,7 @@ ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Selector.hpp", ranges, "the working c
 ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Target.cpp", RegisterCopies, "a set of Mnemonic, not indexed by it: the forms only Arm64Target::copiesRegister() reads")
 ISOLINE_SOURCE_LOCAL_TABLE("execution/RuntimeStubs.cpp", addresses, "indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take")
 ISOLINE_SOURCE_LOCAL_TABLE("debug/PausedGuest.cpp", RefusalOf, "one DebugError per runtime::RefError, no row struct; read by the file's debugErrorOf() alone")
+ISOLINE_SOURCE_LOCAL_TABLE("dwarf/Expression.cpp", Convertibles, "a set of Encoding with a sign each, not a table by enumerator: the integer types DW_OP_convert is followed to, read by the file alone")
 ISOLINE_SOURCE_LOCAL_TABLE("interpreter/Interpreter.cpp", Runners, "indexed by Dispatch, no row struct; the file's own runner functions")
 ISOLINE_SOURCE_LOCAL_TABLE("interpreter/Lowering.cpp", RefusalFailures, "indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports")
 ISOLINE_SOURCE_LOCAL_TABLE("interpreter/LoweringTable.hpp", seen, "not a table: loweringRowsAreUnique()'s consteval scratch, which opcodes it has met")

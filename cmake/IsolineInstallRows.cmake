@@ -21,6 +21,7 @@ set(ISOLINE_INSTALL_LIBRARIES
     "isoline_core"   "core"   "isolineCoreTargets"   "isoline"   OFF
     "isoline_text"   "text"   "isolineTextTargets"   "isoline"   OFF
     "isoline_cache"  "cache"  "isolineCacheTargets"  "isoline"   OFF
+    "isoline_dwarf"  "dwarf"  "isolineDwarfTargets"  "isoline"   OFF
     "isoline_json"   "json"   "isolineJsonTargets"   "isoline"   OFF)
 # The C API (src/isoline/c/): its shared library, in a component of its own, which installs its static
 # closure and pkg-config file too.
