@@ -142,40 +142,74 @@ class Running
 class RecordedLines
 {
   public:
+    /// How often a line is entered.
+    struct Entries
+    {
+        int marked = 0; ///< In copies where the record has a statement of the line.
+        int bare = 0;   ///< In inlined copies that have code of the line and no statement of it.
+    };
+
     /// Reads the record of @p guest, whose one unit has this source as file 0 or 1.
     RecordedLines(std::string_view guest, debug::CodeMap const& map)
     {
         auto const record =
             json::read(isoline::dwarf::testing::readGuestFile(std::string { guest } + ".dwarfdump.json"));
         REQUIRE(record.has_value());
+        for (auto const& each: *(*record)["inlined"].asArray())
+        {
+            // The caller comes first.
+            auto const caller = _callers.find(*each["caller"].asUnsigned());
+            auto const depth = caller == _callers.end() ? std::size_t { 1 } : caller->second.depth + 1;
+            auto const entry = *each["offset"].asUnsigned();
+            _callers[entry] = Copy { .caller = *each["caller"].asUnsigned(), .depth = depth };
+            for (auto const& range: *each["ranges"].asArray())
+                _inlined.push_back({ .begin = static_cast<uint32_t>(*(*range.asArray())[0].asUnsigned())
+                                              + map.codeSectionOffset(),
+                                     .end = static_cast<uint32_t>(*(*range.asArray())[1].asUnsigned())
+                                            + map.codeSectionOffset(),
+                                     .entry = entry });
+        }
         for (auto const& each: *(*record)["lines"].asArray()->front()["rows"].asArray())
         {
             auto const& row = *each.asArray();
             auto const flags = row[4].asString();
-            _rows[static_cast<uint32_t>(*row[0].asUnsigned()) + map.codeSectionOffset()] =
-                Row { .line = flags->contains('e') ? 0 : static_cast<uint32_t>(*row[2].asUnsigned()),
-                      .isStatement = flags->contains('s') };
+            auto const offset = static_cast<uint32_t>(*row[0].asUnsigned()) + map.codeSectionOffset();
+            auto const line = flags->contains('e') ? 0 : static_cast<uint32_t>(*row[2].asUnsigned());
+            _rows[offset] = Row { .line = line, .isStatement = flags->contains('s') };
         }
+        for (auto const& [offset, row]: _rows)
+            if (row.isStatement)
+                _marked.insert({ row.line, entryAt(offset) });
     }
 
-    /// How often @p steps come from another line into a line, by the line. Code of no line belongs to the
-    /// line before, and a call is no way out of its line. Only entries where the line begins a statement
-    /// count.
-    [[nodiscard]] std::map<uint32_t, int> entries(std::span<Step const> steps) const
+    /// How often @p steps come into a line from another one, or into another inlined copy of it; by the line.
+    /// Code of no line belongs to the line before, and a call is no way out of its line, neither one that was
+    /// inlined. Only entries where the line begins a statement count, and in copies without one all.
+    [[nodiscard]] std::map<uint32_t, Entries> entries(std::span<Step const> steps) const
     {
-        auto counts = std::map<uint32_t, int> {};
-        auto lines = std::vector<uint32_t> {}; // The line each frame stands on.
+        auto counts = std::map<uint32_t, Entries> {};
+        auto frames =
+            std::vector<std::vector<Place>> {}; // Of each frame its inlined calls, the innermost last.
         for (auto const& step: steps)
         {
-            auto const isNew = step.depth > lines.size();
-            lines.resize(step.depth);
-            auto const row = std::prev(_rows.upper_bound(step.where.offset));
-            if (isNew)
-                lines.back() = 0;
-            if (row->second.line == 0 || row->second.line == lines.back())
+            frames.resize(step.depth);
+            auto const& row = std::prev(_rows.upper_bound(step.where.offset))->second;
+            if (row.line == 0)
                 continue;
-            lines.back() = row->second.line;
-            counts[row->second.line] += row->second.isStatement ? 1 : 0;
+            auto& places = frames.back();
+            auto const entry = entryAt(step.where.offset);
+            auto const chain = chainOf(entry);
+            // What the calls that go on have in common with those before.
+            auto const same = std::ranges::mismatch(places, chain, {}, &Place::entry).in1 - places.begin();
+            places.resize(static_cast<std::size_t>(same));
+            for (auto const each: chain | std::views::drop(same))
+                places.push_back({ .entry = each, .line = 0 });
+            if (std::exchange(places.back().line, row.line) == row.line)
+                continue;
+            if (_marked.contains({ row.line, entry }))
+                counts[row.line].marked += row.isStatement ? 1 : 0;
+            else if (entry != 0)
+                ++counts[row.line].bare;
         }
         return counts;
     }
@@ -187,7 +221,62 @@ class RecordedLines
         bool isStatement = false; ///< Whether the line begins there: a flag of the format.
     };
 
-    std::map<uint32_t, Row> _rows; ///< By module offset.
+    /// An inlined call.
+    struct Copy
+    {
+        uint64_t caller = 0; ///< What it was inlined into.
+        std::size_t depth = 0;
+    };
+
+    /// Code of an inlined call.
+    struct Inlined
+    {
+        uint32_t begin = 0;
+        uint32_t end = 0;
+        uint64_t entry = 0;
+    };
+
+    /// Where a function or an inlined call stands.
+    struct Place
+    {
+        uint64_t entry = 0; ///< 0 for the function.
+        uint32_t line = 0;
+    };
+
+    /// The innermost inlined call at a module offset; 0 for none.
+    [[nodiscard]] uint64_t entryAt(uint32_t offset) const
+    {
+        auto innermost = uint64_t { 0 };
+        auto depth = std::size_t { 0 };
+        for (auto const& each: _inlined)
+            if (each.begin <= offset && offset < each.end && _callers.at(each.entry).depth > depth)
+            {
+                innermost = each.entry;
+                depth = _callers.at(each.entry).depth;
+            }
+        return innermost;
+    }
+
+    /// The function, as 0, and the inlined calls down to @p entry.
+    [[nodiscard]] std::vector<uint64_t> chainOf(uint64_t entry) const
+    {
+        auto chain = std::vector<uint64_t> {};
+        auto next = _callers.find(entry);
+        while (next != _callers.end())
+        {
+            chain.push_back(next->first);
+            next = _callers.find(next->second.caller);
+        }
+        chain.push_back(0);
+        std::ranges::reverse(chain);
+        return chain;
+    }
+
+    std::map<uint32_t, Row> _rows;     ///< By module offset.
+    std::vector<Inlined> _inlined;     ///< In the order of the record.
+    std::map<uint64_t, Copy> _callers; ///< The inlined calls.
+    std::set<std::pair<uint32_t, uint64_t>>
+        _marked; ///< Lines, and copies in which a statement of theirs begins.
 };
 
 /// A call of a loop of loops.c.
@@ -197,6 +286,12 @@ struct LoopCall
     std::vector<int32_t> arguments; ///< Without the table, which comes last where TakesTable says so.
     bool takesTable = true;         ///< Whether the function has that argument.
 };
+
+/// How often copied() calls put().
+[[nodiscard]] constexpr int putsOf(int count) noexcept
+{
+    return 3 + (2 * count) + 2;
+}
 
 /// Calls that come through every loop, its remainders too.
 [[nodiscard]] std::vector<LoopCall> loopCalls()
@@ -210,6 +305,7 @@ struct LoopCall
         calls.push_back({ .name = "sorted", .arguments = { count } });
         calls.push_back({ .name = "peeled", .arguments = { count } });
         calls.push_back({ .name = "leaving", .arguments = { count } });
+        calls.push_back({ .name = "copied", .arguments = { count }, .takesTable = false });
         calls.push_back({ .name = "collatz", .arguments = { count + 1 }, .takesTable = false });
     }
     return calls;
@@ -262,18 +358,22 @@ TEST_CASE("LiveBreakpoints.stopAsOftenAsALineRuns")
         static_cast<void>(running.call(call.name, arguments));
         auto const steps = recorder.take();
         CAPTURE(call.name, call.arguments, steps.size());
-        for (auto const& [line, entries]: recorded.entries(steps))
+        for (auto const& [line, counted]: recorded.entries(steps))
         {
             auto const& places = placesByLine[line];
             auto const stops = static_cast<int>(std::ranges::count_if(
                 steps, [&places](Step const& step) { return places.contains(step.where.offset); }));
-            CAPTURE(line, source[line - 1], entries, stops);
+            auto const entries = counted.marked + counted.bare;
+            CAPTURE(line, source[line - 1], counted.marked, counted.bare, stops);
             // The head of a `for` has one place where its parts are told apart.
             auto const isHead = source[line - 1].contains("for (");
             if (entries > 0)
                 CHECK(stops >= 1);
             if (guest == "loops-o0-v4" && !isHead)
                 CHECK(stops == entries);
+            // An inlined function's one line, in all its copies.
+            if (line == lineWith("loops.c", "// stop: put"))
+                CHECK(stops == putsOf(call.arguments.front()));
         }
     }
 }

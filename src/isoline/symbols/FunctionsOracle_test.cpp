@@ -76,10 +76,12 @@ struct Code
             if (std::string_view { kind } == "inlined")
             {
                 code.caller = numberIn(row["caller"]);
-                code.call = std::format("{}:{}:{}",
-                                        normalizedPath(*row["callFile"].asString()),
-                                        numberIn(row["callLine"]),
-                                        numberIn(row["callColumn"]));
+                // A compiler that merged several calls gives none a line.
+                if (numberIn(row["callLine"]) != 0)
+                    code.call = std::format("{}:{}:{}",
+                                            normalizedPath(*row["callFile"].asString()),
+                                            numberIn(row["callLine"]),
+                                            numberIn(row["callColumn"]));
             }
             if (row["ranges"].asArray() != nullptr)
                 for (auto const& range: arrayIn(row["ranges"]))
