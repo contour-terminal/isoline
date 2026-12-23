@@ -54,8 +54,8 @@ TEST_CASE("dap.Gate: the guest's thread loads, starts, parks at a stop and betwe
     auto stopped = Resume {};
     auto turns = std::vector<Turn> {};
     // Never looked into: only whether the gate gives it.
-    auto place = std::byte {};
-    auto* const guest = static_cast<isoline::debug::PausedGuest*>(static_cast<void*>(&place));
+    alignas(isoline::debug::PausedGuest) auto place = std::byte {};
+    auto* const guest = reinterpret_cast<isoline::debug::PausedGuest*>(&place);
     CHECK(rig.gate.pausedGuest() == nullptr);
     auto thread = JoiningThread { [&] {
         if (rig.gate.awaitLaunch().value().arguments != isoline::json::Value { 7 })
