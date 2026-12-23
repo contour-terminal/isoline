@@ -306,13 +306,18 @@ namespace
     };
 } // namespace
 
-void SteppingReport::add(StopCounts const& counts, uint64_t read, std::optional<std::string> wrong)
+void SteppingReport::add(StopCounts const& counts,
+                         uint64_t read,
+                         ReadingBound bound,
+                         std::optional<std::string> wrong)
 {
     auto const lock = std::scoped_lock { _mutex };
     _counts.instructions += counts.instructions;
     _counts.throws += counts.throws;
     _counts.traps += counts.traps;
     _read += read;
+    if (_bound == ReadingBound::None)
+        _bound = bound;
     if (!_wrong)
         _wrong = std::move(wrong);
 }

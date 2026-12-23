@@ -109,6 +109,20 @@ inline constexpr auto SparseStops = TraceOptions { .sample = 64, .whole = 4096 }
     return options;
 }
 
+/// What ended the reading of every stop, after which a sample is read.
+enum class ReadingBound : uint8_t
+{
+    None,   ///< Nothing: every stop was read.
+    Stops,  ///< TraceOptions::whole.
+    Values, ///< TraceOptions::wholeValues.
+};
+
+/// How a run's count line says that @p bound ended the reading of every stop.
+/// @param options What the run read.
+/// @param bound What ended it.
+/// @return The text, which begins with a semicolon; empty where every stop was read.
+[[nodiscard]] std::string describe(TraceOptions const& options, ReadingBound bound);
+
 /// Says of each stop whether it is read, by TraceOptions. It depends on the stops and the values read before
 /// alone, so two engines read the same stops at least up to the first at which their states differ.
 class StopSampler
@@ -127,6 +141,8 @@ class StopSampler
             if (stop < _options.whole && values < _options.wholeValues)
                 return true;
             _sampledFrom = stop;
+            if (_options.sample != 1)
+                _bound = stop < _options.whole ? ReadingBound::Values : ReadingBound::Stops;
         }
         return (stop - *_sampledFrom) % _options.sample == _options.offset;
     }
@@ -134,10 +150,14 @@ class StopSampler
     /// How many stops there were.
     [[nodiscard]] constexpr uint64_t stops() const noexcept { return _stops; }
 
+    /// What ended the reading of every stop so far.
+    [[nodiscard]] constexpr ReadingBound bound() const noexcept { return _bound; }
+
   private:
     TraceOptions _options;
     uint64_t _stops = 0;
     std::optional<uint64_t> _sampledFrom; ///< The first stop past those all read.
+    ReadingBound _bound = ReadingBound::None;
 };
 
 /// A stack no deeper than this is read whole at every stop.
@@ -255,6 +275,9 @@ class StateTrace final: public IStopObserver
     /// How many of them it read.
     [[nodiscard]] uint64_t read() const noexcept { return _read; }
 
+    /// What ended the reading of every stop.
+    [[nodiscard]] ReadingBound bound() const noexcept { return _sampler.bound(); }
+
     /// Each block's digest, the last one's of the stops it has so far.
     [[nodiscard]] std::span<uint64_t const> blocks() const noexcept { return _blocks; }
 
@@ -319,10 +342,11 @@ struct TraceDifference
 /// How much two equal traces hold.
 struct ComparedStates
 {
-    uint64_t stops = 0; ///< The stops, as many on both.
-    uint64_t read = 0;  ///< Those whose states were compared.
+    uint64_t stops = 0;                      ///< The stops, as many on both.
+    uint64_t read = 0;                       ///< Those whose states were compared.
+    ReadingBound bound = ReadingBound::None; ///< What ended the comparison of every stop.
 
-    /// Equal when both are.
+    /// Equal when all are.
     [[nodiscard]] bool operator==(ComparedStates const&) const = default;
 };
 

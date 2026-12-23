@@ -460,6 +460,19 @@ std::string StateTrace::textOf(Store& store, uint32_t depth)
     return text;
 }
 
+std::string describe(TraceOptions const& options, ReadingBound bound)
+{
+    switch (bound)
+    {
+        case ReadingBound::None: break;
+        case ReadingBound::Stops:
+            return std::format("; every {}th after {} stops", options.sample, options.whole);
+        case ReadingBound::Values:
+            return std::format("; every {}th after {} values read", options.sample, options.wholeValues);
+    }
+    return {};
+}
+
 std::expected<ComparedStates, TraceDifference> compareStates(TracedRun const& expected,
                                                              TracedRun const& actual,
                                                              TraceOptions const& options)
@@ -468,7 +481,7 @@ std::expected<ComparedStates, TraceDifference> compareStates(TracedRun const& ex
     auto const left = traceOf(expected, options, {});
     auto const block = firstDifference(left.blocks(), right.blocks());
     if (!block && left.stops() == right.stops())
-        return ComparedStates { .stops = left.stops(), .read = left.read() };
+        return ComparedStates { .stops = left.stops(), .read = left.read(), .bound = left.bound() };
 
     // Without a block that differs only the count does, by stops the sample left out.
     if (!block)

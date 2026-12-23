@@ -44,7 +44,7 @@ and the runners stay free for the other pull requests' runs.
     (`QUICK_SKIP_EXECUTABLES`).
   - The threads lanes' T1 parts, a differential run inside an executable that is otherwise not one
     (`QUICK_SKIP_ENTRIES`); and the spec suite on debug code with its state compared at every instruction
-    (`spec.debug-compare*`, `spec.debug-step*`), of which it keeps a sample on one dispatch
+    (`spec.debug-compare*`, `spec.debug-step-stress*`), of which it keeps a sample on one dispatch
     (`spec.debug-sample.*`). Every stop of the whole suite runs in the nightly differential run
     (`spec.debug-nightly-*`).
   - Any other entry its build's table measured above 90 seconds (`QUICK_MAX_SECONDS`), except the threads
