@@ -13,6 +13,7 @@
 #include <format>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1456,6 +1457,7 @@ TEST_CASE("Debugger.anotherThreadServesAPausedGuest", "[threading]")
     {
         Guest,  ///< The guest runs, or its handler goes on.
         Client, ///< The other thread serves the paused guest.
+        Over,   ///< The call ended: a thread that still waits for a stop waits in vain.
     };
     struct Served
     {
@@ -1463,6 +1465,14 @@ TEST_CASE("Debugger.anotherThreadServesAPausedGuest", "[threading]")
         bool isLocalSet = false;
         bool isBreakpointSet = false;
         bool isBreakpointCleared = false;
+    };
+    // The one local of the newest frame.
+    auto const localOf = [](PausedGuest& guest) -> std::optional<Value> {
+        auto const locals = guest.locals(0);
+        if (!locals || locals->size() != 1)
+            return std::nullopt;
+        auto const* const value = std::get_if<Value>(&locals->front());
+        return value != nullptr ? std::optional { *value } : std::nullopt;
     };
     auto debugged = DebuggedGuest { eachDispatch() };
     auto const module = debugged.load("a", TwoCalls);
@@ -1475,12 +1485,13 @@ TEST_CASE("Debugger.anotherThreadServesAPausedGuest", "[threading]")
     auto turn = Turn::Guest;
     auto* paused = static_cast<PausedGuest*>(nullptr);
     auto served = Served {};
+    auto localAfterwards = std::optional<Value> {};
     auto client = std::thread { [&] {
         auto lock = std::unique_lock { mutex };
-        changed.wait(lock, [&] { return turn == Turn::Client; });
-        if (auto const locals = paused->locals(0); locals && locals->size() == 1)
-            if (auto const* const value = std::get_if<Value>(&locals->front()))
-                served.local = *value;
+        changed.wait(lock, [&] { return turn != Turn::Guest; });
+        if (turn == Turn::Over)
+            return;
+        served.local = localOf(*paused);
         served.isLocalSet = paused->setLocal(0, 0, I32 { 10 }).has_value();
         served.isBreakpointSet =
             debugged.debugger().setBreakpoint(module.module, module.at(1, 3)).has_value();
@@ -1491,7 +1502,10 @@ TEST_CASE("Debugger.anotherThreadServesAPausedGuest", "[threading]")
     debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
         auto lock = std::unique_lock { mutex };
         if (paused != nullptr)
+        {
+            localAfterwards = localOf(guest);
             return std::nullopt;
+        }
         paused = &guest;
         turn = Turn::Client;
         changed.notify_all();
@@ -1499,10 +1513,16 @@ TEST_CASE("Debugger.anotherThreadServesAPausedGuest", "[threading]")
         return std::nullopt;
     };
     auto const outcome = debugged.call(instance, "main", 1);
+    {
+        auto const lock = std::scoped_lock { mutex };
+        turn = Turn::Over;
+    }
+    changed.notify_all();
     client.join();
 
     CHECK(served.local == Value { I32 { 1 } });
     CHECK(served.isLocalSet);
+    CHECK(localAfterwards == Value { I32 { 10 } });
     CHECK(served.isBreakpointSet);
     CHECK(served.isBreakpointCleared);
     // The copy of the local pushed before the stop is what the guest adds to.
@@ -1934,6 +1954,25 @@ TEST_CASE("Debugger.aPauseNobodyAnsweredEndsWithItsStore")
     SECTION("asked for again between the stores")
     {
         debugged.debugger().requestPause();
+        debugged.openStore();
+        CHECK(debugged.call(debugged.instantiate(module), "main", 1) == 3U);
+        CHECK(debugged.stops == Stops { "Pause a1:0" });
+    }
+    SECTION("asked for before a store that could not be made")
+    {
+        debugged.debugger().requestPause();
+        // Refused once it has the debugger: no thread's stack has the bytes to be set aside.
+        auto const engine = Engine { interpreterConfig(DebugCode::Emitted) };
+        auto allocator = HeapMemoryAllocator {};
+        auto const refused =
+            Store::create(engine,
+                          allocator,
+                          StoreOptions { .limits = std::nullopt,
+                                         .stackFit = isoline::api::StackFit::FitToThisThread,
+                                         .reservedStackBytes = std::numeric_limits<std::size_t>::max() / 2,
+                                         .debugger = &debugged.debugger() });
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error() == StoreError::NativeStackTooSmall);
         debugged.openStore();
         CHECK(debugged.call(debugged.instantiate(module), "main", 1) == 3U);
         CHECK(debugged.stops == Stops { "Pause a1:0" });

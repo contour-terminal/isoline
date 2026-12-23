@@ -141,12 +141,12 @@ struct DebuggerOptions
 /// A debugger, attached to a store by api::StoreOptions::debugger for as long as the store lives, and free
 /// for another after it, which finds the breakpoints as they are.
 ///
-/// It is used on the thread that uses its store. Another thread may use it only while there is no store, or
-/// it is idle, or its thread waits in IDebugHandler::onStop(), and the client orders the two threads: nothing
-/// here locks. A store is idle while no call into it runs, no module is being instantiated, and it is neither
-/// being made nor destroyed. That no guest code runs is not enough: instantiating a module and destroying the
-/// store write what setBreakpoint() writes.
-/// requestPause() alone may be called on any thread at any time, as long as the debugger lives.
+/// It is used by one thread at a time, which the client sees to, as nothing here locks: the thread that uses
+/// its store, or any other while there is no store, or it is idle, or its thread waits in
+/// IDebugHandler::onStop(). A store is idle while no call into it runs, no module is being instantiated, and
+/// it is neither being made nor destroyed. That no guest code runs is not enough: instantiating a module and
+/// destroying the store write what setBreakpoint() writes. requestPause() alone may be called on any thread
+/// at any time, as long as the debugger lives.
 class Debugger
 {
   public:
@@ -192,8 +192,10 @@ class Debugger
     /// stop for StopReason::Pause answers it whatever the handler returns.
     ///
     /// Without a guest running, the next call into it stops at once; while one is paused, it pauses again
-    /// right after it goes on. A request nobody answered ends with the store. It does not wait, and does not
-    /// end a wait or a host function the guest is in.
+    /// right after it goes on. It does not wait, and does not end a wait or a host function the guest is in.
+    ///
+    /// A request nobody answered ends with the store, if that has instantiated a module. Else it is kept for
+    /// the next store, as where api::Store::create() refused one.
     void requestPause() noexcept;
 
   private:
