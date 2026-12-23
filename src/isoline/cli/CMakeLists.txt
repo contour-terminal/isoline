@@ -12,9 +12,12 @@ if(WIN32)
     set(isolineCliHost HostWindows.cpp)
     # The entry point, the executable's alone: wmain(), which takes the command line in UTF-16.
     set(isolineCliEntry EntryWindows.cpp)
+    # The transport over the standard handles, which the library holds: it changes nothing of the process.
+    set(isolineCliHandleStream HandleStreamWindows.cpp)
 else()
     set(isolineCliHost HostPosix.cpp)
     set(isolineCliEntry EntryPosix.cpp)
+    set(isolineCliHandleStream HandleStreamPosix.cpp)
 endif()
 
 # Which operating system's user directories (UserDirectories.hpp) the tool uses: every table is in the
@@ -38,6 +41,7 @@ target_sources(isoline_cli
         FaultHandlerProvider.cpp
         FileAccess.cpp
         GrantOptions.cpp
+        ${isolineCliHandleStream}
         IsolineApp.cpp
         ModuleRun.cpp
         NetworkOptions.cpp
@@ -67,6 +71,7 @@ target_sources(isoline_cli
             FileAccess.hpp
             GrantOptions.hpp
             GuestDrive.hpp
+            HandleStream.hpp
             IsolineApp.hpp
             ModuleRun.hpp
             NetworkOptions.hpp
@@ -85,8 +90,8 @@ target_sources(isoline_cli
             Verbs.hpp)
 # The verbs are coroutines (D13): they read through core::fs, and the tool runs them on a core::net loop; the
 # per-user key and cache they open are isoline::cache's (ToolCache.hpp); `run` serves a component with the WASI host
-# (isoline::wasi, ComponentRun.hpp).
-target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text isoline::cache isoline::wasi isoline::wasi_http core::cli core::platform core::async core::fs core::net core::http)
+# (isoline::wasi, ComponentRun.hpp). The debug server's transport implements isoline::dap's byte stream (HandleStream.hpp).
+target_link_libraries(isoline_cli PUBLIC isoline::dap isoline::text isoline::component_text isoline::cache isoline::wasi isoline::wasi_http core::cli core::platform core::async core::fs core::net core::http)
 isoline_apply_target_policy(isoline_cli)
 
 # The tool's reference for docs/cli.md, from its own rows (Reference.hpp): scripts/generated-blocks.txt runs it for
@@ -128,10 +133,13 @@ if(ISOLINE_TESTING)
     # is tested on a thread of a small stack.
     if(WIN32)
         set(isolineCliSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadWindows.cpp")
+        set(isolineCliClientChannel testing/ClientChannelWindows.cpp)
     else()
         set(isolineCliSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadPosix.cpp")
+        set(isolineCliClientChannel testing/ClientChannelPosix.cpp)
     endif()
-    add_executable(isoline_cli_test ${isolineCliTestSources} ${isolineCliHost} "${isolineCliSmallStackThread}")
+    add_executable(isoline_cli_test ${isolineCliTestSources} ${isolineCliHost} ${isolineCliClientChannel}
+                   "${isolineCliSmallStackThread}")
     # The file-system test support drives core::fs tasks on this thread, over the native file system or the
     # in-memory model; the cache's key custody is what the user directories feed (openUserDirectory).
     target_link_libraries(isoline_cli_test PRIVATE isoline::cli isoline_cache_testing isoline_file_testing core::testing
