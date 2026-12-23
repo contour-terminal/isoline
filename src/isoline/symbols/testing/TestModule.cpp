@@ -61,7 +61,10 @@ std::vector<std::byte> moduleOf(
     std::span<std::vector<uint8_t> const> bodies,
     std::initializer_list<std::pair<std::string_view, std::vector<std::byte>>> customs)
 {
-    auto builder = binary::testing::ModuleBuilder {}.type(binary::FuncType {});
+    auto builder = binary::testing::ModuleBuilder {}
+                       .type(binary::FuncType {})
+                       .tag(0)
+                       .table({ .element = binary::FuncRef, .limits = { .min = 1, .max = 1 } });
     for (auto const& body: bodies)
         builder.function(0, {}, body);
     auto const code = builder.build();
@@ -91,11 +94,13 @@ void LineProgram::address(uint64_t address)
     _bytes.u8(0).u8(5).u8(2).u32(address); // DW_LNE_set_address
 }
 
-LineProgram& LineProgram::row(uint64_t address, uint32_t file, uint32_t line, LineFlags flags)
+LineProgram& LineProgram::row(
+    uint64_t address, uint32_t file, uint32_t line, LineFlags flags, uint32_t column)
 {
     this->address(address);
     _bytes.u8(4).uleb(file);                     // DW_LNS_set_file
     _bytes.u8(3).sleb(int64_t { line } - _line); // DW_LNS_advance_line
+    _bytes.u8(5).uleb(column);                   // DW_LNS_set_column
     if ((flags | LineFlags::PrologueEnd) == flags)
         _bytes.u8(10); // DW_LNS_set_prologue_end
     if (holds(flags, LineFlags::IsStatement) != holds(_statement, LineFlags::IsStatement))
