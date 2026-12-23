@@ -18,6 +18,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -1216,6 +1217,12 @@ Module decodedText(std::string_view source)
 }
 
 } // namespace
+
+// A printer keeps the module it is given, so none is made of a temporary.
+static_assert(std::is_constructible_v<InstructionPrinter, Module const&, WriterOptions>);
+static_assert(std::is_constructible_v<InstructionPrinter, Module&, WriterOptions>);
+static_assert(!std::is_constructible_v<InstructionPrinter, Module, WriterOptions>);
+static_assert(!std::is_constructible_v<InstructionPrinter, Module const, WriterOptions>);
 
 TEST_CASE("InstructionText.isTheLineTheWriterPrints")
 {
