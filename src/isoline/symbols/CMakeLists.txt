@@ -103,7 +103,9 @@ if(ISOLINE_TESTING)
     file(GLOB isolineSymbolsTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     add_executable(isoline_symbols_test ${isolineSymbolsTestSources}
                    "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp"
+                   "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/ReadEverything.cpp"
                    testing/LiveGuest.cpp
+                   testing/ReadEverything.cpp
                    testing/SourceClient.cpp
                    testing/SourceComments.cpp
                    testing/TestModule.cpp)
@@ -112,6 +114,11 @@ if(ISOLINE_TESTING)
     # Where tests/debug-guests/ is.
     target_compile_definitions(isoline_symbols_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     isoline_apply_target_policy(isoline_symbols_test TEST)
-    add_test(NAME isoline_symbols_test COMMAND isoline_symbols_test)
-    set_tests_properties(isoline_symbols_test PROPERTIES LABELS unit TIMEOUT 300)
+    # Apart: guests with some 2,000 changes, about as long as all other cases together.
+    add_test(NAME isoline_symbols_test COMMAND isoline_symbols_test "~MutatedGuests.*")
+    add_test(NAME isoline_symbols_test.MutatedGuests COMMAND isoline_symbols_test "MutatedGuests.*")
+    # Under ASan each takes a minute or more of a processor, and many times that where many share the machine: the
+    # changed guests took 292 seconds at nice 19 beside other builds.
+    set_tests_properties(isoline_symbols_test isoline_symbols_test.MutatedGuests PROPERTIES
+                         LABELS unit TIMEOUT 900)
 endif()
