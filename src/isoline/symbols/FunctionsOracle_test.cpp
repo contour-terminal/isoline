@@ -170,15 +170,21 @@ TEST_CASE("SymbolsOracle.stackAtEveryInstruction")
             auto const index =
                 map.functionAt(map.codeSectionOffset() + static_cast<uint32_t>(*function.addresses.begin()));
             REQUIRE(index.has_value());
+            // One stack with a frame at each instruction, in their order: one question for all.
+            auto places = std::vector<std::optional<debug::CodeLocation>> {};
             for (auto const instruction: std::views::iota(0U, map.instructionCount(*index).value()))
+                places.emplace_back(map.locationOf(*index, instruction).value());
+            auto stack = FakeStack { places };
+            auto const all = (*symbols)->stack(stack);
+            for (auto const instruction: std::views::iota(0U, stack.count()))
             {
-                auto const where = map.locationOf(*index, instruction).value();
+                auto const where = places[instruction].value();
                 auto const address = uint64_t { where.offset } - map.codeSectionOffset();
                 INFO(std::format("{}, {:#x} in {}", name, address, function.name));
 
                 auto const expected = chainAt(codes, calls, entry, address);
-                auto stack = FakeStack { { where } };
-                auto const frames = (*symbols)->stack(stack);
+                auto const frames =
+                    std::ranges::equal_range(all, instruction, {}, &LogicalFrame::physicalFrame);
                 REQUIRE(frames.size() == expected.size());
                 deepest = std::max(deepest, frames.size());
                 auto const row = std::prev(positions.upper_bound(address));
