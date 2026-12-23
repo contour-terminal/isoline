@@ -33,12 +33,13 @@ using symbols::detail::NodeIndex;
 using Finding = std::expected<void, std::string>;
 
 /// Holds an error to the text it is about.
-[[nodiscard]] Finding checkError(symbols::ExpressionError const& error, std::size_t size)
+[[nodiscard]] Finding checkError(symbols::ExpressionError const& error, std::string_view text)
 {
+    auto const size = text.size();
     if (error.offset > size || error.length > size - error.offset)
         return std::unexpected { std::format(
             "an error at {} of {} bytes in a text of {}", error.offset, error.length, size) };
-    auto const words = symbols::describe(error);
+    auto const words = symbols::describe(error, text);
     auto const isShown = std::ranges::none_of(
         words, [](char character) { return static_cast<uint8_t>(character) < 0x20 || character == 0x7f; });
     if (!isShown || !isoline::binary::isValidUtf8(std::as_bytes(std::span { words })))
@@ -108,7 +109,7 @@ using Finding = std::expected<void, std::string>;
     auto const code = again.error().code;
     if (code == ExpressionErrorCode::TooLong || code == ExpressionErrorCode::TooDeep)
         return {};
-    return std::unexpected { std::format("{} is refused: {}", text, symbols::describe(again.error())) };
+    return std::unexpected { std::format("{} is refused: {}", text, symbols::describe(again.error(), text)) };
 }
 
 /// Reads an expression that a brace ends.
@@ -116,7 +117,7 @@ using Finding = std::expected<void, std::string>;
 {
     auto const tree = symbols::detail::parseBracedExpression(text);
     if (!tree.has_value())
-        return checkError(tree.error(), text.size());
+        return checkError(tree.error(), text);
     if (tree->text.size() >= text.size() || text[tree->text.size()] != '}' || !text.starts_with(tree->text))
         return std::unexpected { std::format("an expression of {} bytes ends at no brace",
                                              tree->text.size()) };
@@ -137,7 +138,7 @@ using Finding = std::expected<void, std::string>;
         return braced;
     auto const tree = symbols::detail::parseExpression(text);
     if (!tree.has_value())
-        return checkError(tree.error(), text.size());
+        return checkError(tree.error(), text);
     // What follows the brace does not matter.
     auto const braced = symbols::detail::parseBracedExpression(text + "}\"\xff");
     if (!braced.has_value() || braced->text != text)

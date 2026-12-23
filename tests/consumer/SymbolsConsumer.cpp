@@ -89,7 +89,7 @@ int checkExpressions()
         return fail("Expression::parse(...).has_value()");
     auto const refused = isoline::symbols::Expression::parse("flags & 4 == 0");
     if (refused.has_value() || refused.error().code != isoline::symbols::ExpressionErrorCode::MixedBitwise
-        || isoline::symbols::describe(refused.error()).empty())
+        || isoline::symbols::describe(refused.error(), "flags & 4 == 0").empty())
         return fail("Expression::parse(...).error().code == ExpressionErrorCode::MixedBitwise");
     return 0;
 }

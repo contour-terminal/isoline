@@ -2373,8 +2373,8 @@ src/isoline/symbols/detail/DwarfValue.cpp                 98.20 89.14
 src/isoline/symbols/detail/DwarfValue.hpp                 100.00 -
 src/isoline/symbols/detail/Entries.cpp                    97.46 78.33
 src/isoline/symbols/detail/ExpressionOperators.hpp        100.00 -
-src/isoline/symbols/detail/ExpressionParser.cpp           100.00 99.02
-src/isoline/symbols/detail/ExpressionTokens.cpp           100.00 99.25
+src/isoline/symbols/detail/ExpressionParser.cpp           100.00 99.17
+src/isoline/symbols/detail/ExpressionTokens.cpp           100.00 99.03
 src/isoline/symbols/detail/ExpressionTokens.hpp           100.00 100.00
 src/isoline/symbols/detail/ExpressionTree.hpp             100.00 -
 src/isoline/symbols/detail/FunctionIndex.cpp              98.72 90.00
