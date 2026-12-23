@@ -123,6 +123,27 @@ TEST_CASE("LiveStacks.eachFrameOfARecursionHasItsOwnValues")
     CHECK(stops == 4);
 }
 
+TEST_CASE("LiveStacks.aVariableHasNoValueBeforeItsFunctionIsSetUp")
+{
+    // In a prologue what the debug information says of a variable is not true yet.
+    auto live = LiveGuest { "scalars-o0-v4" };
+    auto const behind = live.symbols().placesOfFunction("shadowed").value().places.front().location;
+    auto const map = debug::CodeMap::of(live.module()).value();
+    auto const first = map.locationOf(behind.function, 0).value();
+    REQUIRE(live.symbols().prologueAt(first).has_value());
+    REQUIRE(live.debugger().setBreakpoint(live.module(), first).has_value());
+    REQUIRE(live.debugger().setBreakpoint(live.module(), behind).has_value());
+    auto seen = Texts {};
+    live.onStopped = [&](debug::PausedGuest& paused) {
+        auto physical = PausedGuestStack { paused, live.module() };
+        auto const frame = live.symbols().stack(physical).front();
+        seen.push_back(std::format("{} {}", frame.function, textOf(live, physical, frame, "value")));
+        return debug::Resume {};
+    };
+    CHECK(live.run() > 0);
+    CHECK(seen == Texts { "shadowed not available", "shadowed 1" });
+}
+
 TEST_CASE("LiveStacks.atATrap")
 {
     auto live = LiveGuest { "stack-o0-v5", api::bestDispatch(), { .traps = debug::StopOnTrap::Yes } };
