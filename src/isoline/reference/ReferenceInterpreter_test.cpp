@@ -841,6 +841,12 @@ class InstructionWatch final: public isoline::reference::IInstructionObserver
     explicit InstructionWatch(Watch watch): _watch { std::move(watch) } {}
 
     void before(IDebuggedInvocation& invocation, uint32_t depth) override { _watch(invocation, depth); }
+    void ended(IDebuggedInvocation const& invocation) noexcept override
+    {
+        endedInvocations.push_back(&invocation);
+    }
+
+    std::vector<IDebuggedInvocation const*> endedInvocations; ///< In the order they ended.
 
   private:
     Watch _watch;
@@ -923,6 +929,9 @@ class WatchedGuest
 
     /// Its store.
     [[nodiscard]] Store const& store() const noexcept { return _store; }
+
+    /// How many invocations the interpreter told the end of.
+    [[nodiscard]] std::size_t endedCount() const noexcept { return _watch.endedInvocations.size(); }
 
   private:
     HeapMemoryAllocator _allocator;
@@ -1080,7 +1089,8 @@ TEST_CASE("ReferenceInterpreter.anObserverSeesWhatIsThrown")
     auto const expected = guest.store().moduleInstance(guest.address()).tags.at(1);
     CHECK(tags == std::vector<uint32_t> { expected, expected });
     CHECK_FALSE(guest.call(1).has_value());
-    CHECK(tags.size() == 2); // A null throws nothing.
+    CHECK(tags.size() == 2);        // A null throws nothing.
+    CHECK(guest.endedCount() == 2); // By an exception, and by a trap.
 }
 
 TEST_CASE("ReferenceInterpreter.byteGranularMemory")

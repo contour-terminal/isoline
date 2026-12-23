@@ -214,6 +214,15 @@ namespace
             addValue(digest, store, value);
     }
 
+    /// The digest of @p digest after those of @p before.
+    [[nodiscard]] uint64_t folded(uint64_t before, uint64_t digest) noexcept
+    {
+        auto both = Digest {};
+        both.add(before);
+        both.add(digest);
+        return both.value();
+    }
+
     // --- Text ---------------------------------------------------------------------------------
 
     /// How a text spells @p kind.
@@ -352,31 +361,26 @@ StateTrace::StateTrace(TraceOptions const& options, TraceFocus const& focus):
     Require(options.sample != 0);
 }
 
-void StateTrace::note(IDebuggedInvocation const& invocation, uint32_t below)
+void StateTrace::ended(IDebuggedInvocation const& invocation) noexcept
 {
-    // Every invocation's first instruction is told of. So one noted above these frames has ended, or lost its
-    // last frame to a host function's tail call, which left it none to read; and one noted below them runs.
-    while (!_running.empty() && _running.back().below >= below)
-        _running.pop_back();
-    _running.push_back(Running { .invocation = &invocation, .below = below });
+    std::erase(_running, &invocation);
 }
 
 void StateTrace::stopped(Store& store, IDebuggedInvocation const& invocation, uint32_t depth)
 {
-    // The one that stopped has a frame, and the depth counts it.
-    Require(invocation.frameCount() > 0 && depth >= invocation.frameCount());
-    note(invocation, depth - invocation.frameCount());
-    if (_stops++ % _options.sample != 0)
+    // Every invocation stops at its first instruction, so before any it calls. That the depth is theirs all
+    // together is for the comparison to tell.
+    if (_running.empty() || _running.back() != &invocation)
+        _running.push_back(&invocation);
+    if (!isRead(_options, _stops++))
         return;
     _sweep.advance(frameCount());
     auto const block = _read / StopsPerBlock;
     if (block == _blocks.size())
         _blocks.push_back(0);
     auto const digest = digestOf(store, depth);
-    auto folded = Digest {};
-    folded.add(_blocks.back());
-    folded.add(digest);
-    _blocks.back() = folded.value();
+    _blocks.back() = folded(_blocks.back(), digest);
+    _total = folded(_total, digest);
     if (_focus.block == block)
         _digests.push_back(digest);
     if (_focus.stop == _read)
@@ -387,8 +391,8 @@ void StateTrace::stopped(Store& store, IDebuggedInvocation const& invocation, ui
 std::size_t StateTrace::frameCount() const noexcept
 {
     auto count = std::size_t { 0 };
-    for (auto const& running: _running)
-        count += running.invocation->frameCount();
+    for (auto const* const invocation: _running)
+        count += invocation->frameCount();
     return count;
 }
 
@@ -400,13 +404,12 @@ void StateTrace::forEachFrameRead(Visit const& visit) const
     auto running = _running.rbegin();
     auto above = std::size_t { 0 };
     auto const visitPlace = [&](std::size_t place) {
-        while (place >= above + running->invocation->frameCount())
+        while (place >= above + (*running)->frameCount())
         {
-            above += running->invocation->frameCount();
+            above += (*running)->frameCount();
             ++running;
         }
-        visit(place,
-              FrameOf { .invocation = running->invocation, .frame = static_cast<uint32_t>(place - above) });
+        visit(place, FrameOf { .invocation = *running, .frame = static_cast<uint32_t>(place - above) });
     };
     if (_options.stack == StackReading::Whole)
         std::ranges::for_each(std::views::iota(std::size_t { 0 }, count), visitPlace);
@@ -478,10 +481,10 @@ std::expected<uint64_t, TraceDifference> compareStates(TracedRun const& expected
         auto const lost =
             std::string { "a state that differed in the block of stops from here, but not again\n" };
         return std::unexpected { TraceDifference {
-            .stop = *block * StopsPerBlock * options.sample, .expected = lost, .actual = lost } };
+            .stop = stopRead(options, *block * StopsPerBlock), .expected = lost, .actual = lost } };
     }
     auto const stop = (*block * StopsPerBlock) + *within;
-    return std::unexpected { TraceDifference { .stop = stop * options.sample,
+    return std::unexpected { TraceDifference { .stop = stopRead(options, stop),
                                                .expected = stateAt(expected, options, stop),
                                                .actual = stateAt(actual, options, stop) } };
 }

@@ -31,11 +31,14 @@
 #include "Corpus.hpp"
 #include "Observation.hpp"
 #include "RecordingHost.hpp"
+#include "StateTrace.hpp"
+#include "StopRelay.hpp"
 #include "TypedInvocation.hpp"
 #include "WorkBudget.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Opcode.hpp>
@@ -66,6 +69,8 @@
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/CountingArena.hpp>
+#include <isoline/runtime/DebugCode.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -94,6 +99,12 @@ namespace
         interpreter::Dispatch dispatch; ///< The dispatch.
         std::string_view name;          ///< The participant's name.
     };
+    constexpr auto DebugCodeParticipantNames = std::to_array<InterpreterParticipantName>({
+        { .dispatch = interpreter::Dispatch::Switch, .name = "interpreter.debug.switch" },
+        { .dispatch = interpreter::Dispatch::Threaded, .name = "interpreter.debug.threaded" },
+        { .dispatch = interpreter::Dispatch::TailCall, .name = "interpreter.debug.tailcall" },
+    });
+
     constexpr auto InterpreterParticipantNames = std::to_array<InterpreterParticipantName>({
         { .dispatch = interpreter::Dispatch::Switch, .name = "interpreter.switch" },
         { .dispatch = interpreter::Dispatch::Threaded, .name = "interpreter.threaded" },
@@ -391,6 +402,8 @@ namespace
         /// What the participant's executor told of float stores, when it tells (a reference interpreter
         /// observed by it); null otherwise.
         FloatStoreWords const* floatStores = nullptr;
+        /// Told of every stop in place of the participant's own trace, when it is traced; null otherwise.
+        spectest::IStopObserver* stops = nullptr;
         FloatWordTags
             floatWords {}; ///< Which bytes of its memories float stores wrote last, from floatStores.
     };
@@ -412,6 +425,44 @@ namespace
     /// What one participant observed of a module, or why it did not lower it.
     using ObservationOutcome = std::expected<ModuleObservation, LoweringRefusal>;
 
+    /// Which states of a traced participant are compared: every one of the first of a run, and every 64th
+    /// from there on, as a generated module may run FuzzInstructionBudget's millions of instructions a call.
+    constexpr auto ParticipantTraceOptions = spectest::TraceOptions { .sample = 64, .whole = 4'096 };
+
+    /// A participant's store, and what traces its guest where it is traced.
+    struct ParticipantStore
+    {
+        /// @param limits The store's limits.
+        /// @param services Its services, but for the debug hook.
+        /// @param stops Told of every stop; null for a participant that is not traced.
+        ParticipantStore(runtime::StoreLimits const& limits,
+                         runtime::StoreServices services,
+                         spectest::IStopObserver* stops):
+            relay { stops == nullptr ? nullptr : std::make_unique<spectest::StopRelay>(*stops, store) },
+            store { limits, withHook(std::move(services), relay.get()) }
+        {
+        }
+
+        std::unique_ptr<spectest::StopRelay> relay; ///< Null for one that is not traced.
+        runtime::Store store;                       ///< The store.
+
+      private:
+        [[nodiscard]] static runtime::StoreServices withHook(runtime::StoreServices services,
+                                                             runtime::IDebugHook* hook) noexcept
+        {
+            services.debugHook = hook;
+            return services;
+        }
+    };
+
+    /// Whether a body of @p module has an instruction with an Atomic poll, which debug code does not take.
+    [[nodiscard]] bool pollsAtomic(binary::Module const& module)
+    {
+        return std::ranges::any_of(module.code, [](binary::Function const& function) {
+            return std::ranges::any_of(function.body, &binary::pollsAtomic, &binary::Instruction::opcode);
+        });
+    }
+
     /// Everything one participant does with one module, @p lowered as the participant lowered it for the
     /// lane, in one observation mode, on the calling thread.
     [[nodiscard]] ObservationOutcome observeHere(
@@ -428,7 +479,9 @@ namespace
         if (!lowered)
             return std::unexpected { lowered.error() };
         auto const& code = *lowered;
-        auto executor = participant.makeExecutor(limits);
+        auto const isTraced = static_cast<bool>(participant.makeTracedExecutor);
+        if (isTraced && pollsAtomic(validated->module()))
+            mode = ObservationMode::Unobserved;
 
         // A guard-page participant's memories reserved with its layout, which its code relies on; every other
         // one's on the heap. The Capped layout reserves the memory cap it was laid out for, so a store may
@@ -443,7 +496,9 @@ namespace
         }
         auto& allocator = reserved ? static_cast<runtime::IMemoryAllocator&>(*reserved) : heap;
         auto observer = CallObserver { interruptions };
-        auto store = runtime::Store {
+        auto trace = spectest::StateTrace { ParticipantTraceOptions };
+        auto* const stops = capture != nullptr && capture->stops != nullptr ? capture->stops : &trace;
+        auto ownStore = ParticipantStore {
             limits,
             runtime::StoreServices {
                 .allocator = allocator,
@@ -451,7 +506,16 @@ namespace
                 .pollObserver = mode == ObservationMode::Observed ? &observer : nullptr,
                 .dispatchRows =
                     runtime::testing::dispatchRowsOf(participant.dispatchRows, limits.maxFunctionInstances),
-                .collector = ParticipantCollectors[std::to_underlying(participant.collector)].factory }
+                .collector = ParticipantCollectors[std::to_underlying(participant.collector)].factory },
+            isTraced ? stops : nullptr
+        };
+        auto& store = ownStore.store;
+        auto executor = isTraced ? participant.makeTracedExecutor(limits, *ownStore.relay)
+                                 : participant.makeExecutor(limits);
+        auto const statesNow = [&]() -> std::optional<TracedStates> {
+            if (!isTraced)
+                return std::nullopt;
+            return TracedStates { .count = trace.stops(), .digest = trace.total() };
         };
         observer.attach(store.interrupter());
         // The fuzz modules' imports typed for one module in two (docs/design/typed-host-functions.md), by its
@@ -493,6 +557,7 @@ namespace
         }
         readState(store, instance, instantiated.refusedGrowth, result.instantiated);
         observeHeap(store, result.instantiated, participant.exceptionNaming);
+        result.instantiated.states = statesNow();
         if (capture != nullptr && capture->call == 0)
             keep(*capture, store, instance);
         if (!instance)
@@ -538,6 +603,7 @@ namespace
                 call.outcome = invoked.outcome.error();
             readState(store, instance, invoked.refusedGrowth, call);
             observeHeap(store, call, participant.exceptionNaming);
+            call.states = statesNow();
             if (capture != nullptr && capture->call == result.calls.size())
                 keep(*capture, store, instance);
         }
@@ -637,7 +703,8 @@ namespace
     [[nodiscard]] LoweredCode lowerForInterpreter(
         interpreter::Dispatch dispatch,
         std::shared_ptr<validate::ValidatedModule const> const& module,
-        runtime::ExecutionMode mode)
+        runtime::ExecutionMode mode,
+        runtime::DebugCode debugCode)
     {
         // The comparison loads a module with every proposal runnable (loadForComparison()): one the fast
         // interpreter's engine would refuse is a feature it defers.
@@ -645,7 +712,7 @@ namespace
             return std::unexpected { LoweringRefusal::DeferredFeature };
         auto lowered = interpreter::lower(
             *module,
-            interpreter::LoweringConfig { .mode = mode, .dispatch = dispatch },
+            interpreter::LoweringConfig { .mode = mode, .dispatch = dispatch, .debugCode = debugCode },
             std::make_shared<runtime::CountingArena>(LoweringBudget, *std::pmr::new_delete_resource()));
         if (!lowered)
             return std::unexpected { LoweringRefusal::Refused };
@@ -854,8 +921,42 @@ Participant interpreterParticipant(interpreter::Dispatch dispatch)
             },
         .lowerModule =
             [dispatch](std::shared_ptr<validate::ValidatedModule const> const& module,
-                       runtime::ExecutionMode mode) { return lowerForInterpreter(dispatch, module, mode); },
+                       runtime::ExecutionMode mode) {
+                return lowerForInterpreter(dispatch, module, mode, runtime::DebugCode::Omitted);
+            },
     };
+}
+
+std::vector<Participant> debugCodeParticipants(Lane /*lane*/)
+{
+    auto reference = referenceParticipant();
+    reference.name = "reference.traced";
+    reference.makeTracedExecutor = [](runtime::StoreLimits const& /*limits*/,
+                                      reference::IInstructionObserver& observer) {
+        return std::make_unique<reference::ReferenceInterpreter>(observer);
+    };
+    // It computes the deterministic choices alone, as the interpreter does.
+    reference.atRelaxedChoices = nullptr;
+    auto participants = std::vector<Participant> { std::move(reference) };
+    for (auto const dispatch: interpreter::availableDispatches())
+    {
+        auto participant = interpreterParticipant(dispatch);
+        participant.name =
+            std::ranges::find(DebugCodeParticipantNames, dispatch, &InterpreterParticipantName::dispatch)
+                ->name;
+        participant.makeTracedExecutor = [dispatch](runtime::StoreLimits const& /*limits*/,
+                                                    reference::IInstructionObserver& /*observer*/) {
+            return std::make_unique<interpreter::Interpreter>(dispatch, runtime::DebugCode::Emitted);
+        };
+        participant.lowerModule = [dispatch](std::shared_ptr<validate::ValidatedModule const> const& module,
+                                             runtime::ExecutionMode mode) {
+            return lowerForInterpreter(dispatch, module, mode, runtime::DebugCode::Emitted);
+        };
+        // Whatever the first participant of a run is, its states are the traced reference's.
+        participant.exactPeer = participants.front().name;
+        participants.push_back(std::move(participant));
+    }
+    return participants;
 }
 
 LoweringRefusal refusalOf(compiler::CompileError const& error,
@@ -1360,6 +1461,33 @@ std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule&
         {
             difference.expected += std::format(" ({})", expectedAt);
             difference.actual += std::format(" ({})", actualAt);
+        }
+    }
+    if (difference.field == "states")
+    {
+        // A digest says that the states differ, not where: both participants again, up to that call and past
+        // it, for the first state that does.
+        auto const running = [&](ParticipantObservation const& observation) -> spectest::TracedRun {
+            return [&](spectest::IStopObserver& stops) {
+                auto captured = Capture { .call = 0, .bytes = {}, .stops = &stops };
+                if (auto const& validated = loadedModule(loaded, module); validated) [[maybe_unused]]
+                    auto const again = observeParticipant(*participantNamed(observation.participant),
+                                                          *validated,
+                                                          _lane,
+                                                          actual.mode,
+                                                          _limits,
+                                                          _interruptions,
+                                                          argumentSeed,
+                                                          _floats,
+                                                          &captured);
+            };
+        };
+        auto const states =
+            spectest::compareStates(running(expected), running(actual), ParticipantTraceOptions);
+        if (!states)
+        {
+            difference.expected += std::format("; stop {}: {}", states.error().stop, states.error().expected);
+            difference.actual += std::format("; stop {}: {}", states.error().stop, states.error().actual);
         }
     }
     return std::unexpected { Divergence { .participant = who,
