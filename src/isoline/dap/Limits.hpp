@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+
+#include <isoline/json/Limits.hpp>
+
+namespace isoline::dap
+{
+
+/// The caps on what a client may cost the server. They guard against a broken client, not a hostile one,
+/// which has the rights of whoever started the server anyway.
+struct Limits
+{
+    /// The longest header of a message, in bytes, the empty line that ends it included. Past it the stream is
+    /// closed, as nothing tells where the next message begins.
+    std::size_t headerBytes = 256;
+    std::size_t headerFields = 8; ///< The most fields of a header. Past it the stream is closed.
+
+    /// The largest message, in bytes. Past it the stream is closed.
+    std::size_t messageBytes = std::size_t { 4 } << 20U;
+
+    std::size_t jsonDepth = 64;       ///< The deepest nesting of a message; past it the request is refused.
+    std::size_t jsonValues = 100'000; ///< The most values of a message; past it the request is refused.
+
+    /// The most requests that wait to be taken. Past it the stream is closed: a client that sends so many
+    /// without reading an answer is broken.
+    std::size_t requestsWaiting = 256;
+
+    /// The most requests that wait for the guest to be parked; past it the answer is the error `busy`.
+    std::size_t waitingForPark = 64;
+
+    /// The output of the guest that waits to be sent, in bytes, from which on its writes wait.
+    std::size_t outputWaiting = std::size_t { 1 } << 20U;
+    std::size_t outputEventBytes =
+        std::size_t { 64 } << 10U; ///< The most output in one event; more is split.
+
+    std::size_t breakpointsOfRequest =
+        4'096;                             ///< The breakpoints one request may set; the rest are unverified.
+    std::size_t breakpoints = 65'536;      ///< The breakpoints of a session; the rest are unverified.
+    std::size_t expressionBytes = 4'096;   ///< The longest expression.
+    std::size_t expressionDepth = 64;      ///< The deepest nesting of an expression.
+    std::size_t variablesOfAnswer = 1'000; ///< The variables one answer gives; more are asked for.
+    std::size_t framesOfAnswer = 1'000;    ///< The frames one answer gives; more are asked for.
+    std::size_t memoryBytesOfAnswer = std::size_t { 1 } << 20U; ///< The most bytes `readMemory` may ask for.
+    std::size_t instructionsOfAnswer = 10'000; ///< The most instructions `disassemble` may ask for.
+    std::size_t referencesOfStop = 1'000'000;  ///< The live references of one stop.
+
+    /// The references of a session, which are never used again; past it values show without children.
+    std::size_t references = std::numeric_limits<int32_t>::max();
+    std::size_t stepTurns = 10'000; ///< How often one step may go on; past it the stop is shown.
+};
+
+/// What reading a message's JSON may cost.
+/// @param limits The server's limits.
+/// @return Those of them that JSON knows.
+[[nodiscard]] constexpr json::Limits jsonLimits(Limits const& limits) noexcept
+{
+    return { .maxDepth = limits.jsonDepth, .maxBytes = limits.messageBytes, .maxValues = limits.jsonValues };
+}
+
+} // namespace isoline::dap

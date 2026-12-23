@@ -7,10 +7,13 @@ add_library(isoline::dap ALIAS isoline_dap)
 target_sources(isoline_dap
     PRIVATE
         ByteStream.cpp
+        Framing.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
-            ByteStream.hpp)
+            ByteStream.hpp
+            Framing.hpp
+            Limits.hpp)
 target_link_libraries(isoline_dap PUBLIC isoline::core isoline::json)
 isoline_apply_target_policy(isoline_dap)
 # After the policy, as isoline_core: its checks are spelled through the contracts seam too.
