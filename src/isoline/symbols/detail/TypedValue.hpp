@@ -64,8 +64,19 @@ class ITypedValue: public IValue
     /// @param typeName The name, however it is spaced, with or without inline namespaces and default
     ///                 template arguments.
     /// @param address Where the object is.
-    /// @return It, named `*`; null if there is no such type, or if it is only declared.
+    /// @return It, named `*`; null if there is no such type, if it is only declared, and if there are several
+    ///         of that name and this value's type does not tell which one it is used with.
     [[nodiscard]] virtual TypedValuePtr objectAt(std::string_view typeName, uint64_t address) = 0;
+
+    /// The instances of a template that the program names where this value's type is.
+    /// @param templateName The template's name, `std::vector`.
+    /// @return The names of the types, as plainTypeName() gives one.
+    [[nodiscard]] virtual std::vector<std::string> instancesOf(std::string_view templateName) = 0;
+
+    /// What tells its type from every other one, also from one of the same name. plainTypeName() gives the
+    /// name of the same type.
+    /// @return It; nothing for `void` and what has no type.
+    [[nodiscard]] virtual std::optional<uint64_t> typeKey() = 0;
 
     /// Where it is in the memory.
     /// @return Its first byte; nothing for what lies elsewhere.
