@@ -4,7 +4,7 @@
 // [--debug-code <omitted|emitted>] [--mode <m>] [--bounds <b>] [--suite <s>] [--component-features <f>]
 // [--force-fibers <on|off>] [--seeds <n>]
 // [--via-object <r>] [--expect-outside <n>] [--write-objects <directory>] [--pending <n>]
-// [--debug compare] [--debug-sample <n>] [--debug-plant <n>]:
+// [--debug <compare|step>] [--debug-sample <n>] [--debug-plant <n>]:
 // runs one imported .wast file of a spec suite, <dir>/<name>.wast with its oracle <dir>/<name>.oracle,
 // against the text reader, the decoder, the validator and an engine (ScriptRunner, which runs each thread of
 // the script as an agent of its own), with the features of <set> on (wasm2, wasm3 or all). A component, told
@@ -23,6 +23,9 @@
 // debug code, compares its state before every instruction, or every <n>-th, with the reference interpreter's
 // (StateTrace), and with --debug-plant must find the state of the <n>-th falsified; a script that starts
 // threads is not compared, and exits with status 5, a skip too.
+// A `--debug step` run steps through every instruction of every agent under a debugger that reads all there
+// is, and must do as a run without one (SteppingHandler, OutcomeLog). Under the stress collector either
+// collects at every stop too.
 
 #include <core/Assert.hpp>
 #include <core/Overloaded.hpp>
@@ -58,11 +61,13 @@
 #include <vector>
 
 #include "Oracle.hpp"
+#include "OutcomeLog.hpp"
 #include "Script.hpp"
 #include "ScriptRunner.hpp"
 #include "SpecCheck.hpp"
 #include "SpecEngine.hpp"
 #include "StateTrace.hpp"
+#include "SteppingHandler.hpp"
 #include "WastReader.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
@@ -561,6 +566,7 @@ namespace
     {
         None,    ///< Nothing.
         Compare, ///< The reference interpreter's state before every instruction (compareStates()).
+        Step,    ///< A run without a debugger, while one steps through every instruction (SteppingHandler).
     };
 
     /// A command line's options: how the script runs, and how its compiled code goes through objects.
@@ -786,10 +792,56 @@ namespace
             std::cout << std::format("{}: the reference's verdicts differ\n", location);
             return std::nullopt;
         }
+        if (planted)
+        {
+            std::cout << std::format("{}: the state planted at stop {} was not found\n", location, *planted);
+            return std::nullopt;
+        }
         std::cout << std::format("debug: {} states compared, {}, none differs\n",
                                  *compared,
                                  trace.parts == StateParts::Values ? "positions, locals and operands"
                                                                    : "positions alone");
+        return actual;
+    }
+
+    /// Runs @p script on debug code as @p options say, and again under a debugger that steps through every
+    /// instruction and reads all there is at each (SteppingHandler): it must be shown what the engine holds,
+    /// and the script must do as it did, in results, traps, memories and steps (OutcomeLog).
+    /// @param script The script, its skips marked.
+    /// @param location Its path.
+    /// @param options How it runs, on debug code.
+    /// @return The verdicts; or nothing where a value was shown wrong or the runs differ.
+    [[nodiscard]] std::optional<std::vector<Verdict>> runStepped(Script const& script,
+                                                                 std::string const& location,
+                                                                 ScriptOptions const& options)
+    {
+        auto alone = OutcomeLog {};
+        auto const expected =
+            ScriptRunner { options, std::cout, alone }.run(script.commands, script.oracle, location);
+        auto report = SteppingReport {};
+        auto stepped = options;
+        stepped.stepping = &report;
+        auto debugged = OutcomeLog {};
+        auto const actual =
+            ScriptRunner { stepped, std::cout, debugged }.run(script.commands, script.oracle, location);
+        if (report.wrong())
+        {
+            std::cout << std::format(
+                "{}: the debugger shows what the engine does not hold: {}\n", location, *report.wrong());
+            return std::nullopt;
+        }
+        if (auto const difference = alone.firstDifference(debugged))
+        {
+            std::cout << std::format("{}: under the debugger the runs differ: {}\n", location, *difference);
+            return std::nullopt;
+        }
+        if (expected != actual)
+        {
+            std::cout << std::format("{}: under the debugger the verdicts differ\n", location);
+            return std::nullopt;
+        }
+        std::cout << std::format(
+            "debug: {} stops read, {} outcomes equal without a debugger\n", report.stops(), alone.size());
         return actual;
     }
 
@@ -871,15 +923,21 @@ namespace
 
         auto observer = NoAgentObserver {};
         auto const runner = ScriptRunner { options, std::cout, observer };
-        auto const verdicts =
-            runnerOptions.debugRun == DebugRun::Compare
-                ? runCompared(*script,
-                              location,
-                              options,
-                              TraceOptions { .parts = StateParts::Values,
-                                             .sample = runnerOptions.debugSample.value_or(1) },
-                              runnerOptions.debugPlant)
-                : std::optional { runner.run(script->commands, script->oracle, location) };
+        auto const verdicts = [&]() -> std::optional<std::vector<Verdict>> {
+            switch (runnerOptions.debugRun)
+            {
+                case DebugRun::Compare:
+                    return runCompared(*script,
+                                       location,
+                                       options,
+                                       TraceOptions { .parts = StateParts::Values,
+                                                      .sample = runnerOptions.debugSample.value_or(1) },
+                                       runnerOptions.debugPlant);
+                case DebugRun::Step: return runStepped(*script, location, options);
+                case DebugRun::None: break;
+            }
+            return runner.run(script->commands, script->oracle, location);
+        }();
         if (!verdicts)
             return 1;
         auto counts = std::array<std::size_t, static_cast<std::size_t>(Verdict::Pending) + 1> {};
@@ -986,6 +1044,19 @@ namespace
         { .name = "on", .policy = component::runtime::FiberPolicy::Always },
     });
 
+    /// A `--debug` value and the run it names.
+    struct DebugRunName
+    {
+        std::string_view name; ///< `compare` or `step`.
+        DebugRun run;          ///< What the run is checked against.
+    };
+
+    /// The `--debug` values.
+    constexpr auto DebugRunNames = std::to_array<DebugRunName>({
+        { .name = "compare", .run = DebugRun::Compare },
+        { .name = "step", .run = DebugRun::Step },
+    });
+
     /// The runner's own options. Adding one is adding a row.
     constexpr auto Options = std::to_array<OptionRow>({
         { .flag = "--suite",
@@ -1057,12 +1128,13 @@ namespace
           .usage = "<count>" },
         { .flag = "--debug",
           .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
-              if (value != "compare")
-                  return std::unexpected { std::format("--debug takes compare, not '{}'", value) };
-              options.debugRun = DebugRun::Compare;
+              auto const row = std::ranges::find(DebugRunNames, value, &DebugRunName::name);
+              if (row == DebugRunNames.end())
+                  return std::unexpected { std::format("--debug takes compare or step, not '{}'", value) };
+              options.debugRun = row->run;
               return {};
           },
-          .usage = "<compare>" },
+          .usage = "<compare|step>" },
         { .flag = "--debug-plant",
           .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
               auto const stop = parseCount(value);
@@ -1129,8 +1201,8 @@ namespace
         // A component's guests run in stores of their own, which tell of no stop.
         if (options.debugRun != DebugRun::None && options.script.suite.name != Suites.front().name)
             return std::unexpected { std::string { "--debug needs the core suite" } };
-        if (options.debugRun == DebugRun::None && options.debugSample)
-            return std::unexpected { std::string { "--debug-sample needs --debug" } };
+        if (options.debugRun != DebugRun::Compare && options.debugSample)
+            return std::unexpected { std::string { "--debug-sample needs --debug compare" } };
         if (options.debugRun != DebugRun::Compare && options.debugPlant)
             return std::unexpected { std::string { "--debug-plant needs --debug compare" } };
         return options;

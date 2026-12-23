@@ -191,6 +191,7 @@ class Debugger
   private:
     /// A store attaches its debugger as it is made, and detaches it once it is gone.
     friend class api::Store;
+    friend struct testing::DebuggerAccess;
 
     class Hook;
 

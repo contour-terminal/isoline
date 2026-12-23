@@ -2,18 +2,13 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <format>
 #include <functional>
-#include <memory>
 #include <optional>
 #include <ranges>
-#include <span>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -22,32 +17,22 @@
 #include <vector>
 
 #include "Oracle.hpp"
+#include "ReentrantGuest.hpp"
 #include "ScriptRunner.hpp"
 #include "SpecEngine.hpp"
 #include "StateTrace.hpp"
-#include "StopRelay.hpp"
 #include "WastReader.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
-#include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
-#include <isoline/interpreter/Interpreter.hpp>
-#include <isoline/interpreter/Lowering.hpp>
-#include <isoline/interpreter/testing/Lowering.hpp>
-#include <isoline/reference/ReferenceInterpreter.hpp>
-#include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/ExecutionEngine.hpp>
-#include <isoline/runtime/HostFunction.hpp>
-#include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/text/TextLimits.hpp>
-#include <isoline/text/TopLevel.hpp>
-#include <isoline/validate/ValidatedModule.hpp>
 
 using isoline::binary::AbstractHeapType;
 using isoline::runtime::DebugPosition;
@@ -67,7 +52,6 @@ using isoline::spectest::StackReading;
 using isoline::spectest::StackSweep;
 using isoline::spectest::StateParts;
 using isoline::spectest::StateTrace;
-using isoline::spectest::StopRelay;
 using isoline::spectest::StopsPerBlock;
 using isoline::spectest::SweptFramesRead;
 using isoline::spectest::TracedRun;
@@ -75,6 +59,8 @@ using isoline::spectest::TraceFocus;
 using isoline::spectest::TraceOptions;
 using isoline::spectest::Verdict;
 using isoline::spectest::WholeStackFrames;
+using isoline::spectest::testing::ReentrantGuest;
+using isoline::spectest::testing::reentrantModules;
 
 namespace
 {
@@ -246,6 +232,15 @@ constexpr auto Script = std::string_view { R"((module
 (assert_trap (invoke "trap" (i32.const 0)) "integer divide by zero")
 )" };
 
+/// Debug code of @p dispatch, with the collector @p collector.
+[[nodiscard]] SpecEngine debugCodeOf(isoline::interpreter::Dispatch dispatch, std::string_view collector)
+{
+    return SpecEngine { .row = isoline::api::engines::rowOf(isoline::runtime::ExecutionEngine::Interpreter),
+                        .dispatch = dispatch,
+                        .debugCode = isoline::runtime::DebugCode::Emitted,
+                        .collector = isoline::spectest::collectorNamed(collector)->factory };
+}
+
 /// The reference interpreter with the collector @p collector.
 [[nodiscard]] SpecEngine referenceWith(std::string_view collector)
 {
@@ -335,7 +330,7 @@ TEST_CASE("StateTrace.tellsWhatObjectsAndExceptionsAre")
         auto const script = std::format(R"((module
             (type $short (array i16)) (type $byte (array i8)) (type $one (struct (field i32))) (type $none (struct))
             (type $two (struct (field i32) (field anyref)))
-            (tag $a) (tag $b)
+            (tag $a) (tag $b) (tag $c (param i32))
             (func (export "f") (local $x {}) (local.set $x {}) (nop)))
             (assert_return (invoke "f")))",
                                         type,
@@ -369,14 +364,38 @@ TEST_CASE("StateTrace.tellsWhatObjectsAndExceptionsAre")
           != digestWith(Object, "(struct.new $one (i32.const 2))"));
     CHECK(digestWith(Object, "(struct.new $two (i32.const 1) (ref.null none))")
           != digestWith(Object, "(struct.new $two (i32.const 1) (ref.i31 (i32.const 0)))"));
-    auto const thrown = [&](std::string_view tag) {
+    auto const thrown = [&](std::string_view payload, std::string_view tag) {
         return digestWith("exnref",
-                          std::format("(block $h (result exnref) (try_table (catch_all_ref $h) (throw {}))"
+                          std::format("(block $h (result exnref) (try_table (catch_all_ref $h) {} (throw {}))"
                                       " (unreachable))",
+                                      payload,
                                       tag));
     };
-    CHECK(thrown("$a") == thrown("$a"));
-    CHECK(thrown("$a") != thrown("$b"));
+    CHECK(thrown("", "$a") == thrown("", "$a"));
+    CHECK(thrown("", "$a") != thrown("", "$b"));
+    CHECK(thrown("(i32.const 1)", "$c") == thrown("(i32.const 1)", "$c"));
+    CHECK(thrown("(i32.const 1)", "$c") != thrown("(i32.const 2)", "$c"));
+}
+
+TEST_CASE("StateTrace.printsWhatAnObjectHolds")
+{
+    auto const run = [](std::string_view make) {
+        return [script = std::format(
+                    R"((module (type $l (array (mut i8))) (type $s (struct (field i32) (field anyref)))
+                   (func (export "f") (param i32) (local $x anyref) (local.set $x {}) (nop)))
+                   (assert_return (invoke "f" (i32.const 5))))",
+                    make)](IStopObserver& stops) {
+            runScript(script, referenceWith("copying"), stops);
+        };
+    };
+    auto const textAt = [&](std::string_view make, uint64_t stop) {
+        auto trace = StateTrace { TraceOptions {}, TraceFocus { .stop = stop } };
+        run(make)(trace);
+        return trace.text();
+    };
+    CHECK(textAt("(array.new $l (i32.const 7) (i32.const 3))", 4)
+              .contains("length 3 [i32:0x7 i32:0x7 i32:0x7]"));
+    CHECK(textAt("(struct.new $s (local.get 0) (ref.null none))", 4).contains("[i32:0x5 ref.null]"));
 }
 
 TEST_CASE("StateTrace.reportsTheFirstDifference")
@@ -488,6 +507,13 @@ TEST_CASE("StateTrace.sweepsADeepStack")
                         swept[count - 1 - frame] = true;
                 }
             CHECK(frames <= WholeStackFrames);
+            auto visited = std::vector<std::size_t> {};
+            sweep.forEach(count, [&](std::size_t frame) { visited.push_back(frame); });
+            auto named = std::vector<std::size_t> {};
+            for (auto const frame: std::views::iota(std::size_t { 0 }, count))
+                if (sweep.reads(frame, count))
+                    named.push_back(frame);
+            CHECK(visited == named);
             CHECK(sweep.reads(0, count));
             CHECK(sweep.reads(count - 1, count));
         };
@@ -619,190 +645,35 @@ TEST_CASE("StateTrace.printsBothStatesOfEveryKindOfDifference")
     }
 }
 
-namespace
-{
-
-/// A guest whose host functions call it again, on the reference interpreter or on debug code. Its imports are
-/// "host" "pass" and "host" "swallow" of type (i32) -> (i32): each calls the function exported as "inner" of
-/// the instance that called it with its argument, and gives back what that gives. Where the call traps or
-/// throws, "pass" does so too, and "swallow" returns 1000.
-class ReentrantGuest
-{
-  public:
-    /// @param wat The module.
-    /// @param dispatch The dispatch of debug code; none for the reference interpreter.
-    /// @param stops Told of every instruction.
-    ReentrantGuest(std::string_view wat,
-                   std::optional<isoline::interpreter::Dispatch> dispatch,
-                   IStopObserver& stops):
-        _relay { stops, _store }
-    {
-        if (dispatch)
-            _executor = std::make_unique<isoline::interpreter::Interpreter>(
-                *dispatch, isoline::runtime::DebugCode::Emitted);
-        else
-            _executor = std::make_unique<isoline::reference::ReferenceInterpreter>(
-                static_cast<isoline::reference::IInstructionObserver&>(_relay));
-        auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
-        REQUIRE(bytes.has_value());
-        auto const module = isoline::validate::ValidatedModule::load(
-            *bytes, isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
-        REQUIRE(module.has_value());
-        auto const code =
-            dispatch ? isoline::interpreter::testing::lowered(
-                           *module,
-                           isoline::interpreter::LoweringConfig {
-                               .dispatch = *dispatch, .debugCode = isoline::runtime::DebugCode::Emitted })
-                     : nullptr;
-        auto const imports = std::array { reentering(OnFailure::Pass), reentering(OnFailure::Swallow) };
-        auto const instance = isoline::runtime::instantiate(_store, *_executor, *module, code, imports);
-        REQUIRE(instance.has_value());
-        _instance = *instance;
-    }
-
-    /// Calls the exported function @p name of type (i32) -> (i32).
-    /// @return Its result; "trap" or "exception" where it gives none.
-    std::string call(std::string_view name, uint32_t argument)
-    {
-        auto const arguments = std::array { Value { I32 { argument } } };
-        auto results = std::array<Value, 1> {};
-        auto const called = isoline::runtime::invokeChecked(
-            _store, *_executor, exported(_store, _instance, name), arguments, results);
-        if (called.outcome)
-            return std::to_string(std::get<I32>(results[0]).bits);
-        return std::holds_alternative<isoline::runtime::Thrown>(called.outcome.error()) ? "exception"
-                                                                                        : "trap";
-    }
-
-  private:
-    /// What a host function makes of a call that traps or throws.
-    enum class OnFailure : uint8_t
-    {
-        Pass,
-        Swallow,
-    };
-
-    [[nodiscard]] static isoline::runtime::FuncAddr exported(Store const& store,
-                                                             uint32_t instance,
-                                                             std::string_view name)
-    {
-        for (auto const& [exportName, value]: store.moduleInstance(instance).exports)
-            if (exportName == name)
-                return value.address;
-        throw std::out_of_range { std::string { name } };
-    }
-
-    [[nodiscard]] isoline::runtime::ExternValue reentering(OnFailure onFailure)
-    {
-        auto function = isoline::runtime::makeHostFunction(
-            [onFailure](isoline::runtime::HostContext& context,
-                        std::span<Value const> args,
-                        std::span<Value> results) noexcept -> std::expected<void, isoline::runtime::Abrupt> {
-                auto called = context.invoke(
-                    exported(context.store(), context.callerInstance().value(), "inner"), args, results);
-                if (called || onFailure == OnFailure::Pass)
-                    return called;
-                results[0] = I32 { 1000 };
-                return {};
-            });
-        auto const address =
-            _store.addHostFunction(isoline::binary::FuncType { .params = { isoline::binary::I32 },
-                                                               .results = { isoline::binary::I32 } },
-                                   std::move(function));
-        REQUIRE(address.has_value());
-        return { .kind = isoline::binary::ExternKind::Func, .address = *address };
-    }
-
-    isoline::runtime::HeapMemoryAllocator _allocator;
-    StopRelay _relay;
-    Store _store { isoline::runtime::StoreLimits {},
-                   isoline::runtime::StoreServices { .allocator = _allocator, .debugHook = &_relay } };
-    std::unique_ptr<isoline::runtime::ICodeExecutor> _executor;
-    uint32_t _instance = 0;
-};
-
-/// A module whose exports call a host function in one way each: "only" with the caller the one frame of its
-/// invocation, "below" with another frame and its operands below it, "caught" with that one catching what is
-/// thrown. "inner", which the host functions call, calls the host function again as often as its argument
-/// says, then ends as "ending" was told: it returns (0), traps (1) or throws (2).
-/// @param host $pass or $swallow.
-/// @param way The call, of the argument in local 0.
-[[nodiscard]] std::string reentrantModule(std::string_view host, std::string_view way)
-{
-    return std::format(R"((module
-        (type $t (func (param i32) (result i32)))
-        (import "host" "pass" (func $pass (type $t)))
-        (import "host" "swallow" (func $swallow (type $t)))
-        (tag $e (param i32))
-        (global $ending (mut i32) (i32.const 0))
-        (table funcref (elem {0}))
-        (func (export "ending") (type $t) (global.set $ending (local.get 0)) (i32.const 0))
-        (func (export "inner") (type $t) (local $mark i64)
-            (local.set $mark (i64.const 77))
-            (if (local.get 0)
-                (then (return (i32.add (i32.const 3) (call {0} (i32.sub (local.get 0) (i32.const 1)))))))
-            (if (i32.eq (global.get $ending) (i32.const 1)) (then (unreachable)))
-            (if (i32.eq (global.get $ending) (i32.const 2)) (then (throw $e (i32.const 9))))
-            (i32.const 5))
-        (func $only (export "only") (type $t) (local $mark f64)
-            (nop) (nop) ;; so that no call of a host function has the index of a call of $only
-            (local.set $mark (f64.const 1.5))
-            (i64.const 41)
-            {1}
-            (local.set 0)
-            (drop)
-            (i32.add (local.get 0) (i32.const 1)))
-        (func (export "below") (type $t) (local $mark i64)
-            (local.set $mark (i64.const 88))
-            (i32.add (i32.const 42) (call $only (local.get 0))))
-        (func (export "caught") (type $t)
-            (block $h (result i32)
-                (i32.add (i32.const 43) (try_table (result i32) (catch $e $h) (call $only (local.get 0))))))))",
-                       host,
-                       way);
-}
-
-} // namespace
-
 TEST_CASE("StateTrace.debugCodeShowsTheInvocationsBelow")
 {
     // Every way the guest reaches a host function that calls it again, with the invocations that wait read at
-    // each stop of the nested ones.
-    for (auto const host: { "$pass", "$swallow" })
-        for (auto const way: { "(call {} (local.get 0))",
-                               "(return_call {} (local.get 0))",
-                               "(return_call_indirect (type $t) (local.get 0) (i32.const 0))",
-                               "(return_call_ref $t (local.get 0) (ref.func {}))" })
+    // each stop of the nested ones: as they are, and with every stop moving the objects they hold.
+    for (auto const collector: { "copying", "stress" })
+        for (auto const& module: reentrantModules())
         {
-            auto const module = reentrantModule(host, std::vformat(way, std::make_format_args(host)));
-            auto const running = [&](std::optional<isoline::interpreter::Dispatch> dispatch,
+            auto const running = [&](SpecEngine const& engine,
                                      std::vector<std::string>& outcomes) -> TracedRun {
-                return [&module, &outcomes, dispatch](IStopObserver& stops) {
-                    outcomes.clear();
-                    auto guest = ReentrantGuest { module, dispatch, stops };
-                    for (auto const ending: { 0U, 1U, 2U })
-                    {
-                        guest.call("ending", ending);
-                        for (auto const name: { "only", "below", "caught" })
-                            for (auto const levels: { 0U, 1U, 2U })
-                                outcomes.push_back(guest.call(name, levels));
-                    }
+                return [&, engine](IStopObserver& stops) {
+                    auto guest = ReentrantGuest { module, engine, &stops };
+                    outcomes = guest.callEverything();
                 };
             };
             for (auto const dispatch: isoline::interpreter::availableDispatches())
             {
-                CAPTURE(host, way, static_cast<int>(dispatch));
+                CAPTURE(collector, module, static_cast<int>(dispatch));
                 auto expected = std::vector<std::string> {};
                 auto actual = std::vector<std::string> {};
-                auto const compared = compareStates(
-                    running(std::nullopt, expected), running(dispatch, actual), TraceOptions {});
+                auto const compared = compareStates(running(referenceWith(collector), expected),
+                                                    running(debugCodeOf(dispatch, collector), actual),
+                                                    TraceOptions {});
                 if (!compared)
                     FAIL("stop " << compared.error().stop << "\n"
                                  << compared.error().expected << compared.error().actual);
                 CHECK(*compared > 300);
                 CHECK(actual == expected);
                 // A failure passes through the host function or is swallowed there.
-                CHECK(std::ranges::contains(expected, "trap") == (host == std::string_view { "$pass" }));
+                CHECK(std::ranges::contains(expected, "trap") != module.contains("(call $swallow"));
             }
         }
 }
