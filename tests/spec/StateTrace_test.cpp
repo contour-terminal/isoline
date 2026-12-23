@@ -129,7 +129,8 @@ struct EmptyStore
 {
     auto empty = EmptyStore {};
     auto trace = StateTrace { TraceOptions { .parts = parts } };
-    trace.stopped(empty.store, FakeInvocation { std::move(frames) }, depth);
+    auto const invocation = FakeInvocation { std::move(frames) };
+    trace.stopped(empty.store, invocation, depth);
     return trace.blocks().front();
 }
 
@@ -429,6 +430,20 @@ TEST_CASE("StateTrace.countsWhatItCompared")
     CHECK(compareStates(counting(0), counting(0), TraceOptions {}) == 0);
     // Stops 0, 64, ... 9984.
     CHECK(compareStates(counting(10'000), counting(10'000), TraceOptions { .sample = 64 }) == 157);
+    // The first thousand, then stops 1000, 1064, ... 9960.
+    constexpr auto Mixed = TraceOptions { .sample = 64, .whole = 1000 };
+    CHECK(compareStates(counting(10'000), counting(10'000), Mixed) == 1141);
+    for (auto const wrong: { uint64_t { 999 }, uint64_t { 1064 }, uint64_t { 9960 } })
+    {
+        auto const compared = compareStates(counting(10'000),
+                                            counting(10'000,
+                                                     [&](uint64_t stop, FakeFrame& frame) {
+                                                         frame.position.instance = stop == wrong ? 1 : 0;
+                                                     }),
+                                            Mixed);
+        REQUIRE_FALSE(compared.has_value());
+        CHECK(compared.error().stop == wrong);
+    }
 }
 
 TEST_CASE("StateTrace.reportsAGuestThatEndsEarlier")
@@ -475,6 +490,7 @@ TEST_CASE("StateTrace.readsTheInvocationsBelow")
             // An invocation that ended is not read again.
             auto const ended = FakeInvocation { twoFrames() };
             trace.stopped(empty.store, ended, 4);
+            trace.ended(ended);
         }
         auto const nested = FakeInvocation { { FakeFrame {} } };
         trace.stopped(empty.store, nested, 3);
@@ -628,6 +644,8 @@ TEST_CASE("StateTrace.printsBothStatesOfEveryKindOfDifference")
                 // Every invocation's first instruction is told of; the even stops are the outer one's.
                 observer.stopped(empty.store, below, 1);
                 observer.stopped(empty.store, newest, depth);
+                observer.ended(newest);
+                observer.ended(below);
             }
         };
     };

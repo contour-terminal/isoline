@@ -724,6 +724,11 @@ namespace
             _stops.stopped(store, invocation, depth + (_stop++ == _at ? 1 : 0));
         }
 
+        void ended(runtime::IDebuggedInvocation const& invocation) noexcept override
+        {
+            _stops.ended(invocation);
+        }
+
       private:
         IStopObserver& _stops;
         uint64_t _at;
