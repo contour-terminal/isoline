@@ -16,7 +16,6 @@
 
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/Debugger.hpp>
-#include <isoline/dwarf/Error.hpp>
 
 /// The source behind a module's code, for a debugger's client: files and lines, functions, the logical call
 /// stack, and variables. ISymbolSource is the interface; DwarfSymbols reads all of it from DWARF.
@@ -49,7 +48,7 @@ enum class SymbolErrorCode : uint8_t
     NotWritable,
     /// The value's type does not hold what was to be written, or the text is no value of that type.
     OutOfRange,
-    /// The debug information is damaged: SymbolError::cause says where.
+    /// The debug information is damaged: SymbolError::detail says where.
     Damaged,
     /// The answer needs more memory than the source may keep.
     TooLarge,
@@ -97,9 +96,10 @@ struct SymbolError
     /// that has the debug information; else empty.
     std::vector<std::string> files {};
 
-    /// What could not be read, if something could not: the reason for Damaged, and for any other code a hint
-    /// that the answer may be missing because of it.
-    std::optional<dwarf::Error> cause {};
+    /// What could not be read and where, for a person, in the words of the source; empty if there is nothing
+    /// to say. It is the reason for Damaged, and for any other code a hint that the answer may be missing
+    /// because of it.
+    std::string detail {};
 
     /// Equal when all are.
     [[nodiscard]] bool operator==(SymbolError const&) const = default;
@@ -107,7 +107,7 @@ struct SymbolError
 
 /// Describes a failure for a person.
 /// @param error The failure.
-/// @return Its message, with the files and the cause it names: "several files have such a path: a/x.c,
+/// @return Its message, with its files and its detail: "several files have such a path: a/x.c,
 ///         b/x.c".
 [[nodiscard]] std::string describe(SymbolError const& error);
 
@@ -407,14 +407,16 @@ class ISymbolSource
     /// @return The scopes, in the order to show them; none for a frame without source.
     [[nodiscard]] virtual std::vector<Scope> scopes(LogicalFrame const& frame) = 0;
 
-    /// The variables of a scope.
+    /// Some of the variables of a scope, page by page as Value::children(): a program may have thousands of
+    /// statics.
     /// @param frame The frame, as stack() gave it.
     /// @param scope One of its scopes().
     /// @param guest What to read them through: IStack::guest() of LogicalFrame::physicalFrame.
-    /// @return The variables, in the order of the source.
-    [[nodiscard]] virtual std::vector<Value> variables(LogicalFrame const& frame,
-                                                       Scope const& scope,
-                                                       IGuest& guest) = 0;
+    /// @param first The first one, counted from 0.
+    /// @param count How many at most. The source may give fewer, with WalkEnd::PageFull.
+    /// @return The variables, in the order of the source, and why they end; none past the last one.
+    [[nodiscard]] virtual Children variables(
+        LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count) = 0;
 };
 
 } // namespace isoline::symbols
