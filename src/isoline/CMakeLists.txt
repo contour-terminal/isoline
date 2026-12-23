@@ -703,9 +703,9 @@ add_subdirectory(interpreter)
 # Guest debugging (isoline::debug), which engines reach through runtime/DebugHook.hpp alone.
 add_subdirectory(debug)
 add_subdirectory(text)
-# The debug information format DWARF (isoline::dwarf), on core-cpp alone.
+# The debug information format DWARF (isoline::dwarf), on the standard library alone.
 add_subdirectory(dwarf)
-# JSON values (isoline::json), on core-cpp alone.
+# JSON values (isoline::json), on the standard library alone.
 add_subdirectory(json)
 # The WIT reader (isoline::wit), on the text format's positions.
 add_subdirectory(wit)

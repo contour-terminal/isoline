@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The debug information format DWARF, isoline::dwarf: reads versions 4 and 5 from sections in memory. A library
-# of its own on core-cpp alone, for what is built beside the engine (a debugger's view of the source);
+# of its own on the standard library alone, for what is built beside the engine (a debugger's view of the source);
 # isoline_core never links it.
 add_library(isoline_dwarf STATIC)
 add_library(isoline::dwarf ALIAS isoline_dwarf)
@@ -46,7 +46,6 @@ target_sources(isoline_dwarf
             Ranges.hpp
             Sections.hpp
             Unit.hpp)
-target_link_libraries(isoline_dwarf PUBLIC core::base)
 isoline_apply_target_policy(isoline_dwarf)
 isoline_apply_language_features(isoline_dwarf)
 

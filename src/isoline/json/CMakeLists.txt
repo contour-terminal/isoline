@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# JSON values, isoline::json: read, build, change and write them. A library of its own on core-cpp alone, for
+# JSON values, isoline::json: read, build, change and write them. A library of its own on the standard library alone, for
 # what is built beside the engine (a debugger's formatter rules and its protocol); isoline_core never links it.
 add_library(isoline_json STATIC)
 add_library(isoline::json ALIAS isoline_json)
@@ -24,7 +24,6 @@ target_sources(isoline_json
             Reader.hpp
             Value.hpp
             Writer.hpp)
-target_link_libraries(isoline_json PUBLIC core::base)
 isoline_apply_target_policy(isoline_json)
 isoline_apply_language_features(isoline_json)
 
