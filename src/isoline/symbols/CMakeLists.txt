@@ -10,13 +10,24 @@ target_sources(isoline_symbols
         # Not installed: what the DWARF source alone uses.
         detail/Characters.cpp
         detail/Characters.hpp
+        detail/DwarfValue.cpp
+        detail/DwarfValue.hpp
         detail/Entries.cpp
         detail/Entries.hpp
         detail/Names.cpp
         detail/Names.hpp
+        detail/Place.cpp
+        detail/Place.hpp
         detail/RecentlyUsed.hpp
+        detail/Scalar.cpp
+        detail/Scalar.hpp
+        detail/Type.cpp
+        detail/Type.hpp
+        detail/TypedValue.hpp
         detail/UnitIndex.cpp
         detail/UnitIndex.hpp
+        detail/ValueWriter.cpp
+        detail/ValueWriter.hpp
         detail/Wide.cpp
         detail/Wide.hpp
         DwarfSymbols.cpp
