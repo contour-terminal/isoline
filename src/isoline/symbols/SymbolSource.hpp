@@ -213,10 +213,11 @@ enum class WalkEnd : uint8_t
     StepLimit,     ///< Finding the next child took too many steps.
     Cycle,         ///< The container leads back to a child given before.
     OutsideMemory, ///< The next child is outside of the memory.
+    Damaged,       ///< What should lead to the next child, or back from it, does not.
 };
 
 /// The last WalkEnd enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastWalkEnd = WalkEnd::OutsideMemory;
+inline constexpr auto LastWalkEnd = WalkEnd::Damaged;
 
 /// One row of WalkEndTable: an end and what to tell a person about it.
 struct WalkEndRow
@@ -233,6 +234,7 @@ inline constexpr auto WalkEndTable = std::to_array<WalkEndRow>({
     { .end = WalkEnd::StepLimit, .message = "stopped after too many steps" },
     { .end = WalkEnd::Cycle, .message = "the elements lead in a circle" },
     { .end = WalkEnd::OutsideMemory, .message = "the next element is outside of the memory" },
+    { .end = WalkEnd::Damaged, .message = "the elements are not linked as they should be" },
 });
 
 // As many rows as enumerators, whose ends only rise: each row is at its enumerator's index.
