@@ -462,6 +462,73 @@ int nested(std::vector<Item> const& items)
     return 0;
 }
 
+/// Types within functions are in the debug information by their bare names, so these containers of two
+/// functions, and of two instances of a template, are of types with the same names.
+int firstLocal()
+{
+    struct Local
+    {
+        int a;
+    };
+    // shows: firstList = size 1 { [0] = { a = 11 } }
+    std::list<Local> firstList { { 11 } };
+    EXPECT(firstList.front().a == 11); // stop: first-local
+    return 0;
+}
+
+int secondLocal()
+{
+    struct Local
+    {
+        long long z;
+        short b;
+    };
+    // shows: secondList = size 1 { [0] = { z = 21, b = 22 } }
+    std::list<Local> secondList { { 21, 22 } };
+    EXPECT(secondList.front().z == 21); // stop: second-local
+    return 0;
+}
+
+template <typename T>
+int cached(T value)
+{
+    struct Entry
+    {
+        T value;
+        int hits;
+    };
+    // shows at instance: cache = size 1 { [1] = { value = 8589934592, hits = 7 } }
+    std::map<int, Entry> cache { { 1, { value, 7 } } };
+    // Only the second instance comes to the stop.
+    if constexpr (sizeof(T) > 1)
+        EXPECT(cache.at(1).value == value && cache.at(1).hits == 7); // stop: instance
+    return 0;
+}
+
+int ofInstances()
+{
+    int failure = cached('x');
+    if (failure == 0)
+        failure = cached(8589934592LL);
+    return failure;
+}
+
+/// Keys whose texts do not tell which they are, and a deque that was larger once.
+int unusual()
+{
+    // shows: lengths = size 2 { [0] = (size 2, 1) { first = size 2 { [0] = 1, [1] = 2 }, second = 1 },
+    // [1] = (size 2, 2) { first = size 2 { [0] = 3, [1] = 4 }, second = 2 } }
+    std::map<std::vector<int>, int> lengths { { { 1, 2 }, 1 }, { { 3, 4 }, 2 } };
+    // shows: many = size 9
+    std::deque<int> many;
+    for (int index = 0; index < 1500; ++index)
+        many.push_back(index);
+    while (many.size() > 9)
+        many.pop_front();
+    EXPECT(lengths.size() == 2 && many[0] == 1491); // stop: unusual
+    return 0;
+}
+
 } // namespace
 
 /// Nobody calls it: the linker drops its code, and its debug information stays.
@@ -481,6 +548,14 @@ extern "C" __attribute__((export_name("run"))) int run()
         failure = growing();
     if (failure == 0)
         failure = nested({ { .id = 1, .name = "first" }, { .id = 2, .name = std::nullopt } });
+    if (failure == 0)
+        failure = firstLocal();
+    if (failure == 0)
+        failure = secondLocal();
+    if (failure == 0)
+        failure = ofInstances();
+    if (failure == 0)
+        failure = unusual();
     if (failure != 0)
         return failure;
     return 63; // stop: run
