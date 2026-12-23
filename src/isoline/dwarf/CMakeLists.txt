@@ -39,8 +39,10 @@ isoline_apply_language_features(isoline_dwarf)
 if(ISOLINE_TESTING)
     # Every *_test.cpp in this directory is one translation unit of the DWARF library's test binary.
     file(GLOB isolineDwarfTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
-    add_executable(isoline_dwarf_test ${isolineDwarfTestSources})
-    target_link_libraries(isoline_dwarf_test PRIVATE isoline::dwarf Catch2::Catch2WithMain)
+    add_executable(isoline_dwarf_test ${isolineDwarfTestSources} testing/DebugGuest.cpp)
+    target_link_libraries(isoline_dwarf_test PRIVATE isoline::dwarf core::platform Catch2::Catch2WithMain)
+    # Where tests/debug-guests/ is.
+    target_compile_definitions(isoline_dwarf_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     isoline_apply_target_policy(isoline_dwarf_test TEST)
     add_test(NAME isoline_dwarf_test COMMAND isoline_dwarf_test)
     set_tests_properties(isoline_dwarf_test PROPERTIES LABELS unit TIMEOUT 300)
