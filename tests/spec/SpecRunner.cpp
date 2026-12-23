@@ -887,9 +887,10 @@ namespace
             return std::nullopt;
         }
         std::cout << std::format(
-            "debug: {} of {} stops read, traps among them, {} outcomes equal without a debugger\n",
+            "debug: {} of {} stops read, {} of all at a trap, {} outcomes equal without a debugger\n",
             report.read(),
-            report.counts().instructions,
+            report.counts().instructions + report.counts().traps,
+            report.counts().traps,
             alone.size());
         return actual;
     }
