@@ -200,6 +200,9 @@ ISOLINE_SIZED_TABLE(text::LiteralErrorCodes, text::LastLiteralError)
 ISOLINE_KEYED_TABLE(text::InternalTextNames, "the instructions the text format spells apart, a subset of Opcode")
 ISOLINE_KEYED_TABLE(text::IndexImmediates, "the immediate kinds that take indices, a subset of ImmediateKind")
 
+// isoline::json
+ISOLINE_ENUM_TABLE(json::ReadErrorTable, json::LastReadErrorCode, json::ReadErrorRow::code)
+
 // isoline::api: the errors the C API reports. Each Last sizes c::detail::EnumErrorRows<Enum>::Rows, a class
 // template member discovery does not reach; c/detail/ErrorRows.hpp checks those rows (rowsAreComplete()).
 ISOLINE_ENUM_TABLE(api::CompileLimitTable, api::LastCompileLimit, api::CompileLimitRow::kind)
