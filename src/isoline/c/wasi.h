@@ -116,11 +116,11 @@ enum isoline_wasi_limit_enum
     ISOLINE_WASI_LIMIT_PENDING_LOOKUPS = 10,           /**< A store's name lookups not yet answered. */
     ISOLINE_WASI_LIMIT_IN_FLIGHT_LOOKUPS = 11,         /**< The host's name lookups in flight at once. */
     ISOLINE_WASI_LIMIT_LISTEN_BACKLOG = 12,            /**< The largest listen backlog. */
-    ISOLINE_WASI_LIMIT_QUEUED_DATAGRAM_OPERATIONS =
-        13,                                  /**< A UDP socket's operations queued per direction. */
+    /** A UDP socket's operations queued per direction. */
+    ISOLINE_WASI_LIMIT_QUEUED_DATAGRAM_OPERATIONS = 13,
     ISOLINE_WASI_LIMIT_HTTP_HOST_BYTES = 14, /**< Host bytes a store's wasi:http objects hold. */
-    ISOLINE_WASI_LIMIT_BLOCKING_THREADS =
-        15, /**< Threads of the host's blocking pool: 2 by default, 2 at least. */
+    /** Threads of the host's blocking pool: 2 by default, 2 at least. */
+    ISOLINE_WASI_LIMIT_BLOCKING_THREADS = 15,
 };
 
 /** How a WASI host is made: its caps, standard streams and blocking executor, set key by key. */
@@ -370,12 +370,12 @@ extern "C"
     /**
      * Deletes @p host: the stores it serves keep it until they are gone. NULL is nothing to do.
      *
-     * The thread that ends the host (this call, or the deletion of its last store) then waits for the blocking
-     * work of the embedder's executor in progress, runs the work that executor has not run yet itself, joins
-     * the pool's threads after the calls they run returned, and runs the host's loop dry, so that every call
-     * waiting for that work ends. Its end can therefore block for as long as a blocking call takes. The loop
-     * runs for at most 5 seconds: a call that has not ended by then is left suspended, and what it holds is
-     * leaked rather than freed while it is in use.
+     * The thread that ends the host (this call, or the deletion of its last store) then waits for the
+     * blocking work of the embedder's executor in progress, runs the work that executor has not run yet
+     * itself, joins the pool's threads after the calls they run returned, and runs the host's loop dry, so
+     * that every call waiting for that work ends. Its end can therefore block for as long as a blocking call
+     * takes. The loop runs for at most 5 seconds: a call that has not ended by then is left suspended, and
+     * what it holds is leaked rather than freed while it is in use.
      */
     ISOLINE_API void ISOLINE_CALL isoline_wasi_host_delete(isoline_wasi_host_t* host) ISOLINE_NOEXCEPT;
 
