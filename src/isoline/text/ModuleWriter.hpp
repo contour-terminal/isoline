@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <string>
 
 #include <isoline/binary/Module.hpp>
@@ -64,6 +65,61 @@ enum class WriteError : uint8_t
 
 /// The last WriteError enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastWriteError = WriteError::PageSizeNotWritable;
+
+/// Why an instruction has no text.
+enum class InstructionTextError : uint8_t
+{
+    NoSuchFunction,    ///< The module has no function of the index.
+    ImportedFunction,  ///< The function is imported, so it has no instructions.
+    NoSuchInstruction, ///< The function's body has fewer instructions.
+    TextTooLarge,      ///< The text would exceed WriterOptions::maxTextBytes.
+};
+
+/// Writes single instructions of one module, each as ModuleWriter writes its line: the mnemonic, a block's
+/// label where the name section gives one and the writer prints it, and the immediates; no indentation, no
+/// line break, no branch hint annotation. A body's final end, which the writer writes as the function's
+/// `)`, reads `end`.
+///
+/// What the writer decides for a whole module, whether the name section is written as identifiers, is
+/// decided once, at construction, in time linear in the module; each instruction then costs what its own
+/// text does. Immutable, so any thread may use it.
+class InstructionPrinter
+{
+  public:
+    /// A printer of @p module's instructions.
+    /// @param module The module: any one binary::decodeModule produced, valid or not. It must outlive the
+    ///               printer.
+    /// @param options Of these, nameSection says how the writer would write the name section, and
+    ///                maxTextBytes is the most text of one instruction.
+    InstructionPrinter(binary::Module const& module, WriterOptions options);
+    ~InstructionPrinter();
+    InstructionPrinter(InstructionPrinter&&) noexcept;
+    InstructionPrinter& operator=(InstructionPrinter&&) noexcept;
+    InstructionPrinter(InstructionPrinter const&) = delete;
+    InstructionPrinter& operator=(InstructionPrinter const&) = delete;
+
+    /// The text of one instruction.
+    /// @param function The function's index, the imported functions first.
+    /// @param instruction The instruction, counted from 0 in the order of the function's body.
+    /// @return Its text, or why there is none.
+    [[nodiscard]] std::expected<std::string, InstructionTextError> textOf(uint32_t function,
+                                                                          uint32_t instruction) const;
+
+  private:
+    struct Prepared; ///< The module, and what was decided about its names.
+
+    std::unique_ptr<Prepared const> _prepared; ///< What textOf() reads.
+};
+
+/// The text of one instruction, as InstructionPrinter gives it. It prepares the whole module each time: one
+/// who asks for several instructions of one module keeps an InstructionPrinter.
+/// @param module The module.
+/// @param function The function's index, the imported functions first.
+/// @param instruction The instruction, counted from 0 in the order of the function's body.
+/// @return Its text, or why there is none.
+[[nodiscard]] std::expected<std::string, InstructionTextError> instructionText(binary::Module const& module,
+                                                                               uint32_t function,
+                                                                               uint32_t instruction);
 
 /// Writes core modules in the text format.
 ///
