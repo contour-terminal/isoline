@@ -25,8 +25,8 @@ target_sources(isoline_dwarf
         detail/Operators.hpp
         Entry.cpp
         Error.cpp
-        LineTable.cpp
         Expression.cpp
+        LineTable.cpp
         Ranges.cpp
         Sections.cpp
         Unit.cpp

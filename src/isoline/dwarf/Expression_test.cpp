@@ -1095,6 +1095,41 @@ TEST_CASE("DwarfExpression.whatIsMeantWiderIsNeverComputedNarrow", "[dwarf]")
             }
 }
 
+TEST_CASE("DwarfExpression.sizeOfTheVariableTellsItsWidth", "[dwarf]")
+{
+    // In DWARF 4 clang writes `long long y = x / -3` like `int y = (int) x / -3`.
+    constexpr auto Number = uint64_t { 600'000'000'000 };
+    constexpr auto Quotient = static_cast<uint64_t>(-200'000'000'000);
+    auto const units = Units {};
+    auto const quotient = join({ local(0), consts(-3), op(Op::Div) });
+    auto const as = [&](Bytes const& expression, uint64_t size) {
+        auto target = FakeTarget {};
+        target.set(WasmSpace::Local, 0, Number, 8);
+        return evaluate(expression.view(),
+                        units.unitOf(4, 4),
+                        std::nullopt,
+                        target,
+                        Limits {},
+                        std::nullopt,
+                        VariableSize { size });
+    };
+    auto const unknown = nowhere(ErrorCode::BadForm);
+    CHECK(as(value({ quotient }), 8) == whole(constant(Quotient, 8)));
+    CHECK(as(value({ quotient, lit(1), op(Op::Plus) }), 8) == whole(constant(Quotient + 1, 8)));
+    CHECK(as(value({ quotient }), 4) == unknown);
+    CHECK(as(value({ quotient }), 0) == unknown);
+    // The size of a piece tells as much.
+    CHECK(as(join({ value({ quotient }), piece(8) }), 16)
+          == Location { { Piece { .where = constant(Quotient, 8), .bitSize = 64 } } });
+    CHECK(as(join({ value({ quotient }), piece(4) }), 8)
+          == Location { { Piece { .where = Unavailable { ErrorCode::BadForm }, .bitSize = 32 } } });
+    // What may have become one of 8 bytes only then, and what is none of the variable's.
+    CHECK(as(value({ quotient, constu(0xffff'ffff), op(Op::And) }), 8) == unknown);
+    CHECK(as(value({ quotient, op(Op::Dup), op(Op::Or) }), 8) == unknown);
+    CHECK(as(value({ quotient, lit(5), op(Op::Lt) }), 8) == unknown);
+    CHECK(as(quotient, 8) == unknown);
+}
+
 TEST_CASE("DwarfExpression.comparisonsBeforeVersion5MayBeNarrower", "[dwarf]")
 {
     // The pinned clang writes `_Bool b = (short) i` like `_Bool b = i` with -gdwarf-4.
@@ -1448,8 +1483,15 @@ TEST_CASE("DwarfExpression.whatClangWritesGivesTheProgramsValueOrNothing", "[dwa
             program.fill(target);
             auto const addressSize = random.below(2) == 0 ? uint8_t { 4 } : uint8_t { 8 };
             auto const text = program.text();
-            auto const location =
-                evaluate(text.view(), units.unitOf(addressSize, version), std::nullopt, target, Limits {});
+            // Every other time as a caller who does not know the size of the variable.
+            auto const variable = VariableSize { number % 2 == 0 ? program.size() : uint64_t { 0 } };
+            auto const location = evaluate(text.view(),
+                                           units.unitOf(addressSize, version),
+                                           std::nullopt,
+                                           target,
+                                           Limits {},
+                                           {},
+                                           variable);
             REQUIRE(location.pieces.size() == 1);
             auto const& where = location.pieces.front().where;
             CHECK_FALSE(std::holds_alternative<InMemory>(where));

@@ -35,7 +35,9 @@ enum class Extent : uint8_t
     Exact,    ///< As wide as the Number.
     Either,   ///< 8 bytes, which are all here, or 4 of them.
     Unstated, ///< At least as wide as the Number: what a memory cell holds may be a part of the program's.
-    Lost,     ///< 8 bytes, of which the upper 4 are not known.
+    /// 8 bytes, or else what is here is wrong: a result that is another one in 4 bytes.
+    OnlyWide,
+    Lost, ///< 8 bytes, of which the upper 4 are not known.
 };
 
 /// Whether an offset without a sign carried a number beyond its width, as no address is meant.

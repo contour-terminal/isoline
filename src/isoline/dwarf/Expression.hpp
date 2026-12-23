@@ -125,6 +125,12 @@ struct Location
     [[nodiscard]] bool operator==(Location const&) const = default;
 };
 
+/// How large the variable is whose location is asked for.
+struct VariableSize
+{
+    uint64_t bytes = 0; ///< The size of its type; 0 if it is not known.
+};
+
 /// Finds where a location expression leads.
 ///
 /// What DW_OP_WASM_location pushes is the content of a local, a global or an operand, and what an expression
@@ -134,9 +140,9 @@ struct Location
 /// **Width.** An expression does not say whether the program computes in 4 bytes or in 8, and DWARF's own
 /// rule, the size of an address, is not what clang means: for an i64 in a module of 4-byte addresses it
 /// writes `DW_OP_WASM_location, DW_OP_plus_uconst 0x123456789`. A result is given only where all the widths
-/// the expression can stand for agree on it. Before DWARF 5 clang writes a number of 4 bytes that becomes one
-/// of 8 as a mask or as shifts, and the opposite not at all; what follows is then often known in its low
-/// bytes alone, or not at all.
+/// the expression can stand for agree on it, or where the variable has 8 bytes, so that it must be the result
+/// in 8. Before DWARF 5 clang writes a number of 4 bytes that becomes one of 8 as a mask or as shifts, and
+/// the opposite not at all; what follows is then often known in its low bytes alone, or not at all.
 ///
 /// **What is unavailable.** Whatever is not certain, with the reason: malformed expressions, unknown
 /// operators, and those that no compiler writes for WebAssembly (registers, entry values, implicit pointers,
@@ -155,12 +161,17 @@ struct Location
 /// @param target What to read.
 /// @param limits What to refuse: Limits::expressionSteps and Limits::expressionStack give LimitReached.
 /// @param firstOnStack The address of the object, for the DW_AT_data_member_location of a virtual base.
+/// @param variable The size of the variable. Without it some numbers of 8 bytes are not available: before
+/// DWARF 5
+///                 `x / 3` and `(int) x / 3` are written alike, and the variable's size alone tells them
+///                 apart.
 /// @return The location.
 [[nodiscard]] Location evaluate(std::span<std::byte const> expression,
                                 Unit const& unit,
                                 std::optional<Location> const& frameBase,
                                 ITarget& target,
                                 Limits const& limits,
-                                std::optional<uint64_t> firstOnStack = {});
+                                std::optional<uint64_t> firstOnStack = {},
+                                VariableSize variable = {});
 
 } // namespace isoline::dwarf

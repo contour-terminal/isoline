@@ -65,7 +65,8 @@ namespace
     struct Place
     {
         decltype(Piece::where) where;
-        uint32_t width = 0; ///< The bits that are there: of a Wasm value or a constant.
+        uint32_t width = 0;            ///< The bits that are there: of a Wasm value or a constant.
+        Extent extent = Extent::Exact; ///< Extent::OnlyWide for a constant that is right for 8 bytes alone.
     };
 
     /// A value on the stack: a number, or a Wasm value too wide to compute with, which has no bits here.
@@ -90,7 +91,7 @@ namespace
         auto const bits = number.kind == NumberKind::Signed ? detail::signExtended(number) : number.bits;
         for (auto const index: std::views::iota(uint8_t { 0 }, constant.size))
             constant.bytes[index] = static_cast<std::byte>(bits >> (BitsPerByte * index));
-        return Place { .where = constant, .width = constant.size * BitsPerByte };
+        return Place { .where = constant, .width = constant.size * BitsPerByte, .extent = number.extent };
     }
 
     /// The integer types DW_OP_convert is followed to.
@@ -171,7 +172,7 @@ namespace
         }
 
         /// Runs the expression.
-        [[nodiscard]] Location run(std::optional<uint64_t> firstOnStack)
+        [[nodiscard]] Location run(std::optional<uint64_t> firstOnStack, VariableSize variable)
         {
             auto failure = firstOnStack.has_value() ? pushAddress(*firstOnStack) : Outcome {};
             if (failure.has_value())
@@ -179,7 +180,7 @@ namespace
             if (!failure.has_value())
                 return Location { { Piece { .where = Unavailable { failure.error() } } } };
             if (_pieces.empty())
-                return Location { { Piece { .where = place().where } } };
+                return Location { { Piece { .where = placeOf(variable.bytes * BitsPerByte).where } } };
             return Location { std::move(_pieces) };
         }
 
@@ -265,13 +266,22 @@ namespace
             return Place { .where = InMemory { *address } };
         }
 
+        /// The place, for a variable or a piece of @p size bits, 0 if that is not known.
+        [[nodiscard]] Place placeOf(uint64_t size) const
+        {
+            auto const found = place();
+            if (found.extent == Extent::OnlyWide && size != detail::MaxNumberWidth)
+                return Place { .where = Unavailable { ErrorCode::BadForm } };
+            return found;
+        }
+
         /// Ends a piece of @p size bits, which begin @p offset bits into the place described.
         [[nodiscard]] Outcome endPiece(uint64_t size, uint64_t offset)
         {
             constexpr auto Most = uint64_t { std::numeric_limits<uint32_t>::max() };
             if (size > Most || offset > Most)
                 return std::unexpected { ErrorCode::LimitReached };
-            auto const found = place();
+            auto const found = placeOf(offset == 0 ? size : 0);
             _group = {};
             _stack.clear();
             // A size of 0 in a Piece would mean the whole variable.
@@ -416,6 +426,7 @@ namespace
             // One that is narrower does not tell all of the address; one that does not fit is none, nor is
             // one that is meant wider.
             if (number.width < _addressWidth || number.extent == Extent::Lost
+                || number.extent == Extent::OnlyWide
                 || detail::numberOf(number.bits, _addressWidth).bits != number.bits)
                 return std::unexpected { ErrorCode::BadForm };
             return number.bits;
@@ -601,11 +612,12 @@ Location evaluate(std::span<std::byte const> expression,
                   std::optional<Location> const& frameBase,
                   ITarget& target,
                   Limits const& limits,
-                  std::optional<uint64_t> firstOnStack)
+                  std::optional<uint64_t> firstOnStack,
+                  VariableSize variable)
 {
     if (unit.problem().has_value())
         return Location { { Piece { .where = Unavailable { unit.problem()->code } } } };
-    return Evaluator { expression, unit, frameBase, target, limits }.run(firstOnStack);
+    return Evaluator { expression, unit, frameBase, target, limits }.run(firstOnStack, variable);
 }
 
 } // namespace isoline::dwarf

@@ -152,17 +152,10 @@ namespace
         return std::unexpected { ErrorCode::BadForm };
     }
 
-    /// Computes with numbers that have 8 bytes, or 4 of these.
-    /// @param isWide Whether it must be 8.
-    [[nodiscard]] BitsResult computeInEither(Op op, uint64_t left, uint64_t right, bool isWide)
+    /// Whether @p op gives @p wide in 8 bytes and the low half of it in 4.
+    [[nodiscard]] bool isSameNarrow(Op op, uint64_t left, uint64_t right, uint64_t wide)
     {
-        auto const wide = computeIn(op, left, right, MaxNumberWidth);
-        if (isWide || !wide.has_value() || !readsAllBits(op))
-            return wide;
-        auto const narrow = computeIn(op, left, right, NarrowWidth);
-        if (!narrow.has_value() || truncated(*wide, NarrowWidth) == *narrow)
-            return narrow.has_value() ? wide : narrow;
-        return std::unexpected { ErrorCode::BadForm };
+        return !readsAllBits(op) || computeIn(op, left, right, NarrowWidth) == truncated(wide, NarrowWidth);
     }
 
     /// Whether a number of @p width can be computed with together with @p number: any but a literal that is
@@ -263,10 +256,18 @@ NumberResult compute(Op op, Number const& left, Number const& right, Narrowing n
     if (readsAllBits(op) && (extent == Extent::Unstated || extent == Extent::Lost))
         return std::unexpected { ErrorCode::BadForm };
 
-    auto const bits = extent == Extent::Either ? computeInEither(op, left.bits, right.bits, isWide)
-                                               : computeIn(op, left.bits, right.bits, width);
+    auto const isMasked = op == Op::And && (isMask(left) || isMask(right));
+    auto const isJoined =
+        op == Op::Or && left.kind != NumberKind::Literal && right.kind != NumberKind::Literal;
+    auto const bits = computeIn(op, left.bits, right.bits, width);
     if (!bits.has_value())
         return std::unexpected { bits.error() };
+    if (extent == Extent::Either && !isWide && !isSameNarrow(op, left.bits, right.bits, *bits))
+        extent = Extent::OnlyWide;
+    // Where such a number is compared or, by a mask or its sign, extended, it may have been one of 4 bytes,
+    // and nothing behind that tells.
+    if (extent == Extent::OnlyWide && (isComparison(op) || isMasked || isJoined))
+        return std::unexpected { ErrorCode::BadForm };
     if (isComparison(op))
     {
         if (narrowing == Narrowing::Unstated && !holdsNarrowed(op, left, right, *bits))
@@ -285,10 +286,9 @@ NumberResult compute(Op op, Number const& left, Number const& right, Narrowing n
     // From here on the number may be one of 8 bytes: this is how clang extends one of 4 or less, without its
     // sign and with it. All 8 are known then, since a mask leaves none of the upper bits, and the sign gives
     // them.
-    if (op == Op::And && (isMask(left) || isMask(right)))
+    if (isMasked)
         result = numberOf(*bits, MaxNumberWidth, kind, Extent::Either);
-    else if (op == Op::Or && extent == Extent::Exact && left.kind != NumberKind::Literal
-             && right.kind != NumberKind::Literal)
+    else if (isJoined && extent == Extent::Exact)
         result = numberOf(extended(*bits, width), MaxNumberWidth, kind, Extent::Either);
     return result;
 }
@@ -305,7 +305,7 @@ NumberResult addOffset(Number const& number, uint64_t offset)
 
 NumberResult convert(Number const& number, uint8_t width, NumberKind kind)
 {
-    if (number.extent == Extent::Lost)
+    if (number.extent == Extent::Lost || number.extent == Extent::OnlyWide)
         return std::unexpected { ErrorCode::BadForm };
     if (width <= number.width)
         return numberOf(number.bits, width, kind);
