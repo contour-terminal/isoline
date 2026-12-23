@@ -27,7 +27,7 @@ namespace isoline::symbols::testing
 /// The line of @p file, a source of the guests, that has @p text, counted from 1 (REQUIRE: one has).
 [[nodiscard]] uint32_t lineWith(std::string_view file, std::string_view text);
 
-/// A module of functions without parameters, results and locals.
+/// A module of functions without parameters, results and locals, all of type 0. It has a tag and a table too.
 /// @param bodies The instructions of each, without the `end`.
 /// @param customs Custom sections to append: their names and bytes.
 /// @return Its bytes.
@@ -46,8 +46,9 @@ namespace isoline::symbols::testing
 class LineProgram
 {
   public:
-    /// Appends a row.
-    LineProgram& row(uint64_t address, uint32_t file, uint32_t line, dwarf::LineFlags flags);
+    /// Appends a row; without a column it is not known.
+    LineProgram& row(
+        uint64_t address, uint32_t file, uint32_t line, dwarf::LineFlags flags, uint32_t column = 0);
 
     /// Ends the sequence.
     LineProgram& end(uint64_t address);

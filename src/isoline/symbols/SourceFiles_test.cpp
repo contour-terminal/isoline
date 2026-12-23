@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -162,13 +163,17 @@ TEST_CASE("SourceFiles.translatesRoots")
 TEST_CASE("SourceFiles.writesPathsLikeTheLongestPrefixOfTheClient")
 {
     // The client's own directories lie in each other, and are written differently.
-    auto const prefixes = std::to_array<PathPrefix>({
+    auto prefixes = std::to_array<PathPrefix>({
         { .debugInformation = "/a", .client = R"(C:\work)" },
         { .debugInformation = "/b", .client = "C:/work/sub" },
     });
-    auto const files = filesOf({ "/a/x.c", "/b/y.c" }, prefixes);
-    CHECK(files.paths() == std::vector<std::string> { "C:/work/sub/y.c", R"(C:\work\x.c)" });
-    CHECK(files.clientPathFor("/a/./z.c") == R"(C:\work\z.c)");
+    for ([[maybe_unused]] auto const order: { 0, 1 })
+    {
+        auto const files = filesOf({ "/a/x.c", "/b/y.c" }, prefixes);
+        CHECK(files.paths() == std::vector<std::string> { "C:/work/sub/y.c", R"(C:\work\x.c)" });
+        CHECK(files.clientPathFor("/a/./z.c") == R"(C:\work\z.c)");
+        std::ranges::reverse(prefixes);
+    }
 }
 
 TEST_CASE("SourceFiles.takesTheOnlyFileWithTheLongestCommonEnd")
