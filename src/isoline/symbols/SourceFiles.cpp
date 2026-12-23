@@ -35,33 +35,33 @@ namespace
                && ((text[0] >= 'a' && text[0] <= 'z') || (text[0] >= 'A' && text[0] <= 'Z'));
     }
 
-    /// Takes the root off @p path, whose separators are `/`.
-    /// @param path The path, afterwards without it.
-    /// @param written The path as it was given.
+    /// Takes the root off @p text, whose separators are `/`.
+    /// @param text The path, afterwards without it.
+    /// @param original The path as it was given.
     /// @return The root as normalizedPath() writes it; empty for a relative path.
-    [[nodiscard]] std::string takeRoot(std::string_view& path, std::string_view written)
+    [[nodiscard]] std::string takeRoot(std::string_view& text, std::string_view original)
     {
         // How Windows names a path past its limits on length: \\?\C:\x, \\?\UNC\server\share.
         constexpr auto Verbatim = std::string_view { "//?/" };
         constexpr auto VerbatimShare = std::string_view { "//?/UNC/" };
         constexpr auto Share = std::string_view { "//" };
-        if (path.starts_with(VerbatimShare))
+        if (text.starts_with(VerbatimShare))
         {
-            path.remove_prefix(VerbatimShare.size());
+            text.remove_prefix(VerbatimShare.size());
             return std::string { Share };
         }
-        if (path.starts_with(Verbatim))
-            path.remove_prefix(Verbatim.size());
-        if (hasDrive(path))
+        if (text.starts_with(Verbatim))
+            text.remove_prefix(Verbatim.size());
+        if (hasDrive(text))
         {
-            auto const letter = path.front();
-            path.remove_prefix(2);
+            auto const letter = text.front();
+            text.remove_prefix(2);
             return { static_cast<char>(letter >= 'a' ? letter - 'a' + 'A' : letter), ':', '/' };
         }
         // Two slashes are a share on Windows alone; elsewhere they are what joining two paths left.
-        if (written.starts_with("\\\\"))
+        if (original.starts_with("\\\\"))
             return std::string { Share };
-        return path.starts_with('/') ? "/" : "";
+        return text.starts_with('/') ? "/" : "";
     }
 
     /// Takes the last part off a normalized path without its root.

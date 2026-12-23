@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <optional>
+#include <ranges>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <isoline/debug/CodeLocation.hpp>
+#include <isoline/debug/CodeMap.hpp>
+#include <isoline/dwarf/testing/DebugGuest.hpp>
+#include <isoline/json/Reader.hpp>
+#include <isoline/json/Value.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/SourceFiles.hpp>
+#include <isoline/symbols/testing/TestModule.hpp>
+
+// The places of every line of every debug guest, against what llvm-dwarfdump's record of the guest says of
+// its rows, functions and inlined calls.
+
+using namespace isoline::symbols;
+namespace json = isoline::json;
+
+namespace
+{
+
+/// The array in @p value (REQUIRE: it is one).
+[[nodiscard]] json::Array const& arrayIn(json::Value const& value)
+{
+    REQUIRE(value.asArray() != nullptr);
+    return *value.asArray();
+}
+
+/// The number in @p value (REQUIRE: it is one).
+[[nodiscard]] uint64_t numberIn(json::Value const& value)
+{
+    REQUIRE(value.asUnsigned().has_value());
+    return *value.asUnsigned();
+}
+
+/// Code from its first address up to its end.
+using Range = std::pair<uint64_t, uint64_t>;
+
+/// A function or an inlined call of a record.
+struct Code
+{
+    uint64_t entry = 0;   ///< Its place in .debug_info.
+    Range range {};       ///< One of its ranges.
+    std::size_t size = 0; ///< The bytes of all its ranges, which are fewer the deeper a call is inlined.
+};
+
+/// The code of the rows of @p list, functions or inlined calls; those without code are left out.
+[[nodiscard]] std::vector<Code> codeIn(json::Value const& list)
+{
+    auto result = std::vector<Code> {};
+    for (auto const& row: arrayIn(list))
+    {
+        if (row["ranges"].asArray() == nullptr)
+            continue;
+        auto ranges = std::vector<Range> {};
+        auto size = std::size_t { 0 };
+        for (auto const& range: arrayIn(row["ranges"]))
+        {
+            ranges.emplace_back(numberIn(arrayIn(range)[0]), numberIn(arrayIn(range)[1]));
+            size += ranges.back().second - ranges.back().first;
+        }
+        for (auto const& range: ranges)
+            result.push_back({ .entry = numberIn(row["offset"]), .range = range, .size = size });
+    }
+    return result;
+}
+
+/// The places the record gives a line: the lowest address in each function and in each inlined copy.
+using Expected = std::map<std::pair<std::string, uint64_t>, std::set<uint64_t>>;
+
+/// The places of every line of a record.
+[[nodiscard]] Expected expectedOf(json::Value const& record)
+{
+    auto const inlined = codeIn(record["inlined"]);
+    // The entry of the innermost call at an address, the last one written of calls alike; 0 for none.
+    auto const callAt = [&inlined](uint64_t address) {
+        auto innermost = Code { .size = std::numeric_limits<std::size_t>::max() };
+        for (auto const& code: inlined)
+            if (code.range.first <= address && address < code.range.second && code.size <= innermost.size)
+                innermost = code;
+        return innermost.entry;
+    };
+
+    auto expected = Expected {};
+    auto described = std::set<uint64_t> {};
+    for (auto const& table: arrayIn(record["lines"]))
+    {
+        auto paths = std::map<uint64_t, std::string> {};
+        for (auto const& file: arrayIn(table["files"]))
+            paths.emplace(numberIn(arrayIn(file)[0]), normalizedPath(*arrayIn(file)[1].asString()));
+
+        struct Row
+        {
+            uint64_t address = 0;
+            uint64_t file = 0;
+            uint64_t line = 0;
+            std::string flags;
+        };
+        auto sequence = std::vector<Row> {};
+        for (auto const& each: arrayIn(table["rows"]))
+        {
+            auto const& row = arrayIn(each);
+            auto const flags = std::string { *row[4].asString() };
+            sequence.push_back({ numberIn(row[0]), numberIn(row[1]), numberIn(row[2]), flags });
+            if (!flags.contains('e'))
+                continue;
+            // A sequence is a function; one of two units counts once.
+            if (described.insert(sequence.front().address).second)
+            {
+                auto mark = std::ranges::find_if(
+                    sequence, [](Row const& candidate) { return candidate.flags.contains('p'); });
+                if (mark == sequence.end())
+                    mark = sequence.begin() + (sequence.size() > 2 ? 1 : 0);
+                auto seen = std::set<std::pair<std::pair<std::string, uint64_t>, uint64_t>> {};
+                for (auto const& candidate: sequence)
+                {
+                    if (!candidate.flags.contains('s') || candidate.flags.contains('e')
+                        || candidate.line == 0)
+                        continue;
+                    auto const line = std::pair { paths.at(candidate.file), candidate.line };
+                    if (seen.emplace(line, callAt(candidate.address)).second)
+                        expected[line].insert(std::max(candidate.address, mark->address));
+                }
+            }
+            sequence.clear();
+        }
+    }
+    return expected;
+}
+
+} // namespace
+
+TEST_CASE("SymbolsOracle.placesOfEveryLine")
+{
+    for (auto const& name: isoline::dwarf::testing::guestNames())
+    {
+        INFO(name);
+        auto const record = json::read(isoline::dwarf::testing::readGuestFile(name + ".dwarfdump.json"));
+        REQUIRE(record.has_value());
+        auto const expected = expectedOf(*record);
+        REQUIRE_FALSE(expected.empty());
+
+        auto const map = testing::guestMap(name);
+        auto const symbols = DwarfSymbols::create(map);
+        REQUIRE(symbols.has_value());
+        auto linesByFile = std::map<std::string, std::vector<uint32_t>> {};
+        for (auto const& [line, addresses]: expected)
+            linesByFile[line.first].push_back(static_cast<uint32_t>(line.second));
+
+        for (auto const& path: (*symbols)->files())
+        {
+            INFO(path);
+            auto const& lines = linesByFile[path];
+            auto found = std::vector<uint32_t> {};
+            auto const positions = (*symbols)->linesWithCode(path, 1, 1'000'000);
+            REQUIRE(positions.has_value());
+            for (auto const& position: *positions)
+                found.push_back(position.line);
+            CHECK(found == lines);
+
+            for (auto const line: found)
+            {
+                INFO(line);
+                auto const places = (*symbols)->placesOf(path, line);
+                REQUIRE(places.has_value());
+                REQUIRE(places->line == line);
+                // Where the debugger cannot stop at the address itself, it is the next stop.
+                auto wanted = std::vector<uint32_t> {};
+                for (auto const address: expected.at({ path, line }))
+                {
+                    auto const offset = static_cast<uint32_t>(address) + map.codeSectionOffset();
+                    auto const where =
+                        isoline::debug::CodeLocation { .function = map.functionAt(offset).value(),
+                                                       .offset = offset };
+                    auto const ordinal = map.ordinalOf(where);
+                    if (ordinal.has_value())
+                        wanted.push_back(offset);
+                    else if (ordinal.error().nextStop.has_value())
+                        wanted.push_back(ordinal.error().nextStop->offset);
+                }
+                auto given = std::vector<uint32_t> {};
+                for (auto const& place: places->places)
+                {
+                    CHECK(map.functionAt(place.offset) == place.function);
+                    given.push_back(place.offset);
+                }
+                CHECK(given == wanted);
+            }
+        }
+    }
+}
