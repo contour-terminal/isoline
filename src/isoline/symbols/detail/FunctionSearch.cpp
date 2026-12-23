@@ -100,11 +100,13 @@ std::optional<dwarf::Entry> searchFunction(dwarf::DebugInfo const& info,
     auto const text = std::string_view { reinterpret_cast<char const*>(section.data()),
                                          static_cast<std::size_t>(unit.endOffset()) };
     auto result = std::optional<dwarf::Entry> {};
+    auto misses = uint32_t { 0 };
     auto at = text.find(*beginning, static_cast<std::size_t>(unit.offset()));
     while (at != std::string_view::npos && meter.left() > 0)
     {
         // Before it stands the abbreviation's number, whose length the bytes do not tell.
         constexpr auto LongestNumber = uint64_t { 3 };
+        auto found = std::optional<dwarf::Entry> {};
         for (auto const length: std::views::iota(uint64_t { 1 }, LongestNumber + 1))
         {
             auto const entry = unit.entryAt(at - std::min<uint64_t>(at, length));
@@ -114,10 +116,15 @@ std::optional<dwarf::Entry> searchFunction(dwarf::DebugInfo const& info,
             auto const code = codeOf(*entry, map);
             if (!code.has_value() || *code != std::vector { body })
                 continue;
-            if (result.has_value())
+            if (result.has_value() || found.has_value())
                 return std::nullopt;
-            result = *entry;
+            found = *entry;
         }
+        if (found.has_value())
+            result = found;
+        // Bytes that hardly stand anywhere else are everywhere here.
+        else if (++misses == MostMisses)
+            return std::nullopt;
         at = text.find(*beginning, at + 1);
     }
     // A search that was broken off does not know whether there is another one.

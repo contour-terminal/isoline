@@ -212,8 +212,9 @@ TEST_CASE("SymbolsOracle.stackAtEveryInstruction", "[oracle]")
                     std::ranges::equal_range(all, instruction, {}, &LogicalFrame::physicalFrame);
                 REQUIRE(frames.size() == expected.size());
                 deepest = std::max(deepest, frames.size());
-                auto const row = std::prev(positions.upper_bound(address));
-                auto position = row->second;
+                auto const behind = positions.upper_bound(address);
+                REQUIRE(behind != positions.begin());
+                auto position = std::prev(behind)->second;
                 for (auto const [frame, call]: std::views::zip(frames, expected | std::views::reverse))
                 {
                     auto const& code = codes.at(call);

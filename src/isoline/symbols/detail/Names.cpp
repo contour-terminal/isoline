@@ -6,9 +6,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -34,6 +36,56 @@ namespace
 
     /// What stands for a part of a name that is too long or nested too deeply.
     constexpr auto Omitted = std::string_view { "..." };
+
+    /// The types that have template arguments, or are named by those of others.
+    constexpr auto TypesWithArguments = std::to_array<Tag>(
+        { Tag::StructureType, Tag::ClassType, Tag::UnionType, Tag::EnumerationType, Tag::InterfaceType });
+
+    /// The entries whose type is a template's argument, or a function type's parameter.
+    constexpr auto ArgumentTags =
+        std::to_array<Tag>({ Tag::TemplateTypeParameter, Tag::TemplateValueParameter, Tag::FormalParameter });
+
+    /// The last part of a name without template arguments: `vector` of `std::vector`.
+    [[nodiscard]] std::string_view lastPartOf(std::string_view name) noexcept
+    {
+        auto const colons = name.rfind("::");
+        return colons == std::string_view::npos ? name : name.substr(colons + 2);
+    }
+
+    /// Goes through the children of an entry.
+    /// @param left How many entries may still be read, of which it takes some.
+    /// @return Whether all were read.
+    [[nodiscard]] bool forEachChild(dwarf::Entry const& entry,
+                                    uint32_t& left,
+                                    std::function<void(dwarf::Entry const&)> const& visitor)
+    {
+        auto child = entry.firstChild();
+        while (child.has_value() && child->has_value())
+        {
+            if (left == 0)
+                return false;
+            --left;
+            visitor(**child);
+            child = (*child)->nextSibling();
+        }
+        return child.has_value();
+    }
+
+    /// What a typedef stands for, or the type itself.
+    [[nodiscard]] dwarf::Entry withoutTypedefs(dwarf::Entry type)
+    {
+        constexpr auto Transparent = std::to_array<Tag>({ Tag::Typedef, Tag::ConstType, Tag::VolatileType });
+        for ([[maybe_unused]] auto const step: std::views::iota(0, 32))
+        {
+            if (!std::ranges::contains(Transparent, type.tag()))
+                break;
+            auto const target = typeOf(type);
+            if (!target.has_value() || !target->has_value())
+                break;
+            type = **target;
+        }
+        return type;
+    }
 
     [[nodiscard]] constexpr bool isDigit(char character) noexcept
     {
@@ -602,46 +654,155 @@ std::string Names::variableName(dwarf::Entry const& variable)
     return name.starts_with(Anonymous) ? name.substr(Anonymous.size()) : name;
 }
 
-std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit, std::string_view name)
+std::vector<uint32_t> Names::foundBy(dwarf::Unit const& unit,
+                                     std::string const& key,
+                                     std::function<std::vector<uint32_t>(UnitIndex const&)> const& search)
 {
-    auto const key = static_cast<uint32_t>(unit.offset());
-    if (auto const known = _found.find(key); known != _found.end())
-        if (auto const row = known->second.find(name); row != known->second.end())
-        {
-            if (!row->second.has_value())
-                return std::nullopt;
-            auto const type = unit.entryAt(*row->second);
-            return type.has_value() ? std::optional { *type } : std::nullopt;
-        }
+    auto const place = static_cast<uint32_t>(unit.offset());
+    if (auto const known = _found.find(place); known != _found.end())
+        if (auto const row = known->second.find(key); row != known->second.end())
+            return row->second;
     auto const index = indexOf(unit);
     if (index == nullptr)
-        return std::nullopt;
-    auto type = search(unit, *index, name);
+        return {};
+    auto places = search(*index);
     // A row of the map, its string and its links.
     constexpr auto RowBytes = uint64_t { 128 };
-    auto const bytes = RowBytes + name.size();
+    auto const bytes = RowBytes + key.size() + (places.size() * sizeof(uint32_t));
     if (keptBytes() + bytes > _room)
         forgetFound();
     if (keptBytes() + bytes <= _room)
     {
-        _found[key].emplace(name, type.transform([](dwarf::Entry const& found) {
-            return static_cast<uint32_t>(found.offset());
-        }));
+        _found[place].emplace(key, places);
         _foundBytes += bytes;
     }
-    return type;
+    return places;
 }
 
-std::optional<dwarf::Entry> Names::search(dwarf::Unit const& unit,
-                                          UnitIndex const& index,
-                                          std::string_view name)
+std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit,
+                                             std::string_view name,
+                                             std::optional<dwarf::Entry> const& user)
+{
+    auto const places = foundBy(
+        unit, std::string { name }, [&](UnitIndex const& index) { return search(unit, index, name); });
+    if (places.empty())
+        return std::nullopt;
+    auto const wanted = user.has_value() ? argumentTypesOf(*user, Beginning::Arguments) : ArgumentTypes {};
+    if (!wanted.has_value())
+        return std::nullopt;
+    // One that is made of a type of the user's by name must be made of the very type.
+    auto const fits = [&](ArgumentTypes const& types) {
+        return std::ranges::all_of(types, [&](auto const& row) {
+            auto const same = wanted->find(row.first);
+            return same == wanted->end() || (same->second.size() == 1 && same->second == row.second);
+        });
+    };
+    auto result = std::optional<dwarf::Entry> {};
+    for (auto const place: places)
+    {
+        auto const type = unit.entryAt(place);
+        if (!type.has_value())
+            return std::nullopt;
+        if (user.has_value())
+        {
+            auto const types = argumentTypesOf(*type, Beginning::ArgumentsAndMembers);
+            if (!types.has_value())
+                return std::nullopt;
+            if (!fits(*types))
+                continue;
+        }
+        if (result.has_value())
+            return std::nullopt;
+        result = *type;
+    }
+    return result;
+}
+
+std::vector<std::string> Names::instancesOf(dwarf::Unit const& unit, std::string_view templateName)
+{
+    // No name of a type ends like this key.
+    auto const places = foundBy(unit, std::format("{}<", templateName), [&](UnitIndex const& index) {
+        auto const last = lastPartOf(templateName);
+        auto found = std::vector<uint32_t> {};
+        for (auto const types: { index.types(), index.declaredTypes() })
+            for (auto const place: types)
+                if (auto const type = unit.entryAt(place); type.has_value())
+                    if (auto const own = nameOf(*type);
+                        own.starts_with(last) && own.substr(last.size()).starts_with('<'))
+                        found.push_back(place);
+        return found;
+    });
+    auto result = std::vector<std::string> {};
+    for (auto const place: places)
+        if (auto const type = unit.entryAt(place); type.has_value())
+            result.push_back(typeName(*type, DefaultArguments::Shown));
+    return result;
+}
+
+std::optional<Names::ArgumentTypes> Names::argumentTypesOf(dwarf::Entry const& type, Beginning beginning)
+{
+    // No type that a person wrote is made of so many.
+    auto left = uint32_t { 65'536 };
+    auto result = ArgumentTypes {};
+    auto seen = std::set<uint64_t> {};
+    auto open = std::vector { type };
+    auto isWhole = true;
+    auto const add = [&](dwarf::Entry const& holder) {
+        auto const target = typeOf(holder);
+        isWhole = isWhole && target.has_value();
+        if (target.has_value() && target->has_value())
+            open.push_back(**target);
+    };
+    while (!open.empty())
+    {
+        auto const entry = open.back();
+        open.pop_back();
+        if (!seen.insert(entry.offset()).second)
+            continue;
+        auto const tag = entry.tag();
+        // Base types of one name are the same, however often they are written.
+        if (tag == Tag::BaseType)
+            continue;
+        if (!std::ranges::contains(TypesWithArguments, tag))
+        {
+            // A pointer, a typedef, an array and the like: what it is made of counts.
+            add(entry);
+            if (auto const holder = entry.attribute(At::ContainingType);
+                holder.has_value() && holder->has_value())
+                if (auto const target = (*holder)->asReference())
+                    open.push_back(*target);
+            if (tag != Tag::SubroutineType)
+                continue;
+        }
+        else if (entry.offset() != type.offset())
+            result[Writer { *this, DefaultArguments::Shown }.qualified(entry)].insert(entry.offset());
+        // A member without a name, such as the union around a node's value, is a part of the type itself.
+        auto const hasMembers = beginning == Beginning::ArgumentsAndMembers
+                                && (entry.offset() == type.offset() || nameOf(entry).empty());
+        auto packs = std::vector<dwarf::Entry> {};
+        auto const isRead = forEachChild(entry, left, [&](dwarf::Entry const& part) {
+            if (std::ranges::contains(ArgumentTags, part.tag()) || (hasMembers && part.tag() == Tag::Member))
+                add(part);
+            // The arguments of a pack are children of its own.
+            if (part.tag() == Tag::GNUTemplateParameterPack)
+                packs.push_back(part);
+        });
+        auto const arePacksRead = std::ranges::all_of(
+            packs, [&](dwarf::Entry const& pack) { return forEachChild(pack, left, add); });
+        if (!isRead || !arePacksRead || !isWhole)
+            return std::nullopt;
+    }
+    return result;
+}
+
+std::vector<uint32_t> Names::search(dwarf::Unit const& unit, UnitIndex const& index, std::string_view name)
 {
     auto const wanted = plainName(trimmed(name), index.inlineNamespaces());
     // The last part of the name is written in the entry itself, and rules most types out cheaply.
     auto const split = splitTemplate(wanted);
-    auto const base = split.has_value() ? split->base : std::string_view { wanted };
-    auto const colons = base.rfind("::");
-    auto const last = colons == std::string_view::npos ? base : base.substr(colons + 2);
+    auto const last = lastPartOf(split.has_value() ? split->base : std::string_view { wanted });
+    auto found = std::vector<uint32_t> {};
+    auto meant = std::set<uint64_t> {};
     for (auto const place: index.types())
     {
         auto const type = unit.entryAt(place);
@@ -650,11 +811,22 @@ std::optional<dwarf::Entry> Names::search(dwarf::Unit const& unit,
         auto const own = nameOf(*type);
         if (!own.starts_with(last) || (own.size() > last.size() && own[last.size()] != '<'))
             continue;
-        for (auto const defaults: { DefaultArguments::Hidden, DefaultArguments::Shown })
-            if (Writer { *this, defaults }.qualified(*type) == wanted)
-                return *type;
+        auto const isWanted = [&](DefaultArguments defaults) {
+            return Writer { *this, defaults }.qualified(*type) == wanted;
+        };
+        if (!isWanted(DefaultArguments::Hidden) && !isWanted(DefaultArguments::Shown))
+            continue;
+        // C gives a structure and a typedef of it one name; and any base type is as good as another.
+        auto const actual = withoutTypedefs(*type);
+        if (actual.tag() == Tag::BaseType)
+        {
+            found.push_back(place);
+            break;
+        }
+        if (meant.insert(actual.offset()).second)
+            found.push_back(place);
     }
-    return std::nullopt;
+    return found;
 }
 
 } // namespace isoline::symbols::detail

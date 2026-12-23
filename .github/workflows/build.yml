@@ -2725,8 +2725,11 @@ jobs:
           benchmarks/build-guests.sh --check "$WASI_SDK"
       - name: Rebuild the debug guests with the pinned wasi-sdk and compare
         # scripts/build-debug-guests.py --check: every guest of tests/debug-guests and llvm-dwarfdump's record of it,
-        # byte for byte against the committed files.
-        run: python3 -I scripts/build-debug-guests.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"
+        # byte for byte against the committed files; and the guest of examples/website/debug_source.cpp.
+        run: |
+          python3 -I scripts/build-debug-guests.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"
+          python3 -I scripts/build-debug-guests.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE" \
+            --guests examples/website/debug_source
       - name: Rebuild the debug components with the pinned wasi-sdk and compare
         # scripts/build-debug-components.py --check: every component of tests/debug-components, byte for byte.
         run: python3 -I scripts/build-debug-components.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"

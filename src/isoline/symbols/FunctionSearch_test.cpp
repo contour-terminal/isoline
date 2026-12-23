@@ -189,6 +189,27 @@ TEST_CASE("FunctionSearch.takesOnlyAFunctionOfJustTheCode")
     CHECK_FALSE(found(other.sections(), map, 0).has_value());
 }
 
+TEST_CASE("FunctionSearch.givesUpAmongManyNearMatches")
+{
+    auto const map = codeMapOf(moduleOf(std::vector<std::vector<uint8_t>> { nops(10) }));
+    auto const both = Bytes {}.u32(addressOf(map, 0, 0)).u32(map.bodyOf(0)->end - map.bodyOf(0)->begin);
+    auto const isFoundBehind = [&](uint32_t count) {
+        auto builder = dwarf::testing::SectionBuilder {};
+        declare(builder, Form::Addr);
+        builder.unit({ .version = 4 });
+        builder.entry(1, Bytes {}.u32(0));
+        for ([[maybe_unused]] auto const index: std::views::iota(0U, count))
+            builder.entry(5, both);
+        builder.entry(2, both);
+        builder.endChildren();
+        builder.endChildren();
+        return found(builder.sections(), map, 0).has_value();
+    };
+    CHECK(isFoundBehind(0));
+    CHECK(isFoundBehind(detail::MostMisses - 1));
+    CHECK_FALSE(isFoundBehind(detail::MostMisses));
+}
+
 TEST_CASE("FunctionSearch.staysInItsUnit")
 {
     auto const map = codeMapOf(moduleOf(std::vector<std::vector<uint8_t>> { nops(10) }));

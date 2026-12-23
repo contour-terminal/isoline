@@ -15,9 +15,10 @@
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/dwarf/testing/DebugGuest.hpp>
+#include <isoline/symbols/StepDriver.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/LiveGuest.hpp>
-#include <isoline/symbols/testing/SourceClient.hpp>
+#include <isoline/symbols/testing/SourceText.hpp>
 
 // Whole runs of the debug guests, step by step: over, in and out.
 
@@ -46,25 +47,26 @@ template <typename Next>
 [[nodiscard]] std::vector<Seen> walkThrough(std::string_view guest, Next next)
 {
     auto live = LiveGuest { guest };
-    auto client = SourceClient { live.symbols(), live.module() };
+    auto driver = StepDriver {};
     live.breakAt(live.symbols().placesOfFunction("run").value());
     auto seen = std::vector<Seen> {};
     live.onStopped = [&](debug::PausedGuest& paused) {
-        auto resume = client.stopped(paused, {});
-        while (!resume.has_value() && !client.shown().empty())
+        auto program = live.program(paused);
+        auto resume = driver.stopped(program, paused.reason());
+        while (!resume.has_value() && !driver.shown().empty())
         {
-            auto const& frame = client.shown().front();
-            seen.push_back({ .depth = client.shown().size(),
+            auto const& frame = driver.shown().front();
+            seen.push_back({ .depth = driver.shown().size(),
                              .function = simpleName(frame.function),
                              .line = frame.position.has_value() ? frame.position->line : 0,
                              .text = lineOf(frame) });
-            resume = client.step(next(seen));
+            resume = driver.step(next(seen));
         }
         return resume.value_or(debug::Resume {});
     };
     // It still does what it does.
     CHECK(live.run() > 0);
-    CHECK_FALSE(client.hasGivenUp());
+    CHECK_FALSE(driver.hasGivenUp());
     return seen;
 }
 
@@ -96,7 +98,7 @@ constexpr auto EnteredFunctions = std::to_array<Entered>({
       "wideSignedRemainder wideSignedLess wideUnsignedLess wideShift wideProduct" },
     { "inlined", "run outer middle innermost looped pieces partial templates scaled twoCalls constant" },
     { "linked", "run larger otherSource sameName countCall" },
-    { "loops", "run reset unrolled split collatz sorted peeled leaving copied put parted doubled" },
+    { "loops", "run reset unrolled split collatz sorted peeled leaving copied put parted doubled listed" },
     { "scalars",
       "run integers floats pointers shadowed structures tripleFrom sumOf mixed counted summed changeable" },
     { "shapes",
@@ -157,6 +159,7 @@ TEST_CASE("LiveWalks.intoEveryCall")
                 CHECK_FALSE(each.function.starts_with("_Z"));
             }
             CHECK(functionsOf(seen) == functionsEntered(guest));
+            REQUIRE_FALSE(seen.empty());
             // It ends in run(), where it began.
             CHECK(seen.front().depth == 1);
             CHECK(seen.back().depth == 1);

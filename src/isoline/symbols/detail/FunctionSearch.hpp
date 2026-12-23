@@ -19,6 +19,10 @@ namespace isoline::symbols::detail
 /// of all bytes are.
 inline constexpr auto SearchedPerDecoded = uint64_t { 16 };
 
+/// After how many places with the bytes looked for, but no function, searchFunction() gives up. An inlined
+/// call that is all of a function is one; debug information made to cost time could have millions.
+inline constexpr auto MostMisses = uint32_t { 16 };
+
 /// Finds the entry of a function without decoding the entries before it.
 ///
 /// Nothing in a unit leads to a function's entry but the walk over all entries: compilers write no
@@ -32,7 +36,8 @@ inline constexpr auto SearchedPerDecoded = uint64_t { 16 };
 /// @param body The function's body, by module offsets.
 /// @param map The module's code.
 /// @param meter What may be decoded, for the addresses' numbers from version 5 on; the search is not counted.
-/// @return The entry, at depth 1; nothing if there is none of this form or more than one. Then only the walk
+/// @return The entry, at depth 1; nothing if there is none of this form or more than one, or after
+/// MostMisses. Then only the walk
 ///         tells.
 [[nodiscard]] std::optional<dwarf::Entry> searchFunction(dwarf::DebugInfo const& info,
                                                          dwarf::Unit const& unit,

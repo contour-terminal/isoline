@@ -6,7 +6,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -290,8 +289,9 @@ struct KnownStops
     int (*stopsFor)(int count) = nullptr; ///< By the first argument of the call, 0 for run().
 };
 
-/// How often `values[other] > 12` of `leaving` is asked: in three turns for each value up to the first beyond
-/// 12 that 3 does not divide.
+/// How often `values[other] > 12` of `leaving` is asked, by the source: reset() makes the values 1, 2, 3 and
+/// so on. In each of the three turns of the outer loop it is asked for every value that 3 does not divide, up
+/// to 13, which is the first to end the inner loop.
 [[nodiscard]] constexpr int askedInLeaving(int count)
 {
     auto const last = std::min(count, 13);
@@ -308,6 +308,13 @@ constexpr auto KnownLines = std::to_array<KnownStops>({
     { "o0", "loops.c", "parted", "// runs: ternary", [](int) { return 1; } },
     { "o0", "loops.c", "parted", "// runs: chain", [](int) { return 1; } },
     { "o0", "loops.c", "parted", "// runs: turning", [](int count) { return std::max(count, 1); } },
+    { "o0", "loops.c", "listed", "// runs: macro", [](int) { return 1; } },
+    { "o0", "loops.c", "listed", "// runs: middle", [](int count) { return count > 2 ? 1 : 0; } },
+    { "o0 o2 o3 os", "loops.c", "listed", "// runs: list", [](int) { return 1; } },
+    { "o2 o3 os", "loops.c", "listed", "int const before = source;", [](int) { return 1; } },
+    { "o0", "loops.c", "run", "// runs: macro", [](int) { return 1; } },
+    { "o0 o2 o3 os", "loops.c", "run", "// runs: list", [](int) { return 1; } },
+    { "o2 o3 os", "loops.c", "run", "int const before = source;", [](int) { return 1; } },
     { "o0", "loops.c", "run", "// runs: ternary", [](int) { return 1; } },
     { "o0", "loops.c", "run", "// runs: turning", [](int) { return 2; } },
     { "o2", "blocks.cpp", "run", "// runs: first", [](int) { return 1; } },
@@ -319,24 +326,40 @@ constexpr auto KnownLines = std::to_array<KnownStops>({
     // The line of a class is that of the constructors the compiler made: behind the members they come back to
     // it only to return.
     { "o0", "shapes.cpp", "run", "struct Animal", [](int) { return 1; } },
+    { "o0", "shapes.cpp", "run", "struct Duck:", [](int) { return 3; } },
     { "o0", "shapes.cpp", "run", "struct Swimmer:", [](int) { return 2; } },
     { "o0", "shapes.cpp", "run", "struct Walker:", [](int) { return 2; } },
     // One stop too few in each turn of the outer loop: the last look at the condition is at `hole > 0` alone,
     // which the optimiser put at the end of the loop, in another column than the place.
     { "o2 o3 os", "loops.c", "sorted", "while (hole > 0", [](int count) { return count * (count - 1) / 2; } },
     { "o2 o3 os", "loops.c", "run", "while (hole > 0", [](int) { return 36; } },
-    // Too many: the optimiser loads the value of the line ahead, before the lines above it, in some of its
-    // copies, and that is a place too.
+    // Too many: the comparison stops as often as it is asked, but the compiler gives its line to code behind
+    // the
+    // inner loop too, which is no part of it: the loop's `end`, and what is made ready for the next turn.
+    // At -O2 and -O3 that is behind the first of the three turns, which are written one by one, and is passed
+    // if
+    // the loop runs out of values, not if 13 ends it. Without values the function returns before.
     { "o2 o3",
       "loops.c",
       "leaving",
       "if (values[other] > 12)",
-      [](int count) { return askedInLeaving(count) + (count < 13 ? 1 : 0); } },
+      [](int count) { return askedInLeaving(count) + (count > 0 && count < 13 ? 1 : 0); } },
+    // At -Os it is passed in each turn: at the operands of `++index` always, for which there is a place as
+    // some ways
+    // lead there past the loop; and before that at the loop's `end`, if the loop runs out of values.
     { "os",
       "loops.c",
       "leaving",
       "if (values[other] > 12)",
-      [](int count) { return askedInLeaving(count) + (count > 0 && count < 13 ? 6 : 3); } },
+      [](int count) { return askedInLeaving(count) + 3 + (count > 0 && count < 13 ? 3 : 0); } },
+    // The head of a loop whose first turn the optimiser wrote before it, and which it then unrolled by two:
+    // the look that goes on behind the first turn is left out.
+    { "o2 o3",
+      "loops.c",
+      "peeled",
+      "// runs: peeled",
+      [](int count) { return std::max((count + 1) / 2, 1); } },
+    { "o2 o3", "loops.c", "run", "// runs: peeled", [](int) { return 2; } },
     // The head of a loop whose parts have one column: it stops where the loop begins, and at every turn, of
     // which the unrolled loop makes one of four.
     { "o2 o3",
@@ -407,6 +430,7 @@ enum class Asked : uint8_t
         calls.push_back({ .name = "leaving", .arguments = { count } });
         calls.push_back({ .name = "copied", .arguments = { count }, .takesTable = false });
         calls.push_back({ .name = "parted", .arguments = { count }, .takesTable = false });
+        calls.push_back({ .name = "listed", .arguments = { count }, .takesTable = false });
         calls.push_back({ .name = "collatz", .arguments = { count + 1 }, .takesTable = false });
     }
     return calls;
@@ -446,7 +470,9 @@ TEST_CASE("LiveBreakpoints.stopAsOftenAsALineRuns")
     INFO(guest);
     auto recorder = Recorder {};
     auto running = LiveGuest { guest, isoline::api::bestDispatch(), { .entry = debug::StopAtEntry::Yes } };
-    running.onStopped = std::bind_front(&Recorder::onStop, &recorder);
+    running.onStopped = [&recorder](debug::PausedGuest& paused) {
+        return recorder.onStop(paused);
+    };
     auto const recorded = RecordedLines { guest, debug::CodeMap::of(running.module()).value() };
     auto const source = sourceLines("loops.c");
     auto const byLine = placesByLine(running.symbols(), std::string { LoopsPath });
@@ -490,7 +516,9 @@ TEST_CASE("LiveBreakpoints.onEveryLineOfEveryGuest")
             auto recorder = Recorder {};
             auto running =
                 LiveGuest { guest, isoline::api::bestDispatch(), { .entry = debug::StopAtEntry::Yes } };
-            running.onStopped = std::bind_front(&Recorder::onStop, &recorder);
+            running.onStopped = [&recorder](debug::PausedGuest& paused) {
+                return recorder.onStop(paused);
+            };
             auto const recorded = RecordedLines { guest, debug::CodeMap::of(running.module()).value() };
             CHECK(running.run() > 0);
             auto const steps = recorder.take();
@@ -524,7 +552,9 @@ TEST_CASE("LiveBreakpoints.areWhatTheDebuggerStopsAt")
 {
     auto counter = Counter {};
     auto running = LiveGuest { "loops-o0-v4" };
-    running.onStopped = std::bind_front(&Counter::onStop, &counter);
+    running.onStopped = [&counter](debug::PausedGuest& paused) {
+        return counter.onStop(paused);
+    };
     running.breakAtLineWith("loops.c", "// stop: while");
     // 6, 3, 10, 5, 16, 8, 4, 2, 1: eight turns, and the look that ends them.
     CHECK(running.call("collatz", { 6 }) == 8);

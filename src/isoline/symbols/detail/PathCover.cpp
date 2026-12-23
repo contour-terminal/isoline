@@ -318,6 +318,8 @@ namespace
         { .opcode = binary::Opcode::BrTable, .reason = "a branch; what it asks for is computed before" },
         { .opcode = binary::Opcode::BrOnNull, .reason = "a branch" },
         { .opcode = binary::Opcode::BrOnNonNull, .reason = "a branch" },
+        { .opcode = binary::Opcode::BrOnCast, .reason = "a branch" },
+        { .opcode = binary::Opcode::BrOnCastFail, .reason = "a branch" },
         { .opcode = binary::Opcode::Return, .reason = "a branch out of the function" },
         { .opcode = binary::Opcode::Drop, .reason = "moves a value" },
         { .opcode = binary::Opcode::LocalGet, .reason = "moves a value" },
@@ -449,21 +451,24 @@ namespace
                     _keysWithUnknown.insert(each.key);
             for (auto const index: indices())
                 for (auto const& trait: _facts[index].traits)
-                    _holders[trait].runs.push_back(index);
+                    _holders[trait].push_back(index);
             for (auto const& place: places)
                 _offsets[place.key].insert(place.offset);
         }
 
         /// Adds the places. A place may make copies of further runs, which are looked at by rising offset.
-        void place()
+        /// @param stepBudget How often two runs may be found to have a trait in common; afterwards what is
+        /// left.
+        /// @return Whether that sufficed.
+        [[nodiscard]] bool place(uint64_t& stepBudget)
         {
             for (auto const index: indices())
             {
                 // A column that is not known may be that of any run.
                 if (_keysWithUnknown.contains(_runs[index].key))
                     share(index, Common::Column);
-                if (_runs[index].place != PlaceIn::No)
-                    spread(index);
+                if (_runs[index].place != PlaceIn::No && !spread(index, stepBudget))
+                    return false;
             }
             while (!_candidates.empty())
             {
@@ -475,8 +480,10 @@ namespace
                 _places->push_back(CoveringPlace { .key = run.key, .offset = *run.first });
                 _offsets[run.key].insert(*run.first);
                 run.place = PlaceIn::AtBegin;
-                spread(index);
+                if (!spread(index, stepBudget))
+                    return false;
             }
+            return true;
         }
 
       private:
@@ -485,14 +492,7 @@ namespace
         {
             Nothing,
             Column, ///< Statements of both begin at one column.
-            Work,   ///< Both do the same work at one column.
-        };
-
-        /// The runs with a trait.
-        struct Holders
-        {
-            std::vector<uint32_t> runs {};
-            std::optional<uint32_t> placed {}; ///< The first of them that got a place.
+            Work,   ///< It does enough of the other one's work at the same columns: spread().
         };
 
         [[nodiscard]] bool isCopy(uint32_t index) const
@@ -510,22 +510,32 @@ namespace
         }
 
         /// Tells the others with a trait of a run that it has a place.
-        void spread(uint32_t index)
+        /// @return Whether @p stepBudget sufficed.
+        [[nodiscard]] bool spread(uint32_t index, uint64_t& stepBudget)
         {
-            for (auto const& trait: _facts[index].traits)
+            auto const isWork = [](Trait const& trait) {
+                return trait.work.has_value();
+            };
+            auto const& traits = _facts[index].traits;
+            auto const work = std::ranges::count_if(traits, isWork);
+            // A run that is a copy itself tells that the line has copies, so that half of its work is enough.
+            auto const needed = _common[index] == Common::Work ? work : work + 1;
+            // How much of the work each of the others does.
+            auto sharedWork = std::map<uint32_t, std::ptrdiff_t> {};
+            for (auto const& trait: traits)
             {
-                auto const common = trait.work.has_value() ? Common::Work : Common::Column;
-                auto& holders = _holders.at(trait);
-                if (!holders.placed.has_value())
+                auto const& holders = _holders.at(trait);
+                if (stepBudget < holders.size())
                 {
-                    holders.placed = index;
-                    for (auto const other: holders.runs)
-                        if (other != index)
-                            share(other, common);
+                    stepBudget = 0;
+                    return false;
                 }
-                else if (*holders.placed != index)
-                    share(*holders.placed, common);
+                stepBudget -= holders.size();
+                for (auto const other: holders)
+                    if (other != index && (!isWork(trait) || 2 * ++sharedWork[other] >= needed))
+                        share(other, isWork(trait) ? Common::Work : Common::Column);
             }
+            return true;
         }
 
         void share(uint32_t index, Common common)
@@ -541,7 +551,7 @@ namespace
         std::vector<CoveringPlace>* _places;
         std::vector<Common> _common; ///< Of each run.
         std::set<uint32_t> _keysWithUnknown;
-        std::map<Trait, Holders> _holders;
+        std::map<Trait, std::vector<uint32_t>> _holders; ///< The runs with each trait.
         std::map<uint32_t, std::set<uint32_t>> _offsets; ///< Those of the places, by key.
         std::set<uint32_t> _candidates;                  ///< Runs that may have become copies.
     };
@@ -581,7 +591,8 @@ std::optional<std::vector<CoveringPlace>> placesOnEveryWay(binary::Function cons
     auto facts = factsOf(function, code, runs, stepBudget);
     if (!facts.has_value())
         return std::nullopt;
-    Copies { code, *std::move(facts), runs, places }.place();
+    if (!Copies { code, *std::move(facts), runs, places }.place(stepBudget))
+        return std::nullopt;
     return places;
 }
 

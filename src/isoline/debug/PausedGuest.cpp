@@ -130,6 +130,12 @@ api::Module const* PausedGuest::moduleOf(uint32_t instance) const noexcept
     return _table->moduleOf(instance);
 }
 
+std::expected<OffsetRange, DebugError> PausedGuest::bodyOf(uint32_t frame) const
+{
+    return wasmFrame(frame).transform(
+        [this](WasmFrame const& found) { return _table->bodyAt(found.invocation->position(found.frame)); });
+}
+
 std::expected<std::vector<DebugValue>, DebugError> PausedGuest::thrownPayload()
 {
     if (!_cause.thrown)

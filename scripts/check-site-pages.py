@@ -13,7 +13,7 @@ The README cannot include, and neither can the reference documents the site show
 website/hooks/isoline.py), which are written to be read on GitHub: so each of their blocks names what it shows on the
 line above it, `<!-- example: <path>#<a>,<b>
 -->` or `<!-- command: <path>#<a> -->`, and must equal those sections, each from its own left margin, joined by a blank
-line. Every section a page or the README shows exists, ends and holds something; every section and transcript of the
+line; without a section, all of the file. Every section a page or the README shows exists, ends and holds something; every section and transcript of the
 examples is shown somewhere; and an example includes only Isoline's public headers.
 
 An announcement (docs/announcements/<slug>.md) is judged as a page, since a news page includes it whole, and must be on
@@ -121,6 +121,10 @@ CACHE_REASON = ("the cache is an installed library of its own (isoline::cache), 
 WASI_REASON = ("the WASI host (isoline::wasi) is built only in Isoline's own tree, over the component API, neither "
                "installed nor in module isoline: its example is that tree's (website/wasi/permissions.md)")
 
+## Why an example may include a header of the symbol library.
+SYMBOLS_REASON = ("the source behind a guest's code is an installed library of its own (isoline::symbols), so that an "
+                  "embedder that debugs nothing never links it, and so outside module isoline (docs/debug-symbols.md)")
+
 ## Headers an example may include beyond the module's, and why. isoline::text is internal (the P16 ruling of
 ## 2026-11-27) and has no module row, but the website's guests are text, compiled where the reader sees them (#403).
 EXTRA_PUBLIC_INCLUDES = {
@@ -143,6 +147,11 @@ EXTRA_PUBLIC_INCLUDES = {
     "isoline/cache/InMemoryCacheStorage.hpp": CACHE_REASON,
     "isoline/cache/MacKey.hpp": CACHE_REASON,
     "isoline/cache/ObjectError.hpp": CACHE_REASON,
+    "isoline/symbols/DwarfSymbols.hpp": SYMBOLS_REASON,
+    "isoline/symbols/FormatterRules.hpp": SYMBOLS_REASON,
+    "isoline/symbols/PausedProgram.hpp": SYMBOLS_REASON,
+    "isoline/symbols/StepDriver.hpp": SYMBOLS_REASON,
+    "isoline/symbols/SymbolSource.hpp": SYMBOLS_REASON,
     "isoline/c/isoline.h": "the C API (isoline::c) is a library of its own, C headers outside module isoline "
                            "(docs/c-api.md)",
 }
@@ -159,7 +168,7 @@ GENERATED_BLOCKS = "scripts/generated-blocks.txt"
 
 FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[^`]*?)[ \t]*$")
 INCLUDE = re.compile(r'^\s*--8<-- "(?P<path>[^":]+)(?::(?P<section>[\w-]+))?"\s*$')
-README_PAIR = re.compile(r"^<!-- (?P<what>example|command): (?P<path>[^#\s]+)#(?P<sections>[\w,-]+) -->$")
+README_PAIR = re.compile(r"^<!-- (?P<what>example|command): (?P<path>[^#\s]+)(?:#(?P<sections>[\w,-]+))? -->$")
 SECTION_START = re.compile(r"--8<-- \[start:([\w-]+)\]")
 SECTION_END = re.compile(r"--8<-- \[end:([\w-]+)\]")
 BLOCK_MARKER = re.compile(r"^\s*<!-- (?P<block>[\w-]+):(?P<edge>begin|end) -->\s*$")
@@ -371,8 +380,9 @@ def readmeFindings(repository, name, text, shown):
         elif (pair.group("what") == "command") != (kind == "command"):
             blockFindings.append(finding(name, fence.line, "fence-kind-mismatch",
                                          f"a {pair.group('what')} line cannot name {path}, a {kind} file"))
-        for section in pair.group("sections").split(","):
-            found, sectionLines = checkSection(repository, name, fence.line, path, section, shown)
+        # Without a section it is all of the file: a program's golden output can hold no marker.
+        for section in (pair.group("sections") or "").split(","):
+            found, sectionLines = checkSection(repository, name, fence.line, path, section or None, shown)
             blockFindings += found
             if sectionLines is not None:
                 expected += ([""] if expected else []) + dedented(sectionLines)
@@ -380,7 +390,7 @@ def readmeFindings(repository, name, text, shown):
         body = [line.removeprefix(fence.indent) for _, line in fence.body]
         if not blockFindings and body != expected:
             blockFindings.append(finding(name, fence.line, "readme-drift",
-                                         f"the block is not {path}#{pair.group('sections')}; it should read:\n"
+                                         f"the block is not {previous.strip()}; it should read:\n"
                                          + "\n".join(expected)))
         findings += blockFindings
     return findings

@@ -22,8 +22,10 @@ anyway. CONTRIBUTING.md's [Merge flow](../CONTRIBUTING.md#merge-flow), rule 5, m
 - **The tests.** The quick lane's share of the suite on Windows x64, picked as CI's `windows-msvc` shards pick it
   (`scripts/ctest-shards.py shard --lane quick` over `scripts/msvc-x64-test-times.txt`), in one shard, under wine,
   `--jobs` at a time. A failed entry runs once more, alone, since a timing test can fail under the load of a parallel
-  run under wine and pass alone. What fails then fails the gate, but for two lists, each a measured row with its
-  reason in the script:
+  run under wine and pass alone. The gate passes only when ctest ran to its end and its JUnit report
+  (`gate-junit.xml`, `gate-junit-rerun.xml` for the second run) holds every selected entry
+  (`scripts/windows-gate-report.py`); an entry ctest could not start fails it, listed below or not. What fails then
+  fails the gate, but for two lists, each a measured row with its reason in the script:
   - entries CI's Windows job never runs (`notCi`), left out: the export lint, `module-exports-*`, which needs a
     `clang++-22` that CI's Windows runner has under no such name;
   - entries that fail under wine on master and pass on Windows (`knownUnderWine`), run and reported but failing no
