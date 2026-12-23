@@ -23,11 +23,12 @@
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/dwarf/Expression.hpp>
 #include <isoline/dwarf/testing/DebugGuest.hpp>
-#include <isoline/symbols/PausedGuestTarget.hpp>
+#include <isoline/symbols/PausedGuestStack.hpp>
+#include <isoline/symbols/StepDriver.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/LiveGuest.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
-#include <isoline/symbols/testing/SourceClient.hpp>
+#include <isoline/symbols/testing/SourceText.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 
 // The standard library's containers in a guest that runs (containers.cpp): their raw views, what they show at
@@ -297,7 +298,7 @@ class MemoryAbove
     /// Begins at the stack pointer, which clang has in the first global, of the function that is paused.
     void begin(debug::PausedGuest& guest, IGuest& frame)
     {
-        auto const pointer = frame.readWasm(isoline::dwarf::WasmSpace::Global, 0);
+        auto const pointer = frame.readWasm(WasmSpace::Global, 0);
         CHECK((pointer.has_value() && pointer->size == 4));
         _begin = 0;
         for (auto const index: { 3U, 2U, 1U, 0U })
@@ -451,7 +452,7 @@ TEST_CASE("LiveContainers.everyTypeHasItsRawView")
 TEST_CASE("LiveContainers.showWhatEveryLineOfTheLibraryLeaves")
 {
     auto live = LiveGuest { "containers-o0-v4" };
-    auto client = SourceClient { live.symbols(), live.module() };
+    auto driver = StepDriver {};
     auto const marked = markedLines();
     for (auto const& [line, variable]: marked)
         live.breakAt(placesOf(live.symbols(), "/guest/containers.cpp", line).value());
@@ -462,7 +463,7 @@ TEST_CASE("LiveContainers.showWhatEveryLineOfTheLibraryLeaves")
     auto states = std::vector<Change> {};
     auto const look = [&](debug::PausedGuest& paused) {
         auto physical = PausedGuestStack { paused, live.module() };
-        for (auto const& frame: client.shown())
+        for (auto const& frame: driver.shown())
         {
             if (simpleName(frame.function) != "changing")
                 continue;
@@ -477,26 +478,27 @@ TEST_CASE("LiveContainers.showWhatEveryLineOfTheLibraryLeaves")
         }
         // Whatever else is there can be read, too: the library's own variables and what they lead to. Once
         // for each of its functions that changes something is enough.
-        if (!functions.insert(client.shown().front().function).second)
+        if (!functions.insert(driver.shown().front().function).second)
             return;
-        for (auto const& frame: client.shown())
+        for (auto const& frame: driver.shown())
             for (auto const& value:
                  variablesOf(live, physical, frame, { ScopeKind::Arguments, ScopeKind::Locals }))
                 checkHonest(value, 2);
     };
     live.onStopped = [&](debug::PausedGuest& paused) {
-        if (auto resume = client.stopped(paused, {}))
+        auto program = live.program(paused);
+        if (auto resume = driver.stopped(program, paused.reason()))
             return *std::move(resume);
         auto isDone = false;
         auto resume = std::optional<debug::Resume> {};
         while (!resume.has_value() && !isDone)
         {
-            auto const& frame = client.shown().front();
+            auto const& frame = driver.shown().front();
             auto const isInChanging = simpleName(frame.function) == "changing";
             auto const here = isInChanging ? marked.find(frame.position->line) : marked.end();
             // Up to a line that changes nothing, or, from the last one, until the function returned.
             isDone = isInChanging ? here == marked.end()
-                                  : std::ranges::none_of(client.shown(), [](LogicalFrame const& each) {
+                                  : std::ranges::none_of(driver.shown(), [](LogicalFrame const& each) {
                                         return simpleName(each.function) == "changing";
                                     });
             if (here != marked.end() && here != line)
@@ -509,12 +511,12 @@ TEST_CASE("LiveContainers.showWhatEveryLineOfTheLibraryLeaves")
             }
             else if (!isDone && memory.hasChanged(paused))
                 look(paused);
-            resume = isDone ? debug::Resume {} : client.step(debug::ResumeKind::StepIn);
+            resume = isDone ? debug::Resume {} : driver.step(debug::ResumeKind::StepIn);
         }
         return resume.value();
     };
     CHECK(live.run() == 63);
-    CHECK_FALSE(client.hasGivenUp());
+    CHECK_FALSE(driver.hasGivenUp());
     CHECK(functions.size() > 20);
     auto const expected = changes();
     REQUIRE(states.size() == expected.size());

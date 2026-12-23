@@ -36,21 +36,21 @@ namespace
       public:
         explicit Numbers(uint32_t seed): _seed { seed } {}
 
-        [[nodiscard]] std::expected<void, dwarf::ReadError> readMemory(uint64_t address,
-                                                                       std::span<std::byte> into) override
+        [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t address,
+                                                                std::span<std::byte> into) override
         {
             if (!isInside(address, into.size()))
-                return std::unexpected { dwarf::ReadError::OutsideMemory };
+                return std::unexpected { ReadError::OutsideMemory };
             for (auto& byte: into)
                 byte = static_cast<std::byte>(((address++ * 2'654'435'761U) + _seed) >> 13U);
             return {};
         }
 
-        [[nodiscard]] std::optional<dwarf::WasmBits> readWasm(dwarf::WasmSpace space, uint32_t index) override
+        [[nodiscard]] std::optional<WasmBits> readWasm(WasmSpace space, uint32_t index) override
         {
-            if (space == dwarf::WasmSpace::Operand || index > 40)
+            if (space == WasmSpace::Operand || index > 40)
                 return std::nullopt;
-            auto bits = dwarf::WasmBits { .size = static_cast<uint8_t>(index % 3 == 0 ? 8 : 4) };
+            auto bits = WasmBits { .size = static_cast<uint8_t>(index % 3 == 0 ? 8 : 4) };
             auto value = 0x1000U + (index * 0x40U) + (_seed & 0xfffU);
             for (auto& byte: std::span { bits.bytes }.first<4>())
                 byte = static_cast<std::byte>(std::exchange(value, value >> 8U));
@@ -64,9 +64,9 @@ namespace
                                                   : std::unexpected { WriteError::OutsideMemory };
         }
 
-        [[nodiscard]] std::expected<void, WriteError> writeWasm(dwarf::WasmSpace /*space*/,
+        [[nodiscard]] std::expected<void, WriteError> writeWasm(WasmSpace /*space*/,
                                                                 uint32_t /*index*/,
-                                                                dwarf::WasmBits const& /*value*/) override
+                                                                WasmBits const& /*value*/) override
         {
             return {};
         }
