@@ -9,12 +9,12 @@
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/Stepper.hpp>
 
-using isoline::debug::FrameEnd;
 using isoline::debug::OffsetRange;
-using isoline::debug::StepDecision;
-using isoline::debug::StepKind;
-using isoline::debug::Stepper;
-using isoline::debug::StepPoint;
+using isoline::debug::detail::FrameEnd;
+using isoline::debug::detail::StepDecision;
+using isoline::debug::detail::StepKind;
+using isoline::debug::detail::Stepper;
+using isoline::debug::detail::StepPoint;
 
 namespace
 {
