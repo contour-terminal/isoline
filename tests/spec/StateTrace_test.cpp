@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <functional>
+#include <optional>
+#include <ranges>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "Oracle.hpp"
+#include "ScriptRunner.hpp"
+#include "SpecEngine.hpp"
+#include "StateTrace.hpp"
+#include "WastReader.hpp"
+#include <isoline/Features.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/binary/Types.hpp>
+#include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/runtime/DebugCode.hpp>
+#include <isoline/runtime/DebugHook.hpp>
+#include <isoline/runtime/ExecutionEngine.hpp>
+#include <isoline/runtime/LinearMemory.hpp>
+#include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Value.hpp>
+#include <isoline/text/TextLimits.hpp>
+
+using isoline::binary::AbstractHeapType;
+using isoline::runtime::DebugPosition;
+using isoline::runtime::F32;
+using isoline::runtime::I32;
+using isoline::runtime::I64;
+using isoline::runtime::Ref;
+using isoline::runtime::RefKind;
+using isoline::runtime::Store;
+using isoline::runtime::V128;
+using isoline::runtime::Value;
+using isoline::spectest::compareStates;
+using isoline::spectest::IStopObserver;
+using isoline::spectest::readsFrame;
+using isoline::spectest::SpecEngine;
+using isoline::spectest::StateParts;
+using isoline::spectest::StateTrace;
+using isoline::spectest::StopsPerBlock;
+using isoline::spectest::TracedRun;
+using isoline::spectest::TraceFocus;
+using isoline::spectest::TraceOptions;
+using isoline::spectest::Verdict;
+
+namespace
+{
+
+/// A frame of a guest that never ran.
+struct FakeFrame
+{
+    DebugPosition position;
+    std::vector<Value> locals;
+    std::vector<Value> operands;
+};
+
+/// An invocation in a state a test makes up.
+class FakeInvocation final: public isoline::runtime::IDebuggedInvocation
+{
+  public:
+    /// @param frames Its frames, the newest first.
+    explicit FakeInvocation(std::vector<FakeFrame> frames): frames { std::move(frames) } {}
+
+    [[nodiscard]] uint32_t frameCount() const noexcept override
+    {
+        return static_cast<uint32_t>(frames.size());
+    }
+    [[nodiscard]] DebugPosition position(uint32_t frame) const override { return frames.at(frame).position; }
+    [[nodiscard]] std::optional<isoline::runtime::TagAddr> thrownTag() const override { return std::nullopt; }
+    void readLocals(uint32_t frame, std::vector<Value>& into) const override
+    {
+        into = frames.at(frame).locals;
+    }
+    [[nodiscard]] bool hasOperands(uint32_t frame) const override { return frame < frames.size(); }
+    void readOperands(uint32_t frame, std::vector<Value>& into) const override
+    {
+        into = frames.at(frame).operands;
+    }
+    void writeLocal(uint32_t frame, uint32_t local, Value const& value) override
+    {
+        frames.at(frame).locals.at(local) = value;
+    }
+
+    std::vector<FakeFrame> frames;
+};
+
+/// A store that holds nothing, for states without objects.
+struct EmptyStore
+{
+    isoline::runtime::HeapMemoryAllocator allocator;
+    Store store { isoline::runtime::StoreLimits {},
+                  isoline::runtime::StoreServices { .allocator = allocator } };
+};
+
+/// Two frames with a value of each number type.
+[[nodiscard]] std::vector<FakeFrame> twoFrames()
+{
+    return { FakeFrame { .position = { .instance = 0, .codeIndex = 1, .instruction = 2 },
+                         .locals = { I32 { 7 }, F32 { 0x7FC0'0000 } },
+                         .operands = { I64 { 9 } } },
+             FakeFrame { .position = { .instance = 0, .codeIndex = 0, .instruction = 5 },
+                         .locals = { V128 { .lanes = { 1, 2 } } },
+                         .operands = {} } };
+}
+
+/// The digest of one state.
+[[nodiscard]] uint64_t digestOf(std::vector<FakeFrame> frames,
+                                uint32_t depth = 2,
+                                StateParts parts = StateParts::Values)
+{
+    auto empty = EmptyStore {};
+    auto trace = StateTrace { TraceOptions { .parts = parts } };
+    trace.stopped(empty.store, FakeInvocation { std::move(frames) }, depth);
+    return trace.blocks().front();
+}
+
+/// The digest of a state whose one local is @p reference.
+[[nodiscard]] uint64_t digestOfReference(Ref const& reference)
+{
+    return digestOf({ FakeFrame { .position = {}, .locals = { reference }, .operands = {} } }, 1);
+}
+
+/// A guest of @p stops stops whose one local counts them, but for what @p change makes of its state at each.
+[[nodiscard]] TracedRun counting(uint64_t stops, std::function<void(uint64_t, FakeFrame&)> change = {})
+{
+    return [stops, change = std::move(change)](IStopObserver& observer) {
+        auto empty = EmptyStore {};
+        auto invocation = FakeInvocation { { FakeFrame {} } };
+        for (auto const stop: std::views::iota(uint64_t { 0 }, stops))
+        {
+            auto& frame = invocation.frames.front();
+            frame = FakeFrame { .position = { .instance = 0, .codeIndex = 3, .instruction = 4 },
+                                .locals = { I64 { stop } },
+                                .operands = { I32 { 0xAB } } };
+            if (change)
+                change(stop, frame);
+            observer.stopped(empty.store, invocation, 1);
+        }
+    };
+}
+
+/// Runs @p script on @p engine, every command passing (REQUIRE), told to @p stops.
+void runScript(std::string_view script, SpecEngine const& engine, IStopObserver& stops)
+{
+    auto const commands = isoline::spectest::parseWast(script, isoline::text::TextLimits {});
+    REQUIRE(commands.has_value());
+    auto oracle = isoline::spectest::Oracle {};
+    oracle.commands = commands->size();
+    auto output = std::ostringstream {};
+    auto observer = isoline::spectest::NoAgentObserver {};
+    auto const runner = isoline::spectest::ScriptRunner {
+        isoline::spectest::ScriptOptions {
+            .features = isoline::FeatureSet::all(), .engine = engine, .stops = &stops },
+        output,
+        observer
+    };
+    auto const verdicts = runner.run(*commands, oracle, "script.wast");
+    INFO(output.str());
+    REQUIRE(std::ranges::all_of(verdicts, [](Verdict verdict) { return verdict == Verdict::Passed; }));
+}
+
+/// A guest with every kind of control flow a stop's order can go wrong in, traps, exceptions, a start
+/// function, a host function and references, objects among them.
+constexpr auto Script = std::string_view { R"((module
+  (import "spectest" "print_i32" (func $print (param i32)))
+  (type $pair (struct (field (mut i32)) (field (ref null eq))))
+  (type $list (array (mut i32)))
+  (tag $e (param i32))
+  (global $started (mut i32) (i32.const 0))
+  (func $start (global.set $started (i32.const 1)))
+  (start $start)
+  (func $fac (export "fac") (param i64) (result i64)
+    (if (result i64) (i64.eqz (local.get 0))
+      (then (i64.const 1))
+      (else (i64.mul (local.get 0) (call $fac (i64.sub (local.get 0) (i64.const 1)))))))
+  (func (export "loop") (param i32) (result i32) (local $sum i32)
+    (block $out
+      (loop $again
+        (br_if $out (i32.eqz (local.get 0)))
+        (local.set $sum (i32.add (local.get $sum) (local.get 0)))
+        (local.set 0 (i32.sub (local.get 0) (i32.const 1)))
+        (br $again)))
+    (call $print (local.get $sum))
+    (local.get $sum))
+  (func $throws (param i32) (throw $e (local.get 0)))
+  (func (export "catch") (param i32) (result i32)
+    (i32.add (i32.const 100)
+      (block $h (result i32)
+        (try_table (catch $e $h) (call $throws (local.get 0)))
+        (i32.const 0))))
+  (func (export "catch_ref") (param i32) (result i32) (local $x exnref)
+    (block $h (result i32 exnref)
+      (try_table (catch_ref $e $h) (call $throws (local.get 0)))
+      (unreachable))
+    (local.set $x))
+  (func $tail (export "tail") (param i32) (result i32)
+    (if (result i32) (local.get 0)
+      (then (return_call $tail (i32.sub (local.get 0) (i32.const 1))))
+      (else (i32.const 42))))
+  (func (export "objects") (param i32) (result i32) (local $p (ref null $pair)) (local $l (ref null $list))
+    (local.set $l (array.new $list (i32.const 5) (local.get 0)))
+    (local.set $p (struct.new $pair (i32.const 7) (ref.i31 (i32.const 3))))
+    (drop (struct.new $pair (i32.const 8) (local.get $p)))
+    (i32.add (struct.get $pair 0 (local.get $p)) (array.len (local.get $l))))
+  (func (export "trap") (param i32) (result i32) (i32.div_u (i32.const 1) (local.get 0)))
+)
+(assert_return (invoke "fac" (i64.const 5)) (i64.const 120))
+(assert_return (invoke "loop" (i32.const 4)) (i32.const 10))
+(assert_return (invoke "catch" (i32.const 5)) (i32.const 105))
+(assert_return (invoke "catch_ref" (i32.const 6)) (i32.const 6))
+(assert_return (invoke "tail" (i32.const 3)) (i32.const 42))
+(assert_return (invoke "objects" (i32.const 4)) (i32.const 11))
+(assert_trap (invoke "trap" (i32.const 0)) "integer divide by zero")
+)" };
+
+/// The reference interpreter with the collector @p collector.
+[[nodiscard]] SpecEngine referenceWith(std::string_view collector)
+{
+    return SpecEngine { .collector = isoline::spectest::collectorNamed(collector)->factory };
+}
+
+} // namespace
+
+TEST_CASE("StateTrace.tellsStatesApart")
+{
+    auto const digest = digestOf(twoFrames());
+    CHECK(digestOf(twoFrames()) == digest);
+
+    auto const differs = [&](auto const& change) {
+        auto frames = twoFrames();
+        change(frames);
+        return digestOf(std::move(frames)) != digest;
+    };
+    CHECK(differs([](auto& frames) { frames[0].locals[0] = I32 { 8 }; }));
+    CHECK(differs([](auto& frames) { frames[0].locals[0] = I64 { 7 }; }));
+    CHECK(differs([](auto& frames) { frames[0].locals[1] = F32 { 0x7FC0'0001 }; }));
+    CHECK(differs([](auto& frames) { frames[1].locals[0] = V128 { .lanes = { 1, 3 } }; }));
+    CHECK(differs([](auto& frames) { std::swap(frames[0].locals[0], frames[0].locals[1]); }));
+    CHECK(differs([](auto& frames) { frames[0].operands[0] = I64 { 10 }; }));
+    CHECK(differs([](auto& frames) { frames[0].operands.clear(); }));
+    CHECK(differs([](auto& frames) { frames[1].operands.push_back(I32 { 0 }); }));
+    // The last local become the first operand.
+    CHECK(differs([](auto& frames) {
+        frames[0].operands.insert(frames[0].operands.begin(), frames[0].locals.back());
+        frames[0].locals.pop_back();
+    }));
+    CHECK(differs([](auto& frames) { ++frames[0].position.instruction; }));
+    CHECK(differs([](auto& frames) { ++frames[1].position.codeIndex; }));
+    CHECK(differs([](auto& frames) { ++frames[1].position.instance; }));
+    CHECK(differs([](auto& frames) { frames.pop_back(); }));
+    CHECK(digestOf(twoFrames(), 3) != digest);
+}
+
+TEST_CASE("StateTrace.readsPositionsAloneWhereAsked")
+{
+    auto changed = twoFrames();
+    changed[0].locals[0] = I32 { 8 };
+    CHECK(digestOf(changed, 2, StateParts::Positions) == digestOf(twoFrames(), 2, StateParts::Positions));
+    ++changed[1].position.instruction;
+    CHECK(digestOf(changed, 2, StateParts::Positions) != digestOf(twoFrames(), 2, StateParts::Positions));
+}
+
+TEST_CASE("StateTrace.tellsReferencesApart")
+{
+    auto const reference = [](RefKind kind, AbstractHeapType heap, uint32_t address) {
+        return digestOfReference(Ref { .kind = kind, .heap = { .kind = heap }, .address = address });
+    };
+    auto const digests = std::vector {
+        reference(RefKind::Null, AbstractHeapType::NoFunc, 0),
+        reference(RefKind::Null, AbstractHeapType::None, 0),
+        reference(RefKind::Null, AbstractHeapType::NoExtern, 0),
+        reference(RefKind::Func, AbstractHeapType::Func, 0),
+        reference(RefKind::Func, AbstractHeapType::Func, 1),
+        reference(RefKind::Extern, AbstractHeapType::Extern, 1),
+        reference(RefKind::Extern, AbstractHeapType::Any, 1),
+        reference(RefKind::I31, AbstractHeapType::Any, 1),
+        reference(RefKind::I31, AbstractHeapType::Any, 2),
+        // Neither is one of the store's, which a digest says rather than ending the process.
+        reference(RefKind::Exn, AbstractHeapType::Exn, 1),
+        reference(RefKind::Struct, AbstractHeapType::Any, 8),
+    };
+    for (auto const index: std::views::iota(std::size_t { 0 }, digests.size()))
+        CHECK(std::ranges::count(digests, digests[index]) == 1);
+}
+
+TEST_CASE("StateTrace.readsAnObjectByItsTypeNotItsPlace")
+{
+    // The stress collector moves every object at every safepoint, so its places are others.
+    auto copying = StateTrace { TraceOptions {}, TraceFocus { .block = 0 } };
+    runScript(Script, referenceWith("copying"), copying);
+    auto stress = StateTrace { TraceOptions {}, TraceFocus { .block = 0 } };
+    runScript(Script, referenceWith("stress"), stress);
+    CHECK(copying.stops() > 100);
+    CHECK(std::ranges::equal(copying.digests(), stress.digests()));
+}
+
+TEST_CASE("StateTrace.tellsWhatObjectsAndExceptionsAre")
+{
+    // The digest of the state before a nop, where one local holds what @p make makes and nothing else
+    // differs.
+    auto const digestWith = [](std::string_view type, std::string_view make) {
+        auto const script = std::format(R"((module
+            (type $short (array i16)) (type $byte (array i8)) (type $one (struct (field i32))) (type $none (struct))
+            (tag $a) (tag $b)
+            (func (export "f") (local $x {}) (local.set $x {}) (nop)))
+            (assert_return (invoke "f")))",
+                                        type,
+                                        make);
+        auto trace = StateTrace { TraceOptions {}, TraceFocus { .block = 0 } };
+        runScript(script, referenceWith("copying"), trace);
+        auto const digests = trace.digests();
+        REQUIRE(digests.size() >= 2);
+        return digests[digests.size() - 2];
+    };
+    constexpr auto Object = std::string_view { "anyref" };
+    auto const four = digestWith(Object, "(array.new_default $byte (i32.const 4))");
+    CHECK(digestWith(Object, "(array.new_default $byte (i32.const 4))") == four);
+    CHECK(digestWith(Object, "(array.new_default $byte (i32.const 5))") != four);
+    CHECK(digestWith(Object, "(array.new_default $short (i32.const 4))") != four);
+    CHECK(digestWith(Object, "(struct.new_default $one)")
+          != digestWith(Object, "(struct.new_default $none)"));
+    auto const thrown = [&](std::string_view tag) {
+        return digestWith("exnref",
+                          std::format("(block $h (result exnref) (try_table (catch_all_ref $h) (throw {}))"
+                                      " (unreachable))",
+                                      tag));
+    };
+    CHECK(thrown("$a") == thrown("$a"));
+    CHECK(thrown("$a") != thrown("$b"));
+}
+
+TEST_CASE("StateTrace.reportsTheFirstDifference")
+{
+    // Far into the second block, and wrong again later.
+    constexpr auto Wrong = StopsPerBlock + 77;
+    auto const compared = compareStates(counting(3 * StopsPerBlock),
+                                        counting(3 * StopsPerBlock,
+                                                 [](uint64_t stop, FakeFrame& frame) {
+                                                     if (stop == Wrong || stop == Wrong + 5000)
+                                                         frame.operands[0] = I32 { 0xCD };
+                                                 }),
+                                        TraceOptions {});
+    REQUIRE_FALSE(compared.has_value());
+    CHECK(compared.error().stop == Wrong);
+    CHECK(compared.error().expected
+          == "depth 1\n"
+             "  frame 0: instance 0, function 3 of its code, instruction 4 (no such instance)\n"
+             "    locals: i64:0x104d\n"
+             "    operands: i32:0xab\n");
+    CHECK(compared.error().actual
+          == "depth 1\n"
+             "  frame 0: instance 0, function 3 of its code, instruction 4 (no such instance)\n"
+             "    locals: i64:0x104d\n"
+             "    operands: i32:0xcd\n");
+}
+
+TEST_CASE("StateTrace.countsWhatItCompared")
+{
+    CHECK(compareStates(counting(10'000), counting(10'000), TraceOptions {}) == 10'000);
+    CHECK(compareStates(counting(0), counting(0), TraceOptions {}) == 0);
+    // Stops 0, 64, ... 9984.
+    CHECK(compareStates(counting(10'000), counting(10'000), TraceOptions { .sample = 64 }) == 157);
+}
+
+TEST_CASE("StateTrace.reportsAGuestThatEndsEarlier")
+{
+    // Within a block, at a block's end, and by stops a sample leaves out.
+    for (auto const [left, right, sample, stop]: { std::tuple { 100U, 90U, 1U, 90U },
+                                                   std::tuple { 4097U, 4096U, 1U, 4096U },
+                                                   std::tuple { 0U, 1U, 1U, 0U },
+                                                   std::tuple { 100U, 99U, 64U, 99U } })
+    {
+        CAPTURE(left, right, sample);
+        auto const compared =
+            compareStates(counting(left), counting(right), TraceOptions { .sample = sample });
+        REQUIRE_FALSE(compared.has_value());
+        CHECK(compared.error().stop == stop);
+        CHECK((left < right ? compared.error().expected : compared.error().actual).contains("ended"));
+    }
+}
+
+TEST_CASE("StateTrace.reportsADifferenceThatDoesNotOccurAgain")
+{
+    // A run that is not the same each time is a difference still.
+    auto runs = 0;
+    auto const compared = compareStates(counting(10),
+                                        counting(10,
+                                                 [&](uint64_t stop, FakeFrame& frame) {
+                                                     if (stop == 5 && ++runs == 1)
+                                                         frame.locals.clear();
+                                                 }),
+                                        TraceOptions {});
+    REQUIRE_FALSE(compared.has_value());
+    CHECK(compared.error().stop == 0);
+    CHECK(compared.error().expected.contains("not again"));
+}
+
+TEST_CASE("StateTrace.readsTheInvocationsBelow")
+{
+    auto empty = EmptyStore {};
+    auto const digestOver = [&](std::vector<FakeFrame> outerFrames) {
+        auto trace = StateTrace { TraceOptions {}, TraceFocus { .block = 0 } };
+        auto const outer = FakeInvocation { std::move(outerFrames) };
+        trace.stopped(empty.store, outer, 2);
+        {
+            // An invocation that ended is not read again.
+            auto const ended = FakeInvocation { twoFrames() };
+            trace.stopped(empty.store, ended, 4);
+        }
+        auto const nested = FakeInvocation { { FakeFrame {} } };
+        trace.stopped(empty.store, nested, 3);
+        return trace.digests().back();
+    };
+    auto changed = twoFrames();
+    changed[1].locals[0] = V128 {};
+    CHECK(digestOver(twoFrames()) == digestOver(twoFrames()));
+    CHECK(digestOver(twoFrames()) != digestOver(changed));
+}
+
+TEST_CASE("StateTrace.readsEveryFrameOfADeepStackInTurn")
+{
+    for (auto const count:
+         { std::size_t { 1 }, std::size_t { 32 }, std::size_t { 33 }, std::size_t { 1000 } })
+    {
+        CAPTURE(count);
+        auto seen = std::vector<std::size_t>(count);
+        auto most = std::ptrdiff_t { 0 };
+        for (auto const ordinal: std::views::iota(uint64_t { 0 }, uint64_t { 200 }))
+        {
+            auto const reads = [&](std::size_t frame) {
+                return readsFrame(frame, count, ordinal);
+            };
+            auto const frames = std::views::iota(std::size_t { 0 }, count);
+            most = std::max(most, static_cast<std::ptrdiff_t>(std::ranges::count_if(frames, reads)));
+            CHECK(reads(0));
+            CHECK(reads(count - 1));
+            for (auto const frame: frames | std::views::filter(reads))
+                ++seen[frame];
+        }
+        CHECK(most <= 32);
+        CHECK(std::ranges::min(seen) > 0);
+    }
+}
+
+TEST_CASE("StateTrace.debugCodeStopsWhereTheReferenceDoes")
+{
+    for (auto const dispatch: isoline::interpreter::availableDispatches())
+    {
+        CAPTURE(static_cast<int>(dispatch));
+        auto const debug =
+            SpecEngine { .row = isoline::api::engines::rowOf(isoline::runtime::ExecutionEngine::Interpreter),
+                         .dispatch = dispatch,
+                         .debugCode = isoline::runtime::DebugCode::Emitted };
+        auto const compared =
+            compareStates([](IStopObserver& stops) { runScript(Script, SpecEngine {}, stops); },
+                          [&](IStopObserver& stops) { runScript(Script, debug, stops); },
+                          TraceOptions { .parts = StateParts::Positions });
+        if (!compared)
+            FAIL("stop " << compared.error().stop << "\n"
+                         << compared.error().expected << compared.error().actual);
+        CHECK(*compared > 100);
+    }
+}

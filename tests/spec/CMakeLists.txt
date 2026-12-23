@@ -5,7 +5,7 @@
 # import is committed, so running it needs neither the network nor wasm-tools.
 
 add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp Hex.cpp Oracle.cpp ScriptRunner.cpp SpecCheck.cpp
-            SpecEngine.cpp WastReader.cpp)
+            SpecEngine.cpp StateTrace.cpp WastReader.cpp)
 # The stress collector, which the reference-stress runs name (SpecEngine's CollectorNames): a test-only collector,
 # compiled into the unit tests too (src/isoline/CMakeLists.txt).
 target_sources(isoline_spectest PRIVATE
@@ -46,6 +46,7 @@ add_executable(isoline_spectest_test
                SpecEngine_test.cpp
                SpecFeatures_test.cpp
                SpecSimdProbe_test.cpp
+               StateTrace_test.cpp
                WastReader_test.cpp
                # Spec.simdUnderAMaskedProbe compiles x86-64 code through the compiled-code harness's seam.
                "${PROJECT_SOURCE_DIR}/src/isoline/execution/testing/CompileOne.cpp")
@@ -445,3 +446,30 @@ if(specHostRunsCompiledCode)
     set_tests_properties(spec.write-objects.bad-directory PROPERTIES
                          LABELS "spec;object" PASS_REGULAR_EXPRESSION "cannot create .*CMakeLists.txt/objects")
 endif()
+
+# --debug compare: the runner compares debug code's state before every instruction with the reference interpreter's
+# (StateTrace). Its count line says how many states it compared, so that a run that compared none shows. A script that
+# starts threads is skipped, and the options that make no sense are refused.
+set(specDebugCompare --engine interpreter --debug-code emitted --debug compare)
+add_test(NAME spec.debug.compares
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/fac" 0 --features "${specFeatures_wasm3}"
+                 ${specDebugCompare})
+set_tests_properties(spec.debug.compares PROPERTIES
+                     PASS_REGULAR_EXPRESSION "debug: [1-9][0-9]+ states compared, none differs"
+                     FAIL_REGULAR_EXPRESSION "failed [1-9]")
+add_test(NAME spec.debug.skips-threads
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/threads/core/threads/LB" 0
+                 --features "${specFeatures_threads}" ${specDebugCompare})
+set_tests_properties(spec.debug.skips-threads PROPERTIES
+                     PASS_REGULAR_EXPRESSION "skipped, no two engines interleave a script's threads alike")
+add_test(NAME spec.debug.needs-debug-code
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/fac" 0 --features "${specFeatures_wasm3}"
+                 --engine interpreter --debug compare)
+set_tests_properties(spec.debug.needs-debug-code PROPERTIES PASS_REGULAR_EXPRESSION "--debug needs --debug-code emitted")
+add_test(NAME spec.debug.sample-needs-debug
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/fac" 0 --features "${specFeatures_wasm3}"
+                 --debug-sample 2)
+set_tests_properties(spec.debug.sample-needs-debug PROPERTIES PASS_REGULAR_EXPRESSION "--debug-sample needs --debug")
+set_tests_properties(spec.debug.compares spec.debug.skips-threads spec.debug.needs-debug-code
+                     spec.debug.sample-needs-debug
+                     PROPERTIES LABELS "spec;interpreter" TIMEOUT ${isolineSpecTestTimeout})

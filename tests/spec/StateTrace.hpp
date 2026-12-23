@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+#include <isoline/runtime/DebugHook.hpp>
+#include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Value.hpp>
+
+// The comparison of two engines' states before every instruction: the main defence against a debugger that
+// shows a wrong value (issue #17). It knows no engine: it reads both through runtime::IDebuggedInvocation.
+
+namespace isoline::spectest
+{
+
+/// Told of every instruction a guest comes to, before it executes.
+class IStopObserver
+{
+  public:
+    virtual ~IStopObserver() = default;
+
+    /// @p invocation is about to execute the instruction its newest frame stands at.
+    /// @param store The guest's store, in which no collection is paused; it may be read, not changed.
+    /// @param invocation The invocation.
+    /// @param depth The guest's frames, over every invocation in progress.
+    virtual void stopped(runtime::Store& store,
+                         runtime::IDebuggedInvocation const& invocation,
+                         uint32_t depth) = 0;
+};
+
+/// What of a state a trace reads.
+enum class StateParts : uint8_t
+{
+    Positions, ///< The depth, and where every frame stands.
+    Values,    ///< Every local and operand of the frames besides.
+};
+
+/// How two traces are compared.
+struct TraceOptions
+{
+    StateParts parts = StateParts::Values; ///< What of each state is compared.
+    uint32_t sample = 1; ///< Every how many stops one is compared, the first included; not 0.
+};
+
+/// A stack no deeper than this is read whole at every stop.
+inline constexpr auto WholeStackFrames = std::size_t { 32 };
+/// Of a deeper stack, how many of the newest frames are read at every stop.
+inline constexpr auto NewestFramesRead = std::size_t { 16 };
+/// Of a deeper stack, how many of the oldest frames are read at every stop.
+inline constexpr auto OldestFramesRead = std::size_t { 8 };
+/// Of a deeper stack, how many of the frames between are read, others at each stop.
+inline constexpr auto MovingFramesRead = std::size_t { 8 };
+
+/// Whether a trace reads frame @p frame at the @p ordinal-th stop it reads. Every frame of a stack of
+/// WholeStackFrames. Of a deeper one the newest, the oldest, and a window that moves on by its size from stop
+/// to stop and so passes over every other: a guest that recurses to the depth limit would otherwise take time
+/// in the square of its depth. It depends on the stop and the stack's size alone, so two engines in the same
+/// state read the same frames.
+/// @param frame The frame, counted from the newest, below @p count.
+/// @param count How many frames the stack has.
+/// @param ordinal Which stop, counting those read.
+/// @return Whether it is read.
+[[nodiscard]] constexpr bool readsFrame(std::size_t frame, std::size_t count, uint64_t ordinal) noexcept
+{
+    if (count <= WholeStackFrames || frame < NewestFramesRead || frame >= count - OldestFramesRead)
+        return true;
+    auto const between = count - NewestFramesRead - OldestFramesRead;
+    auto const start = static_cast<std::size_t>((ordinal * MovingFramesRead) % between);
+    return (frame - NewestFramesRead + between - start) % between < MovingFramesRead;
+}
+
+/// The stops whose digests a trace folds into one, so that the trace of a guest that runs for long stays
+/// small.
+inline constexpr auto StopsPerBlock = uint64_t { 4096 };
+
+/// What a trace keeps beside its blocks' digests, to find a difference those show.
+struct TraceFocus
+{
+    std::optional<uint64_t> block {}; ///< The block whose stops' digests are kept one by one.
+    std::optional<uint64_t> stop {};  ///< The stop, counting those read, whose state is kept as text.
+};
+
+/// The states a guest passes through, as digests: one of 64 bits per stop it reads, folded into one per
+/// StopsPerBlock of them.
+///
+/// A digest covers the depth, and of every frame it reads (readsFrame()), those of the invocations in
+/// progress below included, where it stands, its locals and its operands. A number and a vector go in by
+/// their bits, NaNs included, as in the deterministic lane of the differential comparison
+/// (tests/differential, LaneRules): the other lane tolerates the bits of a NaN because compiled code leaves
+/// them as the CPU made them, while both interpreters compute with numerics' kernels. A reference goes in by
+/// its kind and its heap, and by what it refers to: an i31's payload, a function's or a host object's
+/// address, an exception's tag, an object's TypeId and an array's length. Never by its place in the heap or
+/// among the exceptions, which are the collector's to choose.
+class StateTrace final: public IStopObserver
+{
+  public:
+    /// @param options What it reads, and at which stops.
+    /// @param focus What it keeps beside the blocks' digests.
+    explicit StateTrace(TraceOptions const& options, TraceFocus const& focus = {});
+
+    void stopped(runtime::Store& store,
+                 runtime::IDebuggedInvocation const& invocation,
+                 uint32_t depth) override;
+
+    /// How many stops it was told of.
+    [[nodiscard]] uint64_t stops() const noexcept { return _stops; }
+
+    /// How many of them it read.
+    [[nodiscard]] uint64_t read() const noexcept { return _read; }
+
+    /// Each block's digest, the last one's of the stops it has so far.
+    [[nodiscard]] std::span<uint64_t const> blocks() const noexcept { return _blocks; }
+
+    /// The digests of the stops of TraceFocus::block.
+    [[nodiscard]] std::span<uint64_t const> digests() const noexcept { return _digests; }
+
+    /// The state at TraceFocus::stop; empty where the guest ended before it.
+    [[nodiscard]] std::string const& text() const noexcept { return _text; }
+
+  private:
+    /// An invocation in progress: the frames of those below it are the guest's oldest.
+    struct Running
+    {
+        runtime::IDebuggedInvocation const* invocation = nullptr; ///< The invocation.
+        uint32_t below = 0;                                       ///< The frames below its own.
+    };
+
+    /// One frame of one invocation.
+    struct FrameOf
+    {
+        runtime::IDebuggedInvocation const* invocation = nullptr; ///< The invocation.
+        uint32_t frame = 0;                                       ///< The frame, counted from its newest.
+    };
+
+    /// Notes that @p invocation runs above @p below frames, and that every one noted at or above them ended.
+    void note(runtime::IDebuggedInvocation const& invocation, uint32_t below);
+
+    /// The guest's frames that are read at this stop, the newest first, by place in the whole stack.
+    template <typename Visit>
+    void forEachFrameRead(Visit const& visit) const;
+
+    /// The digest of the guest's state.
+    [[nodiscard]] uint64_t digestOf(runtime::Store& store, uint32_t depth);
+
+    /// The guest's state as text.
+    [[nodiscard]] std::string textOf(runtime::Store& store, uint32_t depth);
+
+    TraceOptions _options;
+    TraceFocus _focus;
+    uint64_t _stops = 0;
+    uint64_t _read = 0;
+    std::vector<Running> _running;       ///< The invocations in progress, the oldest first.
+    std::vector<uint64_t> _blocks;       ///< See blocks().
+    std::vector<uint64_t> _digests;      ///< See digests().
+    std::string _text;                   ///< See text().
+    std::vector<runtime::Value> _values; ///< What a frame's values are read into, kept for its capacity.
+};
+
+/// The first stop at which two traces differ.
+struct TraceDifference
+{
+    uint64_t stop = 0;    ///< The stop, from 0, counting every one.
+    std::string expected; ///< The expected state there, or that the guest had ended.
+    std::string actual;   ///< The other state there, or that the guest had ended.
+};
+
+/// Runs a guest, telling the observer of every stop. Each run takes the guest through the same states.
+using TracedRun = std::function<void(IStopObserver& stops)>;
+
+/// Compares the states two engines take a guest through. It runs each once; where they differ, once more to
+/// find the stop, and a third time to read the states there.
+/// @param expected Runs the guest on the engine that is right by definition.
+/// @param actual Runs it on the other.
+/// @param options What is compared.
+/// @return How many states were compared, all of them equal and as many on both; or the first that differ.
+[[nodiscard]] std::expected<uint64_t, TraceDifference> compareStates(TracedRun const& expected,
+                                                                     TracedRun const& actual,
+                                                                     TraceOptions const& options);
+
+} // namespace isoline::spectest

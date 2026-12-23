@@ -20,6 +20,7 @@
 #include "Script.hpp"
 #include "SpecCheck.hpp"
 #include "SpecEngine.hpp"
+#include "StateTrace.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Module.hpp>
@@ -227,6 +228,10 @@ struct ScriptOptions
     /// Where the compiled engine's code comes from: null where the engine makes it itself, else the object
     /// route of a `--via-object` run, which outlives the run.
     IObjectRoute* objectRoute = nullptr;
+    /// Told of every instruction the script's own agent runs, on the reference interpreter or on the
+    /// interpreter's debug code (checked); null for nobody. The agents of its threads tell nobody: their
+    /// interleaving is no engine's to choose. It outlives the run.
+    IStopObserver* stops = nullptr;
     /// The process's fault handler, which guard-page code (SpecEngine::guardPages) needs: each agent's
     /// engine configuration names it, and each agent's thread is prepared for its faults. Null for explicit
     /// checks.
