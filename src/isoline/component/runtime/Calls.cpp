@@ -875,6 +875,9 @@ void detachCaller(ComponentStore& store, CancelHandle handle) noexcept
 ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> requestCancellation(ComponentStore& store,
                                                                              CancelHandle handle) noexcept
 {
+    // It runs the callee's thread or the host's code, neither of which a call at a debugger's stop may.
+    if (store.scheduler().isHeld()) [[unlikely]]
+        return std::unexpected { CallError { store.scheduler().refuseWait() } };
     if (auto const* const hostCall = std::get_if<HostCallId>(&handle.callee))
     {
         // Held here: the callback is host code, under which the call may end.

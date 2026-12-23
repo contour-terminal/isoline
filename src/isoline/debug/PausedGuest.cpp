@@ -9,6 +9,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -97,6 +98,15 @@ namespace
         if (!type)
             return std::unexpected { DebugError::NoSuchLocal };
         return binary::mapTypeIndex(*type, [&](uint32_t index) { return instance.types[index]; });
+    }
+
+    /// The error of a call refused for @p refusal before it began.
+    [[nodiscard]] GuestCallError refusedCall(CallRefusal refusal)
+    {
+        return GuestCallError { api::CallError { .detail =
+                                                     runtime::Trap { runtime::TrapCode::WaitNotAllowed },
+                                                 .refusedGrowth = {} },
+                                refusal };
     }
 } // namespace
 
@@ -334,11 +344,13 @@ std::expected<api::Tag, DebugError> PausedGuest::tag(uint32_t instance, uint32_t
     });
 }
 
-std::expected<void, api::CallError> PausedGuest::call(api::Function const& function,
+std::expected<void, GuestCallError> PausedGuest::call(api::Function const& function,
                                                       std::span<api::Value const> args,
                                                       std::span<api::Value> results,
                                                       StepBudget budget)
 {
+    if (std::this_thread::get_id() != _runsOn)
+        return std::unexpected { refusedCall(CallRefusal::OtherThread) };
     // Every loan ends first, also where no debug code is entered, which the debugger would be told of.
     ++*_period;
     _given.clear();
@@ -352,10 +364,18 @@ std::expected<void, api::CallError> PausedGuest::call(api::Function const& funct
                 _given.push_back(std::get<BorrowedException>(lent(value)));
     };
     if (outcome)
+    {
         lend(results);
-    else if (auto const* const thrown = std::get_if<api::UncaughtException>(&outcome.error().detail))
+        return {};
+    }
+    auto& detail = outcome.error().detail;
+    if (auto const* const thrown = std::get_if<api::UncaughtException>(&detail))
         lend(thrown->payload);
-    return outcome;
+    auto const* const trap = std::get_if<runtime::Trap>(&detail);
+    auto const refusal = trap != nullptr && trap->code == runtime::TrapCode::WaitNotAllowed
+                             ? CallRefusal::WouldWait
+                             : CallRefusal::None;
+    return std::unexpected { GuestCallError { std::move(outcome.error()), refusal } };
 }
 
 std::expected<BorrowedException, DebugError> PausedGuest::borrow(api::Ref const& given) const

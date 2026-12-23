@@ -29,6 +29,7 @@
 #include <isoline/component/api/testing/ApiFixtures.hpp>
 #include <isoline/component/api/testing/DebuggedComponent.hpp>
 #include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/wasi/Grants.hpp>
 #include <isoline/wasi/WasiContext.hpp>
@@ -47,6 +48,7 @@ namespace
     namespace api = component::api;
     using api::testing::DebuggedComponent;
     using api::testing::StopText;
+    using debug::Resume;
     using debug::ResumeKind;
     using Events = std::vector<std::string>;
 
@@ -188,6 +190,36 @@ TEST_CASE("ComponentDebug.aProgramThatWaitsGoesOnIntoABreakpoint", "[wasi][debug
     CHECK(pending->state() == api::PendingState::Returned);
     CHECK(command.fixture.standardOutput().text() == "sum 7\n");
     CHECK(command.guest.events == Events { "Breakpoint waited" });
+}
+
+TEST_CASE("ComponentDebug.aCallThatWouldSleepAtAStopIsRefused", "[wasi][debug]")
+{
+    auto command = Command { GENERATE(from_range(isoline::api::availableDispatches())) };
+    command.guest.breakAt(command.component, "twice");
+    auto refusals = std::vector<debug::CallRefusal> {};
+    command.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+        auto const& frame = paused.frames().front();
+        auto const usleep = paused.function(
+            frame.instance, DebuggedComponent::functionNamed(*paused.moduleOf(frame), "usleep"));
+        REQUIRE(usleep.has_value());
+        auto const arguments = std::vector<isoline::api::Value> { isoline::api::I32 { .bits = 1000 } };
+        auto results = std::vector<isoline::api::Value>(1);
+        auto const called = paused.call(*usleep, arguments, results, { .steps = 100'000 });
+        refusals.push_back(called ? debug::CallRefusal::None : called.error().refusal);
+        CHECK(command.store->trapMessage().empty());
+        return std::nullopt;
+    };
+    auto pending = command.start("sleep");
+    REQUIRE(pending.has_value());
+    CHECK_FALSE(command.drive().has_value());
+    // The program is as it was, and sleeps itself.
+    CHECK(refusals == std::vector { debug::CallRefusal::WouldWait, debug::CallRefusal::WouldWait });
+    CHECK(pending->state() == api::PendingState::Running);
+    CHECK(command.guest.events == Events { "Breakpoint twice", "Breakpoint twice" });
+    command.fixture.clock().advance(std::chrono::hours { 1 });
+    CHECK_FALSE(command.drive().has_value());
+    CHECK(pending->state() == api::PendingState::Returned);
+    CHECK(command.fixture.standardOutput().text() == "sum 7\n");
 }
 
 TEST_CASE("ComponentDebug.aProgramEndsWithoutAFalseStop", "[wasi][debug]")

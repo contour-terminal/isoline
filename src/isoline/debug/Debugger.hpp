@@ -99,10 +99,12 @@ class IDebugHandler
     ///
     /// The object handles and exceptions @p guest gave end as this returns (DebugValue).
     ///
-    /// In a component store, a call of the guest that waits for the host suspends this function with the
-    /// thread it runs on, to go on in a later turn of the store's loop. Until then the store's other threads
-    /// run, unreported. Where the store ends first, the call fails, and whatever this returns then, the guest
-    /// runs no more.
+    /// It runs on the stack of the thread that stopped (PausedGuest::thread()). In a core module's store that
+    /// is the calling thread's. In a component store it is as a rule a fiber's, whose room for host code is
+    /// component::ComponentLimits::fiberHostReserveBytes, 1 MiB unless set. At a breakpoint of a plain
+    /// program all but some 11 KB of it is left, but a guest that nests calls through the host deeply takes
+    /// nearly all, and past the end the process ends. So this neither recurses deeply nor keeps large arrays
+    /// there: a client that reads debug information does so on a thread of its own, for which this waits.
     ///
     /// It must not throw: an exception that leaves it terminates the process. It must not destroy the store
     /// or the debugger, and must not keep @p guest or anything it gave but copies.
@@ -113,12 +115,15 @@ class IDebugHandler
     /// @return How it goes on; at a StopReason::Trap, once the trap ended the call it arose in.
     [[nodiscard]] virtual Resume onStop(PausedGuest& guest) = 0;
 
-    /// A second thread of a component store runs guest code while the debugged one has guest code in
-    /// progress, and is not debugged: it stops nowhere, at no breakpoint, throw, trap or request (Debugger).
-    /// Told once for a store, as that thread enters the guest, on the thread that runs it, for the client to
-    /// tell its user. It must not throw, and must use neither the guest, the store nor the debugger. Does
-    /// nothing unless overridden.
-    virtual void onUndebuggedThread() {}
+    /// Guest code of a component store begins to run on another stack while the debugged thread has guest
+    /// code in progress, and is not debugged: it stops at no breakpoint, step or throw, but only at a trap
+    /// and at a pause asked for (StoppedThread::Another). It is a second thread's or a second call's, or a
+    /// function the host calls to hand over a result the first waits for, such as `cabi_realloc`.
+    ///
+    /// Told once for a store, as that code begins, on the thread that runs it, for the client to tell its
+    /// user. It must not throw, and must use neither the guest, the store nor the debugger. Does nothing
+    /// unless overridden.
+    virtual void onUndebuggedContext() {}
 };
 
 /// Whether an outermost call into the guest stops at its first instruction.
@@ -165,9 +170,11 @@ struct DebuggerOptions
 /// lives.
 ///
 /// The threads of a component store run on stacks of their own, and one at a time is debugged: the one whose
-/// guest code is in progress the longest, until its outermost call ended. Its frames, steps and termination
-/// are its alone. Another that runs guest code meanwhile stops nowhere, which the handler is told once
-/// (IDebugHandler::onUndebuggedThread()). A component of one thread is debugged whole.
+/// guest code is in progress the longest, until its outermost call ended. Another that runs guest code
+/// meanwhile stops for a trap and for a requested pause alone, with its own frames
+/// (PausedGuest::thread()), which the handler is told once (IDebugHandler::onUndebuggedContext()). A
+/// termination ends the thread that stopped, and the component store with it. A component of one thread is
+/// debugged whole.
 class Debugger
 {
   public:
@@ -207,10 +214,10 @@ class Debugger
     /// @return Nothing; NoSuchBreakpoint where it is not set.
     [[nodiscard]] std::expected<void, BreakpointError> clearBreakpoint(BreakpointId breakpoint) noexcept;
 
-    /// Asks the guest to pause before the next instruction it runs, from any thread. The next stop, for
-    /// whatever reason, answers every request made before it. Only where a stop for another reason than
-    /// StopReason::Pause is answered by ResumeKind::Proceed does the request go on, to be reported next; a
-    /// stop for StopReason::Pause answers it whatever the handler returns.
+    /// Asks the guest to pause before the next instruction it runs, whichever thread of it runs next, from
+    /// any thread. The next stop, for whatever reason, answers every request made before it. Only where a
+    /// stop for another reason than StopReason::Pause is answered by ResumeKind::Proceed does the request go
+    /// on, to be reported next; a stop for StopReason::Pause answers it whatever the handler returns.
     ///
     /// Without a guest running, the next call into it stops at once; while one is paused, it pauses again
     /// right after it goes on. It does not wait, and does not end a wait or a host function the guest is in.

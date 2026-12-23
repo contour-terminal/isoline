@@ -92,13 +92,15 @@ namespace
     [[nodiscard]] isoline::api::StoreOptions storeOptions(isoline::api::Engine const& engine,
                                                           ComponentLimits const& limits,
                                                           ComponentStoreConfig const& config,
-                                                          FiberWaitEnvironment& waits) noexcept
+                                                          FiberWaitEnvironment& waits,
+                                                          isoline::api::IDebuggerStops& stops) noexcept
     {
         auto store = engine.config().store;
         store.maxNestedInvocations = std::min(store.maxNestedInvocations, limits.maxNestedCalls);
         return isoline::api::StoreOptions { .limits = store,
                                             .observer = config.observer,
                                             .debugger = config.debugger,
+                                            .debuggerStops = &stops,
                                             .waitPolicy = isoline::api::WaitPolicy::Suspend,
                                             .waitEnvironment = &waits };
     }
@@ -981,7 +983,7 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
     _fiberWait { loopWaitOf(_futexWait, _slicedWait), _scheduler, _pendingTrap },
     _store { coreStoreOf(engine,
                          allocator,
-                         storeOptions(engine, _limits, config, _fiberWait),
+                         storeOptions(engine, _limits, config, _fiberWait, *this),
                          config,
                          isoline::api::ComponentRuntimeAccess::collectorKey()) },
     _resources { _limits },
@@ -1020,11 +1022,41 @@ ComponentStore::~ComponentStore()
 
 std::vector<GuestThread> ComponentStore::guestThreads() const
 {
-    if (_scheduler.innermostThread() != nullptr)
+    // A direct call on the host's stack has no thread's record (canonLiftDirect()).
+    if (_stop || _scheduler.innermostThread() != nullptr)
         return { GuestThread { .state = GuestThreadState::Running } };
     if (auto const oldest = _scheduler.oldestThread())
         return { GuestThread { .state = *oldest } };
     return {};
+}
+
+void ComponentStore::stopBegan() noexcept
+{
+    _stop = Stop { .trap = _pendingTrap.take(), .state = _state };
+    _scheduler.hold();
+}
+
+isoline::api::DebuggerCallEnd ComponentStore::callEnded(isoline::api::DebuggerCallOutcome outcome) noexcept
+{
+    ISOLINE_PRECONDITION(_stop.has_value());
+    std::ignore = _pendingTrap.take();
+    if (outcome == isoline::api::DebuggerCallOutcome::Failed)
+        _scheduler.unwindMadeSinceHold();
+    else
+        _scheduler.keepMadeSinceHold();
+    _state = _stop->state;
+    return _scheduler.takeRefusal() == WaitRefusal::Refused ? isoline::api::DebuggerCallEnd::WaitRefused
+                                                            : isoline::api::DebuggerCallEnd::Ended;
+}
+
+void ComponentStore::stopEnded() noexcept
+{
+    ISOLINE_PRECONDITION(_stop.has_value());
+    _scheduler.letGo();
+    std::ignore = _pendingTrap.take();
+    if (_stop->trap)
+        _pendingTrap.raise(*std::move(_stop->trap));
+    _stop.reset();
 }
 
 void ComponentStore::unwindIfLockedDown() noexcept

@@ -92,6 +92,8 @@ class DebuggedComponent final: public debug::IDebugHandler
     [[nodiscard]] debug::Resume onStop(debug::PausedGuest& guest) override
     {
         auto text = std::string { reasonName(guest.reason()) };
+        if (guest.thread() == debug::StoppedThread::Another)
+            text += " beside";
         for (auto const& frame: guest.frames())
         {
             auto const* const module = guest.moduleOf(frame);
@@ -110,7 +112,7 @@ class DebuggedComponent final: public debug::IDebugHandler
         return resume;
     }
 
-    void onUndebuggedThread() override { events.emplace_back("second thread"); }
+    void onUndebuggedContext() override { events.emplace_back("second thread"); }
 
     /// Loads @p bytes for the engine (REQUIRE: it loads).
     [[nodiscard]] Component load(std::span<std::byte const> bytes, ComponentConfig const& config) const
@@ -147,6 +149,23 @@ class DebuggedComponent final: public debug::IDebugHandler
             }
         }
         FAIL("no function " << name);
+    }
+
+    /// The index of the function @p name of @p module (REQUIRE: it has one).
+    [[nodiscard]] static uint32_t functionNamed(isoline::api::Module const& module, std::string_view name)
+    {
+        auto const map = debug::CodeMap::of(module);
+        REQUIRE(map.has_value());
+        for (auto const function: std::views::iota(uint32_t { 0 }))
+        {
+            auto const count = map->instructionCount(function);
+            if (!count && count.error().code == debug::BreakpointErrorCode::NoSuchFunction)
+                break;
+            if (functionName(module, function) == name)
+                return function;
+        }
+        FAIL("no function " << name);
+        return 0;
     }
 
     isoline::api::Engine engine;                    ///< The components' engine.

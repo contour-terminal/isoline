@@ -6,6 +6,7 @@
 #include <expected>
 #include <optional>
 #include <span>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -205,6 +206,33 @@ enum class DebugError : uint8_t
     NotOffered,
 };
 
+/// Which thread of the guest stopped (PausedGuest::thread()).
+enum class StoppedThread : uint8_t
+{
+    First, ///< The one that is debugged (Debugger): the only one, except in a component store.
+    /// Another one of a component store, which runs guest code beside the first. It stops for
+    /// StopReason::Pause and StopReason::Trap alone, and a step asked for there is ResumeKind::Continue.
+    Another,
+};
+
+/// Why a call of the paused guest was refused, beside what a call of any guest may end with.
+enum class CallRefusal : uint8_t
+{
+    None, ///< It was not.
+    /// It would have waited: for the host, for another thread of a component, or in an atomic wait that may
+    /// not park. It ended there. What it did until then stays done, a call of the host it began included,
+    /// whose result nobody gets.
+    WouldWait,
+    OtherThread, ///< It was not made on the thread that runs the guest: nothing was called.
+};
+
+/// How a call of the paused guest failed (PausedGuest::call()).
+struct GuestCallError: api::CallError
+{
+    /// Whether it was refused; its detail is then Trap{WaitNotAllowed}.
+    CallRefusal refusal = CallRefusal::None;
+};
+
 /// How long a call of the paused guest may run (PausedGuest::call()).
 struct StepBudget
 {
@@ -234,6 +262,10 @@ class PausedGuest
     /// @return The reason.
     [[nodiscard]] StopReason reason() const noexcept { return _cause.reason; }
 
+    /// Which thread of the guest stopped: frames() is that one's stack.
+    /// @return The first, except in a component store of several.
+    [[nodiscard]] StoppedThread thread() const noexcept { return _cause.thread; }
+
     /// The breakpoint it stopped at.
     /// @return For StopReason::Breakpoint, the one set first of those at the instruction, and the next each
     ///         time the handler answers by ResumeKind::Proceed; none for any other reason.
@@ -247,10 +279,11 @@ class PausedGuest
     /// @return For StopReason::Throw, the exception; none for any other reason.
     [[nodiscard]] std::optional<ThrownException> thrown() const noexcept { return _cause.thrown; }
 
-    /// The call stack, over every call into the guest in progress: a host function that called the guest
-    /// again is one host frame between its caller's frames and its callee's. The frame of a function that
-    /// tail-called is gone, also where it tail-called the host function. It is put together at the first
-    /// call, so a client that does not ask pays nothing for a deep stack; running out of memory terminates.
+    /// The call stack of the thread that stopped, over every call into the guest in progress on it: a host
+    /// function that called the guest again is one host frame between its caller's frames and its callee's.
+    /// The frame of a function that tail-called is gone, also where it tail-called the host function. It is
+    /// put together at the first call, so a client that does not ask pays nothing for a deep stack; running
+    /// out of memory terminates.
     ///
     /// The newest is a function of the guest, except at a StopReason::Trap whose call into the guest has no
     /// frame left, its last having made the tail call that trapped: the list then begins with the host frame
@@ -417,7 +450,11 @@ class PausedGuest
     /// - a number read before from a global, a table, a memory or an object, and any view of a memory's bytes
     ///   the store gave, is to be read again. Locals and operands are still what they were.
     ///
-    /// Only the thread that runs the guest may call it, within IDebugHandler::onStop().
+    /// Only the thread that runs the guest may call it, within IDebugHandler::onStop(); another is refused
+    /// (CallRefusal::OtherThread). A call may not wait (CallRefusal::WouldWait), as a function of a component
+    /// does that sleeps, reads or writes: the thread it would suspend is the one that is stopped, and the
+    /// store's other threads stay where they are. A trap of the component model ends the call alone, too: the
+    /// component store is afterwards no more locked down than before.
     ///
     /// An object among the results or in an uncaught exception's payload is a handle in the innermost
     /// api::RootScope, as DebugValue says: a client that evaluates much at one stop opens a scope around each
@@ -428,14 +465,15 @@ class PausedGuest
     /// @param args Its arguments, an object as its handle. An exception is refused.
     /// @param results Receives its results; one slot per result.
     /// @param budget How long it may run.
-    /// @return Nothing, or how it failed, as api::Store::call() says. api::UncaughtException has the tag and
+    /// @return Nothing, or how it failed, as api::Store::call() says, or that it was refused
+    ///         (GuestCallError::refusal). api::UncaughtException has the tag and
     ///         the payload of an exception nothing in the call caught. Trap{StepLimitExceeded} is the
     ///         budget's end, Trap{Interrupted} an interrupt, which ends the guest too, at its next poll. A
     ///         mismatch of MismatchKind::ForeignReference is an argument that is an exception or a released
     ///         handle. Trap{AllocationLimitExceeded} is also what a call gives that ran, with all it changed,
     ///         but whose results or payload hold more objects than there are handles left; those taken before
     ///         the last end with the innermost api::RootScope.
-    [[nodiscard]] std::expected<void, api::CallError> call(api::Function const& function,
+    [[nodiscard]] std::expected<void, GuestCallError> call(api::Function const& function,
                                                            std::span<api::Value const> args,
                                                            std::span<api::Value> results,
                                                            StepBudget budget);
@@ -478,9 +516,10 @@ class PausedGuest
     struct Cause
     {
         StopReason reason = StopReason::Breakpoint;
-        std::optional<BreakpointId> breakpoint {}; ///< breakpoint().
-        std::optional<runtime::Trap> trap {};      ///< trap().
-        std::optional<ThrownException> thrown {};  ///< thrown().
+        StoppedThread thread = StoppedThread::First; ///< thread().
+        std::optional<BreakpointId> breakpoint {};   ///< breakpoint().
+        std::optional<runtime::Trap> trap {};        ///< trap().
+        std::optional<ThrownException> thrown {};    ///< thrown().
     };
 
     /// A stopped guest.
@@ -499,7 +538,8 @@ class PausedGuest
         _invocations { invocations },
         _table { &table },
         _store { &store },
-        _period { &period }
+        _period { &period },
+        _runsOn { std::this_thread::get_id() }
     {
     }
 
@@ -540,6 +580,7 @@ class PausedGuest
     detail::BreakpointTable const* _table;
     api::Store* _store;
     uint64_t* _period;
+    std::thread::id _runsOn;                ///< The thread that runs the guest, which alone may call it.
     mutable std::vector<FrameInfo> _frames; ///< frames(), once asked for; empty before.
     std::vector<BorrowedException> _given;  ///< The exceptions the last call() gave.
 };
