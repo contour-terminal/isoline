@@ -808,6 +808,11 @@ namespace
             std::cout << std::format("{}: the state planted at stop {} was not found\n", location, *planted);
             return std::nullopt;
         }
+        if (compared->read == 0 && compared->stops != 0)
+        {
+            std::cout << std::format("{}: the sample read none of {} stops\n", location, compared->stops);
+            return std::nullopt;
+        }
         std::cout << std::format("debug: {} of {} states compared, {}, none differs{}\n",
                                  compared->read,
                                  compared->stops,
@@ -861,8 +866,11 @@ namespace
             if (counter.counts() != report.counts())
             {
                 auto const text = [](StopCounts const& counts) {
-                    return std::format(
-                        "{} stops, {} throws, {} traps", counts.instructions, counts.throws, counts.traps);
+                    return std::format("{} stops, {} entries, {} throws, {} traps",
+                                       counts.instructions,
+                                       counts.entries,
+                                       counts.throws,
+                                       counts.traps);
                 };
                 std::cout << std::format("{}: the debugger reports {}, but the engine has {}\n",
                                          location,
@@ -887,10 +895,16 @@ namespace
             std::cout << std::format("{}: under the debugger the verdicts differ\n", location);
             return std::nullopt;
         }
+        auto const stops = report.counts().instructions + report.counts().traps;
+        if (report.read() == 0 && stops != 0)
+        {
+            std::cout << std::format("{}: the sample read none of {} stops\n", location, stops);
+            return std::nullopt;
+        }
         std::cout << std::format(
             "debug: {} of {} stops read, {} of all at a trap, {} outcomes equal without a debugger{}\n",
             report.read(),
-            report.counts().instructions + report.counts().traps,
+            stops,
             report.counts().traps,
             alone.size(),
             describe(stepping.stops, report.bound()));
@@ -1127,13 +1141,14 @@ namespace
     /// A fault `--debug-plant` plants in a `--debug step` run.
     struct PlantedFaultName
     {
-        std::string_view name; ///< `lost`, `value` or `reason`.
+        std::string_view name; ///< `lost`, `entry`, `value` or `reason`.
         PlantedFault fault;    ///< The fault.
     };
 
     /// The faults, by name.
     constexpr auto PlantedFaults = std::to_array<PlantedFaultName>({
         { .name = "lost", .fault = PlantedFault::LostStop },
+        { .name = "entry", .fault = PlantedFault::LostEntry },
         { .name = "value", .fault = PlantedFault::WrongValue },
         { .name = "reason", .fault = PlantedFault::WrongReason },
     });
@@ -1235,7 +1250,7 @@ namespace
               options.steppingPlant = SteppingPlant { .fault = row->fault, .stop = *stop };
               return {};
           },
-          .usage = "<[lost:|value:|reason:]stop>" },
+          .usage = "<[lost:|entry:|value:|reason:]stop>" },
         { .flag = "--debug-sample",
           .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
               if (auto const row = std::ranges::find(StopChoices, value, &StopChoice::name);

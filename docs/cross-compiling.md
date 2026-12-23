@@ -175,7 +175,7 @@ has it.
 
 **Label filters.** A test preset excludes the labels `perf|differential`, and a `-LE` on the command line
 **replaces** that exclusion rather than adding to it: `ctest --preset clang-aarch64-cross -LE oracle` runs the
-corpus shards and the perf tests again. Repeated `-L` or `-LE` options are **AND-combined**: `-L unit -L lint`
+corpus shards, the perf tests and the nightly rows (`debug-nightly`) again. Repeated `-L` or `-LE` options are **AND-combined**: `-L unit -L lint`
 selects the tests carrying both labels, none, and `-LE perf -LE differential` excludes only the tests carrying
 both, none either. One regular expression per option says what is meant (`-LE 'perf|differential|oracle'`).
 So every gate names its labels explicitly, with `-L unit` for the unit suites (`-L lint` runs the script and
