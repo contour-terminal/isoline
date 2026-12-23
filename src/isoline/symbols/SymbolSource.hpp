@@ -358,7 +358,9 @@ class Value
     /// @return The children and why they end; none past the last one.
     [[nodiscard]] Children children(uint64_t first, uint32_t count) const;
 
-    /// Changes it in the guest.
+    /// Changes it in the guest, which reads the new value from then on. What it has read already stays as it
+    /// was: compilers count some of the instructions that load a line's variables for the line before, so at
+    /// a breakpoint the line itself may still go on with the old value.
     /// @param text The new value, as text() writes one: a number, `true`, `'x'`, an enumerator, `null`.
     /// @return Nothing; NotWritable or OutOfRange, and nothing was changed.
     [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) const
@@ -500,7 +502,9 @@ class ISymbolSource
 
     /// The groups of variables a frame has.
     /// @param frame The frame, as stack() gave it.
-    /// @return The scopes, in the order to show them; none for a frame without source.
+    /// @return The scopes, in the order to show them; none for a frame of which the source knows nothing. One
+    ///         that has no position may have some, as a function that the compiler made has the program's
+    ///         statics.
     [[nodiscard]] virtual std::vector<Scope> scopes(LogicalFrame const& frame) = 0;
 
     /// Some of the variables of a scope, page by page as Value::children(): a program may have thousands of
