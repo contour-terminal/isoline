@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <vector>
 
@@ -123,6 +124,10 @@ TEST_CASE("CodeMapping.findsTheFunctionOfAByte")
     CHECK(map.bodyOf(3)
           == std::unexpected { BreakpointError { .code = BreakpointErrorCode::NoSuchFunction } });
 
+    CHECK(map.codeOf(1).value().get().body.size() == 9);
+    CHECK(map.codeOf(0).error().code == BreakpointErrorCode::ImportedFunction);
+    CHECK(map.codeOf(3).error().code == BreakpointErrorCode::NoSuchFunction);
+
     auto const empty = mapOf(ModuleBuilder {});
     CHECK(empty.functionAt(0) == std::nullopt);
     CHECK(empty.functionAt(8) == std::nullopt);
@@ -145,6 +150,18 @@ TEST_CASE("CodeMapping.findsBodiesBehindSizesOfAnyLength")
             CHECK(map.functionAt(first - 2) == std::nullopt);
         }
     }
+}
+
+TEST_CASE("CodeMapping.findsBodiesBehindALongCountOfFunctions")
+{
+    // 128 functions, whose count takes two bytes.
+    auto builder = ModuleBuilder {}.type(FuncType {});
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 128))
+        builder.function(0, {}, {});
+    auto const map = mapOf(builder);
+    auto const first = map.locationOf(0, 0).value().offset;
+    CHECK(map.bodyOf(0) == OffsetRange { .begin = first - 1, .end = first + 1 });
+    CHECK(map.functionAt(first - 2) == std::nullopt);
 }
 
 TEST_CASE("CodeMapping.namesTheNextStop")
