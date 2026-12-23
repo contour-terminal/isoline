@@ -65,8 +65,8 @@ enum class OperatorMixing : uint8_t
 
 /// What an operator may work on, with or without parentheses, as far as the text tells.
 ///
-/// `!x` of an integer is `x == 0` in C and `~x` in Rust, so `flags & !MASK` means two things. The two agree
-/// on whether it is zero or not only for a bool.
+/// `!x` of an integer is `x == 0` in C and `~x` in Rust, so `flags & !MASK` means two things. Where
+/// its truth alone is asked for it means one: Rust takes nothing but a bool there.
 enum class OperatorOperands : uint8_t
 {
     Numbers, ///< No string and no `!x`.
@@ -168,6 +168,9 @@ inline constexpr auto RefusedOperators = std::to_array<RefusedRow>({
     { .text = "===", .code = ExpressionErrorCode::UnsupportedOperator, .hint = "write `==`" },
     { .text = "!==", .code = ExpressionErrorCode::UnsupportedOperator, .hint = "write `!=`" },
     { .text = "<=>", .code = ExpressionErrorCode::UnsupportedOperator },
+    { .text = "=>", .code = ExpressionErrorCode::UnsupportedOperator, .hint = "write `>=`" },
+    { .text = "=<", .code = ExpressionErrorCode::UnsupportedOperator, .hint = "write `<=`" },
+    { .text = "..", .code = ExpressionErrorCode::UnsupportedOperator, .hint = "there are no ranges" },
 });
 
 /// Infix operators that are refused where a value belongs.
@@ -180,6 +183,9 @@ inline constexpr auto RefusedPrefixes = std::to_array<RefusedRow>({
 inline constexpr auto RefusedWords = std::to_array<RefusedRow>({
     { .text = "sizeof", .code = ExpressionErrorCode::UnsupportedWord },
     { .text = "alignof", .code = ExpressionErrorCode::UnsupportedWord },
+    { .text = "if", .code = ExpressionErrorCode::UnsupportedWord, .hint = "write the condition alone" },
+    { .text = "while", .code = ExpressionErrorCode::UnsupportedWord, .hint = "write the condition alone" },
+    { .text = "return", .code = ExpressionErrorCode::UnsupportedWord, .hint = "write the value alone" },
     { .text = "static_cast", .code = ExpressionErrorCode::Cast },
     { .text = "reinterpret_cast", .code = ExpressionErrorCode::Cast },
     { .text = "const_cast", .code = ExpressionErrorCode::Cast },

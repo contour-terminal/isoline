@@ -93,6 +93,8 @@ class ExpressionTokens
     [[nodiscard]] Token tokenFrom(TokenKind kind, std::size_t begin) const noexcept;
 
     void skipBlanks() noexcept;
+    /// Refuses a character that cannot be seen, or that looks like a blank and is none.
+    [[nodiscard]] Result refuseInvisible() const;
     [[nodiscard]] Result readName();
     [[nodiscard]] Result readSymbol(Token const& previous);
     [[nodiscard]] Result readNumber();
