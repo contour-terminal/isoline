@@ -72,8 +72,8 @@ namespace
     {
       public:
         /// @param guest The guest.
-        /// @param planted What is to look wrong, for a test; nothing otherwise.
-        StopCheck(PausedGuest& guest, std::optional<PlantedFault> planted):
+        /// @param planted What is to look wrong, for a test; None otherwise.
+        StopCheck(PausedGuest& guest, PlantedFault planted):
             _guest { guest }, _runtime { api::testing::runtimeOf(guest.store()) }, _planted { planted }
         {
         }
@@ -299,7 +299,7 @@ namespace
 
         PausedGuest& _guest;
         runtime::Store& _runtime;
-        std::optional<PlantedFault> _planted;
+        PlantedFault _planted;
         std::vector<Value> _values; ///< What the engine shows.
         uint64_t _valuesRead = 0;
         std::optional<std::string> _wrong; ///< What is wrong first.
@@ -331,12 +331,12 @@ debug::Resume SteppingHandler::onStop(PausedGuest& guest)
     if (_atStop == AtStop::Collect && !store.isCollectionPaused())
         collectAtStop(store);
     auto const isTrap = guest.reason() == debug::StopReason::Trap;
-    auto const planted = !isTrap && _plant && _plant->stop == _counts.instructions
-                             ? std::optional { std::exchange(_plant, std::nullopt)->fault }
-                             : std::nullopt;
+    auto planted = PlantedFault::None;
+    if (!isTrap && _plant && _plant->stop == _counts.instructions)
+        planted = std::exchange(_plant, std::nullopt)->fault;
     if (planted == PlantedFault::LostStop)
         return { .kind = Onwards };
-    if ((_sampler.next(_valuesRead) || planted) && !_wrong)
+    if ((_sampler.next(_valuesRead) || planted != PlantedFault::None) && !_wrong)
     {
         // The engine's own values are read beside the guest's, so once no collection is paused.
         std::ignore = store.completePausedCollection(garbagecollection::PollMode::None);

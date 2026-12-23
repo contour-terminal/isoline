@@ -57,6 +57,7 @@ class StopCounter final: public IStopObserver
 /// What a test falsifies in what a SteppingHandler sees, to show that it is found.
 enum class PlantedFault : uint8_t
 {
+    None,        ///< Nothing.
     LostStop,    ///< The stop is not counted, as if the debugger had not reported it.
     LostEntry,   ///< The stop, an entry, is taken for a step.
     WrongValue,  ///< A value shown there is not the engine's.
