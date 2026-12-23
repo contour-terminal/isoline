@@ -298,8 +298,8 @@ therefore exceed `LoadLimits::maxCompileBytes` in its debug form alone, and is t
 `CompileLimitExceeded`.
 
 **The cost of a stop.** One nobody asked for takes 21 instructions under tail calls (Clang 22, x86-64), in a handler
-that holds tail calls alone and so needs no stack frame. Counted by callgrind on 2026-12-22 at `9d9262c96`, with a
-debugger attached that asks for nothing, over the 19 shootout guests at one iteration (`benchmark.py instructions
+that holds tail calls alone and so needs no stack frame. Counted by callgrind on 2026-12-23, with a
+debugger attached whose one breakpoint is in a function that never runs, over the 19 shootout guests at one iteration (`benchmark.py instructions
 --runners isoline-interpreter-debug,isoline-reference`; production code was counted apart, at one iteration too):
 
 | | Geometric mean | Worst guest |
@@ -313,7 +313,9 @@ debugger attached that asks for nothing, over the 19 shootout guests at one iter
 One that was asked for leaves the dispatch loop, as a host call does: it gives the step countdown back to the store,
 calls the debugger (`runtime::IDebugHook::onStop()`), completes a collection the client left paused, and reads the
 countdown, memory 0 and the heap again. While a step is in progress every stop goes that way, also those of a callee
-the step passes over, which the debugger tells by their depth.
+the step passes over, which the debugger tells by their depth. So stepping over a call costs 9.5 times what the call
+costs otherwise: a loop of nine stops a turn takes 2'917 instructions a turn, and 307 with no step in progress (counted
+the same way). A breakpoint after the call instead costs the 307.
 
 `runtime/DebugHook.hpp` is the one interface between the two sides. The interpreter knows no breakpoints and no steps,
 and the debugger (`src/isoline/debug/`) no slots and no lowered code.

@@ -347,9 +347,7 @@ RUNNERS = (
     Runner("isoline-reference", "isoline", "clang", ("--engine", "reference"), ("information",),
            INTERPRETER_FEATURES),
     # The interpreter's debug code under an attached debugger whose one breakpoint never hits: what debugging costs,
-    # over isoline-reference and the production row above. No bar reads it, and the instruction baseline has no count
-    # of it: `instructions --compare` without --runners reports each of its kernels as `None -> <count>`, as every
-    # row without a count, and exits 1.
+    # over isoline-reference and the production row above. No bar reads it; the instruction baseline holds its counts.
     Runner("isoline-interpreter-debug", "isoline", "clang",
            ("--engine", "interpreter", "--dispatch", "tailcall", "--debug"), ("information",), INTERPRETER_FEATURES),
     # The compiled engine, given the host CPU's features as an embedder would (isoline-benchmark probes them). It
