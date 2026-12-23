@@ -46,7 +46,7 @@ static c_test_bytes_t c_test_component_bytes(char const* name)
     FILE* file = NULL;
     long size = 0;
     snprintf(path, sizeof path, "%s/%s.wasm", ISOLINE_C_COMPONENT_DIR, name);
-    file = fopen(path, "rb");
+    file = c_test_open_read(path);
     if (file == NULL)
         return bytes;
     if (fseek(file, 0, SEEK_END) == 0 && (size = ftell(file)) > 0 && fseek(file, 0, SEEK_SET) == 0)

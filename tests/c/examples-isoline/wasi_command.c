@@ -48,7 +48,14 @@ static int failed(isoline_error_t* error, char const* what)
 /* The bytes of the file @p name in @p out; 0 when it cannot be read. */
 static int read_file(char const* name, wasm_byte_vec_t* out)
 {
-    FILE* file = fopen(name, "rb");
+    FILE* file = NULL;
+#ifdef _MSC_VER
+    /* MSVC's C runtime deprecates fopen() for fopen_s(), which C11 does not require (Annex K). */
+    if (fopen_s(&file, name, "rb") != 0)
+        file = NULL;
+#else
+    file = fopen(name, "rb");
+#endif
     long size = 0;
     if (file == NULL)
         return 0;

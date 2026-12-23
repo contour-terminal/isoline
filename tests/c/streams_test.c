@@ -55,7 +55,7 @@ static isoline_component_t* c_test_component(wasm_engine_t* engine, char const* 
     uint8_t* bytes = NULL;
     isoline_component_t* component = NULL;
     snprintf(path, sizeof path, "%s/%s.wasm", ISOLINE_C_COMPONENT_DIR, name);
-    file = fopen(path, "rb");
+    file = c_test_open_read(path);
     if (file == NULL)
         return NULL;
     if (fseek(file, 0, SEEK_END) == 0 && (size = ftell(file)) > 0 && fseek(file, 0, SEEK_SET) == 0)

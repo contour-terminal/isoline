@@ -81,6 +81,18 @@ static int c_test_check(struct c_test_state* current, int held, char const* text
     return held;
 }
 
+/** The file at @p path opened for reading in binary mode; NULL when it cannot be opened. MSVC's C runtime
+    deprecates fopen() for fopen_s(), which the C11 library elsewhere need not have (Annex K is optional). */
+static inline FILE* c_test_open_read(char const* path)
+{
+#ifdef _MSC_VER
+    FILE* file = NULL;
+    return fopen_s(&file, path, "rb") == 0 ? file : NULL;
+#else
+    return fopen(path, "rb");
+#endif
+}
+
 /** Whether @p filter names the case @p name of this suite, as "<suite>.<case>" or as "<case>". */
 static int c_test_matches(char const* filter, char const* name)
 {
