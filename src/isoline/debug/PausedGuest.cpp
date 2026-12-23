@@ -122,7 +122,12 @@ std::span<FrameInfo const> PausedGuest::frames() const noexcept
 
 api::Module const* PausedGuest::moduleOf(FrameInfo const& frame) const noexcept
 {
-    return frame.kind == FrameKind::Host ? nullptr : _table->moduleOf(frame.instance);
+    return frame.kind == FrameKind::Host ? nullptr : moduleOf(frame.instance);
+}
+
+api::Module const* PausedGuest::moduleOf(uint32_t instance) const noexcept
+{
+    return _table->moduleOf(instance);
 }
 
 std::expected<std::vector<DebugValue>, DebugError> PausedGuest::thrownPayload()

@@ -800,6 +800,9 @@ TEST_CASE("PausedGuest.tellsWhereAFunctionIsDefined")
             CHECK(definitionIn(1)
                   == FunctionDefinition {
                       .instance = isoline::api::testing::RuntimeAccess::addressOf(exporter), .function = 1 });
+            CHECK(guest.moduleOf(definitionIn(1).value().instance)->code() == library.module.code());
+            CHECK(guest.moduleOf(instance) == guest.moduleOf(guest.frames()[0]));
+            CHECK(guest.moduleOf(uint32_t { 1'000 }) == nullptr);
             // The imports come first.
             CHECK(definitionIn(2) == FunctionDefinition { .instance = instance, .function = 2 });
             CHECK(guest.frames()[0].location.function == 2);
