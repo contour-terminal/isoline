@@ -144,9 +144,10 @@ struct ExpressionError
 
 /// Describes a failure for a person.
 /// @param error The failure.
+/// @param text The text that was read, of which the error is.
 /// @return Its place, its message and its detail: "column 3: assignments are not supported: `==` compares".
-///         The column is a byte's, counted from 1.
-[[nodiscard]] std::string describe(ExpressionError const& error);
+///         The column counts characters of Unicode, from 1.
+[[nodiscard]] std::string describe(ExpressionError const& error, std::string_view text);
 
 /// An expression over the variables of a frame, as a person writes one for a breakpoint's condition or a
 /// watch: `a.b[3] > 5 && *p == 2`. It runs none of the guest's code and changes nothing.

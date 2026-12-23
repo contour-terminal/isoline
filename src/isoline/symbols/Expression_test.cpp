@@ -34,7 +34,7 @@ namespace
 [[nodiscard]] std::string readingOf(std::string_view text)
 {
     auto const tree = parseExpression(text);
-    return tree ? isoline::symbols::testing::grouped(*tree) : describe(tree.error());
+    return tree ? isoline::symbols::testing::grouped(*tree) : describe(tree.error(), text);
 }
 
 /// A text and how it is read.
@@ -70,7 +70,7 @@ void checkRefusals(std::span<RefusalRow const> rows)
         auto const tree = parseExpression(row.text);
         REQUIRE_FALSE(tree.has_value());
         auto const& error = tree.error();
-        INFO("error: " << describe(error));
+        INFO("error: " << describe(error, row.text));
         CHECK(error.code == row.code);
         CHECK(row.text.substr(error.offset, error.length) == row.part);
         CHECK(error.detail == row.detail);
@@ -685,7 +685,7 @@ TEST_CASE("Expression.inBracesEndsAtTheBrace")
         auto const expression = Expression::parseBraced(row.text);
         REQUIRE_FALSE(expression.has_value());
         auto const& error = expression.error();
-        INFO("error: " << describe(error));
+        INFO("error: " << describe(error, row.text));
         CHECK(error.code == row.code);
         CHECK(row.text.substr(error.offset, error.length) == row.part);
         CHECK(error.detail == row.detail);
@@ -760,8 +760,14 @@ TEST_CASE("Expression.isPublic")
     CHECK(
         refused.error()
         == ExpressionError { .code = Code::Assignment, .offset = 2, .length = 1, .detail = "`==` compares" });
-    CHECK(describe(refused.error()) == "column 3: assignments are not supported: `==` compares");
-    CHECK(describe(Expression::parse("f(1)").error()) == "column 1: calls are not supported");
+    CHECK(describe(refused.error(), "a = 3") == "column 3: assignments are not supported: `==` compares");
+    CHECK(describe(Expression::parse("f(1)").error(), "f(1)") == "column 1: calls are not supported");
+    // A person counts characters.
+    constexpr auto Text = std::string_view { "gr\u00f6\u00dfe = 3" };
+    auto const behindUmlaut = Expression::parse(Text);
+    REQUIRE_FALSE(behindUmlaut.has_value());
+    CHECK(behindUmlaut.error().offset == 8);
+    CHECK(describe(behindUmlaut.error(), Text) == "column 7: assignments are not supported: `==` compares");
 }
 
 TEST_CASE("Expression.tablesHaveNoRowTwice")
