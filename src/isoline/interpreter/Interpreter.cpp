@@ -1010,8 +1010,8 @@ class Invocation final: public garbagecollection::IRootSource
                 node = nodes.back()->parent;
             }
             into.clear();
-            for (auto const* const node: nodes | std::views::reverse)
-                appendOperands(record, *node, into);
+            for (auto const* const operand: nodes | std::views::reverse)
+                appendOperands(record, *operand, into);
         }
 
         void writeLocal(uint32_t frame, uint32_t local, Value const& value) override
