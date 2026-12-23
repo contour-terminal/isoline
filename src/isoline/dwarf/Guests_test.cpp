@@ -116,7 +116,7 @@ struct UnitRecord
 
 } // namespace
 
-TEST_CASE("DwarfGuests.everyEntryIsReadAsLlvmReadsIt", "[dwarf]")
+TEST_CASE("DwarfGuests.everyEntryIsReadAndCounted", "[dwarf]")
 {
     for (auto const& name: testing::guestNames())
     {
@@ -132,4 +132,20 @@ TEST_CASE("DwarfGuests.everyEntryIsReadAsLlvmReadsIt", "[dwarf]")
                               .entries = walk(unit) });
         CHECK(units == recordedUnits(name));
     }
+}
+
+TEST_CASE("DwarfGuests.theFirstOfTwoSectionsCounts", "[dwarf]")
+{
+    auto const custom = [](std::string_view name, std::string_view content) {
+        auto section = std::string { '\0', static_cast<char>(1 + name.size() + content.size()) };
+        section += static_cast<char>(name.size());
+        return section.append(name).append(content);
+    };
+    auto const module = std::string { "\0asm\1\0\0\0", 8 } + custom(".debug_str", "first")
+                        + custom(".debug_line", "line") + custom("name", "other")
+                        + custom(".debug_str", "second");
+    auto const sections = testing::sectionsOf(module);
+    CHECK(sections[SectionId::Str].size() == 5);
+    CHECK(sections[SectionId::Line].size() == 4);
+    CHECK(sections[SectionId::Info].empty());
 }

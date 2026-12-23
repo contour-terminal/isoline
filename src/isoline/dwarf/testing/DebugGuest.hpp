@@ -18,7 +18,8 @@ namespace isoline::dwarf::testing
 /// The names of all debug guests, sorted (REQUIRE: there are some).
 [[nodiscard]] std::vector<std::string> guestNames();
 
-/// The debug sections of the Wasm module @p module, views into it (REQUIRE: it is well formed).
+/// The debug sections of the Wasm module @p module, views into it, the first one of each name (REQUIRE: it
+/// is well formed).
 [[nodiscard]] Sections sectionsOf(std::string_view module);
 
 } // namespace isoline::dwarf::testing
