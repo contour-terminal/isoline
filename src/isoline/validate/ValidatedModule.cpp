@@ -77,10 +77,11 @@ std::expected<std::shared_ptr<ValidatedModule const>, ModuleError> ValidatedModu
     FeatureSet features,
     binary::DecodeLimits const& limits,
     BodyOrder order,
-    FeatureSet unrunnable)
+    FeatureSet unrunnable,
+    binary::InstructionOffsets offsets)
 {
     using Result = std::expected<std::shared_ptr<ValidatedModule const>, ModuleError>;
-    return binary::decodeModule(bytes, features, limits)
+    return binary::decodeModule(bytes, features, limits, offsets)
         .transform_error([](binary::DecodeError const& error) { return ModuleError { error }; })
         .and_then([features, &limits, order, unrunnable](binary::Module module) -> Result {
             auto shape = validateModule(module, features, limits, order, unrunnable);

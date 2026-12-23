@@ -28,7 +28,11 @@ module;
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/debug/CodeLocation.hpp>
+#include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
+#include <isoline/debug/Stepper.hpp>
 
 export module isoline;
 
@@ -96,6 +100,7 @@ using isoline::api::CpuFeature;
 using isoline::api::CpuFeatureChoice;
 using isoline::api::CpuFeatures;
 using isoline::api::DebugCode;
+using isoline::api::DebuggerKey;
 using isoline::api::DecodeError;
 using isoline::api::DecodeLimits;
 using isoline::api::DefaultParkSpin;
@@ -360,7 +365,34 @@ using isoline::config::versionPatch;
 
 export namespace isoline::debug
 {
+using isoline::debug::BorrowedException;
+using isoline::debug::BreakpointError;
+using isoline::debug::BreakpointErrorCode;
+using isoline::debug::BreakpointId;
+using isoline::debug::CodeLocation;
+using isoline::debug::CodeMap;
+using isoline::debug::DebugError;
 using isoline::debug::Debugger;
 using isoline::debug::DebuggerOptions;
+using isoline::debug::DebugValue;
+using isoline::debug::ExceptionInfo;
+using isoline::debug::FrameEnd;
+using isoline::debug::FrameInfo;
+using isoline::debug::FrameKind;
 using isoline::debug::IDebugHandler;
+using isoline::debug::OffsetRange;
+using isoline::debug::PausedGuest;
+using isoline::debug::Resume;
+using isoline::debug::ResumeKind;
+using isoline::debug::StepBudget;
+using isoline::debug::StepDecision;
+using isoline::debug::StepKind;
+using isoline::debug::Stepper;
+using isoline::debug::StepPoint;
+using isoline::debug::StopAtEntry;
+using isoline::debug::StopOnThrow;
+using isoline::debug::StopOnTrap;
+using isoline::debug::StopReason;
+using isoline::debug::ThrowInstruction;
+using isoline::debug::ThrownException;
 } // namespace isoline::debug

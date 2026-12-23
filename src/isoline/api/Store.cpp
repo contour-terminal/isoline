@@ -568,14 +568,16 @@ std::expected<Instance, InstantiateError> Store::link(Module const& module,
         }
         externs[index].address = *address;
     }
-    // runtime::instantiate() throws only from its first step, which changes nothing in the store: out of
-    // memory there is a refusal, and the shared memories imported above are dropped again, as they are on
-    // every refusal that leaves no instance (a link error, a limit, an allocation failure). A trap from
-    // initializing it leaves the instance, which keeps them. The host functions committed above stay, as
-    // define()d ones do.
+    // The debugger's own records come first, and runtime::instantiate() throws only from its first step; both
+    // change nothing in the store: out of memory there is a refusal, and the shared memories imported above
+    // are dropped again, as they are on every refusal that leaves no instance (a link error, a limit, an
+    // allocation failure). A trap from initializing it leaves the instance, which keeps them. The host
+    // functions committed above stay, as define()d ones do.
     auto instantiated = std::optional<runtime::InstantiationOutcome> {};
     try
     {
+        if (_debugger != nullptr)
+            _debugger->prepare(*this, module);
         instantiated.emplace(
             runtime::instantiateReporting(_runtime, *_executor, module.validated(), module.code(), externs));
     }
@@ -607,7 +609,8 @@ std::expected<Instance, InstantiateError> Store::link(Module const& module,
                 [this, &refusedGrowth]<typename End>
                     requires AlternativeOf<End, Abrupt>
                 (End const& abrupt) {
-                    return InstantiateError { callError(Abrupt { abrupt }, refusedGrowth) };
+                    return InstantiateError { callError(
+                        Abrupt { abrupt }, refusedGrowth, GivenExceptions::Escaped) };
                 },
                 },
                 error);
@@ -872,7 +875,8 @@ std::expected<void, CallError> Store::collect() noexcept
     // Polled in an invocation, as a guest entry polls; outside one, a collection runs unpolled.
     return _runtime.completePausedCollection(garbagecollection::PollMode::Polls)
         .and_then([&] { return _runtime.collect(garbagecollection::CollectionCause::HostRequest); })
-        .transform_error([&](Trap const& trap) { return callError(Abrupt { trap }, {}); });
+        .transform_error(
+            [&](Trap const& trap) { return callError(Abrupt { trap }, {}, GivenExceptions::Escaped); });
 }
 
 std::expected<Value, GlobalAccessError> Store::globalValue(Global const& global) noexcept
@@ -1006,24 +1010,25 @@ std::expected<void, CallError> Store::callThrough(Function const& function,
     // Until the store has a struct or array type it holds no GC object, so no argument is a handle: the
     // arguments enter as the host passed them, unscanned. Code without GC pays nothing for it.
     if (_runtime.hasObjectTypes()) [[unlikely]]
-        return callWithObjects(function, args, results);
+        return callWithObjects(function, args, results, GivenExceptions::Escaped);
     auto const invoked = runtime::invokeChecked(_runtime, *_executor, function.address(), args, results);
     if (!invoked.outcome) [[unlikely]]
-        return std::unexpected { failedCall(invoked) };
+        return std::unexpected { failedCall(invoked, GivenExceptions::Escaped) };
     // Numbers and vectors are the embedder's as they are; a reference among the results is escaped, and
     // perhaps rooted: a host function the call reached may have interned the store's first struct or array
     // type, and made an object that a result now holds.
     for (auto const& value: results)
     {
         if (std::holds_alternative<Ref>(value)) [[unlikely]]
-            return holdResults(results, invoked.refusedGrowth);
+            return holdResults(results, invoked.refusedGrowth, GivenExceptions::Escaped);
     }
     return {};
 }
 
 std::expected<void, CallError> Store::callWithObjects(Function const& function,
                                                       std::span<Value const> args,
-                                                      std::span<Value> results) noexcept
+                                                      std::span<Value> results,
+                                                      GivenExceptions exceptions) noexcept
 {
     // The host holds handles (D9): an object among the arguments is resolved once a paused collection is
     // complete, as the entry would complete it, so that no collection runs between the resolution and the
@@ -1034,7 +1039,7 @@ std::expected<void, CallError> Store::callWithObjects(Function const& function,
     {
         if (auto const completed = _runtime.completePausedCollection(garbagecollection::PollMode::Polls);
             !completed)
-            return std::unexpected { callError(Abrupt { completed.error() }, {}) };
+            return std::unexpected { callError(Abrupt { completed.error() }, {}, exceptions) };
         resolved.reserve(args.size());
         for (auto const [index, arg]: core::views::enumerate(args))
         {
@@ -1047,24 +1052,45 @@ std::expected<void, CallError> Store::callWithObjects(Function const& function,
     }
     auto const invoked = runtime::invokeChecked(_runtime, *_executor, function.address(), entryArgs, results);
     if (!invoked.outcome)
-        return std::unexpected { failedCall(invoked) };
-    return holdResults(results, invoked.refusedGrowth);
+        return std::unexpected { failedCall(invoked, exceptions) };
+    return holdResults(results, invoked.refusedGrowth, exceptions);
+}
+
+std::expected<void, CallError> Store::callForDebugger([[maybe_unused]] DebuggerKey key,
+                                                      Function const& function,
+                                                      std::span<Value const> args,
+                                                      std::span<Value> results) noexcept
+{
+    if (!function.isOf(*_id))
+        return std::unexpected { CallError { .detail = ForeignHandle {}, .refusedGrowth = {} } };
+    auto const exception = std::ranges::find_if(args, [](Value const& value) {
+        auto const* const reference = std::get_if<Ref>(&value);
+        return reference != nullptr && reference->kind == RefKind::Exn;
+    });
+    if (exception != args.end())
+        return std::unexpected { CallError {
+            .detail = ValueMismatch { .kind = MismatchKind::ForeignReference,
+                                      .index = static_cast<uint32_t>(exception - args.begin()) },
+            .refusedGrowth = {} } };
+    return callWithObjects(function, args, results, GivenExceptions::Lent);
 }
 
 std::expected<void, CallError> Store::holdResults(std::span<Value> results,
-                                                  GrowthRecord const& refusedGrowth) noexcept
+                                                  GrowthRecord const& refusedGrowth,
+                                                  GivenExceptions exceptions) noexcept
 {
     // The embedder holds them now: an exnref among them must survive later sweeps, and an object is its
     // handle in the innermost RootScope.
-    for (auto const& value: results)
-        _runtime.markEscaped(value);
+    if (exceptions == GivenExceptions::Escaped)
+        for (auto const& value: results)
+            _runtime.markEscaped(value);
     if (_runtime.hasObjectTypes() && !toHandles(results))
         return std::unexpected { CallError { .detail = Trap { TrapCode::AllocationLimitExceeded },
                                              .refusedGrowth = refusedGrowth } };
     return {};
 }
 
-CallError Store::failedCall(runtime::InvocationResult const& invoked) noexcept
+CallError Store::failedCall(runtime::InvocationResult const& invoked, GivenExceptions exceptions) noexcept
 {
     // A refused call ran nothing: what is wrong with it is the mismatch its checks found. A Function
     // names a function its store holds, so the refusal always names one.
@@ -1074,7 +1100,7 @@ CallError Store::failedCall(runtime::InvocationResult const& invoked) noexcept
         ISOLINE_INVARIANT(failure.mismatch.has_value());
         return CallError { .detail = *failure.mismatch, .refusedGrowth = invoked.refusedGrowth };
     }
-    return callError(invoked.outcome.error(), invoked.refusedGrowth);
+    return callError(invoked.outcome.error(), invoked.refusedGrowth, exceptions);
 }
 
 execution::TypedTarget const* Store::typedTarget(Function const& function)
@@ -1085,8 +1111,9 @@ execution::TypedTarget const* Store::typedTarget(Function const& function)
 std::optional<CallError> Store::abandonTypedCall(execution::TypedLane& lane) noexcept
 {
     auto const ending = lane.abandon();
-    return ending.abrupt.transform(
-        [&](Abrupt const& abrupt) { return callError(abrupt, ending.refusedGrowth); });
+    return ending.abrupt.transform([&](Abrupt const& abrupt) {
+        return callError(abrupt, ending.refusedGrowth, GivenExceptions::Escaped);
+    });
 }
 
 std::expected<void, CallError> Store::poll(BulkGranule granule) noexcept
@@ -1230,18 +1257,21 @@ Memory Store::memoryHandle(MemAddr address) const noexcept
     return Memory { handleLink(), address, _runtime.memory(address).type.sharing };
 }
 
-CallError Store::callError(Abrupt const& abrupt, GrowthRecord const& refusedGrowth) noexcept
+CallError Store::callError(Abrupt const& abrupt,
+                           GrowthRecord const& refusedGrowth,
+                           GivenExceptions exceptions) noexcept
 {
     auto detail =
         std::visit(core::Overloaded {
                        [](Trap const& trap) { return CallError::Detail { trap }; },
                        [](HostFailure const& failure) { return CallError::Detail { failure }; },
-                       [this](Thrown const& thrown) {
+                       [this, exceptions](Thrown const& thrown) {
                            // A copy, so the slot stays reclaimable; what it refers to escapes,
                            // an object as its handle in the innermost RootScope (D9).
                            auto const& exception = _runtime.exception(thrown.exception);
-                           for (auto const& value: exception.payload)
-                               _runtime.markEscaped(value);
+                           if (exceptions == GivenExceptions::Escaped)
+                               for (auto const& value: exception.payload)
+                                   _runtime.markEscaped(value);
                            auto payload = exception.payload;
                            if (!toHandles(payload))
                                return CallError::Detail { Trap { TrapCode::AllocationLimitExceeded } };

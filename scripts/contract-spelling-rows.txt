@@ -502,6 +502,10 @@ compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 4 | allocates 
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 2 | calls a function that may throw
 compiler/x86_64/Trampoline.cpp | X64Target::emitTypedEntry | 4 | calls a function that may throw
 compiler/x86_64/Trampoline.cpp | passArgumentsThroughArea | 1 | calls a function that may throw
+debug/BreakpointTable.cpp | BreakpointTable::addInstance | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+debug/BreakpointTable.cpp | BreakpointTable::rowOfInstance | 1 | a throwing interface
+debug/Debugger.cpp | Debugger::prepare | 1 | calls a function that may throw
+debug/PausedGuest.cpp | PausedGuest::settledStore | 1 | a throwing interface
 execution/AlternateSignalStack.cpp | AlternateSignalStack::create | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CodeRegistry.cpp | CodeRegistry::CodeRegistry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CodeRegistry.cpp | CodeRegistry::add | 1 | a throwing interface
@@ -540,7 +544,10 @@ interpreter/Interpreter.cpp | loweredModuleOf | 2 | a throwing interface
 interpreter/Interpreter.cpp | siteAt | 1 | a throwing interface
 interpreter/Interpreter.cpp | siteBefore | 1 | a throwing interface
 interpreter/Interpreter.cpp | Invocation::visitRoots | 1 | a throwing interface
-interpreter/Interpreter.cpp | Invocation::DebuggedInvocation::position | 1 | a throwing interface
+interpreter/Interpreter.cpp | Invocation::DebuggedInvocation::readOperands | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+interpreter/Interpreter.cpp | Invocation::DebuggedInvocation::indexOf | 1 | a throwing interface
+interpreter/Interpreter.cpp | Invocation::DebuggedInvocation::appendOperands | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+interpreter/Interpreter.cpp | Invocation::DebuggedInvocation::slotsOfLocal | 1 | a throwing interface
 interpreter/Interpreter.cpp | runnerOf | 1 | a throwing interface
 interpreter/Interpreter.cpp | Interpreter::invoke | 3 | a throwing interface
 interpreter/Listing.cpp | describeEntries | 1 | a throwing interface
