@@ -219,7 +219,10 @@ struct LogicalFrame
     /// Where a step in would show a hidden frame that has no position, there is nothing to show yet: the
     /// client goes on with stepPlan() of that frame instead.
     FrameEntry entry = FrameEntry::Inside;
-    FrameToken token {}; ///< What the source finds it again by.
+    /// What the source that gave the frame finds it again by. To another source of the same module it means
+    /// nothing: a client that shows two of them, as WasmSymbols beside DwarfSymbols, asks each for its own
+    /// stack, and takes the frames of the same physicalFrame.
+    FrameToken token {};
 
     /// Equal when all are.
     [[nodiscard]] bool operator==(LogicalFrame const&) const = default;
@@ -625,6 +628,11 @@ class ISymbolSource
     /// that is not being run: in the part of a function that sets its variables up, behind a call that
     /// returned to code of another line, for a step in, in a function without source, and in one that the
     /// compiler made to call another, such as that which adjusts `this` for a virtual function.
+    ///
+    /// A StepIn within exactly the body of the function at @p where (debug::CodeMap::bodyOf()), in one range,
+    /// says that the function has nothing to show. StepDriver takes it for code without a source then: a step
+    /// in that only came through such functions is not done where it is back on the line it began at, but
+    /// goes on to the next. With any other range it is shown on that line once more.
     /// @param where Where the guest stopped.
     /// @param kind What the step is: StepIn, StepOver or StepOut.
     /// @return How to go on; nothing if the stop is one to show.
@@ -635,7 +643,8 @@ class ISymbolSource
     /// @param frame The frame, as stack() gave it.
     /// @return The scopes, in the order to show them; none for a frame of which the source knows nothing. One
     ///         that has no position may have some, as a function that the compiler made has the program's
-    ///         statics.
+    ///         statics. One may turn out to be empty: what only the guest can tell, such as how many operands
+    ///         there are, is seen when variables() is asked.
     [[nodiscard]] virtual std::vector<Scope> scopes(LogicalFrame const& frame) = 0;
 
     /// Some of the variables of a scope, page by page as Value::children(): a program may have thousands of
