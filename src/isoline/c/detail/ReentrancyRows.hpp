@@ -52,6 +52,9 @@ enum class Reentry : uint8_t
     WasiHost,
 };
 
+/// The last Reentry enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastReentry = Reentry::WasiHost;
+
 /// What happens to a call of a family while a call into its store is in progress.
 enum class ReentryOutcome : uint8_t
 {
@@ -150,7 +153,7 @@ static_assert(
         for (auto index = std::size_t { 0 }; auto const& row: ReentrancyRows)
             if (static_cast<std::size_t>(row.entry) != index++)
                 return false;
-        return ReentrancyRows.size() == static_cast<std::size_t>(Reentry::WasiHost) + 1;
+        return ReentrancyRows.size() == static_cast<std::size_t>(LastReentry) + 1;
     }(),
     "ReentrancyRows: one row per Reentry, in order");
 

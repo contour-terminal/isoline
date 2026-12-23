@@ -703,6 +703,10 @@ add_subdirectory(interpreter)
 # Guest debugging (isoline::debug), which engines reach through runtime/DebugHook.hpp alone.
 add_subdirectory(debug)
 add_subdirectory(text)
+# The debug information format DWARF (isoline::dwarf), on the standard library alone.
+add_subdirectory(dwarf)
+# JSON values (isoline::json), on the standard library alone.
+add_subdirectory(json)
 # The WIT reader (isoline::wit), on the text format's positions.
 add_subdirectory(wit)
 # The test support of the code that reaches files through core::fs, before the tool whose tests link it.
@@ -752,7 +756,7 @@ if(ISOLINE_TESTING)
     # Those under a posix/ directory test what only POSIX systems have (signal dispositions), and those under a
     # linux/ directory what only Linux has (glibc's stack query), each added on those alone, so that no test
     # source checks for the platform.
-    set(isolineSeparateTestDirectories text wit wasi cli cache meta/reflection)
+    set(isolineSeparateTestDirectories text dwarf json wit wasi cli cache meta/reflection)
     file(GLOB_RECURSE isolineTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     foreach(directory IN LISTS isolineSeparateTestDirectories)
         list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/([^/]+/)*[^/]*_test\\.cpp$")
@@ -1009,6 +1013,7 @@ if(ISOLINE_TESTING)
         "Decoder"
         "Disassembler"
         "DebugCalls|interpreter"
+        "DebugGuests|interpreter"
         "Debugger|interpreter"
         "DebugLowering|interpreter"
         "DebugStepping|interpreter"
@@ -1521,7 +1526,7 @@ if(ISOLINE_TESTING)
                                           PROGRAM isoline_meta_surface_reflection)
     # The C API's private headers include its C headers (wasm.h among them): reached through its static
     # library where the C API is built, and left out where it is not.
-    set(isolineEnumTablesLinks isoline::cli isoline::cache)
+    set(isolineEnumTablesLinks isoline::cli isoline::cache isoline::dwarf isoline::json)
     set(isolineEnumTablesExcludes "/testing/" "^isoline/meta/reflection/" "^isoline/meta/(fallback/)?contracts/")
     if(TARGET isoline::c_static)
         list(APPEND isolineEnumTablesLinks isoline::c_static)
@@ -1557,15 +1562,21 @@ if(ISOLINE_TESTING)
     isoline_add_declaration_contracts_proof(isoline_declaration_contracts_check
         SOURCES meta/reflection/DeclarationContractsCheck.cpp
         LINK_LIBRARIES ${isolineEnumTablesLinks} Catch2::Catch2
-        HEADER_TARGETS isoline_core isoline_text isoline_cli isoline_cache
+        HEADER_TARGETS isoline_core isoline_text isoline_cli isoline_cache isoline_dwarf isoline_json
         EXCLUDE ${isolineDeclarationContractsExcludes})
     # The test helpers it reads include runtime/testing/SmallStackThread.hpp, whose stack size is the build's
     # host-stack row, api/testing/EngineRows.hpp, which reads whether the guard-page rows run, and
     # execution/testing/ShadowStacks.hpp, which reads whether the build asks for shadow stacks, as
-    # isoline_test's do.
+    # isoline_test's do; and wasi/http/testing/ServiceWorld.hpp, which names where wasi-testsuite-fetch puts
+    # the pinned suite, as isoline_wasi_http_test's does (tests/wasi/ declares that cache entry later).
     if(TARGET isoline_declaration_contracts_check)
+        set(isolineContractsWasiTestsuiteDir "${ISOLINE_WASI_TESTSUITE_DIR}")
+        if(NOT isolineContractsWasiTestsuiteDir)
+            set(isolineContractsWasiTestsuiteDir "${CMAKE_BINARY_DIR}/wasi-testsuite")
+        endif()
         target_compile_definitions(isoline_declaration_contracts_check
-                                   PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
+                                   PRIVATE ISOLINE_WASI_TESTSUITE_DIR="${isolineContractsWasiTestsuiteDir}"
+                                           ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
                                            ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
                                            ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks})
     endif()
@@ -1590,7 +1601,7 @@ if(ISOLINE_TESTING)
     list(JOIN isolineEnumTablesLinks "," isolineCoreEnumTablesLinks)
     list(JOIN isolineEnumTablesExcludes "," isolineCoreEnumTablesExcludes)
     set(isolineEnumTablesChecks
-        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/,^isoline/wasi/,^isoline/wit/"
+        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache,isoline_dwarf,isoline_json|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/,^isoline/wasi/,^isoline/wit/"
         "isoline_component_enum_tables_check|isoline/meta/reflection/ComponentEnumTablesScope.hpp|isoline_component,isoline_component_text|isoline::component,isoline::component_text,isoline::component_async_task|/testing/"
         "isoline_wasi_enum_tables_check|isoline/meta/reflection/WasiEnumTablesScope.hpp|isoline_wasi,isoline_wasi_http|isoline::wasi,isoline::wasi_http|/testing/"
         "isoline_wit_enum_tables_check|isoline/meta/reflection/WitEnumTablesScope.hpp|isoline_wit,isoline_wit_component,isoline_wit_generator,isoline_wit_loader|isoline::wit,isoline::wit_component,isoline::wit_generator,isoline::wit_loader|/testing/")

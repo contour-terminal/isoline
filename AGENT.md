@@ -12,6 +12,8 @@ worked examples (`TerminalSession`, `Renderer`, `WrapPending`, …) name types i
 - …and never bind a search algorithm's result (`std::ranges::find`, `find_if`, `min_element`, …) to a pointer:
   MSVC's `std::array` iterator is not a raw pointer, so `auto const* row = std::ranges::find(…)` fails there
   (C3535/C2440). Write `auto const row = …`; `check-portable-ranges` refuses the pointer form.
+- …and never use `std::jthread`: the libc++ of the macos-15 runner's toolchain lacks it. Use
+  `isoline::testing::JoiningThread` (`src/isoline/testing/JoiningThread.hpp`); `check-portable-ranges` refuses it.
 - C-style loops are forbidden; use range-based for loops exclusively
 - Use `std::views::iota` and other views for generating and transforming ranges
 - Use `std::span` for passing arrays and contiguous sequences
@@ -223,8 +225,8 @@ the design is not data-driven enough yet.
 `src/isoline/` is compiled into the Catch2 binary `isoline_test` (CTest label `unit`, one test per
 test area, the part of a case's name before its first dot: a new area is a row of
 `isolineTestAreas` in `src/isoline/CMakeLists.txt`, which `isoline_test.areas` holds every case to),
-except those of `text/` and `cli/`, which link their own targets and build `isoline_text_test` and
-`isoline_cli_test` (label `unit` too); the
+except those of `text/`, `dwarf/`, `json/` and `cli/`, which link their own targets and build
+`isoline_text_test`, `isoline_dwarf_test`, `isoline_json_test` and `isoline_cli_test` (label `unit` too); the
 official WebAssembly 3.0 spec suite and the suites of the proposals beyond it run beside it (label
 `spec`), every file of the pinned suite imported or excluded with a reason (`docs/conformance.md`).
 `isoline_spec_runner` reads each imported `.wast` script itself, with Isoline's text format, against

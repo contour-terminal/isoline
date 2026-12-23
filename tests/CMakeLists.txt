@@ -20,6 +20,8 @@ add_subdirectory(differential)
 add_subdirectory(fuzz)
 # The guest suites: real programs compiled to WebAssembly, run on every engine (docs/javascript-guests.md).
 add_subdirectory(guests/quickjs)
+# Guests with debug information, and what LLVM says about it.
+add_subdirectory(debug-guests)
 add_subdirectory(encoding)
 # Compiled code is byte-identical across two processes.
 add_subdirectory(determinism)
@@ -750,6 +752,11 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check-spectre-select-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select_test.py")
     set_tests_properties(check-spectre-select-selftest PROPERTIES LABELS lint)
+    # The switch dispatch's layout, by which it runs up to a third slower or not (scripts/check-dispatch-layout.py), in
+    # an optimized x86-64 build by Clang, whose options set it, and the checker's own fixtures.
+    add_test(NAME check-dispatch-layout-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-dispatch-layout_test.py")
+    set_tests_properties(check-dispatch-layout-selftest PROPERTIES LABELS lint)
     get_property(isolineDispatchNames GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES)
     # The switch and threaded dispatches run debug code in functions of their own.
     set(isolineSpectreDispatches ${isolineDispatchNames})
@@ -775,6 +782,21 @@ if(Python3_Interpreter_FOUND)
         # Objects a disassembler reads but the checker has no ISA for (s390x) are a visible skip, not a pass
         # and not a failure: the script's SKIP_STATUS.
         set_tests_properties(interpreter-spectre-select PROPERTIES LABELS "lint;interpreter" SKIP_RETURN_CODE 77)
+        # Not in a MinSizeRel build: a compiler that optimizes for size need not align a loop, so the dispatch may cross a
+        # line there.
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+            # An object of another ISA is a visible skip, as above, and so is a Clang without the option that keeps the
+            # cases' ends apart (src/isoline/interpreter/CMakeLists.txt probes it).
+            set(isolineDispatchLayoutSkip)
+            if(NOT ISOLINE_CLANG_KEEPS_CASE_ENDS)
+                set(isolineDispatchLayoutSkip --skip "this Clang has no -mllvm -enable-tail-merge")
+            endif()
+            add_test(NAME interpreter-dispatch-layout
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-dispatch-layout.py"
+                             --objdump "${ISOLINE_OBJDUMP}" --object "$<TARGET_OBJECTS:isoline_core>"
+                             ${isolineDispatchLayoutSkip})
+            set_tests_properties(interpreter-dispatch-layout PROPERTIES LABELS "lint;interpreter" SKIP_RETURN_CODE 77)
+        endif()
     endif()
     # README.md's badges block is the one scripts/badges.py generates, every static badge's evidence still
     # matches, and the endpoint JSON CI publishes is valid, unknown on a missing or failed input.

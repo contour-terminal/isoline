@@ -31,6 +31,19 @@ namespace
         flow = placedOperation<OperationId::Name, &OperationFamilyRow::inSwitch>(state);   \
         break;
 
+// The debug stop's row: only debug code holds one, which runSwitchDebug() runs. Where header words are
+// trusted (CMakeLists.txt), its label stands for every word that names no operation, so that the compiler
+// checks no range on every operation. LoopOperations' assertion above holds the cases complete, which a
+// default hides from the compiler's own warning.
+#undef ISOLINE_INTERPRETER_DEBUG_OPERATION
+#ifdef ISOLINE_INTERPRETER_TRUSTED_HEADER_WORDS
+    #define ISOLINE_INTERPRETER_DEBUG_OPERATION(Name, Text, Form, Slots, Immediates, Family, Result) \
+        default: core::unreachable(); // uncovered(debug-stop)
+#else
+    #define ISOLINE_INTERPRETER_DEBUG_OPERATION(Name, Text, Form, Slots, Immediates, Family, Result) \
+        case OperationId::Name: core::unreachable(); // uncovered(debug-stop)
+#endif
+
 Exit runSwitch(State const& entry) noexcept
 {
     // The registers in a local of the loop's own, not the caller's State: through the reference Clang would
@@ -42,9 +55,7 @@ Exit runSwitch(State const& entry) noexcept
         auto flow = Flow::Continue;
         switch (static_cast<OperationId>(*state.pc))
         {
-#include <isoline/interpreter/Operations.def> // uncovered(debug-stop)
-            // Only debug code holds one, which runSwitchDebug() runs.
-            case OperationId::DebugStop: core::unreachable(); // uncovered(debug-stop)
+#include <isoline/interpreter/Operations.def>
         }
         if (flow != Flow::Continue) [[unlikely]]
             return exitWith(*state.context, state.stepsLeft, flow);
