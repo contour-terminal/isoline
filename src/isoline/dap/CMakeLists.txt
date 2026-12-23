@@ -18,6 +18,8 @@ target_sources(isoline_dap
         detail/Reading.hpp
         detail/Requests.cpp
         detail/Requests.hpp
+        detail/SessionLogic.cpp
+        detail/SessionLogic.hpp
         detail/StopFilter.hpp
         Framing.cpp
         Protocol.hpp
@@ -36,7 +38,8 @@ isoline_apply_language_features(isoline_dap)
 if(ISOLINE_TESTING)
     # Every *_test.cpp in this directory is one translation unit of the server's test binary.
     file(GLOB isolineDapTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
-    add_executable(isoline_dap_test ${isolineDapTestSources} testing/MemoryStream.cpp)
+    add_executable(isoline_dap_test ${isolineDapTestSources} testing/MemoryStream.cpp
+                   testing/World.cpp)
     # core::testing_dialogs sends a Windows CRT assert or abort to stderr instead of a modal dialog, which
     # would hold the run until its timeout.
     target_link_libraries(isoline_dap_test PRIVATE isoline::dap Catch2::Catch2WithMain core::testing_dialogs)

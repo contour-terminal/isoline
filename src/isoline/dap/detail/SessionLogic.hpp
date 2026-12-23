@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/dap/ByteStream.hpp>
+#include <isoline/dap/Debuggee.hpp>
+#include <isoline/dap/Limits.hpp>
+#include <isoline/dap/Protocol.hpp>
+#include <isoline/dap/detail/Events.hpp>
+#include <isoline/dap/detail/Requests.hpp>
+#include <isoline/dap/detail/StopFilter.hpp>
+#include <isoline/debug/Debugger.hpp>
+#include <isoline/json/Value.hpp>
+
+namespace isoline::dap::detail
+{
+
+/// Why a session ended.
+enum class SessionEnd : uint8_t
+{
+    Disconnected, ///< The client asked for it.
+    StreamClosed, ///< The client hung up.
+    StreamFailed, ///< Reading from it or writing to it failed, or what came was no message.
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// What the session is to do, in order.
+
+/// Send a message; the writer numbers it.
+struct Send
+{
+    json::Object message; ///< It.
+};
+
+/// Have the guest's thread load the program: Gate::launch().
+struct LoadProgram
+{
+    json::Value arguments; ///< The launch request's.
+    Stops entry;           ///< Whether the first instruction is a stop.
+    Debugging debugging;   ///< Whether anything but a pause is.
+};
+
+/// Turn a filter on or off: StopFilter::set().
+struct SetFilter
+{
+    ExceptionFilter filter; ///< Which.
+    Stops stops;            ///< Whether the guest stops there.
+};
+
+/// Let the guest's thread run the program: Gate::start().
+struct StartGuest
+{
+};
+
+/// Ask for the guest's thread to be parked: Gate::askForPark().
+struct AskForPark
+{
+};
+
+/// Let the parked guest go on: Gate::release().
+struct ReleaseGuest
+{
+    debug::Resume how {}; ///< How.
+};
+
+/// End the guest, in whatever state it is: Gate::endGuest().
+struct EndGuest
+{
+};
+
+/// Close the stream, which ends the reader.
+struct CloseStream
+{
+};
+
+/// One thing to do.
+using Action =
+    std::variant<Send, LoadProgram, SetFilter, StartGuest, AskForPark, ReleaseGuest, EndGuest, CloseStream>;
+
+// ---------------------------------------------------------------------------------------------------------------
+// What the logic leaves to what knows symbols, breakpoints and the engine.
+
+/// The answer to a request.
+struct Answer
+{
+    std::expected<json::Value, RequestError> body; ///< The response's body, null for none; or why it failed.
+    std::optional<debug::Resume> resume {};        ///< For a step: how the guest goes on after the answer.
+};
+
+/// A stop to show.
+struct ShownStop
+{
+    StopKind kind = StopKind::Pause;        ///< Why.
+    int64_t threadId = 1;                   ///< The thread that stopped.
+    std::vector<int64_t> hitBreakpoints {}; ///< The breakpoints that held.
+    std::string description {};             ///< For people, in place of the reason; may be empty.
+    std::string text {};                    ///< More of it, such as a trap's name; may be empty.
+};
+
+/// Whether a stop is shown, or how the guest goes on from it: a false condition, a log point, a step that is
+/// not over.
+using StopVerdict = std::variant<ShownStop, debug::Resume>;
+
+/// What answers the requests the logic does not answer itself. Every function is called on the session's
+/// thread, and none waits.
+class IRequestHandlers
+{
+  public:
+    virtual ~IRequestHandlers() = default;
+
+    /// What the client said of itself, before anything else.
+    virtual void clientIs(ClientFeatures const& features) = 0;
+
+    /// The program was loaded: opens its symbols.
+    /// @return The events to send before `initialized`: its modules, and what is missing.
+    [[nodiscard]] virtual std::vector<json::Object> programLoaded() = 0;
+
+    /// Answers a request, whose phase, arguments and need of the guest hold: where CommandRow::need is
+    /// Parked, the debugger is free, and where it is Stopped, there is a paused guest.
+    [[nodiscard]] virtual Answer answer(Command command, Request const& request) = 0;
+
+    /// The threads there are, while the guest's thread is parked; at least one.
+    [[nodiscard]] virtual std::vector<ThreadEntry> threads() = 0;
+
+    /// Decides a stop of the guest for another reason than a pause.
+    [[nodiscard]] virtual StopVerdict decide(debug::StopReason reason) = 0;
+
+    /// The stop that was shown is over: references into it are stale.
+    virtual void resumed() = 0;
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The rules of a session: one event in, what is to be done out. It has no thread and no lock, never waits,
+/// and touches neither the gate nor the stream itself.
+class SessionLogic
+{
+  public:
+    /// @param handlers What answers the other requests; must outlive it.
+    /// @param limits How much may wait.
+    SessionLogic(IRequestHandlers& handlers, Limits const& limits);
+
+    /// Takes one event.
+    /// @param event It.
+    /// @return What is to be done, in this order, before the next event is taken.
+    [[nodiscard]] std::vector<Action> handle(Event event);
+
+    /// Why the session ended.
+    /// @return Nothing while it goes on.
+    [[nodiscard]] std::optional<SessionEnd> ended() const noexcept { return _ended; }
+
+    /// How far it has come.
+    [[nodiscard]] Phase phase() const noexcept { return _phase; }
+
+    /// Whether the client is shown a stop.
+    [[nodiscard]] bool isStopShown() const noexcept { return _shown != Shown::Nothing; }
+
+    /// Whether the guest is to end.
+    [[nodiscard]] bool isEnding() const noexcept { return _ending == Ending::Yes; }
+
+    /// The requests that wait for the guest to be parked, in their order.
+    [[nodiscard]] std::vector<Request> const& waiting() const noexcept { return _waiting; }
+
+  private:
+    /// What the client is shown.
+    enum class Shown : uint8_t
+    {
+        Nothing, ///< The guest runs, as far as the client knows.
+        Stop,    ///< A stop, with a paused guest.
+        Wait,    ///< A guest that waits for the host, without one.
+    };
+
+    /// Whether the guest is to end.
+    enum class Ending : uint8_t
+    {
+        No,
+        Yes,
+    };
+
+    /// What serving a request comes to: its answer was sent; or why it failed, which is yet to be answered.
+    using Outcome = std::expected<void, RequestError>;
+
+    /// A request the logic answers itself.
+    struct OwnRequest
+    {
+        Command command;                               ///< Which.
+        Outcome (SessionLogic::*take)(Request const&); ///< What does.
+    };
+
+    /// Those requests; every other is the handlers'.
+    [[nodiscard]] static std::span<OwnRequest const> ownRequests() noexcept;
+
+    // One function per event.
+    void take(StreamEnded const& event);
+    void take(GuestEnded& event);
+    void take(ProgramLoaded& event);
+    void take(GuestParked& event);
+    void take(RequestCame& event);
+    void take(BadMessage const& event);
+    void take(OutputPart const& event);
+
+    // One function per request of ownRequests(). Each sends its answer, or gives why there is none but that.
+    [[nodiscard]] Outcome initialize(Request const& request);
+    [[nodiscard]] Outcome launch(Request const& request);
+    [[nodiscard]] Outcome configurationDone(Request const& request);
+    [[nodiscard]] Outcome setExceptionBreakpoints(Request const& request);
+    [[nodiscard]] Outcome threads(Request const& request);
+    [[nodiscard]] Outcome stackTrace(Request const& request);
+    [[nodiscard]] Outcome resume(Request const& request);
+    [[nodiscard]] Outcome pause(Request const& request);
+    [[nodiscard]] Outcome terminate(Request const& request);
+    [[nodiscard]] Outcome disconnect(Request const& request);
+    [[nodiscard]] Outcome cancel(Request const& request);
+
+    /// Holds a request to its row.
+    /// @return Its row, where it may be served now or once the guest is parked.
+    [[nodiscard]] std::expected<CommandRow const*, RequestError> admit(Request const& request) const;
+
+    /// Serves a request that was admitted, now or once the guest is parked.
+    [[nodiscard]] Outcome serveOrKeep(Command command, GuestNeed need, Request& request);
+
+    /// Serves a request that may be served now, whatever it comes to.
+    void serve(Command command, Request const& request);
+
+    /// Serves it by the function of ownRequests(), or by the handlers.
+    [[nodiscard]] Outcome serveByRow(Command command, Request const& request);
+
+    /// Answers by the handlers.
+    [[nodiscard]] Outcome serveByHandlers(Command command, Request const& request);
+
+    /// Serves the requests that waited for the park, all but a `pause`, which waits for a stop that is shown.
+    void serveWaiting();
+
+    /// Decides a park at a stop, once only a `pause` may still wait for it.
+    void decideStop(debug::StopReason reason);
+
+    /// Decides a park between two turns, likewise.
+    void decideTurn();
+
+    /// Shows a stop, which answers every `pause` that waits.
+    void show(Shown what, ShownStop const& stop);
+
+    /// Lets the parked guest go on from what was shown.
+    void goOn(debug::Resume how);
+
+    /// Has the guest end, once.
+    void beginEnding();
+
+    /// Closes the stream and ends the session, if there is a reason to.
+    void endSession();
+
+    void send(json::Object message) { _actions.emplace_back(Send { std::move(message) }); }
+    void send(std::vector<OutputPart> const& output);
+    void fail(Request const& request, RequestError const& error);
+    void note(std::string_view text);
+
+    /// Whether a `pause` waits.
+    [[nodiscard]] bool isPauseWanted() const;
+
+    IRequestHandlers* _handlers;            ///< What answers the other requests.
+    std::size_t _mostWaiting;               ///< How many requests may wait for a park.
+    Phase _phase = Phase::BeforeInitialize; ///< How far it has come.
+    Ending _ending = Ending::No;            ///< Whether the guest is to end.
+    Shown _shown = Shown::Nothing;          ///< What the client is shown.
+    std::optional<Request> _launch {};      ///< The launch, until it is answered.
+    std::string _program {};                ///< The program's name.
+    std::vector<ThreadEntry> _threads;      ///< Those of the last park.
+    std::vector<Request> _waiting {};       ///< The requests kept aside until the guest is parked.
+    std::optional<SessionEnd> _endAsked {}; ///< Why the session is to end, once the guest has.
+    std::optional<SessionEnd> _ended {};    ///< Why it ended.
+    std::vector<Action> _actions {};        ///< What the event in progress gave so far.
+};
+
+} // namespace isoline::dap::detail
