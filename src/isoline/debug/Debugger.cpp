@@ -107,11 +107,13 @@ class Debugger::Hook final: public runtime::IDebugHook
     /// Names the store that has the debugger, before any of its guest code runs.
     void serve(api::Store& store) noexcept { _store = &store; }
 
-    /// Frees the debugger, whose store's instances are gone.
+    /// Frees the debugger, whose store's instances are gone. A pause nobody answered goes with them: it was
+    /// asked of their guest, not of the next store's.
     void detach() noexcept
     {
         _store = nullptr;
         _table.forgetInstances();
+        _attention.fetch_and(~PauseRequested, std::memory_order_relaxed);
         _attachment.store(Attachment::Free, std::memory_order_release);
     }
 

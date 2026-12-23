@@ -1853,6 +1853,29 @@ TEST_CASE("Debugger.outlivesItsStoreAndServesAnother")
     CHECK(debugged.debugger().clearBreakpoint(breakpoint).has_value());
 }
 
+TEST_CASE("Debugger.aPauseNobodyAnsweredEndsWithItsStore")
+{
+    // Asked for as the program ended, it does not stop the next one, whose debugger is the same.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const module = debugged.load("a", TwoCalls);
+    CHECK(debugged.call(debugged.instantiate(module), "main", 1) == 3U);
+    debugged.debugger().requestPause();
+    debugged.closeStore();
+    SECTION("asked for before the store ended")
+    {
+        debugged.openStore();
+        CHECK(debugged.call(debugged.instantiate(module), "main", 1) == 3U);
+        CHECK(debugged.stops.empty());
+    }
+    SECTION("asked for again between the stores")
+    {
+        debugged.debugger().requestPause();
+        debugged.openStore();
+        CHECK(debugged.call(debugged.instantiate(module), "main", 1) == 3U);
+        CHECK(debugged.stops == Stops { "Pause a1:0" });
+    }
+}
+
 TEST_CASE("Debugger.knowsTheModuleOfNoOtherInstance")
 {
     auto debugged = DebuggedGuest { isoline::api::bestDispatch() };
