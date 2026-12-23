@@ -2053,6 +2053,7 @@ src/isoline/debug/PausedGuest.hpp                         100.00 -
 src/isoline/debug/Stepper.cpp                             100.00 100.00
 src/isoline/debug/detail/BreakpointTable.hpp              100.00 -
 src/isoline/debug/detail/Stepper.hpp                      100.00 100.00
+src/isoline/dwarf/AddressIndex.cpp                         100.00 96.77
 src/isoline/dwarf/Attribute.cpp                            100.00 99.05
 src/isoline/dwarf/Attribute.hpp                            100.00 -
 src/isoline/dwarf/ByteReader.cpp                           100.00 100.00
@@ -2062,12 +2063,16 @@ src/isoline/dwarf/Entry.cpp                                100.00 98.00
 src/isoline/dwarf/Entry.hpp                                100.00 -
 src/isoline/dwarf/Error.cpp                                100.00 -
 src/isoline/dwarf/Error.hpp                                100.00 -
+src/isoline/dwarf/Ranges.cpp                               100.00 100.00
+src/isoline/dwarf/Ranges.hpp                               100.00 100.00
 src/isoline/dwarf/Sections.cpp                             100.00 100.00
 src/isoline/dwarf/Sections.hpp                             100.00 -
 src/isoline/dwarf/Unit.cpp                                 100.00 98.76
 src/isoline/dwarf/Unit.hpp                                 100.00 -
 src/isoline/dwarf/detail/Abbreviations.cpp                 100.00 97.26
 src/isoline/dwarf/detail/Abbreviations.hpp                 100.00 -
+src/isoline/dwarf/detail/AddressList.cpp                   100.00 97.36
+src/isoline/dwarf/detail/AddressList.hpp                   100.00 -
 src/isoline/dwarf/detail/Forms.cpp                         100.00 100.00
 src/isoline/execution/CompiledExecutor.cpp                99.50 78.43
 src/isoline/execution/AlternateSignalStack.cpp            100.00 81.69

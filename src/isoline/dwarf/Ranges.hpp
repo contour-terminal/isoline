@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include <isoline/dwarf/Attribute.hpp>
+#include <isoline/dwarf/Entry.hpp>
+#include <isoline/dwarf/Error.hpp>
+
+namespace isoline::dwarf
+{
+
+/// Addresses of code, never empty when the reader gives them: counted from the start of the code section's
+/// contents, in 64 bits whatever the address size.
+struct AddressRange
+{
+    uint64_t begin = 0; ///< The first address.
+    uint64_t end = 0;   ///< The address behind the last one.
+
+    /// Whether an address lies in the range.
+    /// @param address The address.
+    /// @return true from begin on, up to end.
+    [[nodiscard]] constexpr bool contains(uint64_t address) const noexcept
+    {
+        return begin <= address && address < end;
+    }
+
+    /// Compares two ranges.
+    [[nodiscard]] bool operator==(AddressRange const&) const noexcept = default;
+};
+
+/// The code an entry describes: its DW_AT_ranges, else DW_AT_low_pc to DW_AT_high_pc.
+///
+/// Left out are ranges that are empty, that a linker dropped (their start or the base they count from is
+/// dead: isDeadAddress()), and that end beyond the address space: addresses are added in 64 bits and never
+/// wrap. Whether the rest lies in the module's code is for the caller to check.
+/// @param entry The entry, such as a unit's root or a function.
+/// @return The ranges in the order they are written, which may be any and may overlap; none for an entry
+///         without code. Or why they cannot be read; LimitReached beyond Limits::addressRanges.
+[[nodiscard]] Expected<std::vector<AddressRange>> rangesOf(Entry const& entry);
+
+/// The location expression that holds at an address.
+/// @param location An attribute such as DW_AT_location or DW_AT_frame_base: an expression, which holds
+///                 everywhere, or a location list.
+/// @param pc The address.
+/// @return The expression, which evaluate() takes. In a list it is that of the first entry around @p pc, any
+///         of which is right where several are, else the list's default; nothing if there is none. Or why the
+///         list cannot be read up to there.
+[[nodiscard]] Expected<std::optional<std::span<std::byte const>>> expressionAt(Attribute const& location,
+                                                                               uint64_t pc);
+
+} // namespace isoline::dwarf
