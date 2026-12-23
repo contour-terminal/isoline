@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 
 namespace isoline::json
 {
@@ -24,5 +27,14 @@ struct Limits
     /// text and some 50 bytes of memory, so that the size of the text alone would bound the memory loosely.
     std::size_t maxValues = 1'000'000;
 };
+
+/// The size of the largest text reading accepts within @p limits, in bytes: Limits::maxBytes, but never so
+/// many that a line or a column, that after the text's end included, does not fit a Position.
+/// @param limits The limits.
+/// @return The size.
+[[nodiscard]] constexpr std::size_t acceptedBytes(Limits const& limits) noexcept
+{
+    return std::min(limits.maxBytes, static_cast<std::size_t>(std::numeric_limits<uint32_t>::max() - 1));
+}
 
 } // namespace isoline::json

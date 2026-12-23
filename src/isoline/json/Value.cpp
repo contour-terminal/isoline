@@ -19,12 +19,12 @@ namespace isoline::json
 
 namespace
 {
-    /// @p number as an integer, where it is one from @p low up to, not including, @p high.
-    template <typename Integer>
-    std::optional<Integer> exactly(double number, double low, double high) noexcept
+    /// @p number as an integer, where it is one whose neighbours are doubles, too: below 2^53. From there on
+    /// a number that is no double may have been rounded to it.
+    std::optional<int64_t> exactIntegerOf(double number) noexcept
     {
-        if (number >= low && number < high && std::trunc(number) == number)
-            return static_cast<Integer>(number);
+        if (std::abs(number) < 0x1p53 && std::trunc(number) == number)
+            return static_cast<int64_t>(number);
         return std::nullopt;
     }
 } // namespace
@@ -36,13 +36,29 @@ Object::Object(std::initializer_list<Member> members)
         set(member.name, member.value);
 }
 
-Value const* Object::find(std::string_view name) const noexcept
+Object& Object::operator=(Object const& other)
+{
+    // Copied first: @p other may be an object within this one.
+    if (this != &other)
+        *this = Object(other);
+    return *this;
+}
+
+Object& Object::operator=(Object&& other) noexcept
+{
+    // Taken out first: @p other may be an object within this one, which the assignment destroys.
+    auto members = std::move(other._members);
+    _members = std::move(members);
+    return *this;
+}
+
+Value const* Object::find(std::string_view name) const& noexcept
 {
     auto const found = std::ranges::find(_members, name, &Member::name);
     return found != _members.end() ? &found->value : nullptr;
 }
 
-Value* Object::find(std::string_view name) noexcept
+Value* Object::find(std::string_view name) & noexcept
 {
     auto const found = std::ranges::find(_members, name, &Member::name);
     return found != _members.end() ? &found->value : nullptr;
@@ -91,11 +107,12 @@ Value& Value::operator=(Value&& other) noexcept
     return *this;
 }
 
-std::optional<bool> Value::asBoolean() const noexcept
+Truth Value::asBoolean() const noexcept
 {
-    if (auto const* const boolean = std::get_if<bool>(&_content))
-        return *boolean;
-    return std::nullopt;
+    auto const* const boolean = std::get_if<bool>(&_content);
+    if (boolean == nullptr)
+        return Truth::NoBoolean;
+    return *boolean ? Truth::True : Truth::False;
 }
 
 std::optional<int64_t> Value::asInteger() const noexcept
@@ -103,7 +120,7 @@ std::optional<int64_t> Value::asInteger() const noexcept
     if (auto const* const integer = std::get_if<int64_t>(&_content))
         return *integer;
     if (auto const* const real = std::get_if<double>(&_content))
-        return exactly<int64_t>(*real, -0x1p63, 0x1p63);
+        return exactIntegerOf(*real);
     return std::nullopt;
 }
 
@@ -111,10 +128,8 @@ std::optional<uint64_t> Value::asUnsigned() const noexcept
 {
     if (auto const* const integer = std::get_if<uint64_t>(&_content))
         return *integer;
-    if (auto const* const integer = std::get_if<int64_t>(&_content); integer != nullptr && *integer >= 0)
+    if (auto const integer = asInteger(); integer && *integer >= 0)
         return static_cast<uint64_t>(*integer);
-    if (auto const* const real = std::get_if<double>(&_content))
-        return exactly<uint64_t>(*real, 0.0, 0x1p64);
     return std::nullopt;
 }
 

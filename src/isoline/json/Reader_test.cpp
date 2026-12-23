@@ -21,6 +21,7 @@
 #include <isoline/json/Reader.hpp>
 #include <isoline/json/Value.hpp>
 
+using isoline::json::acceptedBytes;
 using isoline::json::Array;
 using isoline::json::Kind;
 using isoline::json::Limits;
@@ -184,6 +185,15 @@ TEST_CASE("Reader.numbersWrittenAsRealOnes")
     CHECK(realBitsOf("0e99999999999999999999") == std::bit_cast<uint64_t>(0.0));
 }
 
+TEST_CASE("Reader.aRoundedRealNumberIsNoInteger")
+{
+    CHECK(valueOf("9007199254740993.0").asInteger() == std::nullopt);
+    CHECK(valueOf("18446744073709549999.0").asUnsigned() == std::nullopt);
+    CHECK(valueOf("3.0").asInteger() == std::optional<int64_t> { 3 });
+    // The nearest double counts, not the text.
+    CHECK(valueOf("0.99999999999999999999").asInteger() == std::optional<int64_t> { 1 });
+}
+
 TEST_CASE("Reader.everythingKeepsItsPosition")
 {
     auto const value =
@@ -203,6 +213,11 @@ TEST_CASE("Reader.everythingKeepsItsPosition")
 
     // A copy keeps them, and so does what is moved out of its place.
     auto copy = value;
+    CHECK(copy.position() == Position { .line = 1, .column = 2 });
+    CHECK(Value(value["b"]).position() == Position { .line = 5, .column = 1 });
+    auto assigned = Value {};
+    assigned = value["c"];
+    CHECK(assigned.position() == Position { .line = 5, .column = 12 });
     auto names = std::vector<Position> {};
     for (auto const& member: *copy.asObject())
         names.push_back(member.namePosition);
@@ -450,6 +465,33 @@ TEST_CASE("Reader.refusesDuplicateNames")
     CHECK(read(R"({"a":{"a":{"a":1}},"b":[{"a":1},{"a":1}]})").has_value());
 }
 
+TEST_CASE("Reader.theFirstRepetitionAmongManyNamesIsReported")
+{
+    // One name three times among so many that a sort does not keep the order of equal ones by itself.
+    constexpr auto Count = 500;
+    for (auto const first: std::views::iota(0, 40))
+    {
+        auto const second = first + 50 + (first * 7);
+        auto text = std::string { "{" };
+        auto expected = std::size_t { 0 };
+        for (auto const index: std::views::iota(0, Count))
+        {
+            if (index == second)
+                expected = text.size() + 1;
+            auto const isRepeated = index == first || index == second || index == Count - 1;
+            text += std::format("\"n{}\":0,", isRepeated ? 1000 : (index * 37) % Count);
+        }
+        text.back() = '}';
+        CAPTURE(first, second);
+        auto const value = read(text);
+        REQUIRE_FALSE(value.has_value());
+        CHECK(value.error()
+              == ReadError { .line = 1,
+                             .column = static_cast<uint32_t>(expected),
+                             .code = ReadErrorCode::DuplicateName });
+    }
+}
+
 TEST_CASE("Reader.objectsOfManyMembers")
 {
     auto text = std::string { "{" };
@@ -528,6 +570,11 @@ TEST_CASE("Reader.sizeLimit")
     text += ' ';
     CHECK(read(text).error().code == ReadErrorCode::TooLarge);
 }
+
+// A text whose places a Position cannot hold is refused whatever its limit.
+static_assert(acceptedBytes(Limits {}) == Limits {}.maxBytes);
+static_assert(acceptedBytes({ .maxBytes = std::numeric_limits<std::size_t>::max() })
+              == std::numeric_limits<uint32_t>::max() - 1);
 
 TEST_CASE("Reader.valueLimit")
 {

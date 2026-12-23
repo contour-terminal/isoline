@@ -17,11 +17,23 @@
 using isoline::json::Array;
 using isoline::json::Kind;
 using isoline::json::Object;
+using isoline::json::Truth;
 using isoline::json::Value;
 using isoline::json::write;
 
 namespace
 {
+
+/// Whether a member is looked up in a @p T.
+template <typename T>
+concept CanFind = requires(T&& object) { std::forward<T>(object).find("a"); };
+
+/// Whether the members of a @p T are iterated.
+template <typename T>
+concept CanIterate = requires(T&& object) {
+    std::forward<T>(object).begin();
+    std::forward<T>(object).end();
+};
 
 /// Far deeper than any stack holds a frame each.
 constexpr auto Deep = std::size_t { 100'000 };
@@ -57,7 +69,12 @@ Value nested(std::size_t depth, Value innermost)
 // A pointer or a character is no boolean or number by accident.
 static_assert(!std::is_constructible_v<Value, void const*>);
 static_assert(!std::is_constructible_v<Value, char>);
+static_assert(!std::is_constructible_v<bool, Truth>);
 static_assert(std::is_nothrow_move_constructible_v<Value> && std::is_nothrow_move_assignable_v<Value>);
+
+// What would point into a temporary does not compile.
+static_assert(CanFind<Object&> && CanFind<Object const&> && !CanFind<Object> && !CanFind<Object const>);
+static_assert(CanIterate<Object&> && CanIterate<Object const&> && !CanIterate<Object>);
 
 TEST_CASE("Value.isMadeFromWhatItHolds")
 {
@@ -98,8 +115,12 @@ TEST_CASE("Value.accessorsGiveTheirKindAlone")
     auto const array = Value(Array { 1, 2 });
     auto const object = Value(Object { { "a", 1 } });
 
-    CHECK(boolean.asBoolean() == std::optional { true });
-    CHECK(integer.asBoolean() == std::nullopt);
+    CHECK(boolean.asBoolean() == Truth::True);
+    CHECK(Value(false).asBoolean() == Truth::False);
+    CHECK(integer.asBoolean() == Truth::NoBoolean);
+    CHECK(boolean.isTrue());
+    CHECK_FALSE(Value(false).isTrue());
+    CHECK_FALSE(integer.isTrue());
     CHECK(integer.asInteger() == std::optional<int64_t> { 3 });
     CHECK(integer.asReal() == std::optional { 3.0 });
     CHECK(boolean.asInteger() == std::nullopt);
@@ -120,12 +141,16 @@ TEST_CASE("Value.aRealNumberIsAnIntegerWhereItIsOne")
 {
     CHECK(Value(3.0).asInteger() == std::optional<int64_t> { 3 });
     CHECK(Value(3.5).asInteger() == std::nullopt);
-    CHECK(Value(-0x1p63).asInteger() == std::optional { std::numeric_limits<int64_t>::min() });
-    CHECK(Value(0x1p63).asInteger() == std::nullopt);
-    CHECK(Value(-0x1.0000000000001p63).asInteger() == std::nullopt);
-    CHECK(Value(0x1.fffffffffffffp63).asUnsigned() == std::optional { ~uint64_t { 0x7FF } });
-    CHECK(Value(0x1p64).asUnsigned() == std::nullopt);
-    CHECK(Value(-1.0).asUnsigned() == std::nullopt);
+    CHECK(Value(3.0).asUnsigned() == std::optional<uint64_t> { 3 });
+    CHECK(Value(-3.0).asInteger() == std::optional<int64_t> { -3 });
+    CHECK(Value(-3.0).asUnsigned() == std::nullopt);
+    // From 2^53 on, a double may stand for an integer that is not its own.
+    CHECK(Value(0x1p53 - 1).asInteger() == std::optional { (int64_t { 1 } << 53U) - 1 });
+    CHECK(Value(0x1p53 - 1).asUnsigned() == std::optional { (uint64_t { 1 } << 53U) - 1 });
+    CHECK(Value(1 - 0x1p53).asInteger() == std::optional { 1 - (int64_t { 1 } << 53U) });
+    CHECK(Value(0x1p53).asInteger() == std::nullopt);
+    CHECK(Value(0x1p53).asUnsigned() == std::nullopt);
+    CHECK(Value(-0x1p53).asInteger() == std::nullopt);
     CHECK(Value(std::numeric_limits<double>::infinity()).asInteger() == std::nullopt);
     CHECK(Value(std::numeric_limits<double>::quiet_NaN()).asInteger() == std::nullopt);
 }
@@ -214,6 +239,37 @@ TEST_CASE("Value.takesAValueFromWithinItself")
     CHECK(value == Value(Array { Array { 7 }, "x" }));
     value = std::move(value.asArray()->front());
     CHECK(value == Value(Array { 7 }));
+}
+
+TEST_CASE("Value.anObjectTakesOneFromWithinItself")
+{
+    auto const inner = Object { { "first", Array { 1, 2, 3 } },
+                                { "second", "a string longer than any small buffer" },
+                                { "third", 3 } };
+    auto const outer = Object { { "body", inner }, { "x", 1 }, { "y", 2 }, { "z", 3 } };
+    auto const bodyOf = [](Object& object) -> Object& {
+        auto* const body = object.find("body");
+        REQUIRE(body != nullptr);
+        REQUIRE(body->asObject() != nullptr);
+        return *body->asObject();
+    };
+
+    auto copied = outer;
+    copied = std::as_const(bodyOf(copied));
+    CHECK(copied == inner);
+
+    auto moved = outer;
+    moved = std::move(bodyOf(moved));
+    CHECK(moved == inner);
+
+    auto const& self = copied;
+    copied = self;
+    CHECK(copied == inner);
+
+    // The value around an array takes one within it, too.
+    auto value = Value(Array { Array { 1, "a string longer than any small buffer" }, 2, 3, 4 });
+    value = *value.asArray()->front().asArray();
+    CHECK(value == Value(Array { 1, "a string longer than any small buffer" }));
 }
 
 TEST_CASE("Value.noOperationRecurses")
