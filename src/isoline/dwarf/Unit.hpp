@@ -91,6 +91,11 @@ class Unit
     ///         of children.
     [[nodiscard]] Expected<Entry> entryAt(uint64_t offset) const;
 
+    /// The address the unit's lists count from, before they choose another base: DW_AT_low_pc of the root.
+    /// The root is read once, for this and for the unit's parts of the offset tables.
+    /// @return The address, which may be dead; 0 if the root has none; or why it cannot be read.
+    [[nodiscard]] Expected<uint64_t> baseAddress() const;
+
     /// The unit's address number @p index (.debug_addr), as the forms addrx, DW_OP_addrx and the lists of
     /// version 5 name it.
     /// @param index The number.
@@ -173,7 +178,7 @@ class Unit
     /// Number @p index of the unit's part of @p table.
     [[nodiscard]] Expected<uint64_t> indexed(detail::IndexTable const& table, uint64_t index) const;
 
-    /// Reads from the root where the unit's parts of the offset tables begin.
+    /// Reads from the root where the unit's parts of the offset tables begin, and _baseAddress.
     void readBases() const;
 
     /// Whether the root was asked for _bases.
@@ -189,6 +194,7 @@ class Unit
     // Read when first needed: opening reads no entry, and the root may use an index before it gives its base.
     mutable std::array<uint32_t, IndexTableCount> _bases {}; ///< 0: the root gives none.
     mutable Bases _basesRead = Bases::Unread;
+    mutable Expected<uint64_t> _baseAddress { 0 };
 };
 
 } // namespace isoline::dwarf

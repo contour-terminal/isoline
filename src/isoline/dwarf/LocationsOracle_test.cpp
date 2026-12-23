@@ -10,9 +10,11 @@
 #include <map>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -332,6 +334,7 @@ TEST_CASE("DwarfOracle.ranges", "[dwarf]")
         for (auto const* const kind: { "functions", "inlined" })
             for (auto const& row: arrayIn(record[kind]))
                 expected[numberIn(row["offset"])] = rangesIn(row);
+        auto described = std::set<std::tuple<uint64_t, uint64_t, uint64_t>> {};
         auto const index = AddressIndex::of(info);
         REQUIRE(index.has_value());
         // Every entry of code, so that one that the record does not have is found as well.
@@ -349,13 +352,7 @@ TEST_CASE("DwarfOracle.ranges", "[dwarf]")
                     REQUIRE(ranges.has_value());
                     CHECK(*ranges == (row != expected.end() ? row->second : std::vector<AddressRange> {}));
                     for (auto const& range: *ranges)
-                    {
-                        // Two units may describe one function: then it is the first one's.
-                        auto const* const found = index->unitOf(range.begin);
-                        REQUIRE(found != nullptr);
-                        CHECK(found == index->unitOf(range.end - 1));
-                        CHECK(found->offset() <= unit.offset());
-                    }
+                        described.emplace(range.begin, range.end, unit.offset());
                     if (row != expected.end())
                     {
                         ++compared;
@@ -367,6 +364,16 @@ TEST_CASE("DwarfOracle.ranges", "[dwarf]")
             CHECK(entry.has_value());
         }
         CHECK(expected.empty());
+        // Two units may describe one function: either is right.
+        for (auto const& [begin, end, unit]: described)
+        {
+            INFO("code at " << begin << " of unit " << unit);
+            auto const* const found = index->unitOf(begin);
+            REQUIRE(found != nullptr);
+            CHECK(found == index->unitOf(end - 1));
+            CHECK(described.contains({ begin, end, found->offset() }));
+        }
+        CHECK(index->leftOutCount() == 0);
     });
     CHECK(compared > 1000);
 }

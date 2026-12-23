@@ -21,8 +21,8 @@ namespace isoline::dwarf
 
 Expected<std::vector<AddressRange>> rangesOf(Entry const& entry)
 {
-    auto budget = detail::RangeBudget { entry.unit().limits() };
-    return detail::readRanges(entry, budget);
+    auto collector = detail::RangeCollector { entry.unit().limits(), detail::Joining::No };
+    return detail::readRanges(entry, collector).and_then([&] { return collector.take(entry.unit()); });
 }
 
 Expected<std::optional<std::span<std::byte const>>> expressionAt(Attribute const& location, uint64_t pc)

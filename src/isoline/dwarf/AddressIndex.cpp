@@ -33,68 +33,75 @@ namespace
         return attribute.has_value() && attribute->has_value();
     }
 
-    /// Whether a failure is that of the whole index, not of one unit.
-    [[nodiscard]] bool isLimit(Expected<std::vector<AddressRange>> const& ranges) noexcept
+    /// The first failure of @p first and @p second.
+    [[nodiscard]] std::optional<Error> firstOf(std::optional<Error> const& first,
+                                               Expected<void> const& second)
     {
-        return !ranges.has_value() && ranges.error().code == ErrorCode::LimitReached;
+        if (first.has_value() || second.has_value())
+            return first;
+        return second.error();
     }
 
-    /// The ranges of the functions in the unit of @p root, as far as they can be read.
-    [[nodiscard]] Expected<std::vector<AddressRange>> rangesOfFunctions(Entry const& root,
-                                                                        detail::RangeBudget& budget)
+    /// Reads the ranges of the functions in the unit of @p root, as far as they can be read.
+    /// @return The first failure.
+    [[nodiscard]] std::optional<Error> readFunctions(Entry const& root, detail::RangeCollector& collector)
     {
-        auto all = std::vector<AddressRange> {};
+        auto failure = std::optional<Error> {};
         auto entry = root.next();
         while (entry.has_value() && entry->has_value())
         {
             if ((*entry)->tag() == Tag::Subprogram)
             {
-                auto const ranges = detail::readRanges(**entry, budget);
-                if (isLimit(ranges))
-                    return ranges;
-                if (ranges.has_value())
-                    all.insert(all.end(), ranges->begin(), ranges->end());
+                auto const read = detail::readRanges(**entry, collector);
+                failure = firstOf(failure, read);
+                if (collector.isFull())
+                    return failure;
             }
             entry = (*entry)->next();
         }
-        return all;
+        return firstOf(failure, entry.transform([](auto const&) {}));
     }
 
-    /// The ranges of a unit's code, as far as they can be read.
-    [[nodiscard]] Expected<std::vector<AddressRange>> rangesOfUnit(Unit const& unit,
-                                                                   detail::RangeBudget& budget)
+    /// Reads the ranges of a unit's code, as far as they can be read.
+    /// @return The first failure.
+    [[nodiscard]] std::optional<Error> readUnit(Unit const& unit, detail::RangeCollector& collector)
     {
         auto const root = unit.root();
         if (!root.has_value())
-            return std::vector<AddressRange> {};
-        auto ranges = detail::readRanges(*root, budget);
+            return root.error();
+        auto const read = detail::readRanges(*root, collector);
         // A root that gives ranges, all of them dropped, is one without code: there is nothing to look for.
-        auto const isTold = hasAttribute(*root, At::Ranges) || hasAttribute(*root, At::HighPc);
-        if (isLimit(ranges) || (ranges.has_value() && isTold))
-            return ranges;
-        return rangesOfFunctions(*root, budget);
+        if (read.has_value() && (hasAttribute(*root, At::Ranges) || hasAttribute(*root, At::HighPc)))
+            return std::nullopt;
+        auto const functions = collector.isFull() ? std::nullopt : readFunctions(*root, collector);
+        return read.has_value() ? functions : std::optional { read.error() };
     }
 
 } // namespace
 
-AddressIndex::AddressIndex(std::vector<Row> rows) noexcept: _rows { std::move(rows) }
-{
-}
-
 Expected<AddressIndex> AddressIndex::of(DebugInfo const& info)
 {
-    auto rows = std::vector<Row> {};
-    // One budget for all: many units may name one long list. There is a unit, or opening had failed.
-    auto budget = detail::RangeBudget { info.units().front().limits() };
+    auto index = AddressIndex {};
+    auto ranges = std::vector<Row> {};
+    // One collector for all: many units may name one long list. There is a unit, or opening had failed.
+    auto collector = detail::RangeCollector { info.units().front().limits(), detail::Joining::Yes };
     for (auto const& unit: info.units())
     {
-        auto const ranges = rangesOfUnit(unit, budget);
-        if (!ranges.has_value())
-            return std::unexpected { ranges.error() };
-        for (auto const& range: *ranges)
-            rows.push_back(Row { .range = range, .unit = &unit });
+        if (auto const failure = readUnit(unit, collector); failure.has_value())
+        {
+            ++index._leftOutCount;
+            if (index._leftOut.size() < MaxLeftOut)
+                index._leftOut.push_back(LeftOutUnit { .unit = &unit, .error = *failure });
+        }
+        auto const taken = collector.take(unit);
+        if (!taken.has_value())
+            return std::unexpected { taken.error() };
+        for (auto const& range: *taken)
+            ranges.push_back(Row { .range = range, .unit = &unit });
     }
-    return AddressIndex { separate(std::move(rows)) };
+    index._rows = separate(std::move(ranges));
+    index._leftOut.shrink_to_fit();
+    return index;
 }
 
 std::vector<AddressIndex::Row> AddressIndex::separate(std::vector<Row> ranges)

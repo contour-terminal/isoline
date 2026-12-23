@@ -16,6 +16,7 @@
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Ranges.hpp>
 #include <isoline/dwarf/Sections.hpp>
+#include <isoline/dwarf/Unit.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
 
 using namespace isoline::dwarf;
@@ -224,6 +225,100 @@ TEST_CASE("DwarfRanges.version4EntryThatEndsAt0IsNotTheEnd", "[dwarf]")
     CHECK(rangesIn(Bytes {}.u32(5).u32(0).u32(1).u32(2).u32(0).u32(0), version4()) == Ranges { { 1, 2 } });
 }
 
+TEST_CASE("DwarfRanges.listsOf8ByteAddresses", "[dwarf]")
+{
+    constexpr auto Last = ~uint64_t { 0 };
+    // What is dead for 4 bytes, and what chooses a base there, are plain addresses here.
+    auto const list4 = Bytes {}
+                           .u64(Dead)
+                           .u64(Dead + 0x10)
+                           .u64(Last)
+                           .u64(0x1'0000'0000)
+                           .u64(1)
+                           .u64(2)
+                           .u64(Last - 1)
+                           .u64(Last)
+                           .u64(Last)
+                           .u64(Last - 1)
+                           .u64(3)
+                           .u64(4)
+                           .u64(0)
+                           .u64(0);
+    CHECK(rangesIn(list4, UnitUnderTest { .version = 4, .addressSize = 8, .low = 0x1000 })
+          == Ranges { { 0x1000 + Dead, 0x1010 + Dead }, { 0x1'0000'0001, 0x1'0000'0002 } });
+    auto const list5 = Bytes {}
+                           .u8(5) // base_address
+                           .u64(0x2'0000'0000)
+                           .u8(4) // offset_pair
+                           .uleb(1)
+                           .uleb(2)
+                           .u8(6) // start_end
+                           .u64(Dead)
+                           .u64(Dead + 1)
+                           .u8(7) // start_length
+                           .u64(Last - 1)
+                           .uleb(1)
+                           .u8(3) // startx_length
+                           .uleb(3)
+                           .uleb(4)
+                           .u8(0);
+    CHECK(rangesIn(list5, UnitUnderTest { .addressSize = 8 })
+          == Ranges { { 0x2'0000'0001, 0x2'0000'0002 }, { Dead, Dead + 1 }, { 0x2000, 0x2004 } });
+    // Location lists choose their base alike.
+    auto const locations = Bytes {}
+                               .u64(Dead)
+                               .u64(Dead + 1)
+                               .u16(1)
+                               .u8(1)
+                               .u64(Last)
+                               .u64(0x1'0000'0000)
+                               .u64(5)
+                               .u64(6)
+                               .u16(1)
+                               .u8(2)
+                               .u64(0)
+                               .u64(0);
+    auto const unit = UnitUnderTest { .version = 4, .addressSize = 8 };
+    CHECK(markAt(locations, Dead, unit) == 1);
+    CHECK(markAt(locations, 0x1'0000'0005, unit) == 2);
+}
+
+TEST_CASE("DwarfRanges.unitsOfBothVersionsInOneModule", "[dwarf]")
+{
+    // A program with libraries of another age: each unit's lists are in the sections of its version.
+    auto builder = SectionBuilder {};
+    builder.abbreviation(1,
+                         Tag::CompileUnit,
+                         HasChildren::No,
+                         { { .name = At::Ranges, .form = Form::SecOffset },
+                           { .name = At::Location, .form = Form::SecOffset } });
+    for (auto const version: { uint16_t { 4 }, uint16_t { 5 } })
+    {
+        builder.unit({ .version = version, .abbreviations = 0 });
+        builder.entry(1, Bytes {}.u32(0).u32(0));
+    }
+    builder.section(SectionId::Ranges).u32(0x104).u32(0x105).u32(0).u32(0);
+    builder.section(SectionId::RngLists).u8(4).uleb(0x205).uleb(0x206).u8(0);
+    builder.section(SectionId::Loc).append(location4(0x104, 0x105, 4)).u32(0).u32(0);
+    builder.section(SectionId::LocLists).u8(4).uleb(0x205).uleb(0x206).uleb(1).u8(5).u8(0);
+    auto const info = DebugInfo::of(builder.sections());
+    REQUIRE(info.has_value());
+    auto const check = [&](Unit const& unit, AddressRange const& range, uint8_t mark) {
+        auto const root = unit.root();
+        REQUIRE(root.has_value());
+        CHECK(rangesOf(*root) == Ranges { range });
+        auto const location = root->attribute(At::Location);
+        REQUIRE(location.has_value());
+        REQUIRE(location->has_value());
+        auto const expression = expressionAt(**location, range.begin);
+        REQUIRE(expression.has_value());
+        REQUIRE(expression->has_value());
+        CHECK((*expression)->front() == std::byte { mark });
+    };
+    check(info->units()[0], { 0x104, 0x105 }, 4);
+    check(info->units()[1], { 0x205, 0x206 }, 5);
+}
+
 TEST_CASE("DwarfRanges.listWinsOverHighPc", "[dwarf]")
 {
     auto builder = SectionBuilder {};
@@ -325,10 +420,10 @@ TEST_CASE("DwarfRanges.damagedListsAreErrors", "[dwarf]")
     CHECK(code(Bytes {}.u32(1).u32(2), version4()) == ErrorCode::Truncated);
     CHECK(code(Bytes {}.u32(1).u16(2), version4()) == ErrorCode::Truncated);
     CHECK(code(Bytes {}.u8(0), UnitUnderTest { .value = Bytes {}.u32(9) }) == ErrorCode::BadOffset);
-    // Entries that give nothing are read, but not kept.
+    // Entries that give nothing, and the end, are read, but not kept.
     auto const three = Bytes {}.u8(4).uleb(1).uleb(1).u8(4).uleb(1).uleb(1).u8(4).uleb(1).uleb(2).u8(0);
-    CHECK(rangesIn(three, {}, Limits { .addressRanges = 1, .addressRangesRead = 3 }) == Ranges { { 1, 2 } });
-    CHECK(code(three, {}, Limits { .addressRangesRead = 2 }) == ErrorCode::LimitReached);
+    CHECK(rangesIn(three, {}, Limits { .addressRanges = 1, .addressRangesRead = 4 }) == Ranges { { 1, 2 } });
+    CHECK(code(three, {}, Limits { .addressRangesRead = 3 }) == ErrorCode::LimitReached);
 }
 
 TEST_CASE("DwarfRanges.damagedEntriesAreErrors", "[dwarf]")

@@ -24,9 +24,10 @@ struct Limits
     /// Files of one line table, and directories of one.
     uint32_t lineFiles = 1U << 16U;
     /// Ranges kept for one entry, and for all of an AddressIndex, whose rows take 24 bytes each: at most two
-    /// for a range.
+    /// for a range. In the index ranges of one unit that nearly touch are one.
     uint32_t addressRanges = 1U << 20U;
-    /// Ranges read for these, with those that a linker dropped: many units may name one long list.
+    /// Ranges read for these, with those that a linker dropped and the end of each list: many units may name
+    /// one long list.
     uint32_t addressRangesRead = 1U << 24U;
     /// Operators one expression may execute.
     uint32_t expressionSteps = 4096;

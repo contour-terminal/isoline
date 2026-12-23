@@ -84,23 +84,60 @@ class AddressListCursor
     ListKind _list;
 };
 
-/// How many ranges may still be read, and kept.
-struct RangeBudget
+/// Whether ranges that nearly touch become one.
+enum class Joining : uint8_t
 {
-    uint32_t kept; ///< Those that lead to code.
-    uint32_t read; ///< All, with those that give nothing.
-
-    /// The budget that @p limits give.
-    explicit RangeBudget(Limits const& limits) noexcept:
-        kept { limits.addressRanges }, read { limits.addressRangesRead }
-    {
-    }
+    No,
+    Yes,
 };
 
-/// The ranges of an entry, as rangesOf() gives them.
+/// Sorts @p ranges and joins those that overlap, touch, or lie so close that no function fits between.
+/// @param ranges The ranges.
+void join(std::vector<AddressRange>& ranges);
+
+/// Collects ranges and counts them against the limits.
+class RangeCollector
+{
+  public:
+    /// Collects nothing yet.
+    /// @param limits Limits::addressRanges bounds what is kept, Limits::addressRangesRead what is read.
+    /// @param joining Whether the ranges are joined before they count as kept.
+    RangeCollector(Limits const& limits, Joining joining) noexcept:
+        _kept { limits.addressRanges }, _read { limits.addressRangesRead }, _joining { joining }
+    {
+    }
+
+    /// Takes what an entry of a list gives.
+    /// @param entry The entry, which counts as read whatever it gives.
+    /// @param unit The unit it belongs to, for the error.
+    /// @return Nothing, or LimitReached.
+    [[nodiscard]] Expected<void> add(ListEntry const& entry, Unit const& unit);
+
+    /// Hands over what was collected, joined if so asked. What it gives counts against what may still be
+    /// kept.
+    /// @param unit The unit it belongs to, for the error.
+    /// @return The ranges, or LimitReached.
+    [[nodiscard]] Expected<std::vector<AddressRange>> take(Unit const& unit);
+
+    /// Whether a limit was met, after which nothing is taken any more. Reading may give LimitReached for
+    /// other reasons, which are those of one unit.
+    [[nodiscard]] bool isFull() const noexcept { return _isFull; }
+
+  private:
+    /// The failure to take more.
+    [[nodiscard]] std::unexpected<Error> refuse(Unit const& unit) noexcept;
+
+    std::vector<AddressRange> _ranges {};
+    uint32_t _kept; ///< How many may still be kept.
+    uint32_t _read; ///< How many may still be read.
+    Joining _joining;
+    bool _isFull = false;
+};
+
+/// Reads the ranges of an entry, as rangesOf() gives them.
 /// @param entry The entry.
-/// @param budget What may be read, lowered by what was.
-/// @return The ranges, or why they cannot be read; LimitReached once the budget is spent.
-[[nodiscard]] Expected<std::vector<AddressRange>> readRanges(Entry const& entry, RangeBudget& budget);
+/// @param collector What takes them, those before a failure too.
+/// @return Nothing, or why they cannot be read; LimitReached if the collector takes no more.
+[[nodiscard]] Expected<void> readRanges(Entry const& entry, RangeCollector& collector);
 
 } // namespace isoline::dwarf::detail

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <ranges>
+#include <string>
 
 #include <isoline/dwarf/AddressIndex.hpp>
 #include <isoline/dwarf/Constants.hpp>
@@ -132,10 +133,10 @@ TEST_CASE("DwarfAddressIndex.manyUnitsShareOneBudget", "[dwarf]")
         builder.endChildren();
     }
     auto const sections = builder.sections();
-    auto const enough = DebugInfo::of(sections, Limits { .addressRanges = 6 });
+    auto const enough = DebugInfo::of(sections, Limits { .addressRanges = 3 });
     REQUIRE(enough.has_value());
     CHECK(AddressIndex::of(*enough).has_value());
-    auto const tooFew = DebugInfo::of(sections, Limits { .addressRanges = 5 });
+    auto const tooFew = DebugInfo::of(sections, Limits { .addressRanges = 2 });
     REQUIRE(tooFew.has_value());
     auto const index = AddressIndex::of(*tooFew);
     REQUIRE(!index.has_value());
@@ -148,12 +149,13 @@ TEST_CASE("DwarfAddressIndex.functionsSpendTheBudget", "[dwarf]")
     builder.abbreviation(1, Tag::CompileUnit, HasChildren::Yes);
     builder.abbreviation(
         2, Tag::Subprogram, HasChildren::No, { { .name = At::Ranges, .form = Form::SecOffset } });
-    builder.section(SectionId::Ranges).u32(1).u32(2).u32(0).u32(0);
+    builder.section(SectionId::Ranges).u32(1).u32(2).u32(0).u32(0).u32(0x100).u32(0x110).u32(0).u32(0);
     builder.unit({ .version = 4 });
     builder.entry(1);
     builder.entry(2, Bytes {}.u32(0x100)); // a damaged one, which is left out
     builder.entry(2, Bytes {}.u32(0));
-    builder.entry(2, Bytes {}.u32(0));
+    builder.entry(2, Bytes {}.u32(0)); // the same again, which costs nothing
+    builder.entry(2, Bytes {}.u32(16));
     builder.endChildren();
     auto const sections = builder.sections();
     auto const enough = DebugInfo::of(sections, Limits { .addressRanges = 2 });
@@ -166,6 +168,12 @@ TEST_CASE("DwarfAddressIndex.functionsSpendTheBudget", "[dwarf]")
     auto const none = AddressIndex::of(*tooFew);
     REQUIRE(!none.has_value());
     CHECK(none.error().code == ErrorCode::LimitReached);
+    // The reading of them is bounded as well.
+    auto const tooLong = DebugInfo::of(sections, Limits { .addressRangesRead = 3 });
+    REQUIRE(tooLong.has_value());
+    auto const noneRead = AddressIndex::of(*tooLong);
+    REQUIRE(!noneRead.has_value());
+    CHECK(noneRead.error().code == ErrorCode::LimitReached);
 }
 
 TEST_CASE("DwarfAddressIndex.rangesWithoutAListCount", "[dwarf]")
@@ -204,16 +212,112 @@ TEST_CASE("DwarfAddressIndex.droppedRangesAreNotKept", "[dwarf]")
     builder.endChildren();
     auto const sections = builder.sections();
     auto const enough =
-        DebugInfo::of(sections, Limits { .addressRanges = 1, .addressRangesRead = Dropped + 1 });
+        DebugInfo::of(sections, Limits { .addressRanges = 1, .addressRangesRead = Dropped + 2 });
     REQUIRE(enough.has_value());
     auto const index = AddressIndex::of(*enough);
     REQUIRE(index.has_value());
     CHECK(unitNumber(*enough, *index, 0x100) == 0);
-    auto const tooFew = DebugInfo::of(sections, Limits { .addressRangesRead = Dropped });
+    auto const tooFew = DebugInfo::of(sections, Limits { .addressRangesRead = Dropped + 1 });
     REQUIRE(tooFew.has_value());
     auto const none = AddressIndex::of(*tooFew);
     REQUIRE(!none.has_value());
     CHECK(none.error().code == ErrorCode::LimitReached);
+}
+
+TEST_CASE("DwarfAddressIndex.functionsSideBySideAreOneRow", "[dwarf]")
+{
+    // Between the functions of one source lie the 1 to 3 bytes of a function's size, which say nothing.
+    auto builder = builderWithAbbreviations();
+    auto& list = builder.section(SectionId::Ranges);
+    list.u32(0x120).u32(0x12f).u32(0x100).u32(0x10f).u32(0x110).u32(0x11d); // two gaps of 1 and of 3 bytes
+    list.u32(0x133).u32(0x140).u32(0).u32(0); // and one of 4, room for a function
+    for (auto const entry: { RootWithList, RootWithCode })
+    {
+        builder.unit({ .version = 4, .abbreviations = 0 });
+        builder.entry(entry, entry == RootWithList ? Bytes {}.u32(0) : code(0x130, 2));
+        if (entry == RootWithList)
+            builder.endChildren();
+    }
+    auto const info = DebugInfo::of(builder.sections(), Limits { .addressRanges = 3 });
+    REQUIRE(info.has_value());
+    auto const index = AddressIndex::of(*info);
+    REQUIRE(index.has_value());
+    CHECK(index->keptBytes() == std::size_t { 9 } * sizeof(uint64_t)); // 3 rows of 3 numbers
+    CHECK(unitNumber(*info, *index, 0x11f) == 0);
+    CHECK(unitNumber(*info, *index, 0x12f) == std::nullopt);
+    CHECK(unitNumber(*info, *index, 0x130) == 1);
+    CHECK(unitNumber(*info, *index, 0x132) == std::nullopt);
+    CHECK(unitNumber(*info, *index, 0x133) == 0);
+}
+
+TEST_CASE("DwarfAddressIndex.saysWhatIsLeftOut", "[dwarf]")
+{
+    auto builder = builderWithAbbreviations();
+    builder.unit({ .version = 3, .abbreviations = 0 }); // 0: not supported
+    builder.unit({ .version = 4, .abbreviations = 0 }); // 1: whole
+    builder.entry(RootWithCode, code(0x100, 0x10));
+    builder.unit({ .version = 4, .abbreviations = 0 }); // 2: a damaged list, a function
+    builder.entry(RootWithList, Bytes {}.u32(0x1000));
+    builder.entry(Function, code(0x200, 0x10));
+    builder.endChildren();
+    builder.unit({ .version = 4, .abbreviations = 0 }); // 3: a function, then an entry that is none
+    builder.entry(RootWithoutCode);
+    builder.entry(Function, code(0x300, 0x10));
+    builder.section(SectionId::Info).uleb(99);
+    builder.section(SectionId::Ranges).u32(0).u32(0);
+    auto const info = DebugInfo::of(builder.sections());
+    REQUIRE(info.has_value());
+    auto const index = AddressIndex::of(*info);
+    REQUIRE(index.has_value());
+    CHECK(unitNumber(*info, *index, 0x200) == 2);
+    CHECK(unitNumber(*info, *index, 0x300) == 3);
+    REQUIRE(index->leftOut().size() == 3);
+    CHECK(index->leftOutCount() == 3);
+    CHECK(index->leftOut()[0].unit == info->units().data());
+    CHECK(index->leftOut()[0].error == info->units()[0].problem());
+    CHECK(index->leftOut()[1].unit == &info->units()[2]);
+    CHECK(index->leftOut()[1].error.section == SectionId::Ranges);
+    CHECK(index->leftOut()[2].unit == &info->units()[3]);
+    CHECK(index->leftOut()[2].error.code == ErrorCode::BadAbbreviation);
+}
+
+TEST_CASE("DwarfAddressIndex.leftOutUnitsAreBounded", "[dwarf]")
+{
+    auto builder = builderWithAbbreviations();
+    for ([[maybe_unused]] auto const number: std::views::iota(0U, 300U))
+        builder.unit({ .version = 3, .abbreviations = 0 });
+    auto const info = DebugInfo::of(builder.sections());
+    REQUIRE(info.has_value());
+    auto const index = AddressIndex::of(*info);
+    REQUIRE(index.has_value());
+    CHECK(index->leftOut().size() == AddressIndex::MaxLeftOut);
+    CHECK(index->leftOutCount() == 300);
+}
+
+TEST_CASE("DwarfAddressIndex.rootIsNotReadForEachList", "[dwarf]")
+{
+    // The root's name is half of the section; each function of the other half names one empty list.
+    constexpr auto Functions = 20'000U;
+    for (auto const version: { uint16_t { 4 }, uint16_t { 5 } })
+    {
+        INFO("version " << version);
+        auto builder = SectionBuilder {};
+        builder.abbreviation(
+            1, Tag::CompileUnit, HasChildren::Yes, { { .name = At::Name, .form = Form::String } });
+        builder.abbreviation(
+            2, Tag::Subprogram, HasChildren::No, { { .name = At::Ranges, .form = Form::SecOffset } });
+        builder.unit({ .version = version });
+        builder.entry(1, Bytes {}.string(std::string(std::size_t { Functions } * 5, 'x')));
+        for ([[maybe_unused]] auto const number: std::views::iota(0U, Functions))
+            builder.entry(2, Bytes {}.u32(0));
+        builder.endChildren();
+        builder.section(version == 4 ? SectionId::Ranges : SectionId::RngLists).u64(0);
+        auto const info = DebugInfo::of(builder.sections());
+        REQUIRE(info.has_value());
+        REQUIRE(AddressIndex::of(*info).has_value());
+        auto const size = info->sections()[SectionId::Info].size();
+        CHECK(info->counters()[SectionId::Info] <= 10 * uint64_t { size });
+    }
 }
 
 TEST_CASE("DwarfAddressIndex.readsRootsAlone", "[dwarf]")

@@ -9,6 +9,7 @@
 #include <optional>
 #include <string_view>
 
+#include <isoline/dwarf/Attribute.hpp>
 #include <isoline/dwarf/ByteReader.hpp>
 #include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/Entry.hpp>
@@ -213,18 +214,35 @@ void Unit::readBases() const
     _basesRead = Bases::Read;
     auto const entry = root();
     if (!entry.has_value())
-        return;
-    auto cursor = entry->attributes();
-    while (true)
     {
-        // What stands before an attribute that cannot be read counts.
-        auto const attribute = cursor.next();
-        if (!attribute.has_value() || !attribute->has_value())
-            return;
-        auto const table = std::ranges::find(IndexTables, (*attribute)->name(), &IndexTable::attribute);
+        _baseAddress = std::unexpected { entry.error() };
+        return;
+    }
+    auto cursor = entry->attributes();
+    auto low = std::optional<Attribute> {};
+    auto attribute = cursor.next();
+    while (attribute.has_value() && attribute->has_value())
+    {
+        auto const name = (*attribute)->name();
+        auto const table = std::ranges::find(IndexTables, name, &IndexTable::attribute);
         if (table != IndexTables.end() && (*attribute)->form() == Form::SecOffset)
             _bases[table->base] = static_cast<uint32_t>((*attribute)->asOffset().value_or(0));
+        if (name == At::LowPc && !low.has_value())
+            low = *attribute;
+        attribute = cursor.next();
     }
+    // What stands before an attribute that cannot be read counts. The address may be an index, which needs
+    // the tables.
+    if (low.has_value())
+        _baseAddress = low->asAddress();
+    else if (!attribute.has_value())
+        _baseAddress = std::unexpected { attribute.error() };
+}
+
+Expected<uint64_t> Unit::baseAddress() const
+{
+    readBases();
+    return _baseAddress;
 }
 
 Expected<uint64_t> Unit::indexed(detail::IndexTable const& table, uint64_t index) const
