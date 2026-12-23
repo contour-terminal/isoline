@@ -332,7 +332,7 @@ TEST_CASE("dap.SessionLogic: a message that is no request is answered by its num
     auto const answer = onlyMessage(world);
     CHECK(answer["request_seq"].asInteger() == 7);
     CHECK(answer["command"].asString() == "next");
-    CHECK(answer["message"].asString() == "badMessage");
+    CHECK(answer["message"].asString() == "the message is no request: text too large");
     world.serve(detail::BadMessage { .why = "it is no object" });
     CHECK(bodyOf(world)
           == R"({"category":"console","output":"a message of the client was dropped: it is no object\n"})");

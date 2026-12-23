@@ -7,8 +7,8 @@ It found the hangs of the design before there was code. src/isoline/dap/GateWalk
 this script walks the model, with the same guests, and gate_model_test.py holds the script to finding the faults it
 once found. Whoever changes the rules changes them here first.
 
-Where the code is finer than the model: a `pause` is a request of its own ('R' stands for it here); it is served
-with a stop that is shown, and kept aside where a thread is ready. A park or the end takes the output before it
+Where the code is finer than the model: a `pause` is answered at once, and what is kept aside is the wish ('R' stands
+for it here), until a stop is shown; where a thread is ready, the park is asked for anew. A park or the end takes the output before it
 along. A pause requested before a breakpoint that is answered by Proceed is reported next. None of these adds a wait.
 
 What is modelled:
