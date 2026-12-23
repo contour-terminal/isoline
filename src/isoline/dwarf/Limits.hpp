@@ -19,6 +19,8 @@ struct Limits
     uint32_t units = 1U << 18U;
     /// Bytes of one string.
     uint32_t stringLength = 64U << 10U;
+    /// Bytes of the path of a source file, and of each name it is made of.
+    uint32_t pathLength = 4096;
     /// Files of one line table, and directories of one.
     uint32_t lineFiles = 1U << 16U;
     /// Operators one expression may execute.

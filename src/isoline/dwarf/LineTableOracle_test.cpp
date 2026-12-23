@@ -83,7 +83,9 @@ TEST_CASE("DwarfOracle.lines", "[dwarf]")
                 auto const& fields = arrayIn(inRecord);
                 REQUIRE(fields.size() == 2);
                 CHECK(fields[0].asInteger() == file.number);
-                CHECK(fields[1].asString() == withoutDots(table->pathOf(file)));
+                auto const path = table->pathOf(file);
+                REQUIRE(path.has_value());
+                CHECK(fields[1].asString() == withoutDots(*path));
             }
 
             // Compared one by one, so that a difference names its row.

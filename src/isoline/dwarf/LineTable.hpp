@@ -27,7 +27,9 @@ enum class LineFlags : uint8_t
     BasicBlock = 0b0'0010,    ///< A basic block begins here.
     PrologueEnd = 0b0'0100,   ///< The function's prologue is done here.
     EpilogueBegin = 0b0'1000, ///< The function's epilogue begins here.
-    EndSequence = 0b1'0000,   ///< No code: the address behind the last row's code.
+    /// No code: the address behind the last row's code. Such a row may have IsStatement too, which then means
+    /// nothing: ask for this flag first.
+    EndSequence = 0b1'0000,
 };
 
 /// The flags of either operand.
@@ -69,6 +71,10 @@ struct LineFile
     uint32_t number = 0;        ///< What the rows call it: from 0 in version 5, from 1 in version 4.
     std::string_view name;      ///< Its name, which may be a path of its own.
     std::string_view directory; ///< Its directory; empty for the one the unit was compiled in.
+    /// Why the path is not known in full; the rest of the table is as good as ever. The name is empty if it
+    /// cannot be read itself: LimitReached beyond Limits::pathLength. Else what the name counts from is
+    /// missing (BadOffset for a directory the table does not have) or cannot be read.
+    std::optional<Error> problem {};
 };
 
 namespace detail
@@ -104,14 +110,6 @@ namespace detail
 class LineCursor
 {
   public:
-    /// A cursor before the first row, as LineTable::rows() makes it.
-    /// @param encoding How the program is written.
-    /// @param program The program, and nothing behind it.
-    LineCursor(detail::LineEncoding const& encoding, ByteReader const& program) noexcept:
-        _encoding { encoding }, _program { program }, _registers { .statement = encoding.statement }
-    {
-    }
-
     /// The next row. The work of all calls together is bounded by the size of the program.
     /// @return The row; nothing after the last one; or why the program cannot be read further, which every
     ///         later call gives again. Truncated is also a last sequence without its end: its rows up to here
@@ -119,6 +117,14 @@ class LineCursor
     [[nodiscard]] Expected<std::optional<LineRow>> next();
 
   private:
+    friend class LineTable;
+
+    /// A cursor before the first row.
+    LineCursor(detail::LineEncoding const& encoding, ByteReader const& program) noexcept:
+        _encoding { encoding }, _program { program }, _registers { .statement = encoding.statement }
+    {
+    }
+
     /// What a step of the program gives: a row, or nothing.
     using Step = std::optional<LineRow>;
 
@@ -191,7 +197,8 @@ class LineTable
     /// @return The table; NoSection if the unit names none or .debug_line is missing; UnsupportedVersion;
     ///         UnsupportedUnit for the 64-bit format, for addresses of another size than the unit's, and for
     ///         several operations in one instruction, which Wasm has none of; LimitReached beyond
-    ///         Limits::lineFiles; or what is wrong with the header or a name in it.
+    ///         Limits::lineFiles; or what is wrong with the header. A name that cannot be read, or a file in
+    ///         a directory that is not there, is no failure: LineFile::problem.
     [[nodiscard]] static Expected<LineTable> of(Unit const& unit);
 
     /// All files, by rising number.
@@ -205,9 +212,11 @@ class LineTable
 
     /// The path of a file: its name, behind its directory and that of the compilation unless they are
     /// absolute (for POSIX or for Windows). Nothing else is changed: `.` and `..` stay.
+    /// With a LineFile::problem it is as much of the end of the path as is known, the name at least.
     /// @param file One of files().
-    /// @return The path.
-    [[nodiscard]] std::string pathOf(LineFile const& file) const;
+    /// @return The path; the problem if the name itself cannot be read; LimitReached beyond
+    ///         Limits::pathLength.
+    [[nodiscard]] Expected<std::string> pathOf(LineFile const& file) const;
 
     /// The rows.
     /// @return A cursor before the first one.
@@ -217,11 +226,13 @@ class LineTable
     LineTable(detail::LineEncoding const& encoding,
               ByteReader const& program,
               std::vector<LineFile> files,
-              std::string_view compilationDirectory) noexcept:
+              std::string_view compilationDirectory,
+              uint32_t pathLength) noexcept:
         _encoding { encoding },
         _program { program },
         _files { std::move(files) },
-        _compilationDirectory { compilationDirectory }
+        _compilationDirectory { compilationDirectory },
+        _pathLength { pathLength }
     {
     }
 
@@ -229,6 +240,7 @@ class LineTable
     ByteReader _program;
     std::vector<LineFile> _files;
     std::string_view _compilationDirectory;
+    uint32_t _pathLength;
 };
 
 } // namespace isoline::dwarf

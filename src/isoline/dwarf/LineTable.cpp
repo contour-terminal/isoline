@@ -91,8 +91,9 @@ namespace
     /// A directory or a file as its table has it.
     struct NamedEntry
     {
-        std::string_view name;  ///< Its name.
-        uint64_t directory = 0; ///< The number of its directory; for a file only.
+        Expected<std::string_view> name; ///< Its name, or why it cannot be read.
+        uint64_t directory = 0;          ///< The number of its directory; for a file only.
+        uint64_t offset = 0;             ///< Where it is written.
     };
 
     /// What the tables of a header hold.
@@ -106,10 +107,10 @@ namespace
     /// @return Its name; empty if the unit does not tell.
     [[nodiscard]] Expected<std::string_view> compilationDirectoryOf(Entry const& root)
     {
-        return root.attribute(At::CompDir).and_then([](auto const& found) -> Expected<std::string_view> {
+        return root.attribute(At::CompDir).and_then([&root](auto const& found) -> Expected<std::string_view> {
             if (!found.has_value())
                 return std::string_view {};
-            return found->asString();
+            return found->asString(root.unit().limits().pathLength);
         });
     }
 
@@ -162,12 +163,12 @@ namespace
         }
         if (!path.has_value())
             return failure(ErrorCode::BadForm, start);
-        auto const name = path->asString();
-        if (!name.has_value())
-            return std::unexpected { name.error() };
         auto const number = directory.has_value() ? directory->asUnsigned() : Expected<uint64_t> { 0 };
-        return number.transform(
-            [&name](uint64_t value) { return NamedEntry { .name = *name, .directory = value }; });
+        return number.transform([&](uint64_t value) {
+            return NamedEntry { .name = path->asString(unit.limits().pathLength),
+                                .directory = value,
+                                .offset = start };
+        });
     }
 
     /// Reads the directories or the files of version 5.
@@ -209,14 +210,16 @@ namespace
         while (true)
         {
             auto const start = header.offset();
-            auto const name = header.readString(unit.limits().stringLength);
+            auto const name = header.readString();
             if (!name.has_value())
                 return std::unexpected { name.error() };
             if (name->empty())
                 return entries;
             if (entries.size() >= unit.limits().lineFiles)
                 return failure(ErrorCode::LimitReached, start);
-            auto entry = NamedEntry { .name = *name };
+            auto entry = NamedEntry { .name = *name, .offset = start };
+            if (name->size() > unit.limits().pathLength)
+                entry.name = failure(ErrorCode::LimitReached, start);
             if (kind == LegacyEntries::Files)
             {
                 auto numbers = std::array<uint64_t, 3> {}; // The directory, the time and the size.
@@ -250,10 +253,7 @@ namespace
         // Version 4 leaves number 0 out: it is the unit's directory.
         if (directories.empty())
         {
-            auto const compilation = compilationDirectoryOf(root);
-            if (!compilation.has_value())
-                return std::unexpected { compilation.error() };
-            directories.push_back({ .name = *compilation });
+            directories.push_back({ .name = compilationDirectoryOf(root) });
         }
         if (version < NewestVersion)
         {
@@ -317,6 +317,39 @@ namespace
     [[nodiscard]] bool isAbsolute(std::string_view path) noexcept
     {
         return path.starts_with('/') || path.starts_with('\\') || (path.size() > 1 && path[1] == ':');
+    }
+
+    /// What a table says about a file.
+    /// @param number The file's number.
+    /// @param entry The file.
+    /// @param directories All directories; the first one is the compilation's.
+    [[nodiscard]] LineFile fileOf(uint32_t number,
+                                  NamedEntry const& entry,
+                                  std::span<NamedEntry const> directories)
+    {
+        auto file =
+            LineFile { .number = number, .name = entry.name.value_or(std::string_view {}), .directory = {} };
+        if (!entry.name.has_value())
+        {
+            file.problem = entry.name.error();
+            return file;
+        }
+        auto const isThere = entry.directory < directories.size();
+        if (isThere && entry.directory != 0)
+            file.directory =
+                directories[static_cast<std::size_t>(entry.directory)].name.value_or(std::string_view {});
+        // What stands before an absolute part does not matter.
+        if (isAbsolute(file.name))
+            return file;
+        if (!isThere)
+            file.problem = failure(ErrorCode::BadOffset, entry.offset).error();
+        else if (auto const& name = directories[static_cast<std::size_t>(entry.directory)].name;
+                 !name.has_value())
+            file.problem = name.error();
+        else if (auto const& compilation = directories.front().name;
+                 !compilation.has_value() && !isAbsolute(file.directory))
+            file.problem = compilation.error();
+        return file;
     }
 
 } // namespace
@@ -525,7 +558,6 @@ Expected<LineTable> LineTable::of(Unit const& unit)
     auto const encoding = readEncoding(*header, unit.addressSize());
     if (!encoding.has_value())
         return std::unexpected { encoding.error() };
-    auto const tablesStart = header->offset();
     auto const tables = readTables(unit, *root, *header, *version);
     if (!tables.has_value())
         return std::unexpected { tables.error() };
@@ -533,18 +565,16 @@ Expected<LineTable> LineTable::of(Unit const& unit)
     auto files = std::vector<LineFile> {};
     files.reserve(tables->files.size());
     auto number = *version >= NewestVersion ? uint32_t { 0 } : uint32_t { 1 };
-    for (auto const& file: tables->files)
+    for (auto const& entry: tables->files)
     {
-        if (file.directory >= tables->directories.size())
-            return failure(ErrorCode::BadOffset, tablesStart);
-        auto const directory = static_cast<std::size_t>(file.directory);
-        files.push_back(
-            { .number = number,
-              .name = file.name,
-              .directory = directory == 0 ? std::string_view {} : tables->directories[directory].name });
+        files.push_back(fileOf(number, entry, tables->directories));
         ++number;
     }
-    return LineTable { *encoding, *content, std::move(files), tables->directories.front().name };
+    return LineTable { *encoding,
+                       *content,
+                       std::move(files),
+                       tables->directories.front().name.value_or(std::string_view {}),
+                       unit.limits().pathLength };
 }
 
 LineFile const* LineTable::file(uint32_t number) const noexcept
@@ -553,10 +583,14 @@ LineFile const* LineTable::file(uint32_t number) const noexcept
     return found != _files.end() && found->number == number ? &*found : nullptr;
 }
 
-std::string LineTable::pathOf(LineFile const& file) const
+Expected<std::string> LineTable::pathOf(LineFile const& file) const
 {
+    if (file.problem.has_value() && file.name.empty())
+        return std::unexpected { *file.problem };
+    // With a problem, what the path counts from is not known: nothing stands for it.
+    auto const base = file.problem.has_value() ? std::string_view {} : _compilationDirectory;
     auto path = std::string {};
-    for (auto const part: { _compilationDirectory, file.directory, file.name })
+    for (auto const part: { base, file.directory, file.name })
     {
         if (part.empty())
             continue;
@@ -566,6 +600,8 @@ std::string LineTable::pathOf(LineFile const& file) const
             path += '/';
         path += part;
     }
+    if (path.size() > _pathLength)
+        return failure(ErrorCode::LimitReached, _program.offset());
     return path;
 }
 

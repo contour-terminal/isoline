@@ -97,6 +97,7 @@ class Program
 struct HeaderOptions
 {
     uint16_t version = 5;
+    std::optional<uint16_t> unitVersion {}; ///< That of the unit, if it is another.
     uint8_t addressSize = 4;
     uint8_t segmentSize = 0;
     uint8_t instructionLength = 1;
@@ -183,7 +184,8 @@ class Fixture
                               HasChildren::No,
                               { { .name = At::StmtList, .form = Form::SecOffset },
                                 { .name = At::CompDir, .form = Form::String } });
-        _builder.unit({ .version = options.version, .addressSize = options.addressSize });
+        _builder.unit(
+            { .version = options.unitVersion.value_or(options.version), .addressSize = options.addressSize });
         _builder.entry(1, Bytes {}.u32(0).string("/work"));
         writeTable(_builder, options, tables, program);
         return DebugInfo::of(_builder.sections(), limits);
@@ -460,6 +462,41 @@ TEST_CASE("DwarfLines.addressesNeverWrap", "[dwarf]")
     }
 }
 
+TEST_CASE("DwarfLines.aSpecialOpcodeEndsASequenceThatPasses64Bits", "[dwarf]")
+{
+    auto const program = Program {}
+                             .setAddress(~0ULL - 12, 8)
+                             .copy()
+                             .special(16, 1)
+                             .endSequence()
+                             .setAddress(40, 8)
+                             .copy()
+                             .endSequence();
+    auto const rows = rowsOf(program, { .addressSize = 8 });
+    REQUIRE(rows.size() == 4);
+    CHECK(rows[0].address == ~0ULL - 12);
+    CHECK(rows[1].address == ~0ULL - 12);
+    CHECK(rows[1].flags == LineFlags::EndSequence);
+    CHECK(rows[2] == LineRow { .address = 40, .file = 1, .line = 1, .flags = Statement });
+    CHECK(rows[3].address == 40);
+
+    // One less is the last address there is.
+    auto const last =
+        rowsOf(Program {}.setAddress(~0ULL - 12, 8).copy().advancePc(12).endSequence(), { .addressSize = 8 });
+    REQUIRE(last.size() == 2);
+    CHECK(last[1].address == ~0ULL);
+}
+
+TEST_CASE("DwarfLines.constAddPcAdvancesAsOpcode255", "[dwarf]")
+{
+    // With one line a step, each special opcode has an advance of its own. Any number but 0 is a statement.
+    auto const rows =
+        rowsOf(Program {}.constAddPc().endSequence(), { .defaultIsStatement = 2, .lineRange = 1 });
+    CHECK(rows
+          == List {
+              { .address = 255 - 13, .file = 1, .line = 1, .flags = Statement | LineFlags::EndSequence } });
+}
+
 TEST_CASE("DwarfLines.rowsMayGoBackwards", "[dwarf]")
 {
     auto const rows = rowsOf(Program {}.setAddress(40).copy().setAddress(20).copy().endSequence());
@@ -573,10 +610,10 @@ TEST_CASE("DwarfLines.filesOfVersion4", "[dwarf]")
     CHECK(table->file(1)->number == 1);
     CHECK(table->file(1)->name == "main.c");
     CHECK(table->file(1)->directory.empty());
-    CHECK(table->pathOf(*table->file(1)) == "/work/main.c");
+    CHECK(table->pathOf(*table->file(1)) == Expected<std::string> { "/work/main.c" });
     CHECK(table->file(2)->directory == "include");
-    CHECK(table->pathOf(*table->file(2)) == "/work/include/a.h");
-    CHECK(table->pathOf(*table->file(3)) == "/abs/b.h");
+    CHECK(table->pathOf(*table->file(2)) == Expected<std::string> { "/work/include/a.h" });
+    CHECK(table->pathOf(*table->file(3)) == Expected<std::string> { "/abs/b.h" });
     CHECK(collect(table->rows()).rows.size() == 2);
 }
 
@@ -615,9 +652,9 @@ TEST_CASE("DwarfLines.filesOfVersion5", "[dwarf]")
         REQUIRE(table->files().size() == 3);
         CHECK(table->file(3) == nullptr);
         CHECK(table->file(0)->number == 0);
-        CHECK(table->pathOf(*table->file(0)) == "/build/main.c");
-        CHECK(table->pathOf(*table->file(1)) == "/build/sub/main.c");
-        CHECK(table->pathOf(*table->file(2)) == "C:\\inc\\x.h");
+        CHECK(table->pathOf(*table->file(0)) == Expected<std::string> { "/build/main.c" });
+        CHECK(table->pathOf(*table->file(1)) == Expected<std::string> { "/build/sub/main.c" });
+        CHECK(table->pathOf(*table->file(2)) == Expected<std::string> { "C:\\inc\\x.h" });
         // A view into the section, not a copy.
         CHECK(std::as_bytes(std::span { table->file(0)->name }).data()
               == sections[SectionId::LineStr].subspan(20).data());
@@ -631,7 +668,152 @@ TEST_CASE("DwarfLines.filesOfVersion5", "[dwarf]")
         auto const fixture = Fixture { {}, tables, Program {} };
         auto const table = fixture.table();
         REQUIRE(table.has_value());
-        CHECK(table->pathOf(*table->file(0)) == "/work/a.c");
+        CHECK(table->pathOf(*table->file(0)) == Expected<std::string> { "/work/a.c" });
+    }
+}
+
+TEST_CASE("DwarfLines.theTablesVersionCountsAndNotTheUnits", "[dwarf]")
+{
+    auto const program = Program {}.copy().endSequence();
+    auto const older = Fixture { { .version = 4, .unitVersion = 5 }, legacyTables(), program };
+    auto const four = older.table();
+    REQUIRE(four.has_value());
+    CHECK(four->files().size() == 3);
+    CHECK(four->files().front().number == 1);
+    CHECK(four->pathOf(four->files().front()) == Expected<std::string> { "/work/main.c" });
+
+    auto const newer = Fixture { { .version = 5, .unitVersion = 4 }, defaultTables(), program };
+    auto const five = newer.table();
+    REQUIRE(five.has_value());
+    CHECK(five->files().size() == 1);
+    CHECK(five->files().front().number == 0);
+    CHECK(five->pathOf(five->files().front()) == Expected<std::string> { "/build/main.c" });
+}
+
+TEST_CASE("DwarfLines.aFileThatIsNotKnownInFullCostsNoOther", "[dwarf]")
+{
+    using Path = Expected<std::string>;
+    auto const string = std::to_underlying(Form::String);
+    auto const number = std::to_underlying(Form::Udata);
+    // How a file fares: its path, or the code of the failure; and the code of its problem.
+    auto const pathOf = [](LineTable const& table, uint32_t file) {
+        return table.pathOf(*table.file(file));
+    };
+    auto const problemOf = [](LineTable const& table, uint32_t file) {
+        return table.file(file)->problem.transform([](Error const& error) { return error.code; });
+    };
+
+    SECTION("in a directory that is not there")
+    {
+        auto files = Bytes {}.u8(0);
+        files.string("a.c").uleb(0).uleb(0).uleb(0).string("b.h").uleb(9).uleb(0).uleb(0);
+        files.string("/c.h").uleb(9).uleb(0).uleb(0).u8(0);
+        auto const four = Fixture { { .version = 4 }, files, Program {}.copy().endSequence() };
+        auto const table = four.table();
+        REQUIRE(table.has_value());
+        CHECK(pathOf(*table, 1) == Path { "/work/a.c" });
+        CHECK(problemOf(*table, 1) == std::nullopt);
+        CHECK(pathOf(*table, 2) == Path { "b.h" });
+        CHECK(problemOf(*table, 2) == ErrorCode::BadOffset);
+        CHECK(pathOf(*table, 3) == Path { "/c.h" });
+        CHECK(problemOf(*table, 3) == std::nullopt);
+        CHECK(collect(table->rows()).rows.size() == 2);
+
+        auto entries = Bytes {}.u8(0).uleb(0).u8(2).uleb(1).uleb(string).uleb(2).uleb(number);
+        entries.uleb(1).string("a.c").uleb(1);
+        auto const five = Fixture { {}, entries, Program {} };
+        auto const newer = five.table();
+        REQUIRE(newer.has_value());
+        CHECK(pathOf(*newer, 0) == Path { "a.c" });
+        CHECK(problemOf(*newer, 0) == ErrorCode::BadOffset);
+    }
+    SECTION("with a name beyond the limit, inline in version 4")
+    {
+        auto const longest =
+            std::string(Limits {}.pathLength - 1, 'n'); // "/" more makes a path of the limit.
+        auto tables = Bytes {}.string(longest + "dd").string("/").u8(0);
+        tables.string("x.h").uleb(1).uleb(0).uleb(0).string(longest + "nn").uleb(0).uleb(0).uleb(0);
+        tables.string(longest).uleb(2).uleb(0).uleb(0).string(longest).uleb(0).uleb(0).uleb(0).u8(0);
+        auto const fixture = Fixture { { .version = 4 }, tables, Program {}.copy().endSequence() };
+        auto const table = fixture.table();
+        REQUIRE(table.has_value());
+        REQUIRE(table->files().size() == 4);
+        CHECK(pathOf(*table, 1) == Path { "x.h" });
+        CHECK(problemOf(*table, 1) == ErrorCode::LimitReached);
+        CHECK(table->file(2)->name.empty());
+        CHECK(problemOf(*table, 2) == ErrorCode::LimitReached);
+        CHECK(pathOf(*table, 2).error() == table->file(2)->problem);
+        CHECK(pathOf(*table, 3) == Path { "/" + longest });
+        // Each part is within the limit, and the path is not.
+        CHECK(problemOf(*table, 4) == std::nullopt);
+        REQUIRE(!pathOf(*table, 4).has_value());
+        CHECK(pathOf(*table, 4).error().code == ErrorCode::LimitReached);
+        CHECK(collect(table->rows()).rows.size() == 2);
+    }
+    SECTION("with a name beyond the limit, or none, in version 5")
+    {
+        auto const limits = Limits { .pathLength = 5 };
+        auto tables = Bytes {}.u8(1).uleb(1).uleb(string).uleb(1).string("/");
+        tables.u8(1).uleb(1).uleb(string).uleb(3).string("123456").string("1234").string("12345");
+        auto const fixture = Fixture { {}, tables, Program {}, limits };
+        auto const table = fixture.table();
+        REQUIRE(table.has_value());
+        CHECK(problemOf(*table, 0) == ErrorCode::LimitReached);
+        CHECK(pathOf(*table, 1) == Path { "/1234" });
+        CHECK(table->file(2)->name == "12345");
+        CHECK(!pathOf(*table, 2).has_value());
+
+        auto absent = Bytes {}.u8(0).uleb(0).u8(1).uleb(1);
+        absent.uleb(std::to_underlying(Form::LineStrp)).uleb(1).u32(0);
+        auto const without = Fixture { {}, absent, Program {} };
+        auto const unnamed = without.table();
+        REQUIRE(unnamed.has_value());
+        CHECK(problemOf(*unnamed, 0) == ErrorCode::NoSection);
+    }
+    SECTION("of two names in one entry the last counts")
+    {
+        auto tables = Bytes {}.u8(0).uleb(0).u8(2).uleb(1).uleb(string).uleb(1).uleb(string);
+        tables.uleb(1).string("first").string("/last");
+        auto const fixture = Fixture { {}, tables, Program {} };
+        auto const table = fixture.table();
+        REQUIRE(table.has_value());
+        CHECK(pathOf(*table, 0) == Path { "/last" });
+    }
+}
+
+TEST_CASE("DwarfLines.aStringIsNotReadBeyondWhatItsReaderTakes", "[dwarf]")
+{
+    // Each of the forms a name may have, over one long string.
+    for (auto const form: { Form::Strp, Form::LineStrp, Form::Strx1, Form::String })
+    {
+        auto builder = SectionBuilder {};
+        auto const text = std::string(100, 't');
+        builder.string(text);
+        builder.string(text, SectionId::LineStr);
+        auto const base = builder.stringOffsets({ 0 });
+        builder.abbreviation(
+            1,
+            Tag::CompileUnit,
+            HasChildren::No,
+            { { .name = At::StrOffsetsBase, .form = Form::SecOffset }, { .name = At::Name, .form = form } });
+        builder.unit();
+        auto values = Bytes {}.u32(base);
+        if (form == Form::String)
+            values.string(text);
+        else
+            values.word(0, form == Form::Strx1 ? 1 : 4);
+        builder.entry(1, values);
+        auto const info = DebugInfo::of(builder.sections());
+        REQUIRE(info.has_value());
+        auto const root = info->units().front().root();
+        REQUIRE(root.has_value());
+        auto const name = root->attribute(At::Name);
+        REQUIRE((name.has_value() && name->has_value()));
+        CHECK((*name)->asString() == Expected<std::string_view> { text });
+        CHECK((*name)->asString(100) == Expected<std::string_view> { text });
+        auto const refused = (*name)->asString(99);
+        REQUIRE(!refused.has_value());
+        CHECK(refused.error().code == ErrorCode::LimitReached);
     }
 }
 
@@ -652,17 +834,11 @@ TEST_CASE("DwarfLines.badHeadersAreRefused", "[dwarf]")
     CHECK(refusal({ .version = 4, .headerLengthError = -1 }, legacyTables()) == ErrorCode::Truncated);
 
     auto const string = std::to_underlying(Form::String);
-    SECTION("files without a name, or in a directory that is not there")
+    SECTION("files without a name")
     {
         auto unnamed = Bytes {};
         unnamed.u8(0).uleb(0).u8(1).uleb(2).uleb(std::to_underlying(Form::Udata)).uleb(1).uleb(0);
         CHECK(refusal({}, unnamed) == ErrorCode::BadForm);
-        auto lost = Bytes {};
-        lost.u8(0).uleb(0).u8(2).uleb(1).uleb(string).uleb(2).uleb(std::to_underlying(Form::Udata));
-        lost.uleb(1).string("a.c").uleb(1);
-        CHECK(refusal({}, lost) == ErrorCode::BadOffset);
-        CHECK(refusal({ .version = 4 }, Bytes {}.u8(0).string("a.c").uleb(1).uleb(0).uleb(0).u8(0))
-              == ErrorCode::BadOffset);
     }
     SECTION("entries that take no byte, however many")
     {
@@ -671,10 +847,11 @@ TEST_CASE("DwarfLines.badHeadersAreRefused", "[dwarf]")
             CHECK(refusal({}, Bytes {}.u8(1).uleb(1).uleb(std::to_underlying(form)).uleb(60'000))
                   == ErrorCode::BadForm);
     }
-    SECTION("a name that cannot be read")
+    SECTION("a field that takes no byte behind one that does")
     {
-        auto const form = std::to_underlying(Form::LineStrp);
-        CHECK(refusal({}, Bytes {}.u8(1).uleb(1).uleb(form).uleb(1).u32(0)) == ErrorCode::NoSection);
+        auto tables = Bytes {}.u8(0).uleb(0).u8(2).uleb(1).uleb(string);
+        tables.uleb(9).uleb(std::to_underlying(Form::FlagPresent)).uleb(1).string("a.c");
+        CHECK(refusal({}, tables) == ErrorCode::BadForm);
     }
     SECTION("forms that are not known")
     {
@@ -689,6 +866,15 @@ TEST_CASE("DwarfLines.badHeadersAreRefused", "[dwarf]")
                   {}, Bytes {}.u8(1).uleb(1).uleb(string).uleb(3).string("a").string("b").string("c"), limits)
               == ErrorCode::LimitReached);
         CHECK(refusal({ .version = 4 }, legacyTables(), limits) == ErrorCode::LimitReached);
+        CHECK(refusal({},
+                      Bytes {}.u8(0).uleb(0).u8(1).uleb(1).uleb(string).uleb(2).string("a").string("b"),
+                      limits)
+              == std::nullopt);
+        // The directories of version 4 alone, which are one more with the compilation's.
+        auto const directories =
+            Bytes {}.string("a").string("b").u8(0).string("c").uleb(0).uleb(0).uleb(0).u8(0);
+        CHECK(refusal({ .version = 4 }, directories, limits) == ErrorCode::LimitReached);
+        CHECK(refusal({ .version = 4 }, directories, { .lineFiles = 3 }) == std::nullopt);
     }
 }
 
@@ -748,16 +934,19 @@ TEST_CASE("DwarfLines.theCompilationDirectoryMayBeMissing", "[dwarf]")
         writeTable(builder, { .version = 4 }, legacyTables(), {});
         auto const info = DebugInfo::of(builder.sections());
         REQUIRE(info.has_value());
-        return LineTable::of(info->units().front()).transform([](LineTable const& table) {
-            return table.pathOf(*table.file(2));
-        });
+        auto const table = LineTable::of(info->units().front());
+        REQUIRE(table.has_value());
+        return std::pair { table->pathOf(*table->file(2)), table->file(2)->problem };
     };
     auto const place = Specification { .name = At::StmtList, .form = Form::SecOffset };
-    CHECK(open({ place }, Bytes {}.u32(0)) == Expected<std::string> { "include/a.h" });
-    // One that cannot be read is a failure, not a path that leads elsewhere.
-    auto const damaged = open({ place, { .name = At::CompDir, .form = Form::Strp } }, Bytes {}.u32(0).u32(9));
-    REQUIRE(!damaged.has_value());
-    CHECK(damaged.error().code == ErrorCode::NoSection);
+    using Path = Expected<std::string>;
+    CHECK(open({ place }, Bytes {}.u32(0)) == std::pair { Path { "include/a.h" }, std::optional<Error> {} });
+    // One that cannot be read is told, and leaves the path as it is known.
+    auto const [path, problem] =
+        open({ place, { .name = At::CompDir, .form = Form::Strp } }, Bytes {}.u32(0).u32(9));
+    CHECK(path == Path { "include/a.h" });
+    REQUIRE(problem.has_value());
+    CHECK(problem->code == ErrorCode::NoSection);
 }
 
 TEST_CASE("DwarfLines.otherVersionsAndFormatsAreRefused", "[dwarf]")
