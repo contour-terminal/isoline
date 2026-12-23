@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
-#include <algorithm>
 #include <charconv>
-#include <cstddef>
-#include <iterator>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include <isoline/dwarf/Attribute.hpp>
@@ -23,23 +22,54 @@ using namespace isoline::dwarf;
 namespace
 {
 
-/// How many entries llvm-dwarfdump found in each unit of a guest: the numbers behind "entries" in its record.
-[[nodiscard]] std::vector<std::size_t> recordedEntries(std::string_view guest)
+/// What the record of a guest says about one unit.
+struct UnitRecord
 {
-    constexpr auto Key = std::string_view { "\"entries\":" };
-    auto const record = testing::readGuestFile(std::string { guest } + ".dwarfdump.json");
-    auto counts = std::vector<std::size_t> {};
+    uint64_t offset = 0;      ///< Its place in .debug_info.
+    uint64_t version = 0;     ///< Its version.
+    uint64_t addressSize = 0; ///< The bytes of an address.
+    uint64_t entries = 0;     ///< Its entries, without the null ones.
+
+    /// Compares two units.
+    [[nodiscard]] bool operator==(UnitRecord const&) const noexcept = default;
+};
+
+/// The number behind @p key in @p object, a flat JSON object as scripts/build-debug-guests.py writes it
+/// (REQUIRE: there is one).
+[[nodiscard]] uint64_t numberOf(std::string_view object, std::string_view key)
+{
+    INFO(object);
+    auto const place = object.find(key);
+    REQUIRE(place != std::string_view::npos);
+    auto const digits = object.substr(place + key.size());
+    auto number = uint64_t { 0 };
+    REQUIRE(std::from_chars(digits.data(), digits.data() + digits.size(), number).ec == std::errc {});
+    return number;
+}
+
+/// The units in the record of the guest @p name, which is llvm-dwarfdump's word (REQUIRE: it has some).
+[[nodiscard]] std::vector<UnitRecord> recordedUnits(std::string_view name)
+{
+    constexpr auto Key = std::string_view { "\"units\":[" };
+    auto const record = testing::readGuestFile(std::string { name } + ".dwarfdump.json");
     auto rest = std::string_view { record };
-    while (true)
+    auto const begin = rest.find(Key);
+    REQUIRE(begin != std::string_view::npos);
+    rest.remove_prefix(begin + Key.size());
+    // The objects in the list hold no list themselves.
+    rest = rest.substr(0, rest.find(']'));
+    auto units = std::vector<UnitRecord> {};
+    for (auto end = rest.find('}'); end != std::string_view::npos; end = rest.find('}'))
     {
-        auto const place = rest.find(Key);
-        if (place == std::string_view::npos)
-            return counts;
-        rest.remove_prefix(place + Key.size());
-        auto count = std::size_t { 0 };
-        std::from_chars(rest.data(), rest.data() + rest.size(), count);
-        counts.push_back(count);
+        auto const object = rest.substr(0, end);
+        units.push_back({ .offset = numberOf(object, "\"offset\":"),
+                          .version = numberOf(object, "\"version\":"),
+                          .addressSize = numberOf(object, "\"addressSize\":"),
+                          .entries = numberOf(object, "\"entries\":") });
+        rest.remove_prefix(end + 1);
     }
+    REQUIRE(!units.empty());
+    return units;
 }
 
 /// Why @p attribute gives no value of any kind; nothing if it gives one.
@@ -56,9 +86,9 @@ namespace
 
 /// Walks a unit by next().
 /// @return How many entries it has (REQUIRE: each can be read, with every attribute).
-[[nodiscard]] std::size_t walk(Unit const& unit)
+[[nodiscard]] uint64_t walk(Unit const& unit)
 {
-    auto count = std::size_t { 0 };
+    auto count = uint64_t { 0 };
     auto const root = unit.root();
     REQUIRE(root.has_value());
     auto entry = std::optional { *root };
@@ -94,8 +124,12 @@ TEST_CASE("DwarfGuests.everyEntryIsReadAsLlvmReadsIt", "[dwarf]")
         auto const module = testing::readGuestFile(name + ".wasm");
         auto const info = DebugInfo::of(testing::sectionsOf(module));
         REQUIRE(info.has_value());
-        auto counts = std::vector<std::size_t> {};
-        std::ranges::transform(info->units(), std::back_inserter(counts), walk);
-        CHECK(counts == recordedEntries(name));
+        auto units = std::vector<UnitRecord> {};
+        for (auto const& unit: info->units())
+            units.push_back({ .offset = unit.offset(),
+                              .version = unit.version(),
+                              .addressSize = unit.addressSize(),
+                              .entries = walk(unit) });
+        CHECK(units == recordedUnits(name));
     }
 }

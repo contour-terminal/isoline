@@ -256,6 +256,36 @@ TEST_CASE("DwarfUnits.openingReadsTheHeadersAlone", "[dwarf]")
     CHECK(info.counters()[SectionId::Abbrev] == abbreviations);
 }
 
+TEST_CASE("DwarfUnits.whatIsKeptIsCounted", "[dwarf]")
+{
+    auto const build = [](int units) {
+        auto builder = SectionBuilder {};
+        declareCommon(builder);
+        for ([[maybe_unused]] auto const unit: std::views::iota(0, units))
+        {
+            builder.unit();
+            builder.entry(CompileRow, Bytes {}.string("a.c"));
+            builder.endChildren();
+        }
+        return builder;
+    };
+    auto one = build(1);
+    auto many = build(101);
+    auto const small = open(one);
+    auto const large = open(many);
+    // The units, which share their abbreviations.
+    CHECK(large.keptBytes() - small.keptBytes() == 100 * sizeof(Unit));
+
+    // Three abbreviations of 16 bytes and what holds them, once for all units.
+    auto const before = large.keptBytes();
+    CHECK(large.units()[5].root().has_value());
+    auto const after = large.keptBytes();
+    CHECK(after >= before + 48);
+    CHECK(after < before + 200);
+    CHECK(visitAll(large).first == 101);
+    CHECK(large.keptBytes() == after);
+}
+
 TEST_CASE("DwarfUnits.unsupportedOnesLeaveTheOthers", "[dwarf]")
 {
     auto builder = SectionBuilder {};

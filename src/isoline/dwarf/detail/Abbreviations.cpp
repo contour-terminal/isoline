@@ -162,4 +162,11 @@ Expected<Abbreviation const*> AbbreviationTable::find(uint64_t code, ByteReader 
     return nullptr;
 }
 
+uint64_t AbbreviationTable::keptBytes() const noexcept
+{
+    if (_content == nullptr)
+        return 0;
+    return sizeof(Content) + (_content->rows.capacity() * sizeof(Abbreviation));
+}
+
 } // namespace isoline::dwarf::detail

@@ -2066,7 +2066,7 @@ src/isoline/dwarf/Sections.cpp                             100.00 100.00
 src/isoline/dwarf/Sections.hpp                             100.00 -
 src/isoline/dwarf/Unit.cpp                                 100.00 98.73
 src/isoline/dwarf/Unit.hpp                                 100.00 -
-src/isoline/dwarf/detail/Abbreviations.cpp                 100.00 97.18
+src/isoline/dwarf/detail/Abbreviations.cpp                 100.00 97.26
 src/isoline/dwarf/detail/Abbreviations.hpp                 100.00 -
 src/isoline/dwarf/detail/Forms.cpp                         100.00 100.00
 src/isoline/execution/CompiledExecutor.cpp                99.50 78.43

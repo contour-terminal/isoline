@@ -72,6 +72,11 @@ class DebugInfo
     /// @return The counts, which go on rising.
     [[nodiscard]] ReadCounters const& counters() const noexcept;
 
+    /// How much memory this object keeps on the heap: its units, and the abbreviations read so far. The
+    /// sections are the caller's and do not count. It is added up anew by each call, over all units.
+    /// @return The bytes, which grow only while abbreviations are read for the first time.
+    [[nodiscard]] uint64_t keptBytes() const noexcept;
+
   private:
     explicit DebugInfo(std::unique_ptr<detail::Context> context) noexcept;
 

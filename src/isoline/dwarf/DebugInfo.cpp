@@ -227,4 +227,13 @@ ReadCounters const& DebugInfo::counters() const noexcept
     return _context->counters;
 }
 
+uint64_t DebugInfo::keptBytes() const noexcept
+{
+    auto bytes = uint64_t { sizeof(Context) } + (_context->units.capacity() * sizeof(Unit))
+                 + (_context->abbreviations.capacity() * sizeof(detail::AbbreviationTable));
+    for (auto const& table: _context->abbreviations)
+        bytes += table.keptBytes();
+    return bytes;
+}
+
 } // namespace isoline::dwarf
