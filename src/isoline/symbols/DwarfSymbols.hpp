@@ -45,6 +45,10 @@ struct SymbolOptions
     /// How many bytes may be decoded, once, to find functions by name: about three times those of the
     /// entries. Of a larger program the functions behind them are not found, and the answers say so.
     uint64_t nameBudget = uint64_t { 1 } << 30U;
+    /// How many bytes of location lists the variables of one stop may read, all questions together: many
+    /// variables may name one long list. Behind that those with such a list are not available, until
+    /// ISymbolSource::stack() begins the next stop.
+    uint64_t locationBudget = uint64_t { 64 } << 20U;
 };
 
 /// The source behind a module, read from its DWARF of version 4 or 5.

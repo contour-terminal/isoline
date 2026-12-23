@@ -28,12 +28,9 @@ inline constexpr auto NotYetDeclaredText = std::string_view { "not yet declared"
 class LocationLists
 {
   public:
-    /// What all look-ups at one stop may read.
-    static constexpr auto DefaultBudget = uint64_t { 64 } << 20U;
-
     /// @param counters What counts the bytes read: DebugInfo::counters(), which must outlive this object.
     /// @param budget How many may be read for location lists.
-    explicit LocationLists(dwarf::ReadCounters const& counters, uint64_t budget = DefaultBudget) noexcept:
+    explicit LocationLists(dwarf::ReadCounters const& counters, uint64_t budget) noexcept:
         _counters { &counters }, _budget { budget }
     {
     }

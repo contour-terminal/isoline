@@ -139,6 +139,10 @@ struct BreakpointPlace
 
 /// Where the breakpoints for a line or a function go. Each place is one the debugger can stop at
 /// (debug::Debugger::setBreakpoint()), none is there twice, and they are in the order of the code.
+///
+/// One place may be that of two lines, or of a function and a line: a function's first line, moved behind
+/// what sets its variables up, and its first statement. So a client counts its breakpoints at a place, and
+/// removes the debugger's with the last of them; a stop there is a hit of each.
 struct BreakpointPlaces
 {
     /// The line really used, with its file, of column 0, for all places together. The line is the one asked
@@ -458,6 +462,10 @@ class ISymbolSource
     /// The call stack as the source has it, in which a client hides the frames that are only about to begin
     /// (LogicalFrame::entry). A physical frame may stand for several, one for each call inlined
     /// where it stands; a source for an interpreted language makes them of the interpreter's data.
+    ///
+    /// It begins a stop: a source may bound what the questions at one stop read together
+    /// (SymbolOptions::locationBudget), and begins to count anew here. So a client asks for the stack each
+    /// time the guest stops, and again if it goes on asking for variables at one stop for long.
     /// @param physical The engine's frames.
     /// @return The frames, the innermost first. A physical frame without source, a host function's included,
     ///         is one without a position.

@@ -43,9 +43,11 @@ class VariableSource
   public:
     /// @param info The debug information, which must outlive this object.
     /// @param limits What to read of a unit for its index, and to keep of names.
+    /// @param locationBudget How many bytes of location lists the variables of one stop may read.
     /// @param functionName Names the function at an address, as DWARF counts, for pointers to functions.
     VariableSource(dwarf::DebugInfo const& info,
                    NameLimits const& limits,
+                   uint64_t locationBudget,
                    std::function<std::optional<std::string>(uint64_t)> functionName);
 
     /// The groups of variables a frame has, without empty ones.
@@ -71,7 +73,7 @@ class VariableSource
                                      uint32_t count);
 
     /// Starts to count anew what is read for location lists: the guest has stopped again.
-    void beginStop() noexcept { _lists = LocationLists { _info->counters() }; }
+    void beginStop() noexcept { _lists = LocationLists { _info->counters(), _locationBudget }; }
 
     /// How much memory this object keeps on the heap.
     /// @return The bytes, about.
@@ -91,6 +93,7 @@ class VariableSource
 
     dwarf::DebugInfo const* _info; ///< Never null.
     Names _names;
+    uint64_t _locationBudget;
     LocationLists _lists;
     std::function<std::optional<std::string>(uint64_t)> _functionName;
 };
