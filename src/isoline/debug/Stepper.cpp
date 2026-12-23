@@ -6,7 +6,7 @@
 
 #include <isoline/debug/CodeLocation.hpp>
 
-namespace isoline::debug
+namespace isoline::debug::detail
 {
 
 Stepper::Stepper(StepKind kind, StepPoint const& from, std::span<OffsetRange const> within):
@@ -44,4 +44,4 @@ void Stepper::invocationEnded(uint32_t firstDepth) noexcept
     _frameEnd = FrameEnd::TailCall;
 }
 
-} // namespace isoline::debug
+} // namespace isoline::debug::detail
