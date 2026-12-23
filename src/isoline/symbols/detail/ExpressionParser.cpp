@@ -77,15 +77,46 @@ namespace
         return position;
     }
 
+    [[nodiscard]] std::unexpected<ExpressionError> tooLong()
+    {
+        return failure(ExpressionErrorCode::TooLong,
+                       { .begin = MaxExpressionBytes, .end = MaxExpressionBytes },
+                       std::format("at most {} bytes", MaxExpressionBytes));
+    }
+
+    [[nodiscard]] std::unexpected<ExpressionError> invalidUtf8(std::size_t position)
+    {
+        auto const begin = static_cast<uint32_t>(position);
+        return failure(ExpressionErrorCode::InvalidUtf8, { .begin = begin, .end = begin + 1 });
+    }
+
+    /// Whether a byte of UTF-8 goes on with a character.
+    [[nodiscard]] constexpr bool isContinuation(char byte) noexcept
+    {
+        return (static_cast<uint8_t>(byte) & 0b1100'0000U) == 0b1000'0000U;
+    }
+
+    /// Whether more text behind the first @p size bytes could have made an error another one, or none.
+    [[nodiscard]] bool isAboutTheEnd(ExpressionError const& error, std::size_t size) noexcept
+    {
+        // These are found at the end of the text, but tell where the opening one is.
+        constexpr auto Unclosed =
+            std::array { ExpressionErrorCode::UnclosedQuote, ExpressionErrorCode::UnclosedBracket };
+        return error.offset + error.length == size || std::ranges::contains(Unclosed, error.code);
+    }
+
     /// Reads an expression, one level of precedence within the other. A function of it calls itself only
     /// for an operator of a higher precedence, or through enter().
     class Parser
     {
       public:
-        explicit Parser(std::string_view text) noexcept: _text { text }, _tokens { text } {}
+        Parser(std::string_view text, ExpressionEnd end) noexcept:
+            _text { text }, _tokens { text, end }, _end { end }
+        {
+        }
 
-        /// Reads all of the text.
-        [[nodiscard]] std::expected<std::vector<ExpressionNode>, ExpressionError> run()
+        /// Reads the expression, up to its end.
+        [[nodiscard]] std::expected<ExpressionTree, ExpressionError> run()
         {
             if (auto const begun = advance(); !begun)
                 return std::unexpected { begun.error() };
@@ -98,7 +129,10 @@ namespace
                 return std::unexpected { missingOperator() };
             if (auto const checked = refuseString(*root); !checked)
                 return std::unexpected { checked.error() };
-            return std::move(_nodes);
+            if (_end == ExpressionEnd::Brace && _current.range.end == _text.size())
+                return failure(ExpressionErrorCode::MissingBrace, _current.range);
+            return ExpressionTree { .text = std::string { _text.substr(0, _current.range.end) },
+                                    .nodes = std::move(_nodes) };
         }
 
       private:
@@ -434,6 +468,7 @@ namespace
 
         std::string_view _text;
         ExpressionTokens _tokens;
+        ExpressionEnd _end;
         Token _previous {};
         Token _current {};
         uint32_t _level = 0; ///< How many brackets and prefix operators are open.
@@ -447,17 +482,27 @@ namespace
 std::expected<ExpressionTree, ExpressionError> parseExpression(std::string_view text)
 {
     if (text.size() > MaxExpressionBytes)
-        return failure(ExpressionErrorCode::TooLong,
-                       { .begin = MaxExpressionBytes, .end = MaxExpressionBytes },
-                       std::format("at most {} bytes", MaxExpressionBytes));
-    if (auto const invalid = static_cast<uint32_t>(invalidByteOf(text)); invalid < text.size())
-        return failure(ExpressionErrorCode::InvalidUtf8, { .begin = invalid, .end = invalid + 1 });
-    auto tree = ExpressionTree { .text = std::string { text }, .nodes = {} };
-    auto nodes = Parser { text }.run();
-    if (!nodes)
-        return std::unexpected { std::move(nodes.error()) };
-    tree.nodes = *std::move(nodes);
-    return tree;
+        return tooLong();
+    if (auto const invalid = invalidByteOf(text); invalid < text.size())
+        return invalidUtf8(invalid);
+    return Parser { text, ExpressionEnd::Text }.run();
+}
+
+std::expected<ExpressionTree, ExpressionError> parseBracedExpression(std::string_view text)
+{
+    // Only what may belong to the expression counts, so the brace is looked for in the longest one there may
+    // be. As it is one byte, one character more is enough.
+    constexpr auto LongestCharacter = std::size_t { 4 };
+    auto const valid = invalidByteOf(text.substr(0, MaxExpressionBytes + LongestCharacter));
+    auto window = text.substr(0, std::min(valid, MaxExpressionBytes + 1));
+    // No character is cut in two: the first byte left out begins one.
+    while (window.size() < valid && isContinuation(text[window.size()]))
+        window.remove_suffix(1);
+    auto tree = Parser { window, ExpressionEnd::Brace }.run();
+    if (tree.has_value() || window.size() == text.size() || !isAboutTheEnd(tree.error(), window.size()))
+        return tree;
+    // Something is missing at the end of what was looked at, and the text goes on.
+    return valid <= MaxExpressionBytes ? invalidUtf8(valid) : tooLong();
 }
 
 } // namespace isoline::symbols::detail

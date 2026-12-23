@@ -71,12 +71,13 @@ namespace isoline::symbols::testing
                 return std::format("({} {})", detail::rowOf(node.op).text, grouped(tree, node.operand));
             else if constexpr (std::is_same_v<Node, detail::MemberNode>)
             {
-                // `9.x` would be a malformed number.
-                auto const isInteger =
-                    std::holds_alternative<detail::IntegerNode>(tree.nodes[node.object].content);
+                // `9.x` and `0.5.1` would be malformed numbers.
+                auto const& content = tree.nodes[node.object].content;
+                auto const isNumber = std::holds_alternative<detail::IntegerNode>(content)
+                                      || std::holds_alternative<detail::RealNode>(content);
                 auto const object = grouped(tree, node.object);
                 return std::format("({}{}{})",
-                                   isInteger ? std::format("({})", object) : object,
+                                   isNumber ? std::format("({})", object) : object,
                                    detail::rowOf(node.op).text,
                                    node.name);
             }

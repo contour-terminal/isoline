@@ -48,6 +48,8 @@ enum class ExpressionErrorCode : uint8_t
     MissingName,
     UnclosedBracket,
     UnopenedBracket,
+    /// The brace that ends an expression in a longer text is missing.
+    MissingBrace,
     /// `&`, `^` or `|` beside a comparison, which C and Rust read differently.
     MixedBitwise,
     ChainedComparison,
@@ -93,6 +95,7 @@ inline constexpr auto ExpressionErrorTable = std::to_array<ExpressionErrorRow>({
     { .code = ExpressionErrorCode::MissingName, .message = "the name of a member is missing here" },
     { .code = ExpressionErrorCode::UnclosedBracket, .message = "the bracket is never closed" },
     { .code = ExpressionErrorCode::UnopenedBracket, .message = "the bracket closes none that is open" },
+    { .code = ExpressionErrorCode::MissingBrace, .message = "the closing `}` is missing" },
     { .code = ExpressionErrorCode::MixedBitwise,
       .message = "C and Rust read this differently, put parentheses around the part you mean" },
     { .code = ExpressionErrorCode::ChainedComparison, .message = "comparisons cannot be chained" },
@@ -157,6 +160,13 @@ class Expression
     /// @param text The text, of which a copy is kept. Any bytes are safe.
     /// @return The expression, or the first thing wrong with the text.
     [[nodiscard]] static std::expected<Expression, ExpressionError> parse(std::string_view text);
+
+    /// Reads an expression in a longer text, such as a log message, `x is {x}`, where a brace ends it. A
+    /// brace in a string or a character does not.
+    /// @param text The text from behind the opening brace on; what follows the closing one may be anything.
+    /// @return The expression, whose text() is all before the closing brace: `text[text().size()]` is that
+    ///         brace. Or the first thing wrong, with its place in @p text.
+    [[nodiscard]] static std::expected<Expression, ExpressionError> parseBraced(std::string_view text);
 
     /// The text it was read from.
     /// @return A view that is good as long as the expression or a copy of it lives.
