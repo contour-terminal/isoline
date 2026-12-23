@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -126,12 +127,19 @@ struct SourcePosition
 /// (debug::Debugger::setBreakpoint()), none is there twice, and they are in the order of the code.
 struct BreakpointPlaces
 {
-    /// The line really used: the one asked for, or the next with code. For a function, the line at which its
-    /// places stop, or 0 where they stop at several.
-    uint32_t line = 0;
+    /// The line really used, with its file, of column 0. The line is the one asked for, or the next one if
+    /// that has no code or none that can be reached. The file may be another than the client meant: a path
+    /// that is not in the debug information is matched by its end. For a function it is the line at which its
+    /// places stop; the line is 0 where they stop at several, and the path empty where these are in several
+    /// files.
+    SourcePosition position {};
     std::vector<debug::CodeLocation> places {}; ///< The places, at least one.
 
-    /// Equal when both are.
+    /// What could not be read, as SymbolError::detail: places may be missing, or be more than needed, because
+    /// of it. Empty if nothing was lost.
+    std::string detail {};
+
+    /// Equal when all are.
     [[nodiscard]] bool operator==(BreakpointPlaces const&) const = default;
 };
 
@@ -350,19 +358,26 @@ class ISymbolSource
     ISymbolSource& operator=(ISymbolSource&&) = delete;
     virtual ~ISymbolSource() = default;
 
-    /// The source files, also those that turn out to have no code. What cannot be read is left out.
+    /// The source files, also those that turn out to have no code. What cannot be read is left out, without
+    /// a word: an empty list may also mean that all of it is too large or damaged, which placesOf() tells.
     /// @return Their paths, sorted, each once.
     [[nodiscard]] virtual std::vector<std::string> files() = 0;
 
-    /// Where to stop for a line: one place in each function that holds the line, such as each instance of a
-    /// template, and one in each copy of an inlined function. No place is in the part of a function that sets
-    /// its variables up: it is behind it instead.
+    /// Where to stop for lines of a file. All lines of a file are best asked for together, as a client sets
+    /// its breakpoints: the file is looked for in the debug information once for all.
+    ///
+    /// Whatever way a function takes over a line, it passes a place of the line before or as it gets there.
+    /// So a line has a place in each function that holds it, such as each instance of a template, and in each
+    /// copy of an inlined function; and more than one where a compiler wrote the line's code several times,
+    /// as in an unrolled loop, or where one is not passed on every way. Of several statements on a line the
+    /// first is meant. No place is in the part of a function that sets its variables up: it is behind it
+    /// instead.
     /// @param path The file, as the client has it.
-    /// @param line The line, from 1.
-    /// @return The places, and the line they are of: the first one with code from @p line on. NoSuchFile,
-    ///         AmbiguousFile, NoCode or TooLarge.
-    [[nodiscard]] virtual std::expected<BreakpointPlaces, SymbolError> placesOf(std::string_view path,
-                                                                                uint32_t line) = 0;
+    /// @param lines The lines, from 1, in any order.
+    /// @return An answer for each line, in the order of @p lines: the places, and the line they are of, which
+    ///         is the first one with code from there on. NoSuchFile, AmbiguousFile, NoCode or TooLarge.
+    [[nodiscard]] virtual std::vector<std::expected<BreakpointPlaces, SymbolError>> placesOf(
+        std::string_view path, std::span<uint32_t const> lines) = 0;
 
     /// Where to stop for a function: behind the part of it that sets its variables up.
     /// @param name Its name, with or without what it is in (`length`, `Point::length`).
@@ -378,6 +393,12 @@ class ISymbolSource
     ///         AmbiguousFile or TooLarge, or NoCode if the debug information has no lines at all.
     [[nodiscard]] virtual std::expected<std::vector<SourcePosition>, SymbolError> linesWithCode(
         std::string_view path, uint32_t firstLine, uint32_t lastLine) = 0;
+
+    /// The source of a code location, for a client that shows code outside of the stack: a breakpoint set by
+    /// its address, or a disassembly.
+    /// @param where The location, not only of an instruction's first byte.
+    /// @return The position; nothing for code without source.
+    [[nodiscard]] virtual std::optional<SourcePosition> positionOf(debug::CodeLocation const& where) = 0;
 
     /// The call stack as the source has it. A physical frame may stand for several, one for each call inlined
     /// where it stands; a source for an interpreted language makes them of the interpreter's data.

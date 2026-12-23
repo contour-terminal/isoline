@@ -5,8 +5,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <initializer_list>
 #include <memory>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -17,6 +19,7 @@
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 
 namespace isoline::symbols::testing
@@ -24,6 +27,16 @@ namespace isoline::symbols::testing
 
 /// Places of breakpoints: each a function and a byte of its body.
 using Places = std::vector<std::pair<uint32_t, uint32_t>>;
+
+/// The answer of DwarfSymbols::placesOf() for one line.
+[[nodiscard]] inline std::expected<BreakpointPlaces, SymbolError> placesOf(ISymbolSource& symbols,
+                                                                           std::string_view path,
+                                                                           uint32_t line)
+{
+    auto const answers = symbols.placesOf(path, std::span { &line, 1 });
+    REQUIRE(answers.size() == 1);
+    return answers.front();
+}
 
 /// A body of @p count instructions of one byte each, its `end` not counted.
 [[nodiscard]] inline std::vector<uint8_t> nops(std::size_t count)
@@ -115,7 +128,7 @@ class MadeUp
     /// The places of a line as pairs of a function and a byte of its body.
     [[nodiscard]] Places places(DwarfSymbols& symbols, std::string_view path, uint32_t line) const
     {
-        auto const found = symbols.placesOf(path, line);
+        auto const found = testing::placesOf(symbols, path, line);
         REQUIRE(found.has_value());
         auto pairs = Places {};
         for (auto const& place: found->places)
