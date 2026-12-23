@@ -166,6 +166,28 @@ TEST_CASE("Names.declarators", "[symbols]")
     CHECK(names.arrayName(info.entryAt(grid).value(), 1) == "int[3]");
 }
 
+TEST_CASE("Names.inlineNamespacesAreBounded", "[symbols]")
+{
+    // Damaged or hostile debug information may have any number of them, of any length.
+    auto const namesOf = [](std::vector<std::string> const& namespaces) {
+        auto made = Description {};
+        for (auto const& name: namespaces)
+        {
+            made.begin(Tag::Namespace, { named(name), flag(At::ExportSymbols) });
+            made.end();
+        }
+        auto const info = made.open();
+        auto const index = UnitIndex::of(info.units().front(), 1U << 20U).value();
+        return Texts { index.inlineNamespaces().begin(), index.inlineNamespaces().end() };
+    };
+    CHECK(namesOf({ "a", "bcd", "a", "ef" }) == Texts { "bcd", "ef", "a" });
+    CHECK(namesOf({ std::string(255, 'x'), std::string(256, 'y') }) == Texts { std::string(255, 'x') });
+    auto many = Texts {};
+    for (auto const number: std::views::iota(100, 170))
+        many.push_back(std::format("n{}", number));
+    CHECK(namesOf(many) == Texts { many.begin(), many.begin() + 64 });
+}
+
 TEST_CASE("Names.scopesAndTemplates", "[symbols]")
 {
     auto made = Description {};
