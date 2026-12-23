@@ -85,6 +85,8 @@ SCHEDULER_SITES = {
                                      "    std::ignore = _fiber->suspend();\n}\n",
     "c/Wasi.cpp": "ISOLINE_FIBER_SWITCH_SITE void runParked(Parked parked) noexcept\n{\n"
                   "    parked.resume();\n}\n",
+    "wasi/BlockingExecutor.cpp": "ISOLINE_FIBER_SWITCH_SITE void PoolFront::runInline(Parked parked)\n{\n"
+                                 "    parked.resume();\n}\n",
     "c/detail/SynchronousDrive.cpp": "ISOLINE_FIBER_SWITCH_SITE bool DriveQueue::runOne()\n{\n"
                                      "    entry.resume();\n}\n"
                                      "ISOLINE_FIBER_SWITCH_SITE void startTask(std::coroutine_handle<> handle)\n{\n"
