@@ -4,6 +4,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -20,6 +21,7 @@
 #include <isoline/platform/FaultInterception.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -137,6 +139,7 @@ using runtime::LinkErrorCode;
 // --- Types ---
 using binary::AddressType;
 using binary::ArrayType;
+using binary::CustomSection;
 using binary::ExternKind;
 using binary::FieldType;
 using binary::FuncType;
@@ -145,6 +148,7 @@ using binary::Limits;
 using binary::MemoryType;
 using binary::Mutability;
 using binary::PackedType;
+using binary::SectionAnchor;
 using binary::Sharing;
 using binary::StorageType;
 using binary::StructType;
@@ -159,6 +163,9 @@ using interpreter::availableDispatches;
 using interpreter::bestDispatch;
 using interpreter::Dispatch;
 using interpreter::isAvailable;
+
+// --- Debug code (EngineConfig::debugCode) ---
+using runtime::DebugCode;
 
 // --- The compiled engine (EngineConfig::cpuFeatures, ::compile, ::spectre, ::speculationBarrier,
 // ::rowContextEntry,

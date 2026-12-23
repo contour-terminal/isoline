@@ -11,6 +11,7 @@
 #include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/DispatchAvailability.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 
@@ -56,6 +57,20 @@ TEST_CASE("SpecEngine.optionsNameTheEngine")
         REQUIRE(chosen.has_value());
         CHECK(chosen->engine == SpecEngine { .row = interpreterRow, .dispatch = dispatch });
     }
+}
+
+TEST_CASE("SpecEngine.optionsNameTheDebugCode")
+{
+    using isoline::runtime::DebugCode;
+    auto const production = parsed({ "--features", "wasm3", "--engine", "interpreter" });
+    REQUIRE(production.has_value());
+    CHECK(production->engine.debugCode == DebugCode::Omitted);
+    auto const debug =
+        parsed({ "--debug-code", "emitted", "--engine", "interpreter", "--features", "wasm3" });
+    REQUIRE(debug.has_value());
+    CHECK(debug->engine.debugCode == DebugCode::Emitted);
+    // An engine without debug code may say so.
+    CHECK(parsed({ "--features", "wasm3", "--debug-code", "omitted" }).has_value());
 }
 
 TEST_CASE("SpecEngine.optionsNameTheMode")
@@ -122,6 +137,17 @@ TEST_CASE("SpecEngine.refusesWhatNamesNoRun")
                "switch",
                "--dispatch",
                "switch" },
+             { "--features", "wasm3", "--engine", "interpreter", "--debug-code", "yes" },
+             { "--features", "wasm3", "--debug-code", "emitted" },
+             { "--features", "wasm3", "--engine", "compiled", "--debug-code", "emitted" },
+             { "--features",
+               "wasm3",
+               "--engine",
+               "interpreter",
+               "--debug-code",
+               "emitted",
+               "--debug-code",
+               "emitted" },
              { "--features", "wasm3", "--fast" },
              { "--features", "wasm3", "--mode", "relaxed" },
              { "--features", "wasm3", "--mode", "production", "--mode", "production" },

@@ -106,20 +106,22 @@ std::expected<uint64_t, MemoryGrowthError> SharedMemory::grow(uint64_t deltaPage
 std::expected<void, MemoryAccessError> SharedMemory::read(uint64_t offset,
                                                           std::span<std::byte> into) const noexcept
 {
+    if (into.empty())
+        return {};
     if (!within(offset, into.size(), _memory->sizeBytes()))
         return std::unexpected { MemoryAccessError::OutOfBounds };
-    if (!into.empty())
-        _memory->read(offset, into);
+    _memory->read(offset, into);
     return {};
 }
 
 std::expected<void, MemoryAccessError> SharedMemory::write(uint64_t offset,
                                                            std::span<std::byte const> from) noexcept
 {
+    if (from.empty())
+        return {};
     if (!within(offset, from.size(), _memory->sizeBytes()))
         return std::unexpected { MemoryAccessError::OutOfBounds };
-    if (!from.empty())
-        _memory->write(offset, from);
+    _memory->write(offset, from);
     return {};
 }
 

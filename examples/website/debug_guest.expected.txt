@@ -1,0 +1,5 @@
+breakpoint in function 1
+  a local is 3
+  a local is 4
+stepped; $b is 5 now, and its square 25
+sum_of_squares(3, 4) = 34

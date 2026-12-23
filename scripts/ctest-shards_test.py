@@ -139,6 +139,12 @@ class CtestShardsTest(unittest.TestCase):
         kept, leftOut = ctestShards.quickSelection(names, times)
         self.assertEqual((kept, leftOut), (names[2:], names[:2]))
 
+    def test_theQuickLaneSamplesTheStatesOfDebugCode(self):
+        names = ["spec.debug-compare.switch.wasm3.core.fac", "spec.debug-step-stress.switch.wasm3.core.fac",
+                 "spec.debug-sample.switch.wasm3.core.fac", "spec.debug.compares"]
+        kept, leftOut = ctestShards.quickSelection(names, {})
+        self.assertEqual((kept, leftOut), (names[2:], names[:2]))
+
     def test_theQuickLaneKeepsOrLeavesOutAFixtureGroupWhole(self):
         names = ["part.0", "part.1", "merge", "other"]
         groups = [["part.0", "part.1", "merge"]]

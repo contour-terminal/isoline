@@ -45,7 +45,7 @@ TARGET_LEVEL_COLUMNS = ("source", "main", "depends", "inputs", "bounds", "max-le
 
 # The participants a differential row may name (FuzzRowOptions.hpp's ParticipantName rows); `every` is every
 # engine of the target, and `-` a target that selects none.
-PARTICIPANTS = ("reference", "interpreter", "compiled-explicit", "compiled-guard", "compiled-typed")
+PARTICIPANTS = ("reference", "interpreter", "debug-code", "compiled-explicit", "compiled-guard", "compiled-typed")
 
 # The feature sets a row's modules are generated from (FuzzRowOptions.hpp's FeatureSets), each with the
 # participants it allows: None for any, or the ones whose engines run its modules, which the row must name
@@ -56,7 +56,7 @@ FEATURE_SETS = {
     # GC modules (GeneratorMode::GarbageCollection): the engines whose ParticipantNameRow::garbageCollection is
     # Runs, the reference, the fast interpreter on every dispatch (P20 Task 17) and the compiled engine's explicit,
     # guard-page and typed participants (P20b).
-    "gc": ("reference", "interpreter", "compiled-explicit", "compiled-guard", "compiled-typed"),
+    "gc": ("reference", "interpreter", "debug-code", "compiled-explicit", "compiled-guard", "compiled-typed"),
 }
 
 # The values each enumerated column may hold.

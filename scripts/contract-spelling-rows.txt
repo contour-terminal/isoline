@@ -502,6 +502,10 @@ compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 4 | allocates 
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 2 | calls a function that may throw
 compiler/x86_64/Trampoline.cpp | X64Target::emitTypedEntry | 4 | calls a function that may throw
 compiler/x86_64/Trampoline.cpp | passArgumentsThroughArea | 1 | calls a function that may throw
+debug/BreakpointTable.cpp | BreakpointTable::addInstance | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+debug/BreakpointTable.cpp | BreakpointTable::rowOfInstance | 1 | a throwing interface
+debug/Debugger.cpp | Debugger::prepare | 1 | calls a function that may throw
+debug/PausedGuest.cpp | PausedGuest::settledStore | 1 | a throwing interface
 execution/AlternateSignalStack.cpp | AlternateSignalStack::create | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CodeRegistry.cpp | CodeRegistry::CodeRegistry | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 execution/CodeRegistry.cpp | CodeRegistry::add | 1 | a throwing interface
@@ -531,6 +535,7 @@ garbagecollection/Heap.cpp | Heap::beginCollection | 1 | calls a function that m
 garbagecollection/ObjectLayout.cpp | layoutOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 interpreter/Code.cpp | publishedHeaderOperations | 1 | a throwing interface
 interpreter/Code.cpp | publishedHeaderWord | 1 | a throwing interface
+interpreter/Code.cpp | headerWord | 1 | a throwing interface
 interpreter/Code.cpp | operationOfHeader | 1 | a throwing interface
 interpreter/Code.cpp | operationExtent | 2 | a throwing interface
 interpreter/Code.cpp | indexBodies | 2 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -539,7 +544,11 @@ interpreter/Interpreter.cpp | loweredModuleOf | 2 | a throwing interface
 interpreter/Interpreter.cpp | siteAt | 1 | a throwing interface
 interpreter/Interpreter.cpp | siteBefore | 1 | a throwing interface
 interpreter/Interpreter.cpp | Invocation::visitRoots | 1 | a throwing interface
-interpreter/Interpreter.cpp | Interpreter::Interpreter | 1 | a throwing interface
+interpreter/Interpreter.cpp | Invocation::DebuggedInvocation::readOperands | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+interpreter/Interpreter.cpp | Invocation::DebuggedInvocation::indexOf | 1 | a throwing interface
+interpreter/Interpreter.cpp | Invocation::DebuggedInvocation::appendOperands | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+interpreter/Interpreter.cpp | Invocation::DebuggedInvocation::slotsOfLocal | 1 | a throwing interface
+interpreter/Interpreter.cpp | runnerOf | 1 | a throwing interface
 interpreter/Interpreter.cpp | Interpreter::invoke | 3 | a throwing interface
 interpreter/Listing.cpp | describeEntries | 1 | a throwing interface
 interpreter/Lowering.cpp | FunctionLowering::FunctionLowering | 1 | allocates (std::bad_alloc reaches the P17 boundary)
@@ -573,7 +582,7 @@ interpreter/Lowering.cpp | FunctionLowering::emit | 2 | a throwing interface
 interpreter/Lowering.cpp | loweringReservation | 1 | a throwing interface
 interpreter/Lowering.cpp | lower | 3 | a throwing interface
 interpreter/TailCallControl.cpp | tailCallHeaderWords | 2 | a throwing interface
-interpreter/ThreadedDispatch.cpp | publication | 3 | a throwing interface
+interpreter/ThreadedDispatch.cpp | publishThreaded | 3 | a throwing interface
 object/Payload.cpp | encodePayload | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 reference/Aggregates.cpp | Execution::pop | 1 | a throwing interface
 reference/Aggregates.cpp | Execution::peekRef | 1 | a throwing interface
@@ -587,6 +596,8 @@ reference/ReferenceInterpreter.cpp | Machine::run | 3 | allocates (std::bad_allo
 reference/ReferenceInterpreter.cpp | Machine::pop | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::keepTop | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::transferToLabel | 1 | calls a function that may throw
+reference/ReferenceInterpreter.cpp | Machine::indexOf | 1 | a throwing interface
+reference/ReferenceInterpreter.cpp | Machine::writeLocal | 1 | a throwing interface
 reference/ReferenceInterpreter.cpp | Machine::throwReference | 1 | calls a function that may throw
 reference/ReferenceInterpreter.cpp | ReferenceInterpreter::invoke | 1 | a throwing interface
 reference/Simd.cpp | required | 1 | a throwing interface

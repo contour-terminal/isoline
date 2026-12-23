@@ -48,7 +48,8 @@ struct StoreDeleted
 ///
 /// It is a copy, so the store's slot stays reclaimable: the exception arena never fills with
 /// exceptions the embedder has already been told about. Exnrefs within the payload are escaped
-/// (runtime::Store::markEscaped()), so they stay valid for the store's life.
+/// (runtime::Store::markEscaped()), so they stay valid for the store's life; those a debugger's client gets
+/// from debug::PausedGuest::call() are not, and are good only until the next collection.
 struct UncaughtException
 {
     TagAddr tag = 0;            ///< Its tag, which compares with Instance::tag()'s Tag::address().

@@ -20,6 +20,8 @@
 #include "Script.hpp"
 #include "SpecCheck.hpp"
 #include "SpecEngine.hpp"
+#include "StateTrace.hpp"
+#include "SteppingHandler.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Module.hpp>
@@ -28,6 +30,7 @@
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Value.hpp>
 
 namespace isoline::spectest
 {
@@ -54,6 +57,18 @@ class IAgentObserver
 {
   public:
     virtual ~IAgentObserver() = default;
+
+    /// An agent called a function of its store, or instantiated a module in it. Called on the agent's own
+    /// thread.
+    /// @param thread The ordinal of the Thread command the agent ran; nullopt for the script's own agent.
+    /// @param store The store.
+    /// @param outcome The call's results, none for an instantiation; or how it failed.
+    virtual void acted(
+        [[maybe_unused]] std::optional<std::size_t> thread,
+        [[maybe_unused]] runtime::Store const& store,
+        [[maybe_unused]] std::expected<std::span<runtime::Value const>, Failure> const& outcome)
+    {
+    }
 
     /// An agent ran its last command and joined its threads; its store is about to be destroyed.
     /// Called on the agent's own thread.
@@ -227,6 +242,16 @@ struct ScriptOptions
     /// Where the compiled engine's code comes from: null where the engine makes it itself, else the object
     /// route of a `--via-object` run, which outlives the run.
     IObjectRoute* objectRoute = nullptr;
+    /// Told of every instruction the script's own agent runs, on the reference interpreter or on the
+    /// interpreter's debug code (checked); null for nobody. The agents of its threads tell nobody: their
+    /// interleaving is no engine's to choose. It outlives the run.
+    IStopObserver* stops = nullptr;
+    /// Has every agent's guest run under a debugger that steps through every instruction and reads all there
+    /// is at each (SteppingHandler), and receives what they saw: on the interpreter's debug code (checked),
+    /// and under no interleaving scheduler. Null for no debugger. It outlives the run.
+    SteppingReport* stepping = nullptr;
+    /// Which of those stops it reads, and what a test falsifies.
+    SteppingOptions steppingOptions {};
     /// The process's fault handler, which guard-page code (SpecEngine::guardPages) needs: each agent's
     /// engine configuration names it, and each agent's thread is prepared for its faults. Null for explicit
     /// checks.

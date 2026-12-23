@@ -24,7 +24,7 @@
 #                     compiler::compiledFeatures()), full (each lane's own generator modes), or gc (GC modules,
 #                     GeneratorMode::GarbageCollection, which only the participants that run GC may compare)
 #   participants      a differential row's engines: every (the target's engine set), or reference and the engine
-#                     compared with it (interpreter, compiled-explicit, compiled-guard)
+#                     compared with it (interpreter, debug-code, compiled-explicit, compiled-guard)
 #   lane              the lane it runs: deterministic or production (differential), t1, t2 or t2s (threads);
 #                     - for every active lane
 #   hosts             x86-64, arm64: where it runs (a compiled engine's code is its host's)
@@ -57,6 +57,9 @@ differential-guard-production isoline_differential_guard_fuzzer DifferentialFuzz
 # embedder's TypedCall does, against the reference.
 typed-calls-deterministic     isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential -         full        reference,compiled-typed    deterministic x86-64|arm64 asan             run   8192    10        2048   -                -          -             malloc_context_size=12 -                            -          -
 typed-calls-production        isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential -         full        reference,compiled-typed    production    x86-64|arm64 asan             run   8192    10        2048   -                -          -             malloc_context_size=12 -                            -          -
+# The debug code of the interpreter under each dispatch, and its state before an instruction (StateTrace), against
+# the reference's, in both lanes. By name alone: it runs both engines traced.
+debug-code                    isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential -         full        reference,debug-code        -             x86-64|arm64 asan             skip  8192    10        2048   -                -          -             malloc_context_size=12 -                            -          -
 
 # M-Contour (P15a D1): one engine pair per row, so that an hour counts toward the one pair its row compares
 # (campaign-policy.txt's hour-credit). Their modules use the compiled engine's features alone (feature-set

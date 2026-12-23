@@ -50,7 +50,7 @@ if(NOT WIN32)
 endif()
 # The text format compiles the .wat modules a replay or a test is given; the threads lanes run their agents
 # under the interleaving scheduler (tests/threads).
-target_link_libraries(isoline_differential PUBLIC isoline::core isoline::text isoline_threads_testing)
+target_link_libraries(isoline_differential PUBLIC isoline::core isoline::text isoline_state_trace isoline_threads_testing)
 target_link_libraries(isoline_differential PRIVATE core::platform)
 isoline_apply_target_policy(isoline_differential)
 

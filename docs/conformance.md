@@ -143,8 +143,22 @@ interpreter (`spec.threads.<path>`) and on the fast interpreter under each dispa
 other suite is (`spec.compiled.<production|deterministic>.threads.<path>`, on guard pages of each layout and
 through sealed objects besides), 153 more; every one of them passes `--seeds 64`, so a script that starts
 threads runs on real threads and then under the scheduler (above), whose seeded runs compile the observer's
-poll sites in (P21 D10). A thread runs compiled code on a stack that holds its executor's native grant too:
-in the deterministic mode, what the default limits' deepest call needs. [threads.md](threads.md) says what the
+poll sites in (P21 D10). The fast interpreter runs the whole suite once more on debug code
+(`spec.interpreter-debug.<switch|threaded|tailcall>.*`), the threads files among it on real threads alone: the
+scheduler observes polls, and debug code has no observer-only poll sites. Debug code runs it twice more, stopping
+at every instruction. `spec.debug-compare.*` compares the call stack and every local and operand there with the
+reference interpreter's (`tests/spec/StateTrace.hpp`); the scripts that start threads are skipped, since no two
+engines interleave them alike. `spec.debug-step-stress.*` steps through every script under a debugger that reads
+all of that, and compares results, traps, steps, memories, tables and globals with a run without one, and the
+number of stops, throws and traps the debugger reports with what the engine itself tells. It runs on one
+dispatch, under the stress collector, collecting at every stop; the comparison does so there
+(`spec.debug-compare-stress.*`), and runs plainly on the others. These runs are the ASan build's, and read every
+stop of a script's first million (fewer where the frames hold thousands of values), then every 64th, and their
+count line names the bound; every build compares the first 4096 states and every 64th after
+(`spec.debug-sample.*`), and the nightly differential run compares and steps at every stop
+(`spec.debug-nightly-*`), one dispatch a night in turn. A thread runs compiled code on a stack that holds its
+executor's native grant too: in the deterministic mode, what the default limits' deepest call needs.
+[threads.md](threads.md) says what the
 suite holds the engines to.
 
 Every `.wast` file of the pinned `wasm3` `test/core` and `test/custom` trees has a row in

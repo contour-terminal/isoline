@@ -173,13 +173,14 @@ the `FEAT_LSE` control, but no CI Mac has CSSC, so the name itself is confirmed 
 architectures), which proves the reader; that FreeBSD sets Linux's bit for CSSC is proven only by a VM whose CPU
 has it.
 
-**Label filters.** A test preset excludes the labels `perf|differential`, and a `-LE` on the command line
-**replaces** that exclusion rather than adding to it: `ctest --preset clang-aarch64-cross -LE oracle` runs the
-corpus shards and the perf tests again. Repeated `-L` or `-LE` options are **AND-combined**: `-L unit -L lint`
-selects the tests carrying both labels, none, and `-LE perf -LE differential` excludes only the tests carrying
-both, none either. One regular expression per option says what is meant (`-LE 'perf|differential|oracle'`).
-So every gate names its labels explicitly, with `-L unit` for the unit suites (`-L lint` runs the script and
-Python checks).
+**Label filters.** A test preset excludes the labels that are not for every run
+(`perf|large|differential|oracle-nightly|debug-nightly|guest` in `CMakePresets.json`), and a `-LE` on the command line
+**replaces** that exclusion rather than adding to it: `ctest --preset clang-aarch64-cross -LE oracle` runs the corpus
+shards, the perf tests and the nightly rows (`debug-nightly`) again. Repeated `-L` or `-LE` options are
+**AND-combined**: `-L unit -L lint` selects the tests carrying both labels, none, and `-LE perf -LE differential`
+excludes only the tests carrying both, none either. One regular expression per option says what is meant
+(`-LE 'perf|large|differential|debug-nightly|guest|oracle'`). So every gate names its labels explicitly, with
+`-L unit` for the unit suites (`-L lint` runs the script and Python checks).
 
 `scripts/arm64-podman.sh [--cpu max|cortex-a53] [-- <ctest arguments>]` is the fallback when the host's
 cross toolchain is unavailable or suspected: it builds natively with GCC 14 inside the sysroot's pinned

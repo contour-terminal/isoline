@@ -358,7 +358,8 @@ Store::Store(StoreLimits limits, StoreServices services):
     _hostRoots { services.storeTag, limits.maxHostRoots, services.firstHostRootGeneration },
     _dispatchRows { std::move(services.dispatchRows) },
     _threadContext { *this },
-    _context { &_threadContext }
+    _context { &_threadContext },
+    _debugHook { services.debugHook }
 {
     Require(_roundingMode != nullptr && _sharedAllocator != nullptr);
     Require(_collector != nullptr);
@@ -1883,6 +1884,21 @@ void SharedInvocationScope::abandon() noexcept
 GrowthRecord const& SharedInvocationScope::refusedGrowth() const noexcept
 {
     return _context->_growthRecord;
+}
+
+StepBudgetScope::StepBudgetScope(Store& store, uint64_t steps) noexcept:
+    _store { &store }, _taken { store._steps }
+{
+    ISOLINE_PRECONDITION(store.isStepBudgetRunning());
+    ISOLINE_PRECONDITION(store.budgetState() == BudgetState::Settled);
+    // Every engine counts down from the limit (PollGate::reload()), so a smaller budget is one partly used.
+    store._steps = store._limits.maxSteps - std::min(steps, store._limits.maxSteps);
+}
+
+StepBudgetScope::~StepBudgetScope()
+{
+    ISOLINE_PRECONDITION(_store->budgetState() == BudgetState::Settled);
+    _store->_steps = _taken;
 }
 
 HostCallScope::HostCallScope(Store& store, HostOrigin origin) noexcept: _store { &store }, _origin { origin }
