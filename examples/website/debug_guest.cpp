@@ -17,6 +17,7 @@
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
+#include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
@@ -131,7 +132,9 @@ int main()
     if (!map)
         website::fail("the module has no debug code");
     // Set before the module is instantiated, a breakpoint stops its start function too.
-    auto const breakpoint = debugger.setBreakpoint(module, map->locationOf(SumOfSquares, 1));
+    auto const breakpoint = map->locationOf(SumOfSquares, 1).and_then([&](debug::CodeLocation const& where) {
+        return debugger.setBreakpoint(module, where);
+    });
     if (!breakpoint)
         website::fail("the breakpoint was refused");
     // --8<-- [end:breakpoint]
