@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <span>
+#include <variant>
 #include <vector>
 
+#include <isoline/api/Types.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -13,11 +17,13 @@
 namespace isoline::api
 {
 class Module;
+class Store;
 } // namespace isoline::api
 
 namespace isoline::runtime
 {
 class IDebuggedInvocation;
+class Store;
 } // namespace isoline::runtime
 
 namespace isoline::debug
@@ -60,10 +66,13 @@ enum class StopReason : uint8_t
     ///
     /// Where the function that trapped was tail-calling, its frame is gone, and the newest left stands at the
     /// call it was made by; likewise where an interrupt ends the guest as an exception unwinds its frames.
+    /// The locals of every frame can be read, and the operands of all but the newest
+    /// (PausedGuest::operands()).
     Trap,
     /// The guest is before a throw or a throw_ref that throws an exception (DebuggerOptions::throws), and
-    /// nothing is unwound yet: PausedGuest::thrown() says what. It goes on as from a breakpoint. A throw_ref
-    /// of null traps instead, and an exception a host function throws is not reported.
+    /// nothing is unwound yet: PausedGuest::thrown() and thrownPayload() say what. It goes on as from a
+    /// breakpoint. A throw_ref of null traps instead, and an exception a host function throws is not
+    /// reported.
     Throw,
 };
 
@@ -109,10 +118,87 @@ struct FrameInfo
     bool operator==(FrameInfo const&) const = default;
 };
 
+/// A paused guest's reference to an exception, lent to the client: the guest's own lifetime of the exception
+/// goes on as if nobody looked, so that looking never makes a later throw exceed
+/// StoreLimits::maxExceptions. PausedGuest::exception() shows what is in it.
+///
+/// It is good until the guest is called, the store collects its garbage, or IDebugHandler::onStop() returns,
+/// whichever is first. After that it is refused (DebugError::Expired), never taken for another exception, and
+/// the client reads it again from where it was. Reading and writing through PausedGuest ends no loan. It
+/// cannot be written to the guest nor passed to it.
+class BorrowedException
+{
+  public:
+    /// Equal when they name one exception and were lent for the same time.
+    [[nodiscard]] bool operator==(BorrowedException const&) const = default;
+
+  private:
+    friend class PausedGuest;
+
+    /// For how long it is good: as long as none of these changes. No two stores have the same, ever.
+    struct Loan
+    {
+        uint64_t store = 0;       ///< The store's serial number (api::StoreId).
+        uint64_t period = 0;      ///< The debugger's count of stops reported and of calls into the guest.
+        uint64_t collections = 0; ///< The store's count of collections, after which an address may be reused.
+
+        bool operator==(Loan const&) const = default;
+    };
+
+    BorrowedException(Loan const& loan, runtime::ExnAddr address) noexcept:
+        _loan { loan }, _address { address }
+    {
+    }
+
+    Loan _loan;
+    runtime::ExnAddr _address;
+};
+
+/// A value of a paused guest. A number, a vector, a null, an i31, a function or a host's reference is itself.
+///
+/// A struct or an array is a handle, as api::Store hands them out: it ends with the api::RootScope it was
+/// read in, at the latest as IDebugHandler::onStop() returns. Used after that it is refused, with
+/// DebugError::Expired here and api::RefError::Released by the store. To look at an object again at a later
+/// stop, read it again from where it was; to keep it, api::Store::own() it, which keeps it alive for the
+/// guest too. An exception is lent.
+using DebugValue = std::variant<api::Value, BorrowedException>;
+
+/// What is in an exception.
+struct ExceptionInfo
+{
+    /// Its tag, which compares with api::Tag::address() of a tag of the debugger's store.
+    runtime::TagAddr tag = 0;
+    std::vector<DebugValue> payload {}; ///< The values it carries, of the tag's parameters' types.
+};
+
+/// Why a paused guest was not read or written; nothing was changed.
+enum class DebugError : uint8_t
+{
+    NoSuchFrame,      ///< The call stack has no such frame, or it is a host function's, which has no values.
+    NoSuchLocal,      ///< The frame's function has no such local.
+    NoSuchInstance,   ///< The store has no such instance.
+    NoSuchEntity,     ///< The instance has no such global, table or memory.
+    TypeMismatch,     ///< The value is not of the type of what it was to be written to.
+    ForeignReference, ///< The reference is another store's, or names nothing in this one.
+    Immutable,        ///< The global is constant.
+    OutOfBounds,      ///< The table has no such element, or the memory not all of the bytes.
+    Expired,          ///< The handle was released, or the exception's loan ended: read it again.
+    /// What was read holds more objects than StoreLimits::maxHostRoots leaves handles for. An api::RootScope
+    /// around some of the reading releases its handles before the stop ends.
+    HostRootLimit,
+    /// The guest has none to show here: the operands of an instruction that trapped, or an exception where it
+    /// is not at a StopReason::Throw.
+    NotOffered,
+};
+
 /// The guest while it is paused, as a debugger's client sees it.
 ///
 /// It is valid only until the IDebugHandler::onStop() it was given to returns, and used only on that thread
 /// or while that thread waits.
+///
+/// A frame is named by its place in frames(), and an instance by FrameInfo::instance. Reading changes nothing
+/// the guest can notice: neither its steps, nor its limits, nor what a collection of garbage keeps once the
+/// stop is over. A read that is refused leaves the rest readable; running out of memory terminates.
 class PausedGuest
 {
   public:
@@ -157,8 +243,134 @@ class PausedGuest
     /// @return The module, valid as long as the store lives, and longer as a copy; null for a host frame.
     [[nodiscard]] api::Module const* moduleOf(FrameInfo const& frame) const noexcept;
 
+    /// The values the exception it is about to throw carries, beside thrown().
+    /// @return Them, of the tag's parameters' types; NotOffered for any reason but StopReason::Throw;
+    ///         HostRootLimit.
+    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> thrownPayload();
+
+    /// A frame's locals, the parameters first. A local of a reference type without null that the function has
+    /// not set yet, which its code cannot read, is shown as null.
+    /// @param frame The frame.
+    /// @return Them; NoSuchFrame, also for a host frame; HostRootLimit.
+    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> locals(uint32_t frame);
+
+    /// A frame's operand stack: before the instruction it stopped at in the newest, below the arguments of
+    /// the call it is in in every other.
+    /// @param frame The frame.
+    /// @return Them, the bottom first; NoSuchFrame, also for a host frame; HostRootLimit; NotOffered at a
+    ///         StopReason::Trap for the newest frame, whose instruction may have used them. Where that
+    ///         instruction's own frame is gone (StopReason::Trap), the newest left has them as every other
+    ///         frame does, unless it had caught the exception.
+    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> operands(uint32_t frame);
+
+    /// Sets a local of a frame, which the frame's code reads from then on. A copy of it already on the
+    /// operand stack stays as it is.
+    /// @param frame The frame.
+    /// @param local The local, the parameters first.
+    /// @param value Its value, of the local's type; an object as its handle.
+    /// @return Nothing; NoSuchFrame, also for a host frame; NoSuchLocal, TypeMismatch, ForeignReference or
+    ///         Expired.
+    [[nodiscard]] std::expected<void, DebugError> setLocal(uint32_t frame, uint32_t local, api::Value value);
+
+    /// The value of a global, exported or not.
+    /// @param instance The instance.
+    /// @param index The global, by its index in the instance's module, the imported ones first.
+    /// @return It; NoSuchInstance, NoSuchEntity or HostRootLimit.
+    [[nodiscard]] std::expected<DebugValue, DebugError> global(uint32_t instance, uint32_t index);
+
+    /// Sets a global, exported or not.
+    /// @param instance The instance.
+    /// @param index The global, as for global().
+    /// @param value Its value, of the global's type; an object as its handle.
+    /// @return Nothing; NoSuchInstance, NoSuchEntity, Immutable, TypeMismatch, ForeignReference or Expired.
+    [[nodiscard]] std::expected<void, DebugError> setGlobal(uint32_t instance,
+                                                            uint32_t index,
+                                                            api::Value value);
+
+    /// How many elements a table has now.
+    /// @param instance The instance.
+    /// @param index The table, by its index in the instance's module, the imported ones first.
+    /// @return Their count; NoSuchInstance or NoSuchEntity.
+    [[nodiscard]] std::expected<uint64_t, DebugError> tableSize(uint32_t instance, uint32_t index);
+
+    /// An element of a table.
+    /// @param instance The instance.
+    /// @param index The table, as for tableSize().
+    /// @param at The element.
+    /// @return It, a reference; NoSuchInstance, NoSuchEntity, OutOfBounds or HostRootLimit.
+    [[nodiscard]] std::expected<DebugValue, DebugError> tableElement(uint32_t instance,
+                                                                     uint32_t index,
+                                                                     uint64_t at);
+
+    /// Sets an element of a table.
+    /// @param instance The instance.
+    /// @param index The table, as for tableSize().
+    /// @param at The element.
+    /// @param value Its value, of the table's element type; an object as its handle.
+    /// @return Nothing; NoSuchInstance, NoSuchEntity, OutOfBounds, TypeMismatch, ForeignReference or Expired.
+    [[nodiscard]] std::expected<void, DebugError> setTableElement(uint32_t instance,
+                                                                  uint32_t index,
+                                                                  uint64_t at,
+                                                                  api::Ref value);
+
+    /// How many bytes a memory has now.
+    /// @param instance The instance.
+    /// @param index The memory, by its index in the instance's module, the imported ones first.
+    /// @return Its size in bytes; NoSuchInstance or NoSuchEntity.
+    [[nodiscard]] std::expected<uint64_t, DebugError> memorySize(uint32_t instance, uint32_t index);
+
+    /// Copies bytes out of a memory. Those of a shared memory that other threads write meanwhile may be old
+    /// or new, byte by byte.
+    /// @param instance The instance.
+    /// @param index The memory, as for memorySize().
+    /// @param at The first byte's address.
+    /// @param into Receives the bytes, as many as it has; none reads nothing, at any address.
+    /// @return Nothing; NoSuchInstance, NoSuchEntity, or OutOfBounds, which reads nothing, where the memory
+    ///         has not all of them.
+    [[nodiscard]] std::expected<void, DebugError> readMemory(uint32_t instance,
+                                                             uint32_t index,
+                                                             uint64_t at,
+                                                             std::span<std::byte> into);
+
+    /// Copies bytes into a memory.
+    /// @param instance The instance.
+    /// @param index The memory, as for memorySize().
+    /// @param at The first byte's address.
+    /// @param from The bytes; none writes nothing, at any address.
+    /// @return Nothing; NoSuchInstance, NoSuchEntity, or OutOfBounds, which writes nothing, where the memory
+    ///         has not all of them.
+    [[nodiscard]] std::expected<void, DebugError> writeMemory(uint32_t instance,
+                                                              uint32_t index,
+                                                              uint64_t at,
+                                                              std::span<std::byte const> from);
+
+    /// What is in an exception.
+    /// @param borrowed An exception this gave.
+    /// @return It; Expired once its loan ended; HostRootLimit.
+    [[nodiscard]] std::expected<ExceptionInfo, DebugError> exception(BorrowedException const& borrowed);
+
+    /// The guest's store, for what this does not offer: the fields and elements of a GC object
+    /// (api::Store::structGet(), arrayGet(), arrayLength() and their setters), new objects to write to the
+    /// guest, and an api::RootScope around some of the reading.
+    ///
+    /// The client must not call the guest or instantiate a module through it only to look at something: that
+    /// is charged to the paused call's steps, and may end it. Nor should it read the guest's globals and
+    /// tables through it, which keeps every exception they hold alive as long as the store
+    /// (api::Store::globalValue(), tableGet()); global() and tableElement() do not. An exception a field or
+    /// an element holds is given as a plain api::Ref, good only as long as a BorrowedException, and nothing
+    /// refuses it later. It must not destroy the store.
+    /// @return The store.
+    [[nodiscard]] api::Store& store() noexcept { return *_store; }
+
   private:
     friend class Debugger;
+
+    /// A frame of the guest, as its invocation names it.
+    struct WasmFrame
+    {
+        runtime::IDebuggedInvocation* invocation = nullptr; ///< The invocation it is of.
+        uint32_t frame = 0;                                 ///< Its place there, the newest 0.
+    };
 
     /// Why it is paused, and what is known of that reason.
     struct Cause
@@ -173,16 +385,55 @@ class PausedGuest
     /// @param cause Why.
     /// @param invocations The invocations in progress, the stopped one first; must outlive this.
     /// @param table What names their positions; must outlive this.
+    /// @param store The guest's store; must outlive this.
+    /// @param period What counts the stops and the calls into the guest (BorrowedException); must outlive
+    ///        this.
     PausedGuest(Cause const& cause,
-                std::span<runtime::IDebuggedInvocation const* const> invocations,
-                detail::BreakpointTable const& table) noexcept:
-        _cause { cause }, _invocations { invocations }, _table { &table }
+                std::span<runtime::IDebuggedInvocation* const> invocations,
+                detail::BreakpointTable const& table,
+                api::Store& store,
+                uint64_t const& period) noexcept:
+        _cause { cause },
+        _invocations { invocations },
+        _table { &table },
+        _store { &store },
+        _period { &period }
     {
     }
 
+    /// The store proper, once a paused collection is complete: what every read of the heap or of a frame's
+    /// values, and every handle made or resolved, comes after.
+    [[nodiscard]] runtime::Store& settledStore();
+
+    /// The frame @p frame of frames(), without listing them; NoSuchFrame where there is none or it is a host
+    /// frame.
+    [[nodiscard]] std::expected<WasmFrame, DebugError> wasmFrame(uint32_t frame) const;
+
+    /// @p values, in store form, as the client gets them: an object as a handle in the innermost root scope,
+    /// an exception lent. The store must be settled (settledStore()).
+    /// @return Them; HostRootLimit, with no handle taken, where the handles left are too few.
+    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> present(
+        std::span<runtime::Value const> values);
+
+    /// present() of one value.
+    [[nodiscard]] std::expected<DebugValue, DebugError> present(runtime::Value const& value);
+
+    /// @p value from the client in store form, checked to be of @p type, which is in store form.
+    /// @return It; TypeMismatch, ForeignReference or Expired.
+    [[nodiscard]] std::expected<runtime::Value, DebugError> storable(api::Value value,
+                                                                     binary::ValueType const& type);
+
+    /// Why the store refused @p value for something of @p type (storable()).
+    [[nodiscard]] DebugError refusalOf(api::Value const& value, binary::ValueType const& type);
+
+    /// What an exception read now is lent for.
+    [[nodiscard]] BorrowedException::Loan currentLoan() const;
+
     Cause _cause;
-    std::span<runtime::IDebuggedInvocation const* const> _invocations;
+    std::span<runtime::IDebuggedInvocation* const> _invocations;
     detail::BreakpointTable const* _table;
+    api::Store* _store;
+    uint64_t const* _period;
     mutable std::vector<FrameInfo> _frames; ///< frames(), once asked for; empty before.
 };
 

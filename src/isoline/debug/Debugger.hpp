@@ -85,12 +85,13 @@ class IDebugHandler
     ///
     /// It is called on the thread that runs the guest, from within the call into the store that runs it. A
     /// client that talks to its user on another thread waits here for the answer. Meanwhile:
-    /// - this thread, and any other while this one waits for it, may read @p guest, set and clear
-    /// breakpoints,
-    ///   and request a pause;
-    /// - this thread alone may use the store, as a host function may: read and write its memories, tables and
-    ///   globals, instantiate modules, and call the guest. Such a call stops nowhere, whatever breakpoints it
-    ///   meets, and shares the paused call's step budget and its limits.
+    /// - this thread, and any other while this one waits for it, may read and write @p guest, set and clear
+    ///   breakpoints, and request a pause;
+    /// - this thread alone may use the store itself (PausedGuest::store()), as a host function may. A call of
+    ///   the guest through it stops nowhere, whatever breakpoints it meets, but shares the paused call's step
+    ///   budget and its limits, and so may end it.
+    ///
+    /// The object handles and exceptions @p guest gave end as this returns (DebugValue).
     ///
     /// It must not throw: an exception that leaves it terminates the process. It must not destroy the store
     /// or the debugger, and must not keep @p guest or anything it gave but copies.
@@ -194,8 +195,9 @@ class Debugger
     [[nodiscard]] runtime::IDebugHook* attach() noexcept;
 
     /// Tells it of a module its store is about to instantiate, of the store's engine.
+    /// @param store The store.
     /// @param module The module.
-    void prepare(api::Module const& module);
+    void prepare(api::Store& store, api::Module const& module);
 
     /// Detaches it from its store, whose instances are gone.
     void detach() noexcept;

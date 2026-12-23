@@ -182,6 +182,7 @@ class DebuggedGuest final: public IDebugHandler
         auto const bytes = text::compileText(wat, text::TextLimits {});
         REQUIRE(bytes.has_value());
         auto const module = _engine.load(*bytes);
+        INFO((module.has_value() ? std::string {} : api::describe(module.error())));
         REQUIRE(module.has_value());
         auto decoded =
             binary::decodeModule(*bytes, FeatureSet::all(), {}, binary::InstructionOffsets::Recorded);

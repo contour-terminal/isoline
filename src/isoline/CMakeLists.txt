@@ -1107,6 +1107,7 @@ if(ISOLINE_TESTING)
         "PageSizeProbe"
         "ParallelMoves"
         "Passes"
+        "PausedGuest|interpreter"
         "Payload"
         "PlatformCodeMemory"
         "PlatformTable"
