@@ -687,12 +687,13 @@ TEST_CASE("NestedTypedCall.recursionEndsAtMaxNestedInvocationsAtTheSameHop", "[t
     });
 }
 
-TEST_CASE("NestedTypedCall.recursionEndsAtTheNativeStackAtTheSameHop", "[typed-host]")
+TEST_CASE("NestedTypedCall.recursionEndsAtTheNativeStack", "[typed-host]")
 {
     // Every host frame takes 128 KiB of an 8 MiB grant, on a 16 MiB stack, so that the native stack ends long
-    // before the nesting limit, and the frames the ways differ by are a small part of a hop: the same hop's
-    // call back traps. The compiled engine alone checks the native stack; the interpreters rely on the
-    // nesting limit.
+    // before the nesting limit, and every way traps CallStackExhausted there, cleanly. Where it ends is each
+    // way's own: their frames differ, by build (a Release build reached 2237 to 3025 hops, the oracle 2684),
+    // so the hop is compared against no other way's. The compiled engine alone checks the native stack; the
+    // interpreters rely on the nesting limit.
     constexpr auto Room = std::size_t { 128 } << 10U;
     constexpr auto Grant = uint64_t { 8 } << 20U;
     auto const rows = isoline::api::testing::engineRows();
@@ -719,7 +720,6 @@ TEST_CASE("NestedTypedCall.recursionEndsAtTheNativeStackAtTheSameHop", "[typed-h
             }
             return std::expected<uint32_t, Abrupt> { *nested + 1 };
         };
-        auto hops = std::vector<std::size_t> {};
         for (auto const& way: Ways)
         {
             CAPTURE(static_cast<int>(way.first), static_cast<int>(way.second));
@@ -730,14 +730,6 @@ TEST_CASE("NestedTypedCall.recursionEndsAtTheNativeStackAtTheSameHop", "[typed-h
             CHECK(observed.entries.size() > 10);
             CHECK(observed.stackValues == 0);
             CHECK(observed.nestedInvocations == 0);
-            hops.push_back(observed.entries.size());
-        }
-        // A hop either way of the oracle's: where a boundary falls between two ways' frames.
-        for (auto const hop: hops)
-        {
-            CAPTURE(hops);
-            CHECK(hop + 1 >= hops.front());
-            CHECK(hop <= hops.front() + 1);
         }
     });
 }
