@@ -446,6 +446,7 @@ class ISymbolSource
     /// @param lines The lines, from 1, in any order.
     /// @return An answer for each line, in the order of @p lines: the places, and the line they are of, which
     ///         is the first one with code from there on. NoSuchFile, AmbiguousFile, NoCode or TooLarge.
+    ///         NoDebugInformation from a source that has no files at all.
     [[nodiscard]] virtual std::vector<std::expected<BreakpointPlaces, SymbolError>> placesOf(
         std::string_view path, std::span<uint32_t const> lines) = 0;
 
@@ -461,6 +462,7 @@ class ISymbolSource
     /// @param lastLine The last one.
     /// @return A position for each line with code, by line, of column 0; none if there are none. NoSuchFile,
     ///         AmbiguousFile or TooLarge, or NoCode if the debug information has no lines at all.
+    ///         NoDebugInformation from a source that has no files at all.
     [[nodiscard]] virtual std::expected<std::vector<SourcePosition>, SymbolError> linesWithCode(
         std::string_view path, uint32_t firstLine, uint32_t lastLine) = 0;
 

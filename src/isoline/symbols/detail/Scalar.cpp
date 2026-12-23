@@ -377,4 +377,21 @@ std::expected<Wide, SymbolError> parseScalar(Types const& types,
     }
 }
 
+std::optional<std::string> realNumberText(uint32_t count, Wide const& value)
+{
+    return realText(count, value);
+}
+
+std::expected<Wide, SymbolError> parseWholeNumber(std::string_view text,
+                                                  uint32_t count,
+                                                  Signedness signedness)
+{
+    return parseNumber(trimmed(text), count, signedness);
+}
+
+std::expected<Wide, SymbolError> parseRealNumber(std::string_view text, uint32_t count)
+{
+    return parseReal(trimmed(text), count);
+}
+
 } // namespace isoline::symbols::detail
