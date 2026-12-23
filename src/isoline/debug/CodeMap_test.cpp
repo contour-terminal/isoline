@@ -30,6 +30,7 @@ using isoline::debug::BreakpointError;
 using isoline::debug::BreakpointErrorCode;
 using isoline::debug::CodeLocation;
 using isoline::debug::CodeMap;
+using isoline::debug::OffsetRange;
 
 namespace
 {
@@ -94,6 +95,56 @@ TEST_CASE("CodeMapping.mapsBothWays")
     // The code section's count, the first body's size and its count of local runs take a byte each.
     CHECK(map.locationOf(1, 0).value().offset == map.codeSectionOffset() + 3);
     CHECK(map.locationOf(1, 8).value().offset == map.locationOf(1, 0).value().offset + 11);
+}
+
+TEST_CASE("CodeMapping.findsTheFunctionOfAByte")
+{
+    auto const map = mapOf(guest());
+    for (auto const function: { 1U, 2U })
+    {
+        CAPTURE(function);
+        // The count of local runs before the first instruction is the body's first byte.
+        auto const begin = map.locationOf(function, 0).value().offset - 1;
+        auto const end = map.locationOf(function, 8).value().offset + 1;
+        CHECK(map.bodyOf(function) == OffsetRange { .begin = begin, .end = end });
+        CHECK(map.functionAt(begin - 1) == std::nullopt); // The body's size.
+        CHECK(map.functionAt(begin) == function);
+        CHECK(map.functionAt(begin + 1) == function);
+        CHECK(map.functionAt(begin + 3) == function); // Not the first byte of an instruction.
+        CHECK(map.functionAt(end - 1) == function);
+        CHECK(map.functionAt(end) == std::nullopt);
+    }
+    CHECK(map.functionAt(0) == std::nullopt);
+    CHECK(map.functionAt(map.codeSectionOffset()) == std::nullopt);
+    CHECK(map.functionAt(std::numeric_limits<uint32_t>::max()) == std::nullopt);
+
+    CHECK(map.bodyOf(0)
+          == std::unexpected { BreakpointError { .code = BreakpointErrorCode::ImportedFunction } });
+    CHECK(map.bodyOf(3)
+          == std::unexpected { BreakpointError { .code = BreakpointErrorCode::NoSuchFunction } });
+
+    auto const empty = mapOf(ModuleBuilder {});
+    CHECK(empty.functionAt(0) == std::nullopt);
+    CHECK(empty.functionAt(8) == std::nullopt);
+}
+
+TEST_CASE("CodeMapping.findsBodiesBehindSizesOfAnyLength")
+{
+    // Bodies whose sizes, 2 more than the instructions here, take one byte up to 127 and then two.
+    for (auto const nops: { 124U, 125U, 126U, 127U, 128U, 20'000U })
+    {
+        CAPTURE(nops);
+        auto const body = std::vector<uint8_t>(nops, 0x01);
+        auto const map =
+            mapOf(ModuleBuilder {}.type(FuncType {}).function(0, {}, body).function(0, {}, body));
+        for (auto const function: { 0U, 1U })
+        {
+            auto const first = map.locationOf(function, 0).value().offset;
+            CHECK(map.bodyOf(function) == OffsetRange { .begin = first - 1, .end = first + nops + 1 });
+            CHECK(map.functionAt(first - 1) == function);
+            CHECK(map.functionAt(first - 2) == std::nullopt);
+        }
+    }
 }
 
 TEST_CASE("CodeMapping.namesTheNextStop")
