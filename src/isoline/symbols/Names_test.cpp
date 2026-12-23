@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -462,6 +463,83 @@ TEST_CASE("Names.types of one name", "[symbols]")
     CHECK_FALSE(names.typeNamed(unit, "Local").has_value());
     CHECK(nodeFor(user, "Plain").has_value());
     CHECK(nodeFor(user, "Packed<Local>") == packed);
+}
+
+TEST_CASE("Names.each way to a type within the arguments", "[symbols]")
+{
+    // For each way there are two users of types that differ only behind it. Without going there, the wanted
+    // type could not be told.
+    auto made = Description {};
+    auto const integer = made.integer();
+    struct Way
+    {
+        std::string_view name;
+        std::function<uint32_t(uint32_t)> lead; ///< Makes a type that leads to another.
+    };
+    auto const function = [&](uint32_t result, uint32_t parameter) {
+        auto const type = made.begin(Tag::SubroutineType, { ofType(result) });
+        made.add(Tag::FormalParameter, { ofType(parameter) });
+        made.end();
+        return type;
+    };
+    auto const ways = std::to_array<Way>({
+        { "Pointer", [&](uint32_t type) { return made.leading(Tag::PointerType, type); } },
+        { "Reference", [&](uint32_t type) { return made.leading(Tag::ReferenceType, type); } },
+        { "Const", [&](uint32_t type) { return made.leading(Tag::ConstType, type); } },
+        { "Array", [&](uint32_t type) { return made.array(type, { 2 }); } },
+        { "Parameter", [&](uint32_t type) { return function(integer, type); } },
+        { "Result", [&](uint32_t type) { return function(type, integer); } },
+        { "Member",
+          [&](uint32_t type) {
+              return made.add(Tag::PtrToMemberType, { ofType(integer), refers(At::ContainingType, type) });
+          } },
+        { "Pack",
+          [&](uint32_t type) {
+              auto const pack =
+                  made.begin(Tag::StructureType, { named("Tuple<Local>"), number(At::ByteSize, 4) });
+              made.begin(Tag::GNUTemplateParameterPack, { named("T") });
+              made.add(Tag::TemplateTypeParameter, { ofType(type) });
+              made.end();
+              made.end();
+              return pack;
+          } },
+    });
+    struct Made
+    {
+        uint32_t user;
+        uint32_t node;
+    };
+    auto rows = std::vector<std::array<Made, 2>> {};
+    for (auto const& way: ways)
+    {
+        auto const instance = [&](std::string_view name, uint32_t argument) {
+            auto const type = made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+            made.add(Tag::TemplateTypeParameter, { named("T"), ofType(argument) });
+            made.end();
+            return type;
+        };
+        auto const pair = [&] {
+            auto const local = made.add(Tag::StructureType, { named("Local"), number(At::ByteSize, 4) });
+            // The user has the type itself, and the node what leads to it.
+            auto const user = instance("User<Local>", local);
+            return Made { .user = user,
+                          .node = instance(std::format("{}<Local>", way.name), way.lead(local)) };
+        };
+        rows.push_back({ pair(), pair() });
+    }
+    auto const info = made.open();
+    auto names = Names {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, ways.size()))
+        for (auto const& each: rows[index])
+        {
+            CAPTURE(ways[index].name);
+            CHECK(names
+                      .typeNamed(info.units().front(),
+                                 std::format("{}<Local>", ways[index].name),
+                                 info.entryAt(each.user).value())
+                      .transform(&dwarf::Entry::offset)
+                  == each.node);
+        }
 }
 
 TEST_CASE("Names.types of one name whose arguments are just declared", "[symbols]")
