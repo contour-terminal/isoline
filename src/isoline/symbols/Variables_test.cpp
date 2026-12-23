@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -133,7 +134,7 @@ TEST_CASE("Variables.scopes", "[symbols]")
 
     auto const entry = stopped.info.entryAt(function).value();
     auto view = FrameView { .scope = entry, .function = entry, .pc = 0x134, .line = 8, .files = { 0, 1 } };
-    auto lists = LocationLists { stopped.info.counters() };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
     auto const read = [&] {
         auto const found = variablesOf(view);
         auto reader = VariableReader { stopped.context, lists, view };
@@ -254,7 +255,7 @@ TEST_CASE("Variables.inlinedCopy", "[symbols]")
                             .pc = 0x14,
                             .line = 6,
                             .files = { 1 } };
-    auto lists = LocationLists { stopped.info.counters() };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
     auto const found = variablesOf(view);
     auto reader = VariableReader { stopped.context, lists, view };
     CHECK(shownAll(reader.page(found.arguments, 0, 100))
@@ -307,7 +308,7 @@ TEST_CASE("Variables.scopesEndByTheirDepth", "[symbols]")
     local("statical");
     auto stopped = Stopped { made };
     stopped.guest.setLocal(0, 1, 4);
-    auto lists = LocationLists { stopped.info.counters() };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
     auto const localsOf = [&](uint32_t scope, uint64_t pc) {
         auto const view = FrameView { .scope = stopped.info.entryAt(scope).value(),
                                       .function = stopped.info.entryAt(function).value(),
@@ -357,7 +358,7 @@ TEST_CASE("Variables.statics", "[symbols]")
     auto const& unit = stopped.info.units().front();
     auto const index = stopped.names.indexOf(unit);
     REQUIRE(index != nullptr);
-    auto lists = LocationLists { stopped.info.counters() };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
     auto reader = VariableReader { stopped.context, lists };
     CHECK(shownAll(reader.page(unit, index->statics(), 0, 100))
           == Texts { "geometry::scale = 3",
@@ -382,7 +383,7 @@ TEST_CASE("Variables.pagesRenewTheirShare", "[symbols]")
     auto stopped = Stopped { made };
     auto const& unit = stopped.info.units().front();
     auto const places = stopped.names.indexOf(unit)->statics();
-    auto lists = LocationLists { stopped.info.counters() };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
     auto reader = VariableReader { stopped.context, lists };
     stopped.context->types.beginPage(0);
     CHECK(reader.page(unit, places, 0, 1).values.at(0).childCount() == 3000U);
@@ -420,6 +421,48 @@ TEST_CASE("Variables.longLists", "[symbols]")
     CHECK(page.values.size() == 100);
     CHECK(page.values.back().text() == "not available");
     CHECK(stopped.info.counters()[dwarf::SectionId::Loc] < 400'000);
+}
+
+TEST_CASE("Variables.locationListsAreCountedAnewWithEachStack", "[symbols]")
+{
+    auto const map = guestMap("loops-o2-v5");
+    // A stop in an optimised function, whose variables have lists of locations.
+    auto const symbols = DwarfSymbols::create(map, { .locationBudget = 2'000 }).value();
+    auto const source = dwarf::testing::readGuestFile("loops.c");
+    auto const last = 1 + static_cast<uint32_t>(std::ranges::count(source, '\n'));
+    auto guest = FakeGuest { 0x2'0000 };
+    for (auto const index: std::views::iota(0U, 32U))
+        guest.setLocal(index, 1, 4);
+    auto refused = 0;
+    for (auto const& position: symbols->linesWithCode("/guest/loops.c", 1, last).value())
+    {
+        auto const places = symbols->placesOf("/guest/loops.c", std::span { &position.line, 1 }).front();
+        REQUIRE(places.has_value());
+        CAPTURE(position.line);
+        auto stack = FakeStack { { places->places.front().location } };
+        auto const readAll = [&] {
+            auto texts = Texts {};
+            auto const frame = symbols->stack(stack).front();
+            for (auto const& scope: symbols->scopes(frame))
+                if (scope.kind != ScopeKind::Statics)
+                    std::ranges::move(shownAll(symbols->variables(frame, scope, guest, 0, 100)),
+                                      std::back_inserter(texts));
+            return texts;
+        };
+        auto const first = readAll();
+        auto const frame = symbols->stack(stack).front();
+        auto const readLocals = [&] {
+            return shownAll(symbols->variables(frame, { .kind = ScopeKind::Locals }, guest, 0, 100));
+        };
+        auto const before = readLocals();
+        auto after = before;
+        for ([[maybe_unused]] auto const turn: std::views::iota(0, 200))
+            after = readLocals();
+        // The lists of one stop are spent, and those of the next one are not.
+        refused += after != before ? 1 : 0;
+        CHECK(readAll() == first);
+    }
+    CHECK(refused > 0);
 }
 
 TEST_CASE("Variables.source", "[symbols]")
@@ -535,7 +578,7 @@ TEST_CASE("Variables.sayWhyTheirPlaceCouldNotBeRead", "[symbols]")
     auto stopped = Stopped { made };
     auto const entry = stopped.info.entryAt(function).value();
     auto const view = FrameView { .scope = entry, .function = entry, .pc = 0x10 };
-    auto lists = LocationLists { stopped.info.counters() };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
     auto reader = VariableReader { stopped.context, lists, view };
     auto const locals = variablesOf(view).locals;
     CHECK(shownAll(reader.page(locals, 0, 100)) == Texts { "far = outside of the memory" });
@@ -565,7 +608,7 @@ TEST_CASE("Variables.sizeTellsTheWidth", "[symbols]")
     stopped.guest.put(0x108, 42, 8);
     auto const entry = stopped.info.entryAt(function).value();
     auto const view = FrameView { .scope = entry, .function = entry, .pc = 0x10 };
-    auto lists = LocationLists { stopped.info.counters() };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
     auto reader = VariableReader { stopped.context, lists, view };
     CHECK(shownAll(reader.page(variablesOf(view).locals, 0, 100))
           == Texts { "part = -200000000000", "onFrame = 42" });
@@ -591,7 +634,7 @@ TEST_CASE("Variables.declaredInAnotherUnit", "[symbols]")
     stopped.guest.setLocal(0, 3, 4);
     auto const entry = stopped.info.entryAt(function).value();
     auto const view = FrameView { .scope = entry, .function = entry, .pc = 0x10, .line = 10, .files = { 1 } };
-    auto lists = LocationLists { stopped.info.counters() };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
     auto reader = VariableReader { stopped.context, lists, view };
     CHECK(shownAll(reader.page(variablesOf(view).locals, 0, 100)) == Texts { "moved\\xff = 3" });
 }

@@ -315,6 +315,7 @@ DwarfSymbols::Reader::Reader(debug::CodeMap map, dwarf::DebugInfo info, SymbolOp
     _variables { std::make_unique<detail::VariableSource>(
         _info,
         detail::NameLimits { .unitBytes = _options.readBudget, .keptBytes = _options.memoryBudget / Kinds },
+        _options.locationBudget,
         [this](uint64_t address) { return _functions->nameAt(address, room()); }) },
     _functions { std::make_unique<detail::FunctionView>(
         _info,

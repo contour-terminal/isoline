@@ -38,8 +38,13 @@ std::optional<FramePlace> placeOf(FrameToken const& token) noexcept
 
 VariableSource::VariableSource(dwarf::DebugInfo const& info,
                                NameLimits const& limits,
+                               uint64_t locationBudget,
                                std::function<std::optional<std::string>(uint64_t)> functionName):
-    _info { &info }, _names { limits }, _lists { info.counters() }, _functionName { std::move(functionName) }
+    _info { &info },
+    _names { limits },
+    _locationBudget { locationBudget },
+    _lists { info.counters(), locationBudget },
+    _functionName { std::move(functionName) }
 {
 }
 
