@@ -447,9 +447,12 @@ def commonRoot(namespaces):
 
 def compileArguments(manifest):
     """What compiling the module's headers takes, from its manifest: the C++ standard, the include
-    directories (the system ones as -isystem), the VFS overlay of substituted headers and the definitions."""
+    directories (the system ones as -isystem), the VFS overlay of substituted headers and the definitions.
+
+    -fdeclspec: a build configured for MSVC spells ISOLINE_COLD as __declspec(noinline) (isoline/Inline.hpp),
+    which a Clang targeting Linux, as under the msvc-wine preset, refuses without it."""
     systemDirectories = [directory.resolve() for directory in manifest.systemIncludeDirectories]
-    arguments = [f"-std=c++{manifest.cxxStandard}"]
+    arguments = [f"-std=c++{manifest.cxxStandard}", "-fdeclspec"]
     for directory in manifest.includeDirectories:
         if directory.resolve() not in systemDirectories:
             arguments.append(f"-I{directory.resolve().as_posix()}")

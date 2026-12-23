@@ -127,6 +127,12 @@ class Cases(unittest.TestCase):
         finally:
             coverage.MEMBER_KINDS["FieldDecl"] = saved
 
+    def test_msvc_declspec_parsed(self):
+        # A build configured for MSVC spells ISOLINE_COLD as __declspec(noinline) (isoline/Inline.hpp), and the
+        # Clang that parses its headers may target Linux, which refuses the keyword without -fdeclspec.
+        self.assertEqual(undocumented("namespace isoline::api {\n__declspec(noinline) void f();\n}\n"),
+                         ["isoline::api::f"])
+
     def test_internal_namespace_ignored(self):
         self.assertEqual(undocumented("namespace isoline::api {\n/// F.\nvoid f();\n}\n",
                                       "namespace isoline::runtime {\nstruct Helper { int x; };\n}\n"), [])
