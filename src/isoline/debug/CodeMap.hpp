@@ -45,13 +45,18 @@ class CodeMap
     /// @return The ordinal; NoSuchFunction, ImportedFunction, or NotAStop with the function's next stop.
     [[nodiscard]] std::expected<uint32_t, BreakpointError> ordinalOf(CodeLocation const& where) const;
 
+    /// How many instructions a function has, dead ones and the end that closes its body included.
+    /// @param function The function's index, the imported functions first.
+    /// @return Their count, at least 1; NoSuchFunction or ImportedFunction.
+    [[nodiscard]] std::expected<uint32_t, BreakpointError> instructionCount(uint32_t function) const noexcept;
+
     /// The location of an instruction, a dead one included.
-    ///
-    /// Precondition (checked): the module defines the function, and its body has the instruction.
-    /// @param codeIndex The function, by its index in the code section.
-    /// @param instruction The instruction, by its index in Function::body.
-    /// @return Its location.
-    [[nodiscard]] CodeLocation locationOf(uint32_t codeIndex, uint32_t instruction) const noexcept;
+    /// @param function The function's index, the imported functions first.
+    /// @param instruction The instruction, counted from 0 in the order of the function's body.
+    /// @return Its location; NoSuchFunction, ImportedFunction, or NoSuchInstruction from instructionCount()
+    ///         on.
+    [[nodiscard]] std::expected<CodeLocation, BreakpointError> locationOf(
+        uint32_t function, uint32_t instruction) const noexcept;
 
     /// Where the code section's contents begin, which the code offsets of DWARF count from.
     /// @return The module offset; 0 for a module without a code section.
@@ -67,6 +72,16 @@ class CodeMap
 
     /// Maps @p module, whose engine made @p code of it with debug stops.
     CodeMap(std::shared_ptr<binary::Module const> module, std::shared_ptr<runtime::ModuleCode const> code);
+
+    /// Which of the functions the module defines @p function is.
+    /// @return Its index in the code section; NoSuchFunction or ImportedFunction.
+    [[nodiscard]] std::expected<uint32_t, BreakpointError> codeIndexOf(uint32_t function) const noexcept;
+
+    /// The location of an instruction the module has, as an engine names it.
+    /// @param codeIndex The function, by its index in the code section; it must be there.
+    /// @param instruction The instruction, by its index in Function::body; it must be there.
+    /// @return Its location.
+    [[nodiscard]] CodeLocation locationAt(uint32_t codeIndex, uint32_t instruction) const noexcept;
 
     std::shared_ptr<binary::Module const> _module;    ///< The module, its instruction offsets recorded.
     std::shared_ptr<runtime::ModuleCode const> _code; ///< Its debug code, whose stops ordinalOf() checks.
