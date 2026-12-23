@@ -43,7 +43,9 @@ and the runners stay free for the other pull requests' runs.
   - The stress, differential, fuzz, benchmark, timing and memory-cap executables
     (`QUICK_SKIP_EXECUTABLES`).
   - The threads lanes' T1 parts, a differential run inside an executable that is otherwise not one
-    (`QUICK_SKIP_ENTRIES`).
+    (`QUICK_SKIP_ENTRIES`); and the spec suite on debug code with its state compared at every instruction
+    (`spec.debug-compare*`, `spec.debug-step*`), of which it keeps every 64th state on one dispatch
+    (`spec.debug-sample.*`).
   - Any other entry its build's table measured above 90 seconds (`QUICK_MAX_SECONDS`), except the threads
     lanes' rest and their race-free case, which the quick lane keeps whatever they cost
     (`QUICK_KEEP_ENTRIES`).
