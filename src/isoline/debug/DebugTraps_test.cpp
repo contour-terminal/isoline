@@ -151,6 +151,10 @@ TEST_CASE("DebugTraps.namesTheTrappingInstruction")
                "(call_indirect (type $unary) (local.get 0) (i32.const 0))",
                TrapCode::IndirectCallTypeMismatch,
                "Trap a0:2 a1:1" },
+             { "a tail call of another type, whose frame still stands",
+               "(return_call_indirect (type $unary) (local.get 0) (i32.const 0))",
+               TrapCode::IndirectCallTypeMismatch,
+               "Trap a0:2 a1:1" },
              { "a call too deep",
                "(call $trapping (local.get 0))",
                TrapCode::CallStackExhausted,
@@ -361,6 +365,36 @@ TEST_CASE("DebugTraps.reportsANestedTrapOnce")
         CHECK(depth == 2);
         CHECK(debugged.stops == Stops { "Trap a0:2 host a1:1" });
     }
+}
+
+TEST_CASE("DebugTraps.aTrapSwallowedWithinACleanUpKeepsTheFirstReportedOnce")
+{
+    // "main" calls "outer", which passes function 4's trap on once it called function 2 to clean up, whose
+    // call of "inner" swallows another of function 4's.
+    auto debugged = DebuggedGuest { eachDispatch(), OnTraps };
+    defineHostAs(debugged, "inner", [](auto const& call) -> std::expected<void, runtime::Abrupt> {
+        CHECK_FALSE(call(4).has_value());
+        return {};
+    });
+    defineHostAs(debugged, "outer", [](auto const& call) -> std::expected<void, runtime::Abrupt> {
+        auto outcome = call(4);
+        CHECK(call(2).has_value());
+        return outcome;
+    });
+    auto const cleanUp = GENERATE("(call $inner (local.get 0))", "(return_call $inner (local.get 0))");
+    auto const module = debugged.load("a",
+                                      std::format(R"((module (type $unary (func (param i32) (result i32)))
+        (import "host" "inner" (func $inner (type $unary)))
+        (import "host" "outer" (func $outer (type $unary)))
+        (func (type $unary) {})
+        (func (export "main") (type $unary) (call $outer (local.get 0)))
+        (func (type $unary) unreachable)))",
+                                                  cleanUp));
+    auto const instance = debugged.instantiate(module);
+    CHECK(trapOf(debugged.call(instance, "main", 0)) == TrapCode::Unreachable);
+    REQUIRE(debugged.stops.size() == 2);
+    CHECK(debugged.stops[0] == "Trap a2:0 host a1:1");
+    CHECK(debugged.stops[1].starts_with("Trap a2:0 host "));
 }
 
 TEST_CASE("DebugTraps.reportsALaterTrapAfterASwallowedOne")
@@ -659,6 +693,20 @@ TEST_CASE("DebugTraps.aThrowGoesOnAsAnswered")
         debugged.resumes = { Resume { ResumeKind::StepOver } };
         CHECK(debugged.call(instance, "main", 7) == 7U);
         CHECK(debugged.stops == Stops { "Throw a0:0 a1:2", "Step a1:5" });
+    }
+    SECTION("a step over the call that throws stops there, and goes on by Proceed")
+    {
+        std::ignore = debugged.breakAt(module, 1, 2);
+        debugged.resumes = { Resume { ResumeKind::StepOver }, Resume { ResumeKind::Proceed } };
+        CHECK(debugged.call(instance, "main", 7) == 7U);
+        CHECK(debugged.stops == Stops { "Breakpoint a1:2", "Throw a0:0 a1:2", "Step a1:5" });
+    }
+    SECTION("in every instance of the module")
+    {
+        auto const second = debugged.instantiate(module);
+        CHECK(debugged.call(second, "main", 7) == 7U);
+        CHECK(debugged.call(instance, "main", 7) == 7U);
+        CHECK(debugged.stops == Stops { "Throw a0:0 a1:2", "Throw a0:0 a1:2" });
     }
     SECTION("terminated, nothing is thrown")
     {

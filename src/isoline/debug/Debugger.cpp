@@ -134,11 +134,9 @@ class Debugger::Hook final: public runtime::IDebugHook
         auto const ended = std::ranges::find(_running, &invocation, &Running::invocation);
         ISOLINE_PRECONDITION(ended != _running.end());
         auto const firstDepth = ended->firstDepth;
-        // The trap reported last goes no further: this invocation, which called the host function it ended
-        // in, did not end by it.
-        if (_running.size() < _reportedTrapIn)
-            forgetReportedTrap();
         _running.erase(ended);
+        if ((_attention.load(std::memory_order_relaxed) & TrapReported) != 0)
+            noteReportedTraps();
         if (auto* const step = std::get_if<Stepper>(&_goal))
             step->invocationEnded(firstDepth);
         // An invocation may end without another stop after its host function swallowed the termination: where
@@ -151,7 +149,6 @@ class Debugger::Hook final: public runtime::IDebugHook
             // A step and a termination end with the outermost call.
             pursue(std::monostate {});
             _attention.fetch_and(~Terminating, std::memory_order_relaxed);
-            forgetReportedTrap();
         }
         return verdict;
     }
@@ -165,10 +162,13 @@ class Debugger::Hook final: public runtime::IDebugHook
         auto const attention = _attention.load(std::memory_order_relaxed);
         if ((attention & Terminating) != 0)
             return runtime::DebugVerdict::Terminate;
-        // The guest goes on past the host function that the trap reported last ended in: one it meets now is
-        // another. What that host function calls before it returns is told apart by its place.
-        if ((attention & TrapReported) != 0 && _running.size() < _reportedTrapIn)
-            forgetReportedTrap();
+        // The invocation goes on past the host function that a reported trap ended in: one it meets now is
+        // another. What such a host function calls before it returns is an invocation of its own.
+        if (_running.back().reportedTrap == ReportedTrap::MayArrive)
+        {
+            _running.back().reportedTrap = ReportedTrap::None;
+            noteReportedTraps();
+        }
         auto const position = invocation.position(0);
         // A step over a call comes here at every instruction of the callee: told by the depth, before the
         // instruction's location is looked up.
@@ -216,29 +216,33 @@ class Debugger::Hook final: public runtime::IDebugHook
         if (_options.traps == StopOnTrap::No || _handling == Handling::InProgress
             || (_attention.load(std::memory_order_relaxed) & Terminating) != 0)
             return;
-        // The trap reported last, which the host function between passed on: the invocation that made it did
-        // not go on since (onStop()).
-        auto const isPassedOn = _running.size() < _reportedTrapIn;
-        _reportedTrapIn = _running.size();
-        if (isPassedOn)
-            return;
-        // The invocation ends whatever the answer: left(), told next, takes a step on to the frames below it,
-        // and carries out a termination. So a step begins at the invocation's first frame, whichever of its
-        // frames are left, if any.
-        auto stop = Stop { .invocation = &invocation, .point = { .depth = _running.back().firstDepth } };
-        auto const verdict = report(stop, { .reason = StopReason::Trap, .trap = trap });
-        // Answered by Proceed, the stop leaves the requests it took to the next.
-        if (!verdict)
-            _attention.fetch_or(stop.requests, std::memory_order_relaxed);
-        _attention.fetch_or(TrapReported, std::memory_order_relaxed);
+        // A reported trap that a host function passed on: the invocation that called it did not go on since
+        // (onStop()).
+        if (_running.back().reportedTrap == ReportedTrap::None)
+            reportTrap(invocation, trap);
+        // The host function below may pass it on in turn.
+        if (_running.size() > 1)
+        {
+            _running[_running.size() - 2].reportedTrap = ReportedTrap::MayArrive;
+            noteReportedTraps();
+        }
     }
 
   private:
+    /// Whether a trap that was reported in a guest call an invocation's host function made may yet end the
+    /// invocation too, passed on by that function.
+    enum class ReportedTrap : uint8_t
+    {
+        None,      ///< None: a trap that ends the invocation is another.
+        MayArrive, ///< One may, until the invocation goes on.
+    };
+
     /// An invocation in progress.
     struct Running
     {
         runtime::IDebuggedInvocation* invocation = nullptr; ///< The engine's, valid until left().
         uint32_t firstDepth = 0;                            ///< The depth of its first frame.
+        ReportedTrap reportedTrap = ReportedTrap::None;     ///< Whether one may arrive.
     };
 
     /// Where the guest stopped, while its reasons are reported.
@@ -248,6 +252,19 @@ class Debugger::Hook final: public runtime::IDebugHook
         StepPoint point {};
         uint32_t requests = 0; ///< PauseRequested where a request was taken from the attention word.
     };
+
+    /// Asks the handler how the guest goes on after @p trap ended @p invocation, the newest.
+    void reportTrap(runtime::IDebuggedInvocation const& invocation, runtime::Trap const& trap)
+    {
+        // The invocation ends whatever the answer: left(), told next, takes a step on to the frames below it,
+        // and carries out a termination. So a step begins at the invocation's first frame, whichever of its
+        // frames are left, if any.
+        auto stop = Stop { .invocation = &invocation, .point = { .depth = _running.back().firstDepth } };
+        auto const verdict = report(stop, { .reason = StopReason::Trap, .trap = trap });
+        // Answered by Proceed, the stop leaves the requests it took to the next.
+        if (!verdict)
+            _attention.fetch_or(stop.requests, std::memory_order_relaxed);
+    }
 
     /// Tells the goal of a stop at @p point.
     /// @return What to report where that reaches it, which leaves none; nothing where it goes on.
@@ -276,11 +293,13 @@ class Debugger::Hook final: public runtime::IDebugHook
         return _stack;
     }
 
-    /// Forgets the trap reported last: the next is another.
-    void forgetReportedTrap() noexcept
+    /// Has the attention word say whether a reported trap may reach an invocation in progress.
+    void noteReportedTraps() noexcept
     {
-        _reportedTrapIn = 0;
-        _attention.fetch_and(~TrapReported, std::memory_order_relaxed);
+        if (std::ranges::contains(_running, ReportedTrap::MayArrive, &Running::reportedTrap))
+            _attention.fetch_or(TrapReported, std::memory_order_relaxed);
+        else
+            _attention.fetch_and(~TrapReported, std::memory_order_relaxed);
     }
 
     /// Asks the handler how the guest goes on from @p stop, which it is at for @p cause. Any answer but
@@ -326,10 +345,6 @@ class Debugger::Hook final: public runtime::IDebugHook
     std::vector<runtime::IDebuggedInvocation const*> _stack; ///< stackFrom()'s, kept for its capacity.
     Goal _goal;
     Handling _handling = Handling::No;
-    /// The invocation the trap reported last is in, by its place in _running, from 1: the one it arose in, or
-    /// the outermost a host function passed it on to. 0 where the next trap is another whatever invocation it
-    /// ends; until then the attention word has TrapReported.
-    std::size_t _reportedTrapIn = 0;
 };
 
 Debugger::Debugger(IDebugHandler& handler, DebuggerOptions const& options):

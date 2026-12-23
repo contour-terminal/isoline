@@ -1132,6 +1132,29 @@ TEST_CASE("Debugger.aStopCompletesACollectionPausedInIt")
     CHECK(guest.store().completedCollections() == 1);
 }
 
+TEST_CASE("Debugger.aTrapCompletesACollectionPausedAsItIsReported")
+{
+    auto hook = RecordingHook { 0, 0 };
+    auto guest = HookedGuest { std::format(R"((module (type $box (struct (field i32)))
+        (table {} (ref null $box) (struct.new $box (i32.const 9)))
+        (func (param i32) (result i32) unreachable)))",
+                                           FinishedByOneSlice),
+                               eachDispatch(),
+                               hook };
+    auto& store = guest.store();
+    hook.atTrap = [&store] {
+        store.interrupter()->interrupt();
+        CHECK_FALSE(store.collect(isoline::garbagecollection::CollectionCause::HostRequest).has_value());
+        CHECK(store.isCollectionPaused());
+    };
+    auto const trapped = guest.call(0, 0);
+    REQUIRE_FALSE(trapped.has_value());
+    // Its own trap, not the interrupt's.
+    CHECK(std::get<Trap>(trapped.error()).code == TrapCode::Unreachable);
+    CHECK_FALSE(store.isCollectionPaused());
+    CHECK(store.completedCollections() == 1);
+}
+
 TEST_CASE("Debugger.anAllocationAfterAStopFindsNoCollectionPaused")
 {
     auto guest = PausedAtAStop { FinishedByOneSlice, DebugVerdict::Continue };
