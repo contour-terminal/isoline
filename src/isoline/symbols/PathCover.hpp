@@ -28,7 +28,7 @@ struct CodeToCover
     /// Which run of the key's code it is in, counted from 0 over all keys, rising: code that nothing of
     /// another line interrupts.
     uint32_t run = 0;
-    uint32_t column = 0; ///< The column its statement begins at, from 1; 0 if it is not known.
+    uint32_t column = 0;                        ///< The column it has, from 1; 0 if it is not known.
     StatementPart part = StatementPart::Begins; ///< Whether the statement begins here.
 };
 
@@ -50,9 +50,12 @@ struct CoveringPlace
 /// the debugger, takes it for reachable, and a key without other code has its place there.
 ///
 /// **Each copy has one.** A run that has no place yet gets one at its beginning if it is a copy of a run with
-/// a place: if statements of both begin at the same column, or at one that is not known. So a loop that an
-/// optimiser unrolled, split or began outside of itself is stopped in as often as its line runs. The head of
-/// a loop is not, where its parts have columns of their own.
+/// a place. It is one if both do the same work at one column: the same instruction, and none that only moves
+/// values or control. A line that is merely left and come back to within one run, such as `a = b` / `? c` /
+/// `: d;`, goes on with other work. And it is taken for one if a statement begins in both at one column, or
+/// at one that is not known, and the run is in a loop that has no place yet. So a loop that an optimiser
+/// unrolled, split or began outside of itself is stopped in as often as its line runs. The head of a loop is
+/// not, where its parts have columns of their own.
 ///
 /// **Never where a block begins.** A branch back to a loop goes behind its `loop` instruction, so a place
 /// there would be passed once however often the loop turns. The place is the next instruction, which every
