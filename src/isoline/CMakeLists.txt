@@ -1016,6 +1016,7 @@ if(ISOLINE_TESTING)
         "Debugger|interpreter"
         "DebugLowering|interpreter"
         "DebugStepping|interpreter"
+        "DebugTraps|interpreter"
         "Dispatch|interpreter"
         "Dominators|300"
         "Encoder|300"

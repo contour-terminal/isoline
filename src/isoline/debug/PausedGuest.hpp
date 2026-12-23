@@ -7,6 +7,8 @@
 #include <vector>
 
 #include <isoline/debug/CodeLocation.hpp>
+#include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/Trap.hpp>
 
 namespace isoline::api
 {
@@ -26,17 +28,37 @@ namespace detail
     class BreakpointTable;
 } // namespace detail
 
-/// Why the guest is paused. Of several reasons at one instruction, the first of Breakpoint, Entry, Step and
-/// Pause is given, and there is one stop; the next is given only where the handler answers by
-/// ResumeKind::Proceed.
+/// Why the guest is paused. Of several reasons at one instruction, the first of Breakpoint, Throw, Entry,
+/// Step and Pause is given, and there is one stop; the next is given only where the handler answers by
+/// ResumeKind::Proceed. So what the client asked for at the instruction itself comes before what is true of
+/// it only because the guest came there. A Trap is a stop of its own, after the instruction began.
 enum class StopReason : uint8_t
 {
     Breakpoint, ///< A breakpoint is set at the instruction.
     Step,       ///< The step the last stop asked for ended.
     Pause,      ///< Debugger::requestPause() asked for it.
     Entry,      ///< The first instruction of an outermost call (DebuggerOptions::entry).
-    Trap,       ///< The instruction trapped (DebuggerOptions::traps). Not reported yet.
-    Throw,      ///< The instruction throws an exception (DebuggerOptions::throws). Not reported yet.
+    /// The guest trapped (DebuggerOptions::traps), and its frames still stand: PausedGuest::trap() says how,
+    /// and the newest frame is at the instruction that trapped, or that called the host function that did.
+    /// What the instruction did before it trapped is done.
+    ///
+    /// The trap ends the call into the guest whatever the handler answers, and every answer, Terminate and
+    /// the steps included, does as ResumeKind::Proceed does: a host function that called the guest and goes
+    /// on after the trap goes on, and so does a step in progress around it. Only what becomes of the requests
+    /// to pause made before depends on the answer (Debugger::requestPause()).
+    ///
+    /// A trap is reported once, in the guest call it arose in, and not again as the host functions between
+    /// pass it on. One that arises after the guest that called such a function went on is another.
+    /// ResumeKind::Terminate's is not reported; an interrupt's and an exhausted limit's are, in which case
+    /// what the handler calls in the guest may trap at once.
+    ///
+    /// Where the function that trapped was tail-calling, its frame is gone, and the newest left stands at the
+    /// call it was made by; likewise where an interrupt ends the guest as an exception unwinds its frames.
+    Trap,
+    /// The guest is before a throw or a throw_ref that throws an exception (DebuggerOptions::throws), and
+    /// nothing is unwound yet: PausedGuest::thrown() says what. It goes on as from a breakpoint. A throw_ref
+    /// of null traps instead, and an exception a host function throws is not reported.
+    Throw,
 };
 
 /// What a frame of the call stack runs.
@@ -44,6 +66,25 @@ enum class FrameKind : uint8_t
 {
     Wasm, ///< A function of the guest.
     Host, ///< A host function that called the guest again.
+};
+
+/// An instruction that throws an exception.
+enum class ThrowInstruction : uint8_t
+{
+    Throw,    ///< throw, which makes a new one.
+    ThrowRef, ///< throw_ref, which throws one that was caught on, as the clean-up of a try block does.
+};
+
+/// What a guest at a StopReason::Throw is about to throw.
+struct ThrownException
+{
+    ThrowInstruction instruction = ThrowInstruction::Throw; ///< What throws it.
+    /// The exception's tag, which compares with api::Tag::address() of a tag of the debugger's store,
+    /// whichever module imports or exports it.
+    runtime::TagAddr tag = 0;
+
+    /// Equal when both are.
+    bool operator==(ThrownException const&) const = default;
 };
 
 /// One frame of a paused guest.
@@ -54,8 +95,8 @@ struct FrameInfo
     /// PausedGuest::moduleOf() gives its module.
     uint32_t instance = 0;
     /// The instruction it stands at, in its instance's module: in the newest frame the one the guest stopped
-    /// before, in every other the call it is in. Below a frame that tail-called, it is the call that frame
-    /// was entered by.
+    /// before, or that trapped (StopReason::Trap), in every other the call it is in. Below a frame that
+    /// tail-called, it is the call that frame was entered by.
     CodeLocation location {};
 
     /// Equal when all are.
@@ -77,19 +118,31 @@ class PausedGuest
 
     /// Why it is paused.
     /// @return The reason.
-    [[nodiscard]] StopReason reason() const noexcept { return _reason; }
+    [[nodiscard]] StopReason reason() const noexcept { return _cause.reason; }
 
     /// The breakpoint it stopped at.
     /// @return For StopReason::Breakpoint, the one set first of those at the instruction, and the next of
     /// them
     ///         each time the handler answers by ResumeKind::Proceed; none for any other reason.
-    [[nodiscard]] std::optional<BreakpointId> breakpoint() const noexcept { return _breakpoint; }
+    [[nodiscard]] std::optional<BreakpointId> breakpoint() const noexcept { return _cause.breakpoint; }
+
+    /// How it trapped.
+    /// @return For StopReason::Trap, the trap; none for any other reason.
+    [[nodiscard]] std::optional<runtime::Trap> trap() const noexcept { return _cause.trap; }
+
+    /// What it is about to throw.
+    /// @return For StopReason::Throw, the exception; none for any other reason.
+    [[nodiscard]] std::optional<ThrownException> thrown() const noexcept { return _cause.thrown; }
 
     /// The call stack, over every call into the guest in progress: a host function that called the guest
     /// again is one host frame between its caller's frames and its callee's. The frame of a function that
     /// tail-called is gone, also where it tail-called the host function. It is put together at the first
     /// call, so a client that does not ask pays nothing for a deep stack; running out of memory terminates.
-    /// @return The frames, the newest first and never empty, valid as long as this is.
+    ///
+    /// The newest is a function of the guest, except at a StopReason::Trap whose call into the guest has no
+    /// frame left, its last having made the tail call that trapped: the list then begins with the host frame
+    /// below it, or is empty where the embedder made that call.
+    /// @return The frames, the newest first, valid as long as this is.
     [[nodiscard]] std::span<FrameInfo const> frames() const noexcept;
 
     /// The module a frame's instance is of. Copies of a module share their code, so a client finds which of
@@ -101,21 +154,27 @@ class PausedGuest
   private:
     friend class Debugger;
 
+    /// Why it is paused, and what is known of that reason.
+    struct Cause
+    {
+        StopReason reason = StopReason::Breakpoint;
+        std::optional<BreakpointId> breakpoint {}; ///< breakpoint().
+        std::optional<runtime::Trap> trap {};      ///< trap().
+        std::optional<ThrownException> thrown {};  ///< thrown().
+    };
+
     /// A stopped guest.
-    /// @param reason Why.
-    /// @param breakpoint The breakpoint, for StopReason::Breakpoint.
+    /// @param cause Why.
     /// @param invocations The invocations in progress, the stopped one first; must outlive this.
     /// @param table What names their positions; must outlive this.
-    PausedGuest(StopReason reason,
-                std::optional<BreakpointId> breakpoint,
+    PausedGuest(Cause const& cause,
                 std::span<runtime::IDebuggedInvocation const* const> invocations,
                 detail::BreakpointTable const& table) noexcept:
-        _reason { reason }, _breakpoint { breakpoint }, _invocations { invocations }, _table { &table }
+        _cause { cause }, _invocations { invocations }, _table { &table }
     {
     }
 
-    StopReason _reason;
-    std::optional<BreakpointId> _breakpoint;
+    Cause _cause;
     std::span<runtime::IDebuggedInvocation const* const> _invocations;
     detail::BreakpointTable const* _table;
     mutable std::vector<FrameInfo> _frames; ///< frames(), once asked for; empty before.

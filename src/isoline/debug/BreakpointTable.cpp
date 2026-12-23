@@ -2,13 +2,17 @@
 #include <isoline/debug/BreakpointTable.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -17,6 +21,8 @@
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
+#include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
 #include <isoline/debug/Stepper.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
@@ -34,6 +40,16 @@ namespace
     [[nodiscard]] uint64_t bitOf(uint32_t ordinal) noexcept
     {
         return uint64_t { 1 } << (ordinal % WordBits);
+    }
+
+    /// Which instruction that throws @p instruction is; nothing for any other.
+    [[nodiscard]] std::optional<ThrowInstruction> throwOf(binary::Instruction const& instruction) noexcept
+    {
+        if (instruction.opcode == binary::Opcode::Throw)
+            return ThrowInstruction::Throw;
+        if (instruction.opcode == binary::Opcode::ThrowRef)
+            return ThrowInstruction::ThrowRef;
+        return std::nullopt;
     }
 } // namespace
 
@@ -93,7 +109,8 @@ std::expected<void, BreakpointError> BreakpointTable::clear(BreakpointId breakpo
     if (there->second.empty())
     {
         row->breakpoints.erase(there);
-        row->bits[ordinal / WordBits] &= ~bitOf(ordinal);
+        if (!isThrowStop(*row, ordinal))
+            row->bits[ordinal / WordBits] &= ~bitOf(ordinal);
         forgetUnused(*row);
     }
     return {};
@@ -109,10 +126,34 @@ runtime::InstanceDebugState const* BreakpointTable::addInstance(runtime::ModuleI
     {
         row.firstOrdinals = binary::firstInstructionOrdinals(*instance.module);
         row.decoded = instance.module.get();
+        if (_throws == StopOnThrow::Yes)
+            setThrowBits(row);
     }
     _instances.emplace(address, &row);
     ++row.instances;
     return &row.state;
+}
+
+void BreakpointTable::setThrowBits(ModuleRow& row)
+{
+    for (auto const& [function, first]: std::views::zip(row.decoded->code, row.firstOrdinals))
+        for (auto const& [index, instruction]: core::views::enumerate(function.body))
+            if (throwOf(instruction))
+            {
+                auto const ordinal = first + static_cast<uint32_t>(index);
+                row.bits[ordinal / WordBits] |= bitOf(ordinal);
+            }
+}
+
+bool BreakpointTable::isThrowStop(ModuleRow const& row, uint32_t ordinal) const noexcept
+{
+    if (_throws == StopOnThrow::No || row.decoded == nullptr)
+        return false;
+    // The last function that begins at or before it: every body holds an end at least.
+    auto const next = std::ranges::upper_bound(row.firstOrdinals, ordinal);
+    auto const codeIndex = static_cast<std::size_t>(std::distance(row.firstOrdinals.begin(), next)) - 1;
+    auto const& body = row.decoded->code[codeIndex].body;
+    return throwOf(body[ordinal - row.firstOrdinals[codeIndex]]).has_value();
 }
 
 void BreakpointTable::forgetInstances() noexcept
@@ -160,6 +201,14 @@ FrameEnd BreakpointTable::frameEndAt(runtime::DebugPosition const& position) con
     return opcode == ReturnCall || opcode == ReturnCallIndirect || opcode == ReturnCallRef
                ? FrameEnd::TailCall
                : FrameEnd::No;
+}
+
+std::optional<ThrowInstruction> BreakpointTable::throwAt(runtime::DebugPosition const& position) const
+{
+    if (_throws == StopOnThrow::No)
+        return std::nullopt;
+    return throwOf(
+        rowOfInstance(position.instance).decoded->code[position.codeIndex].body[position.instruction]);
 }
 
 bool BreakpointTable::isSetAt(runtime::DebugPosition const& position) const
