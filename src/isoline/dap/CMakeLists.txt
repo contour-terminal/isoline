@@ -8,8 +8,17 @@ target_sources(isoline_dap
     PRIVATE
         ByteStream.cpp
         # Not installed: what the session is made of.
+        detail/Events.cpp
+        detail/Events.hpp
+        detail/Gate.cpp
+        detail/Gate.hpp
+        detail/Output.cpp
+        detail/Output.hpp
+        detail/Reading.cpp
+        detail/Reading.hpp
         detail/Requests.cpp
         detail/Requests.hpp
+        detail/StopFilter.hpp
         Framing.cpp
         Protocol.hpp
     PUBLIC FILE_SET HEADERS
