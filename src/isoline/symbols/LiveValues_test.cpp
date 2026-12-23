@@ -161,6 +161,13 @@ struct Seen
     std::set<std::string> unstated {};
 };
 
+/// Whether the statics that a frame shows are looked at.
+enum class Statics : uint8_t
+{
+    PassedOver,
+    Compared,
+};
+
 /// Checks the variables of a frame against what is stated where it stands.
 /// @param run Receives what was compared, and what was not.
 /// @param addresses Receives the texts of the addresses, each with the name of what is there.
@@ -169,6 +176,7 @@ void checkVariables(LiveGuest& live,
                     LogicalFrame const& frame,
                     Comments const& comments,
                     std::string_view stop,
+                    Statics statics,
                     Seen& run,
                     std::vector<std::pair<std::string, std::string>>& addresses)
 {
@@ -184,6 +192,8 @@ void checkVariables(LiveGuest& live,
     std::ranges::stable_partition(scopes, [](Scope const& scope) { return scope.kind == ScopeKind::Locals; });
     for (auto const& scope: scopes)
     {
+        if (scope.kind == ScopeKind::Statics && statics == Statics::PassedOver)
+            continue;
         auto const page =
             live.symbols().variables(frame, scope, physical.guest(frame.physicalFrame), 0, 1000);
         CHECK(page.end == WalkEnd::Complete);
@@ -275,8 +285,15 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             checkStack(driver.shown());
             auto physical = PausedGuestStack { paused, live.module() };
             auto addresses = std::vector<std::pair<std::string, std::string>> {};
+            // The statics are the same in every frame of a source.
+            auto withStatics = std::set<std::string> {};
             for (auto const& frame: driver.shown())
-                checkVariables(live, physical, frame, comments, stop->second, run, addresses);
+            {
+                auto const kinds = withStatics.insert(frame.position.value_or(SourcePosition {}).path).second
+                                       ? Statics::Compared
+                                       : Statics::PassedOver;
+                checkVariables(live, physical, frame, comments, stop->second, kinds, run, addresses);
+            }
             // One name has one address, and no two have the same.
             auto byName = std::map<std::string, std::string> {};
             auto byAddress = std::map<std::string, std::string> {};
