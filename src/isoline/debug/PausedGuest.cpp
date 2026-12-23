@@ -21,7 +21,7 @@
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
-#include <isoline/debug/BreakpointTable.hpp>
+#include <isoline/debug/detail/BreakpointTable.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/DebugHook.hpp>

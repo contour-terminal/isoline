@@ -15,10 +15,10 @@
 #include <vector>
 
 #include <isoline/api/Roots.hpp>
-#include <isoline/debug/BreakpointTable.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/PausedGuest.hpp>
-#include <isoline/debug/Stepper.hpp>
+#include <isoline/debug/detail/BreakpointTable.hpp>
+#include <isoline/debug/detail/Stepper.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/Trap.hpp>
