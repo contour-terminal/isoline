@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/debug/CodeLocation.hpp>
@@ -301,7 +302,22 @@ static_assert(WalkEndTable.size() == static_cast<std::size_t>(std::to_underlying
 using ChildCount = std::optional<uint64_t>;
 
 struct Children;
+struct Lookup;
 class Value;
+
+/// The number a value is: a whole one with or without a sign, as its type has it, or a real one.
+using AnyNumber = std::variant<int64_t, uint64_t, double>;
+
+/// Whether an answer about a name can be another than the one given.
+enum class Certainty : uint8_t
+{
+    Uncertain, ///< It can: Lookup::detail says why.
+    Certain,
+};
+
+/// How many values a walk over them looks at for a name: Value::child() and ISymbolSource::lookup(), where a
+/// source has no better way.
+inline constexpr auto MostSearchedForName = uint64_t { 10'000 };
 
 /// What stands behind a Value: a source's own kind of value, or a formatter's view of one.
 class IValue
@@ -330,6 +346,17 @@ class IValue
     [[nodiscard]] virtual std::optional<Value> raw() = 0;
     /// Value::explanation().
     [[nodiscard]] virtual std::string explanation() { return {}; }
+
+    // A source need not have the functions below: the defaults know no more than those above.
+
+    /// Value::number(): nothing.
+    [[nodiscard]] virtual std::optional<AnyNumber> number() { return std::nullopt; }
+    /// Value::child(): a walk over the children, by their names.
+    [[nodiscard]] virtual Lookup child(std::string_view name);
+    /// Value::element(): nothing.
+    [[nodiscard]] virtual std::optional<Value> elementAt(int64_t index);
+    /// Value::address(): nothing.
+    [[nodiscard]] virtual std::optional<uint64_t> address() { return std::nullopt; }
 };
 
 /// A variable, or a part of one: a name, a type, a text, and children.
@@ -388,6 +415,35 @@ class Value
     /// @return Some lines of text; empty where the source has no formatters.
     [[nodiscard]] std::string explanation() const { return _value->explanation(); }
 
+    /// The number it is, for one who computes with it instead of reading text().
+    ///
+    /// A `bool` is 0 or 1, a character its code, an enumerator its number, and a pointer its address, without
+    /// a sign and 0 for a null one. A `float` is given as the double of the same value.
+    /// @return It; nothing for a structure or an array, for what cannot be read (text() says why), and for a
+    ///         number that none of these types holds.
+    [[nodiscard]] std::optional<AnyNumber> number() const { return _value->number(); }
+
+    /// The child of a name, however many there are before it: a member, `[3]` for an element, `[key]` with
+    /// the text() of a key for what it leads to, and `*` for what a pointer leads to.
+    ///
+    /// Beyond children() it finds the members that a structure has from its bases and unnamed members, and of
+    /// a value that a formatter shows as something else those that it hides, raw()'s.
+    /// @param name The name.
+    /// @return It, the first one if there are several; or none.
+    [[nodiscard]] Lookup child(std::string_view name) const;
+
+    /// What lies beside what a pointer leads to, as if it led into an array: `p[index]`. For an array it is
+    /// the element.
+    /// @param index How many elements behind it, or before it for a negative one.
+    /// @return It, named `[index]`; nothing for any other value, a null pointer, one to `void` or to a
+    ///         function, and outside of an array's bounds. Whether anything is there its text() tells.
+    [[nodiscard]] std::optional<Value> element(int64_t index) const;
+
+    /// Where it is in the guest's memory.
+    /// @return Its first byte, for a reference that of what it refers to; nothing for what is not in memory,
+    ///         such as a variable in a local, and for a bit field.
+    [[nodiscard]] std::optional<uint64_t> address() const { return _value->address(); }
+
   private:
     std::shared_ptr<IValue> _value; ///< Never null.
 };
@@ -397,6 +453,14 @@ struct Children
 {
     std::vector<Value> values {};    ///< The children, in their order.
     WalkEnd end = WalkEnd::Complete; ///< Why there are no more of them.
+};
+
+/// What was found for a name.
+struct Lookup
+{
+    std::optional<Value> value {};            ///< The value; nothing if none was found.
+    Certainty certainty = Certainty::Certain; ///< Whether it is this one, or none, for sure.
+    std::string detail {};                    ///< Why it is Uncertain, for a person; else empty.
 };
 
 inline Children Value::children(uint64_t first, uint32_t count) const
@@ -538,6 +602,20 @@ class ISymbolSource
     /// @return The variables, in the order of the source, and why they end; none past the last one.
     [[nodiscard]] virtual Children variables(
         LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count) = 0;
+
+    /// What a name means where a frame stands, as the source's language finds it: the innermost variable of
+    /// that name that is declared there, then what is outside of the function. It may be one that variables()
+    /// does not list, such as an enumerator or a member of the object whose function it is.
+    ///
+    /// The default knows no language: it looks for the name in the frame's scopes, in their order, and finds
+    /// nothing else.
+    /// @param frame The frame, as stack() gave it.
+    /// @param name The name, of a program's own way to write it: `count`, `geometry::origin`,
+    /// `State::Running`.
+    /// @param guest What to read it through, as for variables().
+    /// @return The value, or none. It is Uncertain where another one may be meant, and where one of that name
+    ///         may exist that was not found.
+    [[nodiscard]] virtual Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest);
 };
 
 } // namespace isoline::symbols

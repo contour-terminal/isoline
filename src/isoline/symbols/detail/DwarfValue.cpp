@@ -664,7 +664,7 @@ std::optional<uint64_t> DwarfValue::byteSize()
     return subjectType().bytes;
 }
 
-std::optional<Wide> DwarfValue::number() const
+std::optional<Wide> DwarfValue::wholeNumber() const
 {
     auto const found = subject();
     if (!found.has_value() || !isScalar(found->type.kind) || found->type.kind == TypeKind::Float)
@@ -681,16 +681,71 @@ std::optional<Wide> DwarfValue::number() const
 
 std::optional<uint64_t> DwarfValue::asUnsigned()
 {
-    auto const value = number();
+    auto const value = wholeNumber();
     return value.has_value() && value->high == 0 ? std::optional { value->low } : std::nullopt;
 }
 
 std::optional<int64_t> DwarfValue::asSigned()
 {
-    auto const value = number();
+    auto const value = wholeNumber();
     if (!value.has_value() || value->extended(64, Signedness::Signed) != *value)
         return std::nullopt;
     return static_cast<int64_t>(value->low);
+}
+
+std::optional<AnyNumber> DwarfValue::number()
+{
+    auto const found = subject();
+    if (!found.has_value())
+        return std::nullopt;
+    auto const& type = found->type;
+    if (type.kind == TypeKind::NullPointer)
+        return uint64_t { 0 };
+    if (type.kind == TypeKind::Float)
+        return found->place.read(_context->guest, found->bits)
+            .transform([&](Wide const& value) { return realNumber(found->bits, value); })
+            .value_or(std::nullopt);
+    // What int64_t does not hold may fit without a sign.
+    if (type.signedness == Signedness::Signed)
+        if (auto const number = asSigned())
+            return *number;
+    return asUnsigned().transform([](uint64_t number) { return AnyNumber { number }; });
+}
+
+Lookup DwarfValue::child(std::string_view name)
+{
+    if (auto found = childNamed(name))
+        return { .value = Value { std::move(found) } };
+    // The names of bases, and what cannot be looked up.
+    auto result = IValue::child(name);
+    auto const type = subjectType();
+    if (!result.value.has_value() && type.kind == TypeKind::Structure
+        && members(type).extent == MemberList::Extent::Cut)
+        return { .certainty = Certainty::Uncertain,
+                 .detail = "the structure has more members than are read" };
+    return result;
+}
+
+std::optional<Value> DwarfValue::elementAt(int64_t index)
+{
+    auto found = signedElement(index);
+    return found != nullptr ? std::optional { Value { std::move(found) } } : std::nullopt;
+}
+
+TypedValuePtr DwarfValue::signedElement(int64_t index)
+{
+    if (index >= 0)
+        return element(static_cast<uint64_t>(index));
+    auto const first = isPointer() ? element(0) : nullptr;
+    auto const address = first != nullptr ? first->address() : std::nullopt;
+    auto const size = first != nullptr ? first->byteSize() : std::nullopt;
+    if (!address.has_value() || !size.has_value())
+        return nullptr;
+    // Without overflow for the smallest number, too.
+    auto const before = uint64_t { 0 } - static_cast<uint64_t>(index);
+    if (*size != 0 && before > *address / *size)
+        return nullptr;
+    return first->at(*address - (before * *size))->named(std::format("[{}]", index));
 }
 
 std::expected<void, Missing> DwarfValue::probe()

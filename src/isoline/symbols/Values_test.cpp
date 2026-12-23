@@ -21,6 +21,7 @@
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
 #include <isoline/symbols/detail/Place.hpp>
+#include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/testing/Description.hpp>
 #include <isoline/symbols/testing/FakeGuest.hpp>
 #include <isoline/symbols/testing/Stopped.hpp>
@@ -1109,4 +1110,111 @@ TEST_CASE("Value.endlessStructuresAreWalkedOnce", "[symbols]")
     CHECK(value->member("m") != nullptr);
     CHECK(stopped.info.counters()[dwarf::SectionId::Info] - before < 1000);
     CHECK(shown(Value { value }) == "{ m = 0, ... = not available }");
+}
+
+TEST_CASE("Value.isTheNumberThatItsTypeHas", "[symbols]")
+{
+    auto made = Description {};
+    auto const base = [&](Encoding encoding, uint64_t bytes) {
+        return made.base("number", encoding, bytes);
+    };
+    auto const signed1 = base(Encoding::SignedChar, 1);
+    auto const signed8 = base(Encoding::Signed, 8);
+    auto const signed16 = base(Encoding::Signed, 16);
+    auto const unsigned8 = base(Encoding::Unsigned, 8);
+    auto const unsigned16 = base(Encoding::Unsigned, 16);
+    auto const flagged = base(Encoding::Boolean, 1);
+    auto const single = base(Encoding::Float, 4);
+    auto const real = base(Encoding::Float, 8);
+    auto const quad = base(Encoding::Float, 16);
+    auto const null = made.add(Tag::UnspecifiedType, { named("decltype(nullptr)") });
+    auto const pointer = made.leading(Tag::PointerType, signed1);
+    auto const reference = made.leading(Tag::ReferenceType, signed8);
+    auto const structure = made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 8) });
+    made.end();
+    auto stopped = Stopped { made };
+    auto const numberOf = [&](uint32_t type, uint64_t low, uint64_t high = 0) {
+        stopped.guest.put(0x40, low, 8);
+        stopped.guest.put(0x48, high, 8);
+        return stopped.at(type, 0x40)->number();
+    };
+    CHECK(numberOf(signed1, 0xfb) == AnyNumber { int64_t { -5 } });
+    CHECK(numberOf(signed8, 7) == AnyNumber { int64_t { 7 } });
+    CHECK(numberOf(unsigned8, ~uint64_t { 0 }) == AnyNumber { ~uint64_t { 0 } });
+    CHECK(numberOf(flagged, 1) == AnyNumber { uint64_t { 1 } });
+    CHECK(numberOf(single, std::bit_cast<uint32_t>(0.1F)) == AnyNumber { double { 0.1F } });
+    CHECK(numberOf(real, std::bit_cast<uint64_t>(-2.5)) == AnyNumber { -2.5 });
+    CHECK(numberOf(null, 5) == AnyNumber { uint64_t { 0 } });
+    CHECK(numberOf(pointer, 0x1234) == AnyNumber { uint64_t { 0x1234 } });
+    stopped.guest.put(0x80, 9, 8);
+    CHECK(numberOf(reference, 0x80) == AnyNumber { int64_t { 9 } });
+    CHECK(stopped.at(reference, 0x40)->address() == 0x80U);
+
+    // Of 128 bits those that 64 hold, with a sign or without.
+    CHECK(numberOf(signed16, ~uint64_t { 0 }, ~uint64_t { 0 }) == AnyNumber { int64_t { -1 } });
+    CHECK(numberOf(signed16, ~uint64_t { 0 }) == AnyNumber { ~uint64_t { 0 } });
+    CHECK_FALSE(numberOf(signed16, 0, 1).has_value());
+    CHECK_FALSE(numberOf(unsigned16, ~uint64_t { 0 }, ~uint64_t { 0 }).has_value());
+
+    CHECK_FALSE(numberOf(quad, 0).has_value());
+    CHECK_FALSE(numberOf(structure, 0).has_value());
+    CHECK_FALSE(numberOf(reference, 0).has_value());
+    CHECK_FALSE(stopped.value(signed8, Place {})->number().has_value());
+    CHECK_FALSE(stopped.value(real, Place {})->number().has_value());
+}
+
+TEST_CASE("Value.childrenAreFoundByTheirNames", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const base = made.begin(Tag::StructureType, { named("Base"), number(At::ByteSize, 4) });
+    made.member("inherited", integer, 0);
+    made.end();
+    auto const structure = made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 8) });
+    made.add(Tag::Inheritance, { ofType(base), number(At::DataMemberLocation, 0) });
+    made.member("own", integer, 4);
+    made.end();
+    auto const grid = made.array(integer, { 2, 3 });
+    auto const pointer = made.leading(Tag::PointerType, structure);
+    // More members than are looked at.
+    auto const huge = made.begin(Tag::StructureType, { named("Huge"), number(At::ByteSize, 4) });
+    for ([[maybe_unused]] auto const index: std::views::iota(0U, detail::Types::MostMembers + 1))
+        made.member("m", integer, 0);
+    made.end();
+    auto stopped = Stopped { made };
+    for (auto const index: std::views::iota(0U, 8U))
+        stopped.guest.put(0x40 + (4 * uint64_t { index }), index + 1, 4);
+    stopped.guest.put(0x80, 0x48, 4);
+    auto const childOf = [](std::shared_ptr<IValue> const& value, std::string_view name) {
+        auto const found = value->child(name);
+        CHECK(found.certainty == Certainty::Certain);
+        return found.value.has_value() ? found.value->text() : std::string { "-" };
+    };
+    auto const object = stopped.at(structure, 0x40);
+    CHECK(childOf(object, "own") == "2");
+    CHECK(childOf(object, "inherited") == "1");
+    CHECK(shown(object->child("Base").value.value()) == "{ inherited = 1 }");
+    for (auto const* const none: { "", "other", "[0]", "*", "Base::inherited" })
+        CHECK(childOf(object, none) == "-");
+    auto const array = stopped.at(grid, 0x40);
+    CHECK(shown(array->child("[1]").value.value()) == "{ [0] = 4, [1] = 5, [2] = 6 }");
+    for (auto const* const none:
+         { "[2]", "[-1]", "[01]", "[]", "[x]", "[1", "1]", "[18446744073709551616]", "own" })
+        CHECK(childOf(array, none) == "-");
+    CHECK(array->elementAt(1).value().name() == "[1]");
+    CHECK_FALSE(array->elementAt(2).has_value());
+
+    // As a pointer into an array, on both sides of what it leads to.
+    auto const second = stopped.at(pointer, 0x80);
+    CHECK(shown(second->child("*").value.value()) == "{ Base = { inherited = 3 }, own = 4 }");
+    CHECK(shown(second->elementAt(1).value()) == "{ Base = { inherited = 5 }, own = 6 }");
+    CHECK(shown(second->elementAt(-1).value()) == "{ Base = { inherited = 1 }, own = 2 }");
+    // The memory has nothing before its first byte.
+    CHECK(second->elementAt(-9).value().address() == 0U);
+    CHECK_FALSE(second->elementAt(-10).has_value());
+
+    auto const cut = stopped.at(huge, 0x40)->child("other");
+    CHECK_FALSE(cut.value.has_value());
+    CHECK(cut.certainty == Certainty::Uncertain);
+    CHECK_FALSE(cut.detail.empty());
 }

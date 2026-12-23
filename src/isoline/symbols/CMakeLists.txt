@@ -74,6 +74,7 @@ target_sources(isoline_symbols
         detail/Type.hpp
         detail/TypePattern.cpp
         detail/TypePattern.hpp
+        detail/TypedValue.cpp
         detail/TypedValue.hpp
         detail/UnitIndex.cpp
         detail/UnitIndex.hpp
