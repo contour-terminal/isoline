@@ -211,7 +211,7 @@ TEST_CASE("SourceFiles.countsWhatItKeeps")
     // A file that is named again takes no more than the use.
     for (auto const table: std::views::iota(1U, 1001U))
         files.add(path, { .table = table, .number = 1 });
-    CHECK(files.keptBytes() - one <= 2 * 1024 * sizeof(SourceFiles::Use));
+    CHECK(files.keptBytes() - one <= std::size_t { 2048 } * sizeof(SourceFiles::Use));
     files.add("", { .table = 0, .number = 1 });
     CHECK(files.paths().size() == 1);
 }

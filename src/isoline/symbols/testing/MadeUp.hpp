@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <memory>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <isoline/debug/CodeMap.hpp>
+#include <isoline/dwarf/Constants.hpp>
+#include <isoline/dwarf/Entry.hpp>
+#include <isoline/dwarf/Sections.hpp>
+#include <isoline/dwarf/testing/SectionBuilder.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/testing/TestModule.hpp>
+
+namespace isoline::symbols::testing
+{
+
+/// Places of breakpoints: each a function and a byte of its body.
+using Places = std::vector<std::pair<uint32_t, uint32_t>>;
+
+/// A body of @p count instructions of one byte each, its `end` not counted.
+[[nodiscard]] inline std::vector<uint8_t> nops(std::size_t count)
+{
+    return std::vector<uint8_t>(count, 0x01);
+}
+
+/// Debug information with one unit a line table, of made-up modules.
+class MadeUp
+{
+  public:
+    /// A module with these bodies.
+    explicit MadeUp(std::vector<std::vector<uint8_t>> const& bodies): _map { codeMapOf(moduleOf(bodies)) }
+    {
+        _builder.abbreviation(1,
+                              dwarf::Tag::CompileUnit,
+                              dwarf::HasChildren::Yes,
+                              { { .name = dwarf::At::StmtList, .form = dwarf::Form::SecOffset },
+                                { .name = dwarf::At::CompDir, .form = dwarf::Form::String } });
+        _builder.abbreviation(2,
+                              dwarf::Tag::InlinedSubroutine,
+                              dwarf::HasChildren::Yes,
+                              { { .name = dwarf::At::LowPc, .form = dwarf::Form::Addr },
+                                { .name = dwarf::At::HighPc, .form = dwarf::Form::Data4 } });
+        _builder.abbreviation(3, dwarf::Tag::CompileUnit, dwarf::HasChildren::No);
+    }
+
+    /// The address of a byte of a body: 1 is its first instruction.
+    [[nodiscard]] uint64_t at(uint32_t function, uint32_t byte) const
+    {
+        return addressOf(_map, function, byte);
+    }
+
+    /// Adds a unit with a line table of the files, number 1 first.
+    /// @return Where the table is.
+    uint32_t unit(std::initializer_list<std::string_view> files, LineProgram const& program)
+    {
+        auto const table = lineTable(_builder, files, program);
+        unitWithTable(table);
+        return table;
+    }
+
+    /// Adds a unit with the line table at @p table.
+    void unitWithTable(uint32_t table)
+    {
+        endUnit();
+        _builder.unit({ .version = 4 });
+        _builder.entry(1, dwarf::testing::Bytes {}.u32(table).string("/work"));
+        _isOpen = true;
+    }
+
+    /// Adds an inlined call to the last unit, with calls inlined in it.
+    void inlined(uint64_t begin,
+                 uint64_t end,
+                 std::initializer_list<std::pair<uint64_t, uint64_t>> inner = {})
+    {
+        _builder.entry(2, dwarf::testing::Bytes {}.u32(begin).u32(end - begin));
+        for (auto const& [innerBegin, innerEnd]: inner)
+            inlined(innerBegin, innerEnd);
+        _builder.endChildren();
+    }
+
+    /// The sections (until more is added).
+    [[nodiscard]] dwarf::Sections sections()
+    {
+        endUnit();
+        return _builder.sections();
+    }
+
+    [[nodiscard]] dwarf::testing::SectionBuilder& builder() noexcept { return _builder; }
+    [[nodiscard]] debug::CodeMap const& map() const noexcept { return _map; }
+
+    /// Ends the last unit's children.
+    void endUnit()
+    {
+        if (_isOpen)
+            _builder.endChildren();
+        _isOpen = false;
+    }
+
+    /// The source (REQUIRE: it opens). This must outlive it.
+    [[nodiscard]] std::unique_ptr<DwarfSymbols> open(SymbolOptions options = {})
+    {
+        auto symbols = DwarfSymbols::createFrom(_map, sections(), std::move(options));
+        REQUIRE(symbols.has_value());
+        return *std::move(symbols);
+    }
+
+    /// The places of a line as pairs of a function and a byte of its body.
+    [[nodiscard]] Places places(DwarfSymbols& symbols, std::string_view path, uint32_t line) const
+    {
+        auto const found = symbols.placesOf(path, line);
+        REQUIRE(found.has_value());
+        auto pairs = Places {};
+        for (auto const& place: found->places)
+            pairs.emplace_back(place.function, place.offset - _map.bodyOf(place.function).value().begin);
+        return pairs;
+    }
+
+  private:
+    debug::CodeMap _map;
+    dwarf::testing::SectionBuilder _builder;
+    bool _isOpen = false;
+};
+
+} // namespace isoline::symbols::testing
