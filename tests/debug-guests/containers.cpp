@@ -556,7 +556,7 @@ int changing()
     maybe.reset();                                                           // changes: maybe
     std::variant<int, std::string> either = 1;                               // changes: either
     either = "other";                                                        // changes: either
-    EXPECT(row.size() == 4 && row[0] == 4 && row[3] == 5); // stop: changed
+    EXPECT(row.size() == 4 && row[0] == 4 && row[3] == 5);                   // stop: changed
     EXPECT(chain.size() == 3 && chain.front() == 5);
     EXPECT(names.size() == 3 && names.rbegin()->first == 4);
     EXPECT(hashed.size() == 2 && hashed.bucket_count() >= 20);
