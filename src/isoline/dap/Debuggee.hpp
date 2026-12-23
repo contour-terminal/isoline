@@ -4,15 +4,28 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <functional>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include <isoline/api/Module.hpp>
+#include <isoline/dwarf/Sections.hpp>
+#include <isoline/json/Value.hpp>
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
+
+namespace isoline::debug
+{
+class Debugger;
+} // namespace isoline::debug
 
 /// @file
-/// What passes between the server and the program it debugs: its output, its turns, its threads and its end.
+/// What passes between the server and the program it debugs, and what an embedder implements for it: a
+/// launcher that loads programs, and the debuggee it makes of one.
 
 namespace isoline::dap
 {
@@ -113,6 +126,92 @@ struct ThreadEntry
     std::string name {};                   ///< For people.
     ThreadState state = ThreadState::Runs; ///< What it does.
     std::string waitsFor {}; ///< What it waits for; empty where that is not known, or it does not wait.
+};
+
+/// What a core module of the program is.
+enum class ModuleRole : uint8_t
+{
+    Program, ///< Code a person wrote, or may look at.
+    Glue,    ///< A component's shim or fixup, which have no source by their making.
+};
+
+/// One core module of the program.
+struct ModuleEntry
+{
+    std::string name {};                   ///< For people: the file's name, or `module 2` of a component.
+    api::Module module;                    ///< It, of an engine with debug code.
+    ModuleRole role = ModuleRole::Program; ///< What it is.
+    dwarf::Sections externalSections {};   ///< Debug sections of another file the launch named; else empty.
+};
+
+/// A loaded program.
+class IDebuggee
+{
+  public:
+    virtual ~IDebuggee() = default;
+
+    /// Its core modules, all of them loaded, valid as long as it lives.
+    [[nodiscard]] virtual std::span<ModuleEntry const> modules() const noexcept = 0;
+
+    /// Instantiates and runs it to its end, on the calling thread. It asks @p gate before the first
+    /// instruction of the guest, a start function's included, and between two turns of a component's store.
+    /// Its store is gone when it returns.
+    /// @return The exit code, and how it failed if it did.
+    [[nodiscard]] virtual GuestEnd run(IGuestGate& gate) = 0;
+
+    /// Has run() ask the gate soon, from any thread: it ends a wait for the host. Nothing where nothing
+    /// waits.
+    virtual void wake() noexcept = 0;
+
+    /// Has run() return soon, from any thread: the store's interrupter, and wake(). The gate says End from
+    /// now on, and the interrupter's trap is a stop like any other, which the session answers.
+    virtual void end() noexcept = 0;
+
+    /// Its threads, at least one, of which the one that stopped Runs. Called on the session's thread while
+    /// the guest's is parked, at a stop or between turns. A core module has one.
+    [[nodiscard]] virtual std::vector<ThreadEntry> threads() const = 0;
+
+    /// What a component's trap says, at a stop for one; empty where the core code trapped by itself. Called
+    /// as threads() is.
+    [[nodiscard]] virtual std::string trapText() const = 0;
+};
+
+/// The text of a file with rules for showing values.
+struct RuleFile
+{
+    std::string path {}; ///< Its path, for messages.
+    std::string text {}; ///< It.
+};
+
+/// What a launcher made of a launch request.
+struct Loaded
+{
+    std::unique_ptr<IDebuggee> debuggee {}; ///< The program, loaded and not yet instantiated; never null.
+    std::vector<RuleFile> ruleFiles {};     ///< The user's rule files.
+    std::vector<symbols::PathPrefix> sourceMap {}; ///< The launch's prefix pairs.
+    std::vector<std::string> usedKeys {}; ///< The launch's keys it read; the session warns of the rest.
+};
+
+/// Why a program was not loaded.
+struct LaunchError
+{
+    std::string message {}; ///< What to tell the person.
+};
+
+/// Loads programs.
+class ILauncher
+{
+  public:
+    virtual ~ILauncher() = default;
+
+    /// Loads the program a launch request names, on the thread that will run it.
+    /// @param arguments The launch request's.
+    /// @param debugger For the options of the store the program will run in; it outlives the program.
+    /// @param output Where the program's output goes; it outlives the program.
+    /// @return The program; or why there is none.
+    [[nodiscard]] virtual std::expected<Loaded, LaunchError> load(json::Value const& arguments,
+                                                                  debug::Debugger& debugger,
+                                                                  IOutputSink& output) = 0;
 };
 
 } // namespace isoline::dap

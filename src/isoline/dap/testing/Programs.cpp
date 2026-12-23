@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/dap/testing/Programs.hpp>
+
+#include <core/net/StandardStreams.hpp>
+#include <core/platform/NativeFileSystem.hpp>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <filesystem>
+#include <format>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/Features.hpp>
+#include <isoline/api/Engine.hpp>
+#include <isoline/api/Imports.hpp>
+#include <isoline/api/Module.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/api/Types.hpp>
+#include <isoline/binary/Types.hpp>
+#include <isoline/component/api/Component.hpp>
+#include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/component/api/Linker.hpp>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/Store.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
+#include <isoline/wasi/Grants.hpp>
+#include <isoline/wasi/WasiContext.hpp>
+#include <isoline/wasi/WasiHost.hpp>
+#include <isoline/wasi/testing/WasiFixture.hpp>
+
+namespace isoline::dap::testing
+{
+
+namespace
+{
+    namespace component = isoline::component::api;
+
+    /// The exit code of a guest that trapped, as `isoline run` gives it.
+    constexpr auto TrapExit = int32_t { 134 };
+
+    /// What a guest is made of.
+    enum class ProgramKind : uint8_t
+    {
+        Module,    ///< A core module in the text format, whose export `run` is called.
+        Component, ///< ComponentText, of which the export named is called.
+        Command,   ///< The SDK's program tests/debug-components/command.c, with the argument named.
+    };
+
+    /// One guest.
+    struct ProgramRow
+    {
+        std::string_view name; ///< The launch's `program`.
+        ProgramKind kind;      ///< What it is made of.
+        std::string_view text; ///< Its text, export or argument.
+    };
+
+    constexpr auto ComponentText = std::string_view { R"((component
+      (core module $libc (table (export "t") 1 funcref))
+      (core instance $libc (instantiate $libc))
+      (core type $start (func (param i32)))
+      (alias core export $libc "t" (core table $t))
+      (core func $new (canon thread.new-indirect $start (core table $libc "t")))
+      (core func $resume-later (canon thread.resume-later))
+      (core func $suspend (canon thread.suspend))
+      (core func $yield (canon thread.yield))
+      (core module $m
+        (import "" "t" (table 1 funcref))
+        (import "" "new" (func $new (param i32 i32) (result i32)))
+        (import "" "resume-later" (func $resume-later (param i32)))
+        (import "" "suspend" (func $suspend (result i32)))
+        (import "" "yield" (func $yield (result i32)))
+        (elem (i32.const 0) func $worker)
+        (func $worker (param i32) (drop (call $yield)) (drop (call $suspend)))
+        (func $start-worker (call $resume-later (call $new (i32.const 0) (i32.const 0))))
+        (func $sleeps (export "sleeps") (result i32) (call $suspend))
+        (func $yields (export "yields") (result i32) (loop $again (drop (call $yield)) (br $again)) (unreachable))
+        (func $busy (export "busy") (result i32) (loop $again (br $again)) (unreachable))
+        (func $traps (export "traps") (result i32)
+          (call $start-worker)
+          (drop (call $yield))
+          (drop (call $yield))
+          (unreachable)))
+      (core instance $i (instantiate $m (with "" (instance
+        (export "t" (table $t))
+        (export "new" (func $new))
+        (export "resume-later" (func $resume-later))
+        (export "suspend" (func $suspend))
+        (export "yield" (func $yield))))))
+      (func (export "sleeps") async (result u32) (canon lift (core func $i "sleeps")))
+      (func (export "yields") async (result u32) (canon lift (core func $i "yields")))
+      (func (export "busy") async (result u32) (canon lift (core func $i "busy")))
+      (func (export "traps") async (result u32) (canon lift (core func $i "traps")))
+    ))" };
+
+    constexpr auto Programs = std::to_array<ProgramRow>({
+        { .name = "returns.wat",
+          .kind = ProgramKind::Module,
+          .text = R"((module (import "host" "print" (func $print (param i32)))
+                     (func (export "run") (call $print (i32.const 104)) (call $print (i32.const 105)))))" },
+        { .name = "loops.wat",
+          .kind = ProgramKind::Module,
+          .text =
+              R"((module (func $spin (loop $again (br $again))) (func $run (export "run") (call $spin))))" },
+        { .name = "prints.wat",
+          .kind = ProgramKind::Module,
+          .text = R"((module (import "host" "print" (func $print (param i32)))
+                     (func (export "run") (loop $again (call $print (i32.const 120)) (br $again)))))" },
+        { .name = "traps.wat",
+          .kind = ProgramKind::Module,
+          .text = R"((module (func $inner (unreachable)) (func $run (export "run") (call $inner))))" },
+        { .name = "throws.wat", .kind = ProgramKind::Module, .text = R"((module (tag $t)
+                     (func $clean-up (result exnref)
+                       (block $caught (result exnref)
+                         (try_table (catch_all_ref $caught) (throw $t)) (unreachable)))
+                     (func (export "run")
+                       (block $done (try_table (catch_all $done) (throw_ref (call $clean-up)))))))" },
+        { .name = "calls-back.wat",
+          .kind = ProgramKind::Module,
+          .text = R"((module (import "host" "call" (func $call (param i32)))
+                     (func (export "run") (call $call (i32.const 2)))
+                     (func (unreachable))))" },
+        { .name = "starts.wat",
+          .kind = ProgramKind::Module,
+          .text =
+              R"((module (func $start (loop $again (br $again))) (func (export "run")) (start $start)))" },
+        { .name = "nothing-to-run.wat", .kind = ProgramKind::Module, .text = "(module)" },
+        { .name = "throws a number", .kind = ProgramKind::Module, .text = "(module)" },
+        { .name = "waits.wat", .kind = ProgramKind::Module, .text = R"((module (memory 1 1 shared)
+                     (func (export "run")
+                       (drop (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1))))))" },
+        { .name = "sleeps", .kind = ProgramKind::Component, .text = "sleeps" },
+        { .name = "yields", .kind = ProgramKind::Component, .text = "yields" },
+        { .name = "busy", .kind = ProgramKind::Component, .text = "busy" },
+        { .name = "traps", .kind = ProgramKind::Component, .text = "traps" },
+        { .name = "command", .kind = ProgramKind::Command, .text = "none" },
+        { .name = "command sleep", .kind = ProgramKind::Command, .text = "sleep" },
+        { .name = "command exit", .kind = ProgramKind::Command, .text = "exit" },
+        { .name = "command trap", .kind = ProgramKind::Command, .text = "trap" },
+    });
+
+    /// The value of @p result.
+    /// @throws std::runtime_error Where it has none.
+    template <typename Value, typename Error>
+    [[nodiscard]] Value valueOf(std::expected<Value, Error> result, std::string_view what)
+    {
+        if (!result.has_value())
+            throw std::runtime_error { std::string { what } };
+        return *std::move(result);
+    }
+
+    [[nodiscard]] api::Engine debugEngine()
+    {
+        return api::Engine { api::EngineConfig { .features = FeatureSet::all(),
+                                                 .engine = api::ExecutionEngine::Interpreter,
+                                                 .debugCode = api::DebugCode::Emitted } };
+    }
+
+    /// A core module.
+    class ModuleProgram final: public IDebuggee
+    {
+      public:
+        ModuleProgram(ProgramRow const& row, debug::Debugger& debugger, IOutputSink& output):
+            _engine { debugEngine() }, _debugger { &debugger }
+        {
+            auto const bytes =
+                valueOf(text::compileText(row.text, text::TextLimits {}), "the text is no module");
+            _modules.push_back({ .name = std::string { row.name },
+                                 .module = valueOf(_engine.load(bytes), "the module does not load") });
+            auto const type = binary::FuncType { .params = { binary::I32 }, .results = {} };
+            _imports.define(
+                "host",
+                "print",
+                type,
+                runtime::makeHostFunction([&output](runtime::HostContext& /*context*/,
+                                                    std::span<runtime::Value const> args,
+                                                    std::span<runtime::Value> /*results*/) noexcept
+                                              -> std::expected<void, runtime::Abrupt> {
+                    // A core module cannot wait for room: it writes on.
+                    auto const byte =
+                        std::array { static_cast<std::byte>(std::get<runtime::I32>(args[0]).bits) };
+                    static_cast<void>(output.write(OutputCategory::Stdout, byte));
+                    return {};
+                }));
+            _imports.define(
+                "host",
+                "call",
+                type,
+                runtime::makeHostFunction(
+                    [](runtime::HostContext& context,
+                       std::span<runtime::Value const> args,
+                       std::span<runtime::Value> results) noexcept -> std::expected<void, runtime::Abrupt> {
+                        auto const& caller = context.store().moduleInstance(context.callerInstance().value());
+                        return context.invoke(
+                            caller.functions.at(std::get<runtime::I32>(args[0]).bits), {}, results);
+                    }));
+        }
+
+        [[nodiscard]] std::span<ModuleEntry const> modules() const noexcept override { return _modules; }
+
+        [[nodiscard]] GuestEnd run(IGuestGate& gate) override
+        {
+            if (gate.betweenTurns() == Turn::End)
+                return { .exitCode = 1 };
+            if (_modules.front().name == "throws a number")
+                throw 7;
+            auto const store = valueOf(api::Store::create(_engine,
+                                                          _allocator,
+                                                          { .limits = std::nullopt,
+                                                            .stackFit = api::StackFit::FitToThisThread,
+                                                            .debugger = _debugger }),
+                                       "no store");
+            {
+                auto const lock = std::scoped_lock { _mutex };
+                _interrupter = store->interrupter();
+                if (_isToEnd)
+                    _interrupter->interrupt();
+            }
+            auto const instance = store->instantiate(_modules.front().module, _imports);
+            if (!instance.has_value())
+                return { .exitCode = TrapExit, .error = "the start function did not return" };
+            if (gate.betweenTurns() == Turn::End)
+                return { .exitCode = 1 };
+            auto const function = instance->function("run");
+            if (!function.has_value())
+                throw std::runtime_error { "there is no `run`" };
+            auto const called = instance->call(*function, {}, {});
+            if (called.has_value())
+                return {};
+            auto const* const trap = std::get_if<runtime::Trap>(&called.error().detail);
+            return { .exitCode = TrapExit,
+                     .error = trap != nullptr ? runtime::specMessage(*trap) : "uncaught" };
+        }
+
+        void wake() noexcept override {}
+
+        void end() noexcept override
+        {
+            auto const lock = std::scoped_lock { _mutex };
+            _isToEnd = true;
+            if (_interrupter)
+                _interrupter->interrupt();
+        }
+
+        [[nodiscard]] std::vector<ThreadEntry> threads() const override
+        {
+            return { { .id = 1, .name = "main" } };
+        }
+        [[nodiscard]] std::string trapText() const override { return {}; }
+
+      private:
+        api::Engine _engine;
+        api::HeapMemoryAllocator _allocator {};
+        debug::Debugger* _debugger;
+        std::vector<ModuleEntry> _modules {};
+        api::Imports _imports {};
+        std::mutex _mutex; ///< Guards what follows.
+        std::shared_ptr<api::Interrupter> _interrupter {};
+        bool _isToEnd = false;
+    };
+
+    /// Standard output into a sink, whose write completes once there is room.
+    class SinkStream final: public core::net::IOutputStream
+    {
+      public:
+        SinkStream(core::net::EventLoop& loop, IOutputSink& sink, std::atomic<int> const& rooms) noexcept:
+            _loop { &loop }, _sink { &sink }, _rooms { &rooms }
+        {
+        }
+
+        [[nodiscard]] core::async::Task<std::expected<std::size_t, core::net::NetError>> write(
+            std::vector<std::byte> bytes) override
+        {
+            auto const before = _rooms->load();
+            if (_sink->write(OutputCategory::Stdout, bytes) == Room::Full)
+                while (_rooms->load() == before)
+                    co_await _loop->delay(std::chrono::microseconds { 0 });
+            co_return bytes.size();
+        }
+
+      private:
+        core::net::EventLoop* _loop;
+        IOutputSink* _sink;
+        std::atomic<int> const* _rooms; ///< How often there was room again.
+    };
+
+    /// A component, or the SDK's program with the WASI host's functions over a loop without a real clock: a
+    /// guest that sleeps sleeps for ever.
+    class ComponentProgram final: public IDebuggee
+    {
+      public:
+        ComponentProgram(ProgramRow const& row, debug::Debugger& debugger, IOutputSink& output):
+            _row { &row },
+            _engine { debugEngine() },
+            _config { .features = isoline::component::runtime::testing::asyncOptions(
+                                      api::ExecutionEngine::Interpreter)
+                                      .features.with(isoline::component::ComponentFeature::Threading)
+                                      .with(isoline::component::ComponentFeature::MoreAsyncBuiltins),
+                      .debugger = &debugger },
+            _component { loaded(row) },
+            _output { _wasi.eventLoop(), output, _rooms }
+        {
+            _wasi.useOutput(_output);
+            output.onRoom([this] {
+                ++_rooms;
+                _wakeup.ring();
+            });
+            for (auto const& module: _component.coreModules())
+                _modules.push_back(
+                    { .name = std::format("module {}", _modules.size() + 1), .module = module });
+        }
+
+        [[nodiscard]] std::span<ModuleEntry const> modules() const noexcept override { return _modules; }
+
+        [[nodiscard]] GuestEnd run(IGuestGate& gate) override
+        {
+            auto end = runInStore(gate);
+            _store.reset();
+            return end;
+        }
+
+        void wake() noexcept override { _wakeup.ring(); }
+
+        void end() noexcept override
+        {
+            {
+                auto const lock = std::scoped_lock { _mutex };
+                _isToEnd = true;
+                if (_interrupter)
+                    _interrupter->interrupt();
+            }
+            _wakeup.ring();
+        }
+
+        [[nodiscard]] std::vector<ThreadEntry> threads() const override
+        {
+            auto entry = ThreadEntry { .id = 1, .name = "main", .state = ThreadState::Ready };
+            if (_store.has_value())
+                for (auto const& thread: _store->threads())
+                    entry.state = StateOf[static_cast<std::size_t>(thread.state)];
+            return { entry };
+        }
+
+        [[nodiscard]] std::string trapText() const override { return _store->trapMessage(); }
+
+      private:
+        /// By component::GuestThreadState: Waiting, Ready, Running.
+        static constexpr auto StateOf =
+            std::array { ThreadState::Waits, ThreadState::Ready, ThreadState::Runs };
+
+        [[nodiscard]] component::Component loaded(ProgramRow const& row) const
+        {
+            auto const bytes = row.kind == ProgramKind::Command
+                                   ? commandBytes()
+                                   : isoline::component::runtime::testing::componentOfText(ComponentText);
+            auto loader = component::EngineCoreModuleLoader { _engine };
+            auto validator = component::EngineCoreModuleValidator { _engine };
+            return valueOf(component::Component::load(_engine, bytes, _config, loader, validator),
+                           "the component does not load");
+        }
+
+        [[nodiscard]] static std::vector<std::byte> commandBytes()
+        {
+            auto const path = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "debug-components"
+                              / "command-o0-v4.wasm";
+            auto const text = valueOf(core::platform::NativeFileSystem::instance().readFile(path),
+                                      "the command is not there");
+            auto const bytes = std::as_bytes(std::span { text });
+            return { bytes.begin(), bytes.end() };
+        }
+
+        [[nodiscard]] GuestEnd runInStore(IGuestGate& gate)
+        {
+            if (gate.betweenTurns() == Turn::End)
+                return { .exitCode = 1 };
+            auto linker = component::Linker { _config };
+            auto host = wasi::WasiHost { _wasi.services(), {} };
+            auto extension = std::unique_ptr<wasi::WasiContext> {};
+            wasi::WasiContext* context = nullptr;
+            auto const isCommand = _row->kind == ProgramKind::Command;
+            if (isCommand)
+            {
+                if (!host.define(linker).has_value())
+                    throw std::runtime_error { "the host is not defined" };
+                auto grants = wasi::Grants {};
+                grants.arguments = { "command", std::string { _row->text } };
+                extension = valueOf(
+                    _wasi.run(wasi::WasiContext::create(_wasi.services(), std::move(grants), {}, nullptr)),
+                    "no context");
+                context = extension.get();
+            }
+            _store.emplace(
+                valueOf(component::ComponentStore::create(_engine, _allocator, _config, std::move(extension)),
+                        "no store"));
+            {
+                auto const lock = std::scoped_lock { _mutex };
+                _interrupter = _store->interrupter();
+                if (_isToEnd)
+                    _interrupter->interrupt();
+            }
+            auto instance = valueOf(_store->instantiate(_component, linker), "no instance");
+            auto const function = instance.function(isCommand ? "wasi:cli/run@0.3.2#run" : _row->text);
+            if (!function.has_value() || !function->has_value())
+                throw std::runtime_error { "there is no such export" };
+            auto arguments = instance.argumentsFor(**function);
+            if (!arguments.has_value())
+                throw std::runtime_error { "no arguments" };
+            auto const call = _store->callAsync(**function, valueOf(arguments->finish(), "no arguments"));
+            if (!call.has_value())
+                return failed(call.error(), context);
+            return drive(gate, *call, context);
+        }
+
+        /// Turns the store's loop and the event loop until the call is over.
+        [[nodiscard]] GuestEnd drive(IGuestGate& gate,
+                                     component::PendingCall const& call,
+                                     wasi::WasiContext const* context)
+        {
+            while (call.state() == component::PendingState::Running)
+            {
+                if (gate.betweenTurns() == Turn::End)
+                    return { .exitCode = 1 };
+                auto const ticked = _store->tick();
+                if (!ticked.has_value())
+                    return failed(ticked.error(), context);
+                auto const drained =
+                    _wasi.eventLoop().runOnce(core::platform::SteadyDuration::zero()).drained;
+                if (*ticked != component::TickResult::Ran && drained == 0)
+                    _wakeup.wait();
+            }
+            return {};
+        }
+
+        [[nodiscard]] static GuestEnd failed(component::ComponentCallError const& error,
+                                             wasi::WasiContext const* context)
+        {
+            if (context != nullptr)
+                if (auto const exit = context->exitRequest(); exit.has_value())
+                    return { .exitCode = exit->code };
+            return { .exitCode = TrapExit, .error = error.message() };
+        }
+
+        ProgramRow const* _row;
+        api::Engine _engine;
+        api::HeapMemoryAllocator _allocator {};
+        component::ComponentConfig _config;
+        component::Component _component;
+        std::vector<ModuleEntry> _modules {};
+        std::atomic<int> _rooms { 0 };
+        Wakeup _wakeup {};
+        wasi::testing::WasiFixture _wasi {};
+        SinkStream _output;
+        std::optional<component::ComponentStore> _store {};
+        std::mutex _mutex; ///< Guards what follows.
+        std::shared_ptr<api::Interrupter> _interrupter {};
+        bool _isToEnd = false;
+    };
+} // namespace
+
+void Wakeup::ring() noexcept
+{
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        _state = State::Rung;
+    }
+    _changed.notify_all();
+}
+
+void Wakeup::wait()
+{
+    auto lock = std::unique_lock { _mutex };
+    _changed.wait(lock, [&] { return _state == State::Rung; });
+    _state = State::Quiet;
+}
+
+std::expected<Loaded, LaunchError> ProgramLauncher::load(json::Value const& arguments,
+                                                         debug::Debugger& debugger,
+                                                         IOutputSink& output)
+{
+    if (whileLoading)
+        whileLoading();
+    auto const name = arguments["program"].asString().value_or("");
+    if (name == "throws in load")
+        throw std::runtime_error { "the launcher threw" };
+    if (name == "throws a number in load")
+        throw 7;
+    auto const row = std::ranges::find(Programs, name, &ProgramRow::name);
+    if (row == Programs.end())
+        return std::unexpected { LaunchError { .message = std::format("there is no program `{}`", name) } };
+    auto loaded = Loaded { .usedKeys = { "program" } };
+    if (row->kind == ProgramKind::Module)
+        loaded.debuggee = std::make_unique<ModuleProgram>(*row, debugger, output);
+    else
+        loaded.debuggee = std::make_unique<ComponentProgram>(*row, debugger, output);
+    return loaded;
+}
+
+} // namespace isoline::dap::testing
