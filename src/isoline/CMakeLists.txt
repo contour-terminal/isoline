@@ -1567,10 +1567,16 @@ if(ISOLINE_TESTING)
     # The test helpers it reads include runtime/testing/SmallStackThread.hpp, whose stack size is the build's
     # host-stack row, api/testing/EngineRows.hpp, which reads whether the guard-page rows run, and
     # execution/testing/ShadowStacks.hpp, which reads whether the build asks for shadow stacks, as
-    # isoline_test's do.
+    # isoline_test's do; and wasi/http/testing/ServiceWorld.hpp, which names where wasi-testsuite-fetch puts
+    # the pinned suite, as isoline_wasi_http_test's does (tests/wasi/ declares that cache entry later).
     if(TARGET isoline_declaration_contracts_check)
+        set(isolineContractsWasiTestsuiteDir "${ISOLINE_WASI_TESTSUITE_DIR}")
+        if(NOT isolineContractsWasiTestsuiteDir)
+            set(isolineContractsWasiTestsuiteDir "${CMAKE_BINARY_DIR}/wasi-testsuite")
+        endif()
         target_compile_definitions(isoline_declaration_contracts_check
-                                   PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
+                                   PRIVATE ISOLINE_WASI_TESTSUITE_DIR="${isolineContractsWasiTestsuiteDir}"
+                                           ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
                                            ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
                                            ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks})
     endif()
