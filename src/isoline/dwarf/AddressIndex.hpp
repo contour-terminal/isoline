@@ -23,7 +23,7 @@ class AddressIndex
     /// read.
     /// @param info The debug information, which must outlive the index.
     /// @return The index; LimitReached if the units together have more than Limits::addressRanges ranges,
-    ///         dropped ones included.
+    ///         or name more than Limits::addressRangesRead with those that were dropped.
     [[nodiscard]] static Expected<AddressIndex> of(DebugInfo const& info);
 
     /// The unit that describes the code at an address.

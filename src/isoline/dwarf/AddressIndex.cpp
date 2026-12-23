@@ -40,7 +40,8 @@ namespace
     }
 
     /// The ranges of the functions in the unit of @p root, as far as they can be read.
-    [[nodiscard]] Expected<std::vector<AddressRange>> rangesOfFunctions(Entry const& root, uint32_t& budget)
+    [[nodiscard]] Expected<std::vector<AddressRange>> rangesOfFunctions(Entry const& root,
+                                                                        detail::RangeBudget& budget)
     {
         auto all = std::vector<AddressRange> {};
         auto entry = root.next();
@@ -60,7 +61,8 @@ namespace
     }
 
     /// The ranges of a unit's code, as far as they can be read.
-    [[nodiscard]] Expected<std::vector<AddressRange>> rangesOfUnit(Unit const& unit, uint32_t& budget)
+    [[nodiscard]] Expected<std::vector<AddressRange>> rangesOfUnit(Unit const& unit,
+                                                                   detail::RangeBudget& budget)
     {
         auto const root = unit.root();
         if (!root.has_value())
@@ -83,7 +85,7 @@ Expected<AddressIndex> AddressIndex::of(DebugInfo const& info)
 {
     auto rows = std::vector<Row> {};
     // One budget for all: many units may name one long list. There is a unit, or opening had failed.
-    auto budget = info.units().front().limits().addressRanges;
+    auto budget = detail::RangeBudget { info.units().front().limits() };
     for (auto const& unit: info.units())
     {
         auto const ranges = rangesOfUnit(unit, budget);

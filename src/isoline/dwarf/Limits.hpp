@@ -23,9 +23,11 @@ struct Limits
     uint32_t pathLength = 4096;
     /// Files of one line table, and directories of one.
     uint32_t lineFiles = 1U << 16U;
-    /// Ranges read for one entry, and for all of an AddressIndex: many units may name one long list. The rows
-    /// an index keeps take 24 bytes each, and there are at most two for a range.
+    /// Ranges kept for one entry, and for all of an AddressIndex, whose rows take 24 bytes each: at most two
+    /// for a range.
     uint32_t addressRanges = 1U << 20U;
+    /// Ranges read for these, with those that a linker dropped: many units may name one long list.
+    uint32_t addressRangesRead = 1U << 24U;
     /// Operators one expression may execute.
     uint32_t expressionSteps = 4096;
     /// Values on the stack of an expression.

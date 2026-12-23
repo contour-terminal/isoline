@@ -325,10 +325,10 @@ TEST_CASE("DwarfRanges.damagedListsAreErrors", "[dwarf]")
     CHECK(code(Bytes {}.u32(1).u32(2), version4()) == ErrorCode::Truncated);
     CHECK(code(Bytes {}.u32(1).u16(2), version4()) == ErrorCode::Truncated);
     CHECK(code(Bytes {}.u8(0), UnitUnderTest { .value = Bytes {}.u32(9) }) == ErrorCode::BadOffset);
-    // Entries that give nothing count, too.
+    // Entries that give nothing are read, but not kept.
     auto const three = Bytes {}.u8(4).uleb(1).uleb(1).u8(4).uleb(1).uleb(1).u8(4).uleb(1).uleb(2).u8(0);
-    CHECK(rangesIn(three, {}, Limits { .addressRanges = 3 }) == Ranges { { 1, 2 } });
-    CHECK(code(three, {}, Limits { .addressRanges = 2 }) == ErrorCode::LimitReached);
+    CHECK(rangesIn(three, {}, Limits { .addressRanges = 1, .addressRangesRead = 3 }) == Ranges { { 1, 2 } });
+    CHECK(code(three, {}, Limits { .addressRangesRead = 2 }) == ErrorCode::LimitReached);
 }
 
 TEST_CASE("DwarfRanges.damagedEntriesAreErrors", "[dwarf]")

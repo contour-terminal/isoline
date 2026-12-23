@@ -143,18 +143,28 @@ namespace
         }
     }
 
-    /// Takes one from @p budget for a range of @p unit.
-    [[nodiscard]] Expected<void> spend(uint32_t& budget, Unit const& unit)
+    /// Adds what @p entry of a list of @p unit gives to @p ranges, and takes it from @p budget.
+    [[nodiscard]] Expected<void> keep(ListEntry const& entry,
+                                      std::vector<AddressRange>& ranges,
+                                      RangeBudget& budget,
+                                      Unit const& unit)
     {
-        if (budget == 0)
+        auto const isKept = entry.kind == ListEntryKind::Range;
+        if (budget.read == 0 || (isKept && budget.kept == 0))
             return std::unexpected { Error {
                 .code = ErrorCode::LimitReached, .section = SectionId::Info, .offset = unit.offset() } };
-        --budget;
+        --budget.read;
+        if (isKept)
+        {
+            --budget.kept;
+            ranges.push_back(entry.range);
+        }
         return {};
     }
 
     /// The ranges of the list @p attribute gives.
-    [[nodiscard]] Expected<std::vector<AddressRange>> readList(Attribute const& attribute, uint32_t& budget)
+    [[nodiscard]] Expected<std::vector<AddressRange>> readList(Attribute const& attribute,
+                                                               RangeBudget& budget)
     {
         auto const& unit = attribute.unit();
         auto cursor = attribute.asOffset().and_then(
@@ -169,10 +179,8 @@ namespace
                 return std::unexpected { entry.error() };
             if (!entry->has_value())
                 return ranges;
-            if (auto const spent = spend(budget, unit); !spent.has_value())
-                return std::unexpected { spent.error() };
-            if ((*entry)->kind == ListEntryKind::Range)
-                ranges.push_back((*entry)->range);
+            if (auto const kept = keep(**entry, ranges, budget, unit); !kept.has_value())
+                return std::unexpected { kept.error() };
         }
     }
 
@@ -299,7 +307,7 @@ Expected<std::optional<ListEntry>> AddressListCursor::nextOfVersion5()
     return entry.and_then([this](ListEntry const& read) { return complete(read); });
 }
 
-Expected<std::vector<AddressRange>> readRanges(Entry const& entry, uint32_t& budget)
+Expected<std::vector<AddressRange>> readRanges(Entry const& entry, RangeBudget& budget)
 {
     auto const code = readCode(entry);
     if (!code.has_value())
@@ -308,8 +316,6 @@ Expected<std::vector<AddressRange>> readRanges(Entry const& entry, uint32_t& bud
         return readList(*code->list, budget);
     if (!code->low.has_value() || !code->high.has_value())
         return std::vector<AddressRange> {};
-    if (auto const spent = spend(budget, entry.unit()); !spent.has_value())
-        return std::unexpected { spent.error() };
     auto const begin = code->low->asAddress();
     if (!begin.has_value())
         return std::unexpected { begin.error() };
@@ -320,9 +326,12 @@ Expected<std::vector<AddressRange>> readRanges(Entry const& entry, uint32_t& bud
                              })
                            : code->high->asUnsigned().transform(
                                  [&](uint64_t length) { return entryOf(*begin, length, addressSize); });
-    return range.transform([](ListEntry const& read) {
-        return read.kind == ListEntryKind::Range ? std::vector { read.range } : std::vector<AddressRange> {};
-    });
+    if (!range.has_value())
+        return std::unexpected { range.error() };
+    auto ranges = std::vector<AddressRange> {};
+    if (auto const kept = keep(*range, ranges, budget, entry.unit()); !kept.has_value())
+        return std::unexpected { kept.error() };
+    return ranges;
 }
 
 } // namespace isoline::dwarf::detail

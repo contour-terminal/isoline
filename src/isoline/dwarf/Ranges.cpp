@@ -21,7 +21,7 @@ namespace isoline::dwarf
 
 Expected<std::vector<AddressRange>> rangesOf(Entry const& entry)
 {
-    auto budget = entry.unit().limits().addressRanges;
+    auto budget = detail::RangeBudget { entry.unit().limits() };
     return detail::readRanges(entry, budget);
 }
 

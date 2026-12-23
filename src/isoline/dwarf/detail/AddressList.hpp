@@ -10,6 +10,7 @@
 #include <isoline/dwarf/ByteReader.hpp>
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Error.hpp>
+#include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Ranges.hpp>
 #include <isoline/dwarf/Unit.hpp>
 
@@ -83,11 +84,23 @@ class AddressListCursor
     ListKind _list;
 };
 
+/// How many ranges may still be read, and kept.
+struct RangeBudget
+{
+    uint32_t kept; ///< Those that lead to code.
+    uint32_t read; ///< All, with those that give nothing.
+
+    /// The budget that @p limits give.
+    explicit RangeBudget(Limits const& limits) noexcept:
+        kept { limits.addressRanges }, read { limits.addressRangesRead }
+    {
+    }
+};
+
 /// The ranges of an entry, as rangesOf() gives them.
 /// @param entry The entry.
-/// @param budget How many ranges may still be read, those that give nothing included; lowered by those that
-///               were.
+/// @param budget What may be read, lowered by what was.
 /// @return The ranges, or why they cannot be read; LimitReached once the budget is spent.
-[[nodiscard]] Expected<std::vector<AddressRange>> readRanges(Entry const& entry, uint32_t& budget);
+[[nodiscard]] Expected<std::vector<AddressRange>> readRanges(Entry const& entry, RangeBudget& budget);
 
 } // namespace isoline::dwarf::detail

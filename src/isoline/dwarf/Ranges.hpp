@@ -40,7 +40,8 @@ struct AddressRange
 /// wrap. Whether the rest lies in the module's code is for the caller to check.
 /// @param entry The entry, such as a unit's root or a function.
 /// @return The ranges in the order they are written, which may be any and may overlap; none for an entry
-///         without code. Or why they cannot be read; LimitReached beyond Limits::addressRanges.
+///         without code. Or why they cannot be read; LimitReached beyond Limits::addressRanges and
+///         Limits::addressRangesRead.
 [[nodiscard]] Expected<std::vector<AddressRange>> rangesOf(Entry const& entry);
 
 /// The location expression that holds at an address.

@@ -190,6 +190,32 @@ TEST_CASE("DwarfAddressIndex.rangesWithoutAListCount", "[dwarf]")
     CHECK(none.error().code == ErrorCode::LimitReached);
 }
 
+TEST_CASE("DwarfAddressIndex.droppedRangesAreNotKept", "[dwarf]")
+{
+    // A linker drops most of what templates give to a unit.
+    constexpr auto Dropped = 1000U;
+    auto builder = builderWithAbbreviations();
+    auto& list = builder.section(SectionId::Ranges);
+    for ([[maybe_unused]] auto const number: std::views::iota(0U, Dropped))
+        list.u32(0xffff'fffe).u32(0xffff'fffe);
+    list.u32(0x100).u32(0x110).u32(0).u32(0);
+    builder.unit({ .version = 4, .abbreviations = 0 });
+    builder.entry(RootWithList, Bytes {}.u32(0));
+    builder.endChildren();
+    auto const sections = builder.sections();
+    auto const enough =
+        DebugInfo::of(sections, Limits { .addressRanges = 1, .addressRangesRead = Dropped + 1 });
+    REQUIRE(enough.has_value());
+    auto const index = AddressIndex::of(*enough);
+    REQUIRE(index.has_value());
+    CHECK(unitNumber(*enough, *index, 0x100) == 0);
+    auto const tooFew = DebugInfo::of(sections, Limits { .addressRangesRead = Dropped });
+    REQUIRE(tooFew.has_value());
+    auto const none = AddressIndex::of(*tooFew);
+    REQUIRE(!none.has_value());
+    CHECK(none.error().code == ErrorCode::LimitReached);
+}
+
 TEST_CASE("DwarfAddressIndex.readsRootsAlone", "[dwarf]")
 {
     constexpr auto Units = 10'000U;
