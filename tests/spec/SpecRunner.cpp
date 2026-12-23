@@ -836,7 +836,7 @@ namespace
                 ? runCompared(*script,
                               location,
                               options,
-                              TraceOptions { .parts = StateParts::Positions,
+                              TraceOptions { .parts = StateParts::Values,
                                              .sample = runnerOptions.debugSample.value_or(1) })
                 : std::optional { runner.run(script->commands, script->oracle, location) };
         if (!verdicts)
