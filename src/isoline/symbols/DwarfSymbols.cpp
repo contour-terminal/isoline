@@ -45,8 +45,9 @@ namespace
     constexpr auto ExternalSection = std::string_view { "external_debug_info" };
 
     /// What BreakpointPlaces::detail says where copies of a line cannot be told apart.
-    constexpr auto UnknownCopies =
-        std::string_view { "inlined copies are not told apart, so there may be more places than needed" };
+    constexpr auto UnknownCopies = std::string_view {
+        "inlined copies are not told apart, so there may be more places than needed, or some missing"
+    };
 
     /// The name in a section ExternalSection: its length and its bytes; nothing if it is malformed.
     [[nodiscard]] std::optional<std::string> externalName(std::span<std::byte const> section)
@@ -212,9 +213,36 @@ std::expected<void, SymbolError> DwarfSymbols::visitFile(
     return {};
 }
 
+std::vector<CopyCode> DwarfSymbols::beginningsIn(LineIndex const& lines,
+                                                 uint32_t table,
+                                                 std::span<LineCode const> code,
+                                                 Question& question)
+{
+    auto begun = std::set<uint32_t> {};
+    for (auto const& each: code)
+        if (each.mark == RowMark::Begins)
+            begun.insert(each.line);
+    // A line without a statement here may be in inlined copies, which have a place all the same.
+    auto const isBare =
+        std::ranges::any_of(code, [&begun](LineCode const& each) { return !begun.contains(each.line); });
+    return copiesIn(code, isBare ? callsOf(lines, table, question).get() : nullptr);
+}
+
 std::shared_ptr<InlinedCalls const> DwarfSymbols::callsOf(LineIndex const& lines,
                                                           uint32_t table,
                                                           Question& question)
+{
+    if (question.callsTable != table)
+    {
+        question.callsTable = table;
+        question.calls = readCalls(lines, table, question);
+    }
+    return question.calls;
+}
+
+std::shared_ptr<InlinedCalls const> DwarfSymbols::readCalls(LineIndex const& lines,
+                                                            uint32_t table,
+                                                            Question& question)
 {
     if (auto known = _calls.find(table))
         return known;
@@ -306,7 +334,8 @@ std::expected<std::vector<uint32_t>, SymbolError> DwarfSymbols::nearestLines(Fil
             auto const isWanted = [&answerOf](uint32_t line) {
                 return answerOf(line) != nullptr;
             };
-            for (auto const& code: statementsIn(function, uses, isWanted))
+            for (auto const& [code, copy]:
+                 beginningsIn(file.lines, uses.front().table, codeIn(function, uses, isWanted), question))
                 if (auto* const answer = answerOf(code.line); answer != nullptr && live.has(code))
                 {
                     *answer = code.line;
@@ -331,32 +360,20 @@ std::expected<std::map<uint32_t, std::vector<debug::CodeLocation>>, SymbolError>
     // Code that several units describe, such as an instance of a template that their sources share, is taken
     // from the first of them that has the line.
     auto described = std::set<std::pair<uint32_t, uint32_t>> {};
-    // The calls of the table looked at last, which may be too many to be kept from one question to the next.
-    auto calls = std::shared_ptr<InlinedCalls const> {};
-    auto callsTable = std::optional<uint32_t> {};
     auto const read =
         visitFile(file, question, [&](std::span<SourceFiles::Use const> uses, FunctionLines const& function) {
             if (question.steps == 0)
                 return;
-            auto const code = statementsIn(function, uses, [&](uint32_t line) {
+            auto const code = codeIn(function, uses, [&](uint32_t line) {
                 return std::ranges::binary_search(lines, line)
                        && !described.contains({ function.function, line });
             });
             if (code.empty())
                 return;
-            // Only a line that begins more than once needs its copies told apart, and so the entries.
-            auto statements = std::map<uint32_t, uint32_t> {};
-            auto const isRepeated = std::ranges::any_of(code, [&statements](StatementCode const& each) {
-                return statements.try_emplace(each.line, each.statement).first->second != each.statement;
-            });
-            auto const table = uses.front().table;
-            if (isRepeated && callsTable != table)
-            {
-                calls = callsOf(file.lines, table, question);
-                callsTable = table;
-            }
-            auto const places = symbols::placesOf(
-                function, code, callsTable == table ? calls.get() : nullptr, _map, question.steps);
+            // The entries are read only where they are needed.
+            auto const calls = needsCalls(code) ? callsOf(file.lines, uses.front().table, question) : nullptr;
+            auto const places =
+                symbols::placesOf(function, copiesIn(code, calls.get()), _map, question.steps);
             if (!places.has_value())
             {
                 question.steps = 0;
@@ -396,7 +413,8 @@ std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithC
             if (question.steps == 0)
                 return;
             auto live = LiveCode { function, _map, question.steps };
-            for (auto const& code: statementsIn(function, uses, isMissing))
+            for (auto const& [code, copy]:
+                 beginningsIn(file->lines, uses.front().table, codeIn(function, uses, isMissing), question))
                 if (live.has(code))
                     found.insert(code.line);
         });

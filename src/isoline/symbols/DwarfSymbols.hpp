@@ -23,6 +23,7 @@
 #include <isoline/symbols/FunctionTables.hpp>
 #include <isoline/symbols/InlinedCalls.hpp>
 #include <isoline/symbols/LineIndex.hpp>
+#include <isoline/symbols/LinePlaces.hpp>
 #include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>
@@ -42,7 +43,8 @@ struct SymbolOptions
     uint64_t memoryBudget = uint64_t { 64 } << 20U;
     /// How much one question may read: bytes of line tables, bytes for entries, and instructions, this many
     /// of each. Where it does not suffice for the tables or the instructions, the answer is TooLarge. Without
-    /// the entries the inlined copies of a line cannot be told apart, and it has more places than it needs.
+    /// the entries the inlined copies of a line cannot be told apart: it has more places than it needs, and
+    /// none in a copy where no row begins a statement.
     uint64_t readBudget = uint64_t { 256 } << 20U;
 };
 
@@ -50,7 +52,7 @@ struct SymbolOptions
 ///
 /// Opening it reads the headers of the units alone. The first question about a file reads which files the
 /// line tables name. A question about a line reads the rows of the tables that name its file, and entries of
-/// a unit only where a function has the line more than once, as with a loop or an inlined function.
+/// a unit only where a function has more rows of the line than the one that begins it.
 ///
 /// Functions whose rows do not fit their body have no lines, as LineIndex says.
 ///
@@ -125,6 +127,10 @@ class DwarfSymbols final: public ISymbolSource
         uint64_t entryBytes; ///< How many bytes may be decoded for entries.
         uint64_t steps;      ///< How many instructions may be looked at.
         std::string lost;    ///< What could not be read first: BreakpointPlaces::detail.
+        /// The table callsOf() was asked about last, and its answer: it may be too large to be kept for the
+        /// next question.
+        std::optional<uint32_t> callsTable {};
+        std::shared_ptr<InlinedCalls const> calls {};
 
         /// A question that may do @p budget of each.
         Question(uint64_t budget, std::string lostBefore):
@@ -167,12 +173,27 @@ class DwarfSymbols final: public ISymbolSource
     [[nodiscard]] std::expected<std::map<uint32_t, std::vector<debug::CodeLocation>>, SymbolError>
     placesByLine(FileInTables const& file, std::span<uint32_t const> lines, Question& question);
 
+    /// The code in a function where lines begin, with its copies told apart only if a line would have none
+    /// otherwise.
+    /// @param table The function's line table.
+    /// @param code The code of the lines.
+    /// @return The code that counts: copiesIn().
+    [[nodiscard]] std::vector<CopyCode> beginningsIn(LineIndex const& lines,
+                                                     uint32_t table,
+                                                     std::span<LineCode const> code,
+                                                     Question& question);
+
     /// The inlined calls of the unit that has a line table.
     /// @param table The table.
     /// @return The calls; null if they cannot be told, which @p question notes.
     [[nodiscard]] std::shared_ptr<InlinedCalls const> callsOf(LineIndex const& lines,
                                                               uint32_t table,
                                                               Question& question);
+
+    /// What callsOf() answers, from what is kept or from the entries.
+    [[nodiscard]] std::shared_ptr<InlinedCalls const> readCalls(LineIndex const& lines,
+                                                                uint32_t table,
+                                                                Question& question);
 
     /// Gives the rows of a function: those of the first unit whose rows count (LineIndex), so the same that
     /// places are taken from.

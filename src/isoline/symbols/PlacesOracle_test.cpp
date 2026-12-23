@@ -4,12 +4,15 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
 #include <ranges>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -79,7 +82,8 @@ struct Code
     return result;
 }
 
-/// The places the record gives a line: the lowest address in each function and in each inlined copy.
+/// The places the record gives a line: the lowest address in each function and in each inlined copy, of the
+/// rows that begin a statement, or, in an inlined copy without one, of all.
 using Expected = std::map<std::pair<std::string, uint64_t>, std::set<uint64_t>>;
 
 /// The first instruction from @p where on that opens no block: a branch back to a loop goes behind the
@@ -93,6 +97,49 @@ using Expected = std::map<std::pair<std::string, uint64_t>, std::set<uint64_t>>;
     while (function.get().body[index].opcode == Block || function.get().body[index].opcode == Loop)
         ++index;
     return offsets[index];
+}
+
+/// A row of a table.
+struct Row
+{
+    uint64_t address = 0;
+    uint64_t file = 0;
+    uint64_t line = 0;
+    std::string flags;
+};
+
+/// Where the lines of a function begin.
+/// @param sequence Its rows, with the one that ends them.
+/// @param callAt Gives the entry of the innermost inlined call at an address; 0 for none.
+/// @return A row of each line and copy, with the address of the place.
+[[nodiscard]] std::vector<std::pair<Row, uint64_t>> beginningsIn(
+    std::vector<Row> const& sequence, std::function<uint64_t(uint64_t)> const& callAt)
+{
+    auto mark =
+        std::ranges::find_if(sequence, [](Row const& candidate) { return candidate.flags.contains('p'); });
+    if (mark == sequence.end())
+        mark = sequence.begin() + (sequence.size() > 2 ? 1 : 0);
+    auto rows = std::vector<std::vector<Row>::const_iterator> {};
+    for (auto row = sequence.begin(); row != sequence.end(); ++row)
+        if (!row->flags.contains('e') && row->line != 0)
+            rows.push_back(row);
+    // First the rows that begin a statement; then those of inlined copies, which count if there was none.
+    std::ranges::stable_partition(rows, [](auto const& row) { return row->flags.contains('s'); });
+    auto seen = std::set<std::tuple<uint64_t, uint64_t, uint64_t>> {};
+    auto result = std::vector<std::pair<Row, uint64_t>> {};
+    for (auto begin: rows)
+    {
+        auto const call = callAt(begin->address);
+        if ((call == 0 && !begin->flags.contains('s'))
+            || !seen.emplace(begin->file, begin->line, call).second)
+            continue;
+        // An inlined copy that goes on with the line of another one begins before its first statement.
+        while (call != 0 && begin != sequence.begin() && std::prev(begin)->line == begin->line
+               && std::prev(begin)->file == begin->file && callAt(std::prev(begin)->address) == call)
+            --begin;
+        result.emplace_back(*begin, std::max(begin->address, mark->address));
+    }
+    return result;
 }
 
 /// The places of every line of a record.
@@ -116,13 +163,6 @@ using Expected = std::map<std::pair<std::string, uint64_t>, std::set<uint64_t>>;
         for (auto const& file: arrayIn(table["files"]))
             paths.emplace(numberIn(arrayIn(file)[0]), normalizedPath(*arrayIn(file)[1].asString()));
 
-        struct Row
-        {
-            uint64_t address = 0;
-            uint64_t file = 0;
-            uint64_t line = 0;
-            std::string flags;
-        };
         auto sequence = std::vector<Row> {};
         for (auto const& each: arrayIn(table["rows"]))
         {
@@ -133,22 +173,8 @@ using Expected = std::map<std::pair<std::string, uint64_t>, std::set<uint64_t>>;
                 continue;
             // A sequence is a function; one of two units counts once.
             if (described.insert(sequence.front().address).second)
-            {
-                auto mark = std::ranges::find_if(
-                    sequence, [](Row const& candidate) { return candidate.flags.contains('p'); });
-                if (mark == sequence.end())
-                    mark = sequence.begin() + (sequence.size() > 2 ? 1 : 0);
-                auto seen = std::set<std::pair<std::pair<std::string, uint64_t>, uint64_t>> {};
-                for (auto const& candidate: sequence)
-                {
-                    if (!candidate.flags.contains('s') || candidate.flags.contains('e')
-                        || candidate.line == 0)
-                        continue;
-                    auto const line = std::pair { paths.at(candidate.file), candidate.line };
-                    if (seen.emplace(line, callAt(candidate.address)).second)
-                        expected[line].insert(std::max(candidate.address, mark->address));
-                }
-            }
+                for (auto const& [row, address]: beginningsIn(sequence, callAt))
+                    expected[{ paths.at(row.file), row.line }].insert(address);
             sequence.clear();
         }
     }

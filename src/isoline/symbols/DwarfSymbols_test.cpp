@@ -9,6 +9,8 @@
 #include <format>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <random>
@@ -396,6 +398,45 @@ TEST_CASE("DwarfSymbols.takesNeighbouringCopiesForRunsOfTheirOwn")
     CHECK(made.places(*made.open(), "a.c", 5) == Places { { 0, 5 }, { 0, 10 }, { 0, 15 } });
 }
 
+TEST_CASE("DwarfSymbols.givesAPlaceToACopyWithoutAStatement")
+{
+    // As clang writes put(1); put(2); put(3); for a put() of one line: only the first copy begins a
+    // statement.
+    auto made = MadeUp { { nops(60), nops(20) } };
+    auto program = LineProgram {};
+    program.row(made.at(0, 1), 1, 1, PrologueEnd).row(made.at(0, 5), 1, 5, Statement, 7);
+    program.row(made.at(0, 8), 1, 5, NoStatement, 9).row(made.at(0, 10), 1, 5, NoStatement, 7);
+    program.row(made.at(0, 13), 1, 5, NoStatement, 9).row(made.at(0, 15), 1, 5, NoStatement, 7);
+    // The third goes on behind another line, and so begins a statement; then the function's own code.
+    program.row(made.at(0, 18), 1, 6, Statement).row(made.at(0, 20), 1, 5, Statement, 7);
+    program.row(made.at(0, 25), 1, 5, NoStatement, 7).row(made.at(0, 28), 1, 6, Statement);
+    program.row(made.at(0, 30), 1, 5, NoStatement, 7).end(made.at(0, 62));
+    // A function where the line is in one copy alone, without a statement; so is line 7, but in no copy.
+    program.row(made.at(1, 1), 1, 1, PrologueEnd).row(made.at(1, 5), 1, 5, NoStatement, 7);
+    program.row(made.at(1, 8), 1, 7, NoStatement).end(made.at(1, 22));
+    made.unit({ "a.c" }, program);
+    made.inlined(made.at(0, 5), made.at(0, 10));
+    made.inlined(made.at(0, 10), made.at(0, 15));
+    made.inlined(made.at(0, 15), made.at(0, 25));
+    made.inlined(made.at(1, 5), made.at(1, 8));
+    auto const symbols = made.open();
+    CHECK(made.places(*symbols, "a.c", 5) == Places { { 0, 5 }, { 0, 10 }, { 0, 15 }, { 0, 20 }, { 1, 5 } });
+    CHECK(linesOf(*symbols, "a.c") == std::vector<uint32_t> { 1, 5, 6 });
+}
+
+TEST_CASE("DwarfSymbols.findsALineThatOnlyCopiesWithoutAStatementHave")
+{
+    auto made = MadeUp { { nops(20) } };
+    auto program = LineProgram {};
+    program.row(made.at(0, 1), 1, 1, PrologueEnd).row(made.at(0, 5), 1, 5, NoStatement);
+    program.row(made.at(0, 8), 1, 9, Statement).end(made.at(0, 22));
+    made.unit({ "a.c" }, program);
+    made.inlined(made.at(0, 5), made.at(0, 8));
+    auto const symbols = made.open();
+    CHECK(made.places(*symbols, "a.c", 5) == Places { { 0, 5 } });
+    CHECK(linesOf(*symbols, "a.c") == std::vector<uint32_t> { 1, 5, 9 });
+}
+
 TEST_CASE("DwarfSymbols.countsTheDeadCodeItLooksThrough")
 {
     // `return` and much dead code, a line of which looks for the next stop, for each unit that has the rows.
@@ -507,9 +548,15 @@ TEST_CASE("DwarfSymbols.givesMorePlacesWithoutTheCopiesButNoFewer")
         auto const size = static_cast<uint32_t>(body.size()) + 2;
         auto made = MadeUp { { body } };
         auto program = LineProgram {};
+        auto isMarked = std::map<uint32_t, bool> {}; // Whether the row at a byte begins a statement.
         program.row(made.at(0, 1), 1, 1, PrologueEnd);
         for (auto byte = 2 + below(4); byte < size - 1; byte += 1 + below(5))
-            program.row(made.at(0, byte), 1, below(4), below(4) == 0 ? NoStatement : Statement);
+        {
+            auto const line = below(4);
+            auto const isStatement = below(4) != 0;
+            program.row(made.at(0, byte), 1, line, isStatement ? Statement : NoStatement);
+            isMarked[byte] = isStatement;
+        }
         program.end(made.at(0, size));
         made.unit({ "good.c" }, program);
         for ([[maybe_unused]] auto const call: std::views::iota(0, 3))
@@ -521,13 +568,22 @@ TEST_CASE("DwarfSymbols.givesMorePlacesWithoutTheCopiesButNoFewer")
         }
         made.unitWithTable(made.unit({ "poor.c" }, program));
         auto const symbols = made.open();
-        CHECK(linesOf(*symbols, "good.c") == linesOf(*symbols, "poor.c"));
-        for (auto const line: linesOf(*symbols, "good.c"))
+        // A line may be known by such rows alone.
+        CHECK(std::ranges::includes(linesOf(*symbols, "good.c"), linesOf(*symbols, "poor.c")));
+        for (auto const line: linesOf(*symbols, "poor.c"))
         {
             CAPTURE(line);
             auto const good = made.places(*symbols, "good.c", line);
             auto const poor = made.places(*symbols, "poor.c", line);
-            CHECK(std::ranges::includes(poor, good));
+            // But a copy without a row that begins a statement is not known there. And a `block` that is all
+            // of a copy has the place, while it is inside of it if both belong to one statement.
+            CHECK(std::ranges::all_of(good, [&](auto const& place) {
+                auto const isUnmarked = !std::prev(isMarked.upper_bound(place.second))->second;
+                auto const isBlock = body[place.second - 1] == 0x02;
+                return std::ranges::binary_search(poor, place) || isUnmarked
+                       || (isBlock
+                           && std::ranges::binary_search(poor, std::pair { place.first, place.second + 2 }));
+            }));
             more += poor.size() > good.size() ? 1 : 0;
         }
     }
@@ -884,13 +940,15 @@ TEST_CASE("DwarfSymbols.readsOnlyTheUnitsConcerned")
     auto const headersRead = bytesRead(*symbols, SectionId::Line);
     CHECK(rootsRead < opened + 200);
 
-    // A line of one unit takes its rows alone, and no entry.
+    // A line of one unit takes its rows alone, and its entries once, as the line has several rows.
     CHECK(placesOf(*symbols, "linked.cpp", 28).has_value());
-    CHECK(bytesRead(*symbols, SectionId::Info) == rootsRead);
+    auto const entriesRead = bytesRead(*symbols, SectionId::Info);
+    CHECK(entriesRead > rootsRead);
     auto const oneRead = bytesRead(*symbols, SectionId::Line) - headersRead;
     CHECK(oneRead > 0);
     CHECK(placesOf(*symbols, "linked.cpp", 30).has_value());
     CHECK(bytesRead(*symbols, SectionId::Line) == headersRead + oneRead);
+    CHECK(bytesRead(*symbols, SectionId::Info) == entriesRead);
     CHECK(placesOf(*symbols, "linked.hpp", 19).has_value());
     CHECK(bytesRead(*symbols, SectionId::Line) > headersRead + oneRead);
 }

@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
 #include <utility>
 #include <vector>
@@ -34,42 +35,91 @@ namespace
 
 } // namespace
 
-std::vector<StatementCode> statementsIn(FunctionLines const& lines,
-                                        std::span<SourceFiles::Use const> files,
-                                        std::function<bool(uint32_t)> const& isWanted)
+std::vector<LineCode> codeIn(FunctionLines const& lines,
+                             std::span<SourceFiles::Use const> files,
+                             std::function<bool(uint32_t)> const& isWanted)
 {
-    auto code = std::vector<StatementCode> {};
-    // The row of the statement that goes on, and the first of its run; null if none of a line wanted does.
-    auto const* statement = static_cast<SourceRow const*>(nullptr);
+    auto code = std::vector<LineCode> {};
+    // The first row of the run, and the row of the statement that goes on; null if none does.
     auto const* run = static_cast<SourceRow const*>(nullptr);
+    auto const* statement = static_cast<SourceRow const*>(nullptr);
     for (auto const index: std::views::iota(std::size_t { 0 }, lines.rows.size()))
     {
         auto const& row = lines.rows[index];
         if (row.line == 0)
             continue;
-        auto const goesOn =
-            statement != nullptr && statement->line == row.line && statement->file == row.file;
-        if (!goesOn)
+        if (run == nullptr || run->line != row.line || run->file != row.file)
+        {
             statement = nullptr;
-        if (holds(row.flags, dwarf::LineFlags::IsStatement)
-            && (goesOn
-                || (std::ranges::binary_search(files, row.file, {}, &SourceFiles::Use::number)
-                    && isWanted(row.line))))
+            run = std::ranges::binary_search(files, row.file, {}, &SourceFiles::Use::number)
+                          && isWanted(row.line)
+                      ? &row
+                      : nullptr;
+        }
+        if (run == nullptr)
+            continue;
+        auto mark = statement != nullptr ? RowMark::Continues : RowMark::None;
+        if (holds(row.flags, dwarf::LineFlags::IsStatement))
         {
             statement = &row;
-            if (!goesOn)
-                run = &row;
+            mark = RowMark::Begins;
         }
-        if (statement == nullptr)
-            continue;
         auto const end = index + 1 < lines.rows.size() ? lines.rows[index + 1].offset : lines.body.end;
-        code.push_back(StatementCode { .line = row.line,
-                                       .statement = statement->offset,
-                                       .run = run->offset,
-                                       .column = statement->column,
-                                       .range = { .begin = row.offset, .end = end } });
+        code.push_back(LineCode { .line = row.line,
+                                  .statement = (statement != nullptr ? statement : run)->offset,
+                                  .run = run->offset,
+                                  .column = row.column,
+                                  .mark = mark,
+                                  .range = { .begin = row.offset, .end = end } });
     }
     return code;
+}
+
+bool needsCalls(std::span<LineCode const> code)
+{
+    // The first statement of each line.
+    auto statements = std::map<uint32_t, uint32_t> {};
+    return std::ranges::any_of(code, [&statements](LineCode const& each) {
+        return each.mark != RowMark::Begins
+               || statements.try_emplace(each.line, each.statement).first->second != each.statement;
+    });
+}
+
+std::vector<CopyCode> copiesIn(std::span<LineCode const> code, InlinedCalls const* calls)
+{
+    auto copies = std::vector<CopyCode> {};
+    copies.reserve(code.size());
+    if (calls == nullptr)
+    {
+        for (auto const& each: code)
+            if (each.mark != RowMark::None)
+                copies.push_back({ .code = each, .copy = each.statement });
+        return copies;
+    }
+    auto marked = std::set<std::pair<uint32_t, uint32_t>> {};
+    for (auto const& each: code)
+        if (each.mark == RowMark::Begins)
+            marked.emplace(each.line, calls->at(each.range.begin));
+    auto seen = std::set<std::pair<uint32_t, uint32_t>> {};
+    for (auto const& each: code)
+    {
+        auto const own = calls->at(each.range.begin);
+        auto const isMarked = marked.contains({ each.line, own });
+        if (own == InlinedCalls::None || isMarked)
+        {
+            if (each.mark == RowMark::None)
+                continue;
+            // The function's own code without a statement goes on with the one before it.
+            copies.push_back({ .code = each, .copy = isMarked ? own : calls->at(each.statement) });
+        }
+        else
+            copies.push_back({ .code = each, .copy = own });
+        if (own != InlinedCalls::None)
+            copies.back().code.mark = seen.emplace(each.line, own).second || each.mark == RowMark::Begins
+                                          ? RowMark::Begins
+                                          : RowMark::Continues;
+    }
+    return copies;
 }
 
 LiveCode::LiveCode(FunctionLines const& lines, debug::CodeMap const& map, uint64_t& stepBudget) noexcept:
@@ -77,7 +127,7 @@ LiveCode::LiveCode(FunctionLines const& lines, debug::CodeMap const& map, uint64
 {
 }
 
-bool LiveCode::has(StatementCode const& code)
+bool LiveCode::has(LineCode const& code)
 {
     if (code.range.begin < _setUpEnd)
         return stopFrom(_setUpEnd).has_value();
@@ -105,8 +155,7 @@ std::optional<uint32_t> LiveCode::stopFrom(uint32_t offset)
 }
 
 std::optional<std::vector<LinePlace>> placesOf(FunctionLines const& lines,
-                                               std::span<StatementCode const> code,
-                                               InlinedCalls const* calls,
+                                               std::span<CopyCode const> code,
                                                debug::CodeMap const& map,
                                                uint64_t& stepBudget)
 {
@@ -117,9 +166,8 @@ std::optional<std::vector<LinePlace>> placesOf(FunctionLines const& lines,
     toCover.reserve(code.size());
     auto run = uint32_t { 0 };
     auto runBegin = std::optional<uint32_t> {};
-    for (auto const& each: code)
+    for (auto const& [each, copy]: code)
     {
-        auto const copy = calls != nullptr ? calls->at(each.statement) : each.statement;
         auto const [key, isNew] =
             keys.try_emplace(std::pair { each.line, copy }, static_cast<uint32_t>(linesOfKeys.size()));
         if (isNew)
@@ -128,12 +176,12 @@ std::optional<std::vector<LinePlace>> placesOf(FunctionLines const& lines,
         if (runBegin.has_value() && (*runBegin != each.run || toCover.back().key != key->second))
             ++run;
         runBegin = each.run;
-        toCover.push_back(CodeToCover {
-            .range = each.range,
-            .key = key->second,
-            .run = run,
-            .column = each.column,
-            .part = each.range.begin == each.statement ? StatementPart::Begins : StatementPart::Continues });
+        toCover.push_back(CodeToCover { .range = each.range,
+                                        .key = key->second,
+                                        .run = run,
+                                        .column = each.column,
+                                        .part = each.mark == RowMark::Begins ? StatementPart::Begins
+                                                                             : StatementPart::Continues });
     }
     return placesOnEveryWay(map.codeOf(lines.function).value().get(), toCover, setUpEndOf(lines), stepBudget)
         .transform([&linesOfKeys](std::vector<CoveringPlace> const& covering) {
