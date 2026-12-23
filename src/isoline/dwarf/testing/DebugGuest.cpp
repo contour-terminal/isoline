@@ -77,7 +77,8 @@ Sections sectionsOf(std::string_view module)
         auto const name = required(content.readBytes(required(content.readUleb())));
         auto const section =
             sectionOf(std::string_view { reinterpret_cast<char const*>(name.data()), name.size() });
-        if (section.has_value())
+        // Of two with one name the first counts, as Sections says.
+        if (section.has_value() && sections[*section].empty())
             sections[*section] = required(content.readBytes(content.remaining()));
     }
     return sections;
