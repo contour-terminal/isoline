@@ -9,6 +9,7 @@
 #include <format>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -80,13 +81,26 @@ struct NameRow
     std::string_view format; ///< Its text, with a place for each operand.
 };
 
-/// Every operator the records have, but for literals.
+/// Every operator the records have, but for literals and DW_OP_convert.
 constexpr auto Names = std::to_array<NameRow>({
     { .op = Op::Addr, .format = "DW_OP_addr {:#x}" },
     { .op = Op::Deref, .format = "DW_OP_deref" },
+    { .op = Op::Constu, .format = "DW_OP_constu {:#x}" },
     { .op = Op::Consts, .format = "DW_OP_consts {:+}" },
+    { .op = Op::Dup, .format = "DW_OP_dup" },
+    { .op = Op::And, .format = "DW_OP_and" },
+    { .op = Op::Div, .format = "DW_OP_div" },
+    { .op = Op::Mod, .format = "DW_OP_mod" },
     { .op = Op::Mul, .format = "DW_OP_mul" },
+    { .op = Op::Not, .format = "DW_OP_not" },
+    { .op = Op::Or, .format = "DW_OP_or" },
+    { .op = Op::Plus, .format = "DW_OP_plus" },
     { .op = Op::PlusUconst, .format = "DW_OP_plus_uconst {:#x}" },
+    { .op = Op::Shl, .format = "DW_OP_shl" },
+    { .op = Op::Shr, .format = "DW_OP_shr" },
+    { .op = Op::Shra, .format = "DW_OP_shra" },
+    { .op = Op::Gt, .format = "DW_OP_gt" },
+    { .op = Op::Lt, .format = "DW_OP_lt" },
     { .op = Op::Fbreg, .format = "DW_OP_fbreg {:+}" },
     { .op = Op::Piece, .format = "DW_OP_piece {:#x}" },
     { .op = Op::StackValue, .format = "DW_OP_stack_value" },
@@ -95,8 +109,14 @@ constexpr auto Names = std::to_array<NameRow>({
 });
 
 /// The text llvm-dwarfdump has for @p next.
-[[nodiscard]] std::string textOf(detail::Operator const& next)
+[[nodiscard]] std::string textOf(detail::Operator const& next, Unit const& unit)
 {
+    if (next.op == Op::Convert)
+    {
+        auto const type = unit.entryAt(unit.offset() + next.operands[0]).value();
+        auto const name = type.attribute(At::Name).value().value().asString().value();
+        return std::format("DW_OP_convert ({:#010x}) \"{}\"", type.offset(), name);
+    }
     if (next.op >= Op::Lit0 && next.op <= Op::Lit31)
         return std::format("DW_OP_lit{}", std::to_underlying(next.op) - std::to_underlying(Op::Lit0));
     auto const row = std::ranges::find(Names, next.op, &NameRow::op);
@@ -120,7 +140,7 @@ constexpr auto Names = std::to_array<NameRow>({
     {
         auto const next = detail::readOperator(reader, unit.addressSize());
         REQUIRE(next.has_value());
-        text += (text.empty() ? "" : ", ") + textOf(*next);
+        text += (text.empty() ? "" : ", ") + textOf(*next, unit);
     }
     return text;
 }
@@ -205,6 +225,14 @@ void checkPlaces(Location const& location, std::string_view text)
     CHECK(text.empty());
 }
 
+/// Whether nothing is computed in the expression @p text whose result depends on the width or the sign.
+[[nodiscard]] bool isReadAlone(std::string_view text)
+{
+    constexpr auto Dependent =
+        std::array<std::string_view, 6> { "_shr,", "_shra,", "_div,", "_mod,", "_gt,", "_lt," };
+    return std::ranges::none_of(Dependent, [&](std::string_view each) { return text.contains(each); });
+}
+
 /// Compares the expression that holds at @p pc with the one of a record, as bytes and as text, and evaluates
 /// it.
 void checkExpression(Attribute const& location,
@@ -230,6 +258,13 @@ void checkExpression(Attribute const& location,
         CHECK(found == Location { { Piece { .where = Unavailable { ErrorCode::BadOffset } } } });
     else
     {
+        // What is computed may depend on what is not told; DwarfOracle.computedVariables says when it may.
+        if (found == Location { { Piece { .where = Unavailable { ErrorCode::BadForm } } } })
+        {
+            CHECK(read.contains(", DW_OP_stack_value"));
+            CHECK(!isReadAlone(read));
+            return;
+        }
         CHECK(isUnderstood(found));
         if (text.has_value())
             checkPlaces(found, *text);
@@ -350,6 +385,160 @@ TEST_CASE("DwarfOracle.locations", "[dwarf]")
         }
     });
     CHECK(compared > 1000);
+}
+
+namespace
+{
+
+/// A paused function with one argument, in local 0.
+class ArgumentTarget final: public ITarget
+{
+  public:
+    ArgumentTarget(uint64_t argument, uint8_t size): _bits { .size = size }
+    {
+        for (auto const index: std::views::iota(uint8_t { 0 }, size))
+            _bits.bytes[index] = static_cast<std::byte>(argument >> (8U * index));
+    }
+
+    [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t /*address*/,
+                                                            std::span<std::byte> /*into*/) override
+    {
+        return std::unexpected { ReadError::OutsideMemory };
+    }
+
+    [[nodiscard]] std::optional<WasmBits> readWasm(WasmSpace space, uint32_t index) override
+    {
+        return space == WasmSpace::Local && index == 0 ? std::optional { _bits } : std::nullopt;
+    }
+
+  private:
+    WasmBits _bits;
+};
+
+/// What computed.c states about one of its functions.
+struct Statement
+{
+    std::string argument; ///< The value of its argument.
+    std::string value;    ///< That of its variable.
+    bool isKnown = false; ///< Whether a debugger must know the latter.
+};
+
+/// Reads the comments of computed.c, by function.
+[[nodiscard]] std::map<std::string, Statement> readStatements()
+{
+    auto const source = readGuestFile("computed.c");
+    auto statements = std::map<std::string, Statement> {};
+    auto* statement = static_cast<Statement*>(nullptr);
+    for (auto const part: source | std::views::split('\n'))
+    {
+        auto const line = std::string_view { part };
+        auto const behind = [&](std::string_view mark) -> std::optional<std::string> {
+            auto const found = line.find(mark);
+            return found != std::string_view::npos
+                       ? std::optional { std::string { line.substr(found + mark.size()) } }
+                       : std::nullopt;
+        };
+        if (behind("__attribute__((noinline))").has_value())
+        {
+            auto const upToName = line.substr(0, line.rfind('('));
+            statement = &statements[std::string { upToName.substr(upToName.rfind(' ') + 1) }];
+        }
+        else if (auto const argument = behind("// shows: argument = "); argument.has_value())
+            statement->argument = *argument;
+        else if (auto const stated = behind("show: value = "); stated.has_value())
+            statement->value = *stated;
+        else if (auto const known = behind("// shows: value = "); known.has_value())
+        {
+            statement->value = *known;
+            statement->isKnown = true;
+        }
+    }
+    return statements;
+}
+
+/// The number that @p text states, as 64 bits.
+[[nodiscard]] uint64_t statedNumber(std::string const& text)
+{
+    if (text == "true" || text == "false")
+        return text == "true" ? 1 : 0;
+    return text.starts_with('-') ? static_cast<uint64_t>(std::stoll(text)) : std::stoull(text);
+}
+
+/// The size of the type of @p variable, through names and qualifiers.
+[[nodiscard]] uint8_t sizeOf(Entry const& variable)
+{
+    auto type = variable;
+    while (true)
+    {
+        auto const size = type.attribute(At::ByteSize);
+        REQUIRE(size.has_value());
+        if (size->has_value())
+            return static_cast<uint8_t>((*size)->asUnsigned().value());
+        auto const next = type.attribute(At::Type);
+        REQUIRE(next.has_value());
+        REQUIRE(next->has_value());
+        type = (*next)->asReference().value();
+    }
+}
+
+} // namespace
+
+TEST_CASE("DwarfOracle.computedVariables", "[dwarf]")
+{
+    // Variables that exist as expressions only: each has the value its source states, or none.
+    auto const statements = readStatements();
+    REQUIRE(statements.size() == 20);
+    for (auto const* const name: { "computed-o2-v4", "computed-o2-v5" })
+    {
+        auto const module = readGuestFile(std::string { name } + ".wasm");
+        auto const info = DebugInfo::of(sectionsOf(module));
+        REQUIRE(info.has_value());
+        auto seen = std::size_t { 0 };
+        auto entry = info->units().front().root().value().firstChild();
+        while (entry.has_value() && entry->has_value())
+        {
+            auto const function = **entry;
+            entry = function.nextSibling();
+            auto const functionName = function.attribute(At::Name).value();
+            if (function.tag() != Tag::Subprogram || !functionName.has_value())
+                continue;
+            auto const statement = statements.find(std::string { functionName->asString().value() });
+            if (statement == statements.end())
+                continue;
+            auto const& [argument, stated, isKnown] = statement->second;
+            INFO(name << ", " << statement->first);
+            auto const parameter = function.firstChild().value();
+            REQUIRE(parameter.has_value());
+            REQUIRE(parameter->tag() == Tag::FormalParameter);
+            auto const variable = parameter->nextSibling().value();
+            REQUIRE(variable.has_value());
+            REQUIRE(variable->tag() == Tag::Variable);
+
+            auto const location = variable->attribute(At::Location).value();
+            REQUIRE(location.has_value());
+            auto const expression = expressionAt(*location, rangesOf(function).value().front().begin).value();
+            REQUIRE(expression.has_value());
+            auto target = ArgumentTarget { statedNumber(argument), sizeOf(*parameter) };
+            auto const& unit = function.unit();
+            auto const size = sizeOf(*variable);
+            auto const found =
+                evaluate(*expression, unit, std::nullopt, target, unit.limits(), {}, VariableSize { size });
+            ++seen;
+            REQUIRE(found.pieces.size() == 1);
+            auto const* const constant = std::get_if<Constant>(&found.pieces.front().where);
+            if (constant == nullptr)
+            {
+                CHECK(std::holds_alternative<Unavailable>(found.pieces.front().where));
+                CHECK(!isKnown);
+                continue;
+            }
+            CHECK(constant->size >= size);
+            for (auto const index: std::views::iota(uint8_t { 0 }, size))
+                CHECK(constant->bytes[index] == static_cast<std::byte>(statedNumber(stated) >> (8U * index)));
+        }
+        CHECK(entry.has_value());
+        CHECK(seen == statements.size());
+    }
 }
 
 TEST_CASE("DwarfOracle.frameBases", "[dwarf]")
