@@ -324,6 +324,10 @@ TEST_CASE("DwarfUnits.unsupportedOnesLeaveTheOthers", "[dwarf]")
         {
             CHECK(errorOf(unit.root()) == unit.problem());
             CHECK(errorOf(info.entryAt(unit.endOffset() - 1)) == unit.problem());
+            CHECK(errorOf(unit.addressAt(0)) == unit.problem());
+            CHECK(errorOf(unit.stringAt(0)) == unit.problem());
+            CHECK(errorOf(unit.rangeListAt(0)) == unit.problem());
+            CHECK(errorOf(unit.locationListAt(0)) == unit.problem());
             refused.push_back(*unit.problem());
         }
     CHECK(refused == expected);
@@ -536,6 +540,22 @@ TEST_CASE("DwarfEntries.childrenAndSiblings", "[dwarf]")
     CHECK(nameOf(info.entryAt((*empty)->offset())->nextSibling()) == "inner");
 }
 
+TEST_CASE("DwarfEntries.aRootHasNoSibling", "[dwarf]")
+{
+    // The unit ends with its only entry: no zero follows that would end a list.
+    auto builder = SectionBuilder {};
+    declareCommon(builder);
+    builder.unit();
+    auto const type = builder.entry(TypeRow, Bytes {}.string("int").u8(4));
+    auto const info = open(builder);
+    auto const root = info.units()[0].root();
+    REQUIRE(root.has_value());
+    CHECK(root->nextSibling().transform([](auto const& entry) { return entry.has_value(); }) == false);
+    // Found by its offset, it is the same entry.
+    CHECK(info.entryAt(type)->nextSibling().transform([](auto const& entry) { return entry.has_value(); })
+          == false);
+}
+
 TEST_CASE("DwarfEntries.placesWithoutAnEntry", "[dwarf]")
 {
     auto builder = SectionBuilder {};
@@ -699,6 +719,81 @@ TEST_CASE("DwarfAbbreviations.inAnyOrder", "[dwarf]")
           == Error { .code = ErrorCode::BadAbbreviation, .section = SectionId::Info, .offset = missing });
 }
 
+TEST_CASE("DwarfAbbreviations.repeatedOnes", "[dwarf]")
+{
+    // From the last number down to 1, with one number three times: the first of the three counts.
+    constexpr auto Count = 500U;
+    constexpr auto Repeated = 250U;
+    auto builder = SectionBuilder {};
+    for (auto const code: std::views::iota(1U, Count + 1) | std::views::reverse)
+    {
+        builder.abbreviation(code, Tag { static_cast<uint16_t>(code) }, HasChildren::No);
+        if (code == Repeated)
+        {
+            builder.abbreviation(Repeated, Tag { 0x1001 }, HasChildren::No);
+            builder.abbreviation(1, Tag { 0x1002 }, HasChildren::No);
+        }
+        if (code == Repeated / 2)
+            builder.abbreviation(Repeated, Tag { 0x1003 }, HasChildren::No);
+    }
+    for (auto const code: { Repeated, 1U, Count })
+    {
+        builder.unit({ .abbreviations = 0 });
+        builder.entry(code);
+    }
+    auto const info = open(builder);
+    CHECK(info.units()[0].root().transform(&Entry::tag) == Tag { Repeated });
+    CHECK(info.units()[1].root().transform(&Entry::tag) == Tag { 0x1002 });
+    CHECK(info.units()[2].root().transform(&Entry::tag) == Tag { Count });
+
+    // What does not count takes no memory.
+    auto const keptOf = [](int count) {
+        auto same = SectionBuilder {};
+        for ([[maybe_unused]] auto const row: std::views::iota(0, count))
+            same.abbreviation(1, Tag::CompileUnit, HasChildren::No);
+        same.unit({ .abbreviations = 0 });
+        same.entry(1);
+        auto const opened = open(same);
+        CHECK(opened.units()[0].root().has_value());
+        return opened.keptBytes();
+    };
+    CHECK(keptOf(5000) == keptOf(1));
+}
+
+TEST_CASE("DwarfAbbreviations.aTableEndsAtItsZero", "[dwarf]")
+{
+    // The table behind it is named only by a unit that is not supported, and so ends no other.
+    auto builder = SectionBuilder {};
+    auto const first = builder.abbreviationTable();
+    builder.abbreviation(1, Tag::CompileUnit, HasChildren::Yes);
+    auto const second = builder.abbreviationTable();
+    builder.abbreviation(2, Tag::BaseType, HasChildren::No);
+    builder.unit({ .abbreviations = first });
+    builder.entry(1);
+    auto const child = builder.entry(2);
+    builder.unit({ .type = UnitType::SplitCompile, .abbreviations = second });
+    auto const info = open(builder);
+    auto const root = info.units()[0].root();
+    REQUIRE(root.has_value());
+    CHECK(errorOf(root->firstChild())
+          == Error { .code = ErrorCode::BadAbbreviation, .section = SectionId::Info, .offset = child });
+}
+
+TEST_CASE("DwarfAbbreviations.unsupportedUnitsCutNoTable", "[dwarf]")
+{
+    // Each names a place within the table of the first unit, whose later rows stay readable.
+    auto builder = SectionBuilder {};
+    declareCommon(builder);
+    builder.unit({ .abbreviations = 0 });
+    builder.entry(CompileRow, Bytes {}.string("a.c"));
+    builder.entry(TypeRow, Bytes {}.string("int").u8(4));
+    builder.endChildren();
+    builder.unit({ .version = 3, .abbreviations = 7 });
+    builder.unit({ .type = UnitType::SplitCompile, .abbreviations = 7 });
+    builder.unit({ .version = 4, .addressSize = 2, .abbreviations = 8 });
+    CHECK(visitAll(open(builder)) == std::pair<std::size_t, std::size_t> { 2, 2 });
+}
+
 TEST_CASE("DwarfAbbreviations.damagedOnes", "[dwarf]")
 {
     struct Row
@@ -825,12 +920,12 @@ TEST_CASE("DwarfAbbreviations.attributesUpToALimit", "[dwarf]")
         builder.entry(1);
         return builder;
     };
-    auto fits = withAttributes(512);
+    auto fits = withAttributes(256);
     CHECK(open(fits).units()[0].root().has_value());
-    auto tooMany = withAttributes(513);
+    auto tooMany = withAttributes(257);
     CHECK(
         errorOf(open(tooMany).units()[0].root())
-        == Error { .code = ErrorCode::LimitReached, .section = SectionId::Abbrev, .offset = 3 + (512 * 2) });
+        == Error { .code = ErrorCode::LimitReached, .section = SectionId::Abbrev, .offset = 3 + (256 * 2) });
 }
 
 TEST_CASE("DwarfAbbreviations.sizesBeyondTheirRowAreWalked", "[dwarf]")
@@ -985,6 +1080,8 @@ TEST_CASE("DwarfAttributes.numbers", "[dwarf]")
         { Form::Data4, Bytes {}.u32(0xffff'fffe), 0xffff'fffe, -2 },
         { Form::Data8, Bytes {}.u64(0x8000'0000'0000'0000), 0x8000'0000'0000'0000, Least },
         { Form::Sdata, Bytes {}.sleb(-5), std::nullopt, -5 },
+        { Form::Sdata, Bytes {}.sleb(-1), std::nullopt, -1 },
+        { Form::Sdata, Bytes {}.sleb(0), 0, 0 },
         { Form::Sdata, Bytes {}.sleb(500), 500, 500 },
         { Form::Udata, Bytes {}.uleb(0x7fff'ffff'ffff'ffff), 0x7fff'ffff'ffff'ffff, 0x7fff'ffff'ffff'ffff },
         { Form::Udata, Bytes {}.uleb(0x8000'0000'0000'0000), 0x8000'0000'0000'0000, std::nullopt },
@@ -1017,6 +1114,19 @@ TEST_CASE("DwarfAttributes.numbers", "[dwarf]")
     CHECK(rootAttribute(info, At::DeclLine).asUnsigned() == 1000U);
     CHECK(rootAttribute(info, At::DeclFile).asSigned() == -3);
     CHECK(rootAttribute(info, At::DeclFile).asUnsigned() == failed(ErrorCode::BadForm, SectionId::Info, 13));
+}
+
+TEST_CASE("DwarfAttributes.flags", "[dwarf]")
+{
+    // Every number but 0 sets a flag.
+    for (auto const& [byte, isSet]:
+         { std::pair { 0, false }, std::pair { 1, true }, std::pair { 2, true }, std::pair { 0xff, true } })
+    {
+        CAPTURE(byte);
+        auto builder = withValue(Form::Flag, Bytes {}.u8(static_cast<uint8_t>(byte)));
+        auto const info = open(builder);
+        CHECK(rootAttribute(info, At::Name).asFlag() == isSet);
+    }
 }
 
 TEST_CASE("DwarfAttributes.blocksAndExpressions", "[dwarf]")
@@ -1222,6 +1332,11 @@ TEST_CASE("DwarfIndexes.baseBehindTheirFirstUse", "[dwarf]")
     auto const info = open(builder);
     CHECK(rootAttribute(info, At::Producer).asString() == "clang");
     CHECK(rootAttribute(info, At::Name).asString() == "a.cpp");
+    // The root is read for its bases once, whatever is looked up after that.
+    auto const counted = info.counters()[SectionId::Info];
+    CHECK(info.units()[0].stringAt(0) == "clang");
+    CHECK(info.units()[0].stringAt(1) == "a.cpp");
+    CHECK(info.counters()[SectionId::Info] == counted);
     // Past the unit's own table.
     CHECK(rootAttribute(info, At::LinkageName).asString()
           == failed(ErrorCode::BadOffset, SectionId::StrOffsets, base));

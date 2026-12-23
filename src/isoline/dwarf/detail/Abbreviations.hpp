@@ -36,9 +36,11 @@ class AbbreviationTable
   public:
     /// The table that lies from @p begin to at most @p end.
     /// @param begin Where it begins.
-    /// @param end Where the next table that some unit names begins. No table reads into another, so all of
-    /// them
-    ///            together read the section once, however many units a file claims to have.
+    /// @param end Where the next table begins that a supported unit names. No table reads into another, so
+    /// all
+    ///            of them together read the section once, however many units a file claims to have. The
+    ///            price: a unit whose header names a place inside this table ends it there, and entries of
+    ///            other units that need a later row give BadAbbreviation. No compiler writes such a header.
     AbbreviationTable(uint32_t begin, uint32_t end) noexcept: _begin { begin }, _end { end } {}
 
     /// Where the table begins.

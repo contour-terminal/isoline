@@ -229,6 +229,8 @@ void Unit::readBases() const
 
 Expected<uint64_t> Unit::indexed(detail::IndexTable const& table, uint64_t index) const
 {
+    if (_header.problem.has_value())
+        return std::unexpected { *_header.problem };
     if (_context->sections[table.section].empty())
         return lookupFailure(ErrorCode::NoSection, table.section, 0);
     readBases();

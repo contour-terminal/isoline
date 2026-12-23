@@ -14,7 +14,7 @@ struct Limits
     uint16_t entryDepth = 512;
     /// Attributes of one abbreviation. An attribute may take no byte in its entry, so without this bound
     /// entries of one byte could each cost a walk over a whole section.
-    uint16_t entryAttributes = 512;
+    uint16_t entryAttributes = 256;
     /// Units of .debug_info: each takes memory from the start.
     uint32_t units = 1U << 18U;
     /// Bytes of one string.

@@ -84,7 +84,7 @@ class Unit
     /// Why the unit's entries cannot be read, as its header tells: UnsupportedVersion, UnsupportedUnit (split
     /// and type units, the 64-bit format, addresses of another size than 4 and 8), Truncated for a header
     /// that does not fit its unit, or BadOffset for abbreviations outside their section.
-    /// @return The failure root() and entryAt() give; nothing if there is none.
+    /// @return The failure that root(), entryAt() and the look-ups by number give; nothing if there is none.
     [[nodiscard]] std::optional<Error> const& problem() const noexcept { return _header.problem; }
 
     /// The unit's own entry, above all others.
