@@ -56,12 +56,14 @@ struct EngineState
 /// Engine options (engine.h): what an api::EngineChoiceRequest is made of, and the C layer's own.
 struct isoline_engine_options_t
 {
-    isoline_execution_engine_t engine = ISOLINE_EXECUTION_ENGINE_DEFAULT; ///< The engine asked for.
+    std::optional<isoline::runtime::ExecutionEngine> engine {}; ///< The engine asked for; none: the default.
     isoline::runtime::ExecutionMode mode = isoline::runtime::ExecutionMode::Production; ///< Its mode.
     isoline::FeatureSet features = isoline::FeatureSet::wasm3();                        ///< Its proposals.
-    isoline_cpu_feature_choice_t cpuChoice = ISOLINE_CPU_FEATURES_HOST_PROBE; ///< Whose CPU features.
-    isoline::compiler::machine::CpuFeatures explicitCpuFeatures {};           ///< Those given, for EXPLICIT.
-    isoline::c::detail::LimitValues limits {};                                ///< The limits of its stores.
+    /// Whose CPU features: the choice's row, as its setter found it.
+    isoline::c::detail::CpuFeatureChoiceRow cpuChoice =
+        isoline::c::detail::CpuFeatureChoiceRows[ISOLINE_CPU_FEATURES_HOST_PROBE];
+    isoline::compiler::machine::CpuFeatures explicitCpuFeatures {};       ///< Those given, for EXPLICIT.
+    isoline::c::detail::LimitValues limits {};                            ///< The limits of its stores.
     uint64_t maxModuleBytes = isoline::api::LoadLimits {}.maxModuleBytes; ///< The largest module it loads.
     /// The key its engine seals serialized modules with (isoline_engine_options_set_cache_key()); none: the
     /// engine draws one.

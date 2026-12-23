@@ -21,6 +21,8 @@ signature you learn at run time, and for references.
 - [Threads](threads.md): run guests on several threads.
 - [Determinism](determinism.md): the same results on every engine and host.
 
+A C program embeds Isoline through the standard `wasm.h` and `isoline.h`: [Embedding from C](../embedding-c.md).
+
 !!! note "The shorter examples"
 
     After [Your first embedding](../getting-started/first-embed.md), the examples use `website::load`,

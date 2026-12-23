@@ -99,6 +99,7 @@ nav:
       - Memory: embedding/memory.md
       - Threads: embedding/threads.md
       - Determinism: embedding/determinism.md
+  - Embedding (C): embedding-c.md
   - Components and WASI:
       - Hosting components: components.md
       - WASI and its permissions: wasi/permissions.md
