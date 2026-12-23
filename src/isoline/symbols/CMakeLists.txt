@@ -34,6 +34,12 @@ target_sources(isoline_symbols
         detail/Entries.hpp
         detail/Formatter.cpp
         detail/Formatter.hpp
+        detail/ExpressionOperators.hpp
+        detail/ExpressionParser.cpp
+        detail/ExpressionParser.hpp
+        detail/ExpressionTokens.cpp
+        detail/ExpressionTokens.hpp
+        detail/ExpressionTree.hpp
         detail/FunctionIndex.cpp
         detail/FunctionIndex.hpp
         detail/FunctionSearch.cpp
@@ -90,6 +96,7 @@ target_sources(isoline_symbols
         detail/Wide.hpp
         DwarfSymbols.cpp
         FormatterRules.cpp
+        Expression.cpp
         PausedGuestStack.cpp
         PausedProgram.cpp
         StepDriver.cpp
@@ -99,6 +106,7 @@ target_sources(isoline_symbols
         FILES
             DwarfSymbols.hpp
             FormatterRules.hpp
+            Expression.hpp
             PausedGuestStack.hpp
             PausedProgram.hpp
             StepDriver.hpp
