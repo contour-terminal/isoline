@@ -121,7 +121,8 @@ class Names
     /// @param user A type of the unit that is made with the wanted one, as a container is with its nodes.
     /// Names
     ///             are not unique: a type within a function is a template's argument by its bare name. So the
-    ///             template arguments of both must be the same types, and not just types of one name.
+    ///             template arguments of both, and what the wanted one has as members, must be the same
+    ///             types, and not just types of one name.
     /// @return The type of that name that is not just declared; nothing if there is none, or if it cannot be
     ///         told which of several is meant.
     [[nodiscard]] std::optional<dwarf::Entry> typeNamed(dwarf::Unit const& unit,
@@ -157,9 +158,16 @@ class Names
     /// The types that the template arguments of a type are made of, by their names.
     using ArgumentTypes = std::map<std::string, std::set<uint64_t>, std::less<>>;
 
+    /// What of a type argumentTypesOf() begins with.
+    enum class Beginning : uint8_t
+    {
+        Arguments,           ///< Its template arguments.
+        ArgumentsAndMembers, ///< Its members, too: a compiler may leave out the arguments' own arguments.
+    };
+
     /// Goes through the template arguments of a type, theirs and so on.
     /// @return The types; nothing if there are too many.
-    [[nodiscard]] std::optional<ArgumentTypes> argumentTypesOf(dwarf::Entry const& type);
+    [[nodiscard]] std::optional<ArgumentTypes> argumentTypesOf(dwarf::Entry const& type, Beginning beginning);
 
     /// Finds places by a key, or looks for them and keeps them.
     [[nodiscard]] std::vector<uint32_t> foundBy(

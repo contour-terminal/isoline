@@ -438,6 +438,7 @@ TEST_CASE("Names.types of one name", "[symbols]")
     auto const ofPointer =
         instance("Ways<Local const*, void (Local), Packed<Local>>", { pointer, function, packed });
     auto const both = instance("Map<Local, Local>", { first, second });
+    instance("Entry<Local, Local>", { second, first });
     // C gives a structure and its typedef one name.
     auto const plain = made.add(Tag::StructureType, { named("Plain"), number(At::ByteSize, 4) });
     made.add(Tag::Typedef, { named("Plain"), ofType(plain) });
@@ -455,10 +456,56 @@ TEST_CASE("Names.types of one name", "[symbols]")
     CHECK_FALSE(nodeFor(lists[2]).has_value());
     // Which of the two is meant cannot be told.
     CHECK_FALSE(nodeFor(both).has_value());
+    // The only one there is may have them the other way round.
+    CHECK_FALSE(nodeFor(both, "Entry<Local, Local>").has_value());
     CHECK_FALSE(nodeFor(user).has_value());
     CHECK_FALSE(names.typeNamed(unit, "Local").has_value());
     CHECK(nodeFor(user, "Plain").has_value());
     CHECK(nodeFor(user, "Packed<Local>") == packed);
+}
+
+TEST_CASE("Names.types of one name whose arguments are just declared", "[symbols]")
+{
+    // As clang writes the nodes of two maps: the type that both are made with is declared once, without its
+    // arguments, but what is in the nodes, in a union without a name, is of different types.
+    auto made = Description {};
+    auto const declared = made.add(Tag::StructureType, { named("Value<Local>"), flag(At::Declaration) });
+    auto const pairOf = [&] {
+        auto const local = made.add(Tag::StructureType, { named("Local"), number(At::ByteSize, 4) });
+        auto const pair = made.begin(Tag::StructureType, { named("Pair<Local>"), number(At::ByteSize, 4) });
+        made.add(Tag::TemplateTypeParameter, { named("T"), ofType(local) });
+        made.end();
+        return pair;
+    };
+    auto const nodeOf = [&](uint32_t pair) {
+        auto const node =
+            made.begin(Tag::StructureType, { named("Node<Value<Local>>"), number(At::ByteSize, 4) });
+        made.add(Tag::TemplateTypeParameter, { named("T"), ofType(declared) });
+        auto const inner = made.begin(Tag::UnionType, { number(At::ByteSize, 4) });
+        made.member("value", pair, 0);
+        made.end();
+        made.add(Tag::Member, { ofType(inner), number(At::DataMemberLocation, 0) });
+        made.end();
+        return node;
+    };
+    auto const mapOf = [&](uint32_t pair) {
+        auto const map = made.begin(Tag::StructureType, { named("Map<Local>"), number(At::ByteSize, 4) });
+        made.add(Tag::TemplateTypeParameter, { named("A"), ofType(pair) });
+        made.end();
+        return map;
+    };
+    auto const pairs = std::array { pairOf(), pairOf(), pairOf() };
+    auto const nodes = std::array { nodeOf(pairs[0]), nodeOf(pairs[1]) };
+    auto const maps = std::array { mapOf(pairs[0]), mapOf(pairs[1]), mapOf(pairs[2]) };
+    auto const info = made.open();
+    auto names = Names {};
+    auto const nodeFor = [&](uint32_t place) {
+        return names.typeNamed(info.units().front(), "Node<Value<Local>>", info.entryAt(place).value())
+            .transform(&dwarf::Entry::offset);
+    };
+    CHECK(nodeFor(maps[0]) == nodes[0]);
+    CHECK(nodeFor(maps[1]) == nodes[1]);
+    CHECK_FALSE(nodeFor(maps[2]).has_value());
 }
 
 TEST_CASE("Names.instances of a template", "[symbols]")
