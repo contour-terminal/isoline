@@ -279,6 +279,9 @@ TEST_CASE("PausedGuestStack.readsAndWritesEachFrameAsItsInstance")
             CHECK(guest.readMemory(0, byte).has_value());
             CHECK(byte[0] == has.byte);
             CHECK(isSame(guest.readWasm(WasmSpace::Global, 0), bits(has.global, 4)));
+            auto const globals = guest.wasmValues(WasmSpace::Global, 0, 1).values;
+            REQUIRE(globals.size() == 1);
+            CHECK(isSame(globals.front().bits, bits(has.global, 4)));
             CHECK(isSame(guest.readWasm(WasmSpace::Local, 0), bits(has.local, 4)));
         };
         auto const change = [](IGuest& guest, Has const& to) {

@@ -275,6 +275,102 @@ TEST_CASE("WasmSymbols.boundsTheNamesOfAStack")
     CHECK(symbols.scopes(frames.back()).empty());
 }
 
+TEST_CASE("WasmSymbols.makesNoNamesBeyondWhatAStackMayTake")
+{
+    // Each of the names is shown in four times its bytes: 262 of them fit. The last one alone would, too, but
+    // no name is made any more once one did not fit.
+    auto names = std::vector<std::pair<uint32_t, std::string>> {};
+    for (auto const function: std::views::iota(0U, 300U))
+        names.emplace_back(function, std::string(16'000, '\x01'));
+    names.emplace_back(300U, "last");
+    auto const map = namedFunctions(301, names);
+    auto symbols = WasmSymbols { map };
+    auto places = std::vector<std::optional<debug::CodeLocation>> {};
+    for (auto const function: std::views::iota(0U, 301U))
+        places.emplace_back(map.locationOf(function, 0).value());
+    auto stack = FakeStack { std::move(places) };
+    auto const frames = symbols.stack(stack);
+    CHECK(frames[261].function.size() == 64'000);
+    CHECK(frames[262].function == "function262");
+    CHECK(frames[300].function == "function300");
+    CHECK(functionsOf(symbols, "last") == std::vector { 300U });
+}
+
+TEST_CASE("WasmSymbols.readsAPageOnce")
+{
+    // A guest that counts how often it is asked.
+    class Counted final: public IGuest
+    {
+      public:
+        [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t /*address*/,
+                                                                std::span<std::byte> /*into*/) override
+        {
+            return std::unexpected { ReadError::NoMemory };
+        }
+        [[nodiscard]] std::optional<WasmBits> readWasm(WasmSpace /*space*/, uint32_t /*index*/) override
+        {
+            return std::nullopt;
+        }
+        [[nodiscard]] WasmValues wasmValues(WasmSpace /*space*/, uint32_t first, uint32_t count) override
+        {
+            ++asked;
+            auto result = WasmValues { .values = {}, .end = WasmValuesEnd::Complete };
+            for (auto const index: std::views::iota(first, std::min(first + count, 3U)))
+                result.values.push_back(
+                    { .kind = WasmValueKind::I32,
+                      .bits = { .bytes = { static_cast<std::byte>((10 * index) + changed) }, .size = 4 } });
+            return result;
+        }
+        [[nodiscard]] std::expected<void, WriteError> writeMemory(
+            uint64_t /*address*/, std::span<std::byte const> /*from*/) override
+        {
+            return std::unexpected { WriteError::NoMemory };
+        }
+        [[nodiscard]] std::expected<void, WriteError> writeWasm(WasmSpace /*space*/,
+                                                                uint32_t /*index*/,
+                                                                WasmBits const& /*value*/) override
+        {
+            changed = 5;
+            return {};
+        }
+        [[nodiscard]] std::optional<uint64_t> functionAt(uint64_t /*tableIndex*/) override
+        {
+            return std::nullopt;
+        }
+
+        int asked = 0;
+        uint32_t changed = 0;
+    };
+
+    auto const bytes = isoline::text::compileText(R"((module
+        (global (mut i32) (i32.const 0)) (global (mut i32) (i32.const 0)) (global (mut i32) (i32.const 0))
+        (func)))",
+                                                  isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const map = codeMapOf(*bytes);
+    auto symbols = WasmSymbols { map };
+    auto stack = FakeStack { { map.locationOf(0, 0).value() } };
+    auto const frame = symbols.stack(stack).front();
+    auto guest = Counted {};
+    for (auto const& scope: symbols.scopes(frame))
+    {
+        guest.asked = 0;
+        guest.changed = 0;
+        auto const values = symbols.variables(frame, scope, guest, 1, 10).values;
+        REQUIRE(values.size() == 2);
+        CHECK(values[0].text() == "10");
+        CHECK(values[1].text() == "20");
+        CHECK(values[1].typeName() == "i32");
+        CHECK(guest.asked == 1);
+        if (scope.name != "Globals")
+            continue;
+        // What is written is what the guest has then.
+        CHECK(values[1].write("7").has_value());
+        CHECK(values[1].text() == "25");
+        CHECK(guest.asked == 2);
+    }
+}
+
 TEST_CASE("WasmSymbols.showsWhatTheMachineHas")
 {
     auto debugged = DebuggedGuest { api::bestDispatch() };
@@ -367,6 +463,12 @@ TEST_CASE("WasmSymbols.showsWhatTheMachineHas")
         CHECK(write(0, 0, " 50 ") == "50");
         CHECK(write(0, 2, "2.5") == "2.5");
         CHECK(write(0, 3, "-inf") == "-inf");
+        // A NaN with data in it, as it is shown.
+        CHECK(write(0, 3, "nan 0xfff8000000001234") == "nan 0xfff8000000001234");
+        CHECK(write(0, 3, "nan") == "nan 0x7ff8000000000000");
+        CHECK(write(0, 2, "nan 0x7fc00001") == "nan 0x7fc00001");
+        for (auto const* const text: { "nan 0x3f800000", "nan 0x1ffc00001", "nan 0x7f800000", "nan x" })
+            CHECK(write(0, 2, text) == outOfRange);
         CHECK(write(0, 4, "0x10000000000000002") == "0x00000000000000010000000000000002");
         CHECK(write(0, 5, "null") == notWritable);
         CHECK(write(1, 0, "1") == notWritable);
