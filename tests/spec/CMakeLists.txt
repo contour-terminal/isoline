@@ -108,14 +108,15 @@ math(EXPR isolineSpecTestTimeout "120 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 # The bound of a run that stops at every instruction (SpecRunner --debug): 15 times as
 # much, over twice the slowest one under ASan with five beside it (return_call_ref's step run, 13 minutes).
 math(EXPR isolineSpecEveryStopTimeout "15 * ${isolineSpecTestTimeout}")
-# The runs that read every value at every instruction take six hours one after the other under ASan, most of it in eight
-# scripts that recurse or loop for long: in that build alone, whose reads they check besides. Every other build has the
-# sample.
-string(FIND "${ISOLINE_SANITIZE}" address specDebugEveryStop)
-if(specDebugEveryStop EQUAL -1)
-    set(specDebugEveryStop OFF)
+# Reading every value at every instruction of the suite takes six hours under ASan, most of it in eight scripts that
+# recurse or loop for long. The ASan build reads every stop of a script's first million and every 64th after
+# (StateTrace.hpp's LeadingStops), every other build the sample, and the nightly differential run every stop, as
+# spec.debug-nightly-* (label debug-nightly, which every preset leaves out).
+string(FIND "${ISOLINE_SANITIZE}" address specDebugLeadingStops)
+if(specDebugLeadingStops EQUAL -1)
+    set(specDebugLeadingStops OFF)
 else()
-    set(specDebugEveryStop ON)
+    set(specDebugLeadingStops ON)
 endif()
 # The runner's status for a script no two engines' states can be compared on, as it starts threads (SpecRunner.cpp's
 # SeveralAgentsStatus), which its test counts as skipped.
@@ -147,14 +148,16 @@ set(specGuardWithheldStatus 4)
 ## (label spec), the interpreter on every dispatch, as spec.interpreter-stress.<dispatch>.<source>.<path> (labels
 ## spec and interpreter), and the compiled engine in each mode, as spec.compiled-stress.<mode>.<source>.<path>
 ## (labels spec and compiled).
-## Debug code also runs every file with its state before every instruction compared with the reference interpreter's, as
+## Debug code also runs every file with its state before an instruction compared with the reference interpreter's, as
 ## spec.debug-compare.<dispatch>.<source>.<path>, and under a debugger that steps through it, compared with a run
 ## without one, as spec.debug-step.<dispatch>.<source>.<path>; under the stress collector, every stop collecting too, as
-## spec.debug-compare-stress.* and spec.debug-step-stress.*, all in an ASan build alone; and with every 64th state compared, as
+## spec.debug-compare-stress.* and spec.debug-step-stress.*, all in an ASan build alone and at every stop of the first
+## million, then every 64th; at every stop as spec.debug-nightly-<compare|step>.* (label debug-nightly alone); and
+## with the first 4096 states and every 64th after compared, as
 ## spec.debug-sample.<dispatch>.<source>.<path>, which stands in for all of these in CI's quick lane
 ## (scripts/ctest-shards.py). Each has the labels spec and interpreter.
-## @param engine debug-compare, debug-compare-stress, debug-step, debug-step-stress, debug-sample,
-##               reference, reference-stress, interpreter, interpreter-debug, interpreter-stress, compiled, compiled-stress,
+## @param engine debug-nightly-compare, debug-nightly-step, debug-compare, debug-compare-stress, debug-step,
+##               debug-step-stress, debug-sample, reference, reference-stress, interpreter, interpreter-debug, interpreter-stress, compiled, compiled-stress,
 ##               compiled-guard, compiled-object or compiled-object-guard.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
 ##                (production or deterministic), the guard-page run's <layout>.<mode> (specGuardLayouts);
@@ -193,6 +196,11 @@ function(isoline_add_spec_test engine variant source path skips pending)
         set(engineArguments --engine interpreter --dispatch ${variant} --debug-code emitted)
         set(seedArguments)
         set(labels spec interpreter)
+    elseif(engine MATCHES "^debug-nightly-(compare|step)$")
+        set(testName "spec.${engine}.${variant}.${testName}")
+        set(engineArguments --engine interpreter --dispatch ${variant} --debug-code emitted --debug ${CMAKE_MATCH_1})
+        set(seedArguments)
+        set(labels debug-nightly)
     elseif(engine MATCHES "^debug-(compare|step|sample)(-stress)?$")
         # Not under seeds, as on debug code without a debugger.
         set(debugRun "${CMAKE_MATCH_1}")
@@ -201,9 +209,9 @@ function(isoline_add_spec_test engine variant source path skips pending)
         set(engineArguments --engine interpreter --dispatch ${variant} --debug-code emitted)
         set(seedArguments)
         if(debugRun STREQUAL "sample")
-            list(APPEND engineArguments --debug compare --debug-sample 64)
+            list(APPEND engineArguments --debug compare --debug-sample sparse)
         else()
-            list(APPEND engineArguments --debug ${debugRun})
+            list(APPEND engineArguments --debug ${debugRun} --debug-sample leading)
         endif()
         if(debugStress)
             list(APPEND engineArguments --collector stress)
@@ -249,7 +257,7 @@ function(isoline_add_spec_test engine variant source path skips pending)
     if(engine MATCHES "^debug-")
         set_tests_properties(${testName} PROPERTIES TIMEOUT ${isolineSpecEveryStopTimeout})
     endif()
-    if(engine MATCHES "^debug-(compare|sample)")
+    if(engine MATCHES "^debug-(nightly-)?(compare|sample)")
         set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE ${specSeveralAgentsStatus})
     endif()
     if(engine MATCHES "-guard$")
@@ -351,15 +359,17 @@ foreach(entry IN LISTS specFiles)
         isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
         isoline_add_spec_test(interpreter-debug "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
         isoline_add_spec_test(interpreter-stress "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
-        if(specDebugEveryStop)
+        if(specDebugLeadingStops)
             isoline_add_spec_test(debug-compare "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
             isoline_add_spec_test(debug-step "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
         endif()
+        isoline_add_spec_test(debug-nightly-compare "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        isoline_add_spec_test(debug-nightly-step "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
     endforeach()
     # Collecting at a stop reads the stops' own records, which every dispatch shares: on one of them. So the sample.
     list(GET specDispatches 0 dispatch)
     isoline_add_spec_test(debug-sample "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
-    if(specDebugEveryStop)
+    if(specDebugLeadingStops)
         isoline_add_spec_test(debug-compare-stress "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
         isoline_add_spec_test(debug-step-stress "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
     endif()
@@ -521,7 +531,7 @@ add_test(NAME spec.debug.compares
                  ${specDebugCompare})
 set_tests_properties(spec.debug.compares PROPERTIES
                      PASS_REGULAR_EXPRESSION
-                     "debug: [1-9][0-9]+ states compared, positions, locals and operands, none differs"
+                     "debug: [1-9][0-9]+ of [1-9][0-9]+ states compared, positions, locals and operands, none differs"
                      FAIL_REGULAR_EXPRESSION "failed [1-9];verdicts differ;states differ;are pinned")
 # A planted difference is found, at its stop, and fails the run: the expression replaces the exit status, which the
 # second row holds it to.
@@ -539,6 +549,24 @@ add_test(NAME spec.debug.misses-no-plant
                  ${specDebugCompare} --debug-plant 1000000000)
 set_tests_properties(spec.debug.misses-no-plant PROPERTIES
                      PASS_REGULAR_EXPRESSION "the state planted at stop 1000000000 was not found")
+# So does a step run whose debugger lost a stop, showed a wrong value or gave a wrong reason.
+set(specDebugFaults lost value reason)
+set(specDebugFault_lost "the debugger reports [0-9]+ stops, [0-9]+ throws, [0-9]+ traps, but the engine has")
+set(specDebugFault_value "does not hold: stop 100: (local|operand) 0 of frame 0")
+set(specDebugFault_reason "does not hold: stop 100: a throw is reported where there is none")
+set(specDebugFaultTests)
+foreach(fault IN LISTS specDebugFaults)
+    foreach(check IN ITEMS finds fails-over)
+        add_test(NAME spec.debug.step-${check}-${fault}
+                 COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0
+                         --features "${specFeatures_wasm3}" --engine interpreter --debug-code emitted --debug step
+                         --debug-plant ${fault}:100)
+        list(APPEND specDebugFaultTests spec.debug.step-${check}-${fault})
+    endforeach()
+    set_tests_properties(spec.debug.step-finds-${fault} PROPERTIES PASS_REGULAR_EXPRESSION "${specDebugFault_${fault}}")
+    set_tests_properties(spec.debug.step-fails-over-${fault} PROPERTIES WILL_FAIL TRUE)
+endforeach()
+set_tests_properties(${specDebugFaultTests} PROPERTIES LABELS "spec;interpreter" TIMEOUT ${isolineSpecTestTimeout})
 add_test(NAME spec.debug.skips-threads
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/threads/core/threads/LB" 0
                  --features "${specFeatures_threads}" ${specDebugCompare})
@@ -551,7 +579,7 @@ set_tests_properties(spec.debug.needs-debug-code PROPERTIES PASS_REGULAR_EXPRESS
 add_test(NAME spec.debug.sample-needs-debug
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
                  --debug-sample 2)
-set_tests_properties(spec.debug.sample-needs-debug PROPERTIES PASS_REGULAR_EXPRESSION "--debug-sample needs --debug compare")
+set_tests_properties(spec.debug.sample-needs-debug PROPERTIES PASS_REGULAR_EXPRESSION "--debug-sample needs --debug")
 set_tests_properties(spec.debug.compares spec.debug.skips-threads spec.debug.needs-debug-code
                      spec.debug.sample-needs-debug spec.debug.finds-a-difference
                      spec.debug.misses-no-plant spec.debug.fails-over-a-difference

@@ -317,8 +317,9 @@
 # and is left out below a second.
 2.42 isoline_test.InterpreterThreads.everyRowMatchesReference
 3.95 isoline_test.threading
-# Estimated, not measured by CI: the spec suite on debug code stopping at every instruction (issue #17), as a local
-# ASan run on one dispatch took, scaled by what this build takes of the ASan build's time for the suite.
+# Estimated, not measured: the spec suite on debug code (issue #17). From local ASan runs that read every stop on one
+# dispatch, less what reading only LeadingStops (tests/spec/StateTrace.hpp) saves, scaled by what this build takes of
+# the ASan build's time for the suite.
 50.44 spec.debug-sample.switch.wasm3.core.return_call_ref
 44.86 spec.debug-sample.switch.wasm3.core.return_call
 12.41 spec.debug-sample.switch.wasm3.core.memory64.memory_grow64

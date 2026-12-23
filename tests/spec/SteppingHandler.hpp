@@ -13,24 +13,86 @@
 namespace isoline::spectest
 {
 
+/// How often a guest stops, by what a debugger that steps through every instruction reports it as.
+struct StopCounts
+{
+    uint64_t instructions = 0; ///< Before an instruction, throws among them.
+    uint64_t throws = 0;       ///< Before an instruction that throws an exception.
+    uint64_t traps = 0;        ///< At a trap.
+
+    /// Equal when all are.
+    [[nodiscard]] bool operator==(StopCounts const&) const = default;
+};
+
+/// Counts a guest's stops as its engine tells them (StopRelay), without a debugger: what a debugger must
+/// report. No host function calls the guest again, as a debugger reports a trap that passes through one only
+/// once.
+class StopCounter final: public IStopObserver
+{
+  public:
+    void stopped(runtime::Store& /*store*/,
+                 runtime::IDebuggedInvocation const& invocation,
+                 uint32_t /*depth*/) override
+    {
+        ++_counts.instructions;
+        if (invocation.thrownTag())
+            ++_counts.throws;
+    }
+    void ended(runtime::IDebuggedInvocation const& /*invocation*/) noexcept override {}
+    void trapped() noexcept override { ++_counts.traps; }
+
+    /// The counts so far.
+    [[nodiscard]] StopCounts const& counts() const noexcept { return _counts; }
+
+  private:
+    StopCounts _counts;
+};
+
+/// What a test falsifies in what a SteppingHandler sees, to show that it is found.
+enum class PlantedFault : uint8_t
+{
+    LostStop,    ///< The stop is not counted, as if the debugger had not reported it.
+    WrongValue,  ///< A value shown there is not the engine's.
+    WrongReason, ///< The stop is taken for a throw where it is none, or the other way round.
+};
+
+/// A falsified stop.
+struct SteppingPlant
+{
+    PlantedFault fault = PlantedFault::LostStop; ///< What is false.
+    uint64_t stop = 0;                           ///< The stop, from 0, counting those before an instruction.
+};
+
+/// What a SteppingHandler does.
+struct SteppingOptions
+{
+    TraceOptions stops {};                 ///< Which stops it reads; it steps to every one.
+    std::optional<SteppingPlant> plant {}; ///< What a test falsifies; none otherwise.
+};
+
 /// What the handlers of a run saw, one per agent.
 class SteppingReport
 {
   public:
     /// Adds what one handler saw, from any thread.
-    /// @param stops How often its guest stopped.
+    /// @param counts How often its guest stopped.
+    /// @param read At how many of those stops it read the guest.
     /// @param wrong The first value or position it was shown wrong; none where all were right.
-    void add(uint64_t stops, std::optional<std::string> wrong);
+    void add(StopCounts const& counts, uint64_t read, std::optional<std::string> wrong);
 
     /// How often the guests stopped, once every agent ended.
-    [[nodiscard]] uint64_t stops() const noexcept { return _stops; }
+    [[nodiscard]] StopCounts const& counts() const noexcept { return _counts; }
+
+    /// At how many stops they were read, once every agent ended.
+    [[nodiscard]] uint64_t read() const noexcept { return _read; }
 
     /// A value or a position that was shown wrong, once every agent ended; none where all were right.
     [[nodiscard]] std::optional<std::string> const& wrong() const noexcept { return _wrong; }
 
   private:
     std::mutex _mutex;
-    uint64_t _stops = 0;
+    StopCounts _counts;
+    uint64_t _read = 0;
     std::optional<std::string> _wrong;
 };
 
@@ -47,23 +109,30 @@ class SteppingHandler final: public debug::IDebugHandler
                                                              .throws = debug::StopOnThrow::Yes };
 
     /// @param atStop What it does before it reads.
-    explicit SteppingHandler(AtStop atStop) noexcept: _atStop { atStop } {}
+    /// @param options Which stops it reads, and what a test falsifies.
+    explicit SteppingHandler(AtStop atStop, SteppingOptions const& options = {}) noexcept:
+        _atStop { atStop }, _plant { options.plant }, _sampler { options.stops }
+    {
+    }
 
     [[nodiscard]] debug::Resume onStop(debug::PausedGuest& guest) override;
 
-    /// How often the guest stopped before an instruction.
-    [[nodiscard]] uint64_t stops() const noexcept { return _stops; }
+    /// How often the guest stopped.
+    [[nodiscard]] StopCounts const& counts() const noexcept { return _counts; }
 
-    /// How often it stopped at a trap.
-    [[nodiscard]] uint64_t traps() const noexcept { return _traps; }
+    /// At how many stops, traps among them, it read the guest.
+    [[nodiscard]] uint64_t read() const noexcept { return _read; }
 
     /// The first value or position shown wrong; none where all were right.
     [[nodiscard]] std::optional<std::string> const& wrong() const noexcept { return _wrong; }
 
   private:
     AtStop _atStop;
-    uint64_t _stops = 0;
-    uint64_t _traps = 0;
+    std::optional<SteppingPlant> _plant;
+    StopCounts _counts;
+    uint64_t _read = 0;
+    uint64_t _valuesRead = 0; ///< Over every stop, for the sampler.
+    StopSampler _sampler;
     StackSweep _sweep;
     std::optional<std::string> _wrong;
 };

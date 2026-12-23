@@ -250,6 +250,8 @@ struct ScriptOptions
     /// is at each (SteppingHandler), and receives what they saw: on the interpreter's debug code (checked),
     /// and under no interleaving scheduler. Null for no debugger. It outlives the run.
     SteppingReport* stepping = nullptr;
+    /// Which of those stops it reads, and what a test falsifies.
+    SteppingOptions steppingOptions {};
     /// The process's fault handler, which guard-page code (SpecEngine::guardPages) needs: each agent's
     /// engine configuration names it, and each agent's thread is prepared for its faults. Null for explicit
     /// checks.
