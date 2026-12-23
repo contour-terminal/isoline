@@ -75,6 +75,15 @@ the two has its own column there: the inline atomics stay in the threaded dispat
 loop, where their cases cost every guest without one; so do the memory64 accesses (`OperationFamily::Memory64`),
 which MSVC, the compiler of the builds that ship the switch loop, otherwise pays for on every guest.
 
+**The loops' speed does not depend on where they are linked.** Clang used to merge the ends the switch's cases share
+into one block that ran into the dispatch, and an x86-64 front end fetches the two fast only where they lie in one
+64-byte line: at three function addresses of four (modulo 64) shootout guests took up to a third more cycles for the
+same instructions, so a change of code elsewhere could slow the switch without touching it, and no instruction count
+showed it. `interpreter/CMakeLists.txt` keeps the ends apart and starts the loops' functions on a line, and
+`scripts/check-dispatch-layout.py` (test `interpreter-dispatch-layout`) checks Clang's optimized x86-64 objects. One copy of a binary
+can still run a guest 40 % slower than the next, byte for byte the same, by the physical pages it lies in: compare
+cycles over several fresh copies of each binary, never over one.
+
 **The threaded dispatch is position-independent.** Its header words hold offsets, never addresses, so lowered code is
 alike in every process. They come from the dispatch function itself: a one-time call publishes every label's offset
 from the base label and runs nothing (`threadedHeaderWords()`; debug code's function has offsets of its own,

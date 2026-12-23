@@ -327,6 +327,33 @@ if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU" OR (NOT CMAKE_CXX_COMPILER
     set_property(SOURCE ${isolineScalarDispatchSources} TARGET_DIRECTORY isoline_core
                  APPEND PROPERTY COMPILE_OPTIONS ${isolineNoSlpOption})
 endif()
+# The dispatch loops' layout, so that how fast one runs does not hang on what is linked before it. Clang merges the
+# ends the switch's cases share into one block, a store and an advance of pc, that runs into the dispatch. The front
+# end fetches the two fast only where both lie in one 64-byte line, one function address in four; at the others a
+# guest took up to a third more cycles for the same instructions. Unmerged, every case has its own end and jumps to
+# the dispatch, which lies on a line of its own; and the loops' functions start on a line, so that code linked before
+# them moves nothing within its line. scripts/check-dispatch-layout.py holds Clang's x86-64 objects to it. MSVC has
+# no option for either.
+set(isolineSwitchLoopSources SwitchDispatch.cpp SwitchDebugDispatch.cpp)
+set(isolineLoopSources ${isolineSwitchLoopSources})
+if(isolineThreadedPassed)
+    list(APPEND isolineLoopSources ${isolineThreadedFiles})
+endif()
+set(isolineLoopLayoutOptions -falign-functions=64)
+set(isolineSwitchLayoutOptions -falign-loops=64 -mllvm -enable-tail-merge=0)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        # clang-cl takes Clang's own spellings behind /clang:, and -mllvm as it is.
+        list(TRANSFORM isolineLoopLayoutOptions PREPEND "/clang:")
+        list(TRANSFORM isolineSwitchLayoutOptions PREPEND "/clang:" REGEX "^-falign")
+    endif()
+    set_property(SOURCE ${isolineSwitchLoopSources} TARGET_DIRECTORY isoline_core
+                 APPEND PROPERTY COMPILE_OPTIONS ${isolineSwitchLayoutOptions})
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set_property(SOURCE ${isolineLoopSources} TARGET_DIRECTORY isoline_core
+                 APPEND PROPERTY COMPILE_OPTIONS ${isolineLoopLayoutOptions})
+endif()
 # The forced-body row: the files whose operation bodies and call steps are always inlined
 # (ISOLINE_INTERPRETER_BODY, DispatchAvailability.hpp): the dispatch files and the call path's
 # (Interpreter.cpp), in an optimized build without sanitizers or coverage only, under every compiler. There every
