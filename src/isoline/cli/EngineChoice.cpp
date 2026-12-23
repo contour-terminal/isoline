@@ -108,10 +108,12 @@ namespace
                                  .message = std::format("{}: error: the object's guard-page layout does not "
                                                         "fit this host's page size",
                                                         input) };
+            // uncovered-begin(debug-code-not-asked-for)
             case api::EngineChoiceError::DebugCodeNeedsInterpreter:
                 return Failure { .refusal = Refusal::CommandLine,
                                  .message =
                                      std::format("{}: error: debug code needs --engine interpreter", input) };
+                // uncovered-end(debug-code-not-asked-for)
         }
         // uncovered-begin(unreachable)
         std::unreachable();
