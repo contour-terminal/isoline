@@ -400,9 +400,12 @@ class IValue
 
 /// A variable, or a part of one: a name, a type, a text, and children.
 ///
-/// It reads the guest when it is asked, through the IGuest it came from, and is used no longer than that: at
-/// the latest until debug::IDebugHandler::onStop() returns. After a write, or a call of the guest, values
-/// read before are read again from the frame. Copies are the same value.
+/// It reads the guest through the IGuest it came from, and is used no longer than that: at the latest until
+/// debug::IDebugHandler::onStop() returns. Copies are the same value.
+///
+/// It shows what was read when it was asked for, or when it was written through itself. After a write by
+/// another way, such as through another value, and after a call of the guest, a client asks
+/// ISymbolSource::variables() again: what a value given before shows then may be either.
 ///
 /// Every text it gives is valid UTF-8. What cannot be read is no failure: the text says so.
 class Value
