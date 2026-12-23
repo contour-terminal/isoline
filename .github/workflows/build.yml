@@ -244,6 +244,7 @@ jobs:
         run: ctest --test-dir out/clang-asan -L '^large$' --output-on-failure --no-tests=error
       - name: Save the build tree
         if: ${{ !matrix.testsInBuild }}
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -279,6 +280,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -608,6 +610,7 @@ jobs:
           parallel: ${{ matrix.parallel }}
       - name: Save the build tree
         if: ${{ !matrix.testsInBuild }}
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -644,6 +647,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -936,6 +940,7 @@ jobs:
       # read its objects. The report job reads the same tree for llvm-cov's binaries. An x86-64 tree of 20 GB, its
       # objects 5.4 GB of it, packed to 4.0 GB (measured locally, 2026-12-21; ASan's packs to 2.7).
       - name: Save the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -957,6 +962,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1023,6 +1029,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The build's tree, for the coverage target and its instrumented binaries; nothing is built.
       - name: Restore the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1527,6 +1534,7 @@ jobs:
           parallel: ${{ matrix.parallel }}
       - name: Save the build tree
         if: ${{ !matrix.testsInBuild }}
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -1558,6 +1566,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1870,6 +1879,7 @@ jobs:
       - name: Build
         run: cmake --build --preset msvc-debug
       - name: Save the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -1903,6 +1913,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: restore
