@@ -5,8 +5,6 @@
 #include <string_view>
 #include <utility>
 
-#include <isoline/dwarf/Error.hpp>
-
 namespace isoline::symbols
 {
 
@@ -19,8 +17,8 @@ std::string describe(SymbolError const& error)
         text.append(separator).append(file);
         separator = ", ";
     }
-    if (error.cause.has_value())
-        text.append(": ").append(dwarf::describe(*error.cause));
+    if (!error.detail.empty())
+        text.append(": ").append(error.detail);
     return text;
 }
 

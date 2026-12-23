@@ -57,14 +57,21 @@ namespace
         return std::string { reinterpret_cast<char const*>(name->data()), name->size() };
     }
 
+    /// What SymbolError::detail says of @p failure: nothing if there was none.
+    [[nodiscard]] std::string detailOf(std::optional<dwarf::Error> const& failure)
+    {
+        return failure.has_value() ? dwarf::describe(*failure) : std::string {};
+    }
+
     /// The failure of opening debug information.
     [[nodiscard]] SymbolError openingError(dwarf::Error const& cause)
     {
         switch (cause.code)
         {
             case dwarf::ErrorCode::NoSection: return { .code = SymbolErrorCode::NoDebugInformation };
-            case dwarf::ErrorCode::LimitReached: return { .code = SymbolErrorCode::TooLarge, .cause = cause };
-            default: return { .code = SymbolErrorCode::Damaged, .cause = cause };
+            case dwarf::ErrorCode::LimitReached:
+                return { .code = SymbolErrorCode::TooLarge, .detail = dwarf::describe(cause) };
+            default: return { .code = SymbolErrorCode::Damaged, .detail = dwarf::describe(cause) };
         }
     }
 
@@ -113,8 +120,8 @@ std::expected<std::reference_wrapper<LineIndex>, SymbolError> DwarfSymbols::line
     if (_info.sections()[dwarf::SectionId::Line].empty())
         return std::unexpected { SymbolError {
             .code = SymbolErrorCode::NoCode,
-            .cause =
-                dwarf::Error { .code = dwarf::ErrorCode::NoSection, .section = dwarf::SectionId::Line } } };
+            .detail = dwarf::describe(
+                dwarf::Error { .code = dwarf::ErrorCode::NoSection, .section = dwarf::SectionId::Line }) } };
     if (!_lines.has_value())
         _lines = LineIndex::of(_info, _map, _options.prefixes, _options.memoryBudget);
     if (!_lines->has_value())
@@ -203,7 +210,7 @@ std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOf(std::string_
     if (!file.has_value())
     {
         auto error = file.error();
-        error.cause = tables.firstFailure();
+        error.detail = detailOf(tables.firstFailure());
         return std::unexpected { std::move(error) };
     }
 
@@ -220,7 +227,8 @@ std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOf(std::string_
                 nearest = std::min(place.line, nearest.value_or(place.line));
         });
     if (!nearest.has_value())
-        return std::unexpected { SymbolError { .code = SymbolErrorCode::NoCode, .cause = failure } };
+        return std::unexpected { SymbolError { .code = SymbolErrorCode::NoCode,
+                                               .detail = detailOf(failure) } };
 
     auto result = BreakpointPlaces { .line = *nearest, .places = {} };
     // Code that several units describe, such as an instance of a template that their sources share, is taken
@@ -266,7 +274,7 @@ std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithC
     if (!file.has_value())
     {
         auto error = file.error();
-        error.cause = tables.firstFailure();
+        error.detail = detailOf(tables.firstFailure());
         return std::unexpected { std::move(error) };
     }
 
@@ -317,9 +325,11 @@ std::vector<Scope> DwarfSymbols::scopes(LogicalFrame const& /*frame*/)
     return {};
 }
 
-std::vector<Value> DwarfSymbols::variables(LogicalFrame const& /*frame*/,
-                                           Scope const& /*scope*/,
-                                           IGuest& /*guest*/)
+Children DwarfSymbols::variables(LogicalFrame const& /*frame*/,
+                                 Scope const& /*scope*/,
+                                 IGuest& /*guest*/,
+                                 uint64_t /*first*/,
+                                 uint32_t /*count*/)
 {
     return {};
 }

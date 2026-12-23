@@ -11,8 +11,6 @@
 #include <utility>
 #include <vector>
 
-#include <isoline/dwarf/Error.hpp>
-#include <isoline/dwarf/Sections.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 
 using namespace isoline::symbols;
@@ -62,11 +60,8 @@ TEST_CASE("SymbolSource.describesFailures")
           == "there is no code at this line or below it");
     CHECK(describe(SymbolError { .code = SymbolErrorCode::AmbiguousFile, .files = { "a/x.c", "b/x.c" } })
           == "several files have such a path: a/x.c, b/x.c");
-    auto const cause = isoline::dwarf::Error { .code = isoline::dwarf::ErrorCode::Truncated,
-                                               .section = isoline::dwarf::SectionId::Info,
-                                               .offset = 0x1f };
-    CHECK(describe(SymbolError { .code = SymbolErrorCode::Damaged, .cause = cause })
-          == "the debug information is damaged: the data ends too early (.debug_info+0x1f)");
+    CHECK(describe(SymbolError { .code = SymbolErrorCode::Damaged, .detail = "the data ends too early" })
+          == "the debug information is damaged: the data ends too early");
 }
 
 TEST_CASE("SymbolSource.valuesStandForWhatASourceGives")
