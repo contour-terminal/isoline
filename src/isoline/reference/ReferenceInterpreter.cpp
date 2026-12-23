@@ -17,6 +17,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Inline.hpp>
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Module.hpp>
@@ -32,6 +33,7 @@
 #include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/ConstantExpression.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -64,6 +66,7 @@ namespace
     using runtime::AtomicOperands;
     using runtime::checkAtomicAddress;
     using runtime::constantOf;
+    using runtime::DebugPosition;
     using runtime::ExnAddr;
     using runtime::F32;
     using runtime::F64;
@@ -80,6 +83,7 @@ namespace
     using runtime::Ref;
     using runtime::RefKind;
     using runtime::Store;
+    using runtime::TagAddr;
     using runtime::Thrown;
     using runtime::Trap;
     using runtime::trap;
@@ -190,28 +194,55 @@ namespace
         uint32_t results = 0;
     };
 
+    /// Where the newest frame stands, as its pc says it.
+    enum class NewestFrameAt : uint8_t
+    {
+        PastInstruction, ///< In the instruction before its pc: a call, while a host function runs.
+        Instruction,     ///< Before the instruction at its pc, which an observer is told of.
+    };
+
+    /// Whether the loop has something to do before the next instruction (Machine::attend()).
+    enum class Attention : uint8_t
+    {
+        None,   ///< Nothing: a frame is left, and nobody is told of its instruction.
+        Needed, ///< No frame is left, or an observer is told of every instruction.
+    };
+
+    /// Whether the loop executes another instruction.
+    enum class Loop : uint8_t
+    {
+        Ends,
+        GoesOn,
+    };
+
     /// One invocation's execution: the operand, locals, label and frame stacks, all on the heap.
     ///
     /// Its operand and locals stacks are roots (garbagecollection::IRootSource), registered with the store
     /// while it lives, so that a collection keeps every object and exception they refer to, in its frames
     /// and in those of every invocation it is nested in.
-    class Machine final: public garbagecollection::IRootSource
+    ///
+    /// An instruction observer reads it as a debugger reads an engine (runtime::IDebuggedInvocation): its
+    /// stacks as they are, since it holds what the spec's state holds.
+    class Machine final: public garbagecollection::IRootSource, public runtime::IDebuggedInvocation
     {
       public:
         /// @param store The store to execute on.
         /// @param executor What a host function it calls re-enters the guest through: the interpreter.
         /// @param depth The frames active over every invocation in progress; kept up to date.
         /// @param writes Told of every memory write; null outside tests.
+        /// @param instructions Told of every instruction; null outside tests.
         /// @param relaxed The choice each relaxed SIMD operator computes.
         Machine(Store& store,
                 runtime::ICodeExecutor& executor,
                 uint32_t& depth,
                 IMemoryWriteObserver* writes,
+                IInstructionObserver* instructions,
                 numerics::RelaxedChoicePolicy const& relaxed):
             _store { store },
             _executor { executor },
             _depth { depth },
             _writes { writes },
+            _instructions { instructions },
             _relaxed { relaxed },
             _rootsRegistration { store.rootSources(), *this }
         {
@@ -261,7 +292,7 @@ namespace
             _values.assign(args.begin(), args.end());
             if (auto const entered = enterCallee(function, callerInstance()); !entered)
                 return entered;
-            while (!_frames.empty())
+            while (_attention == Attention::None || attend() == Loop::GoesOn)
             {
                 auto& frame = _frames.back();
                 auto const& instruction = frame.code->body[frame.pc];
@@ -274,7 +305,96 @@ namespace
             return {};
         }
 
+        // --- What an instruction observer reads ---
+
+        [[nodiscard]] uint32_t frameCount() const noexcept override
+        {
+            // At most StoreLimits::maxCallDepth, a uint32_t.
+            return static_cast<uint32_t>(_frames.size());
+        }
+
+        [[nodiscard]] DebugPosition position(uint32_t frame) const override
+        {
+            auto const& record = _frames[indexOf(frame)];
+            auto const isBefore = frame == 0 && _newestFrameAt == NewestFrameAt::Instruction;
+            // The pc is past the instruction a frame is in, and only a call leaves a frame in one.
+            return { .instance = record.instanceAddress,
+                     .codeIndex = static_cast<uint32_t>(record.code - record.instance->module->code.data()),
+                     .instruction = isBefore ? record.pc : record.pc - 1 };
+        }
+
+        [[nodiscard]] std::optional<TagAddr> thrownTag() const override
+        {
+            auto const& record = _frames.back();
+            auto const& instruction = record.code->body[position(0).instruction];
+            if (instruction.opcode == Opcode::Throw)
+                return record.instance->tags.at(instruction.a);
+            if (instruction.opcode != Opcode::ThrowRef)
+                return std::nullopt;
+            auto const reference = std::get<Ref>(_values.back());
+            if (reference.kind == RefKind::Null)
+                return std::nullopt;
+            return _store.exception(reference.address).tag;
+        }
+
+        void readLocals(uint32_t frame, std::vector<Value>& into) const override
+        {
+            auto const index = indexOf(frame);
+            auto const end = index + 1 == _frames.size() ? _locals.size() : _frames[index + 1].localsBase;
+            into.assign(at(_locals, _frames[index].localsBase), at(_locals, end));
+        }
+
+        /// Every frame has: an observer is told of no trap.
+        [[nodiscard]] bool hasOperands(uint32_t frame) const override
+        {
+            return indexOf(frame) < _frames.size();
+        }
+
+        void readOperands(uint32_t frame, std::vector<Value>& into) const override
+        {
+            // A call moved its arguments off the stack, so a caller's operands end where its callee's begin.
+            auto const index = indexOf(frame);
+            auto const end = index + 1 == _frames.size() ? _values.size() : _frames[index + 1].valuesBase;
+            into.assign(at(_values, _frames[index].valuesBase), at(_values, end));
+        }
+
+        void writeLocal(uint32_t frame, uint32_t local, Value const& value) override
+        {
+            auto const index = indexOf(frame);
+            auto const end = index + 1 == _frames.size() ? _locals.size() : _frames[index + 1].localsBase;
+            auto const base = _frames[index].localsBase;
+            Require(local < end - base);
+            _locals[base + local] = value;
+        }
+
       private:
+        /// The place of frame @p frame, counted from the newest, in _frames; it must be one (checked).
+        [[nodiscard]] std::size_t indexOf(uint32_t frame) const
+        {
+            Require(frame < _frames.size());
+            return _frames.size() - 1 - frame;
+        }
+
+        /// The iterator to place @p index of @p stack.
+        [[nodiscard]] static std::vector<Value>::const_iterator at(std::vector<Value> const& stack,
+                                                                   std::size_t index)
+        {
+            return stack.begin() + static_cast<std::ptrdiff_t>(index);
+        }
+
+        /// Does what the loop pauses for before an instruction: ends it once no frame is left, and tells the
+        /// observer of the newest frame's next instruction. Out of line, so that the loop pays for the test
+        /// of _attention alone, an observer or none.
+        [[nodiscard]] ISOLINE_COLD Loop attend()
+        {
+            if (_frames.empty())
+                return Loop::Ends;
+            _newestFrameAt = NewestFrameAt::Instruction;
+            _instructions->before(*this, _depth);
+            _newestFrameAt = NewestFrameAt::PastInstruction;
+            return Loop::GoesOn;
+        }
+
         [[nodiscard]] Frame& frame() noexcept { return _frames.back(); }
 
         [[nodiscard]] ModuleInstance& instance() noexcept { return *frame().instance; }
@@ -386,6 +506,7 @@ namespace
                                       .pc = 0,
                                       .cost = cost });
             ++_depth;
+            _attention = _attentionInFrames;
             return {};
         }
 
@@ -437,6 +558,8 @@ namespace
             _labels.resize(ending.labelsBase);
             _locals.resize(ending.localsBase);
             _frames.pop_back();
+            if (_frames.empty())
+                _attention = Attention::Needed;
             --_depth;
             _store.releaseFrame(ending.cost);
         }
@@ -1402,12 +1525,17 @@ namespace
         runtime::ICodeExecutor& _executor;
         uint32_t& _depth;
         IMemoryWriteObserver* _writes;                 ///< Told of every memory write; null outside tests.
+        IInstructionObserver* _instructions;           ///< Told of every instruction; null outside tests.
         numerics::RelaxedChoicePolicy const& _relaxed; ///< The choice each relaxed SIMD operator computes.
         std::vector<Value> _values;
         std::vector<Value> _locals;
         std::vector<Label> _labels;
         std::vector<Frame> _frames;
-        garbagecollection::RootSourceRegistration _rootsRegistration; ///< Last, so that it ends first.
+        /// What _attention is while a frame is left: Needed for an observer.
+        Attention _attentionInFrames = _instructions == nullptr ? Attention::None : Attention::Needed;
+        Attention _attention = Attention::Needed;                      ///< Needed whenever no frame is left.
+        NewestFrameAt _newestFrameAt = NewestFrameAt::PastInstruction; ///< What position() reads its pc by.
+        garbagecollection::RootSourceRegistration _rootsRegistration;  ///< Last, so that it ends first.
     };
 } // namespace
 
@@ -1422,7 +1550,7 @@ std::expected<void, Abrupt> ReferenceInterpreter::invoke(Store& store,
            == FE_TONEAREST);
     // The invocation's scope, its nesting limit and its step budget, is the entry's to open.
     Require(store.invocationDepth() > 0);
-    return Machine { store, *this, _depth, _writes, _relaxed }.run(function, args, results);
+    return Machine { store, *this, _depth, _writes, _instructions, _relaxed }.run(function, args, results);
 }
 
 } // namespace isoline::reference
