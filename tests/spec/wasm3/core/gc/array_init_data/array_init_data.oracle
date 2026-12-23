@@ -1,0 +1,5 @@
+commands 46
+0 6 wasm array_init_data.0.wasm
+1 19 wasm array_init_data.1.wasm
+2 31 wasm array_init_data.2.wasm
+33 113 wasm array_init_data.33.wasm

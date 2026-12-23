@@ -10,12 +10,12 @@
 #include <expected>
 #include <memory>
 #include <optional>
-#include <ranges>
 #include <span>
 #include <utility>
 
 #include <isoline/HostTarget.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
+#include <isoline/compiler/HostScratch.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/FrameWalker.hpp>
 #include <isoline/execution/InlineCells.hpp>
@@ -131,21 +131,21 @@ CompiledExecutor::StoreBinding::StoreBinding(runtime::Store& store, CompiledExec
              .codeIndex = &codeIndex,
              .preparedThreads = executor.config().preparedThreads.get(),
              .stackBounds = executor._stackBounds },
-    state { lineAlignedState(
-        { .interruptFlag = store.interrupter()->flagForGeneratedCode(),
-          .stubs = stubEntries().data(),
-          .dispatchRows = store.dispatchRows(),
-          .dispatchCapacity = store.dispatchCapacity(),
-          .executorState = &record,
-          .copyBytes = helperEntry<RuntimeHelper::CopyBytes>(),
-          .copyStored = helperEntry<RuntimeHelper::CopyStored>(),
-          .sharedCopyStored = helperEntry<RuntimeHelper::SharedCopyStored>(),
-          .sharedCopyBytes = runtime::hostSharedCopyEntry(),
-          .fillStored = helperEntry<RuntimeHelper::FillStored>(),
-          .sharedFillStored = helperEntry<RuntimeHelper::SharedFillStored>(),
-          .fillBytes = runtime::hostUnsharedFillEntry(),
-          .sharedFillBytes = runtime::hostSharedFillEntry(),
-          .typedHostFrame = { .abrupt = &record.abrupt, .runContext = &runTypedContext } }) },
+    state { lineAlignedState({ .interruptFlag = store.interrupter()->flagForGeneratedCode(),
+                               .stubs = stubEntries().data(),
+                               .dispatchRows = store.dispatchRows(),
+                               .dispatchCapacity = store.dispatchCapacity(),
+                               .executorState = &record,
+                               .copyBytes = helperEntry<RuntimeHelper::CopyBytes>(),
+                               .copyStored = helperEntry<RuntimeHelper::CopyStored>(),
+                               .sharedCopyStored = helperEntry<RuntimeHelper::SharedCopyStored>(),
+                               .sharedCopyBytes = runtime::hostSharedCopyEntry(),
+                               .fillStored = helperEntry<RuntimeHelper::FillStored>(),
+                               .sharedFillStored = helperEntry<RuntimeHelper::SharedFillStored>(),
+                               .fillBytes = runtime::hostUnsharedFillEntry(),
+                               .sharedFillBytes = runtime::hostSharedFillEntry(),
+                               .typedHostFrame = { .abrupt = &record.abrupt, .runContext = &runTypedContext },
+                               .gcHeap = &store.lendHeapViewToGeneratedCode() }) },
     stack { *executor._stackBounds }
 {
     coverHostScratch(*state, record);
@@ -238,18 +238,16 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
                                     .moduleInstance = moduleInstance,
                                     .tags = instance.tags.data(),
                                     .table0 = prepared->tables.empty() ? nullptr : prepared->tables.front() };
-    // The instance's own functions, past its imports, run its code.
-    // A tail call through a row enters at the function's Dispatched tail entry where the code has them.
-    auto const& offsets = code->compiled().functionOffsets;
-    auto const& tailOffsets = code->compiled().tailCodeOffsets;
-    auto const imported = instance.functions.size() - offsets.size();
-    for (auto const codeIndex: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(offsets.size())))
-        store.bindDispatch(instance.functions[imported + codeIndex],
+    // The instance's own functions, past its imports, run its code: their rows bound in one pass to the
+    // entries the module's code computed once. A tail call through a row enters at the function's Dispatched
+    // tail entry where the code has them.
+    auto const entries = code->dispatchEntries();
+    ISOLINE_INVARIANT(entries.size() <= instance.functions.size());
+    if (!entries.empty())
+        store.bindDispatch(instance.functions[instance.functions.size() - entries.size()],
                            moduleInstance,
-                           runtime::DispatchTargets {
-                               .code = code->function(codeIndex),
-                               .tailCode = tailOffsets.empty() ? nullptr : code->at(tailOffsets[codeIndex]),
-                               .context = &prepared->context });
+                           entries,
+                           &prepared->context);
     // A host function that instantiates mid-call reaches the new code through a shared table without
     // re-entering the trampoline (and its isb): this thread synchronizes here instead.
     code->synchronizeThisThread();
@@ -262,6 +260,11 @@ void CompiledExecutor::prepareInstance(runtime::Store& store, uint32_t moduleIns
         binding.record.instanceCode.resize(std::size_t { moduleInstance } + 1);
     }
     binding.record.instanceCode[moduleInstance] = prepared->code.get();
+    // Its GC instructions' operands cross the host scratch (P20b): the next entry covers them
+    // (storeOutgrewHostScratch()).
+    if (instance.module != nullptr)
+        binding.record.aggregateCells = std::max<std::size_t>(
+            binding.record.aggregateCells, compiler::aggregateScratchCellsOf(*instance.module));
     binding.instances[moduleInstance] = std::move(prepared);
 }
 
@@ -428,8 +431,10 @@ std::expected<void, runtime::Abrupt> CompiledExecutor::enter(runtime::Store& sto
     // The roots' depth is the stack's own: other stacks' invocations begin and end while this one waits in a
     // host call, never in LIFO order with it (P12 item 13). While it waits there, they walk from the exit
     // frame the call parked on the stack (P12 D6, #238).
-    auto const roots = CompiledRoots { binding.codeIndex, state, native };
-    auto const registration = runtime::ExceptionRootsRegistration { store, roots };
+    auto roots = CompiledRoots { binding.codeIndex, state, native };
+    auto const registration = garbagecollection::RootSourceRegistration { store.rootSources(),
+                                                                          roots,
+                                                                          garbagecollection::InlineLink };
     auto const entry = trampoline != nullptr ? trampoline : code.trampoline();
     auto const status =
         entry(&state, &instance.context, code.adapter(codeIndex), code.function(codeIndex), values.data());

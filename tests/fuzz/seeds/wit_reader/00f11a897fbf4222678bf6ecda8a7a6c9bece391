@@ -1,0 +1,9 @@
+package foo:foo;
+
+interface foo {
+  use bar.{the-ty,e};
+}
+
+interface baiple {
+  use baz.{the-type, e }
+}

@@ -10,6 +10,7 @@
 #include <memory>
 #include <thread>
 
+#include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -59,13 +60,17 @@ TEST_CASE("Interrupt.pollSitesPublishTheirRules")
     {
         CHECK_FALSE(row.name.empty());
         CHECK_FALSE(row.rule.empty());
-        // Unwinding charges no step: how many clauses an engine scans is its own business. The host's
-        // bulk work charges by the bytes it did.
+        // Unwinding charges no step: how many clauses an engine scans is its own business; nor does a
+        // collection, bounded by the heap and the arena (controller ruling, 2026-12-04). The host's bulk work
+        // charges by the bytes it did.
         auto expected = StepCharge::OneStep;
-        if (row.site == PollSite::Unwind || row.site == PollSite::Atomic)
+        if (row.site == PollSite::Unwind || row.site == PollSite::Collection || row.site == PollSite::Atomic)
             expected = StepCharge::None;
         if (row.site == PollSite::HostBulk)
             expected = StepCharge::PerGranule;
+        // An allocation pays for the GC work it may cause, by its size (D5).
+        if (row.site == PollSite::Allocation)
+            expected = StepCharge::PerAllocationUnit;
         CHECK(row.charge == expected);
     }
     // The rules state the constants executors poll by.
@@ -82,12 +87,55 @@ TEST_CASE("Interrupt.pollSitesPublishTheirRules")
     STATIC_CHECK(isoline::runtime::BulkPollElements
                  == isoline::runtime::BulkPollBytes / sizeof(isoline::runtime::Ref));
     STATIC_CHECK(isoline::runtime::UnwindPollItems == 4'096);
-    CHECK(ruleOf(PollSite::Sweep).contains(std::format("every {} items", isoline::runtime::SweepPollItems)));
-    STATIC_CHECK(isoline::runtime::SweepPollItems == 4'096);
+    CHECK(ruleOf(PollSite::Collection)
+              .contains(std::format("every {} units", isoline::garbagecollection::CollectionPollItems)));
+    STATIC_CHECK(isoline::garbagecollection::CollectionPollItems == 4'096);
     CHECK(
         ruleOf(PollSite::HostBulk).contains(std::format("every {} bytes", isoline::runtime::BulkPollBytes)));
     CHECK(isoline::runtime::StepChargeTable[static_cast<std::size_t>(StepCharge::PerGranule)].name.contains(
         std::format("per {} bytes", isoline::runtime::BulkPollBytes)));
+    CHECK(isoline::runtime::StepChargeTable[static_cast<std::size_t>(StepCharge::PerAllocationUnit)]
+              .name.contains(std::format("per {} bytes", isoline::runtime::AllocationStepBytes)));
+    CHECK(ruleOf(PollSite::Allocation)
+              .contains(std::format("per {} bytes", isoline::runtime::AllocationStepBytes)));
+}
+
+TEST_CASE("PollSites.rulesNameEveryBranchingInstruction")
+{
+    // Every instruction that may transfer control to a loop label is named by the back-edge rule, and every
+    // bulk instruction by the granule rule (D5): an engine reads the rules, not this list.
+    auto const ruleOf = [](PollSite site) {
+        return PollSiteTable[static_cast<std::size_t>(site)].rule;
+    };
+    for (auto const name: { "br,",
+                            "br_if",
+                            "br_table",
+                            "br_on_null",
+                            "br_on_non_null",
+                            "br_on_cast,",
+                            "br_on_cast_fail",
+                            "try_table" })
+    {
+        INFO(name);
+        CHECK(ruleOf(PollSite::LoopBackEdge).contains(name));
+    }
+    for (auto const name: { "memory.fill",
+                            "memory.copy",
+                            "memory.init",
+                            "table.fill",
+                            "table.copy",
+                            "table.init",
+                            "array.new and array.new_default",
+                            "array.new_data",
+                            "array.new_elem",
+                            "array.fill",
+                            "array.copy",
+                            "array.init_data",
+                            "array.init_elem" })
+    {
+        INFO(name);
+        CHECK(ruleOf(PollSite::BulkGranule).contains(name));
+    }
 }
 
 TEST_CASE("PollSiteTable.atomicIsObserverOnly")
@@ -129,13 +177,20 @@ TEST_CASE("Interrupt.stepsChargedPerGranule")
     STATIC_CHECK(stepsCharged(StepCharge::PerGranule, (2 * Granule) - 1) == 1);
     STATIC_CHECK(stepsCharged(StepCharge::PerGranule, 3 * Granule) == 3);
     STATIC_CHECK(stepsCharged(StepCharge::PerGranule, UINT64_MAX) == UINT64_MAX / Granule);
+    // An allocation's: a step per AllocationStepBytes of the object, rounded up.
+    STATIC_CHECK(stepsCharged(StepCharge::PerAllocationUnit, 8) == 1);
+    STATIC_CHECK(stepsCharged(StepCharge::PerAllocationUnit, 64) == 1);
+    STATIC_CHECK(stepsCharged(StepCharge::PerAllocationUnit, 65) == 2);
     for (auto const& row: isoline::runtime::StepChargeTable)
         CHECK_FALSE(row.name.empty());
     // The same rule at run time, where a poll reads it: each charge of the table, in the table's order.
     for (auto const bytes: { uint64_t { 0 }, uint64_t { 3 } * Granule })
     {
-        auto const expected =
-            std::array { uint64_t { 0 }, uint64_t { 1 }, std::max(uint64_t { 1 }, bytes / Granule) };
+        auto const expected = std::array { uint64_t { 0 },
+                                           uint64_t { 1 },
+                                           std::max(uint64_t { 1 }, bytes / Granule),
+                                           (bytes + isoline::runtime::AllocationStepBytes - 1)
+                                               / isoline::runtime::AllocationStepBytes };
         for (auto const& row: isoline::runtime::StepChargeTable)
             CHECK(stepsCharged(row.charge, bytes) == expected.at(static_cast<std::size_t>(row.charge)));
     }

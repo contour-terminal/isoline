@@ -1,0 +1,4 @@
+
+interface foo {
+  type t = list&<
+ >}

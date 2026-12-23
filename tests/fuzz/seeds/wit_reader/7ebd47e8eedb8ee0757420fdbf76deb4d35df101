@@ -1,0 +1,8 @@
+package foo:oo;
+
+world fobilityace {
+    @unstable(feature = active)
+
+    @since(version = 0.1.0-include-in-pack-include-in-package;
+}
+euce a

@@ -24,13 +24,16 @@
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/PageSizeProbe.hpp>
+#include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 
 using isoline::api::BoundsChoice;
@@ -287,12 +290,23 @@ constexpr auto EmptyModule = std::to_array<std::byte>({ std::byte { 0x00 },
     return EngineIdentity {
         .engine = row.engine,
         .mode = row.mode,
-        .features = isoline::FeatureSet::wasm3(), // the compiled engine compiles them all since P5b Task 28
+        // the compiled engine's are its compiler's part (all of Wasm 3.0 since P20b compiles garbage
+        // collection)
+        .features = row.engine == ExecutionEngine::Compiled
+                        ? isoline::api::compiledPart(isoline::FeatureSet::wasm3())
+                        : isoline::FeatureSet::wasm3(),
         .spectre = isoline::compiler::SpectreGuard::Enabled,
         .compileLimits = isoline::compiler::CompileLimits {},
         .target = row.expectedTarget == Target::Host ? host : interpreted,
         .guardLayout = row.expectedLayout,
         .dispatch = row.expectedDispatch,
+        .rootPolicy = row.engine == ExecutionEngine::Compiled ? isoline::compiler::rootPolicyOf(row.mode)
+                                                              : isoline::compiler::RootPolicy::AbstractStack,
+        .collectorMoves = row.engine == ExecutionEngine::Compiled
+                              ? isoline::garbagecollection::MovesObjects::Yes
+                              : isoline::garbagecollection::MovesObjects::No,
+        .objectLayoutVersion =
+            row.engine == ExecutionEngine::Compiled ? isoline::garbagecollection::ObjectLayoutVersion : 0,
     };
 }
 
@@ -365,12 +379,14 @@ TEST_CASE("Identity.engineAndEmbedderAgree")
 TEST_CASE("Identity.aCompiledEnginesProposalsAreItsCompilersPart")
 {
     // identityOf() narrows a compiled engine's proposals to those its compiler compiles, as the engine's own
-    // are: asked with Wasm 3.0 or with its compiled part, the identity is one. Since P5b Task 28 the compiler
-    // compiles every feature, so the compiled part of Wasm 3.0 is all of it. An interpreter keeps them all.
+    // are: asked with Wasm 3.0 or with its compiled part, the identity is one. Since P20b Task 26 the
+    // compiler compiles every feature, garbage collection included, so the compiled part of Wasm 3.0 is all
+    // of it. An interpreter keeps them all too.
     auto inputs =
         IdentityInputs { .engine = ExecutionEngine::Compiled, .features = isoline::FeatureSet::wasm3() };
     auto const asked = identityOf(inputs);
     CHECK(asked.features == isoline::FeatureSet::wasm3());
+    CHECK(asked.features == isoline::api::compiledPart(isoline::FeatureSet::wasm3()));
     inputs.features = isoline::api::compiledPart(isoline::FeatureSet::wasm3());
     CHECK(identityOf(inputs) == asked);
     inputs.engine = ExecutionEngine::Interpreter;
@@ -473,6 +489,17 @@ TEST_CASE("Identity.rowContextEntryIsPartOfTheIdentity")
     CHECK(config.identity().rowContextEntry == RowContextEntry::SameInstanceKept);
 }
 
+TEST_CASE("Identity.rootPolicyReachesTheCompile")
+{
+    // P20b Task 25: the compile a payload is decoded under takes its identity's root policy, its key row.
+    auto identity = identityOf(IdentityInputs { .engine = ExecutionEngine::Compiled,
+                                                .mode = ExecutionMode::Production,
+                                                .features = isoline::FeatureSet::wasm3() });
+    CHECK(isoline::api::compileConfigOf(identity).rootPolicy == isoline::compiler::RootPolicy::Live);
+    identity.rootPolicy = isoline::compiler::RootPolicy::AbstractStack;
+    CHECK(isoline::api::compileConfigOf(identity).rootPolicy == isoline::compiler::RootPolicy::AbstractStack);
+}
+
 TEST_CASE("Identity.hostTargetIsTheBuildsHost")
 {
     // isoline_identity names this build's architecture and ABI, as the generated HostTarget.hpp does.
@@ -488,7 +515,7 @@ TEST_CASE("Identity.interpretersAreCanonical")
 {
     // An interpreting engine's code depends on no target, layout, guard or compile caps: whatever its inputs
     // name, its identity names InterpretedTarget, no layout and the defaults; only the interpreter keeps its
-    // dispatch.
+    // dispatch and whether it lowers debug code.
     auto const foreign = IdentityInputs {
         .engine = ExecutionEngine::Reference,
         .mode = ExecutionMode::Deterministic,
@@ -501,6 +528,7 @@ TEST_CASE("Identity.interpretersAreCanonical")
         .guardLayout = isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 1 } << 20,
                                                         .guardBytes = uint64_t { 1 } << 16 },
         .dispatch = isoline::interpreter::Dispatch::Threaded,
+        .debugCode = isoline::runtime::DebugCode::Emitted,
     };
     auto const canonical = EngineIdentity {};
     for (auto const engine: { ExecutionEngine::Reference, ExecutionEngine::Interpreter })
@@ -515,12 +543,15 @@ TEST_CASE("Identity.interpretersAreCanonical")
         CHECK(identity.mode == ExecutionMode::Deterministic);
         auto plain = IdentityInputs { .engine = engine, .mode = ExecutionMode::Deterministic };
         plain.dispatch = foreign.dispatch;
+        plain.debugCode = foreign.debugCode;
         CHECK(identityOf(plain) == identity);
     }
     auto interpreter = foreign;
     interpreter.engine = ExecutionEngine::Interpreter;
     CHECK(identityOf(interpreter).dispatch == isoline::interpreter::Dispatch::Threaded);
     CHECK_FALSE(identityOf(foreign).dispatch.has_value());
+    CHECK(identityOf(interpreter).debugCode == isoline::runtime::DebugCode::Emitted);
+    CHECK(identityOf(foreign).debugCode == isoline::runtime::DebugCode::Omitted);
     // The compiled engine keeps each of them.
     auto compiled = foreign;
     compiled.engine = ExecutionEngine::Compiled;
@@ -530,6 +561,7 @@ TEST_CASE("Identity.interpretersAreCanonical")
     CHECK(kept.spectre == foreign.spectre);
     CHECK(kept.compileLimits == foreign.compileLimits);
     CHECK_FALSE(kept.dispatch.has_value());
+    CHECK(kept.debugCode == isoline::runtime::DebugCode::Omitted);
 }
 
 TEST_CASE("PageSizeProbe.hostAgreesWithTheVirtualMemory")

@@ -118,6 +118,9 @@ BUILD_JOBS = {
     "gcc": BuildJobs("linux-gcc-build", "linux-gcc", "linux-gcc-result", group="gcc"),
     "msvc": BuildJobs("windows-msvc-build", "windows-msvc", "windows-msvc-result", group="windows"),
     "macos": BuildJobs("macos-clang-build", "macos-clang", "macos-clang-result"),
+    # The coverage report is the verdict: it checks the build and the shards first, then merges their profiles.
+    "coverage": BuildJobs("linux-clang-coverage-build", "linux-clang-coverage-shard", "linux-clang-coverage",
+                          group="coverage"),
 }
 
 
@@ -133,6 +136,9 @@ MSVC_X64 = {"arch": "x64", "runner": "windows-latest", "suffix": "", "tests": ""
 MSVC_ARM64 = {"arch": "arm64", "runner": "windows-11-arm", "suffix": " ARM64", "tests": "-L unit", "pace": "",
               "build": "msvc-arm64"}
 MACOS_CLANG = {"runner": "macos-15", "pace": "macos-clang", "build": "macos-clang"}
+# The coverage builds have no compile cache (no `pace`): Pace 0.8.0 caches no coverage build.
+COVERAGE_X64 = {"arch": "x64", "runner": "ubuntu-24.04", "suffix": "", "build": "coverage-x64"}
+COVERAGE_ARM64 = {"arch": "arm64", "runner": "ubuntu-24.04-arm", "suffix": " arm64", "build": "coverage-arm64"}
 GCC_DEBUG = {"runner": "ubuntu-24.04", "preset": "gcc-debug", "pace": "gcc-debug", "build": "gcc-debug"}
 GCC_RELEASE = {"runner": "ubuntu-24.04", "preset": "gcc-release", "pace": "gcc-release", "build": "gcc-release"}
 
@@ -159,6 +165,13 @@ MATRICES = {
     "macos": {
         "full": shardRows(4, lane="full", **MACOS_CLANG),
         "quick": shardRows(3, lane="quick", **MACOS_CLANG),
+    },
+    # The coverage group's: x86-64 and arm64, four shards each, in either lane. Its ratchet holds the whole suite,
+    # so a quick run that enables the group (ci:coverage) runs the same shards, every entry (the shard job passes
+    # --lane full whatever its row's lane).
+    "coverage": {
+        "full": shardRows(4, lane="full", **COVERAGE_X64) + shardRows(4, lane="full", **COVERAGE_ARM64),
+        "quick": shardRows(4, lane="quick", **COVERAGE_X64) + shardRows(4, lane="quick", **COVERAGE_ARM64),
     },
 }
 
@@ -223,11 +236,13 @@ SELF_HOSTED_MATRICES = {
         + shardRows(1, lane="full", **ours(GCC_RELEASE, 8, "linux-gcc14")),
         "quick": shardRows(1, lane="quick", **ours(GCC_DEBUG, 8, "linux-gcc14")),
     },
-    # The M1 Max's 8 performance cores, its one slot: the quick share took 52 minutes of tests serially under Apple
-    # Clang (2026-12-10), so six at a time leave about 9; the full suite, 131 (2026-12-04), about 22.
+    # The M1 Max's 8 performance cores, its one slot, shared with the macOS session's own builds: the quick share took
+    # 52 minutes of tests serially under Apple Clang (2026-12-10), so four at a time leave about 13; the full suite,
+    # 131 (2026-12-04), about 33. Six at a time timed out the CPU-heavy cases (Translator, InterpreterThreads,
+    # TypedHostContext, Disassembler) whenever the Mac also built (2026-12-21/22, #448, #456, #461, #463).
     "macos": {
-        "full": shardRows(1, lane="full", **ours(MACOS_CLANG, 6, "macos")),
-        "quick": shardRows(1, lane="quick", **ours(MACOS_CLANG, 6, "macos")),
+        "full": shardRows(1, lane="full", **ours(MACOS_CLANG, 4, "macos")),
+        "quick": shardRows(1, lane="quick", **ours(MACOS_CLANG, 4, "macos")),
     },
 }
 
@@ -250,6 +265,7 @@ RUNNER_JOBS = {
     "extension-guests": "ubuntu-24.04",
     "benchmark-guests": "ubuntu-24.04",
     "doc-checks": "ubuntu-24.04",
+    "docs": "ubuntu-24.04",
 }
 
 # The jobs that need no plan, the plan's own among them, whose runner no plan can choose: their runs-on is the trust
@@ -342,8 +358,8 @@ LANE_TIERS = {"quick": (), "full": ("full",), "nightly": ("full", "nightly")}
 # What docs/ci.md's lane table says of each lane: when it runs, and what it runs besides its groups.
 LANE_DOCS = {
     "quick": ("every pull request push, every merge group, every master push",
-              "the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, and "
-              "clang-format; the vendor and guest checks"),
+              "the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, "
+              "clang-format and the documentation site; the vendor and guest checks"),
     "full": ("a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled",
              "every job, every test, every architecture"),
     "nightly": ("a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, "
@@ -383,8 +399,10 @@ GROUPS = (
     # measures (CONTRIBUTING.md, "Merge flow"); a CI gate on them is #149.
     Group("bench-arm64", "nightly", "ci:bench", ("bars",),
           "Floor and Wasmtime bars (arm64), nightly at 03:07 UTC", "71–211 min", workflow="benchmark-arm64.yml"),
-    Group("coverage", "full", "ci:coverage", ("linux-clang-coverage-shard", "linux-clang-coverage"),
-          "Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet", "56–86 min",
+    # Built once per architecture and tested in shards (BUILD_JOBS["coverage"]).
+    Group("coverage", "full", "ci:coverage",
+          ("linux-clang-coverage-build", "linux-clang-coverage-shard", "linux-clang-coverage"),
+          "Linux Clang coverage, x86-64 and arm64: one build and four shards each, and the ratchet", "56–86 min",
           paths=("coverage-baseline*.txt", "scripts/coverage-check.py", "scripts/coverage-test-times.txt")),
     Group("fuzz-smoke", "full", "ci:fuzz", ("linux-clang-fuzz-smoke",),
           "fuzz smoke, x86-64 and arm64", "41–60 min",
@@ -439,7 +457,9 @@ GROUP_NAMES = tuple(group.name for group in GROUPS)
 # Windows MSVC is not one since 2026-12-10 (the owner's decision): it is the windows group. Nor is GCC since
 # 2026-12-16 (the owner's decision too), the gcc group: the ruleset still names Linux GCC (gcc-debug), which a run
 # without the group reports as skipped, and GitHub counts a skipped check as passed.
-REQUIRED_CHECKS = ("clang-format", "Linux Clang (ASan + UBSan, clang-tidy)", "macOS Apple Clang")
+# The documentation site (the docs job: the website's gate, scripts/site-gate.sh) is one since 2026-12-21 (the
+# owner's decision): every page, example and reference it shows is built and checked on every run.
+REQUIRED_CHECKS = ("clang-format", "Linux Clang (ASan + UBSan, clang-tidy)", "macOS Apple Clang", "Documentation site")
 
 # The tiers whose groups a label may enable, by event; any other event's labels enable groups of every tier. A merge
 # group's members ran their nightly-tier groups on their own pull requests, and the queue waits for the required
@@ -488,13 +508,28 @@ DOCS_READ_BY_TESTS = (
     "CONTRIBUTING.md", "README.md", "docs/c-api.md", "docs/cache.md", "docs/cli.md", "docs/compiler.md",
     "docs/conformance.md", "docs/cross-compiling.md", "docs/design/component-model.md", "docs/embedding.md",
     "docs/fuzzing.md", "docs/interpreter.md", "docs/language-features.md", "docs/modules.md", "docs/performance.md",
-    "docs/platform.md", "docs/project-board.md",
+    "docs/platform.md", "docs/project-board.md", "docs/wasi.md",
+    "scripts/testdata/mkdocs-snippets/pages/index.md", "website/news/index.md", "website/reference/api-names.md",
 )
 # Documents the sources name without reading them, each with where and why.
 DOCS_NAMED_NOT_READ = {
     "docs/ci.md": "scripts/tidy-selection_test.py names it as a changed file; DOC_CHECKS' ci-plan_test.py reads it",
     "docs/windows-gate.md": "scripts/windows-affected_test.py names it as a changed path no rule may flag",
     "website/index.md": "scripts/check-site-pages_test.py writes one of its own; DOC_CHECKS runs it over the real pages",
+    "website/benchmarks/methodology.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/cache/embedding.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/components.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/embedding/index.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/internals/component-model.md": "a bare component-model.md names it too; the site's stub of"
+                                            " docs/design/component-model.md, which the docs job builds",
+    "website/platforms.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/security-model.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/wasi/permissions.md": "the website's pages are the docs job's, which runs on a docs-only change too",
+    "website/reference/performance.md": "a bare performance.md names it too; the site's stub of docs/performance.md,"
+                                        " which the docs job builds",
+    "website/reference/cli.md": "a bare cli.md names it too; the site's stub of docs/cli.md, which the docs job builds",
+    "website/reference/conformance.md": "a bare conformance.md names it too; the site's stub of docs/conformance.md,"
+                                        " which the docs job builds",
 }
 
 # The documentation checks a docs-only run runs instead of the build (`--run-doc-checks`): each a script of the
@@ -506,6 +541,7 @@ DOC_CHECKS = (
     ("scripts/check-conformance.py",),  # docs/conformance.md lists the suites' exclusions
     ("scripts/derive-spec-tests.py", "--check"),  # docs/conformance.md pins the compiled engine's totals
     ("scripts/c-api-error-docs.py", "check", "--source", "."),  # docs/c-api.md's Errors section
+    ("scripts/c-api-reentrancy-docs.py", "check", "--source", "."),  # docs/c-api.md's re-entrancy table
     ("scripts/check-site-pages_test.py",),  # website/'s pages include their code from examples/website/
 )
 

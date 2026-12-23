@@ -1,0 +1,18 @@
+package tes:%async;
+
+interface x {  z: func();
+
+  resource z {
+    constructor();
+
+    x: async func();
+    y: func();tatic-x: static func(); static-y: static func();
+  }
+}
+
+world y {
+  import x: async func();
+ import x: async func();
+   export x: async func();
+  export y: func();
+}

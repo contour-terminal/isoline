@@ -10,11 +10,14 @@
 #include <isoline/Features.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/ObserverPolls.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
 #include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/ExecutionEngine.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
@@ -32,10 +35,11 @@ using runtime::ExecutionMode;
 
 /// What a loaded module's code depends on, completely (spec §14 rule 4): the engine that runs it, its mode,
 /// the features it was decoded and validated with, and what that engine's code is made for: for the
-/// interpreter the dispatch its code was lowered for; for the compiled engine the target (architecture,
-/// operating-system ABI and the CPU features its code may use), the Spectre guard, the compile limits and how
-/// its code bounds-checks. The limits of loading (LoadLimits, LoadLimits::maxCompileBytes among them) and of
-/// the stores (StoreLimits) never enter it: they decide whether a module loads, not what its code is.
+/// interpreter the dispatch its code was lowered for and whether it is debug code; for the compiled engine
+/// the target (architecture, operating-system ABI and the CPU features its code may use), the Spectre guard,
+/// the compile limits and how its code bounds-checks. The limits of loading (LoadLimits,
+/// LoadLimits::maxCompileBytes among them) and of the stores (StoreLimits) never enter it: they decide
+/// whether a module loads, not what its code is.
 ///
 /// Built only by identityOf() (api/IdentityOf.hpp), which EngineConfig::identity() calls too, and which
 /// leaves every field an engine's code does not depend on at its default here, so that two engines differing
@@ -80,6 +84,22 @@ struct EngineIdentity
     /// How the compiled engine's calls through a dispatch row enter the row's context
     /// (EngineConfig::rowContextEntry), which changes the code; SameInstanceKept for the interpreters.
     compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::SameInstanceKept;
+    /// Which references the compiled engine's stack maps keep where a collection may move objects (P20 D6):
+    /// its mode's (compiler::rootPolicyOf()), which decides its spills and its maps; AbstractStack, the
+    /// interpreters' root set, for the interpreters.
+    compiler::RootPolicy rootPolicy = compiler::RootPolicy::AbstractStack;
+    /// Whether the collectors the compiled engine's code runs under may move objects (P20 D4): Yes, its roots
+    /// reloaded from their cells after every safepoint; No for the interpreters, whose code holds no root.
+    garbagecollection::MovesObjects collectorMoves = garbagecollection::MovesObjects::No;
+    /// The write barrier the compiled engine's code performs at a reference store (P20 D4): None, the only
+    /// one it lowers; None for the interpreters, which call the store's own.
+    garbagecollection::BarrierKind collectorBarrier = garbagecollection::BarrierKind::None;
+    /// The object layout the compiled engine's code bakes its field offsets and inline allocations by
+    /// (garbagecollection::ObjectLayoutVersion, P20 D3); 0 for the interpreters, which read the store's.
+    uint32_t objectLayoutVersion = 0;
+    /// Whether the interpreter lowered debug code (EngineConfig::debugCode), which only debug code's own
+    /// dispatch runs; Omitted for the other engines, which have none.
+    runtime::DebugCode debugCode = runtime::DebugCode::Omitted;
 
     /// Two identities are equal when every field is.
     bool operator==(EngineIdentity const&) const = default;

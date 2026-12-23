@@ -1,0 +1,9 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type string-to-u32 = map<string, u32>;
+  type u32-to-string = map<u32, string>;
+  
+  // Nested maps
+  type nested-map = map<string, map<str}

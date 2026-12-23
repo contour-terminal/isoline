@@ -1,0 +1,657 @@
+package foo:root;
+
+interface foo {
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:some-pkg/thecks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wase-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:some-pkg/stem.{};
+  use foo:some-pkg/the-default.{frop};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:si/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:some-pkg/thecks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wase-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+ use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:some-pkg/thecks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wase-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:some-pkg/stem.{};
+  use foo:some-pkg/the-default.{frop};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clockclocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:si/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:some-pkg/thecks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wase-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:some-pkg/stem.{};
+  use foo:some-pkg/the-default.{frop};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type}; 
+  use filesystem.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:some-pkg/stem.{};
+  use foo:some-pkg/the-default.{frop};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:si/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:some-pkg/thecks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wase-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+ use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:some-pkg/thecks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wase-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world1 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use foo:some-pkg/the-dorld my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  
+  use filem-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:some-pkg/some-interface.{};
+  use fo-tterfefault};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:some-pkg/some-interface.{};
+  use fo-tterfaMe.{};
+  use foo:some-eign-pkg/the-default.{some-type};irface.{another-type};
+  use foo:some-pkg/stem.{};
+  use foo:some-pkg/the-default.{from-depackage se:dep;
+
+interfacfault};
+  use foo:some-pkg/some-interface.{another-type};e 
+  use foo:some-pkgf#}/some-interfac
+e.{

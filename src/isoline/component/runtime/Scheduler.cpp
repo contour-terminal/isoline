@@ -12,6 +12,7 @@
 #include <optional>
 #include <tuple>
 #include <utility>
+#include <variant>
 
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/runtime/Resources.hpp>
@@ -109,6 +110,25 @@ std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createWorkerThrea
     return std::ref(*place);
 }
 
+std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createStagedThread(Task& task,
+                                                                                  ThreadEntry entry,
+                                                                                  ReadyPredicate ready)
+{
+    if (_threads.size() >= _config.maxThreads)
+        return std::unexpected { trapOf(TrapCode::Threads, _config.maxThreads) };
+    auto const place = _threads.emplace(
+        _threads.end(), *this, task, ThreadBody { std::in_place_type<ThreadEntry>, std::move(entry) });
+    place->_place = place;
+    place->startWaiting(ready);
+    return std::ref(*place);
+}
+
+void Scheduler::releaseFiberless(Thread& thread) noexcept
+{
+    ISOLINE_PRECONDITION(thread._state == ThreadState::Waiting && !thread._seat);
+    release(thread);
+}
+
 std::expected<fiber::FiberStack, Trap> Scheduler::allocateStack()
 {
     auto stack = _stacks->allocate(fiber::FiberStackConfig { .usableBytes = _config.stackBytes });
@@ -120,32 +140,22 @@ std::expected<fiber::FiberStack, Trap> Scheduler::allocateStack()
 std::expected<void, Trap> Scheduler::seat(Thread& thread, fiber::FiberStack stack)
 {
     Require(!thread._seat.has_value());
-    auto main = std::function<void(fiber::Fiber&)> {};
-    try
-    {
-        // It holds only the thread's address, which every standard library keeps in place.
-        main = [self = &thread](fiber::Fiber& /*fiber*/) {
-            // Nothing may leave a fiber's entry (Fiber::run() is noexcept): what its body throws crosses the
-            // switch in an exception_ptr, which resumeWith() rethrows on the resuming side (#240 item 4).
-            try
-            {
-                self->_outcome = self->run();
-                if (!self->_outcome || !*self->_outcome)
-                    self->_state = ThreadState::Exited;
-            }
-            catch (...)
-            {
-                self->_escaped = std::current_exception();
+    // It holds only the thread's address, which every standard library keeps in place: nothing is allocated.
+    auto main = std::function<void(fiber::Fiber&)> { [self = &thread](fiber::Fiber& /*fiber*/) {
+        // Nothing may leave a fiber's entry (Fiber::run() is noexcept): what its body throws crosses the
+        // switch in an exception_ptr, which resumeWith() rethrows on the resuming side (#240 item 4).
+        try
+        {
+            self->_outcome = self->run();
+            if (!self->_outcome || !*self->_outcome)
                 self->_state = ThreadState::Exited;
-            }
-        };
-    }
-    catch (...)
-    {
-        // The stack goes back with its charge.
-        _stacks->release(std::move(stack));
-        throw;
-    }
+        }
+        catch (...)
+        {
+            self->_escaped = std::current_exception();
+            self->_state = ThreadState::Exited;
+        }
+    } };
     thread._seat.emplace(*_switcher, stack, _config.nestingCap);
     // Fiber::create() gives the stack back to the pool on any failure, a throw included.
     auto made = std::expected<std::unique_ptr<fiber::Fiber>, fiber::FiberError> {};
@@ -198,7 +208,8 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> Scheduler::resumeWith(T
         }
         if (!current._seat)
         {
-            // A worker-fiber thread between core calls (D1): a worker fiber for this one, from the pool.
+            // A staged thread starting, or a worker-fiber thread between core calls (D1): a fiber from the
+            // pool, the staged thread's for life, the worker's for this core call.
             current._cancellable = Cancellable::No;
             auto seated = allocateStack().and_then(
                 [&](fiber::FiberStack stack) { return seat(current, std::move(stack)); });
@@ -248,8 +259,12 @@ std::expected<TickOutcome, CallError> Scheduler::tick()
         return std::unexpected { std::move(drained.error()) };
     auto* const ready = pickReady();
     if (ready == nullptr)
-        // Read after the drain: a posted completion stays outstanding until its work ends it.
-        return _completions->outstanding() != 0 ? TickOutcome::AwaitingHost : TickOutcome::Idle;
+    {
+        // Read after the drain: a posted completion stays outstanding until its work ends it. A wait
+        // suspended on a fiber may end without the host: a notify from another thread, or its deadline.
+        auto const awaiting = _completions->outstanding() != 0 || suspendedWaits(std::nullopt).count != 0;
+        return awaiting ? TickOutcome::AwaitingHost : TickOutcome::Idle;
+    }
     if (auto resumed = resume(*ready); !resumed)
         return std::unexpected { std::move(resumed.error()) };
     return TickOutcome::Ran;
@@ -267,7 +282,7 @@ std::expected<RunOutcome, CallError> Scheduler::runUntil(ReadyPredicate done)
             continue;
         if (*ticked == TickOutcome::Idle)
             return RunOutcome::Idle;
-        if (auto waited = _completions->wait(); !waited)
+        if (auto waited = _completions->wait(suspendedWaits(std::nullopt)); !waited)
             return std::unexpected { std::move(waited.error()) };
     }
     return RunOutcome::Done;
@@ -300,10 +315,13 @@ std::expected<void, CallError> Scheduler::runOnlyUntil(uint32_t instance,
                 return resumed;
             continue;
         }
-        // Another instance's host call may make only its own threads ready, which this loop does not run.
-        if (_completions->outstandingOf(instance) == 0)
+        // Another instance's host call may make only its own threads ready, which this loop does not run; a
+        // wait suspended on one of the instance's fibers may end without the host, if the loop resumes them.
+        auto const suspended =
+            resumes == Resumes::InstanceThreads ? suspendedWaits(instance) : SuspendedWaits {};
+        if (_completions->outstandingOf(instance) == 0 && suspended.count == 0)
             return std::unexpected { CallError { trapOf(TrapCode::BlockSync) } };
-        if (auto waited = _completions->wait(); !waited)
+        if (auto waited = _completions->wait(suspended); !waited)
             return waited;
     }
     return {};
@@ -320,6 +338,22 @@ Thread* Scheduler::firstReady(std::optional<uint32_t> instance) const noexcept
     return nullptr;
 }
 
+SuspendedWaits Scheduler::suspendedWaits(std::optional<uint32_t> instance) const noexcept
+{
+    auto waits = SuspendedWaits {};
+    for (auto const* thread = _waitFirst; thread != nullptr; thread = thread->_waitNext)
+    {
+        auto const* const wait = std::get_if<AtomicWaitEnded>(&thread->_ready);
+        if (wait == nullptr
+            || (instance && (thread->task().instance() != *instance || !thread->index().has_value())))
+            continue;
+        ++waits.count;
+        if (wait->deadline->isFinite())
+            waits.earliestDeadline = std::min(waits.earliestDeadline, wait->deadline->until);
+    }
+    return waits;
+}
+
 Thread* Scheduler::pickReady() noexcept
 {
     switch (_config.concurrency.order())
@@ -327,8 +361,10 @@ Thread* Scheduler::pickReady() noexcept
         case SchedulingOrder::Fifo: return firstReady(std::nullopt);
         case SchedulingOrder::SeededRandom: return randomReady();
     }
+    // uncovered-begin(exhaustive-switch)
     std::unreachable();
 }
+// uncovered-end(exhaustive-switch)
 
 Thread* Scheduler::randomReady() noexcept
 {
@@ -342,7 +378,7 @@ Thread* Scheduler::randomReady() noexcept
     for (auto* thread = _waitFirst; thread != nullptr; thread = thread->_waitNext)
         if (isReady(thread->_ready) && pick-- == 0)
             return thread;
-    return nullptr;
+    return nullptr; // uncovered(unreachable)
 }
 
 uint64_t Scheduler::nextRandom() noexcept

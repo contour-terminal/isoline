@@ -9,7 +9,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 <!-- groups-table:begin -->
 | Lane | Runs on | What it runs | Groups |
 | --- | --- | --- | --- |
-| **quick** | every pull request push, every merge group, every master push | the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, and clang-format; the vendor and guest checks | none, unless labelled or matched |
+| **quick** | every pull request push, every merge group, every master push | the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, clang-format and the documentation site; the vendor and guest checks | none, unless labelled or matched |
 | **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
 | **nightly** | a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, where it did not) | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64` |
 
@@ -18,7 +18,7 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `freebsd-x86` | FreeBSD x86_64 Clang, in a VM | 10–22 min | deferred | `ci:freebsd` | none |
 | `freebsd-arm64` | FreeBSD aarch64 Clang, in an emulated VM | 222–300 min (its cap) | deferred | `ci:freebsd-arm64` | none |
 | `bench-arm64` | Floor and Wasmtime bars (arm64), nightly at 03:07 UTC (`benchmark-arm64.yml`) | 71–211 min | nightly | `ci:bench` | none |
-| `coverage` | Linux Clang coverage, x86-64 and arm64, four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
+| `coverage` | Linux Clang coverage, x86-64 and arm64: one build and four shards each, and the ratchet | 56–86 min | full | `ci:coverage` | `coverage-baseline*.txt`, `scripts/coverage-check.py`, `scripts/coverage-test-times.txt` |
 | `fuzz-smoke` | fuzz smoke, x86-64 and arm64 | 41–60 min | full | `ci:fuzz` | `tests/fuzz/*`, `.github/workflows/fuzz.yml`, `scripts/fuzz-tables.py`, `scripts/build-kinds.txt` |
 | `tsan` | Linux Clang TSan, eight shards | 70–96 min | full | `ci:tsan` | none |
 | `gcc` | Linux GCC 14: debug (quick lane: three shards of the quick share), and release in the full lane | 15–48 min | full | `ci:gcc` | none |
@@ -43,7 +43,10 @@ and the runners stay free for the other pull requests' runs.
   - The stress, differential, fuzz, benchmark, timing and memory-cap executables
     (`QUICK_SKIP_EXECUTABLES`).
   - The threads lanes' T1 parts, a differential run inside an executable that is otherwise not one
-    (`QUICK_SKIP_ENTRIES`).
+    (`QUICK_SKIP_ENTRIES`); and the spec suite on debug code with its state compared at every instruction
+    (`spec.debug-compare*`, `spec.debug-step-stress*`), of which it keeps a sample on one dispatch
+    (`spec.debug-sample.*`). Every stop of the whole suite runs in the nightly differential run
+    (`spec.debug-nightly-*`).
   - Any other entry its build's table measured above 90 seconds (`QUICK_MAX_SECONDS`), except the threads
     lanes' rest and their race-free case, which the quick lane keeps whatever they cost
     (`QUICK_KEEP_ENTRIES`).
@@ -185,7 +188,7 @@ The plan's `docs_only` output says so, and then:
 
 Three things keep a documentation change on the build:
 - **A document a test reads.** Some documents are read by a compiled test, a script the suite runs, or the
-  configure: the README's example and exit codes, `docs/embedding.md`'s limits, `docs/cache.md` and more. A
+  configure: the README's example, `docs/cli.md`'s exit codes, `docs/embedding.md`'s limits, `docs/cache.md` and more. A
   change to one of these (`DOCS_READ_BY_TESTS`) is checked by the build alone, so it is never docs-only. The
   list is kept honest by a selftest: `ci-plan_test.py` scans the sources for every document they name outside a
   comment or a docstring, and fails until the document is listed there or in `DOCS_NAMED_NOT_READ`.
@@ -199,9 +202,41 @@ Three things keep a documentation change on the build:
 transcripts in `examples/website/`, so what a reader copies is what was tested:
 
 - every example build compiles the programs, with the project's warnings and clang-tidy, and CTest holds each to
-  its `<name>.expected.txt` (`ctest -R example.website`);
+  its `<name>.expected.txt`, run in an empty directory with only the data it declares
+  (`isoline_add_doc_example()`, `examples/cmake/IsolineDocExamples.cmake`; `ctest -L docs-examples`). The build tree's
+  `docs-examples-manifest.txt` lists every file a page may show, with the CTest that checks it;
 - the transcripts (`cli/*.console`) run against the `isoline` tool, and must print what they show;
-- the lint `site-pages` refuses code typed into a page, and an example region no page shows.
+- the lint `docs-examples-lint` (`scripts/check-site-pages.py`, its rules tested by `check-site-pages-selftest`) holds
+  every code block of a page to including a file a CTest checks, in a language that fits it: an example's source or
+  golden output, a transcript, or a command file under `examples/website/commands/`, whose presets, scripts, options and
+  labels must exist. The README's blocks name what they show (`<!-- example: <path>#<sections> -->`) and must equal it.
+  It also refuses a missing, empty or unterminated section, an example section no page shows, and an example that
+  includes a header outside the module's public surface;
+- `scripts/generated-blocks.txt` registers the generated blocks of the documentation; `generated-blocks-current`
+  holds each to its page and, where a row names a generator, to what it prints. A code block inside one is exempt;
+- `docs-requirements-hashed` holds `scripts/site-requirements.txt` to pinning every package by version and hash, which
+  is installed with `pip install --require-hashes --no-deps`;
+- the MkDocs hook (`website/hooks/isoline.py`, tested by `docs-hook-selftest`) stamps every page's footer with the
+  project version, puts it on the home page, and writes `site/version.json` (`{"version", "commit"}`);
+- given a Python with the pinned toolchain as `ISOLINE_DOCS_PYTHON`, `docs-snippets-options` proves the two snippet
+  options the pages rely on, and `docs-site-strict` builds the site strict. `ctest -L docs` runs every docs check.
+
+- `scripts/check-site.py` then reads the built site: every link and fragment must resolve, links under the site's own
+  URL included, and every page must be reached from `index.html`, but for the rows of `scripts/site-unreachable.txt`,
+  each with its reason (a row that matches nothing is a finding). `docs-site-check` runs it on the site
+  `docs-site-strict` built; the workflow's weekly `links` job also asks every external link (`--external`), and
+  `--live <url> --expect-version <v>` checks that the published site serves a version.
+
+- the API reference (`/api/`) is Doxygen, pinned in `scripts/tools.lock`, over `docs/Doxyfile`, whose input is
+  `docs/doxygen-surface.cfg`: the headers that declare the module's public names and the headers of what it
+  re-exports, with every other internal name excluded. `scripts/docs-surface.py` writes the cfg and the API names page
+  from the export lint's own walk of the header set (`walkSurface()`), and `docs-surface-current` holds both to it;
+  `docs-doxygen` (given `ISOLINE_DOXYGEN`) writes the reference into the built site, fails on any Doxygen warning,
+  and checks that it documents exactly that surface.
+
+- every declaration of that surface carries a doc comment, on some declaration of its redeclaration chain, and so
+  does every public or protected member of a class it defines and every enumerator: `docs-coverage-<module>`
+  (`scripts/check-docs-coverage.py`, its member-kind table failing closed on a kind it does not know).
 
 `scripts/site-gate.sh` is the local gate. It does all of that, runs the build commands *Get started* gives, builds the
 `CMakeLists.txt` the embedding guide gives as a project of its own, and builds the site, where a missing region, file
@@ -210,22 +245,31 @@ touches the pages, the examples, or the API and tool they show. `scripts/site-ga
 for work on the text. When the tool's output changes on purpose, `examples/website/check-transcript.py --isoline
 <isoline> --update <transcript>` rewrites a transcript.
 
-From `master` the workflow publishes the site, once the repository variable `ISOLINE_PAGES` is `on` and Settings >
+From `master` the workflow publishes the site, on a push or a dispatch only (never on a schedule), once the repository variable `ISOLINE_PAGES` is `on` and Settings >
 Pages deploys from GitHub Actions. Both are a maintainer's to set.
 
 ## Build once, test in shards
 
-The jobs behind the sharded checks (ASan, GCC and macOS, which the ruleset requires, and MSVC, the `windows` group)
-compile each configuration once and test it in shards. Each configuration has two jobs (`BUILD_JOBS` in `scripts/ci-plan.py`):
-- **The build job** (`linux-clang-asan-build`, `linux-gcc-build`, `windows-msvc-build`, `macos-clang-build`) builds
-  the tree, with the compile cache. It uploads the tree as one artifact of the run, `build-tree-<build>`
-  (`.github/actions/build-tree`).
+The jobs behind the sharded checks (ASan, GCC and macOS, which the ruleset requires, MSVC, the `windows` group, and
+coverage, the `coverage` group) compile each configuration once and test it in shards. Each configuration has two
+jobs (`BUILD_JOBS` in `scripts/ci-plan.py`):
+- **The build job** (`linux-clang-asan-build`, `linux-gcc-build`, `windows-msvc-build`, `macos-clang-build`,
+  `linux-clang-coverage-build`) builds the tree, with the compile cache where its configuration has one (coverage has
+  none). It uploads the tree as one artifact of the run, `build-tree-<build>` (`.github/actions/build-tree`).
 - **The shard jobs** download that tree into the same path and run their share of its tests
   (`.github/actions/ctest-shard`). They compile nothing and start no compile cache of their own.
 
+Coverage's verdict is its report job (`linux-clang-coverage`, one per architecture): it checks the build and the shards,
+then restores the same tree, for the instrumented binaries llvm-cov reads, and merges the shards' profiles into the
+report and the ratchet.
+
 Each sharded row of `MATRICES` names its configuration in `build`. The build jobs' matrix is derived from the shards'
 rows, one row per configuration (`buildRows`). In the full lane, ASan and MSVC have an x86-64 and an arm64
-configuration, and GCC has a debug and a release one.
+configuration, and GCC has a debug and a release one. Coverage has an x86-64 and an arm64 configuration in either lane.
+
+**A hung transfer fails fast.** Every save and restore of the tree has `timeout-minutes: 30`. A save takes about
+8 minutes; without the bound, a hung upload once held a Windows build job for over an hour, and could have held it
+until the 6-hour job limit.
 
 **What the artifact holds.** The artifact is the whole build tree, packed as a tar and compressed with zstd. The tests
 use more of the tree than their executables:
@@ -421,6 +465,20 @@ pace-stats store=gcc-debug compiles=1621 hits=1598 misses=23 hit-rate=98.6%
 `gh api repos/<owner>/<repo>/actions/jobs/<id>/logs | grep pace-stats` reads it; the job summary is not in the
 API. A build that compiled nothing through `pace-cc` did not use its store, which is then not saved.
 
+## libunicode's Unicode data
+
+core-cpp's `core::text` links libunicode, which CPM fetches, and libunicode's configure generates its tables from
+the Unicode data: `UCD.zip`, `IdnaMappingTable.txt` and `IdnaTestV2.txt`. By default it downloads them from
+www.unicode.org, which times out on, or refuses, GitHub's runners: on 2026-12-22 that failed every pull request.
+So no CI configure downloads them. The three are pinned in `scripts/tools.lock` (the `unicode-*` rows, platform
+`any`), and every job that configures runs `.github/actions/unicode-data` first. That action fetches them through
+`scripts/fetch-tools.py`, which retries and verifies them, into the workspace's `.cache/isoline-unicode-data`, and
+`actions/cache` keeps them under a key of those rows. `cmake/IsolineUnicodeData.cmake` hands them to libunicode
+(`LIBUNICODE_UCD_DIR`, `LIBUNICODE_IDNA_DIR`). Every workflow sets `ISOLINE_REQUIRE_UNICODE_DATA`, so a configure
+that would still download them fails instead, naming the fetch. A new job that configures Isoline needs the action.
+Outside CI, Isoline's own configure fetches the data into `fetch-tools.py`'s cache (`~/.cache/isoline-tools`), once
+for every tree and worktree.
+
 ## Self-hosted runners
 
 Trusted runs build and test their Linux x86-64 required checks on our own machines (`self-hosted, linux, x64,
@@ -612,7 +670,7 @@ Tests run eight at a time. Those that measure time are kept out of that: the tim
 runner without a container. A root LaunchDaemon gives each job a wiped home and a fresh runner tree, as the
 `runner` user in a group of its own, at `nice 10` with throttled I/O.
 
-It takes the macOS Apple Clang build and its tests, six at a time, in one job (`SELF_HOSTED_MATRICES["macos"]`), when
+It takes the macOS Apple Clang build and its tests, four at a time, in one job (`SELF_HOSTED_MATRICES["macos"]`), when
 `ISOLINE_SELF_HOSTED_MACOS` is on. The macOS hardened-runtime and x86-64 jobs stay hosted. The Mac's install details:
 - **Ninja.** The runner user may not write the owner's Homebrew, so `.github/actions/macos-ninja` takes the Ninja on
   its PATH, or the pinned release.

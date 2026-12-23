@@ -27,7 +27,9 @@
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 
 using isoline::FeatureSet;
@@ -75,6 +77,10 @@ constexpr auto IdentityRows = std::to_array<IdentityRow>({
         .mode = ExecutionMode::Deterministic,
         .features = FeatureSet::all(),
         .dispatch = Dispatch::Threaded } },
+    { "interpreter of debug code",
+      { .engine = ExecutionEngine::Interpreter,
+        .dispatch = Dispatch::Switch,
+        .debugCode = isoline::runtime::DebugCode::Emitted } },
     { "compiled x64 systemv explicit",
       { .engine = ExecutionEngine::Compiled,
         .features = FeatureSet::wasm2(),
@@ -163,6 +169,11 @@ struct Field
         { 22, { limits.maxStackMapSlots } },             //
         { 23, { 0 } },                                   // speculation barrier: None
         { 24, { 1 } },                                   // row context entry: SameInstanceKept
+        { 25, { 0 } },                                   // root policy: AbstractStack
+        { 26, { 0 } },                                   // collector moves: No
+        { 27, { 0 } },                                   // collector barrier: None
+        { 28, { 0 } },                                   // object layout version: none
+        { 29, { 0 } },                                   // debug code: Omitted
     };
 }
 
@@ -308,13 +319,16 @@ TEST_CASE("IdentityEncoding.isTheWrittenFormat")
     // The format pinned byte for byte by the test's own encoder: every field id, in order, then its LEB128.
     auto const expected = bytesOf(defaultFields());
     CHECK(encodeIdentity(EngineIdentity {}) == expected);
-    auto const guarded = identityOf(IdentityRows[5].inputs);
+    auto const guarded = identityOf(IdentityRows[6].inputs);
     auto fields = defaultFields();
     fields[0].values = { 2 };                                                          // Compiled
     fields[2].values = { compiledWasm3Bits() };                                        // wasm3, compiled part
     fields[15].values = { 1 };                                                         // Windows
     fields[16].values = { 1 };                                                         // Sse41
     fields[17].values = { 1, ParityLayout.reservationBytes, ParityLayout.guardBytes }; // present
+    fields[25].values = { 1 };                                                         // Live: Production's
+    fields[26].values = { 1 };                                                         // moving collectors
+    fields[28].values = { isoline::garbagecollection::ObjectLayoutVersion };           // the layout's version
     CHECK(encodeIdentity(guarded) == bytesOf(fields));
 }
 
@@ -330,6 +344,7 @@ TEST_CASE("IdentityEncoding.refusesUnknownEnumerators")
         { "observer polls past the last", withField(19, { 2 }) },
         { "speculation barrier past the last", withField(23, { 2 }) },
         { "row context entry past the last", withField(24, { 2 }) },
+        { "debug code past the last", withField(29, { 2 }) },
         { "unknown feature bit", withField(2, { uint64_t { 1 } << isoline::FeatureCount }) },
         { "unknown CPU feature bit",
           withField(16, { uint64_t { 1 } << isoline::compiler::machine::CpuFeatureCount }) },
@@ -361,10 +376,10 @@ TEST_CASE("IdentityEncoding.refusesMalformedBytes")
           [] {
               // {..., dispatch id, Present, enumerator, observer polls id, enumerator, then the exception
               // edges', root cells' and stack-map slots' ids and varints (4'000'000 in four bytes, 100'000 in
-              // three, 16'000'000 in four), the speculation barrier's and the row context entry's ids and
-              // enumerators}: the presence byte alone is wrong.
+              // three, 16'000'000 in four), the speculation barrier's, the row context entry's and the debug
+              // code's ids and enumerators}: the presence byte alone is wrong.
               auto bytes = encodeIdentity(identityOf(IdentityRows[2].inputs));
-              auto const presence = std::prev(bytes.end(), 22);
+              auto const presence = std::prev(bytes.end(), 24);
               REQUIRE(*presence == std::byte { 1 });
               *presence = std::byte { 2 };
               return bytes;
@@ -442,7 +457,7 @@ TEST_CASE("IdentityEncoding.refusesNonCanonical")
 {
     // Identities identityOf() never builds: each encodes, and none decodes.
     auto const reference = EngineIdentity {};
-    auto const compiled = identityOf(IdentityRows[5].inputs);
+    auto const compiled = identityOf(IdentityRows[6].inputs);
     auto const interpreter = identityOf(IdentityRows[2].inputs);
     auto const unclosed = [] {
         for (auto const& row: isoline::FeatureTable)
@@ -478,6 +493,10 @@ TEST_CASE("IdentityEncoding.refusesNonCanonical")
         { "interpreter with a speculation barrier",
           with(interpreter,
                [](auto& i) { i.speculationBarrier = isoline::compiler::SpeculationBarrier::AfterClamp; }) },
+        { "reference with debug code",
+          with(reference, [](auto& i) { i.debugCode = isoline::runtime::DebugCode::Emitted; }) },
+        { "compiled with debug code",
+          with(compiled, [](auto& i) { i.debugCode = isoline::runtime::DebugCode::Emitted; }) },
         { "compiled with a dispatch", with(compiled, [](auto& i) { i.dispatch = Dispatch::Threaded; }) },
         { "an x64 target with arm64's CPU features",
           with(compiled,

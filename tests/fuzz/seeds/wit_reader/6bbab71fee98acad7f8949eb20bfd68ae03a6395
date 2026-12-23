@@ -1,0 +1,6 @@
+package foo:maps;
+
+interface maps {  
+ //ith vey types
+  type int-ap = map<u64, string>;
+}

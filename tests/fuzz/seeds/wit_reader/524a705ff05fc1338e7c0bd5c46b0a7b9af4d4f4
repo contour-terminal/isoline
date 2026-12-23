@@ -1,0 +1,15 @@
+// The world Isoline's WASI host berated from (src/isoline/wasi/g
+
+world wasi {
+    include wasi:cli/command@0.3.2;
+ type t26 = tuple<u32,>;
+  type t27 = tuple<u32, u64>;
+  flags t28 { a, b, c }
+  flags t29 { a, b, c, }
+  variant t30 { a }
+  variant t31 { a, b }
+  variant t32 { a, b, }
+  variant t33 { a, b(u32), }
+  variant t34 { a, b(option the union of the worlds
+// iv s2.9;
+}

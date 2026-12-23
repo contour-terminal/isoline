@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <expected>
 #include <memory>
 
 #include <isoline/api/SharedMemory.hpp>
@@ -21,12 +22,50 @@ struct RuntimeAccess
     /// @return Its runtime store.
     [[nodiscard]] static runtime::Store& runtimeOf(Store& store) noexcept { return store._runtime; }
 
+    /// A store of @p engine whose collector @p collector builds (the stress collector, say), as Store's
+    /// constructor makes one otherwise.
+    /// @param engine Its engine.
+    /// @param allocator Allocates its memories; outlives it.
+    /// @param collector Builds its collector.
+    /// @return The store.
+    [[nodiscard]] static std::unique_ptr<Store> storeWithCollector(
+        Engine const& engine,
+        IMemoryAllocator& allocator,
+        std::unique_ptr<garbagecollection::ICollector> (*collector)())
+    {
+        return storeWithCollector(engine, allocator, collector, StoreOptions {});
+    }
+
+    /// A store of @p engine and @p options whose collector @p collector builds.
+    /// @param engine Its engine.
+    /// @param allocator Allocates its memories; outlives it.
+    /// @param collector Builds its collector.
+    /// @param options Its limits, its poll observer and the rest.
+    /// @return The store.
+    [[nodiscard]] static std::unique_ptr<Store> storeWithCollector(
+        Engine const& engine,
+        IMemoryAllocator& allocator,
+        std::unique_ptr<garbagecollection::ICollector> (*collector)(),
+        StoreOptions const& options)
+    {
+        return std::unique_ptr<Store> { new Store { engine, allocator, options, collector } };
+    }
+
     /// The executor that runs @p store's code.
     /// @param store The store.
     /// @return Its executor.
     [[nodiscard]] static runtime::ICodeExecutor& executorOf(Store& store) noexcept
     {
         return *store._executor;
+    }
+
+    /// The object @p handle names now, as every use of a handle resolves it.
+    /// @param store The store.
+    /// @param handle A struct's or an array's handle.
+    /// @return The reference the guest's frames hold; or why the handle names none.
+    [[nodiscard]] static std::expected<Ref, RefError> objectOf(Store& store, Ref const& handle) noexcept
+    {
+        return store.objectOf(handle, handle.kind);
     }
 
     /// How a typed call of @p function reaches its code (Store::typedTarget()).
@@ -50,6 +89,11 @@ struct RuntimeAccess
     /// A key to Store::bindForwarder(), which only the component runtime makes otherwise.
     /// @return The key.
     [[nodiscard]] static ForwarderKey forwarderKey() noexcept { return {}; }
+
+    /// A key to what the component runtime's scheduler and event loops alone do to a store
+    /// (Store::waitEnvironment(), Store::fiberContext()), which only the component runtime makes otherwise.
+    /// @return The key.
+    [[nodiscard]] static ExecutionContextKey executionContextKey() noexcept { return {}; }
     /// The futex wait environment @p store made for itself.
     /// @param store The store.
     /// @return It; null where the store made none.

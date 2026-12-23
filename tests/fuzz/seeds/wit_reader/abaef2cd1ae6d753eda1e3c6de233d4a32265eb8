@@ -1,0 +1,7 @@
+package foo:sh-items;
+
+world foo {
+import fo: interface {
+    a: func() -> list<u9bbbbbbbbbbbbbbbbb>;
+    }
+}

@@ -11,6 +11,7 @@
 #include <isoline/fiber/FiberError.hpp>
 #include <isoline/fiber/FiberStack.hpp>
 #include <isoline/fiber/FiberStackAllocator.hpp>
+#include <isoline/fiber/ShadowStackAllocator.hpp>
 #include <isoline/fiber/testing/FakeShadowStackAllocator.hpp>
 #include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
@@ -20,6 +21,7 @@ using isoline::fiber::FiberError;
 using isoline::fiber::FiberGuardBytes;
 using isoline::fiber::FiberStack;
 using isoline::fiber::FiberStackConfig;
+using isoline::fiber::ShadowStackToken;
 using isoline::fiber::StackPlacement;
 using isoline::fiber::SystemFiberStackAllocator;
 using isoline::fiber::testing::FakeShadowStackAllocator;
@@ -209,6 +211,112 @@ TEST_CASE("FiberStack.renewsItsShadowStack")
         CHECK(shadow.calls().empty());
     }
 }
+
+TEST_CASE("FiberStack.tracksItsShadowStacksToken")
+{
+    auto system = SystemVirtualMemory {};
+    auto memory = RecordingVirtualMemory { system, std::nullopt };
+
+    SECTION("fresh, spent by a fiber's entry, fresh again once renewed")
+    {
+        auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+        auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+        REQUIRE(stack.has_value());
+        CHECK(stack->shadowStackToken() == ShadowStackToken::Fresh);
+        stack->markShadowStackEntered();
+        CHECK(stack->shadowStackToken() == ShadowStackToken::Spent);
+        REQUIRE(stack->renewShadowStack().has_value());
+        CHECK(stack->shadowStackToken() == ShadowStackToken::Fresh);
+    }
+
+    SECTION("a move carries it")
+    {
+        auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+        auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+        REQUIRE(stack.has_value());
+        stack->markShadowStackEntered();
+        auto constructed = FiberStack { std::move(*stack) };
+        CHECK(constructed.shadowStackToken() == ShadowStackToken::Spent);
+
+        auto target = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+        REQUIRE(target.has_value());
+        auto const replaced = *target->shadowStack();
+        auto const moved = usableOf(constructed);
+        *target = std::move(constructed);
+        CHECK(target->shadowStackToken() == ShadowStackToken::Spent);
+        CHECK(usableOf(*target) == moved);
+        // The assignment gave back what the target owned: its shadow stack and its reservation.
+        CHECK(shadow.unmapped() == std::vector { replaced });
+        CHECK(callsOf(memory, VirtualMemoryCall::Release).size() == 1);
+    }
+
+    SECTION("without a shadow stack there is none to spend")
+    {
+        auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
+        auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+        auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+        REQUIRE(stack.has_value());
+        stack->markShadowStackEntered();
+        CHECK(stack->shadowStackToken() == ShadowStackToken::Fresh);
+        CHECK(stack->renewShadowStack().has_value());
+        CHECK(shadow.calls().empty());
+    }
+}
+
+TEST_CASE("FiberStack.aRefusedRenewalIsRetried")
+{
+    // Otherwise the stack, back in a pool without its shadow stack, would fail every later fiber.
+    auto system = SystemVirtualMemory {};
+    auto memory = RecordingVirtualMemory { system, std::nullopt };
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced, 2 };
+    auto allocator = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    auto stack = allocator.allocate(FiberStackConfig { .usableBytes = 65'536 });
+    REQUIRE(stack.has_value());
+    auto const refused = stack->renewShadowStack();
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == FiberError::ShadowStackUnavailable);
+    CHECK(stack->shadowStackToken() == ShadowStackToken::Spent);
+    REQUIRE(stack->renewShadowStack().has_value());
+    REQUIRE(stack->shadowStack().has_value());
+    CHECK(stack->shadowStack()->bytes == stack->usableBytes());
+    CHECK(stack->shadowStackToken() == ShadowStackToken::Fresh);
+}
+
+TEST_CASE("FiberStack.everyErrorSaysWhatFailed")
+{
+    for (auto const& row: isoline::fiber::FiberErrorTable)
+        CHECK(isoline::fiber::describe(row.error) == row.text);
+    CHECK(isoline::fiber::describe(FiberError::BudgetSpent) == "the fiber stack budget is spent");
+}
+
+TEST_CASE("FiberStack.systemShadowStackMapsAnswerAsTheKernelDid")
+{
+    // The answer is read apart from the call, so that both are tested where the CPU has no shadow stacks.
+    auto const refused = isoline::fiber::detail::shadowStackOfCall(-1, 4096);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == FiberError::ShadowStackUnavailable);
+    auto const mapped = isoline::fiber::detail::shadowStackOfCall(0x7000'0000, 4096);
+    REQUIRE(mapped.has_value());
+    CHECK(*mapped == isoline::fiber::ShadowStackRegion { .base = 0x7000'0000, .bytes = 4096 });
+}
+
+#ifdef __linux__
+TEST_CASE("FiberStack.systemShadowStacksAreMappedOrRefused")
+{
+    // Whether the kernel maps one is the CPU's matter, whatever this process runs on; a size of 0 it never
+    // maps.
+    auto shadowStacks = isoline::fiber::SystemShadowStackAllocator { ShadowStackEnforcement::Off };
+    CHECK_FALSE(shadowStacks.map(0).has_value());
+    auto const bytes = SystemVirtualMemory {}.pageSize();
+    auto const region =
+        shadowStacks.map(bytes).value_or(isoline::fiber::ShadowStackRegion { .base = 0, .bytes = 0 });
+    CHECK((region.base == 0 || region.bytes == bytes));
+    // The kernel refuses to unmap the empty region, which changes nothing.
+    shadowStacks.unmap(region);
+}
+#endif
 
 TEST_CASE("FiberStack.releasesWhatItOwns")
 {

@@ -23,6 +23,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/binary/testing/TypeSections.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -50,6 +51,7 @@ using isoline::binary::Sharing;
 using isoline::binary::TableType;
 using isoline::binary::ValueKind;
 using isoline::binary::ValueType;
+using isoline::binary::testing::functionSectionOf;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::validate::CoreExternType;
 using isoline::validate::matches;
@@ -368,7 +370,8 @@ void checkRows(std::vector<MatchRow> const& rows)
     for (auto const& row: rows)
     {
         INFO(row.what);
-        CHECK(matchesExtern(row.subTypes, row.sub, row.superTypes, row.super)
+        CHECK(matchesExtern(
+                  functionSectionOf(row.subTypes), row.sub, functionSectionOf(row.superTypes), row.super)
               == (row.expected == Expected::Match));
     }
 }
@@ -386,7 +389,9 @@ std::vector<std::byte> moduleWithTypeEntry(std::vector<uint8_t> entry)
 /// Whether @p bytes fail to decode as a malformed function type, as a GC type form does without GC.
 bool refusedAsMalformedFunctionType(std::vector<std::byte> const& bytes)
 {
-    auto const loaded = ValidatedModule::load(bytes, FeatureSet::all(), isoline::binary::DecodeLimits {});
+    auto const loaded = ValidatedModule::load(bytes,
+                                              FeatureSet::all().without(isoline::Feature::GarbageCollection),
+                                              isoline::binary::DecodeLimits {});
     REQUIRE_FALSE(loaded.has_value());
     auto const* decode = std::get_if<isoline::binary::DecodeError>(&loaded.error());
     REQUIRE(decode != nullptr);
@@ -400,8 +405,8 @@ TEST_CASE("TypeMatching.canonicalAcrossModules")
     checkRows(canonicalRows());
 
     // The type-index form says the same.
-    auto const sub = std::vector { func({ I32 }), func({ refNull(0) }) };
-    auto const super = std::vector { func({}), func({ I32 }), func({ refNull(1) }) };
+    auto const sub = functionSectionOf(std::vector { func({ I32 }), func({ refNull(0) }) });
+    auto const super = functionSectionOf(std::vector { func({}), func({ I32 }), func({ refNull(1) }) });
     CHECK(matches(sub, 1, super, 2));
     CHECK(matches(sub, 0, super, 1));
     CHECK_FALSE(matches(sub, 1, super, 1));
@@ -427,7 +432,7 @@ TEST_CASE("TypeMatching.emptyRecGroups")
     CHECK(refusedAsMalformedFunctionType(moduleWithTypeEntry({ 0x4E, 0x00 })));
 
     // A module that defines no types matches what names none.
-    auto const none = std::span<FuncType const> {};
+    auto const none = isoline::binary::TypeSection {};
     CHECK(matchesExtern(none, memoryOf(limits(1)), none, memoryOf(limits(0))));
     CHECK(matchesExtern(
         none, globalOf(FuncRef, Mutability::Const), none, globalOf(FuncRef, Mutability::Const)));
@@ -615,7 +620,8 @@ TEST_CASE("TypeMatching.agreesWithLinker")
     for (auto const& row: allRows())
     {
         INFO(row.what);
-        auto const verdict = matchesExtern(row.subTypes, row.sub, row.superTypes, row.super);
+        auto const verdict = matchesExtern(
+            functionSectionOf(row.subTypes), row.sub, functionSectionOf(row.superTypes), row.super);
         CHECK(verdict == (row.expected == Expected::Match));
         CHECK(linkerLinks(row) == verdict);
         // The embedding API links where the runtime does, and its store-free check never refuses what
@@ -647,9 +653,9 @@ TEST_CASE("TypeMatching.deepChainsUseNoRecursion")
 {
     // Deep enough that a recursive comparison would exhaust the stack under ASan.
     constexpr auto Length = std::size_t { 100'000 };
-    auto const sub = chain({}, Length);
-    auto const super = chain({ func({ I64 }) }, Length);
-    auto const differentBottom = chain({ func({ I64 }) }, Length, func({ I32 }));
+    auto const sub = functionSectionOf(chain({}, Length));
+    auto const super = functionSectionOf(chain({ func({ I64 }) }, Length));
+    auto const differentBottom = functionSectionOf(chain({ func({ I64 }) }, Length, func({ I32 })));
 
     auto const matcher = TypeMatcher { sub, super };
     for (auto const level: std::views::iota(std::size_t { 0 }, Length))
@@ -667,9 +673,9 @@ TEST_CASE("TypeMatching.diagonalChains")
     // that differs at its bottom, the shape that drove the earlier pair memo to n^2 / 2 comparisons.
     // tests/memory's TypeMatching.diagonalChainsLinearMemory bounds what it holds.
     constexpr auto Length = std::size_t { 2'000 };
-    auto const sub = chain({}, Length);
-    auto const super = chain({}, Length, func({ I32 }));
-    auto const same = chain({}, Length);
+    auto const sub = functionSectionOf(chain({}, Length));
+    auto const super = functionSectionOf(chain({}, Length, func({ I32 })));
+    auto const same = functionSectionOf(chain({}, Length));
     auto const mismatching = TypeMatcher { sub, super };
     auto const matching = TypeMatcher { sub, same };
     for (auto const level: std::views::iota(std::size_t { 0 }, Length))
@@ -703,7 +709,7 @@ TEST_CASE("TypeMatching.duplicatesAreOneType")
     sub.push_back(std::move(subRoot));
     super.push_back(std::move(superRoot));
 
-    auto const matcher = TypeMatcher { sub, super };
+    auto const matcher = TypeMatcher { functionSectionOf(sub), functionSectionOf(super) };
     CHECK(matcher.matches(Copies + 1, Copies + 1));
     CHECK(matcher.matches(1, Copies));
     CHECK_FALSE(matcher.matches(0, Copies + 1));
@@ -716,10 +722,131 @@ TEST_CASE("TypeMatching.matcherKeepsNoSection")
     {
         auto const sub = std::vector { func({ I32 }), func({ refNull(0) }) };
         auto const super = std::vector { func({}), func({ I32 }), func({ refNull(1) }) };
-        matcher.emplace(sub, super);
+        matcher.emplace(functionSectionOf(sub), functionSectionOf(super));
     }
     CHECK(matcher->matches(1, 2));
     CHECK(matcher->matchesExtern(globalOf(refNull(1), Mutability::Const),
                                  globalOf(refNull(2), Mutability::Const)));
     CHECK_FALSE(matcher->matches(0, 0));
+}
+
+namespace
+{
+
+/// A type of the type section: @p composite, of @p finality, below @p supertype when it names one.
+isoline::binary::SubType subType(isoline::binary::CompositeType composite,
+                                 isoline::binary::Finality finality = isoline::binary::Finality::Final,
+                                 std::optional<uint32_t> supertype = std::nullopt)
+{
+    return isoline::binary::SubType { .finality = finality,
+                                      .supertype = supertype,
+                                      .composite = std::move(composite) };
+}
+
+/// A type section of @p types, each alone in its recursion group.
+isoline::binary::testing::OwnedTypeSection sectionOf(std::vector<isoline::binary::SubType> types)
+{
+    auto section = isoline::binary::testing::OwnedTypeSection { .types = std::move(types), .groups = {} };
+    for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(section.types.size())))
+        section.groups.push_back(isoline::binary::RecursionGroup { .first = index, .count = 1 });
+    return section;
+}
+
+} // namespace
+
+TEST_CASE("TypeMatching.declaredSubtypesAcrossModules")
+{
+    using isoline::binary::Finality;
+    using isoline::binary::StructType;
+    // The providing module declares $b below $a, equal to the requiring module's $a; and $s1 below $s0, a
+    // struct type equal to the requiring module's $t.
+    auto const sub = sectionOf({
+        subType(FuncType {}, Finality::Open),
+        subType(FuncType {}, Finality::Final, 0),
+        subType(StructType {}, Finality::Open),
+        subType(StructType { .fields = { isoline::binary::FieldType { .storage = { .value = I32 } } } },
+                Finality::Final,
+                2),
+    });
+    auto const super =
+        sectionOf({ subType(FuncType {}, Finality::Open), subType(StructType {}, Finality::Open) });
+    auto const matcher = TypeMatcher { sub, super };
+
+    // A function of a type declared below the required one matches; a tag only of an equivalent one.
+    CHECK(matcher.matches(1, 0));
+    CHECK(matcher.matches(0, 0));
+    CHECK_FALSE(matcher.matches(3, 0));
+    CHECK(matcher.matchesExtern(funcOf(1), funcOf(0)));
+    CHECK(matcher.matchesExtern(tagOf(0), tagOf(0)));
+    CHECK_FALSE(matcher.matchesExtern(tagOf(1), tagOf(0)));
+    // Never the other way about: the required side's $a is not below the providing side's $b.
+    auto const reversed = TypeMatcher { super, sub };
+    CHECK_FALSE(reversed.matches(0, 1));
+    CHECK(reversed.matches(0, 0));
+    // Nor does a tag of a type the required one is declared below match it.
+    CHECK_FALSE(reversed.matchesExtern(tagOf(0), tagOf(1)));
+
+    // An immutable global of a subtype matches, through the abstract heaps above it too; a mutable one, or
+    // a table's elements, only an equivalent type.
+    CHECK(matcher.matchesExtern(globalOf(ref(3), Mutability::Const), globalOf(ref(1), Mutability::Const)));
+    auto const abstract = [](isoline::binary::AbstractHeapType heap) {
+        return ValueType { .kind = ValueKind::Ref, .nullable = Nullable::Yes, .heap = { .kind = heap } };
+    };
+    using isoline::binary::AbstractHeapType;
+    CHECK(matcher.matchesExtern(globalOf(ref(3), Mutability::Const),
+                                globalOf(abstract(AbstractHeapType::Eq), Mutability::Const)));
+    CHECK(matcher.matchesExtern(globalOf(ref(3), Mutability::Const),
+                                globalOf(abstract(AbstractHeapType::Struct), Mutability::Const)));
+    CHECK_FALSE(matcher.matchesExtern(globalOf(ref(3), Mutability::Const),
+                                      globalOf(abstract(AbstractHeapType::Array), Mutability::Const)));
+    CHECK_FALSE(matcher.matchesExtern(globalOf(ref(3), Mutability::Const),
+                                      globalOf(abstract(AbstractHeapType::Func), Mutability::Const)));
+    CHECK(matcher.matchesExtern(globalOf(ref(1), Mutability::Const),
+                                globalOf(abstract(AbstractHeapType::Func), Mutability::Const)));
+    CHECK_FALSE(
+        matcher.matchesExtern(globalOf(refNull(3), Mutability::Var), globalOf(refNull(1), Mutability::Var)));
+    CHECK(
+        matcher.matchesExtern(globalOf(refNull(2), Mutability::Var), globalOf(refNull(1), Mutability::Var)));
+    CHECK_FALSE(matcher.matchesExtern(tableOf(refNull(3), limits(1)), tableOf(refNull(1), limits(1))));
+    CHECK(matcher.matchesExtern(tableOf(refNull(2), limits(1)), tableOf(refNull(1), limits(1))));
+}
+
+TEST_CASE("TypeMatching.tagWalksTheRequiredTypesOwnSupertypes")
+{
+    using isoline::binary::Finality;
+    // The providing module declares $b below $a below $r; the requiring module declares the same $a below
+    // $r, after two types of its own, so that each side's indices differ. A tag of $b provided for a tag of
+    // $a required is a tag of a subtype: refused, as only an equivalent type matches.
+    auto const sub = sectionOf({
+        subType(FuncType {}, Finality::Open),
+        subType(FuncType {}, Finality::Open, 0),
+        subType(FuncType {}, Finality::Final, 1),
+    });
+    auto const super = sectionOf({
+        subType(func({ I32 })),
+        subType(func({ I64 })),
+        subType(FuncType {}, Finality::Open),
+        subType(FuncType {}, Finality::Open, 2),
+    });
+    auto const matcher = TypeMatcher { sub, super };
+
+    CHECK(matcher.matches(2, 3));
+    CHECK(matcher.matches(1, 3));
+    CHECK_FALSE(matcher.matches(0, 3));
+    CHECK(matcher.matchesExtern(tagOf(1), tagOf(3)));
+    CHECK(matcher.matchesExtern(tagOf(0), tagOf(2)));
+    CHECK_FALSE(matcher.matchesExtern(tagOf(2), tagOf(3)));
+}
+
+TEST_CASE("TypeMatching.recursionGroupsAcrossModules")
+{
+    // (rec (func) (func)) is no (func): types compare iso-recursively, by their group.
+    auto pair = sectionOf({ subType(FuncType {}), subType(FuncType {}) });
+    pair.groups = { isoline::binary::RecursionGroup { .first = 0, .count = 2 } };
+    auto const single = sectionOf({ subType(FuncType {}) });
+    auto const matcher = TypeMatcher { pair, single };
+    CHECK_FALSE(matcher.matches(0, 0));
+    CHECK_FALSE(matcher.matches(1, 0));
+    CHECK(TypeMatcher { pair, pair }.matches(1, 1));
+    CHECK_FALSE(TypeMatcher { pair, pair }.matches(0, 1));
 }

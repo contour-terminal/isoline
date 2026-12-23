@@ -10,18 +10,22 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
 #include <set>
 #include <span>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/HeapMemory.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/Interpreter.hpp>
@@ -29,6 +33,7 @@
 #include <isoline/interpreter/testing/Lowering.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -55,6 +60,8 @@ struct EngineUnderTest
     std::pmr::memory_resource* slotMemory = nullptr;
     /// The execution mode the interpreter's code is lowered for.
     runtime::ExecutionMode mode = runtime::ExecutionMode::Production;
+    /// Whether the interpreter runs debug code.
+    runtime::DebugCode debugCode = runtime::DebugCode::Omitted;
 };
 
 /// The reference interpreter.
@@ -66,20 +73,46 @@ inline constexpr auto Reference = EngineUnderTest {};
     return EngineUnderTest { .dispatch = dispatch };
 }
 
-/// The interpreter under each available dispatch, one per run of the calling test case (a Catch2
-/// generator: call it once, at the test case's top level).
-[[nodiscard]] inline EngineUnderTest interpreterOfEachDispatch()
+/// The interpreter of debug code under @p dispatch.
+[[nodiscard]] inline EngineUnderTest debugInterpreterUnder(Dispatch dispatch) noexcept
+{
+    return EngineUnderTest { .dispatch = dispatch, .debugCode = runtime::DebugCode::Emitted };
+}
+
+/// The interpreter of production code, then of debug code, under each available dispatch.
+[[nodiscard]] inline std::vector<EngineUnderTest> interpretersOfEachDispatch()
+{
+    auto engines = std::vector<EngineUnderTest> {};
+    for (auto const dispatch: availableDispatches())
+    {
+        engines.push_back(interpreterUnder(dispatch));
+        engines.push_back(debugInterpreterUnder(dispatch));
+    }
+    return engines;
+}
+
+/// The interpreter of production code under each available dispatch, one per run of the calling test case (a
+/// Catch2 generator: call it once, at the test case's top level): for a test of what production lowering
+/// makes, its operations, sites or observed bodies.
+[[nodiscard]] inline EngineUnderTest productionInterpreterOfEachDispatch()
 {
     return interpreterUnder(GENERATE(from_range(availableDispatches())));
 }
 
-/// The reference interpreter, then the interpreter under each available dispatch, one per run of the calling
+/// The interpreter of production and of debug code under each available dispatch, one per run of the calling
 /// test case (a Catch2 generator: call it once, at the test case's top level).
+[[nodiscard]] inline EngineUnderTest interpreterOfEachDispatch()
+{
+    return GENERATE(from_range(interpretersOfEachDispatch()));
+}
+
+/// The reference interpreter, then the interpreter of production and of debug code under each available
+/// dispatch, one per run of the calling test case (a Catch2 generator: call it once, at the test case's top
+/// level).
 [[nodiscard]] inline EngineUnderTest referenceAndInterpreterOfEachDispatch()
 {
     auto engines = std::vector<EngineUnderTest> { Reference };
-    for (auto const dispatch: availableDispatches())
-        engines.push_back(interpreterUnder(dispatch));
+    std::ranges::copy(interpretersOfEachDispatch(), std::back_inserter(engines));
     return GENERATE_COPY(from_range(engines));
 }
 
@@ -192,6 +225,46 @@ class Harness
     {
     }
 
+    /// What builds a store's collector: a row's of CollectorTable, or a test collector's (the stress one).
+    using CollectorFactory = std::unique_ptr<garbagecollection::ICollector> (*)();
+
+    /// Decodes, validates and instantiates @p builder's module on @p engine, in a store of @p limits whose
+    /// collector is @p collector's row of CollectorTable.
+    Harness(ModuleBuilder const& builder,
+            EngineUnderTest engine,
+            garbagecollection::CollectorKind collector,
+            runtime::StoreLimits limits = {}):
+        Harness {
+            builder, engine, garbagecollection::CollectorTable[std::to_underlying(collector)].factory, limits
+        }
+    {
+    }
+
+    /// Decodes, validates and instantiates @p builder's module on @p engine, in a store of @p limits whose
+    /// collector @p collector builds.
+    Harness(ModuleBuilder const& builder,
+            EngineUnderTest engine,
+            CollectorFactory collector,
+            runtime::StoreLimits limits = {}):
+        Harness { builder.build(), engine, CodeRewrite {}, Imports {}, limits, nullptr, nullptr, collector }
+    {
+    }
+
+    /// Decodes, validates and instantiates @p builder's module on @p engine, in a store of @p limits whose
+    /// collector @p collector builds, its GC heap's halves from @p heapMemory and its polls observed by
+    /// @p observer.
+    /// @param heapMemory Where the store's GC heap reserves its halves; must outlive the harness.
+    Harness(ModuleBuilder const& builder,
+            EngineUnderTest engine,
+            CollectorFactory collector,
+            garbagecollection::IHeapMemory& heapMemory,
+            runtime::StoreLimits limits = {},
+            runtime::IPollObserver* observer = nullptr):
+        Harness { builder.build(), engine,  CodeRewrite {}, Imports {}, limits,
+                  observer,        nullptr, collector,      &heapMemory }
+    {
+    }
+
     /// The executor that runs the module: the reference interpreter, or the interpreter.
     [[nodiscard]] runtime::ICodeExecutor& executor() noexcept { return *_executor; }
 
@@ -199,16 +272,23 @@ class Harness
     [[nodiscard]] validate::ValidatedModule const& validated() const noexcept { return *_validated; }
 
   private:
-    Harness(std::span<std::byte const> module,
-            EngineUnderTest engine,
-            CodeRewrite const& rewrite,
-            Imports const& imports,
-            runtime::StoreLimits limits,
-            runtime::IPollObserver* observer,
-            runtime::IMemoryAllocator* allocator = nullptr):
+    Harness(
+        std::span<std::byte const> module,
+        EngineUnderTest engine,
+        CodeRewrite const& rewrite,
+        Imports const& imports,
+        runtime::StoreLimits limits,
+        runtime::IPollObserver* observer,
+        runtime::IMemoryAllocator* allocator = nullptr,
+        CollectorFactory collector =
+            garbagecollection::CollectorTable[std::to_underlying(garbagecollection::CollectorKind::Copying)]
+                .factory,
+        garbagecollection::IHeapMemory* heapMemory = &garbagecollection::hostHeapMemory()):
         _store { limits,
                  runtime::StoreServices { .allocator = allocator != nullptr ? *allocator : _allocator,
-                                          .pollObserver = observer } },
+                                          .pollObserver = observer,
+                                          .heapMemory = heapMemory,
+                                          .collector = collector } },
         _executor { executorOf(engine) }
     {
         // Every proposal runnable, threads included: the engine under test is what runs it.
@@ -220,7 +300,10 @@ class Harness
         REQUIRE(validated.has_value());
         _validated = *validated;
         if (engine.dispatch)
-            _code = lowered(_validated, LoweringConfig { .mode = engine.mode, .dispatch = *engine.dispatch });
+            _code = lowered(_validated,
+                            LoweringConfig { .mode = engine.mode,
+                                             .dispatch = *engine.dispatch,
+                                             .debugCode = engine.debugCode });
         if (rewrite)
         {
             REQUIRE(_code != nullptr);
@@ -283,10 +366,11 @@ class Harness
   private:
     [[nodiscard]] static std::unique_ptr<runtime::ICodeExecutor> executorOf(EngineUnderTest engine)
     {
-        if (engine.dispatch && engine.slotMemory != nullptr)
-            return std::make_unique<Interpreter>(*engine.dispatch, *engine.slotMemory);
         if (engine.dispatch)
-            return std::make_unique<Interpreter>(*engine.dispatch);
+            return std::make_unique<Interpreter>(
+                *engine.dispatch,
+                engine.debugCode,
+                engine.slotMemory != nullptr ? *engine.slotMemory : *std::pmr::new_delete_resource());
         return std::make_unique<reference::ReferenceInterpreter>();
     }
 

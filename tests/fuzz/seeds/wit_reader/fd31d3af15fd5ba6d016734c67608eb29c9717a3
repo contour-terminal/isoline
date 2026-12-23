@@ -1,0 +1,62 @@
+package wasi:http@0.3.2;
+
+/// The `wasi:http/service` world captures a bersion = 0.3.0)
+world service {
+  /// HTTP services have access to time and randomness.
+  include wasi:clocks/imports@0.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams whiching console proa temporary workaround until component tooling is a{
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stre tooling is abtomatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream o.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.de wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing console proa temporary workaround until component tooling is able to
+  /// gracefully handle the absence of st-in. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludelically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stre tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof strepram
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stre// or not reuse component instance when delivering incoming HTTP requests and
+  /// thus a component must be able to handle 0..N calls to `handls the network.
+@since(versCon = 0.3.0,
+interface client {
+  use types.{request, response, error-code};
+
+quest: request,
+  ) -> result<response, error-code>;
+}

@@ -19,6 +19,8 @@
 // next), except where the target discards the write (its zero register).
 // Test support (reused by Task 15 on whole modules), linked into no shipped binary.
 
+#include <core/Utils.hpp>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -56,6 +58,9 @@ enum class AssignmentFaultKind : uint8_t
     FrameRefused,     ///< The frame breaks the target's frame or stack rule (checkFrame()).
     OutgoingTooSmall, ///< The frame's outgoing area does not cover a call site (checkOutgoingArea()).
     UnsavedRegister,  ///< The function writes a callee-saved register its frame does not save.
+    /// A safepoint's root cell does not hold its root there: another value wrote the cell on a way from the
+    /// root's definition to the safepoint (P5b Decision D16), or the root has no cell.
+    RootCellLost,
 };
 
 /// A fault, and where: the instruction and operand, when it is at one.
@@ -206,8 +211,11 @@ namespace detail
             _localStamp(before.virtualRegisterCount(), NoValue, &memory),
             _physicalLocal(RegisterPlaces, NoValue, &memory),
             _physicalStamp(RegisterPlaces, NoValue, &memory),
-            _vectorValues(&memory)
+            _vectorValues(&memory),
+            _safepointAt(after.instructionCount(), NoValue, &memory)
         {
+            for (auto const [index, safepoint]: core::views::enumerate(after.safepoints()))
+                _safepointAt[safepoint.instruction] = static_cast<uint32_t>(index);
             // Value ids: the registers' entry values first, then each block's parameters and each written
             // operand, in block and instruction order.
             auto next = RegisterPlaces;
@@ -411,10 +419,34 @@ namespace detail
                         return fault(AssignmentFaultKind::BadPlace, instruction);
                     state.copy(from, to);
                 }
+                if (auto held = rootsHeld(instruction, state); !held)
+                    return std::unexpected { held.error() };
                 if (auto stepped = step(instruction, state); !stepped)
                     return std::unexpected { stepped.error() };
             }
             return state;
+        }
+
+        /// Checks that every root of @p instruction, when it is a safepoint, is in its root cell there: what
+        /// the stack map reads and a collection forwards (P5b Decision D16), dead roots included.
+        [[nodiscard]] std::expected<void, AssignmentFault> rootsHeld(uint32_t instruction,
+                                                                     State const& state) const
+        {
+            if (_checking == Checking::No || _safepointAt[instruction] == NoValue)
+                return {};
+            for (auto const root: _after.roots(_after.safepoints()[_safepointAt[instruction]]))
+            {
+                auto const cell = _after.rootCell(root);
+                if (cell == machine::NoRootCell)
+                    return fault(AssignmentFaultKind::RootCellLost, instruction);
+                auto const value =
+                    expected(machine::RegisterName::of(root, machine::RegisterClass::General), _block);
+                if (value != NoValue
+                    && !state.holds(placeOf(machine::Location::slot(machine::RegisterClass::General, cell)),
+                                    value))
+                    return fault(AssignmentFaultKind::RootCellLost, instruction);
+            }
+            return {};
         }
 
         /// How many registers @p clobber writes: one value each, the target's unallocated clobbers among
@@ -618,6 +650,8 @@ namespace detail
         std::pmr::vector<uint32_t> _physicalStamp; ///< Per register place, the transfer _physicalLocal is of.
         /// Per value id, the width of the virtual register it defines (Word past its end).
         std::pmr::vector<machine::ValueWidth> _vectorValues;
+        std::pmr::vector<uint32_t>
+            _safepointAt; ///< Per instruction, its index among the safepoints, or NoValue.
 
         /// Records that value @p value is of @p width.
         void markWidth(uint32_t value, machine::ValueWidth width)

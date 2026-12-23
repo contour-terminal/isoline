@@ -1,0 +1,17 @@
+package foo:maps;
+
+interface maps {
+  // Ba<string, u3)
+    resource pollable {
+
+        ///on = 0.2.0)
+        block: func();
+    }
+
+    /// Pog>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

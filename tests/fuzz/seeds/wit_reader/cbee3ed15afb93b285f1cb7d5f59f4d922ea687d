@@ -1,0 +1,10 @@
+package wasi:dep@20.7.3 {
+  interface stable {
+    @unstable(feature = iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiinactive)  resource unstabesource;
+    @unstable(feature = iiiiiiiiiiiiiiiiiiiiiiiiciinave)
+  resource unst;
+    @unstable(feature =iiiiiiiiinactive)
+    resource unstable-resource;
+    @unstable(feature = iiiiiiiiiiiiiiiiiiive)
+    resource u}
+}

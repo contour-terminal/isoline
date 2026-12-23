@@ -19,7 +19,7 @@ can rely on.
   from its first slot. A number takes one slot, zero-extended where it is 32 bits wide; a `v128` takes two, lane 0's
   bits first; a reference takes two, its tag word (kind, heap) and then its address (`SlotClass`, `SlotWidths`).
   Declared locals start as runs (`LocalInitRun`): zero, or the null of their hierarchy, stored as its bottom
-  (`nofunc`, `noextern`, `noexn`), which names no type, so the shared code holds it as it is.
+  (`nofunc`, `noextern`, `noexn`, `none`), which names no type, so the shared code holds it as it is.
 - **Lowering is one forward pass** over the body with an abstract operand stack whose entries are values in their
   slots, forwarded `local.get`s, constants not yet written, and runs of a block's or a call's values, one entry for
   all of them. A value is written to its slot only when something needs it there (a block boundary, a branch, a
@@ -63,8 +63,8 @@ decide where it is compiled. `bestDispatch()` is the last compiled of the three,
 
 | Dispatch | Header word | Compiled | Where the bodies run |
 |---|---|---|---|
-| `switch` | the `OperationId` | everywhere | one loop over a switch (`SwitchDispatch.cpp`) |
-| `threaded` | the label's offset from the base label, biased by 2^63 | where the labels-as-values probe passes: GNU-compatible front ends, never MSVC's or clang-cl's | one function, a label per operation, each body ending in a computed goto (`ThreadedDispatch.cpp`) |
+| `switch` | the `OperationId` | everywhere | one loop over a switch (`SwitchDispatch.cpp`; debug code: `SwitchDebugDispatch.cpp`) |
+| `threaded` | the label's offset from the base label, biased by 2^63 | where the labels-as-values probe passes: GNU-compatible front ends, never MSVC's or clang-cl's | one function, a label per operation, each body ending in a computed goto (`ThreadedDispatch.cpp`; debug code: `ThreadedDebugDispatch.cpp`) |
 | `tailcall` | the handler's address | where a guaranteed-tail-call probe row passes: Clang, GCC 15 and later without sanitizers | a handler per operation, each ending in a guaranteed tail call (`TailCall*.cpp`) |
 
 **One source of bodies.** Every dispatch runs the bodies `operation<Id>()` of `Operations.hpp`, one per row of
@@ -75,14 +75,32 @@ the two has its own column there: the inline atomics stay in the threaded dispat
 loop, where their cases cost every guest without one; so do the memory64 accesses (`OperationFamily::Memory64`),
 which MSVC, the compiler of the builds that ship the switch loop, otherwise pays for on every guest.
 
-**The threaded dispatch is position-independent.** Its header words hold offsets, never addresses, so lowered
-code is alike in every process. They come from the dispatch function itself: a one-time call publishes every
-label's offset from the base label and runs nothing (`threadedHeaderWords()`). Lowering never sees a label. The
-function is of external linkage, never inlined, and never cloned (GCC's `noclone`; Clang specializes no function
-of external linkage), so that one copy of its labels exists, at the offsets it published. Labels as values are
-spelled once, in `Threaded.hpp`, with `__extension__`, so that `-Wpedantic` stays an error for everything else;
-the probe compiles `ThreadedProbe.cpp`, which includes that same spelling, with the target policy's warnings as
-errors.
+**The loops' speed does not depend on where they are linked.** Clang used to merge the ends the switch's cases share
+into one block that ran into the dispatch, and an x86-64 front end fetches the two fast only where they lie in one
+64-byte line: at three function addresses of four (modulo 64) shootout guests took up to a third more cycles for the
+same instructions, so a change of code elsewhere could slow the switch without touching it, and no instruction count
+showed it. `interpreter/CMakeLists.txt` keeps the ends apart and starts the loops' functions on a line, and
+`scripts/check-dispatch-layout.py` (test `interpreter-dispatch-layout`) checks Clang's optimized x86-64 objects.
+The price is code: `runSwitch()` grew from 31 KB to 54 KB (Clang 22, `-O2 -fPIE`), and to 77 KB at `-O3`, where every
+case ends in a dispatch of its own. One copy of a binary can still run a guest 40 % slower than the next, byte for byte
+the same, probably by the physical pages it lies in: compare cycles over several fresh copies of each binary, never
+over one.
+
+**Header words are trusted.** No production loop checks that the word at `pc` names an operation: the threaded dispatch
+jumps to its base label plus the word, the tail-call dispatch calls the word, and the switch, built by Clang or GCC,
+indexes its jump table with it (MSVC's keeps a range check, being slower without). Every header comes from
+`headerWord()`, which takes an `OperationId` and refuses a debug stop in production code, and `loweredModuleOf()`
+refuses code of another engine or another dispatch, and debug code in a production interpreter (and the reverse), both
+in release builds too. So a wrong word at `pc` is a defect of the interpreter, never something a guest can write.
+
+**The threaded dispatch is position-independent.** Its header words hold offsets, never addresses, so lowered code is
+alike in every process. They come from the dispatch function itself: a one-time call publishes every label's offset
+from the base label and runs nothing (`threadedHeaderWords()`; debug code's function has offsets of its own,
+`threadedDebugHeaderWords()`). Lowering never sees a label. The function is of external linkage, never inlined, and
+never cloned (GCC's `noclone`; Clang specializes no function of external linkage), so that one copy of its labels
+exists, at the offsets it published. Labels as values are spelled once, in `Threaded.hpp`, with `__extension__`, so
+that `-Wpedantic` stays an error for everything else; the probe compiles `ThreadedProbe.cpp`, which includes that same
+spelling, with the target policy's warnings as errors.
 
 **The dispatch files' own compile budget.** Every operation's body is instantiated into each dispatch file, so
 those files are the build's largest: each must compile within 90 s and 3 GiB under `clang-asan` and
@@ -99,6 +117,10 @@ RSS of each file compiled alone, on a machine at load 28):
 | TailCallMemory.cpp | 8.4 s, 527 MiB | 4.2 s, 523 MiB |
 | TailCallSimd.cpp | 5.8 s, 469 MiB | 3.5 s, 475 MiB |
 | TailCallExceptions.cpp | 6.0 s, 441 MiB | 3.6 s, 459 MiB |
+
+The files of debug code (*Debug bodies*, below), `SwitchDebugDispatch.cpp`, `ThreadedDebugDispatch.cpp` and
+`TailCallDebug.cpp`, are held to the same budget. A rough measurement on a busy machine (2026-12-23) found each below
+15 s and 750 MiB in both builds, and taking no more memory than the production file of its dispatch.
 
 An optimized GCC or Clang build without sanitizers or coverage also holds every dispatch file's frames to 4 KiB
 (`-Wframe-larger-than=4096`, a policy row of `interpreter/CMakeLists.txt`), since a host's re-entry nests one per
@@ -134,8 +156,8 @@ reference does, at every `PollSiteTable` site:
   loop's (`LoopPoll::Yes`);
 - **BulkGranule**, before each granule of a bulk operation;
 - **HostReturn**, after every host call;
-- **Unwind**, at every `UnwindPollItems` items of an unwind, and **Sweep**, at every `SweepPollItems` values of an
-  exception sweep.
+- **Unwind**, at every `UnwindPollItems` items of an unwind, and **Collection**, at every `CollectionPollItems`
+  units of a collection's work.
 
 The step limit, `maxCallDepth` and the static stack cost therefore bind identically in both engines, in both
 execution modes; the differential harness compares the steps of every call.
@@ -215,9 +237,11 @@ up to `MaximumGrownChunkSlots` (*Calls, frames and the slot stack*). The values,
 
 <!-- interpreter-bounds:begin -->
 - `interpreter::MaxWordsPerBodyUnit`: 4 code words per body unit
+- `interpreter::MaxWordsPerDebugBodyUnit`: 6 code words per body unit of debug code
 - `interpreter::FunctionOverheadWords`: 16 code words per function
 - `interpreter::BranchTableEntryWords`: 2 code words per br_table label
 - `interpreter::WorkPerBodyUnit`: 6 stack entries of work per body unit
+- `interpreter::WorkPerDebugBodyUnit`: 9 stack entries of work per body unit of debug code
 - `interpreter::FirstChunkSlots`: 256 slots
 - `interpreter::MaximumGrownChunkSlots`: 65536 slots
 - `interpreter::SlotBytesPerValue`: 16 bytes per stack value
@@ -250,6 +274,69 @@ copies that fit them double that for a moment. So the default budget refuses the
 and `isImplementationLimit()` says a raised `LoadLimits::maxCompileBytes` lifts it; the default stays Contour's
 helper data limit's quarter, the embedder's to raise. The test checks both: a module whose peak passes the default
 is refused with it, one within it loads.
+
+## Debug bodies
+
+An engine with `EngineConfig::debugCode = DebugCode::Emitted` lowers every function to a *debug body* in place of its
+production body: code a debugger can stop before any instruction ([embedding.md](embedding.md#debugging-a-guest) shows
+its use). A function has one body then, never both, and no observed body. Production lowering knows nothing of it.
+
+**The form.** A debug body differs from a production body in four ways:
+
+- A `debug.stop` operation comes before every reachable instruction, `block`, `loop`, `else` and `end` included. These
+  are the instructions the reference interpreter executes, in the same order. An `end` that only branches reach has
+  none, as a branch lands after it (`DebugLowering.aBranchLandsAfterItsBlocksEndStop`). Dead code has none either.
+- Every operand is in its home slot at every stop. No `local.get` is forwarded and no constant is pending across one.
+- Nothing is merged across a stop: no folded immediate, no fused comparison and branch, no multiply-add, no load with
+  an added address, no result written straight into a local (`DebugLowering.nothingIsMergedAcrossAStop`).
+- Every stop is a site, whose record names the whole operand stack. So a debugger can read the stack with its types,
+  and a collection can run while the guest is paused, as at a host call.
+
+Reachable is meant as validation means it. The code after an endless loop counts as reachable, so it has stops, though
+nothing ever comes there.
+
+**The stop.** `debug.stop` is two words: the header, and an immediate with the instruction's index in its function and
+its ordinal in the module. It tests two things (`isStopAskedFor()`): the debugger's attention word, which is not zero
+while a step, a pause or the like is pending and sends every stop to the debugger, and one bit per instruction of the
+module, set where a breakpoint is. So the cost does not grow with the number of breakpoints, and the lowered code,
+which stores share, is never patched. In a store without a debugger there is neither word nor bits, and nothing stops.
+A stop charges no step and polls nothing, so debug code takes the steps production code does
+(`Debugger.aStopCostsNoStep`).
+
+**The dispatches.** All three run debug code, and production code pays for none of it. The switch and the threaded
+dispatch have a second loop with one more case, apart from the production one (`SwitchDebugDispatch.cpp`,
+`ThreadedDebugDispatch.cpp`). Under the tail-call dispatch the stop is one more handler (`TailCallDebug.cpp`). Which
+code an interpreter runs is chosen once, when it is made, and `headerWord()` refuses a `debug.stop` in production code.
+
+**The bounds.** Lowering stays one linear pass. A debug body has at most `MaxWordsPerDebugBodyUnit` code words and
+takes at most `WorkPerDebugBodyUnit` entries of work per body unit (*The published bounds*, above). Every instruction
+is a site there, so it has a record per instruction beside its code. `loweringPeakBound()`, given
+`DebugCode::Emitted`, is the peak, and `DebugLowering.staysWithinItsBounds` holds lowering to it. A module may
+therefore exceed `LoadLimits::maxCompileBytes` in its debug form alone, and is then refused with
+`CompileLimitExceeded`.
+
+**The cost of a stop.** One nobody asked for takes 21 instructions under tail calls (Clang 22, x86-64), in a handler
+that holds tail calls alone and so needs no stack frame. Counted by callgrind on 2026-12-23, with a
+debugger attached whose one breakpoint is in a function that never runs, over the 19 shootout guests at one iteration (`benchmark.py instructions
+--runners isoline-interpreter-debug,isoline-reference`; production code was counted apart, at one iteration too):
+
+| | Geometric mean | Worst guest |
+|---|---|---|
+| debug code over production code | 6.03 | 350 (`shootout-switch`) |
+| the reference interpreter over debug code | 3.28 | 1.79 (`shootout-memmove`) |
+
+`shootout-switch` has 2'572 nested blocks, which production code lowers to nothing and which are a stop each here.
+`shootout-memmove` spends its time in copies, which cost every engine the same.
+
+One that was asked for leaves the dispatch loop, as a host call does: it gives the step countdown back to the store,
+calls the debugger (`runtime::IDebugHook::onStop()`), completes a collection the client left paused, and reads the
+countdown, memory 0 and the heap again. While a step is in progress every stop goes that way, also those of a callee
+the step passes over, which the debugger tells by their depth. So stepping over a call costs 9.5 times what the call
+costs otherwise: a loop of nine stops a turn takes 2'917 instructions a turn, and 307 with no step in progress (counted
+the same way). A breakpoint after the call instead costs the 307.
+
+`runtime/DebugHook.hpp` is the one interface between the two sides. The interpreter knows no breakpoints and no steps,
+and the debugger (`src/isoline/debug/`) no slots and no lowered code.
 
 ## Calls, frames and the slot stack
 
@@ -532,9 +619,12 @@ the high bits hold, and `table.grow`'s and `table.size`'s results, like `memory.
 bits, `-1` included (`Tables.table32OperandsIgnoreTheSlotsHighBits`, `Bulk.memory32OperandsIgnoreTheSlotsHighBits`,
 which run code written by hand with high bits planted in those slots).
 
-**A null is its hierarchy's bottom.** Every engine stores a null as `nofunc`, `noextern` or `noexn` with type
-index 0 (`runtime::bottomOf()`): a null's static type is erased at run time. So `ref.null` of any heap, a concrete
-one included, lowers with the bottom as its immediate, which names no `TypeId` and needs no instance to map it
+**A null is its hierarchy's bottom.** Every engine stores a null as `nofunc`, `noextern`, `noexn` or `none` with
+type index 0 (`runtime::bottomOf()`): a null's static type is erased at run time. A concrete type's bottom is its
+composite kind's, `nofunc` for a function type and `none` for a struct or an array type, so every site that makes
+a null passes the composite kind its type index names: the module's type section (`SectionKinds`), or the store's
+interned types for a host's value (`StoreKinds`). So `ref.null` of any heap, a concrete one included, lowers with
+the bottom as its immediate, which names no `TypeId` and needs no instance to map it
 (`nullSlots()`), as a reference local's initialization does (`Tables.nullsAreTheirBottom`, with a duplicate
 type so that the `TypeId` is not the type index; `NullNormalization.everyEngineStoresTheBottom` over every
 source and path). `ref.func` reads the instance's function address. `ref.is_null` and `ref.as_non_null` test the
@@ -671,35 +761,85 @@ host, from the call its caller's caller went on after. One no frame of the invoc
 `runtime::Thrown`.
 
 **The roots are the reference's values.** P3's contract is every operand and every local of every active frame,
-and a sweep charges a step per `SweepPollItems` values it visits, so the executor registers an `IExceptionRoots`
-whose `appendExceptionRoots()` hands the store as many values as the reference interpreter's operand and locals
-stacks hold at the same instruction, with the same exnrefs among them. Only the references are decoded; every
-number and vector, which holds no exnref, is counted instead (`ExceptionRoots::opaqueItems`), and the sweep visits
-and charges those all the same, so a frame of numbers costs a sweep a count, not a decode per value:
+and a collection polls once per `CollectionPollItems` units it visits, so the executor registers a root source
+(`garbagecollection::IRootSource`) whose `visitRoots()` visits as many values as the reference interpreter's operand
+and locals stacks hold at the same instruction, with the same exnrefs among them. Only the references are decoded;
+every number and vector, which holds no reference, is counted instead (`RootVisitor::visitOpaque()`), and the
+collection polls for those all the same, so a frame of numbers costs a collection a count, not a decode per value:
 
 - the locals of every frame, decoded by the module's own parameter and local declarations;
 - the operands of every frame, decoded from its site's operand tree: the throwing frame's below the payload, every
   other frame's below its call's arguments, which are the callee's locals in both engines. A node is a slot, a
-  forwarded local (read from the local), a constant (from `LoweredFunction::constants`), or a run of a function
+  forwarded local (read from the local), a constant (a number, only counted), or a run of a function
   type's results or params.
 
 Lowering makes a node for an entry only once a site has the entry on its stack, so nodes are linear: each entry gets
 one, and a run one more per site it shrank before. What a node reads is what its entry held when the node was made,
 so a forwarded local's node reads the local even at a later site where the entry has a slot of its own and the local
-changed: the number of values is still exact, and the values differ only where no sweep looks. An exnref is never
-forwarded: lowering copies an exnref local into its slot at its `local.get`, so the exnrefs a sweep reads are always
-exact (`Exceptions.slotHeldExnrefSurvivesSweep`, whose operand outlives a call that saw it while its local still
-held it). The values are decoded into one scratch buffer reserved to their exact count, at most the frames' stack
-charge. A sweep runs only within `Store::addException()` with no host function running, so only a `throw` of the
-invocation's newest frame starts one: the countdown is committed before the allocation and reloaded after, and the
-frame's site is the throw's. `Exceptions.sweepChargesLikeReference` puts 100'000 operands of mixed types below a
-throwing call at the count where the reference's sweeps start to poll once more, and one below it, so that a single
-value too many or too few shows in the polls and the steps.
+changed: the number of values is still exact, and the values differ only where no collection looks. A reference a
+collection traces — an exnref, a GC object's, an externalized one's; every reference outside func's hierarchy —
+is never a forwarded local's node: ahead of a site's operation, lowering copies each forwarded local of such a type that
+the site makes a node for into its entry's slot, so the references a collection reads are always the operands' own and
+a `local.get` costs nothing more, an externref's in a module that uses no GC included (`Exceptions.slotHeldExnrefSurvivesCollection` and
+`Exceptions.objectHeldInAFrameSurvivesCollection`, whose operands outlive a call that saw them while their local still
+held them). A collection visits each reference in its slots, which a moving collector rewrites in place; every other
+value is only counted. A collection runs at a site of the invocation's newest frame, a call (whose callee, a host function
+included, may collect), a `throw`, a GC allocation or an atomic wait that may suspend its fiber
+([Garbage collection](#garbage-collection)): the countdown is committed before it and reloaded after, and the frame's
+site is that instruction's. `Exceptions.collectionPollsLikeReference` puts 100'000 operands of mixed types below a
+throwing call at the count where the reference's collections start to poll once more, and one below it, so that a
+single value too many or too few shows in the polls.
 
 *Rejected:* per-site runs of exnref slots and handlers (quadratic: 1.5·10¹¹ entries for 50'000 exnref locals ×
-3'000'000 calls); exnref-only roots (a sweep would charge fewer steps than the reference); a conservative scan of the
+3'000'000 calls); exnref-only roots (a collection would poll less often than the reference's); a conservative scan of the
 slots (it keeps more alive, and traps `ExceptionLimitExceeded` at a different throw); a node made eagerly at every
 push (records for entries no site ever has below it, and a reservation for them in functions with no site at all).
+
+## Garbage collection
+
+The interpreter runs every GC instruction on every dispatch. How objects are laid out and collected is
+[garbage-collection.md](garbage-collection.md); this section is what lowering and the executor do for it.
+
+**Operations.** The GC instructions are one family, `OperationFamily::Aggregates`, out of line in the switch and
+threaded dispatches and in `TailCallAggregates.cpp` for the tail-call one, so that a `struct.get` in the switch
+loop's frame costs no other guest anything (the inline-atomics precedent). `interpreter/AggregateTable.hpp` has a
+row per instruction, its operation and whether it allocates (`AggregateOperationTable`), and one per cast branch
+(`CastBranchTable`: `br_on_cast` and `br_on_cast_fail` to a block or a loop label, the values in place or moved,
+each a single operation, since a test plus a `br_if` would not fit a body unit's four words). The bodies are in
+`AggregateOperations.hpp`, shaped as the reference interpreter's rows (`reference/Aggregates.cpp`): the same trap
+order, and the bulk array instructions' granule order, allocating first and then polling `BulkGranule` before each
+granule. Lowering gives `struct.get` and `struct.set` their field as one word, its offset in the low 32 bits and its
+storage kind above (`garbagecollection::FieldOffsets`, the layout's own computation), from a per-module field table
+that `loweringPeakBound()` counts.
+
+**Casts** name their target in one word (`castWord()`: the heap kind, the nullability, a defined type's index). A
+cast to a defined type is decided inline, the object's header `TypeId` (or a function's) against the target,
+equality first and the supertype display after (`isSubtypeByDisplay()` through `Context::displays`); one to an
+abstract heap goes through `runtime::isReferenceOf()`, the boundary's own check, so the casts and the host boundary
+share one typing. `call_indirect` compares `TypeId`s and reads the display only when they differ.
+
+**Allocations are sites.** An allocating instruction is a `SiteRecord`, as a call and a throw are: `recordBounds()`
+counts it, and `materializeTracedForwarders()` copies every forwarded local of a traced type into its entry's slot
+ahead of it, so that no operand node reads a GC reference from a local (*Exceptions: linear handlers, unwinding and
+exact roots*). `struct.new`, `array.new` and `array.new_fixed` home their operands in frame slots from a base and
+keep them on the stack across the allocation, so the site roots them, and write them into the object after it; the
+others read and pop theirs first. The interpreter allocates with no pending span (`Store::allocateDefaultStruct()`,
+`allocateArray()` with a default fill), so it hands the store no view that could alias its frames.
+
+**The heap window.** `Context` holds the store's `HeapWindow` (the active semispace's base, first offset and bound)
+and its display index, which a collection or a host's instantiation may change. `reloadHeap()` reads both again at
+every safepoint that may change them: after an allocation, a host call's return, a throw and an atomic wait. A
+frame's call of a guest callee needs none, since one `Context` serves every frame of an invocation and the callee's
+own safepoints reload it. `objectIn()` reaches an object through the window, its bound checked in debug builds only:
+offsets come from the runtime, never from the guest.
+
+**Roots.** The invocation is a registered root source: every reference local and every reference operand of every
+active frame, visited in place in its slot pair, the rest counted, as for exceptions above. Its
+`holdsCellIn()` answers whether an allocation's pending values would alias its slots, which the store refuses.
+`InterpreterGc.*` holds each of these to the stress collector, which moves every object at every safepoint, on every
+dispatch: `noReferenceInScratchAcrossSafepoint`, `localOperandAliasesItsSlot`, `heapBaseReloadedAfterGrowth`,
+`rootsWrittenBackAfterMove`; and the whole spec suite runs under it on every dispatch
+(`spec.interpreter-stress.<dispatch>.*`).
 
 ## Performance
 

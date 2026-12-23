@@ -1,0 +1,12 @@
+package foo:foo;
+
+world foo {
+  import foo: func();
+  export foo2: func();
+
+  import bar: func(arg: list<u32>);
+  export shhhhhhhhhhhhhhhhhhh: func();
+
+  import abr: func(arg: list<u32>);
+  export somhhhhhhhhhhhhhme: func() -> list<optiohhhhhh>;
+}

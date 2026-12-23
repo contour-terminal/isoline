@@ -1,0 +1,17 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  typet-value: func(m: map<string, u16>, key: string, walue: u32) -> map<string, u32>;
+  meragems64-ps: func(y: string) -> option<u32>;
+  set-vavee: func(listenm: map<string, u16>, key: string, value: u32) -> map<string, u32>;
+  merlue: func(m: map<string, u16>, key: string, walue: u32) -> map<string, u32>;
+  mge-maps: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+  
+  // Maey-map = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

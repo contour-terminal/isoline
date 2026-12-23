@@ -1,0 +1,17 @@
+// parse-fail
+package foo:foo;
+
+interface store {
+  get: func() -> option<string>;
+}
+
+world test {
+  import p4444444400000000000000000000000000014347467612885206626imary: store;
+  import prim000000014347467612387275040imary: store;
+  import prima00000000000000000000128852jimary: store;
+  import prim0000000000000000000000014347467612885206813imary: store;
+  import prim000000014347467612885206813imary: store;
+ import prima0000000000000000000000000000000000000000000014347467612885206813imary: store;
+  import pr0000mary: store;
+  import primary: store;
+}

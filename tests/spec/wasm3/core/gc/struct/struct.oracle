@@ -1,0 +1,11 @@
+commands 30
+0 3 wasm struct.0.wasm
+2 25 wasm struct.2.wasm
+3 37 wasm struct.3.wasm
+4 41 wasm struct.4.wasm
+5 48 wasm struct.5.wasm
+6 59 wasm struct.6.wasm
+7 70 wasm struct.7.wasm
+15 133 wasm struct.15.wasm
+16 145 wasm struct.16.wasm
+19 160 wasm struct.19.wasm

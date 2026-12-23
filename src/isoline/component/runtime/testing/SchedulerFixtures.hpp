@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <optional>
@@ -92,16 +93,34 @@ class FakeCompletions final: public IHostCompletions
         return instance == 0 ? open - foreign : foreign;
     }
 
-    [[nodiscard]] std::expected<void, CallError> wait() override
+    [[nodiscard]] std::expected<void, CallError> wait(SuspendedWaits const& suspended) override
     {
         ++waits;
+        lastSuspended = suspended;
         return onWait ? onWait() : std::expected<void, CallError> {};
+    }
+
+    void wake() noexcept override
+    {
+        wakes.fetch_add(1, std::memory_order_acq_rel);
+        wakes.notify_all();
+    }
+
+    /// Blocks until wake() was called more than @p seen times in all: a loop's park on a real wake.
+    /// @param seen The wakes seen so far.
+    void awaitWake(uint32_t seen) const noexcept
+    {
+        for (auto now = wakes.load(std::memory_order_acquire); now <= seen;
+             now = wakes.load(std::memory_order_acquire))
+            wakes.wait(now, std::memory_order_acquire);
     }
 
     std::vector<std::function<std::expected<void, CallError>()>> posted {}; ///< What the next drain runs.
     uint32_t open = 0;                                                      ///< What is outstanding.
-    uint32_t foreign = 0; ///< Of those, instance 1's host calls; the rest are instance 0's.
-    uint32_t waits = 0;   ///< How often a loop waited.
+    uint32_t foreign = 0;              ///< Of those, instance 1's host calls; the rest are instance 0's.
+    uint32_t waits = 0;                ///< How often a loop waited.
+    SuspendedWaits lastSuspended {};   ///< What the last wait was told of the suspended waits.
+    std::atomic<uint32_t> wakes { 0 }; ///< How often wake() was called, from any thread.
     std::function<std::expected<void, CallError>()> onWait {}; ///< What a wait does; null: nothing.
 };
 
@@ -119,6 +138,12 @@ struct SchedulerHarnessOptions
     uint64_t budgetBytes = uint64_t { 1 } << 30;   ///< What the stacks' budget allows.
     SchedulingOrder order = SchedulingOrder::Fifo; ///< The order ticks pick ready threads in.
     uint64_t seed = 0;                             ///< The seed of SchedulingOrder::SeededRandom.
+    /// The host's completions its loops drain and wait for; null for the harness's own FakeCompletions.
+    IHostCompletions* completions = nullptr;
+    /// How its fibers switch; null for the host's backend.
+    fiber::IFiberBackend* backend = nullptr;
+    /// Where the stacks behind the budget come from; null for the system's.
+    fiber::IFiberStackAllocator* stacks = nullptr;
 };
 
 /// A scheduler on real fibers and pooled system stacks, behind a fake switcher; it unwinds what is left at
@@ -128,7 +153,9 @@ class SchedulerHarness
   public:
     /// @param options Its caps, sizes and order.
     explicit SchedulerHarness(SchedulerHarnessOptions const& options = {}):
-        _budgeted { _system.allocator(), options.budgetBytes, TestReserveBytes },
+        _budgeted { options.stacks != nullptr ? *options.stacks : _system.allocator(),
+                    options.budgetBytes,
+                    TestReserveBytes },
         _pool { _budgeted, options.pool },
         _scheduler { SchedulerConfig { .maxThreads = options.maxThreads,
                                        .stackBytes = TestStackBytes,
@@ -136,9 +163,10 @@ class SchedulerHarness
                                        .nestingCap = {},
                                        .concurrency = concurrencyOf(options.order, options.seed) },
                      _switcher,
-                     fiber::backendOf(fiber::hostFiberBackend()),
+                     options.backend != nullptr ? *options.backend
+                                                : fiber::backendOf(fiber::hostFiberBackend()),
                      _pool,
-                     _completions }
+                     options.completions != nullptr ? *options.completions : _completions }
     {
     }
 

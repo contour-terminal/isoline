@@ -192,8 +192,19 @@ TEST_CASE("LiftLower.scalarsInMemory")
     CHECK(values->root(4).scalarBits() == 0x7ff8'0000'0000'0000);
     CHECK(values->root(5).scalar<char32_t>() == 0x10'ffff);
 
-    // A NaN the host built with a payload of its own is stored canonical too.
     auto const f32 = side.primitive(ValueKind::F32);
+
+    // An infinity has a NaN's exponent, but no fraction: it crosses as it is.
+    auto const f64 = side.primitive(ValueKind::F64);
+    auto const infinities = side.build({ f32, f64 }, [](ValueBuilder& builder) {
+        builder.scalar(0x7f80'0000).scalar(0xfff0'0000'0000'0000);
+    });
+    REQUIRE(store(context, f32, infinities.root(0), 176).has_value());
+    REQUIRE(store(context, f64, infinities.root(1), 184).has_value());
+    CHECK(load(context, std::vector { f32 }, 176)->root(0).scalarBits() == 0x7f80'0000);
+    CHECK(load(context, std::vector { f64 }, 184)->root(0).scalarBits() == 0xfff0'0000'0000'0000);
+
+    // A NaN the host built with a payload of its own is stored canonical too.
     auto const hostNan = side.build({ f32 }, [](ValueBuilder& builder) { builder.scalar(0xffa0'0001); });
     REQUIRE(store(context, f32, hostNan.root(0), 160).has_value());
     CHECK(std::ranges::equal(side.memory().bytes().subspan(160, 4), littleEndian(0x7fc0'0000, 4)));
@@ -351,6 +362,16 @@ TEST_CASE("LiftLower.elementsOfAPaddedRecord")
     auto const bytes = side.memory().bytes();
     CHECK(std::ranges::equal(bytes.subspan(64, 16),
                              bytesOf({ 7, 0, 0, 0, 4, 3, 2, 1, 9, 0, 0, 0, 8, 7, 6, 5 })));
+}
+
+TEST_CASE("LiftLower.elementsWithoutRoomForTheirRoots")
+{
+    // The roots' types, one per element, are charged before anything is read: a guest names their count.
+    auto side = Side { FakeGuestMemoryOptions {}, 64 };
+    auto const u8 = side.primitive(ValueKind::U8);
+    auto context = side.context();
+    CHECK(trapIn(loadElements(context, u8, 0, 1024)) == trapOf(TrapCode::LiveValueBytes, 64));
+    CHECK(side.budget().live() == 0);
 }
 
 TEST_CASE("LiftLower.lowerAcrossArenas")
@@ -1195,6 +1216,10 @@ TEST_CASE("LiftLower.everyFailurePointTraps")
     auto const errorContext = side.primitive(ValueKind::ErrorContext);
     auto context = side.context();
     CHECK(trapIn(load(context, std::vector { errorContext }, 0)).code == TrapCode::OutOfBounds);
+    auto ends = Side { FakeGuestMemoryOptions { .failAtRead = 1 } };
+    auto const stream = ends.compound(ValueKind::Stream, { ends.primitive(ValueKind::U8) });
+    auto endContext = ends.context();
+    CHECK(trapIn(load(endContext, std::vector { stream }, 0)).code == TrapCode::OutOfBounds);
 }
 
 TEST_CASE("LiftLower.budgetRefusesTheRoots")

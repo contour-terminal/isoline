@@ -1,0 +1,6 @@
+package foo:eonts;
+
+interface error-contexts {
+  foo: func(x: errorco-ntext, y: t1) -> result<_
+ ontext>;
+m

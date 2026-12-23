@@ -1,0 +1,7 @@
+package f:some-pkg;
+
+interface t {
+  type froefault = string;
+}
+
+interface some-iner-interface {}

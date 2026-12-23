@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <expected>
 #include <format>
 #include <memory>
@@ -20,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -29,12 +31,17 @@
 #include "Corpus.hpp"
 #include "Observation.hpp"
 #include "RecordingHost.hpp"
+#include "StateTrace.hpp"
+#include "StopRelay.hpp"
 #include "TypedInvocation.hpp"
 #include "WorkBudget.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/HostTarget.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/BoundsMode.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
@@ -62,6 +69,8 @@
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/CountingArena.hpp>
+#include <isoline/runtime/DebugCode.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -75,6 +84,8 @@
 #include <isoline/runtime/testing/DispatchRows.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
+#include <isoline/validate/ValidationError.hpp>
+#include <isoline/validate/Validator.hpp>
 
 namespace isoline::differential
 {
@@ -88,6 +99,12 @@ namespace
         interpreter::Dispatch dispatch; ///< The dispatch.
         std::string_view name;          ///< The participant's name.
     };
+    constexpr auto DebugCodeParticipantNames = std::to_array<InterpreterParticipantName>({
+        { .dispatch = interpreter::Dispatch::Switch, .name = "interpreter.debug.switch" },
+        { .dispatch = interpreter::Dispatch::Threaded, .name = "interpreter.debug.threaded" },
+        { .dispatch = interpreter::Dispatch::TailCall, .name = "interpreter.debug.tailcall" },
+    });
+
     constexpr auto InterpreterParticipantNames = std::to_array<InterpreterParticipantName>({
         { .dispatch = interpreter::Dispatch::Switch, .name = "interpreter.switch" },
         { .dispatch = interpreter::Dispatch::Threaded, .name = "interpreter.threaded" },
@@ -165,7 +182,9 @@ namespace
     };
 
     /// Counts the polls of each call, and raises the store's interrupt at the planned poll of the planned
-    /// call.
+    /// call, counting the polls of a collection's work (PollSite::Collection) apart: how many a call takes
+    /// depends on the collector (the stress lane's collects at every safepoint), so the interrupt lands at
+    /// the same point of the call on either collector.
     class CallObserver final: public runtime::IPollObserver
     {
       public:
@@ -196,6 +215,8 @@ namespace
         void onPoll(runtime::PollSite site) noexcept override
         {
             ++_polls[std::to_underlying(site)];
+            if (site == runtime::PollSite::Collection)
+                return;
             ++_pollsOfCall;
             if (_kind == CallKind::Interrupted && _plan.interruptAtPoll == _pollsOfCall && _interrupter)
                 _interrupter->interrupt();
@@ -268,6 +289,87 @@ namespace
             observation.segments.elements.push_back(stateOf(segment));
     }
 
+    /// Names @p observation's exceptions by content (ExceptionNaming::ByContent): each by its position, from
+    /// 1, in the order the outcome, the globals, the tables and the thrown payload first name it, then the
+    /// other live ones ordered by tag and payload. Which garbage exceptions the arena still holds depends on
+    /// when collections ran, so the live ones are a collector-dependent field (CollectorDependence).
+    void nameExceptionsByContent(Observation& observation)
+    {
+        std::ranges::stable_sort(
+            observation.exceptions, [](LiveException const& left, LiveException const& right) {
+                return std::pair { left.tag, describe(std::span<runtime::Value const> { left.payload }) }
+                       < std::pair { right.tag, describe(std::span<runtime::Value const> { right.payload }) };
+            });
+        auto positions = std::unordered_map<runtime::ExnAddr, runtime::ExnAddr> {};
+        auto const positionOf = [&positions](runtime::ExnAddr address) {
+            return positions.try_emplace(address, static_cast<runtime::ExnAddr>(positions.size() + 1))
+                .first->second;
+        };
+        auto const renameAll = [&](std::vector<runtime::Value>& values) {
+            for (auto& value: values)
+                if (auto* reference = std::get_if<runtime::Ref>(&value);
+                    reference != nullptr && reference->kind == runtime::RefKind::Exn)
+                    reference->address = positionOf(reference->address);
+        };
+        if (auto* abrupt = std::get_if<runtime::Abrupt>(&observation.outcome))
+            if (auto* thrown = std::get_if<runtime::Thrown>(abrupt))
+                thrown->exception = positionOf(thrown->exception);
+        if (auto* results = std::get_if<std::vector<runtime::Value>>(&observation.outcome))
+            renameAll(*results);
+        renameAll(observation.globals);
+        for (auto& table: observation.tables)
+            for (auto& element: table)
+                if (element.kind == runtime::RefKind::Exn)
+                    element.address = positionOf(element.address);
+        if (observation.thrown)
+            renameAll(observation.thrown->payload);
+        for (auto& exception: observation.exceptions)
+            exception.address = positionOf(exception.address);
+        for (auto& exception: observation.exceptions)
+            renameAll(exception.payload);
+    }
+
+    /// The GC part of an Observation, after readState(): the bytes the heap holds, and every struct and array
+    /// the outcome, the globals, the tables and the exceptions refer to, each observed (observeReference())
+    /// and named by its position in Observation::references, from 1, in place of its heap offset. A
+    /// collection an interrupted call paused is completed first, as any next heap access completes it (D7).
+    void observeHeap(runtime::Store& store, Observation& observation, ExceptionNaming naming)
+    {
+        if (store.isCollectionPaused())
+        {
+            [[maybe_unused]] auto const completed =
+                store.completePausedCollection(garbagecollection::PollMode::None);
+        }
+        observation.gcLiveBytes = store.heap().usedBytes();
+        auto positions = std::unordered_map<uint32_t, uint32_t> {};
+        auto const rename = [&](runtime::Ref& reference) {
+            if (reference.kind != runtime::RefKind::Struct && reference.kind != runtime::RefKind::Array)
+                return;
+            auto const [at, added] =
+                positions.try_emplace(reference.address, static_cast<uint32_t>(positions.size() + 1));
+            if (added)
+                observation.references.push_back(observeReference(store, reference));
+            reference.address = at->second;
+        };
+        auto const renameAll = [&](std::vector<runtime::Value>& values) {
+            for (auto& value: values)
+                if (auto* reference = std::get_if<runtime::Ref>(&value))
+                    rename(*reference);
+        };
+        if (auto* results = std::get_if<std::vector<runtime::Value>>(&observation.outcome))
+            renameAll(*results);
+        renameAll(observation.globals);
+        for (auto& table: observation.tables)
+            for (auto& element: table)
+                rename(element);
+        for (auto& exception: observation.exceptions)
+            renameAll(exception.payload);
+        if (observation.thrown)
+            renameAll(observation.thrown->payload);
+        if (naming == ExceptionNaming::ByContent)
+            nameExceptionsByContent(observation);
+    }
+
     /// Each memory of the instance, copied.
     [[nodiscard]] MemoryBytes memoryBytesOf(runtime::Store const& store, std::optional<uint32_t> instance)
     {
@@ -300,6 +402,8 @@ namespace
         /// What the participant's executor told of float stores, when it tells (a reference interpreter
         /// observed by it); null otherwise.
         FloatStoreWords const* floatStores = nullptr;
+        /// Told of every stop in place of the participant's own trace, when it is traced; null otherwise.
+        spectest::IStopObserver* stops = nullptr;
         FloatWordTags
             floatWords {}; ///< Which bytes of its memories float stores wrote last, from floatStores.
     };
@@ -321,6 +425,51 @@ namespace
     /// What one participant observed of a module, or why it did not lower it.
     using ObservationOutcome = std::expected<ModuleObservation, LoweringRefusal>;
 
+    /// Which states of a traced participant are compared: every one of the first of a run, and every 64th
+    /// from there on, as a generated module may run FuzzInstructionBudget's millions of instructions a call.
+    constexpr auto ParticipantTraceOptions = spectest::TraceOptions { .sample = 64, .whole = 4'096 };
+
+    /// A participant's store, and what traces its guest where it is traced.
+    struct ParticipantStore
+    {
+        /// @param limits The store's limits.
+        /// @param services Its services, but for the debug hook.
+        /// @param stops Told of every stop; null for a participant that is not traced.
+        ParticipantStore(runtime::StoreLimits const& limits,
+                         runtime::StoreServices services,
+                         spectest::IStopObserver* stops):
+            relay { stops == nullptr ? nullptr : std::make_unique<spectest::StopRelay>(*stops, store) },
+            store { limits, withHook(std::move(services), relay.get()) }
+        {
+        }
+
+        std::unique_ptr<spectest::StopRelay> relay; ///< Null for one that is not traced.
+        runtime::Store store;                       ///< The store.
+
+      private:
+        [[nodiscard]] static runtime::StoreServices withHook(runtime::StoreServices services,
+                                                             runtime::IDebugHook* hook) noexcept
+        {
+            services.debugHook = hook;
+            return services;
+        }
+    };
+
+    /// Whether an observed run of @p module would count other polls for one of @p participants than for the
+    /// others: debug code, whose participants are the traced ones, takes no Atomic poll. No participant is
+    /// observed then, so that they all make the same calls.
+    [[nodiscard]] bool lacksPolls(std::span<Participant const> participants, binary::Module const& module)
+    {
+        auto const isTraced = [](Participant const& participant) {
+            return static_cast<bool>(participant.makeTracedExecutor);
+        };
+        return std::ranges::any_of(participants, isTraced)
+               && std::ranges::any_of(module.code, [](binary::Function const& function) {
+                      return std::ranges::any_of(
+                          function.body, &binary::pollsAtomic, &binary::Instruction::opcode);
+                  });
+    }
+
     /// Everything one participant does with one module, @p lowered as the participant lowered it for the
     /// lane, in one observation mode, on the calling thread.
     [[nodiscard]] ObservationOutcome observeHere(
@@ -337,7 +486,7 @@ namespace
         if (!lowered)
             return std::unexpected { lowered.error() };
         auto const& code = *lowered;
-        auto executor = participant.makeExecutor(limits);
+        auto const isTraced = static_cast<bool>(participant.makeTracedExecutor);
 
         // A guard-page participant's memories reserved with its layout, which its code relies on; every other
         // one's on the heap. The Capped layout reserves the memory cap it was laid out for, so a store may
@@ -352,13 +501,26 @@ namespace
         }
         auto& allocator = reserved ? static_cast<runtime::IMemoryAllocator&>(*reserved) : heap;
         auto observer = CallObserver { interruptions };
-        auto store = runtime::Store {
+        auto trace = spectest::StateTrace { ParticipantTraceOptions };
+        auto* const stops = capture != nullptr && capture->stops != nullptr ? capture->stops : &trace;
+        auto ownStore = ParticipantStore {
             limits,
-            runtime::StoreServices { .allocator = allocator,
-                                     .guardPageLayout = participant.guardPageLayout,
-                                     .pollObserver = mode == ObservationMode::Observed ? &observer : nullptr,
-                                     .dispatchRows = runtime::testing::dispatchRowsOf(
-                                         participant.dispatchRows, limits.maxFunctionInstances) }
+            runtime::StoreServices {
+                .allocator = allocator,
+                .guardPageLayout = participant.guardPageLayout,
+                .pollObserver = mode == ObservationMode::Observed ? &observer : nullptr,
+                .dispatchRows =
+                    runtime::testing::dispatchRowsOf(participant.dispatchRows, limits.maxFunctionInstances),
+                .collector = ParticipantCollectors[std::to_underlying(participant.collector)].factory },
+            isTraced ? stops : nullptr
+        };
+        auto& store = ownStore.store;
+        auto executor = isTraced ? participant.makeTracedExecutor(limits, *ownStore.relay)
+                                 : participant.makeExecutor(limits);
+        auto const statesNow = [&]() -> std::optional<TracedStates> {
+            if (!isTraced)
+                return std::nullopt;
+            return TracedStates { .count = trace.stops(), .digest = trace.total() };
         };
         observer.attach(store.interrupter());
         // The fuzz modules' imports typed for one module in two (docs/design/typed-host-functions.md), by its
@@ -384,6 +546,7 @@ namespace
         auto const instantiated = runtime::instantiateReporting(store, *executor, validated, code, *imports);
         result.instantiated.hostTrace = host.takeTrace();
         result.instantiated.polls = observer.polls();
+        result.instantiated.collections = store.completedCollections();
         auto instance = std::optional<uint32_t> {};
         if (instantiated.instance)
             instance = *instantiated.instance;
@@ -398,6 +561,8 @@ namespace
                 instantiated.instance.error());
         }
         readState(store, instance, instantiated.refusedGrowth, result.instantiated);
+        observeHeap(store, result.instantiated, participant.exceptionNaming);
+        result.instantiated.states = statesNow();
         if (capture != nullptr && capture->call == 0)
             keep(*capture, store, instance);
         if (!instance)
@@ -432,14 +597,18 @@ namespace
             auto& call = result.calls.emplace_back();
             call.exportName = name;
             observer.beginCall(kind);
+            auto const collectionsBefore = store.completedCollections();
             auto const invoked = participant.invoke(store, *executor, function, args, results);
             call.hostTrace = host.takeTrace();
             call.polls = observer.polls();
+            call.collections = store.completedCollections() - collectionsBefore;
             if (invoked.outcome)
                 call.outcome = std::move(results);
             else
                 call.outcome = invoked.outcome.error();
             readState(store, instance, invoked.refusedGrowth, call);
+            observeHeap(store, call, participant.exceptionNaming);
+            call.states = statesNow();
             if (capture != nullptr && capture->call == result.calls.size())
                 keep(*capture, store, instance);
         }
@@ -522,14 +691,33 @@ namespace
         return {};
     }
 
+    /// Whether a function body of @p module holds an instruction of a proposal the fast interpreter does not
+    /// run yet (its engine row's unrunnable proposals: garbage collection until P20 Task 17), which its
+    /// engine refuses at validation, before any lowering.
+    [[nodiscard]] bool holdsUnrunnableInstruction(binary::Module const& module) noexcept
+    {
+        auto const unrunnable = api::engines::rowOf(runtime::ExecutionEngine::Interpreter)->unrunnable;
+        return std::ranges::any_of(module.code, [&](binary::Function const& function) {
+            return std::ranges::any_of(function.body, [&](binary::Instruction const& instruction) {
+                auto const proposal = binary::opcodeInfo(instruction.opcode).proposal;
+                return proposal && unrunnable.has(*proposal);
+            });
+        });
+    }
+
     [[nodiscard]] LoweredCode lowerForInterpreter(
         interpreter::Dispatch dispatch,
         std::shared_ptr<validate::ValidatedModule const> const& module,
-        runtime::ExecutionMode mode)
+        runtime::ExecutionMode mode,
+        runtime::DebugCode debugCode)
     {
+        // The comparison loads a module with every proposal runnable (loadForComparison()): one the fast
+        // interpreter's engine would refuse is a feature it defers.
+        if (holdsUnrunnableInstruction(module->module()))
+            return std::unexpected { LoweringRefusal::DeferredFeature };
         auto lowered = interpreter::lower(
             *module,
-            interpreter::LoweringConfig { .mode = mode, .dispatch = dispatch },
+            interpreter::LoweringConfig { .mode = mode, .dispatch = dispatch, .debugCode = debugCode },
             std::make_shared<runtime::CountingArena>(LoweringBudget, *std::pmr::new_delete_resource()));
         if (!lowered)
             return std::unexpected { LoweringRefusal::Refused };
@@ -664,6 +852,11 @@ namespace
             // A harness fault: a participant of other choices beside a first one that computes only its own.
             Require(participants.front().atRelaxedChoices != nullptr);
             auto atChoices = participants.front().atRelaxedChoices(relaxed);
+            // It stands in for the first, so it takes the lane's settings the first was given: on the stress
+            // lane, its collector and its naming of exceptions by content (underStressCollector()), without
+            // which it names them by address where the one compared with it names them by position.
+            atChoices.collector = participants.front().collector;
+            atChoices.exceptionNaming = participants.front().exceptionNaming;
             expectedOf[index] = participants.size();
             expectedOf.push_back(participants.size());
             participants.push_back(std::move(atChoices));
@@ -689,6 +882,38 @@ Participant referenceParticipant(numerics::RelaxedChoicePolicy const& relaxed)
     };
 }
 
+std::vector<Participant> underStressCollector(std::span<Participant const> participants)
+{
+    // Each stressed name lives as long as the process, as a Participant's name must outlive it.
+    static auto mutex = std::mutex {};
+    static auto names = std::deque<std::string> {};
+    auto lane = std::vector<Participant> {};
+    if (participants.empty())
+        return lane;
+    lane.push_back(participants.front());
+    lane.front().exceptionNaming = ExceptionNaming::ByContent;
+    auto const lock = std::scoped_lock { mutex };
+    auto const stressedName = [](std::string_view name) -> std::string_view {
+        auto const spelled = std::format(
+            "{}.{}", name, ParticipantCollectors[std::to_underlying(ParticipantCollector::Stress)].name);
+        auto const known = std::ranges::find(names, spelled);
+        return known != names.end() ? *known : names.emplace_back(spelled);
+    };
+    for (auto const& participant: participants)
+    {
+        auto stressed = participant;
+        stressed.name = stressedName(participant.name);
+        // Its exact peer runs in the lane stressed too, under its stressed name: the unstressed one does not
+        // run in it (a guard-page participant's, the compiled engine checking explicitly).
+        if (participant.exactPeer)
+            stressed.exactPeer = stressedName(*participant.exactPeer);
+        stressed.collector = ParticipantCollector::Stress;
+        stressed.exceptionNaming = ExceptionNaming::ByContent;
+        lane.push_back(std::move(stressed));
+    }
+    return lane;
+}
+
 Participant interpreterParticipant(interpreter::Dispatch dispatch)
 {
     auto const row =
@@ -701,8 +926,42 @@ Participant interpreterParticipant(interpreter::Dispatch dispatch)
             },
         .lowerModule =
             [dispatch](std::shared_ptr<validate::ValidatedModule const> const& module,
-                       runtime::ExecutionMode mode) { return lowerForInterpreter(dispatch, module, mode); },
+                       runtime::ExecutionMode mode) {
+                return lowerForInterpreter(dispatch, module, mode, runtime::DebugCode::Omitted);
+            },
     };
+}
+
+std::vector<Participant> debugCodeParticipants(Lane /*lane*/)
+{
+    auto reference = referenceParticipant();
+    reference.name = "reference.traced";
+    reference.makeTracedExecutor = [](runtime::StoreLimits const& /*limits*/,
+                                      reference::IInstructionObserver& observer) {
+        return std::make_unique<reference::ReferenceInterpreter>(observer);
+    };
+    // It computes the deterministic choices alone, as the interpreter does.
+    reference.atRelaxedChoices = nullptr;
+    auto participants = std::vector<Participant> { std::move(reference) };
+    for (auto const dispatch: interpreter::availableDispatches())
+    {
+        auto participant = interpreterParticipant(dispatch);
+        participant.name =
+            std::ranges::find(DebugCodeParticipantNames, dispatch, &InterpreterParticipantName::dispatch)
+                ->name;
+        participant.makeTracedExecutor = [dispatch](runtime::StoreLimits const& /*limits*/,
+                                                    reference::IInstructionObserver& /*observer*/) {
+            return std::make_unique<interpreter::Interpreter>(dispatch, runtime::DebugCode::Emitted);
+        };
+        participant.lowerModule = [dispatch](std::shared_ptr<validate::ValidatedModule const> const& module,
+                                             runtime::ExecutionMode mode) {
+            return lowerForInterpreter(dispatch, module, mode, runtime::DebugCode::Emitted);
+        };
+        // Whatever the first participant of a run is, its states are the traced reference's.
+        participant.exactPeer = participants.front().name;
+        participants.push_back(std::move(participant));
+    }
+    return participants;
 }
 
 LoweringRefusal refusalOf(compiler::CompileError const& error,
@@ -934,7 +1193,14 @@ Verdict verdictOf(std::expected<Verdict, Divergence> const& outcome) noexcept
 std::expected<std::shared_ptr<validate::ValidatedModule const>, Applicability> loadForComparison(
     std::span<std::byte const> module)
 {
-    auto loaded = validate::ValidatedModule::load(module, FeatureSet::all(), binary::DecodeLimits {});
+    // GC bodies load (P20 Task 14): the reference, the fast interpreter and the compiled engine run them (P20
+    // Tasks 12 and 16, P20b Task 26), and a lane of GC modules names only the participants that do
+    // (fuzz::ParticipantNameRow::garbageCollection).
+    auto loaded = validate::ValidatedModule::load(module,
+                                                  FeatureSet::all(),
+                                                  binary::DecodeLimits {},
+                                                  validate::BodyOrder::InSectionOrder,
+                                                  ComparedUnrunnableProposals);
     if (!loaded)
         return std::unexpected { Applicability::Invalid };
     if (!checkImports((*loaded)->module()))
@@ -1008,7 +1274,8 @@ std::vector<ParticipantObservation> DifferentialRunner::observe(
     auto lowered = std::vector<std::optional<LoweredCode>>(_participants.size());
     for (auto const mode: { ObservationMode::Unobserved, ObservationMode::Observed })
     {
-        if (mode == ObservationMode::Observed && !isObserved(_observers, argumentSeed))
+        if (mode == ObservationMode::Observed
+            && (!isObserved(_observers, argumentSeed) || lacksPolls(_participants, module->module())))
             continue;
         for (auto const [index, participant]: core::views::enumerate(_participants))
         {
@@ -1026,6 +1293,7 @@ std::vector<ParticipantObservation> DifferentialRunner::observe(
             observations.push_back(ParticipantObservation {
                 .participant = participant.name,
                 .mode = mode,
+                .collector = participant.collector,
                 .observation = observeLowered(
                     participant, module, *code, mode, _limits, _interruptions, argumentSeed, _floats) });
         }
@@ -1129,7 +1397,10 @@ std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule&
     // stored: each such call's digest is taken as agreeing, and the comparison goes on past it.
     auto pairVerdict = Verdict::Agree;
     auto tolerated = *actual.observation;
-    auto compared = differential::compare(*expected.observation, tolerated, rule);
+    auto const collectors = expected.collector == actual.collector ? CollectorComparison::SameCollector
+                                                                   : CollectorComparison::DifferentCollector;
+    auto compared =
+        differential::compare(*expected.observation, tolerated, rule, rootRuleOf(_lane), collectors);
     auto const participantNamed = [this](std::string_view name) {
         return std::ranges::find(_participants, name, &Participant::name);
     };
@@ -1180,7 +1451,8 @@ std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule&
         toleratedCall.memoryHashes = call == 0 ? expected.observation->instantiated.memoryHashes
                                                : expected.observation->calls[call - 1].memoryHashes;
         pairVerdict = std::max(pairVerdict, Verdict::NanPayload);
-        compared = differential::compare(*expected.observation, tolerated, rule);
+        compared =
+            differential::compare(*expected.observation, tolerated, rule, rootRuleOf(_lane), collectors);
     }
     if (compared)
         return std::max(pairVerdict, *compared);
@@ -1195,6 +1467,33 @@ std::expected<Verdict, Divergence> DifferentialRunner::comparePair(LoadedModule&
         {
             difference.expected += std::format(" ({})", expectedAt);
             difference.actual += std::format(" ({})", actualAt);
+        }
+    }
+    if (difference.field == "states")
+    {
+        // A digest says that the states differ, not where: both participants again, up to that call and past
+        // it, for the first state that does.
+        auto const running = [&](ParticipantObservation const& observation) -> spectest::TracedRun {
+            return [&](spectest::IStopObserver& stops) {
+                auto captured = Capture { .call = 0, .bytes = {}, .stops = &stops };
+                if (auto const& validated = loadedModule(loaded, module); validated) [[maybe_unused]]
+                    auto const again = observeParticipant(*participantNamed(observation.participant),
+                                                          *validated,
+                                                          _lane,
+                                                          actual.mode,
+                                                          _limits,
+                                                          _interruptions,
+                                                          argumentSeed,
+                                                          _floats,
+                                                          &captured);
+            };
+        };
+        auto const states =
+            spectest::compareStates(running(expected), running(actual), ParticipantTraceOptions);
+        if (!states)
+        {
+            difference.expected += std::format("; stop {}: {}", states.error().stop, states.error().expected);
+            difference.actual += std::format("; stop {}: {}", states.error().stop, states.error().actual);
         }
     }
     return std::unexpected { Divergence { .participant = who,

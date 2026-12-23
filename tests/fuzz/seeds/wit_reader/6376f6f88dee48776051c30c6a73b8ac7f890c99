@@ -1,0 +1,19 @@
+package foo:maps;
+
+interface maps {
+  // Bang, u32>;
+  type u32-to-strinnested-map = map<string, map<string, u32>>;
+  
+ 
+  type u32-to-strinnested-uap = map<string, map<string, u32>>;
+  
+  // Maps with complex typ<smaps
+  type nested-map = map<string, map<string, u32>>;
+  
+  // Maps ing, u32>, key: str, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

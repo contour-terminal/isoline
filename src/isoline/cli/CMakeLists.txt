@@ -32,12 +32,21 @@ add_library(isoline::cli ALIAS isoline_cli)
 target_sources(isoline_cli
     PRIVATE
         AotVerb.cpp
+        ComponentRun.cpp
+        ComponentSupport.cpp
         EngineChoice.cpp
         FaultHandlerProvider.cpp
         FileAccess.cpp
+        GrantOptions.cpp
         IsolineApp.cpp
+        NetworkOptions.cpp
+        Reference.cpp
         RunFailures.cpp
+        RequestWatchdog.cpp
         RunVerb.cpp
+        ServeBounds.cpp
+        ServeLifecycle.cpp
+        ServeVerb.cpp
         ToolCache.cpp
         ToolRuntime.cpp
         UserDirectories.cpp
@@ -49,12 +58,20 @@ target_sources(isoline_cli
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            ComponentRun.hpp
+            ComponentSupport.hpp
             EngineChoice.hpp
             FaultHandlerProvider.hpp
             FeatureChoices.hpp
             FileAccess.hpp
+            GrantOptions.hpp
             IsolineApp.hpp
+            NetworkOptions.hpp
+            Reference.hpp
+            RequestWatchdog.hpp
             RunFailures.hpp
+            ServeBounds.hpp
+            ServeLifecycle.hpp
             ToolCache.hpp
             ToolEnvironment.hpp
             ToolRuntime.hpp
@@ -64,9 +81,16 @@ target_sources(isoline_cli
             VerbSupport.hpp
             Verbs.hpp)
 # The verbs are coroutines (D13): they read through core::fs, and the tool runs them on a core::net loop; the
-# per-user key and cache they open are isoline::cache's (ToolCache.hpp).
-target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text isoline::cache core::cli core::platform core::async core::fs core::net)
+# per-user key and cache they open are isoline::cache's (ToolCache.hpp); `run` serves a component with the WASI host
+# (isoline::wasi, ComponentRun.hpp).
+target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text isoline::cache isoline::wasi isoline::wasi_http core::cli core::platform core::async core::fs core::net core::http)
 isoline_apply_target_policy(isoline_cli)
+
+# The tool's reference for docs/cli.md, from its own rows (Reference.hpp): scripts/generated-blocks.txt runs it for
+# the page's cli-verbs and cli-options blocks. Built with the tool, never installed.
+add_executable(isoline_cli_reference ReferenceMain.cpp)
+target_link_libraries(isoline_cli_reference PRIVATE isoline::cli)
+isoline_apply_target_policy(isoline_cli_reference)
 
 add_executable(isoline main.cpp ${isolineCliEntry} ${isolineCliHost})
 target_link_libraries(isoline PRIVATE isoline::cli)
@@ -110,7 +134,7 @@ if(ISOLINE_TESTING)
     target_link_libraries(isoline_cli_test PRIVATE isoline::cli isoline_cache_testing isoline_file_testing core::testing
                           Catch2::Catch2WithMain)
     # Where SystemFileAccess's tests write their files, under the build tree, and the source tree, whose
-    # README.md the exit status table is checked in.
+    # docs/cli.md the exit status table is checked in.
     # The small thread's stack is the build's host-stack row, as isoline_test's is.
     get_property(isolineCliSmallStackBytes GLOBAL PROPERTY ISOLINE_SMALL_STACK_BYTES)
     target_compile_definitions(isoline_cli_test PRIVATE

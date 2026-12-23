@@ -1,0 +1,28 @@
+package foo:foo;
+interface i1 {
+  type t = u32;
+}
+interface i2 {
+  use i1.{t};
+}
+interface i3 {
+  use i2.{t};
+}
+
+world test {
+  import uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu22222222uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i1222222222222222222222222222222222222222222222222222222222222222uuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i1222222222222222222222222222222222222222uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i122222222222uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i22222uuuuuuuuuuuuuuuuuuuu1: interface {}
+
+  export i1;
+  export i3uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuui1: interface {}
+
+  export i2;
+  export i1;
+}

@@ -7,6 +7,8 @@
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/EngineUse.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
+#include <isoline/garbagecollection/CollectorTraits.hpp>
 
 namespace isoline::api
 {
@@ -37,7 +39,8 @@ EngineIdentity identityOf(IdentityInputs const& inputs) noexcept
                  dispatch,
                  observerPolls,
                  speculationBarrier,
-                 rowContextEntry] = inputs;
+                 rowContextEntry,
+                 debugCode] = inputs;
     auto const use = engines::engineUseOf(engine);
     auto const isCompiled = use.compile == engines::CompileUse::Compiled;
     auto const canonical = EngineIdentity {};
@@ -59,6 +62,13 @@ EngineIdentity identityOf(IdentityInputs const& inputs) noexcept
         .observerPolls = isCompiled ? observerPolls : canonical.observerPolls,
         .speculationBarrier = isCompiled ? speculationBarrier : canonical.speculationBarrier,
         .rowContextEntry = isCompiled ? rowContextEntry : canonical.rowContextEntry,
+        // What the compiled engine's code assumes of the collector and the object layout (P20b Task 25).
+        .rootPolicy = isCompiled ? compiler::rootPolicyOf(mode) : canonical.rootPolicy,
+        .collectorMoves = isCompiled ? garbagecollection::MovesObjects::Yes : canonical.collectorMoves,
+        .collectorBarrier = isCompiled ? garbagecollection::BarrierKind::None : canonical.collectorBarrier,
+        .objectLayoutVersion =
+            isCompiled ? garbagecollection::ObjectLayoutVersion : canonical.objectLayoutVersion,
+        .debugCode = use.debugCode == engines::DebugCodeUse::Lowered ? debugCode : canonical.debugCode,
     };
 }
 

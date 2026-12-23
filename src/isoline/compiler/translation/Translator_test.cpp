@@ -305,13 +305,16 @@ TEST_CASE("Translator.stepCountdownIsALoopParameter")
 {
     // (loop (call $f) (br 0)): the header takes the countdown, stores it before the call and reloads it
     // after; the back edge polls what the call left.
+    // The call is a safepoint, as every call of a compile that holds garbage collection is (P20 Decision D5).
     auto builder = ModuleBuilder {};
     builder.type(FuncType {}).importFunction("env", "f", 0).function(0, {}, loop(code({ call(0), br(0) })));
     auto const translated = translateOf(builder);
     auto const text = translated->text();
+    INFO(text);
     CHECK(text.contains("b1(v1:i64):\n"
                         "  store_context v1 [field=step_countdown]\n"
-                        "  call_import [function=0]\n"
+                        "  call_import {} [function=0, roots=0, opaque=0, label_depth=1, "
+                        "handler=4294967295]\n"
                         "  v2 = load_context [field=step_countdown, type=i64]\n"
                         "  jump b2()\n"
                         "b2():\n"
@@ -725,7 +728,8 @@ TEST_CASE("Translator.refNullKeepsItsHeap")
     auto const parameter = std::string { lines[*merge].substr(lines[*merge].find('(') + 1) };
     auto const name = parameter.substr(0, parameter.find(':'));
     REQUIRE(name.starts_with("v"));
-    CHECK(text.contains("call_import " + name + " [function=0]"));
+    // The call's argument is the merge's parameter; its safepoint's roots follow it (P20 Decision D5).
+    CHECK(text.contains("call_import " + name + " {"));
 }
 
 TEST_CASE("Translator.callWithAThousandArguments")
@@ -970,7 +974,8 @@ std::expected<Function, CompileError> translateOn(ModuleBuilder const& builder,
                            .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
                            .features = loweredFeatures,
                            .observerPolls = isoline::compiler::ObserverPolls::Omitted,
-                           .exceptionSites = isoline::compiler::translation::ExceptionSites::None },
+                           .exceptionSites = isoline::compiler::translation::ExceptionSites::None,
+                           .tracedReferences = isoline::compiler::translation::TracedReferences::Exceptions },
         memory);
 }
 
@@ -1253,7 +1258,9 @@ std::vector<double> interleavedTranslationSeconds(std::span<ModuleBuilder const>
                                    .storeAtomicity = isoline::runtime::StoreFaultAtomicity::AllOrNothing,
                                    .features = loweredFeatures,
                                    .observerPolls = isoline::compiler::ObserverPolls::Omitted,
-                                   .exceptionSites = isoline::compiler::translation::ExceptionSites::None },
+                                   .exceptionSites = isoline::compiler::translation::ExceptionSites::None,
+                                   .tracedReferences =
+                                       isoline::compiler::translation::TracedReferences::Exceptions },
                 memory);
             auto const seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -1375,6 +1382,52 @@ TEST_CASE("Translator.refusesAtEveryCapItReaches")
         // The largest values translate.
         CHECK(translated > 0);
     }
+}
+
+TEST_CASE("Translator.refusesAtAnElsesReservation")
+{
+    // An else of a reachable then-arm ends that arm with a jump that passes the if's results, which it
+    // reserves first. Sixty-four results taken from a local add nothing to the pools before it, so every cap
+    // between what the instructions before need and what the jump does is refused at the else: the sweep
+    // passes through those caps, each refused at a reservation, and the largest translate. Each reservation
+    // holds a constant part of 1'024 entries (FixedEmission) besides what it names.
+    auto results = std::string {};
+    auto gets = std::string {};
+    auto drops = std::string {};
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 64))
+    {
+        results += " i32";
+        gets += " (local.get 0)";
+        drops += " drop";
+    }
+    auto const wat = std::format(
+        "(module (func (param i32) (if (result{0}) (local.get 0) (then{1}) (else unreachable)){2}))",
+        results,
+        gets,
+        drops);
+    auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    REQUIRE(translateOf(*bytes)->function.has_value());
+    auto refused = 0;
+    auto translated = 0;
+    for (auto const cap: std::views::iota(uint64_t { 0 }, uint64_t { 1'300 }))
+    {
+        auto limits = CompileLimits {};
+        limits.maxPoolEntries = cap;
+        auto const result = translateOf(*bytes, Options { .limits = limits });
+        if (result->function)
+        {
+            ++translated;
+            continue;
+        }
+        INFO("cap " << cap);
+        ++refused;
+        CHECK(result->error->code == CompileErrorCode::PoolTooLarge);
+        CHECK(result->error->poolCheck == PoolCheck::Reservation);
+    }
+    // The else's reservation alone asks for the constant part and the sixty-four results.
+    CHECK(refused >= 1'024 + 64);
+    CHECK(translated > 0);
 }
 
 TEST_CASE("Translator.callRefChecksNullOnly")

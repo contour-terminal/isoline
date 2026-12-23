@@ -1,0 +1,2 @@
+peek(0) = 0
+peek(65536) trapped: out of bounds memory access

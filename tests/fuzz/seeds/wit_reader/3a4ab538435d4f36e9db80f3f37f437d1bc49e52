@@ -1,0 +1,14 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type inng = map<u64, string>;
+  
+   type int-key-map = map<u64, string>;
+  type char-key-map = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

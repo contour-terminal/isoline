@@ -40,11 +40,13 @@ enum class Limit : uint8_t
     /// The steps of the outermost invocation on the thread's own stack (a fiber's invocations charge the host
     /// entry that resumed them); past it, StepLimitExceeded.
     Steps,
-    Functions, ///< The functions of the store, host functions and module instances' alike.
+    Functions,   ///< The functions of the store, host functions and module instances' alike.
+    GcHeapBytes, ///< The bytes the GC heap reserves, both halves; past it, AllocationLimitExceeded.
+    HostRoots,   ///< The GC references the host owns at once (D9).
 };
 
 /// The last Limit enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastLimit = Limit::Functions;
+inline constexpr auto LastLimit = Limit::HostRoots;
 
 /// The limits a store keeps to, fixed at its construction: everything a guest may claim of the host's
 /// stack and memory. Every count and size here caps the whole store, all its instances together, so
@@ -114,7 +116,7 @@ struct StoreLimits
     uint32_t maxInstances = 10'000;
 
     /// How many exceptions the store may hold at once; a throw past it traps with ExceptionLimitExceeded.
-    /// An allocation on a full arena first sweeps it (PollSite::ExceptionSweep) and reclaims what no
+    /// An allocation on a full arena first collects (PollSite::Collection) and reclaims what no
     /// root reaches; escaped exceptions are never reclaimed, so this bounds those a guest may pin.
     uint32_t maxExceptions = 65'536;
 
@@ -122,9 +124,10 @@ struct StoreLimits
     /// ExceptionLimitExceeded.
     uint64_t maxExceptionValues = uint64_t { 1 } << 20;
 
-    /// The type units the store's interned function types may take together: each type, interned once
-    /// however many modules use it, takes 1 + its params + its results, so a wide type costs what it
-    /// holds.
+    /// The type units the store's interned types may take together: each type, interned once however many
+    /// modules use it, takes its params and results (a function type), its fields (a struct type) or 1 (an
+    /// array type), plus its supertype display's depth + 1 TypeIds (Store::typeUnits()), so a wide or a
+    /// deep type costs what it holds. A display is at most binary::MaxSubtypeDepth + 1 TypeIds long.
     uint64_t maxTypes = 1'000'000;
 
     /// How many tags the store may hold.
@@ -148,7 +151,20 @@ struct StoreLimits
     /// space for this many at its creation (runtime::DispatchRowTable): 24 bytes each, 96 MiB by default,
     /// committed only as functions are added, a page per 170 of them.
     uint32_t maxFunctionInstances = 4'194'304;
+    /// How many bytes the GC heap may reserve at once, both semispaces included (D4): a collection's peak
+    /// never exceeds it, so a guest holds at most half of it live. Past it, an allocation traps with
+    /// AllocationLimitExceeded, and an instantiation's is refused. At most
+    /// garbagecollection::MaxHeapBytes, two halves of the u32 offset range.
+    uint64_t maxGcHeapBytes = uint64_t { 1 } << 30;
+
+    /// How many GC references the host may own at once (D9): each a slot of the store's root table. At most
+    /// MaxHostRoots, the slot index's bits in a handle.
+    uint32_t maxHostRoots = 65'536;
 };
+
+/// The most host roots a store may allow (StoreLimits::maxHostRoots): 2^20, the slot index's bits in a
+/// handle (D9).
+inline constexpr auto MaxHostRoots = uint32_t { 1 } << 20;
 
 /// The static stack cost of a host function's frame, charged against StoreLimits::maxStackValues
 /// while it runs: params + results + 1.
@@ -304,6 +320,16 @@ inline constexpr auto LimitTable = std::to_array<LimitRow>({
       .unit = "functions",
       .field = "maxFunctionInstances",
       .value = [](StoreLimits const& limits) noexcept -> uint64_t { return limits.maxFunctionInstances; } },
+    { .limit = Limit::GcHeapBytes,
+      .name = "GC heap bytes",
+      .unit = "bytes",
+      .field = "maxGcHeapBytes",
+      .value = [](StoreLimits const& limits) noexcept -> uint64_t { return limits.maxGcHeapBytes; } },
+    { .limit = Limit::HostRoots,
+      .name = "host roots",
+      .unit = "roots",
+      .field = "maxHostRoots",
+      .value = [](StoreLimits const& limits) noexcept -> uint64_t { return limits.maxHostRoots; } },
 });
 
 static_assert(meta::firstMisplacedRow<LastLimit>(LimitTable, &LimitRow::limit) == meta::NoMisplacedRow,

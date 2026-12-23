@@ -1,0 +1,14 @@
+package foo:maps;
+
+interface maps {
+  // Baaperson>;
+  e: func(m: map<string, u16>, key: string, value: u32) -> map<string, u32>;
+  merge-maps: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+  
+  // Map with various key har-key-map = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

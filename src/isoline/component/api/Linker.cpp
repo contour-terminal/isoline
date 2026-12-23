@@ -708,26 +708,14 @@ std::optional<std::string> Linker::lookup(std::string const& parent, std::string
     if (_definitions.contains(exact) || _instances.contains(exact))
         return exact;
     // An interface name of a version: the highest compatible version defined (D8).
-    auto required = validate::parseExternName(name, _config.features);
-    if (!required || required->kind != validate::NameKind::Interface || !required->version)
-        return std::nullopt;
     auto const children = _children.find(parent);
     if (children == _children.end())
         return std::nullopt;
-    auto best = std::optional<std::pair<validate::SemanticVersion, std::string_view>> {};
-    for (auto const& segment: children->second)
-    {
-        auto const provided = validate::parseExternName(segment, _config.features);
-        if (!provided || provided->kind != validate::NameKind::Interface || !provided->version
-            || provided->package != required->package || provided->interface != required->interface
-            || !validate::isSemverCompatible(*required->version, *provided->version))
-            continue;
-        if (!best || best->first < *provided->version)
-            best.emplace(*provided->version, segment);
-    }
+    auto const names = std::vector<std::string_view> { children->second.begin(), children->second.end() };
+    auto const best = validate::highestCompatibleName(name, names, _config.features);
     if (!best)
         return std::nullopt;
-    return childPath(parent, best->second);
+    return childPath(parent, *best);
 }
 
 std::expected<types::ResourceTypeId, LinkerError> Linker::resourceOf(HostResourceType const& type,
@@ -796,10 +784,14 @@ std::expected<void, LinkerError> Linker::defineBody(std::string path,
                                                     FunctionTypeSpec const& type,
                                                     FunctionBody function)
 {
-    // The body's kind is the type's asyncness: one row per kind, the variant's index.
-    constexpr auto BodyAsyncness = std::to_array({ binary::Asyncness::Sync, binary::Asyncness::Async });
-    static_assert(BodyAsyncness.size() == std::variant_size_v<FunctionBody>);
-    if (BodyAsyncness[function.index()] != type.asyncness)
+    // The types each kind of body implements, one row per kind, the variant's index: a synchronous body a
+    // sync type; an asynchronous one an async type, or a sync type it blocks its caller's thread for.
+    static constexpr auto SyncTypes = std::to_array({ binary::Asyncness::Sync });
+    static constexpr auto AnyTypes = std::to_array({ binary::Asyncness::Sync, binary::Asyncness::Async });
+    static constexpr auto BodyTypes =
+        std::to_array<std::span<binary::Asyncness const>>({ SyncTypes, AnyTypes });
+    static_assert(BodyTypes.size() == std::variant_size_v<FunctionBody>);
+    if (!std::ranges::contains(BodyTypes[function.index()], type.asyncness))
         return std::unexpected { linkerError(LinkerErrorCode::AsyncnessMismatch,
                                              std::move(path),
                                              type.asyncness == binary::Asyncness::Async ? "async" : "sync") };

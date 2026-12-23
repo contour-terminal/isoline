@@ -1,0 +1,4 @@
+ @since(version = 1.0.0)
+  @deprecated(version = 1.0.1)
+ foo u3@0;
+}

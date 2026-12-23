@@ -75,6 +75,7 @@ enum class ValidationErrorCode : uint8_t
     CoreInstanceIndexOutOfBounds,
     TableIndexOutOfBounds,
     MemoryIndexOutOfBounds,
+    CanonicalMemoryShared,
     GlobalIndexOutOfBounds,
     TagIndexOutOfBounds,
     NotModuleType,
@@ -298,6 +299,9 @@ inline constexpr auto ValidationErrorMessages = std::to_array<ValidationErrorRow
     { .code = ValidationErrorCode::MemoryIndexOutOfBounds,
       .text = "unknown memory {0}: memory index out of bounds",
       .detail = ValidationErrorDetail::Index },
+    // cabi_memory_at (component.rs:4529-4551): a canonical option's memory is a plain one, never shared.
+    { .code = ValidationErrorCode::CanonicalMemoryShared,
+      .text = "mismatch in the shared flag for memories" },
     { .code = ValidationErrorCode::GlobalIndexOutOfBounds,
       .text = "unknown global {0}: global index out of bounds",
       .detail = ValidationErrorDetail::Index },
@@ -499,6 +503,7 @@ enum class CoreFeatureGate : uint8_t
     NonNullableReference, ///< A non-nullable func or extern reference.
     ExceptionReference,   ///< An exn or noexn reference.
     BottomReference,      ///< A nofunc or noextern reference.
+    GcReference,          ///< An any, eq, i31, struct, array or none reference.
     MultiValue,           ///< More than one result.
     Table64,              ///< A table of 64-bit addresses.
     Memory64,             ///< A memory of 64-bit addresses.
@@ -516,9 +521,9 @@ struct CoreFeatureGateRow
     std::string_view text; ///< wasmparser's message.
 };
 
-/// Every CoreFeatureGate, in enumerator order. Isoline has no gc feature: nofunc and noextern, which
-/// wasmparser admits only with gc, follow Isoline's core decoder, which admits them with typed function
-/// references.
+/// Every CoreFeatureGate, in enumerator order. nofunc and noextern, which wasmparser admits only with gc,
+/// follow Isoline's core decoder, which admits them with typed function references; the heap types GC
+/// adds need gc.
 inline constexpr auto CoreFeatureGateTable = std::to_array<CoreFeatureGateRow>({
     { .gate = CoreFeatureGate::Simd, .feature = Feature::Simd, .text = "SIMD support is not enabled" },
     { .gate = CoreFeatureGate::ReferenceTypes,
@@ -535,6 +540,9 @@ inline constexpr auto CoreFeatureGateTable = std::to_array<CoreFeatureGateRow>({
       .text = "exception refs not supported without the exception handling feature" },
     { .gate = CoreFeatureGate::BottomReference,
       .feature = Feature::TypedFunctionReferences,
+      .text = "heap types not supported without the gc feature" },
+    { .gate = CoreFeatureGate::GcReference,
+      .feature = Feature::GarbageCollection,
       .text = "heap types not supported without the gc feature" },
     { .gate = CoreFeatureGate::MultiValue,
       .feature = Feature::MultiValue,
@@ -1080,10 +1088,16 @@ class ICoreModuleValidator
 /// @param bytes The module's bytes, from its preamble on.
 /// @param features The core features it is decoded and validated under.
 /// @param limits The caps decoding it enforces.
+/// @param unrunnable The proposals the engine that runs it does not run yet, refused once it is typed
+///                   (validate::UnrunnableProposals, or an engine row's subset): none of an engine that runs
+///                   threads, whose shared memories a component's core module may then define.
 /// @return Its shape; or why it was refused, a function body's refusal aside.
 /// @throws std::bad_alloc When the module cannot be stored.
 [[nodiscard]] std::expected<CoreModuleShape, isoline::api::LoadError> loadCoreModule(
-    std::span<std::byte const> bytes, FeatureSet features, isoline::binary::DecodeLimits const& limits);
+    std::span<std::byte const> bytes,
+    FeatureSet features,
+    isoline::binary::DecodeLimits const& limits,
+    FeatureSet unrunnable);
 
 /// Validates a decoded component, as wasm-tools 1.263.0 validates one (wasmparser 0.263.0
 /// src/validator/component.rs), refusing at the stage and in the words it does.

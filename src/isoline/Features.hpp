@@ -22,25 +22,26 @@ namespace isoline
 /// enumerator here and a row there.
 enum class Feature : uint8_t
 {
-    SignExtension,
-    NonTrappingFloatToInt,
-    MultiValue,
-    ReferenceTypes,
-    BulkMemory,
-    Simd,
-    RelaxedSimd,
-    TailCall,
-    ExtendedConst,
-    TypedFunctionReferences,
-    MultiMemory,
-    ExceptionHandling,
-    Memory64,
-    BranchHinting,
-    Annotations,
-    WideArithmetic,
-    CompactImports,
-    CustomPageSizes,
-    Threads,
+    SignExtension,           ///< Sign-extension operators (Wasm 2.0).
+    NonTrappingFloatToInt,   ///< Saturating float-to-int conversions (Wasm 2.0).
+    MultiValue,              ///< Functions and blocks with several results (Wasm 2.0).
+    ReferenceTypes,          ///< funcref and externref values, tables of them (Wasm 2.0).
+    BulkMemory,              ///< Bulk memory and table operations (Wasm 2.0).
+    Simd,                    ///< 128-bit SIMD (Wasm 2.0).
+    RelaxedSimd,             ///< Relaxed SIMD, whose results may differ by host (Wasm 3.0).
+    TailCall,                ///< Tail calls (Wasm 3.0).
+    ExtendedConst,           ///< Extended constant expressions (Wasm 3.0).
+    TypedFunctionReferences, ///< Typed function references (Wasm 3.0).
+    MultiMemory,             ///< Several memories per module (Wasm 3.0).
+    ExceptionHandling,       ///< Exceptions with exnref (Wasm 3.0).
+    Memory64,                ///< 64-bit memories and tables (Wasm 3.0).
+    BranchHinting,           ///< Branch hints (Wasm 3.0).
+    Annotations,             ///< Custom annotations in the text format (Wasm 3.0).
+    WideArithmetic,          ///< 128-bit add, subtract and wide multiply (a proposal).
+    CompactImports,          ///< Compact import sections (a proposal).
+    CustomPageSizes,         ///< Memories with a page size other than 64 KiB (a proposal).
+    Threads,                 ///< Shared memories and atomics (a proposal).
+    GarbageCollection,       ///< Structs, arrays and i31 references (Wasm 3.0).
 };
 
 /// The last Feature enumerator; it must name whichever enumerator is listed last above.
@@ -48,7 +49,7 @@ enum class Feature : uint8_t
 /// This is the one place the enum's extent is spelled. FeatureTable's static_assert and the tests
 /// size the table against it, so appending an enumerator means moving this constant along, and a
 /// row added without doing so fails to compile.
-inline constexpr auto LastFeature = Feature::Threads;
+inline constexpr auto LastFeature = Feature::GarbageCollection;
 
 /// The number of Feature enumerators, as LastFeature counts them.
 inline constexpr auto FeatureCount = static_cast<std::size_t>(LastFeature) + 1;
@@ -174,8 +175,9 @@ struct FeatureRow
 ///
 /// The prerequisites are what each proposal builds on: reference types extends bulk memory's segments
 /// and table instructions, relaxed SIMD and function references extend SIMD and reference types,
-/// exception handling's exnref is a reference type, and wide arithmetic's instructions return two
-/// results. Isoline refuses a set that lacks one; Wasmtime v48 checks only relaxed SIMD's.
+/// exception handling's exnref is a reference type, wide arithmetic's instructions return two
+/// results, and GC's types are typed references to the types it adds. Isoline refuses a set that lacks one;
+/// Wasmtime v48 checks only relaxed SIMD's.
 inline constexpr auto FeatureTable = std::to_array<FeatureRow>({
     { .feature = Feature::SignExtension, .name = "sign-extension", .standard = Standard::Wasm2 },
     { .feature = Feature::NonTrappingFloatToInt,
@@ -213,6 +215,11 @@ inline constexpr auto FeatureTable = std::to_array<FeatureRow>({
     { .feature = Feature::CompactImports, .name = "compact-imports", .standard = Standard::Proposal },
     { .feature = Feature::CustomPageSizes, .name = "custom-page-sizes", .standard = Standard::Proposal },
     { .feature = Feature::Threads, .name = "threads", .standard = Standard::Proposal },
+    { .feature = Feature::GarbageCollection,
+      .name = "gc",
+      .standard = Standard::Wasm3,
+      .prerequisites =
+          FeatureSet::none().with(Feature::ReferenceTypes).with(Feature::TypedFunctionReferences) },
 });
 
 static_assert(meta::firstMisplacedRow<LastFeature>(FeatureTable, &FeatureRow::feature)

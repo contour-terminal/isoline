@@ -18,6 +18,7 @@
 
 #include <isoline/cache/CacheKey.hpp>
 #include <isoline/compiler/CompiledCode.hpp>
+#include <isoline/compiler/testing/GcModule.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
@@ -159,4 +160,52 @@ TEST_CASE("CacheRoundTrip.simdModuleRunsFromArtifact")
         CHECK(instance->call(1, std::vector<isoline::runtime::Value> { isoline::runtime::I32 { 0 } })
               == std::vector<isoline::runtime::Value> { isoline::runtime::I32 { 0x0f0f0f0f } });
     }
+}
+
+TEST_CASE("CacheRoundTrip.gcModuleRunsFromArtifact")
+{
+    // P20b Task 25: code with garbage collection (allocations inline and through the runtime, moving roots in
+    // stack maps at every call and allocation) through its payload: its stack maps decoded as they were
+    // written, held to the structure checks, sealed and run, ends as the reference interpreter does.
+    using isoline::execution::testing::CompiledInstance;
+    if (!isoline::execution::hostRunsCompiledCode())
+        SKIP("this host runs no compiled code");
+    auto const wat = isoline::compiler::testing::GcModule;
+    auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const moduleHash = isoline::cache::hashModule(*bytes);
+    auto const module = isoline::execution::testing::moduleOf(wat);
+    auto const config = isoline::object::testing::withGarbageCollection(
+        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Deterministic, {}));
+
+    auto const code = isoline::object::testing::compiledWithGc(*module, config);
+    REQUIRE_FALSE(code.stackMapSlots.empty());
+    auto const payload = isoline::object::encodePayload(code, moduleHash);
+
+    auto decoded = isoline::object::decodePayload(payload, config, isoline::object::PayloadLimits {});
+    REQUIRE(decoded.has_value());
+    CHECK(decoded->code.stackMaps == code.stackMaps);
+    CHECK(decoded->code.stackMapSlots == code.stackMapSlots);
+    CHECK(decoded->code.frames == code.frames);
+    auto const checked = isoline::object::checkStructure(decoded->code, *module, config.target);
+    if (!checked)
+        FAIL("refused with " << isoline::object::toString(checked.error()));
+    auto sealed = isoline::execution::CompiledModuleCode::create(
+        std::make_shared<isoline::compiler::CompiledCode const>(std::move(decoded->code)),
+        isoline::execution::testing::systemCodeMemory(),
+        nullptr,
+        isoline::execution::memorySharingOf(module->module()));
+    REQUIRE(sealed.has_value());
+    auto const instance = CompiledInstance::fromCode(module, std::move(*sealed));
+
+    for (auto const codeIndex: isoline::compiler::testing::GcFunctions)
+        for (auto const argument: { uint32_t { 0 }, uint32_t { 1 }, uint32_t { 0x4000'0001 } })
+        {
+            INFO("function " << codeIndex << " of " << argument);
+            auto const arguments =
+                std::vector<isoline::runtime::Value> { isoline::runtime::I32 { argument } };
+            auto const fromArtifact = instance->call(codeIndex, arguments);
+            auto const reference = isoline::execution::testing::runReference(module, codeIndex, arguments);
+            CHECK(fromArtifact == reference.outcome);
+        }
 }

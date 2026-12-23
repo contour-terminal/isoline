@@ -1,0 +1,19 @@
+package wasi:io@0.2.9;
+
+/// WASI I/O is an I/O abstraction API which is currently focused on = 0.2.0)
+interface streams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for inthe c  @since(version = 0.2.0)
+        read: func(
+            /// The maximum number of bytes to read
+            len: u64
+        ) -> result<list<u8>, stream-error>;
+
+        /// Read bytes froince(version = 0.2.0)
+        read: func(
+            /// The maximum number of bytes to read
+            len: u64y

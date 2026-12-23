@@ -1,0 +1,2 @@
+first load: 0 hit, 1 miss
+second load: 1 hit, 1 miss

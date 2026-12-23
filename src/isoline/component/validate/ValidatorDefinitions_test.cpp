@@ -765,20 +765,21 @@ TEST_CASE("Validator.coreInstances")
 TEST_CASE("Validator.coreInstantiateRecGroups")
 {
     // core-import-func-subtype.wast, core-type-out-of-group-deps.wast and empty-rec-groups.wast
-    // (Wasmtime v51 misc_testsuite), transcribed without GC (R7): Isoline's core has no rec groups or
-    // declared supertypes, so their forms are refused at decode, and what remains is matching by
-    // canonical structure, typed references included, across modules.
-    auto const provider = [](std::vector<FuncType> types, uint32_t exported) {
+    // (Wasmtime v51 misc_testsuite), transcribed with function types alone (R7): matching by canonical
+    // structure, typed references included, across modules. Rec groups and declared supertypes across
+    // modules are TypeMatching.recursionGroupsAcrossModules', TypeMatching.declaredSubtypesAcrossModules'
+    // and CoreTypes.declaredSubtypesMatch'.
+    auto const provider = [](std::vector<FuncType> const& types, uint32_t exported) {
         auto builder = ModuleBuilder {};
-        for (auto& type: types)
-            builder.type(std::move(type));
+        for (auto const& type: types)
+            builder.type(type);
         builder.function(exported, {}, {}).exportFunction("f", 0);
         return moduleBytes(builder);
     };
-    auto const consumer = [](std::vector<FuncType> types, uint32_t imported) {
+    auto const consumer = [](std::vector<FuncType> const& types, uint32_t imported) {
         auto builder = ModuleBuilder {};
-        for (auto& type: types)
-            builder.type(std::move(type));
+        for (auto const& type: types)
+            builder.type(type);
         builder.importFunction("a", "f", imported);
         return moduleBytes(builder);
     };
@@ -2179,6 +2180,9 @@ TEST_CASE("Validator.declaredCoreTypesKeepToTheEngine")
         { .gate = CoreFeatureGate::BottomReference,
           .functionType = std::nullopt,
           .declarations = global(reference(AbstractHeapType::NoFunc)) },
+        { .gate = CoreFeatureGate::GcReference,
+          .functionType = std::nullopt,
+          .declarations = global(reference(AbstractHeapType::Eq)) },
         { .gate = CoreFeatureGate::MultiValue,
           .functionType =
               FuncType { .params = {}, .results = { isoline::binary::I32, isoline::binary::I32 } } },
@@ -2379,6 +2383,20 @@ TEST_CASE("Validator.fixedLengthListRules")
     auto const tooLong = listOf(1'073'741'825);
     REQUIRE_FALSE(tooLong.has_value());
     CHECK(tooLong.error().code == ValidationErrorCode::FixedListTooLong);
+    // Its element is a type the component has.
+    auto unknownElement = withLibrary();
+    std::ignore = unknownElement.type(defined(FixedListType { .element = at(99), .length = 4 }));
+    auto const unknown = validatedUnder(unknownElement.pool(), features);
+    REQUIRE_FALSE(unknown.has_value());
+    CHECK(unknown.error().code == ValidationErrorCode::TypeIndexOutOfBounds);
+    // Lists of lists, each a level deeper, end at the type depth cap.
+    auto nested = withLibrary();
+    auto inner = ValueTypeRef { PrimitiveValueType::U8 };
+    for ([[maybe_unused]] auto const level: std::views::iota(0, 120))
+        inner = at(nested.type(defined(FixedListType { .element = inner, .length = 1 })));
+    auto const tooDeep = validatedUnder(nested.pool(), features);
+    REQUIRE_FALSE(tooDeep.has_value());
+    CHECK(tooDeep.error().code == ValidationErrorCode::LimitExceeded);
     auto const four = listOf(4);
     REQUIRE(four.has_value());
     auto const& component = **four;
@@ -2703,6 +2721,11 @@ TEST_CASE("ValidatorDefinitions.asyncCanon")
         return std::optional<ValueTypeRef> { at(
             builder.type(defined(ResultType { .ok = at(borrow), .error = std::nullopt }))) };
     };
+    auto const unknownType = [](ComponentBuilder&) {
+        return std::optional<ValueTypeRef> { at(99) };
+    };
+    CHECK(refusalUnder(taskReturning(unknownType, {}), asyncFeatures()).first
+          == ValidationErrorCode::TypeIndexOutOfBounds);
     CHECK(refusalUnder(taskReturning(borrowInResult, {}), asyncFeatures())
           == std::pair { ValidationErrorCode::TaskReturnBorrow,
                          std::string { "`task.return` result cannot contain a `borrow` type" } });
@@ -2885,6 +2908,11 @@ TEST_CASE("ValidatorDefinitions.asyncBuiltins")
                       threadingFeatures())
               .second
           == "unknown table 0: table index out of bounds");
+    auto const unknownType = std::string_view { R"((component
+            (core module $libc (table (export "t") 1 funcref))
+            (core instance $libc (instantiate $libc))
+            (core func (canon thread.new-indirect 9 (core table $libc "t")))))" };
+    CHECK(refusedText(unknownType, threadingFeatures()).first == ValidationErrorCode::TypeIndexOutOfBounds);
     // Without 🧵, the thread built-ins are refused by their gate.
     CHECK(refusedText(newIndirectOver("(func (param i32))", "1 funcref"), asyncFeatures())
           == std::pair {
@@ -2945,6 +2973,9 @@ TEST_CASE("Validator.streamPayloadRules")
     CHECK(endRefusal("(component (type (stream char)))", asyncFeatures()) == charStream);
     CHECK(endRefusal("(component (type $t char) (type (stream $t)))", asyncFeatures()) == charStream);
     CHECK(endRefusal("(component (type (func (param \"x\" (stream char)))))", asyncFeatures()) == charStream);
+
+    CHECK(endRefusal("(component (type (stream 9)))", asyncFeatures()).first
+          == ValidationErrorCode::TypeIndexOutOfBounds);
 
     for (auto const word: { "stream", "future" })
     {

@@ -82,10 +82,18 @@ enum class CompileWeightClass : uint8_t
     VectorMemoryAccess, ///< A load or a store of a vector or of its lane: its bounds check and trap site, and
                         ///< its extension, splat or lane insertion, a sequence of its own on a CPU without
                         ///< SSE4.1 or AVX2.
+    // Garbage collection's instructions (P20b Task 26), in classes of like cost.
+    GcAllocation, ///< struct.new and array.new of each form: the inline fast path's room, steps and interrupt
+                  ///< test and its stores (array.new's fill loop among them), the AllocateObject stub's call
+                  ///< and safepoint with its roots, and the join.
+    GcAccess, ///< struct.get and struct.set, array.get, array.set and array.len: the null check, the heap's
+              ///< base, the object's bound check and, for an element, the index check and its clamp.
+    GcCast,   ///< ref.test, ref.cast, br_on_cast and br_on_cast_fail: the kind mask, the supertype display's
+              ///< read and its compare, and the trap site or the branch.
 };
 
 /// The last CompileWeightClass enumerator.
-inline constexpr auto LastCompileWeightClass = CompileWeightClass::VectorMemoryAccess;
+inline constexpr auto LastCompileWeightClass = CompileWeightClass::GcCast;
 
 /// One value per machine::Architecture, at its enumerator's index: x86-64's, then arm64's; each has a weight
 /// column of its own. A target's backend allocates what its own selection, allocation and encoding allocate,
@@ -203,6 +211,21 @@ inline constexpr auto CompileWeights = std::to_array<CompileWeightRow>({
       .name = "vector memory access",
       .bytesPerUnit = { 7'794, 5'888 },
       .measuredBy = "chains of 1'024 of each SIMD load and store, on x86-64 without SSSE3" },
+    { .weightClass = CompileWeightClass::GcAllocation,
+      .name = "gc allocation",
+      .bytesPerUnit = { 63'107, 70'728 },
+      .measuredBy = "chains of 5'000 struct.new, 5'000 array.new and array.new_default of a run-time length, "
+                    "and 5'000 array.new_fixed of four values" },
+    { .weightClass = CompileWeightClass::GcAccess,
+      .name = "gc access",
+      .bytesPerUnit = { 8'604, 9'578 },
+      .measuredBy = "chains of 5'000 struct.get and struct.set, and of 5'000 array.get, array.set and "
+                    "array.len, of a global's object" },
+    { .weightClass = CompileWeightClass::GcCast,
+      .name = "gc cast",
+      .bytesPerUnit = { 34'644, 37'070 },
+      .measuredBy = "chains of 5'000 ref.test and ref.cast, and of 5'000 br_on_cast and br_on_cast_fail, of "
+                    "an anyref global" },
 });
 
 namespace detail
@@ -390,6 +413,34 @@ inline constexpr auto CompileWeightOpcodes = std::to_array<CompileWeightOpcode>(
     { .opcode = binary::Opcode::Throw, .weightClass = CompileWeightClass::StubCall },
     { .opcode = binary::Opcode::ThrowRef, .weightClass = CompileWeightClass::StubCall },
     { .opcode = binary::Opcode::TryTable, .weightClass = CompileWeightClass::Plain },
+    // Garbage collection (P20b Task 26): an allocation, a field's or an element's access and a cast each a
+    // class of its own; a bulk array instruction is a stub call through the host scratch, as table.fill is.
+    { .opcode = binary::Opcode::StructNew, .weightClass = CompileWeightClass::GcAllocation },
+    { .opcode = binary::Opcode::StructNewDefault, .weightClass = CompileWeightClass::GcAllocation },
+    { .opcode = binary::Opcode::ArrayNew, .weightClass = CompileWeightClass::GcAllocation },
+    { .opcode = binary::Opcode::ArrayNewDefault, .weightClass = CompileWeightClass::GcAllocation },
+    { .opcode = binary::Opcode::ArrayNewFixed, .weightClass = CompileWeightClass::GcAllocation },
+    { .opcode = binary::Opcode::ArrayNewData, .weightClass = CompileWeightClass::GcAllocation },
+    { .opcode = binary::Opcode::ArrayNewElem, .weightClass = CompileWeightClass::GcAllocation },
+    { .opcode = binary::Opcode::StructGet, .weightClass = CompileWeightClass::GcAccess },
+    { .opcode = binary::Opcode::StructGetS, .weightClass = CompileWeightClass::GcAccess },
+    { .opcode = binary::Opcode::StructGetU, .weightClass = CompileWeightClass::GcAccess },
+    { .opcode = binary::Opcode::StructSet, .weightClass = CompileWeightClass::GcAccess },
+    { .opcode = binary::Opcode::ArrayGet, .weightClass = CompileWeightClass::GcAccess },
+    { .opcode = binary::Opcode::ArrayGetS, .weightClass = CompileWeightClass::GcAccess },
+    { .opcode = binary::Opcode::ArrayGetU, .weightClass = CompileWeightClass::GcAccess },
+    { .opcode = binary::Opcode::ArraySet, .weightClass = CompileWeightClass::GcAccess },
+    { .opcode = binary::Opcode::ArrayLen, .weightClass = CompileWeightClass::GcAccess },
+    { .opcode = binary::Opcode::ArrayFill, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::ArrayCopy, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::ArrayInitData, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::ArrayInitElem, .weightClass = CompileWeightClass::StubCall },
+    { .opcode = binary::Opcode::RefTest, .weightClass = CompileWeightClass::GcCast },
+    { .opcode = binary::Opcode::RefTestNull, .weightClass = CompileWeightClass::GcCast },
+    { .opcode = binary::Opcode::RefCast, .weightClass = CompileWeightClass::GcCast },
+    { .opcode = binary::Opcode::RefCastNull, .weightClass = CompileWeightClass::GcCast },
+    { .opcode = binary::Opcode::BrOnCast, .weightClass = CompileWeightClass::GcCast },
+    { .opcode = binary::Opcode::BrOnCastFail, .weightClass = CompileWeightClass::GcCast },
     { .opcode = binary::Opcode::I32Popcnt, .weightClass = CompileWeightClass::BitCount },
     { .opcode = binary::Opcode::I64Popcnt, .weightClass = CompileWeightClass::BitCount },
     { .opcode = binary::Opcode::I32Clz, .weightClass = CompileWeightClass::BitCount },
@@ -693,6 +744,14 @@ inline constexpr auto CompileWeightImmediates = std::to_array<CompileWeightImmed
     { .immediate = binary::ImmediateKind::LaneIndex, .weight = ImmediateWeight::Plain },
     { .immediate = binary::ImmediateKind::MemArgLane, .weight = ImmediateWeight::MemoryAccess },
     { .immediate = binary::ImmediateKind::ReservedByte, .weight = ImmediateWeight::Plain },
+    { .immediate = binary::ImmediateKind::TypeField, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TypeLength, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TypeData, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TypeElement, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::TypeType, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::HeapTypeNullable, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::HeapTypeNonNull, .weight = ImmediateWeight::NeedsRow },
+    { .immediate = binary::ImmediateKind::CastBranch, .weight = ImmediateWeight::NeedsRow },
 });
 
 /// The weight class of @p opcode's instructions: its CompileWeightOpcodes row's; else its immediate's

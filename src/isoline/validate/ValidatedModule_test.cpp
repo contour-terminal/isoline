@@ -2,6 +2,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <type_traits>
 #include <variant>
 #include <vector>
@@ -120,4 +122,73 @@ TEST_CASE("ValidatedModule.frameCost")
     CHECK((*validated)->frameShape(0) == FrameShape { .maxOperands = 1, .maxLabels = 1 });
     CHECK((*validated)->frameCost(0) == 8);
     CHECK((*validated)->frameCost(1) == 1);
+}
+
+TEST_CASE("ValidatedModule.refusesGarbageCollectionInstructionsUntilEnginesRunThem")
+{
+    // A valid module holding a GC instruction in a body loads as an unsupported proposal, at the instruction,
+    // where garbage collection is unrunnable (UnrunnableProposals, the compiled engine's row until P20b), and
+    // loads where it is not (the reference interpreter's, P20 Task 12; the fast interpreter's, Task 16). One
+    // in a constant expression, GC's types alone, and a valid module without GC instructions, load. Type 0 is
+    // (struct), type 1 (func), and function 0 is imported, so the body's function is 1.
+    auto const anyRef =
+        isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                     .nullable = isoline::binary::Nullable::Yes,
+                                     .heap = { .kind = isoline::binary::AbstractHeapType::Any } };
+    auto const load = [](ModuleBuilder const& builder) {
+        return ValidatedModule::load(builder.build(), FeatureSet::wasm3(), DecodeLimits {});
+    };
+    auto const refusal = [&](ModuleBuilder const& builder) -> std::optional<ValidationError> {
+        auto const loaded = load(builder);
+        if (loaded.has_value() || !std::holds_alternative<ValidationError>(loaded.error()))
+            return std::nullopt;
+        return std::get<ValidationError>(loaded.error());
+    };
+    auto const module = [] {
+        auto builder = ModuleBuilder {};
+        builder.typeEntry({ 0x5F, 0x00 }).type(FuncType {}).importFunction("host", "f", 1);
+        return builder;
+    };
+
+    auto body = module();
+    body.function(1, {}, { 0x01, 0xFB, 0x01, 0x00, 0x1A });
+    CHECK(refusal(body)
+          == ValidationError { ValidationErrorCode::UnsupportedProposal,
+                               1,
+                               1,
+                               static_cast<uint32_t>(isoline::Feature::GarbageCollection) });
+    CHECK(ValidatedModule::load(body.build(),
+                                FeatureSet::wasm3(),
+                                DecodeLimits {},
+                                isoline::validate::BodyOrder::InSectionOrder,
+                                FeatureSet::none())
+              .has_value());
+
+    // A constant expression's GC instructions are the runtime's to evaluate (P20 Task 11): they load.
+    auto constant = module();
+    constant.global(
+        isoline::binary::GlobalType { .type = anyRef, .mutability = isoline::binary::Mutability::Const },
+        { 0xFB, 0x01, 0x00 });
+    CHECK(load(constant).has_value());
+
+    auto segment = module();
+    segment.element({ 0x05, 0x6E, 0x01, 0x41, 0x00, 0xFB, 0x1C, 0x0B });
+    CHECK(load(segment).has_value());
+
+    auto table = module();
+    table.table(isoline::binary::TableType { .element = anyRef, .limits = { .min = 1, .max = std::nullopt } },
+                { 0x41, 0x00, 0xFB, 0x1C });
+    CHECK(load(table).has_value());
+
+    // An invalid module is refused as invalid first.
+    auto invalid = module();
+    invalid.function(1, {}, { 0xFB, 0x01, 0x00 });
+    CHECK(refusal(invalid) == ValidationError { ValidationErrorCode::TypeMismatch, 1, 1 });
+
+    auto typesOnly = module();
+    typesOnly.global(
+        isoline::binary::GlobalType { .type = anyRef, .mutability = isoline::binary::Mutability::Const },
+        { 0xD0, 0x6E });
+    typesOnly.function(1, {}, { 0xD0, 0x00, 0x1A });
+    CHECK(load(typesOnly).has_value());
 }

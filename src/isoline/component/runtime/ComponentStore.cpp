@@ -87,13 +87,59 @@ namespace
     /// The store limits a component store's core store keeps to: its engine's, nesting at most
     /// maxNestedCalls invocations, which only ever tightens the engine's maxNestedInvocations: an
     /// embedder that chose a lower one for a small stack keeps it.
+    /// Its waits suspend the current component thread's fiber (WaitPolicy::Suspend), through @p waits, so
+    /// that the store's thread runs its other threads meanwhile, and never blocks.
     [[nodiscard]] isoline::api::StoreOptions storeOptions(isoline::api::Engine const& engine,
                                                           ComponentLimits const& limits,
-                                                          isoline::api::IPollObserver* observer) noexcept
+                                                          isoline::api::IPollObserver* observer,
+                                                          FiberWaitEnvironment& waits) noexcept
     {
         auto store = engine.config().store;
         store.maxNestedInvocations = std::min(store.maxNestedInvocations, limits.maxNestedCalls);
-        return isoline::api::StoreOptions { .limits = store, .observer = observer };
+        return isoline::api::StoreOptions { .limits = store,
+                                            .observer = observer,
+                                            .waitPolicy = isoline::api::WaitPolicy::Suspend,
+                                            .waitEnvironment = &waits };
+    }
+
+    /// A component store's core store, under @p options, collected by @p config's collector (CoreCollector).
+    /// @param engine The engine.
+    /// @param allocator Allocates every linear memory.
+    /// @param options Its options (storeOptions()).
+    /// @param config The component store's configuration.
+    /// @param key The key to the constructor that takes a collector (ComponentRuntimeAccess::collectorKey()).
+    /// @return The store.
+    [[nodiscard]] std::unique_ptr<isoline::api::Store> coreStoreOf(isoline::api::Engine const& engine,
+                                                                   isoline::api::IMemoryAllocator& allocator,
+                                                                   isoline::api::StoreOptions const& options,
+                                                                   ComponentStoreConfig const& config,
+                                                                   isoline::api::CollectorKey key)
+    {
+        if (auto const factory = config.collector.factory(); factory != nullptr)
+            return std::make_unique<isoline::api::Store>(engine, allocator, options, factory, key);
+        return std::make_unique<isoline::api::Store>(engine, allocator, options);
+    }
+
+    /// The futex environment of a store's loop where @p engine runs threads, as an api::Store makes for
+    /// itself (SystemWaitEnvironment::futexForOneStore()): an interrupt then ends the loop's park at once.
+    /// @return It; null where the engine runs no threads or the host lacks the futex row.
+    [[nodiscard]] std::unique_ptr<isoline::runtime::SystemWaitEnvironment> futexWaitOf(
+        isoline::api::Engine const& engine) noexcept
+    {
+        auto const& config = engine.config();
+        if (!config.features.has(isoline::Feature::Threads))
+            return nullptr;
+        return isoline::runtime::SystemWaitEnvironment::futexForOneStore(config.parkSpin);
+    }
+
+    /// The environment a store's loop parks through: its futex one, else its sliced one.
+    [[nodiscard]] isoline::runtime::IWaitEnvironment& loopWaitOf(
+        std::unique_ptr<isoline::runtime::SystemWaitEnvironment> const& futex,
+        isoline::runtime::SystemWaitEnvironment& sliced) noexcept
+    {
+        if (futex != nullptr)
+            return *futex;
+        return sliced;
     }
 
     /// How a store of @p engine sizes and caps its threads (D4): each fiber holds the engine's guest part
@@ -263,7 +309,7 @@ struct ComponentStore::Instantiation
     {
         auto const& validated = *frame.component.code->validated;
         if (!validated.typeId)
-            return {};
+            return {}; // uncovered(root-type-cap)
         auto const& arena = validated.types;
         auto pending = std::vector<std::pair<std::span<types::NamedExtern const>, InstanceRef>> {
             { arena[*validated.typeId].exports, instance }
@@ -278,7 +324,7 @@ struct ComponentStore::Instantiation
                 auto const* const value =
                     valueNamed(named, static_cast<std::size_t>(position), entry.name.str());
                 if (value == nullptr)
-                    continue;
+                    continue; // uncovered(validated-slot)
                 if (auto const* function = std::get_if<types::FunctionTypeId>(&entry.type))
                 {
                     auto const* const callee = std::get_if<ComponentFunction>(value);
@@ -462,8 +508,8 @@ struct ComponentStore::Instantiation
                     resolved.pointer = type->limits.addressType == isoline::binary::AddressType::I64
                                            ? canonical::PointerType::I64
                                            : canonical::PointerType::I32;
-                    break;
                 }
+                break;
                 case binary::CanonOptionKind::Realloc:
                     resolved.realloc =
                         std::get<isoline::api::Function>(slot(frame, binary::Sort::CoreFunc, option.index));
@@ -886,19 +932,31 @@ uint32_t StoreCompletions::outstandingOf(uint32_t instance) const noexcept
     return _store->hostCalls().outstandingOf(instance) + _store->ends().awaitedHostPeersOf(instance);
 }
 
-std::expected<void, CallError> StoreCompletions::wait()
+std::expected<void, CallError> StoreCompletions::wait(SuspendedWaits const& suspended)
 {
-    auto& core = _store->coreStore();
-    auto& environment = core.waitEnvironment(_key);
-    auto const& interrupter = *core.interrupter();
+    // The loop's own environment, never the core store's: that one suspends fibers, and the loop runs on
+    // none.
+    auto& environment = _store->loopWaitEnvironment();
+    auto const& interrupter = *_store->coreStore().interrupter();
     auto record = isoline::runtime::WaitRecord { .waiter = &environment.waiter() };
+    // Until the earliest suspended wait's deadline, on the clock that deadline was measured on.
+    auto const deadline = suspended.earliestDeadline == isoline::runtime::MonotonicForever
+                              ? isoline::runtime::ParkDeadline {}
+                              : isoline::runtime::ParkDeadline { .until = suspended.earliestDeadline,
+                                                                 .readAt = environment.clock().now() };
+    auto const wakes = suspended.count != 0 ? LoopWakes::AlsoWake : LoopWakes::CompletionsOnly;
     {
-        auto const attached = _store->completions().attach(record);
-        environment.waiter().park(record, isoline::runtime::ParkDeadline {}, interrupter);
+        auto const attached = _store->completions().attach(record, wakes);
+        environment.waiter().park(record, deadline, interrupter);
     }
     if (interrupter.state() == isoline::runtime::InterruptState::Interrupted)
         return std::unexpected { CallError { trapOf(TrapCode::Interrupted) } };
     return {};
+}
+
+void StoreCompletions::wake() noexcept
+{
+    _store->completions().wake();
 }
 
 void ComponentStore::undeliver(std::span<canonical::ResourceValue const> owns, OwnHolder holder) noexcept
@@ -917,8 +975,14 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
     _limits { checkedLimits(config.limits) },
     _hostOwns { config.hostOwns },
     _identity { engine.identity() },
-    _store { std::make_unique<isoline::api::Store>(
-        engine, allocator, storeOptions(engine, _limits, config.observer)) },
+    _futexWait { futexWaitOf(engine) },
+    _slicedWait { engine.config().waitInterruptSlice },
+    _fiberWait { loopWaitOf(_futexWait, _slicedWait), _scheduler, _pendingTrap },
+    _store { coreStoreOf(engine,
+                         allocator,
+                         storeOptions(engine, _limits, config.observer, _fiberWait),
+                         config,
+                         isoline::api::ComponentRuntimeAccess::collectorKey()) },
     _resources { _limits },
     _liveBytes { std::make_shared<canonical::LiveBytesBudget>(_limits.maxLiveValueBytes) },
     _waitables { *_liveBytes },
@@ -1231,7 +1295,7 @@ std::expected<uint32_t, InstantiationFailure> ComponentStore::run(ComponentCode 
         if (top.next == plan.steps.size())
         {
             if (auto finished = instantiation.finish(); !finished)
-                return std::unexpected { std::move(finished.error()) }; // uncovered(validated-slot)
+                return std::unexpected { std::move(finished.error()) };
             continue;
         }
         if (auto charged = instantiation.charge(1); !charged)

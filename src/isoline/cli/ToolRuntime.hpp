@@ -37,6 +37,9 @@ class ToolRuntime
     /// @return The loop: the home executor of the file system, where every task resumes.
     [[nodiscard]] core::async::IExecutor& home() noexcept { return _loop; }
 
+    /// @return The loop itself, where `run` drives a component's store (P14a).
+    [[nodiscard]] core::net::EventLoop& loop() noexcept { return _loop; }
+
     /// @return The executor blocking calls run on.
     [[nodiscard]] core::async::IExecutor& blocking() noexcept { return _blocking; }
 

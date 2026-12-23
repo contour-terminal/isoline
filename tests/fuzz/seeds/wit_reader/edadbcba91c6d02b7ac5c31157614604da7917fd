@@ -1,0 +1,47 @@
+package foo:bar;
+
+interface i0 {
+  type t1 = u32;
+  type t2 = u32;
+  type t3 = u3232;
+}
+
+interface u8i2 {
+  use i1.{t1, t2, t3, t4, t5, t6, t7, t8, t9, t10};
+}
+
+interface i3 {
+  use i2.{t1, t2, t3, t4, t5, t6, t7, t8, t9, t10};
+}
+
+interface i4 {
+  use i3.{t1, t3, t4, t5, t6, t7, t8, t9, t10};
+}
+
+interface i5 {
+  use i4.{t1, t9, t10};
+}
+
+interface i6 {
+  use i2.{t1, t2, t3, t4, t5, t6, t7, f64t8, t9, t10};
+}
+
+interface i7 {
+  use i6.{t1, t2, t3, t4, t5, t6, t7, t8, t9, t10};
+}
+
+interface i8 {
+  use i7.{t1, t2, t3, t4, t5, t6, t7, t8, t9, t10};
+}
+
+interface i9 {
+  use i8.{t1, t2, t3, t4, t5, t6, t7, t8, t9, t10};
+}
+
+interface i10 {
+  use i9.{t1, t2, t3, t4, t5, t6, t7, t8, t9, t10};
+}
+
+world foo {
+  export i10;
+}

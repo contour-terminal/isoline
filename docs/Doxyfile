@@ -1,0 +1,64 @@
+# The API reference of the website, https://contour-terminal.github.io/isoline/api/: Doxygen over exactly the public
+# surface (docs/doxygen-surface.cfg, which scripts/docs-surface.py generates from the module's header set and the C
+# API's isoline.h).
+#
+# Run from the repository's root, after the site is built, with the pinned Doxygen
+# (python3 -I scripts/fetch-tools.py --tool doxygen) and two variables from the environment:
+#   ISOLINE_DOCS_BUILD_DIR  a configured build tree, which holds the generated headers the surface names
+#   ISOLINE_VERSION         the project version the pages carry
+# Every warning fails the run. Undocumented declarations are documented too (EXTRACT_ALL): what the reference shows
+# is decided by the surface, not by whether a comment exists; the docs coverage check holds the comments.
+
+PROJECT_NAME           = Isoline
+PROJECT_NUMBER         = $(ISOLINE_VERSION)
+PROJECT_BRIEF          = "A C++23 WebAssembly runtime"
+OUTPUT_DIRECTORY       = site
+HTML_OUTPUT            = api
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+GENERATE_TREEVIEW      = YES
+SEARCHENGINE           = YES
+GENERATE_TAGFILE       = site/api/isoline.tag
+
+@INCLUDE               = docs/doxygen-surface.cfg
+FILE_PATTERNS          = *.hpp \
+                         *.h
+RECURSIVE              = NO
+CASE_SENSE_NAMES       = YES
+FULL_PATH_NAMES        = YES
+STRIP_FROM_PATH        = src \
+                         $(ISOLINE_DOCS_BUILD_DIR)/include \
+                         $(ISOLINE_DOCS_BUILD_DIR)/identity-include
+STRIP_FROM_INC_PATH    = src \
+                         $(ISOLINE_DOCS_BUILD_DIR)/include \
+                         $(ISOLINE_DOCS_BUILD_DIR)/identity-include
+
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = NO
+JAVADOC_AUTOBRIEF      = YES
+MARKDOWN_SUPPORT       = YES
+BUILTIN_STL_SUPPORT    = YES
+SORT_MEMBER_DOCS       = NO
+
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+EXPAND_ONLY_PREDEF     = YES
+# The C API's annotations (src/isoline/c/export.h): the export, the calling convention and C++'s noexcept, none of
+# which a reader of a declaration needs to see.
+PREDEFINED             = ISOLINE_API= \
+                         ISOLINE_CALL= \
+                         ISOLINE_NOEXCEPT= \
+                         WASM_API_EXTERN=
+
+QUIET                  = YES
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = NO
+WARN_IF_DOC_ERROR      = YES
+WARN_IF_INCOMPLETE_DOC = NO
+WARN_NO_PARAMDOC       = NO
+WARN_AS_ERROR          = FAIL_ON_WARNINGS
+
+# No graphviz: the reference needs no tool beyond the pinned Doxygen.
+HAVE_DOT               = NO
+CLASS_GRAPH            = NO

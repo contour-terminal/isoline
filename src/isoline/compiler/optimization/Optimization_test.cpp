@@ -433,13 +433,14 @@ std::string textOf(optimization::FoldResult const& result)
 
 TEST_CASE("Optimization.passTableOrder")
 {
-    // The plan's Decisions: trivial parameters, folding, control flow, bounds checks, stored values, dead
-    // code, control flow; then loop constants, over the final blocks.
+    // The plan's Decisions: trivial parameters, folding, control flow, bounds checks, stored values, heap
+    // bases (P20b), dead code, control flow; then loop constants, over the final blocks.
     auto const order = std::to_array({ Pass::RemoveTrivialParameters,
                                        Pass::FoldConstants,
                                        Pass::SimplifyControlFlow,
                                        Pass::EliminateBoundsChecks,
                                        Pass::ForwardStoredValues,
+                                       Pass::ShareHeapBases,
                                        Pass::EliminateDeadCode,
                                        Pass::SimplifyControlFlow,
                                        Pass::HoistLoopConstants });

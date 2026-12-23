@@ -12,6 +12,7 @@
 #include <expected>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <stdexcept>
@@ -30,6 +31,8 @@
 #include <isoline/fiber/Fiber.hpp>
 #include <isoline/fiber/FiberBackend.hpp>
 #include <isoline/fiber/FiberBackendChoice.hpp>
+#include <isoline/fiber/FiberError.hpp>
+#include <isoline/fiber/FiberStack.hpp>
 #include <isoline/fiber/FiberStackAllocator.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
@@ -607,6 +610,83 @@ TEST_CASE("Scheduler.parkedWorkerThreadHoldsNoStack")
     harness.tasks().end(task.id());
 }
 
+namespace
+{
+
+/// A backend that prepares no fiber: the system call behind it refused.
+class RefusingBackend final: public isoline::fiber::IFiberBackend
+{
+  public:
+    [[nodiscard]] isoline::fiber::FiberBackend kind() const noexcept override
+    {
+        return isoline::fiber::hostFiberBackend();
+    }
+
+    [[nodiscard]] std::expected<std::unique_ptr<isoline::fiber::IFiberSwitcher>, isoline::fiber::FiberError>
+    prepare(isoline::fiber::FiberStack& /*stack*/,
+            isoline::fiber::FiberMain /*main*/,
+            void* /*argument*/) noexcept override
+    {
+        return std::unexpected { isoline::fiber::FiberError::SystemRefused };
+    }
+};
+
+/// An allocator the system refuses every stack.
+class RefusingStacks final: public isoline::fiber::IFiberStackAllocator
+{
+  public:
+    [[nodiscard]] std::expected<isoline::fiber::FiberStack, isoline::fiber::FiberError> allocate(
+        isoline::fiber::FiberStackConfig /*config*/) override
+    {
+        return std::unexpected { isoline::fiber::FiberError::OutOfAddressSpace };
+    }
+
+    void release(isoline::fiber::FiberStack /*stack*/) noexcept override {}
+};
+
+} // namespace
+
+TEST_CASE("Scheduler.threadTheSystemRefusesLeaksNothing")
+{
+    // The system's refusal, of the stack or of the fiber on it, is a trap that says what refused; the thread
+    // goes, its stack back in the pool with its charge.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const nothing = [](Thread&) -> std::expected<void, CallError> {
+        return {};
+    };
+    auto const refusalOf = [&](SchedulerHarness& harness) {
+        auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
+        auto const made = harness.scheduler().createThread(task, nothing);
+        REQUIRE_FALSE(made.has_value());
+        CHECK(harness.scheduler().liveThreads() == 0);
+        CHECK(task.threadCount() == 0);
+        harness.tasks().end(task.id());
+        return made.error();
+    };
+
+    SECTION("the fiber")
+    {
+        auto backend = RefusingBackend {};
+        auto harness = SchedulerHarness { SchedulerHarnessOptions { .backend = &backend } };
+        auto const trap = refusalOf(harness);
+        CHECK(trap.code == TrapCode::FiberUnavailable);
+        CHECK(trap.message().contains("the fiber backend's system call refused"));
+        CHECK(harness.pool().pooled() == 1);
+        CHECK(harness.budget().charged() == TestReserveBytes);
+    }
+
+    SECTION("the stack")
+    {
+        auto stacks = RefusingStacks {};
+        auto harness = SchedulerHarness { SchedulerHarnessOptions { .stacks = &stacks } };
+        auto const trap = refusalOf(harness);
+        CHECK(trap.code == TrapCode::FiberUnavailable);
+        CHECK(trap.message().contains("the system refused the fiber stack's address space"));
+        CHECK(harness.pool().pooled() == 0);
+        CHECK(harness.budget().charged() == 0);
+    }
+}
+
 TEST_CASE("Scheduler.workerThreadRefusedItsFiberIsReleased")
 {
     // A worker fiber the budget refuses at a resume is that resume's error; the thread goes, leaking nothing.
@@ -698,6 +778,74 @@ TEST_CASE("Scheduler.unwindReleasesParkedWorkerThread")
     CHECK(steps == 1);
     CHECK(harness.scheduler().liveThreads() == 0);
     CHECK(stacksHeld(harness) == 0);
+    harness.tasks().end(task.id());
+}
+
+TEST_CASE("Scheduler.stagedThreadTakesItsStackWhenStarted")
+{
+    // #246: a staged thread waits with no fiber; the tick that starts it gives it one, which it keeps for
+    // life, through its own waits, as a stackful thread does.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness {};
+    auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
+    auto held = std::vector<uint64_t> {};
+    auto made = harness.scheduler().createStagedThread(
+        task,
+        [&](Thread& self) -> std::expected<void, CallError> {
+            held.push_back(stacksHeld(harness));
+            if (auto waited = self.yield(Cancellable::No); !waited)
+                return outcomeOf(std::move(waited));
+            held.push_back(stacksHeld(harness));
+            return {};
+        },
+        Always {});
+    REQUIRE(made.has_value());
+    auto& thread = made->get();
+    CHECK(thread.state() == ThreadState::Waiting);
+    CHECK_FALSE(thread.hasFiber());
+    CHECK(stacksHeld(harness) == 0);
+    CHECK(harness.scheduler().tick() == TickOutcome::Ran);
+    // Started, it keeps its stack through its yield.
+    CHECK(thread.state() == ThreadState::Waiting);
+    CHECK(thread.hasFiber());
+    CHECK(stacksHeld(harness) == 1);
+    CHECK(harness.scheduler().tick() == TickOutcome::Ran);
+    CHECK(held == std::vector<uint64_t> { 1, 1 });
+    CHECK(harness.scheduler().liveThreads() == 0);
+    CHECK(stacksHeld(harness) == 0);
+    harness.tasks().end(task.id());
+}
+
+TEST_CASE("Scheduler.stagedThreadReleasedUnstartedRunsNothing")
+{
+    // #246: a staged thread released before it starts (a cancelled call, releaseFiberless(), or the store's
+    // unwind) never runs and never takes a stack; the cap counts it while it lives.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = SchedulerHarness { SchedulerHarnessOptions { .maxThreads = 2 } };
+    auto const never = isoline::component::runtime::Subtask {};
+    auto& task = harness.tasks().begin(0, TaskExclusivity::Shared);
+    auto runs = 0;
+    auto const entry = [&](Thread&) -> std::expected<void, CallError> {
+        ++runs;
+        return {};
+    };
+    auto first = harness.scheduler().createStagedThread(task, entry, SubtaskResolved { .subtask = &never });
+    auto second = harness.scheduler().createStagedThread(task, entry, SubtaskResolved { .subtask = &never });
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+    auto const refused = harness.scheduler().createStagedThread(task, entry, Always {});
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code == TrapCode::Threads);
+    CHECK(task.threadCount() == 2);
+    CHECK(harness.scheduler().tick() == TickOutcome::Idle);
+    harness.scheduler().releaseFiberless(first->get());
+    CHECK(task.threadCount() == 1);
+    CHECK(harness.scheduler().liveThreads() == 1);
+    harness.scheduler().unwindAll();
+    CHECK(runs == 0);
+    CHECK(harness.scheduler().liveThreads() == 0);
+    CHECK(task.threadCount() == 0);
+    CHECK(harness.budget().charged() == 0);
     harness.tasks().end(task.id());
 }
 

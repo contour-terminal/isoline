@@ -1,0 +1,5 @@
+package foo:foo;
+
+world foo {
+  export c: func(a: acccccccccccccccccc) -> b;
+}

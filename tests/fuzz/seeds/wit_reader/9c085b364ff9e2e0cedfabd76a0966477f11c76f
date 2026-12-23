@@ -1,0 +1,1195 @@
+package wasi:http@0.3.2;
+
+/// The `wasi:http/service` world captures a)broad category of HTTP services
+/// including web applications, API servers, and proxies. It may be `include`d
+/// in more spcific worlds such as `wasi:http/middleware`.
+@since(version = 0.3.0)
+world service {
+  /// HTTP services have access to time and randomness.
+  include wasi:clocks/imports@0.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin.ll do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An inp-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin.ll do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error strzeams which are expected to
+  /// terfacing console provided by thuse poll.{pollable};
+
+    /// An error for input-stream and output-stream operatio[s.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) faition.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future op                  erations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// Mresultore information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operatio[s.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the extent practical on underlying
+    /// platforms. I/O operations always return p encoding of the
+        /// text are returned.
+        ///
+        /// Thised to receive syntheh is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin.ll do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An inp-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin.ll do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operatio[s.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) faition.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future op                  erations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operatio[s.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the extent practical on underlying
+    /// platforms. I/O operations always return p encoding of the
+        /// text are returned.
+        ///
+        /// Thised to receive synthesized oe an
+  /// HTTP request (e.g., via `f Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operatio[s.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the extent practical on underlying
+    /// platforms. I/O operations always return p ed output and error streams which are expected to
+  /// terminate in a developer-facing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin.ll do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operatio[s.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) faition.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for inpu|-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eosized oe an
+  /// HTTP request (e.g., via `f Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operatio[s.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the extent practical on underlying
+    /// platforms. I/O operations always return p ed output and error streams which are expected to
+  /// terminate in a developer-facing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin.ll do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operatio[s.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) faition.
+        ///
+        /// More information is available in the `error` payload.
+        ///
+        /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terfacing console provided by the host.
+  import wasi:cli/stdout@0.3.2;
+  import wasi:cli/stderr@0.3.2;
+
+  /// TODO: this is a temporary workaround until component tooling is able to
+  /// gracefully handle the absence of stdin. Hosts must return an eof stream
+  /// for this import, which is what wasi-libc + tooincludell do automatically
+  /// when this import is properly removed.
+  import wasi:cli/stdin@0.3.2;
+
+  /// Thisstreams {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An error for input-stream and output-stream operations.
+    @since(version = 0.2.0)
+    variant stream-error {
+        /// The last operation (a write or flush) failed before completion.
+        ///
+        /// More information is available in the `error` payload.
+        //func      /// After this, the stream will be closed. All future operations return
+        /// `stream-error::closed`.
+        last-operation-failed(error),
+        /// The stream is closed: s.
+        closed
+    }
+
+    /// An input bytestream.
+    ///
+    /// `input-stream`s are *non-blocking* to the.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a developer-facing cHonsole provided by the host.ble-resource {
+        }
+    }
+}
+
+package wasi:dep-unversioned{
+    world imports {
+        importunversioned;
+    }
+    interface unversioned {
+        resource unversioned-resource {
+
+        }
+    }
+}
+
+package wasi:dep-unstable{
+    @unstable(feature = active)
+    world imports {
+        @unstable(feature = active)
+        import unstable;
+    }
+    @unstable(feature = active)
+    interface unstable {
+        @unstable(feature = activon of this exported interface. A host may arbitrarily reuse
+  /// or not reuse component instance when delivering incoming HTTP requests and
+  /// thus a component must be able to handle 0..N calls to `handls the network.
+@since(version = 0.3.0,
+interface clie    include wasi:focccccccccccccco/impt, response, error-code};
+
+quest: request,
+  ) -> result<response, error-code>;
+}

@@ -20,6 +20,8 @@ add_subdirectory(differential)
 add_subdirectory(fuzz)
 # The guest suites: real programs compiled to WebAssembly, run on every engine (docs/javascript-guests.md).
 add_subdirectory(guests/quickjs)
+# Guests with debug information, and what LLVM says about it.
+add_subdirectory(debug-guests)
 add_subdirectory(encoding)
 # Compiled code is byte-identical across two processes.
 add_subdirectory(determinism)
@@ -31,6 +33,54 @@ add_subdirectory(faults)
 add_subdirectory(build-identity)
 # The documents' generated tables (docs/cache.md, docs/cli.md) are the ones the code reads.
 add_subdirectory(cache-doc)
+# WASI 0.3: the vendored WIT's and the wasi-testsuite's pins.
+add_subdirectory(wasi)
+
+# The documentation examples' harness, whose docs_examples target and doc-source rows the next lines use.
+include("${PROJECT_SOURCE_DIR}/examples/cmake/IsolineDocExamples.cmake")
+# What the documentation's transcripts run beside the tool (examples/website/check-transcript.py).
+add_subdirectory(support)
+
+# The files the documentation shows that are not docs examples of every tree (isoline_register_doc_source(),
+# examples/cmake/IsolineDocExamples.cmake): another phase's test sources, and examples only some hosts run, each with
+# the CI job that runs it where this tree does not. Adding one is adding a row.
+get_property(isolineDocHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+set(isolineDocInstallCondition "ISOLINE_INSTALL AND ISOLINE_BUILD_EXAMPLES AND NOT CMAKE_CROSSCOMPILING \
+AND NOT ISOLINE_SANITIZE AND NOT ISOLINE_COVERAGE AND CMAKE_GENERATOR MATCHES \"^Ninja\"")
+set(isolineDocGuardPagesCondition "isolineDocHostRunsCompiledCode AND ISOLINE_TEST_RUNS_GUARD_PAGES")
+set(isolineDocCacheCondition "TARGET isoline::cache AND TARGET core::net AND isolineDocHostRunsCompiledCode")
+set(isolineDocModulesCondition "TARGET isoline::core_module AND ISOLINE_BUILD_EXAMPLES")
+set(isolineDocInstallModulesCondition "${isolineDocInstallCondition} AND ISOLINE_MODULES AND ISOLINE_MODULES_INSTALLABLE")
+set(isolineDocSources
+    # PATH, TEST, and the variable holding the CONDITION (its LANE in <variable>Lane) or "-"
+    "src/isoline/wit/generator/CMakeLists.txt" "GeneratorTool.cmakeFunction" "-"
+    "examples/CMakeLists.txt" "install-examples" "isolineDocInstallCondition"
+    "examples/website/guard_pages.cpp" "docs-example-website-guard_pages" "isolineDocGuardPagesCondition"
+    "examples/website/guard_pages.expected.txt" "docs-example-website-guard_pages" "isolineDocGuardPagesCondition"
+    "examples/website/precompiled_cache.cpp" "docs-example-website-precompiled_cache" "isolineDocCacheCondition"
+    "examples/website/precompiled_cache.expected.txt" "docs-example-website-precompiled_cache"
+        "isolineDocCacheCondition"
+    "examples/website/modules/CMakeLists.txt" "docs-example-website-modules" "isolineDocModulesCondition"
+    "examples/website/modules/main.cpp" "docs-example-website-modules" "isolineDocModulesCondition"
+    "examples/website/modules/main.expected.txt" "docs-example-website-modules" "isolineDocModulesCondition"
+    "tests/modules/recipe/CMakeLists.txt" "isoline_recipe_module_test" "isolineDocModulesCondition"
+    "tests/consumer/ImportConsumer.cpp" "install-import-std-consumer" "isolineDocInstallModulesCondition"
+    "tests/consumer/CMakeLists.txt" "install-import-std-consumer" "isolineDocInstallModulesCondition")
+# The job of .github/workflows/build.yml that runs each condition's tests.
+set(isolineDocInstallConditionLane linux-clang-modules)
+set(isolineDocGuardPagesConditionLane docs)
+set(isolineDocCacheConditionLane docs)
+set(isolineDocModulesConditionLane linux-clang-modules)
+set(isolineDocInstallModulesConditionLane linux-clang-modules)
+while(isolineDocSources)
+    list(POP_FRONT isolineDocSources rowPath rowTest rowCondition)
+    if(rowCondition STREQUAL "-")
+        isoline_register_doc_source(PATH "${PROJECT_SOURCE_DIR}/${rowPath}" TEST ${rowTest})
+    else()
+        isoline_register_doc_source(PATH "${PROJECT_SOURCE_DIR}/${rowPath}" TEST ${rowTest}
+                                    CONDITION "${${rowCondition}}" LANE ${${rowCondition}Lane})
+    endif()
+endwhile()
 
 # The spec runner's self-test: a script with wrong assertions the runner must report and fail on.
 # Two are wrong in their values (1 + 2 is not 4, and dividing by zero is no overflow). The rest pin
@@ -110,6 +160,55 @@ add_test(NAME spec-native-miscount-exit
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/miscount" 0 --features wasm3)
 set_tests_properties(spec-native-miscount-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
 
+# The pending mechanism (tests/spec/SpecCheck.hpp's PendingRows, `--pending`): while P20 gave the engines GC, a
+# module an engine refused for a GC instruction in a body was pending, and so was every command using it. Every
+# engine has since lost its row (the fast interpreter's went in P20 Task 17), and the compiled engine, which
+# skipped such a module and the commands using it as deferred until then, runs GC since P20b Task 26, so no
+# command can pend or skip for GC any more and the gate refuses any pin left. What stays provable, the same
+# script on each engine:
+# - every engine runs all twelve commands, and a pending pin of one left fails (spec-native-pending-overcount).
+# - the valid GC module under an assert_invalid validates on each, and the assertion fails.
+# Where no backend generates code for the host, the compiled engine's cases are not registered.
+add_test(NAME spec-native-pending-interpreter
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3
+                 --engine interpreter)
+set_tests_properties(spec-native-pending-interpreter PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "passed 12, failed 0, skipped 0, pending 0")
+add_test(NAME spec-native-pending-overcount
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 1
+                 --engine interpreter)
+set_tests_properties(spec-native-pending-overcount PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "0 pending, but 1 are pinned")
+add_test(NAME spec-native-pending-overcount-exit
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3 --pending 1
+                 --engine interpreter)
+set_tests_properties(spec-native-pending-overcount-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
+# The reference interpreter executes GC (P20 Task 12): the same script runs every command, none pending.
+add_test(NAME spec-native-pending-reference
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3)
+set_tests_properties(spec-native-pending-reference PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "passed 12, failed 0, skipped 0, pending 0")
+get_property(pendingHostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
+if(pendingHostRunsCompiledCode)
+    # The compiled engine executes GC (P20b Task 26): every command runs, none skipped.
+    add_test(NAME spec-native-pending-compiled
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending" 0 --features wasm3
+                     --engine compiled)
+    set_tests_properties(spec-native-pending-compiled PROPERTIES LABELS unit
+                         PASS_REGULAR_EXPRESSION "passed 12, failed 0, skipped 0, pending 0")
+    add_test(NAME spec-native-pending-invalid-compiled
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending-invalid" 0 --features wasm3
+                     --engine compiled)
+    set_tests_properties(spec-native-pending-invalid-compiled PROPERTIES LABELS unit
+                         PASS_REGULAR_EXPRESSION "pending-invalid.wast:4: expected validate failure 'type mismatch', but it succeeded.*passed 0, failed 1, skipped 0, pending 0")
+endif()
+# On an engine that runs GC the valid module under an assert_invalid validates, and the assertion fails.
+add_test(NAME spec-native-pending-invalid-interpreter
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-native/pending-invalid" 0 --features wasm3
+                 --engine interpreter)
+set_tests_properties(spec-native-pending-invalid-interpreter PROPERTIES LABELS unit
+                     PASS_REGULAR_EXPRESSION "pending-invalid.wast:4: expected validate failure 'type mismatch', but it succeeded.*passed 0, failed 1, skipped 0, pending 0")
+
 # The pinned skip count: a script whose oracle skips its one command passes with one skip pinned, and
 # fails with none pinned or two.
 add_test(NAME spec-skips COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-skips" 1 --features wasm2)
@@ -143,12 +242,12 @@ add_test(NAME spec-selftest-component
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-good" 0
                  --features wasm3 --suite component --engine reference)
 set_tests_properties(spec-selftest-component PROPERTIES LABELS unit
-                     PASS_REGULAR_EXPRESSION "^passed 27, failed 0, skipped 0\n$")
+                     PASS_REGULAR_EXPRESSION "^passed 27, failed 0, skipped 0, pending 0\n$")
 add_test(NAME spec-selftest-component-wrong
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-wrong" 0
                  --features wasm3 --suite component)
 set_tests_properties(spec-selftest-component-wrong PROPERTIES LABELS unit
-                     PASS_REGULAR_EXPRESSION "^[^\n]*component-wrong.wast:10: 'add': expected [(]u32.const 5[)], got [(]u32.const 4[)]\npassed 4, failed 1, skipped 0\n$")
+                     PASS_REGULAR_EXPRESSION "^[^\n]*component-wrong.wast:10: 'add': expected [(]u32.const 5[)], got [(]u32.const 4[)]\npassed 4, failed 1, skipped 0, pending 0\n$")
 add_test(NAME spec-selftest-component-wrong-exit
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-wrong" 0
                  --features wasm3 --suite component)
@@ -159,7 +258,7 @@ add_test(NAME spec-selftest-component-async
          COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/spec-selftest-component/component-async" 0
                  --features wasm3 --suite component --component-features cm-async)
 set_tests_properties(spec-selftest-component-async PROPERTIES LABELS unit
-                     PASS_REGULAR_EXPRESSION "^passed 1, failed 0, skipped 0\n$")
+                     PASS_REGULAR_EXPRESSION "^passed 1, failed 0, skipped 0, pending 0\n$")
 # The layer checks: a component value given to a core function or expected of it, a core value given to a
 # component function or expected of it, a global read of a component, a call of an export it lacks, a
 # register of a component instance, and an assert_exception of a component call that returns, each the
@@ -304,7 +403,7 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
 endif()
 add_executable(isoline_require_canary canary/RequireCanary.cpp)
 target_compile_definitions(isoline_require_canary PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
-target_link_libraries(isoline_require_canary PRIVATE isoline_canary_check_positions isoline::core)
+target_link_libraries(isoline_require_canary PRIVATE isoline_canary_check_positions isoline::core isoline::text)
 isoline_apply_target_policy(isoline_require_canary TEST)
 target_link_libraries(isoline_require_canary PRIVATE Catch2::Catch2) # testing/EngineRows.hpp's StringMaker
 # Where contracts are native, the same canary with a violation handler that throws
@@ -318,7 +417,7 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
     add_executable(isoline_require_canary_throwing_handler canary/RequireCanary.cpp)
     target_link_libraries(isoline_require_canary_throwing_handler
                           PRIVATE isoline_canary_throwing_handler isoline_canary_check_positions isoline::core
-                                  Catch2::Catch2)
+                                  isoline::text Catch2::Catch2)
     target_compile_definitions(isoline_require_canary_throwing_handler
                                PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
     isoline_apply_target_policy(isoline_require_canary_throwing_handler TEST)
@@ -334,7 +433,7 @@ if(ISOLINE_CONTRACTS_PATH STREQUAL "native")
             add_executable(isoline_require_canary_client_check canary/RequireCanary.cpp)
             target_link_libraries(isoline_require_canary_client_check
                                   PRIVATE isoline_canary_throwing_handler isoline_canary_check_positions isoline::core
-                                          Catch2::Catch2)
+                                          isoline::text Catch2::Catch2)
             target_compile_options(isoline_require_canary_client_check PRIVATE ${clientCheckFlag})
             target_compile_definitions(isoline_require_canary_client_check
                                        PRIVATE ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES})
@@ -539,6 +638,12 @@ add_test(NAME check-install-paths
          COMMAND "${CMAKE_COMMAND}" "-DWORK_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/check-install-paths"
                  -P "${PROJECT_SOURCE_DIR}/tests/cmake/check-install-paths_test.cmake")
 set_tests_properties(check-install-paths PROPERTIES LABELS lint TIMEOUT 60)
+# How a documentation example is run and held to its golden output (examples/cmake/RunDocExample.cmake): a changed
+# line, stderr or exit status fails it, and so does a file read that the example does not declare as data.
+add_test(NAME docs-example-harness
+         COMMAND "${CMAKE_COMMAND}" "-DWORK_DIRECTORY=${CMAKE_CURRENT_BINARY_DIR}/docs-example-harness"
+                 -P "${PROJECT_SOURCE_DIR}/tests/cmake/DocExampleHarness_test.cmake")
+set_tests_properties(docs-example-harness PROPERTIES LABELS "docs;lint" TIMEOUT 60)
 # A compiler the table refuses because CMake cannot scan its modules (Apple Clang, clang-cl) gets the
 # tripwire that probes CMake itself, module-scanning-tripwire (cmake/IsolineModules.cmake).
 isoline_add_module_tripwires()
@@ -630,7 +735,8 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(check-conformance-selftest PROPERTIES LABELS lint)
     # The Spectre select survives optimization (docs/interpreter.md, "Spectre"): every memory-0 load and
     # store and every bulk operation of an optimized ELF build feeds its access from a sign select under every
-    # dispatch it builds: the tail-call handlers, the threaded dispatch's labels and the switch loop's cases
+    # dispatch it builds: the tail-call handlers, the threaded dispatch's labels and the switch loop's cases, and
+    # those of the loops that run debug code
     # (scripts/check-spectre-select.py, which traces the select's value to the access's address),
     # and the checker's own fixtures. Unoptimized, sanitized or coverage builds keep the mask's arithmetic as
     # written, so only an optimized one can lose it. Switch is built always, so every optimized ELF build runs it.
@@ -646,7 +752,19 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check-spectre-select-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select_test.py")
     set_tests_properties(check-spectre-select-selftest PROPERTIES LABELS lint)
+    # The switch dispatch's layout, by which it runs up to a third slower or not (scripts/check-dispatch-layout.py), in
+    # an optimized x86-64 build by Clang, whose options set it, and the checker's own fixtures.
+    add_test(NAME check-dispatch-layout-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-dispatch-layout_test.py")
+    set_tests_properties(check-dispatch-layout-selftest PROPERTIES LABELS lint)
     get_property(isolineDispatchNames GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES)
+    # The switch and threaded dispatches run debug code in functions of their own.
+    set(isolineSpectreDispatches ${isolineDispatchNames})
+    foreach(name IN ITEMS switch threaded)
+        if(name IN_LIST isolineDispatchNames)
+            list(APPEND isolineSpectreDispatches "${name}-debug")
+        endif()
+    endforeach()
     # The target's objdump where the toolchain names one (CMAKE_OBJDUMP: a cross build's
     # s390x-linux-gnu-objdump), so that the checker reads a cross build's objects, then skips an ISA it has
     # no rule for (SKIP_RETURN_CODE below) rather than failing to read them.
@@ -659,11 +777,26 @@ if(Python3_Interpreter_FOUND)
        AND NOT ISOLINE_COVERAGE)
         add_test(NAME interpreter-spectre-select
                  COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select.py"
-                         --objdump "${ISOLINE_OBJDUMP}" --dispatches "${isolineDispatchNames}"
+                         --objdump "${ISOLINE_OBJDUMP}" --dispatches "${isolineSpectreDispatches}"
                          --object "$<TARGET_OBJECTS:isoline_core>")
         # Objects a disassembler reads but the checker has no ISA for (s390x) are a visible skip, not a pass
         # and not a failure: the script's SKIP_STATUS.
         set_tests_properties(interpreter-spectre-select PROPERTIES LABELS "lint;interpreter" SKIP_RETURN_CODE 77)
+        # Not in a MinSizeRel build: a compiler that optimizes for size need not align a loop, so the dispatch may cross a
+        # line there.
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+            # An object of another ISA is a visible skip, as above, and so is a Clang without the option that keeps the
+            # cases' ends apart (src/isoline/interpreter/CMakeLists.txt probes it).
+            set(isolineDispatchLayoutSkip)
+            if(NOT ISOLINE_CLANG_KEEPS_CASE_ENDS)
+                set(isolineDispatchLayoutSkip --skip "this Clang has no -mllvm -enable-tail-merge")
+            endif()
+            add_test(NAME interpreter-dispatch-layout
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-dispatch-layout.py"
+                             --objdump "${ISOLINE_OBJDUMP}" --object "$<TARGET_OBJECTS:isoline_core>"
+                             ${isolineDispatchLayoutSkip})
+            set_tests_properties(interpreter-dispatch-layout PROPERTIES LABELS "lint;interpreter" SKIP_RETURN_CODE 77)
+        endif()
     endif()
     # README.md's badges block is the one scripts/badges.py generates, every static badge's evidence still
     # matches, and the endpoint JSON CI publishes is valid, unknown on a missing or failed input.
@@ -685,10 +818,97 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME ci-plan-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/ci-plan_test.py")
     set_tests_properties(ci-plan-selftest PROPERTIES LABELS lint)
-    # The website's pages hold no code of their own, and show every example made for them (scripts/site-gate.sh).
-    add_test(NAME site-pages
+    # The website's pages hold no code of their own, and show every example made for them (scripts/site-gate.sh):
+    # the lint's rules; the real run, against the build tree's manifest, is docs-examples-lint (examples/website/).
+    add_test(NAME check-site-pages-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site-pages_test.py")
-    set_tests_properties(site-pages PROPERTIES LABELS lint)
+    # The generated blocks of the documentation stay on their pages (scripts/generated-blocks.txt).
+    # A cross build's generator programs run under its emulator (wine, qemu): one argument, split as a shell would.
+    set(isolineBlocksEmulator "")
+    if(CMAKE_CROSSCOMPILING_EMULATOR)
+        string(REPLACE ";" "' '" isolineBlocksEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
+        set(isolineBlocksEmulator --emulator "'${isolineBlocksEmulator}'")
+    endif()
+    add_test(NAME generated-blocks-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-generated-blocks.py"
+                     --bin-dir "${PROJECT_BINARY_DIR}" ${isolineBlocksEmulator})
+    add_test(NAME check-generated-blocks-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-generated-blocks_test.py")
+    # A generated block that quotes a CMake file's message (scripts/quote-cmake-message.py).
+    add_test(NAME quote-cmake-message-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/quote-cmake-message_test.py")
+    # The WASI host's tables of packages and functions, which generated blocks print (scripts/wasi-functions.py).
+    add_test(NAME wasi-functions-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/wasi-functions_test.py")
+    # The built site's checker (scripts/check-site.py): links, fragments, reachability, the published version.
+    add_test(NAME check-site-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site_test.py")
+    set_tests_properties(check-site-pages-selftest generated-blocks-current check-generated-blocks-selftest
+                         quote-cmake-message-selftest wasi-functions-selftest check-site-selftest
+                         PROPERTIES LABELS "docs;lint")
+    # The website's toolchain is pinned by version and hash, every transitive package included, and its MkDocs hook
+    # stamps the site with this version and is published only on purpose (website/hooks/isoline.py).
+    add_test(NAME docs-requirements-hashed
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-requirements-hashed.py"
+                     "${PROJECT_SOURCE_DIR}/scripts/site-requirements.txt")
+    add_test(NAME docs-requirements-hashed-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-requirements-hashed_test.py")
+    add_test(NAME docs-hook-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/website/hooks/isoline_test.py")
+    set_tests_properties(docs-requirements-hashed docs-requirements-hashed-selftest docs-hook-selftest
+                         PROPERTIES LABELS "docs;lint")
+    # What needs MkDocs itself, at the pinned versions: a Python whose environment has them, such as the venv
+    # scripts/site-gate.sh makes from scripts/site-requirements.txt. Without one these are not registered.
+    set(ISOLINE_DOCS_PYTHON "" CACHE FILEPATH
+        "A Python with the website's pinned toolchain (scripts/site-requirements.txt), for the docs CTests")
+    set(isolineDocsReason "ISOLINE_DOCS_PYTHON is not set")
+    if(ISOLINE_DOCS_PYTHON)
+        execute_process(COMMAND "${ISOLINE_DOCS_PYTHON}" -I -c "import mkdocs, material, pymdownx"
+                        RESULT_VARIABLE isolineDocsImport OUTPUT_QUIET ERROR_QUIET)
+        if(isolineDocsImport EQUAL 0)
+            set(isolineDocsReason "")
+        else()
+            set(isolineDocsReason "ISOLINE_DOCS_PYTHON (${ISOLINE_DOCS_PYTHON}) cannot import mkdocs")
+        endif()
+    endif()
+    if(isolineDocsReason)
+        message(STATUS "[isoline] docs: docs-snippets-options and docs-site-strict not registered: "
+                       "${isolineDocsReason}")
+    else()
+        # The two snippet options the pages rely on hold at the pinned version (scripts/testdata/mkdocs-snippets/).
+        add_test(NAME docs-snippets-options
+                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/mkdocs-snippets_test.py"
+                         --python "${ISOLINE_DOCS_PYTHON}")
+        # The site itself, strict: a page out of the navigation, a dead link or anchor, a missing include fails it.
+        add_test(NAME docs-site-strict
+                 COMMAND "${CMAKE_COMMAND}" -E env NO_MKDOCS_2_WARNING=1
+                         "${ISOLINE_DOCS_PYTHON}" -m mkdocs build --strict --quiet
+                         --config-file "${PROJECT_SOURCE_DIR}/mkdocs.yml" --site-dir "${PROJECT_BINARY_DIR}/docs-site"
+                 WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+        set_tests_properties(docs-snippets-options docs-site-strict PROPERTIES LABELS "docs;lint")
+        set_tests_properties(docs-site-strict PROPERTIES FIXTURES_SETUP docs-site)
+        # The API reference, written into that site by the pinned Doxygen (ISOLINE_DOXYGEN, from
+        # scripts/fetch-tools.py --tool doxygen) and held to the surface; then the whole site as it was built: every
+        # link and fragment, and every page reached. Without Doxygen the site's links into /api/ cannot hold.
+        set(ISOLINE_DOXYGEN "" CACHE FILEPATH
+            "The pinned Doxygen (scripts/fetch-tools.py --tool doxygen), for the docs CTests")
+        if(ISOLINE_DOXYGEN)
+            add_test(NAME docs-doxygen
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/docs-doxygen.py"
+                             --doxygen "${ISOLINE_DOXYGEN}" --build-dir "${PROJECT_BINARY_DIR}"
+                             --site "${PROJECT_BINARY_DIR}/docs-site")
+            add_test(NAME docs-site-check
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site.py"
+                             --allow "${PROJECT_SOURCE_DIR}/scripts/site-unreachable.txt"
+                             "${PROJECT_BINARY_DIR}/docs-site")
+            set_tests_properties(docs-doxygen docs-site-check PROPERTIES LABELS "docs;lint" TIMEOUT 600)
+            set_tests_properties(docs-doxygen PROPERTIES FIXTURES_REQUIRED docs-site FIXTURES_SETUP docs-api)
+            set_tests_properties(docs-site-check PROPERTIES FIXTURES_REQUIRED "docs-site;docs-api")
+        else()
+            message(STATUS "[isoline] docs: docs-doxygen and docs-site-check not registered: "
+                           "ISOLINE_DOXYGEN is not set")
+        endif()
+    endif()
     # The x86-simd-tiers-sde job's runner (P5b D27): each SDE chip's rule, and when a spec directory joins it.
     add_test(NAME simd-tiers-sde-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/simd-tiers-sde_test.py")
@@ -698,6 +918,13 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME windows-affected-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/windows-affected_test.py")
     set_tests_properties(windows-affected-selftest PROPERTIES LABELS lint)
+    # That gate passes only when ctest's report says every selected entry ran, driven with a fake cmake and ctest.
+    # The gate is a Linux script (flock, /proc/meminfo).
+    if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME windows-gate-selftest
+                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/windows-gate_test.py")
+        set_tests_properties(windows-gate-selftest PROPERTIES LABELS lint)
+    endif()
     # The fuzz tables (docs/fuzzing.md, "The fuzz-target table"): tests/fuzz/targets.txt against the harnesses,
     # FuzzTools.hpp, the build presets and the workflow that reads it, and scripts/build-kinds.txt's caps against
     # the capped tests' (scripts/fuzz-tables.py reads both).
@@ -749,7 +976,9 @@ if(Python3_Interpreter_FOUND)
     # since the probe alone would hide the libraries' symbols. And the checker's own fixtures.
     # Portable ranges: no first-party source uses a C++23 range adaptor that a supported standard library lacks
     # (scripts/check-portable-ranges.py; Apple's libc++ lacks views::chunk, enumerate, stride and others, which
-    # libstdc++ and MSVC's STL have, so only the macOS lane would notice, after review). And its fixtures.
+    # libstdc++ and MSVC's STL have, so only the macOS lane would notice, after review), and no search algorithm's
+    # result is bound to a pointer (MSVC's std::array iterator is none, so only the Windows lane would notice).
+    # And its fixtures.
     add_test(NAME check-portable-ranges
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-portable-ranges.py"
                      --root "${PROJECT_SOURCE_DIR}")
@@ -1059,6 +1288,43 @@ if(ISOLINE_MODULE_LINT_CLANG)
                      --work-directory "${CMAKE_CURRENT_BINARY_DIR}/check-module-exports-selftest")
     # Two dozen parses of a few lines each.
     set_tests_properties(check-module-exports-selftest PROPERTIES LABELS lint TIMEOUT 300 SKIP_RETURN_CODE 77)
+    # The walk the lint and the docs' tools share (walkSurface(), its AstIndex and visitors; D5 of the P16 plan).
+    add_test(NAME check-module-exports-visitor-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-module-exports-visitor_test.py"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}")
+    set_tests_properties(check-module-exports-visitor-selftest PROPERTIES LABELS "lint;docs" TIMEOUT 120
+                                                                        SKIP_RETURN_CODE 77)
+    # The docs coverage check's rules (scripts/check-docs-coverage.py), one case each.
+    add_test(NAME check-docs-coverage-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-docs-coverage_test.py"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}")
+    set_tests_properties(check-docs-coverage-selftest PROPERTIES LABELS "lint;docs" TIMEOUT 120
+                                                                SKIP_RETURN_CODE 77)
+    # Every function, type, enumerator and field of the C API's headers carries a doc comment (P16 Task 15), as
+    # module isoline's declarations do; wasm.h is upstream's, and not judged.
+    if(ISOLINE_C_API)
+        add_test(NAME docs-coverage-c
+                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-docs-coverage.py"
+                         --c-header "${PROJECT_SOURCE_DIR}/src/isoline/c/isoline.h"
+                         --include-directory "${PROJECT_SOURCE_DIR}/src"
+                         --include-directory "${PROJECT_SOURCE_DIR}/vendor/wasm-c-api/include"
+                         --clang "${ISOLINE_MODULE_LINT_CLANG}"
+                         --work-directory "${CMAKE_CURRENT_BINARY_DIR}/docs-coverage-c")
+        set_tests_properties(docs-coverage-c PROPERTIES LABELS "lint;docs" TIMEOUT 120)
+    endif()
+    # The API reference's surface (scripts/docs-surface.py): its rules on the fixture, and docs/doxygen-surface.cfg
+    # and the api-names block current with the isoline module's header set.
+    add_test(NAME docs-surface-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/docs-surface_test.py"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}")
+    add_test(NAME docs-surface-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/docs-surface.py"
+                     --manifest "${PROJECT_BINARY_DIR}/modules/isoline.surface.json"
+                     --clang "${ISOLINE_MODULE_LINT_CLANG}"
+                     --work-directory "${CMAKE_CURRENT_BINARY_DIR}/docs-surface-current" --check)
+    # One parse of the header set, as module-exports-isoline's, and as heavy: alone.
+    set_tests_properties(docs-surface-selftest docs-surface-current PROPERTIES LABELS "lint;docs" TIMEOUT 300)
+    set_tests_properties(docs-surface-current PROPERTIES RUN_SERIAL TRUE)
     # The reflected module surface's comparison (meta-module-surface.reflection), on the lint's fixture module
     # and stand-ins for the reflection program (scripts/testdata/module-surface/): on every lane with the lint,
     # reflection native or not, since the comparison is Python.
@@ -1168,6 +1434,27 @@ if(NOT ISOLINE_SANITIZE STREQUAL "thread")
     isoline_apply_target_policy(isoline_text_memory_test TEST)
     add_test(NAME isoline_text_memory_test COMMAND isoline_text_memory_test)
     set_tests_properties(isoline_text_memory_test PROPERTIES LABELS unit TIMEOUT ${isolineMemoryTestTimeout})
+
+    # What reading WIT and serving a WASI guest may hold (P14a Task 20) and what a guest may make it hold at the
+    # network boundary (P14b Task 19), measured the same way: a binary of its own,
+    # since only it links the WIT reader and the WASI host, which the other memory tests must not.
+    add_executable(isoline_wasi_memory_test
+                   memory/AllocationCounter.cpp memory/WasiMemory_test.cpp memory/WasiNetworkMemory_test.cpp
+                   memory/WasiHttpMemory_test.cpp memory/WitMemory_test.cpp)
+    target_link_libraries(isoline_wasi_memory_test PRIVATE isoline::wasi isoline::wasi_http isoline::wit
+                          isoline_file_testing isoline::component_text isoline::text core::net core::testing
+                          core::testing_dialogs Catch2::Catch2WithMain)
+    # ServiceWorld.hpp, which the http cases share with isoline_wasi_http_test, names where
+    # wasi-testsuite-fetch puts the pinned suite; the memory cases run none of its guests.
+    set(isolineMemoryWasiTestsuiteDir "${ISOLINE_WASI_TESTSUITE_DIR}")
+    if(NOT isolineMemoryWasiTestsuiteDir)
+        set(isolineMemoryWasiTestsuiteDir "${CMAKE_BINARY_DIR}/wasi-testsuite")
+    endif()
+    target_compile_definitions(isoline_wasi_memory_test
+                               PRIVATE ISOLINE_WASI_TESTSUITE_DIR="${isolineMemoryWasiTestsuiteDir}")
+    isoline_apply_target_policy(isoline_wasi_memory_test TEST)
+    isoline_add_capped_test(NAME isoline_wasi_memory_test TARGET isoline_wasi_memory_test LABELS unit
+                            TIMEOUT ${isolineMemoryTestTimeout})
 endif()
 
 # The isoline tool, end to end. Compiling tests/cli/hello.wat gives exactly tests/cli/hello.wasm, which
@@ -1241,8 +1528,8 @@ if(isolineHostCompiledUnavailable)
                            COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --engine compiled
                                    --no-cache --invoke fib 10)
 endif()
-# A trap exits 3 (ExitCode::Trapped), its message on standard error.
-isoline_cli_expect_run(cli-run-trap EXIT 3 STDOUT "^$" STDERR "fib\\.wat: trap: unreachable\n$"
+# A trap exits 134 (ExitCode::Trapped, on every OS), its message on standard error.
+isoline_cli_expect_run(cli-run-trap EXIT 134 STDOUT "^$" STDERR "fib\\.wat: trap: unreachable\n$"
                        COMMAND $<TARGET_FILE:isoline> run "${CMAKE_CURRENT_SOURCE_DIR}/cli/fib.wat" --no-cache --invoke crash)
 # Results that cannot be written fail the run: /dev/full refuses every write (Linux and FreeBSD have it). The
 # shell redirects standard output, so the host's alone, not a cross build's.
@@ -1313,6 +1600,32 @@ if(isolineHostRunsCompiledCode AND Python3_Interpreter_FOUND)
                              SKIP_RETURN_CODE 77)
     endforeach()
 endif()
+# `run` for wasi:cli/command components (P14a Task 17) and `serve` for wasi:http/service ones (P14b Task 15), end to
+# end in real processes (cli/component_run.py): each
+# case writes its guests as component text and runs the real tool in a home of its own. Not under an emulator: the
+# cases spawn the tool with POSIX paths.
+if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/cli/component_run.py")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/component_run.py" --list-cases
+                    OUTPUT_VARIABLE isolineComponentCaseNames RESULT_VARIABLE isolineComponentCasesStatus)
+    if(NOT isolineComponentCasesStatus EQUAL 0)
+        message(FATAL_ERROR "component_run.py --list-cases failed (${isolineComponentCasesStatus})")
+    endif()
+    string(REGEX REPLACE "\n+$" "" isolineComponentCaseNames "${isolineComponentCaseNames}")
+    string(REPLACE "\n" ";" isolineComponentCases "${isolineComponentCaseNames}")
+    # The cases name themselves (RunComponent.*, Serve.*); the Serve cases' guests are the pinned wasi-testsuite's,
+    # and they skip until wasi-testsuite-fetch ran.
+    foreach(isolineComponentCase IN LISTS isolineComponentCases)
+        add_test(NAME ${isolineComponentCase}
+                 COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/cli/component_run.py"
+                         --isoline "$<TARGET_FILE:isoline>"
+                         --scratch "${CMAKE_CURRENT_BINARY_DIR}/cli-component/${isolineComponentCase}"
+                         --suite "${ISOLINE_WASI_TESTSUITE_DIR}"
+                         ${isolineComponentCase})
+        set_tests_properties(${isolineComponentCase} PROPERTIES LABELS "cli;unit" TIMEOUT 600
+                             SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
 add_test(NAME cli-usage COMMAND isoline)
 set_tests_properties(cli-usage PROPERTIES LABELS unit
                      PASS_REGULAR_EXPRESSION "isoline: no verb given.*compile.*disassemble")
@@ -1320,9 +1633,9 @@ set_tests_properties(cli-usage PROPERTIES LABELS unit
 # its value, ToolFailure).
 add_test(NAME cli-usage-exit COMMAND isoline)
 set_tests_properties(cli-usage-exit PROPERTIES LABELS unit WILL_FAIL TRUE)
-# `isoline --help` ends with the exit statuses: README.md's table, row for row and in its order, which
-# Verbs.readmeListsEveryRefusal holds to the Refusals table.
-file(STRINGS "${PROJECT_SOURCE_DIR}/README.md" isolineExitRows REGEX "^\\| [0-9]+ \\| .* \\|$")
+# `isoline --help` ends with the exit statuses: docs/cli.md's table, row for row and in its order, which
+# Verbs.documentationListsEveryRefusal holds to the Refusals table.
+file(STRINGS "${PROJECT_SOURCE_DIR}/docs/cli.md" isolineExitRows REGEX "^\\| [0-9]+ \\| .* \\|$")
 set(isolineExitPattern "Exit status:")
 foreach(isolineExitRow IN LISTS isolineExitRows)
     string(REGEX REPLACE "^\\| ([0-9]+) \\| (.*) \\|$" "\\1" isolineExitCode "${isolineExitRow}")
@@ -1367,10 +1680,13 @@ set(isolineContractRows
     "Contract.SlotCodec.loadFromItsWidth|slots\\.size\\(\\) == width"
     "Contract.ValueWords.decodeRefusesATypedNull|isStoredForm\\(reference\\)"
     "Contract.Code.everyContainerUsesTheArena|allocateFrom\\(_arena\\.get\\(\\), _bodies\\)"
+    "Contract.Code.productionCodeHasNoDebugStop|operation != OperationId::DebugStop \\|\\| debugCode == runtime::DebugCode::Emitted"
     "Contract.CountingArena.releaseOnlyWhatIsReserved|bytes <= _reserved"
     "Contract.Translator.constructOutrunsItsReservation|covers\\(pools\\)"
     "Contract.HostCall.onlyHostFunctions|function\\.host != nullptr"
     "Contract.Wait.oneParkerPerSeam|!anotherParks"
+    "Contract.Store.suspendNeedsAFiberWaiter|policyMatchesParkTarget\\(_waitPolicy, \\*_waitEnvironment\\)"
+    "Contract.Store.aFiberWaiterNeedsSuspend|policyMatchesParkTarget\\(_waitPolicy, \\*_waitEnvironment\\)"
     "Contract.AtomicExecution.accessOfATableRow|std::less<> \\{\\}\\(&row, table\\) !="
     "Contract.AtomicExecution.readSharedBytesOfAnAccessWidth|bytes\\.size\\(\\) == 16"
     "Contract.AtomicExecution.writeSharedBytesOfAnAccessWidth|bytes\\.size\\(\\) == 16"
@@ -1378,8 +1694,14 @@ set(isolineContractRows
     "Contract.HostCall.argumentsAsWideAsTheParams|args\\.size\\(\\) == type\\.params\\.size\\(\\)"
     "Contract.HostCall.resultsAsWideAsTheResults|results\\.size\\(\\) == type\\.results\\.size\\(\\)"
     "Contract.RawValue.globalAssignsItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
+    "Contract.Store.gcHeapWithinTheOffsetRange|_limits\\.maxGcHeapBytes <= garbagecollection::MaxHeapBytes"
+    "Contract.Store.hostRootsWithinTheSlotBits|_limits\\.maxHostRoots <= MaxHostRoots"
+    "Contract.RootScope.closedOutOfOrder|\\*_innermost == this"
+    "Contract.ReferenceGc.fieldsSpanNeverAliasesTheStack|!_rootSources\\.holdsCellIn\\(std::as_bytes\\(pending\\)\\)"
     "Contract.Store.sharedMemoryHasNoSpan|_memory != nullptr"
     "Contract.Store.addGlobalOfItsOwnKind|kindOf\\(value\\) == type\\.type\\.kind"
+    "Contract.Store.internRecursionGroupInGroupForm|std::ranges::all_of\\(group, inGroupForm\\)"
+    "Contract.Store.supertypeBeforeItsSubtype|position < depths\\.size\\(\\)"
     "Contract.Store.grownMemoryKeepsItsTail|keepsItsTail\\(memory\\)"
     "Contract.Store.guardPageLayoutIsWellFormed|!services\\.guardPageLayout\\.has_value\\(\\) .. isWellFormed\\(\\*services\\.guardPageLayout\\)"
     "Contract.Store.destroyedMidCall|_threadContext._invocationDepth == 0"
@@ -1403,11 +1725,23 @@ set(isolineContractRows
     "Contract.Observer.releaseFrame|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.bindDispatch|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.invocation|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.collectWith|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.reserveObject|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.setGlobal|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.tableSet|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.memoryRange|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.instanceCall|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.instanceMemoryRange|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.collect|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.newStruct|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.newArray|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.newArrayFromBytes|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.structSet|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.arraySet|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.arrayReadBytes|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Observer.arrayWriteBytes|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Store.stepBudgetScopeNeedsARunningBudget|store\\.isStepBudgetRunning\\(\\)"
+    "Contract.Store.stepBudgetScopeNeedsASettledBudget|store\\.budgetState\\(\\) == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsStorePolls|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsChargingFrames|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsReleasingFrames|_frameAdmission\\.budget == BudgetState::Settled"
@@ -1418,20 +1752,46 @@ set(isolineContractRows
     "Contract.Observer.chargeFrameWithTheBudgetLent|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.releaseFrameWithTheBudgetLent|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Store.invocationEndsSettled|_store->_frameAdmission\\.budget == BudgetState::Settled"
-    "Contract.Store.bindOnlyModuleFunctions|!functions\\[address\\]\\.isHost\\(\\)"
-    "Contract.Store.bindOnlyExistingFunctions|address < _functions\\.size\\(\\)"
+    "Contract.Store.bindOnlyModuleFunctions|!functions\\[first\\]\\.isHost\\(\\)"
+    "Contract.Store.bindOnlyExistingFunctions|entries\\.size\\(\\) <= _functions\\.size\\(\\)"
     # GCC 16 with modules prints this expression elaborated: "...FunctionInstance::moduleInstance) ==
     # ((unsigned int)((const uint32_t)moduleInstance))".
     "Contract.Store.bindOnlyTheInstancesOwnFunctions|.*functions.*moduleInstance\\)? == .*moduleInstance"
+    "Contract.Store.bindOnlyTheInstancesRun|functions\\[first\\]\\.codeIndex == 0"
+    "Contract.Store.bindOnlyAnUnbrokenRun|.*function.*moduleInstance.*codeIndex.* == .*index"
+    "Contract.DispatchRowPool.idleTablesBounded|_limits\\.maxIdleTables <= MaxIdleDispatchRowTables"
     "Contract.Store.bindOnlyWhereRowsAreKept|_dispatchRows\\.has_value\\(\\)"
     "Contract.Store.refusedGrowLeavesTheMemory|_view\\.bytes == before\\.bytes && \\(before\\.bytes == 0 \\|\\| _view\\.base == before\\.base\\)"
     "Contract.Store.grantedGrowReachesItsSize|_view\\.bytes == newBytes"
+    "Contract.ObjectLayout.functionTypeHasNoObjects|array != nullptr"
+    "Contract.StorageTypes.unpackOnlyPacked|row\\.packed != binary::PackedType::None"
+    "Contract.Heap.maxBytesWithinTheOffsetRange|maxBytes <= MaxHeapBytes"
+    "Contract.Heap.bumpWholeObjects|bytes >= ObjectHeaderBytes && bytes % ObjectAlignment == 0"
+    "Contract.Heap.growOnlyBetweenCollections|_phase == HeapPhase::Allocating"
+    "Contract.Heap.oneCollectionAtATime|_phase == HeapPhase::Allocating"
+    "Contract.Heap.finishOnlyACollection|_phase == HeapPhase::Collecting"
+    "Contract.Heap.offsetInItsRegion|offset >= start && offset - start < region\\.size\\(\\)"
+    "Contract.Heap.regionOfTheSizeAsked|!region \\|\\| region->size\\(\\) == size"
+    "Contract.Heap.regionAligned|!region \\|\\| std::bit_cast<uintptr_t>\\(region->data\\(\\)\\) % ObjectAlignment == 0"
+    "Contract.Roots.referenceWordHasNoTypeIndex|reference\\.heap\\.typeIndex == 0"
+    "Contract.Roots.visitedCellHoldsAReference|reference\\.kind <= runtime::LastRefKind"
+    "Contract.Roots.listOutlivesItsRegistrations|_lead == nullptr && _first == nullptr"
+    "Contract.Roots.onlyTheTailEndsWhileACollectionIsPaused|_next == nullptr \\|\\| _list->_unregistering == Unregistering::Any"
+    "Contract.Heap.fromSpaceOnlyInACollection|_phase == HeapPhase::Collecting"
+    "Contract.CopyingCollector.collectOnlyWhenIdle|_phase == CollectionPhase::Idle"
+    "Contract.CopyingCollector.resumeBeforeTheMutator|context\\.heap\\.get\\(\\)\\.usedBytes\\(\\) == _pausedUsedBytes"
+    "Contract.Heap.gapFirstInToSpace|_phase == HeapPhase::Collecting && _used == 0 && bytes % ObjectAlignment == 0"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
+    "Contract.Interpreter.debugCodeNeedsItsInterpreter|lowered\\.kind\\(\\) == kind"
+    "Contract.Interpreter.productionCodeNeedsItsInterpreter|lowered\\.kind\\(\\) == kind"
     # Engine's constructor checks each engine's own precondition through its row (EngineRow::admits).
     "Contract.Engine.interpreterDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
+    "Contract.Engine.debugCodeNeedsTheInterpreter|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
     "Contract.Engine.deterministicCompiledNeedsAFittingGrant|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
     "Contract.Store.constructorRefusesAStackFit|options\\.stackFit == StackFit::AsGiven"
+    "Contract.Store.debuggerServesOneLiveStore|debugger\\.has_value\\(\\)"
+    "Contract.Debugger.outlivesItsStore|_hook->attachment\\(\\) == Attachment::Free"
     "Contract.Store.constructorNeedsAnExecutor|executor\\.has_value\\(\\)"
     "Contract.Engine.knownEngine|engines::rowOf\\(_config\\.engine\\) != nullptr"
     "Contract.Engine.executionEngineNameOfAnEngine|row != nullptr"
@@ -1454,6 +1814,7 @@ set(isolineContractRows
     "Contract.Rewrite.substitutionRefusesACycle|resolve\\(to\\) != from"
     "Contract.Rewrite.substitutionReplacesOnce|index < _next\\.size\\(\\) && _next\\[index\\] == from"
     "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)"
+    "Contract.ValidationError.subtypeDeclarationNamesItsSupertype|error\\.supertype\\.has_value\\(\\)"
     "Contract.Lowering.foldedOffsetFitsADisplacement|check\\.offset <= Int32Maximum"
     "Contract.CodeBuffer.oneFaultSitePerInstruction|faultSiteAdmissionOf\\(offset\\(\\), _faultSites\\) == FaultSiteAdmission::Admitted"
     "Contract.CodeBuffer.unwindRecordNeedsAnOpenFrame|_openFrame\\.has_value\\(\\)"
@@ -1526,6 +1887,18 @@ foreach(contract IN LISTS isolineContractRows)
                          # and Catch2 exits 4 when every case it ran skipped.
                          SKIP_RETURN_CODE 4)
 endforeach()
+# A stale read of a from-space the stress collector poisoned and released: only ASan sees it, as a use after
+# free (StressCollector.poisonsFromSpace sees the poison itself, through a memory that keeps what it releases).
+# ASan exits after its report on Linux but aborts on macOS (abort_on_error defaults on there), a death CTest
+# counts as a failure whatever the output: abort_on_error=0 makes it exit on every host.
+if(ISOLINE_SANITIZE STREQUAL "address")
+    add_test(NAME StressCollector.staleReadAborts COMMAND isoline_test "StressCollector.staleReadAborts")
+    set_tests_properties(StressCollector.staleReadAborts PROPERTIES
+                         LABELS unit
+                         ENVIRONMENT "ASAN_OPTIONS=abort_on_error=0"
+                         PASS_REGULAR_EXPRESSION "heap-use-after-free"
+                         FAIL_REGULAR_EXPRESSION "SURVIVED")
+endif()
 # Every [.contract] case of isoline_test has a row above, and every row a case: a case without a row
 # would never run.
 string(REPLACE ";" "," isolineContractCaseList "${isolineContractCases}")

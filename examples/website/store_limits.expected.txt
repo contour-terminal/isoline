@@ -1,0 +1,3 @@
+the engine's 1 MiB: growing by 23 pages refused
+the store's 2 MiB: grown by 23 pages from 1
+the store's 2 MiB: growing by 9 pages refused

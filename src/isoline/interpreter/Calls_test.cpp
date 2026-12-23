@@ -84,6 +84,8 @@ using isoline::runtime::Trap;
 using isoline::runtime::TrapCode;
 using isoline::runtime::Value;
 using isoline::runtime::testing::PollCounter;
+using isoline::runtime::testing::runOnSmallStack;
+using isoline::runtime::testing::SmallStackBytes;
 
 namespace binary = isoline::binary;
 
@@ -256,11 +258,16 @@ struct Observed
     [[nodiscard]] bool operator==(Observed const&) const = default;
 };
 
-/// Runs f(@p n) of the guest recursing by @p recursion on @p engine in a store of @p limits.
+/// Runs f(@p n) of the guest recursing by @p recursion on @p engine in a store of @p limits, on a small
+/// thread (SmallStackBytes): host re-entry nests up to maxNestedInvocations invocations on the host stack,
+/// which the small thread holds by its row, where the test's main thread need not (Windows gives it 1 MiB,
+/// less than the default 100 nestings of a debug or MSVC build's reference interpreter).
 [[nodiscard]] Observed observe(Recursion recursion, EngineUnderTest engine, StoreLimits limits, int32_t n)
 {
     auto guest = Recursive { recursion, engine, limits };
-    auto outcome = guest.run(n);
+    auto outcome = std::expected<std::vector<Value>, Abrupt> {};
+    auto const ran = runOnSmallStack(SmallStackBytes, [&] { outcome = guest.run(n); });
+    REQUIRE(ran.has_value());
     return Observed { .outcome = std::move(outcome),
                       .steps = guest.store().used(Limit::Steps),
                       .entries = guest.entries(),
@@ -475,9 +482,11 @@ TEST_CASE("Calls.hostReentryNestsAndSharesSteps")
         guest.importFunction("env", "instantiate", 0);
         guest.function(0, {}, op(0x10, 0));
         auto const stepsOn = [&](EngineUnderTest under) {
-            auto const code = under.dispatch
-                                  ? lowered(startedModule, LoweringConfig { .dispatch = *under.dispatch })
-                                  : nullptr;
+            auto const code =
+                under.dispatch
+                    ? lowered(startedModule,
+                              LoweringConfig { .dispatch = *under.dispatch, .debugCode = under.debugCode })
+                    : nullptr;
             Harness* self = nullptr;
             auto harness =
                 Harness { guest, under, [&](Store& store) {
@@ -624,6 +633,73 @@ TEST_CASE("Calls.indirectCallTraps")
         CHECK(Harness { wide, engine }.trap(0, { index(uint64_t { 1 } << 32U) })
               == TrapCode::UndefinedElement);
         CHECK(Harness { wide, engine }.result(0, { index(0) }) == i32(7));
+    }
+}
+
+TEST_CASE("Calls.declaredSubtypesAreCallable")
+{
+    // Wasm 3.0 (gc/type-subtyping.wast): call_indirect calls a function whose type is the instruction's or
+    // declared below it, and traps on any other; call_ref checks nothing at run time, as validation typed
+    // its reference, whether the guest made it (ref.func) or a host passed it.
+    auto const engine = interpreterOfEachDispatch();
+    auto module = ModuleBuilder {};
+    // 0 (sub (func (result i32))), 1 (sub 0 (func (result i32))), 2 (func (result i32)): 2 equals 0 in shape
+    // but is final, so it is neither 0 nor below it.
+    module.typeEntry({ 0x50, 0x00, 0x60, 0x00, 0x01, 0x7F })
+        .typeEntry({ 0x50, 0x01, 0x00, 0x60, 0x00, 0x01, 0x7F })
+        .typeEntry({ 0x60, 0x00, 0x01, 0x7F });
+    module.type(
+        FuncType { .params = { binary::concreteRef(0, binary::Nullable::Yes) }, .results = { binary::I32 } });
+    module.type(unaryI32());
+    module.table(
+        TableType { .element = binary::FuncRef,
+                    .limits = { .min = 2, .max = std::nullopt, .addressType = binary::AddressType::I32 } });
+    // f0 of type 1 and f1 of type 2, at table[0] and table[1]; f2 call_refs (ref.func f0) as type 0, f3 its
+    // tail twin; f4(r) call_refs r as type 0; f5(i) calls table[i] as type 0, f6 its tail twin.
+    module.function(1, {}, i32Const(9));
+    module.function(2, {}, i32Const(8));
+    module.function(0, {}, code({ { 0xD2, 0x00 }, { 0x14, 0x00 } }));
+    module.function(0, {}, code({ { 0xD2, 0x00 }, { 0x15, 0x00 } }));
+    module.function(3, {}, code({ localGet(0), { 0x14, 0x00 } }));
+    module.function(4, {}, code({ localGet(0), { 0x11, 0x00, 0x00 } }));
+    module.function(4, {}, code({ localGet(0), { 0x13, 0x00, 0x00 } }));
+    module.element(code({ { 0x00 }, i32Const(0), { 0x0B, 0x02, 0x00, 0x01 } }));
+    struct Row
+    {
+        uint32_t function = 0;
+        std::optional<int32_t> index;
+        std::expected<std::vector<Value>, Abrupt> outcome;
+    };
+    auto const nine = std::expected<std::vector<Value>, Abrupt> { std::vector { i32(9) } };
+    auto const mismatch = std::expected<std::vector<Value>, Abrupt> { std::unexpected {
+        Abrupt { Trap { TrapCode::IndirectCallTypeMismatch } } } };
+    auto const rows = std::vector<Row> {
+        { .function = 2, .index = std::nullopt, .outcome = nine },
+        { .function = 3, .index = std::nullopt, .outcome = nine },
+        { .function = 4, .index = std::nullopt, .outcome = nine },
+        { .function = 5, .index = 0, .outcome = nine },
+        { .function = 6, .index = 0, .outcome = nine },
+        { .function = 5, .index = 1, .outcome = mismatch },
+        { .function = 6, .index = 1, .outcome = mismatch },
+    };
+    for (auto const& row: rows)
+    {
+        INFO("function " << row.function);
+        auto reference = Harness { module, Reference };
+        auto harness = Harness { module, engine };
+        // f4's argument comes from the host: f0, whose type 1 lies below the parameter's (ref null 0).
+        auto const argumentsOf = [&](Harness& under) {
+            if (row.index)
+                return std::vector { i32(*row.index) };
+            if (row.function != 4)
+                return std::vector<Value> {};
+            return std::vector { Value { Ref { .kind = RefKind::Func,
+                                               .heap = { .kind = AbstractHeapType::Func },
+                                               .address = under.function(0) } } };
+        };
+        CHECK(reference.outcome(row.function, argumentsOf(reference)) == row.outcome);
+        CHECK(harness.outcome(row.function, argumentsOf(harness)) == row.outcome);
+        CHECK(harness.store().used(Limit::Steps) == reference.store().used(Limit::Steps));
     }
 }
 
@@ -930,8 +1006,12 @@ TEST_CASE("Calls.nestedInvocationsHoldSmallChunks")
                              EngineUnderTest { .dispatch = dispatch, .slotMemory = &memory },
                              {} };
     auto const levels = StoreLimits {}.maxNestedInvocations;
-    CHECK(guest.run(static_cast<int32_t>(levels) - 1)
-          == std::vector<Value> { i32(static_cast<int32_t>(levels) - 1) });
+    // On a small thread, which holds the levels by its row, as observe() runs them.
+    auto outcome = std::expected<std::vector<Value>, Abrupt> {};
+    auto const ran =
+        runOnSmallStack(SmallStackBytes, [&] { outcome = guest.run(static_cast<int32_t>(levels) - 1); });
+    REQUIRE(ran.has_value());
+    CHECK(outcome == std::vector<Value> { i32(static_cast<int32_t>(levels) - 1) });
     // The outermost invocation's first chunk is kept; the nested ones, which take no spare storage, free
     // theirs.
     CHECK(memory.allocations() == levels);

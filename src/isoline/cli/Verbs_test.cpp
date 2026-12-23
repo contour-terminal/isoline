@@ -443,23 +443,26 @@ TEST_CASE("Verbs.refusalExitCodes")
 
 TEST_CASE("Verbs.exitCodeRowsAreComplete")
 {
-    // D15: the tool's own failures in the band 125 to 127; below it Success, and Trapped until P14a maps
-    // traps to 134; nothing else, so 1 to 124 are the guest's from P14 on.
+    // D15, P14a D10: the tool's own failures in the band 125 to 127, a trap 134 on every OS, and Success;
+    // nothing else, so 1 to 124 are a component's own exit status.
     auto reached = std::set<int> { static_cast<int>(ExitCode::Success) };
     for (auto const& row: Refusals)
         reached.insert(static_cast<int>(row.exitCode));
-    CHECK(reached == std::set<int> { 0, 3, 125, 126, 127 });
+    CHECK(reached == std::set<int> { 0, 125, 126, 127, 134 });
     for (auto const& row: Refusals)
     {
         auto const code = static_cast<int>(row.exitCode);
         INFO(row.meaning);
-        CHECK((code >= 125 || row.refusal == Refusal::Trapped));
+        CHECK(((code >= 125 && code <= 127) || row.refusal == Refusal::Trapped));
     }
-    CHECK(static_cast<int>(ExitCode::Trapped) == 3);
+    CHECK(static_cast<int>(ExitCode::Trapped) == 134);
     CHECK(static_cast<int>(ExitCode::ToolFailure) == 125);
     CHECK(static_cast<int>(ExitCode::InputRefused) == 126);
     CHECK(exitCodeOf(Refusal::InputNotFound) == ExitCode::InputNotFound);
     CHECK(exitCodeOf(Refusal::Trapped) == ExitCode::Trapped);
+    CHECK(exitCodeOf(Refusal::NotACommand) == ExitCode::InputRefused);
+    CHECK(exitCodeOf(Refusal::GrantRefused) == ExitCode::ToolFailure);
+    CHECK(exitCodeOf(Refusal::HostFailure) == ExitCode::ToolFailure);
 }
 
 TEST_CASE("Verbs.outputChecks")
@@ -537,16 +540,17 @@ TEST_CASE("Verbs.loadFailure")
                              .reason = isoline::api::PrecompiledRefusal::WrongBuild } })));
 }
 
-TEST_CASE("Verbs.readmeListsEveryRefusal")
+TEST_CASE("Verbs.documentationListsEveryRefusal")
 {
-    // README.md's exit status table is Refusals, row for row.
-    auto const text = core::readFileAsString(std::filesystem::path { ISOLINE_SOURCE_DIR } / "README.md");
+    // docs/cli.md's exit status table (the cli-exit-codes block) is Refusals, row for row.
+    auto const text =
+        core::readFileAsString(std::filesystem::path { ISOLINE_SOURCE_DIR } / "docs" / "cli.md");
     REQUIRE_FALSE(text.empty());
     auto table =
         std::format("| Status | Refusal |\n| --- | --- |\n| 0 | {} |\n", isoline::cli::SuccessMeaning);
     for (auto const& row: Refusals)
         table += std::format("| {} | {} |\n", static_cast<int>(row.exitCode), row.meaning);
-    CHECK(text.contains(table + "\n"));
+    CHECK(text.contains("<!-- cli-exit-codes:begin -->\n" + table + "<!-- cli-exit-codes:end -->\n"));
 }
 
 TEST_CASE("Verbs.threadsInstructionsCompile")

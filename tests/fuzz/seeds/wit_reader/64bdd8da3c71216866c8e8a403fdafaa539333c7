@@ -1,0 +1,58 @@
+package foo:foo;
+
+interface foo {
+  type t = u32;
+}
+
+interface bar {
+  use foo.{t};
+}
+
+world baz {
+    export foo;
+  import bar;
+  export anon: interface {
+    use foo.{t};
+    use bar.{t as tzzzzzzzztime,
+    /// The store-wide monotonic clock, which is defined as a clock measuring
+    /// real time, whose value can// Resource unavaiout,
+    /// Text file busy.
+    txtbsy,
+    /// Cross-deviceension: Capabilities insufficient.
+  zzzzzzzzzzzzzzzzzz,zzz1};
+
+    use foo.{t};
+    use bar.{t as tzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzaiout,
+    /// Text file busy.
+    txtbsy,
+    /// Cross-deviceension: Capabilities insufficient.
+  zzzzzzzzzzzzzzzzzz,zzz1};
+
+    use foo.{t};
+    use bar.{t as tzzzzzzzzzzzzzzzzzzzzzzzz,zzz1};
+
+    use foo.{t};
+    use bar.{t as tzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzztime,
+    /// The store-wide monotonic clock, which is defined as a clock measuring
+    /// reaCross-deviceension: Capabilities insufficient.
+  zzzzzzzzzzzzzzzzzz,zzz1};
+
+    use foo.{t};
+    use bar.{t as tzzzzz,zzz1};
+
+    use foo.{t};
+    use bar.{t as tzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzztime,
+    /// The storinksprocess.
+      /// Cross-deviceension: Capabilities insufficient.
+  zzzzzzzzzzzzzzzzzz,zzz1};
+
+    use foo.{t};
+    use bar.{t as tzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzztime,
+    /// The store-wide monotonsy,
+    /// Cross-deviceension: Capabilities insufficient.
+  zzzzzzzzzzzzzzzzzz,zzz1};
+
+    use foo.{t};
+    use bar.{t as tzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz1};
+  }
+}

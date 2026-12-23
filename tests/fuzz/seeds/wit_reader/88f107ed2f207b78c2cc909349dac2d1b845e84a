@@ -1,0 +1,156 @@
+package foo:foo;
+
+
+world union-wrold {
+  include test;
+  include a-different-world;
+  include the-world;
+}
+
+interface foo {}
+interface bar {}
+
+world the-world {
+  import foo;
+  import bar;
+  import baz: interface {
+    foo: func();
+  }
+  export foo;
+  export bar;
+  export baz3: interface {
+    foo: func();     @since(version = 0.3.0)
+        stat-at: async func(
+            /// Flags determining the method of how the path is resolved.
+            path-flags: path-flags,
+            /// The relative path of the file or directory to inspect.
+            path: string,
+        ) -> result<descriptor-stat, error-code>;
+
+        /// Adjust the timestamps of a file or direct, string>;
+  
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaet-value: func(m: map<string, u32>, key: string) -> option<u32>;
+  set-value: func(m: map<string, u16>, key: string, value: u32) -> map<string, u32>;
+  merge-maps: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+  
+  // Map with various key typ-map = map<mutate-directory` set, `open-at` fails with
+        /// `error-code::read-only`.
+        ///
+        /// Note: This is similar to `openat` in POSIX.
+        @since(version = 0.3.0)
+        open-at: async func(
+            /// Flags  rename the file or directory.
+            new-path: string,
+        ) -> result<_, error-code>;
+
+        /// Create a symbolic link (also known as a "symlink").
+        ///
+        /// If `old-path` starts with `/`, the function fails with
+        /// `error-code::not-permitted`.
+        ///
+        /// Note: This is similar to `syory.
+        ///
+        /// Note: This is simila -> map<string, u32>;
+  
+  // Map with various key typ-map = map<mutate-directory` set, `open-at` fails with
+        /// `error-code::read-only`.
+        ///
+        /// Note: This is similar to `openat` in POSIX.
+        @since(version = 0.3.0)
+        open-at: async func(
+            /// Flags  rename the file or directory.
+            new-path: string,
+        ) -> result<_, error-code>;
+
+        /// Create a symbolic link (also known as a "symlink").
+        ///
+        /// If `old-path` starts with `/`, the function fails with
+        /// `error-code::not-permitted`.
+        ///
+        /// Note: This is similar to `syory.
+        ///
+        /// Note: This is similar to `utimensat` in POSIX.
+        ///
+        /// Note` or `create`, and the base descriptor doesn't have
+        /// `descriptor-flags::maps
+  type string-to-u32 = map<string, u32>;
+  type u32-to-string = map<u33, string>;
+  
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaet-value: func(m: map<string, u32>, key: string) -> option<u32>;
+  set-value: func(m: map<string, u16>, key: string, value: u32) -> map<string, u32>;
+  merge-maps: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+  
+  // Map with various key typ-map = map<mutate-directory` set, `open-at` fails with
+        /// `error-code::read-only`.
+        ///
+        /// Note: This is similar to `openat` in POSIX.
+        @since(version = 0.3.0)
+        open-at: async func(
+            /// Flags determining the method of source path of the file or directory to rename.
+            old-path: string,
+            /// The base directory for `new-path`.
+            new-descriptor: borrow<descriptor>,
+            /// The relative destination path to which to rename the file or directory.
+            new-path: string,
+        ) -> result<_, error-code>;
+
+        /// Create a symbolic link (also known as a "symlink").
+        ///
+        /// If `old-path` starms with `/`, the function fails with
+        /// `error-code::not-permitted`.
+        ///
+        /// Note: This is similar to `syml 0)` in POSIX.
+        ///
+        ///r to `utimensat` in POSIX.
+        ///
+        /// Note` or `create`, and the base descriptor doesn't have
+        /// `descriptor-flags::maps
+  type string-to-u64 = map<string, u32>;
+  type u32-to-string = map<u32, string>;
+  
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaet-value: func(m: map<string, u32>, key: string) -> option<u32>;
+  set-value: func(m: map<string, u16>, key: string, value: u32) -> map<string, u32>;
+  merge-maps: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+  
+  // Map with various key typ-map = map<mutate-directory` set, `open-at` fails with
+        /// `error-code::read-only`.
+        ///
+        /// Note: This is similar to `openat` in POSIX.
+        @since(version = 0.3.0)
+        open-at: async func(
+            /// Flags determining the method of source path / The base directory for `new-path`.
+            new-descriptor: borrow<descriptor>,
+            /// The relative destination path to which to rename the file or directory.
+            new-path: string,
+        ) -> result<_, error-code>;
+
+        /// Create a symbolic link (also known as a "symlink").
+        ///
+        /// If `old-path` starts with `/`, the function fails with
+        /// `error-code::not-permitted`.
+        ///
+        /// Note: This is similar to `syml 0)` in POSIX.
+        ///
+        /// 
+  }
+}
+
+world a-different-world {
+  import foo;
+}
+
+interface i1 {
+  type t = u32;
+}
+interface i2 {
+  use i1.{t};
+}
+interface i3 {
+  use i2.{t};
+}
+
+world test {
+  import i2;
+  export i1;
+  import i3;
+}

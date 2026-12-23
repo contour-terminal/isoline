@@ -16,6 +16,7 @@
 
 #include <isoline/component/Limits.hpp>
 #include <isoline/component/types/TypeArena.hpp>
+#include <isoline/component/validate/CoreTypes.hpp>
 #include <isoline/component/validate/Names.hpp>
 
 namespace isoline::component::validate
@@ -400,8 +401,7 @@ class TypeRelation
                                           types::CoreEntityType const& sub,
                                           types::CoreEntityType const& required,
                                           std::string const& context);
-    [[nodiscard]] bool coreEquivalent(Side subSide, uint32_t sub, uint32_t super);
-    [[nodiscard]] Outcome<void> buildJointCoreIds();
+    [[nodiscard]] Outcome<CoreTypeSpace> coreTypeSpace(Side subSide);
     /// Which list of an arena a name index orders.
     enum class IndexedList : uint8_t
     {
@@ -451,12 +451,14 @@ class TypeRelation
     std::vector<Frame> _frames {};
     /// The name index of every list compared so far, built and charged once (cachedNameIndex()).
     std::map<IndexKey, std::vector<uint32_t>> _nameIndices {};
-    /// The step limit a cross-arena core type comparison reached, which its bool result cannot carry.
-    std::optional<Failure> _coreFailure {};
-    /// Across two arenas, the joint canonical ids of their core function types, the sub arena's then
-    /// the super arena's (binary::jointCanonicalTypeIds()): built on the first comparison, charged a
-    /// step per type, and rebuilt only if an arena gained core types since.
-    std::vector<uint32_t> _jointCoreIds {};
+    /// Within one arena, its core types as subtyping reads them.
+    ArenaTypeContext _arenaTypes;
+    /// Across two arenas, the joint space of their core types, the sub arena's then the super arena's
+    /// (validate::TypeMatcher): built on the first comparison, charged a step per type, and rebuilt only
+    /// if an arena gained core types since.
+    std::optional<isoline::validate::TypeMatcher> _coreMatcher {};
+    /// The sub and the super arena's core type counts when _coreMatcher was built; none before.
+    std::optional<std::array<uint32_t, 2>> _coreMatcherCounts {};
 };
 
 /// Mints a fresh resource type for every resource a component type defines, as each instantiation of

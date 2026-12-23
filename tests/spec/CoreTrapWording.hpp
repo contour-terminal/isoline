@@ -56,6 +56,16 @@ inline constexpr auto CoreTrapWording = std::to_array<CoreTrapWordingRow>({
     // Isoline's own: Wasmtime bounds a memory's waiters by nothing, and has no policy that refuses a wait.
     { .code = isoline::api::TrapCode::WaiterLimitExceeded, .text = "waiter limit exceeded" },
     { .code = isoline::api::TrapCode::WaitNotAllowed, .text = "wait not allowed" },
+    { .code = isoline::api::TrapCode::CastFailure, .text = "cast failure" },
+    { .code = isoline::api::TrapCode::ArrayOutOfBounds, .text = "out of bounds array access" },
+    // Wasmtime reports every GC null dereference as a null reference.
+    { .code = isoline::api::TrapCode::NullStructReference, .text = "null reference" },
+    { .code = isoline::api::TrapCode::NullArrayReference, .text = "null reference" },
+    { .code = isoline::api::TrapCode::NullI31Reference, .text = "null reference" },
+    // Isoline's own: Wasmtime bounds its GC heap by its stores' memory.
+    { .code = isoline::api::TrapCode::AllocationLimitExceeded, .text = "allocation limit exceeded" },
+    // Isoline's own: no guest reaches it.
+    { .code = isoline::api::TrapCode::HeapCorrupted, .text = "heap corrupted" },
 });
 
 static_assert(

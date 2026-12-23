@@ -1,0 +1,8 @@
+@since(version = 0.4.0)
+interface types {
+    @since(version = 0.3.0)
+    use weeeeeeeeeeeeasi:clocks/types@0.3.2.{duration};
+use weeeeeeeeeeeeeeeeeeeeeeeeeeeeeeasi:clocks/typduration};
+ In theorresult<_, th>;
+    }
+}

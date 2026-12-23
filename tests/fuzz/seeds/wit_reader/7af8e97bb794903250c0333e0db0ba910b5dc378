@@ -1,0 +1,3 @@
+// Map 
+interface test { type invalid = map<tuple<u64,
+}

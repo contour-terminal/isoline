@@ -2,6 +2,7 @@
 #include <isoline/compiler/translation/ExceptionTranslation.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <span>
 
 #include <isoline/Features.hpp>
@@ -48,11 +49,37 @@ ExceptionReference exceptionReferenceOf(binary::ValueType const& type) noexcept
     return isException ? ExceptionReference::Yes : ExceptionReference::No;
 }
 
+RootReference rootReferenceOf(binary::ValueType const& type,
+                              TracedReferences traced,
+                              binary::Module const& module) noexcept
+{
+    if (type.kind != binary::ValueKind::Ref)
+        return RootReference::No;
+    auto const objects = traced == TracedReferences::ExceptionsAndObjects;
+    switch (TracedHeapTable[static_cast<std::size_t>(type.heap.kind)].tracedBy)
+    {
+        case TracedBy::Never: return RootReference::No;
+        case TracedBy::Exceptions: return RootReference::Yes;
+        case TracedBy::Objects: return objects ? RootReference::Yes : RootReference::No;
+        case TracedBy::Composite:
+            // Validation holds a concrete heap to the type section; a function type's reference is a
+            // function's, never traced.
+            if (!objects || type.heap.typeIndex >= module.types.size())
+                return RootReference::No;
+            return binary::compositeKindOf(module.types[type.heap.typeIndex].composite)
+                           == binary::CompositeKind::Func
+                       ? RootReference::No
+                       : RootReference::Yes;
+    }
+    return RootReference::No; // uncovered(traced-by-without-case)
+}
+
 ExceptionSites exceptionSitesOf(binary::Module const& module)
 {
     auto const
-        uses = !module.tags.empty() || std::ranges::any_of(module.types, [](binary::FuncType const& type) {
-            return anyException(type.params) || anyException(type.results);
+        uses = !module.tags.empty() || std::ranges::any_of(module.types, [](binary::SubType const& type) {
+            auto const* const function = binary::asFuncType(type);
+            return function != nullptr && (anyException(function->params) || anyException(function->results));
         }) || std::ranges::any_of(module.imports, [](binary::Import const& import) {
             return import.kind == binary::ExternKind::Tag
                    || (import.kind == binary::ExternKind::Global

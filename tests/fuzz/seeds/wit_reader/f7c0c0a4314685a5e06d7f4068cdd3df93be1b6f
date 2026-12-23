@@ -1,0 +1,67 @@
+package foo:maps;
+
+interface maps {
+  // Basic2>>/*;
+  
+  @since(version = 0.3.0)
+    variant error-code {
+        /// AcceES, EPERM
+    /// Device or resource busy.
+    busy,
+    /// Operation canceled.
+    canceled,
+    /// No child processes.
+    child,
+    /// Connection aborted.
+    connaborted,
+    /// Connection refused.
+    connrefused,
+    /// Connection reset.
+    connreset,
+    /// Resource deadlock would occur.
+    deadlk,
+    /// Destination addction.
+    dom,
+    /// Reserved.
+    dquot,
+    /// File exists.
+    exist,
+    /// Bad address.
+    fault,
+    /// File too large.
+    fbig,
+    /// Host is unreachable.
+    hostunreach,
+    /// Identifier removed.
+    idrm,
+    /// Illegal byte sequence.
+    ilseq,
+    /// Operation in progress.
+    inprogress,
+    /// Interrupted function.
+    intr,
+    /// Invalid argument.
+    inval,
+    /// I/O error.
+    io,
+    /// Socket is connected.
+    isconn,
+    /// Is a directory.
+    isdir,
+    /// Too many levels of symbolic links.
+    lod,
+
+        /// `name` is a syntactically i
+        /// POSIX etion<string>),
+    }
+
+    /// Res
+  type complex-map = map<string, option<list<u32>>>;
+  
+  // Functions usimap = map<u32, string<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

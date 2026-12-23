@@ -492,6 +492,9 @@ TEST_CASE("Compiler.refusesByUseWhatNoTargetLowersYet")
         { .feature = Feature::ExceptionHandling,
           .wat = "(module (tag $e) (func (throw $e)))",
           .refused = Feature::ExceptionHandling },
+        { .feature = Feature::GarbageCollection,
+          .wat = "(module (type (struct (field i32))))",
+          .refused = Feature::GarbageCollection },
     });
     // On every target, compiled for from any host: a row staged for one target is refused on the others.
     auto tried = 0;
@@ -923,6 +926,63 @@ TEST_CASE("Compiler.checksTheArtifactPerFunction")
         CHECK(refused.error().function == largestIndex);
         CHECK(refused.error().limit == largest + allowance);
         CHECK(refused.error().requested > refused.error().limit);
+    }
+}
+
+TEST_CASE("Compiler.checksTypedEntriesAndHostAdaptersAgainstTheEmptyShapesCap")
+{
+    // A typed entry and a typed leaf host adapter belong to no function: each is held to the empty shape's
+    // cap, as the trampoline is, and one past it is refused at no function. Sixty arguments make the typed
+    // entry of the wide function, and the host adapter of the wide import, larger than the trampoline and
+    // than the typed entry of a function of no parameters.
+    auto params = std::string {};
+    auto arguments = std::string {};
+    for (auto const index: std::views::iota(0, 60))
+    {
+        params += index % 2 == 0 ? " i64" : " f64";
+        arguments += index % 2 == 0 ? " (i64.const 1)" : " (f64.const 1)";
+    }
+    auto const capOf = [](uint64_t floor) {
+        auto config = hostConfig(ExecutionMode::Production, {});
+        config.limits.artifactBytesFloor = floor;
+        config.limits.artifactBytesPerMemoryAccess = 0;
+        return config;
+    };
+    auto const refusedAt = [](std::expected<CompiledCode, CompileError> const& compiled, uint64_t floor) {
+        REQUIRE_FALSE(compiled.has_value());
+        CHECK(compiled.error().code == CompileErrorCode::ArtifactTooLarge);
+        CHECK_FALSE(compiled.error().function.has_value());
+        CHECK(compiled.error().limit == floor);
+        CHECK(compiled.error().requested > floor);
+    };
+    SECTION("a typed entry")
+    {
+        auto const wat = std::format("(module (func (export \"wide\") (param{0})))", params);
+        auto const fits = compileOf(wat, hostConfig(ExecutionMode::Production, {}));
+        REQUIRE(fits.has_value());
+        REQUIRE(fits->typedEntryOffsets.size() == 1);
+        REQUIRE(fits->typedEntryOffsets[0] != 0);
+        auto const trampolineBytes = uint64_t { fits->adapterOffsets[0] } - fits->trampolineOffset;
+        REQUIRE(fits->code.size() - fits->typedEntryOffsets[0] > trampolineBytes);
+        refusedAt(compileOf(wat, capOf(trampolineBytes)), trampolineBytes);
+    }
+    SECTION("a host adapter")
+    {
+        auto const wat = std::format(R"((module
+          (import "env" "wide" (func $wide (param{0})))
+          (func (export "narrow") (call $wide{1})))
+        )",
+                                     params,
+                                     arguments);
+        auto const fits = compileOf(wat, hostConfig(ExecutionMode::Production, {}));
+        REQUIRE(fits.has_value());
+        REQUIRE(fits->hostAdapterOffsets.size() == 1);
+        auto const trampolineBytes = uint64_t { fits->adapterOffsets[0] } - fits->trampolineOffset;
+        auto const typedEntryBytes =
+            uint64_t { fits->hostAdapterOffsets[0] } - fits->typedEntryOffsets.back();
+        auto const floor = std::max(trampolineBytes, typedEntryBytes);
+        REQUIRE(fits->code.size() - fits->hostAdapterOffsets[0] > floor);
+        refusedAt(compileOf(wat, capOf(floor)), floor);
     }
 }
 

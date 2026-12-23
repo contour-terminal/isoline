@@ -26,6 +26,7 @@
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/api/testing/RuntimeAccess.hpp>
@@ -320,6 +321,72 @@ TEST_CASE("Externs.setImmutableGlobalRefused", "[api]")
     CHECK(type.mutability == Mutability::Const);
 }
 
+TEST_CASE("Externs.structNullGlobalWritesBackIntoAnyRef", "[api]")
+{
+    // An exported (ref null $struct) global's null is any's hierarchy's (none), so the embedder may write it
+    // into an anyref global, and the guest's type for it is what the store checks it against.
+    auto const row = GENERATE(from_range(engineRows()));
+    isoline::api::testing::skipUnlessWithin(
+        row, isoline::FeatureSet::none().with(isoline::Feature::GarbageCollection));
+    auto const anyRef = isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                                     .nullable = isoline::binary::Nullable::Yes,
+                                                     .heap = { .kind = AbstractHeapType::Any } };
+    auto module = ModuleBuilder {};
+    module.typeEntry({ 0x5F, 0x00 });
+    module.global(GlobalType { .type = isoline::binary::concreteRef(0, isoline::binary::Nullable::Yes),
+                               .mutability = Mutability::Const },
+                  { 0xD0, 0x00 });
+    module.global(GlobalType { .type = anyRef, .mutability = Mutability::Var }, { 0xD0, 0x6E });
+    module.exportEntity("structNull", isoline::binary::ExternKind::Global, 0);
+    module.exportEntity("any", isoline::binary::ExternKind::Global, 1);
+    auto fixture = Fixture { row };
+    auto const instance = fixture.instantiate(module);
+    auto const structNull = valueOf(fixture.store->globalValue(exported(instance.global("structNull"))));
+    auto const none = Value { Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::None } } };
+    CHECK(structNull == none);
+    auto const any = exported(instance.global("any"));
+    REQUIRE(fixture.store->setGlobal(any, structNull).has_value());
+    CHECK(valueOf(fixture.store->globalValue(any)) == none);
+    // A funcref null is of another hierarchy.
+    CHECK(errorOf(fixture.store->setGlobal(any, Value { nullFunc() })) == GlobalAccessError::ValueMismatch);
+}
+
+TEST_CASE("Externs.typeIdNullIsStoredAsBottom", "[api]")
+{
+    // A null the embedder writes may name a struct type by its TypeId, as the store's own global types do.
+    // setGlobal and tableSet store it as any's bottom (none), the one form every engine reads back.
+    auto const row = GENERATE(from_range(engineRows()));
+    isoline::api::testing::skipUnlessWithin(
+        row, isoline::FeatureSet::none().with(isoline::Feature::GarbageCollection));
+    auto const anyRef = isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                                     .nullable = isoline::binary::Nullable::Yes,
+                                                     .heap = { .kind = AbstractHeapType::Any } };
+    auto module = ModuleBuilder {};
+    module.typeEntry({ 0x5F, 0x00 });
+    module.global(GlobalType { .type = isoline::binary::concreteRef(0, isoline::binary::Nullable::Yes),
+                               .mutability = Mutability::Const },
+                  { 0xD0, 0x00 });
+    module.global(GlobalType { .type = anyRef, .mutability = Mutability::Var }, { 0xD0, 0x6E });
+    module.table(TableType { .element = anyRef, .limits = atLeast(1) });
+    module.exportEntity("structNull", isoline::binary::ExternKind::Global, 0);
+    module.exportEntity("any", isoline::binary::ExternKind::Global, 1);
+    module.exportEntity("table", isoline::binary::ExternKind::Table, 0);
+    auto fixture = Fixture { row };
+    auto const instance = fixture.instantiate(module);
+    auto& store = *fixture.store;
+    // The struct type's TypeId, as the store names it in the exported global's type.
+    auto const structType = valueOf(store.globalType(exported(instance.global("structNull")))).type;
+    REQUIRE(structType.heap.kind == AbstractHeapType::Concrete);
+    auto const typeIdNull = Ref { .kind = RefKind::Null, .heap = structType.heap };
+    auto const none = Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::None } };
+    auto const any = exported(instance.global("any"));
+    REQUIRE(store.setGlobal(any, Value { typeIdNull }).has_value());
+    CHECK(valueOf(store.globalValue(any)) == Value { none });
+    auto const table = exported(instance.table("table"));
+    REQUIRE(store.tableSet(table, 0, typeIdNull).has_value());
+    CHECK(valueOf(store.tableGet(table, 0)) == none);
+}
+
 TEST_CASE("Externs.setGlobalWrongKindRefused", "[api]")
 {
     auto const row = GENERATE(from_range(engineRows()));
@@ -439,6 +506,10 @@ TEST_CASE("Externs.instanceAfterStoreDeleteIsAnError", "[api]")
     CHECK(errorOf(instance.memoryRange(memory, 0, 1)) == MemoryAccessError::StoreDeleted);
     CHECK(errorOf(instance.memorySize(memory)) == MemoryAccessError::StoreDeleted);
     CHECK(errorOf(instance.exportAt(0)) == ExportAccessError::StoreDeleted);
+    // Nor is a typed call made of it: the store is asked for before the export, whatever the signature.
+    auto const typed = instance.typed<int32_t()>("f");
+    REQUIRE_FALSE(typed.has_value());
+    CHECK(typed.error().failure == isoline::api::TypedCallFailure::StoreDeleted);
     // A deleted store names no export.
     CHECK_FALSE(instance.function("f").has_value());
     CHECK_FALSE(instance.memory("m").has_value());
@@ -1334,4 +1405,37 @@ TEST_CASE("Externs.memoryTypeFollowsGrowth", "[api]")
     checkMemoryType(valueOf(store.memoryType(reexported)), atLeast(1), defaultPage);
     REQUIRE(valueOf(store.growMemory(exported(exporter.memory("m")), 2)) == 1);
     checkMemoryType(valueOf(store.memoryType(reexported)), atLeast(3), defaultPage);
+}
+
+TEST_CASE("Externs.garbageCollectionHeapsDefinable", "[api]")
+{
+    // The heaps of GC's any hierarchy are definable (P20 Task 13): the host holds their objects as handles
+    // (D9). A null of another hierarchy is no value of them.
+    auto engine = Engine { isoline::api::EngineConfig {} };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { engine, allocator };
+    auto const host = makeHostFunction([](HostContext&, std::span<Value const>, std::span<Value>) noexcept {
+        return std::expected<void, isoline::api::Abrupt> {};
+    });
+    for (auto const heap: { AbstractHeapType::Any,
+                            AbstractHeapType::Eq,
+                            AbstractHeapType::I31,
+                            AbstractHeapType::Struct,
+                            AbstractHeapType::Array,
+                            AbstractHeapType::None })
+    {
+        CAPTURE(heap);
+        auto const reference = isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                                            .nullable = isoline::binary::Nullable::Yes,
+                                                            .heap = { .kind = heap, .typeIndex = 0 } };
+        auto const none = Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::None } };
+        CHECK(store.define(FuncType { .params = { reference }, .results = { reference } }, host).has_value());
+        CHECK(store.defineTable(TableType { .element = reference, .limits = atLeast(1) }, none).has_value());
+        CHECK(
+            store
+                .defineGlobal(GlobalType { .type = reference, .mutability = Mutability::Var }, Value { none })
+                .has_value());
+        CHECK(std::holds_alternative<ValueMismatch>(errorOf(store.defineGlobal(
+            GlobalType { .type = reference, .mutability = Mutability::Const }, Value { nullFunc() }))));
+    }
 }

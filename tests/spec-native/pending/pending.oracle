@@ -1,0 +1,7 @@
+commands 12
+0 4 wasm pending.0.wasm
+3 9 wasm pending.3.wasm
+4 10 wasm pending.4.wasm
+5 11 wasm pending.5.wasm
+6 12 wasm pending.6.wasm
+9 15 wasm pending.9.wasm

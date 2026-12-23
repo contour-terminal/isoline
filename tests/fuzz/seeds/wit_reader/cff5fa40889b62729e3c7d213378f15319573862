@@ -1,0 +1,11 @@
+package fqo:bar {
+  interface i {
+    use foo:qux/i.{};
+  }
+}
+
+package foo:qux {
+  interface i {
+ use foo:bar/i.{};
+  }
+}

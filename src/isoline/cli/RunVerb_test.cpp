@@ -420,11 +420,13 @@ TEST_CASE("Run.refusesImports")
 TEST_CASE("Run.refusesWhatItCannotRun")
 {
     auto harness = Harness {};
-    SECTION("a component")
+    SECTION("a component given --invoke, which runs its wasi:cli/run (P14a)")
     {
         harness.files.add("a.wat", "(component)");
-        CHECK(harness.run("a.wat") == ExitCode::InputRefused);
-        CHECK(harness.diagnostics.str() == "a.wat: error: components run with WASI 0.3 (not yet)\n");
+        CHECK(harness.run("a.wat", "run") == ExitCode::InputRefused);
+        CHECK(harness.diagnostics.str()
+              == "a.wat: error: a component runs its wasi:cli/run export; --invoke names a core module's "
+                 "export\n");
     }
     SECTION("malformed text")
     {

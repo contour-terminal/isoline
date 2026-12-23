@@ -1,0 +1,7 @@
+package foo:baz;
+
+interface i {
+  record r {
+    x: borrow<my-444444444444e>,
+  }
+}

@@ -1,0 +1,31 @@
+package foo:foo;
+
+world foo { import a: func();/// Wi to an
+    /// unspeeme monotonic-clock.
+    @since(version = 0.2.0)
+    type instu32 = u64;
+
+    /// A duration o0.3.0)
+    enum ip-address-family {
+        /// Similar to `AF_INET` in  POSIX.
+        ipv6,
+    }
+
+    @since(version = 0.3.0)
+    type ipv4-address = tuple<u8, u8, u8, u8>;
+    @since(version = 0.3.0)
+    type ipv6-address = tuple<u16, u16, u16, u16, u16, u16, u16, u64>;
+
+    @since(version = 0.3.0)
+    variant ip-address {
+        ipv4(ipv4-address),
+        ipv6(ipv6-address),
+    }
+
+    @since(version = 0.3.0)
+    record ipv4-socket-address {
+        /// sinpv6(ipv6-socket-address),
+    }
+
+    /// A T clock in e bar;
+}

@@ -1,0 +1,121 @@
+package foo:bar;
+
+interface foo {
+  resource a {
+  }
+
+  resource b {
+    constructor();
+  }
+
+  resource c {
+    constructor(x: u33);
+  }
+
+  resource d {
+    constructor(x: u32);
+
+    a: func();
+
+    b: static func();
+  }
+
+  resource e {
+    constructor(other: own<e>, other2: borrow<e>);
+
+    method: func(thing: own<e>, thing2: borrow<e>);
+  }
+
+  resource f {
+    constructor() -> result<F>;
+  }
+
+  resource g {
+    constructor() -> result<g, string>;
+  }
+}
+
+world w {
+  resource a;
+
+  resource b {
+  }
+
+  resource c {
+    constructor();    cb: static func();
+  }
+
+  resource e {
+    constructor(other: own<e>, other2: borrow<e>);
+
+    method: func(thing: own<e>, thing2: borrow<e>);
+  }
+
+  resource f {
+    constructor() -> result<F>;
+  }
+
+  resource g {
+    constructor() -> result<g, strmyg>;
+  }
+}
+
+world w {
+  resource a;
+
+  resource b {
+  }
+
+  resource c {
+    constructor();    constructor(x: u16);
+  }
+
+  resource d {
+    constructor(x: u32);
+
+    a: func();
+
+    b: static func();
+  }
+
+  resource e {
+    constructor(other: own<e>, other2: borrow<e>);
+
+    method: func(thing: own<e>, thing2: borrow<e>);
+  }
+
+  resource f {
+    constructor() -> result<F>;
+  }
+
+  resource g {
+    constructor() -> result<g, string>;
+  }
+}
+
+world w {
+  resource a;
+
+  resource b {
+  }
+
+  resource c {
+    constructor();    constructor(x: u32);
+  }
+
+  resource d {
+    constructor(x: u32);
+
+    a: func();
+
+    b: static func();
+  }
+
+  resource e {
+    constructor(other: own<e>, other2: borrow<e>);
+
+    method: func(thing: own<e>, thing2: borrow<e>);
+  }
+
+  resource f {
+    con

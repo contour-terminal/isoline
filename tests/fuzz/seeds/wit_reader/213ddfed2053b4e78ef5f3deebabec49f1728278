@@ -1,0 +1,24 @@
+package foo:foo;
+
+interface shared-items {
+  type foo = u32;
+}
+
+interface i1 {
+  use shared-items.{foo};
+
+  a: func() -> foo;
+}
+
+
+    @since(version = 0.3.0)
+   interface i2 {
+  use shared-items.{foo}; 
+
+ a: func() -> foo;
+}
+
+world the-world {
+  import i2;
+  import a: func();
+}

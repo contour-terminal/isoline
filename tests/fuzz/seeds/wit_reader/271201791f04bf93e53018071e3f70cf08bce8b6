@@ -1,0 +1,46 @@
+package foo:root;
+package foo:name {
+  interface i1 {
+    type a = u32;
+  }
+
+  world w1 {
+    import imp1: interface {
+        use i1.{a};
+    }
+  }
+}
+
+package bar:name {
+  interface i2 {
+    type b = u32;
+  }
+
+  world w2 {
+    import imp2: interface {
+        use i2.{b};
+    }
+  }
+}
+
+interface i0 {
+  type t7 = s32;
+  type t8 = t15;
+  type t9a = f32;
+  type t9b = f32;
+  type t10a = f64;type t15 = result<u32, u32>;
+  type t16 = result<_, u32>;
+  type t17 = result<u32>;
+  type t18 = result;
+  record t19 { a: u32 }
+  record t20 { a: u32, }
+  record t21 {  }
+  variant t30 { a } use foo:name/i1.{a};
+
+  type c = option<a>;
+}
+
+world w0 {
+  import i0;
+  import foo:name/i1;
+}

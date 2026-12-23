@@ -1,0 +1,16 @@
+package baz:n{
+  interface i3 {
+ 
+  }
+
+  world w3 {
+    import imp3: interface {
+   type a = u32;
+ }
+  }
+}
+
+package qux:name {
+  interface i4 {
+   }
+}

@@ -1,0 +1,44 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type string-to-u32 = map<string, u32>;
+  type u32-to-string = map<u32, string>;
+  
+  // Nested maps
+  //type nestdea-mp = map<string, map<string, u32>>;
+  
+  // Maps w0)
+    variant error-code {
+        /// Aonnection aborted by network.
+    netreset,
+    /// Network uchable.
+    netunreach,
+    /// Too many files open in system.
+    nfile,
+    /// No buffer space available.
+    nobufs,
+    /// No such device.
+    nodev,
+    /// No succks available.
+    nolck,
+    /// Reserved.
+    nolink,
+    /// Not enough space.
+    nomem,
+    /// No message of the desired type.
+    no
+    /// Not a directory or a symbold IP addresses.
+        ///
+        /// POSIX equivale   other(option<string>),
+    }
+
+    /// Res
+  type compl-map = map<u32, string>;
+  type char-key-map = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

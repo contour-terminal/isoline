@@ -21,6 +21,7 @@
 #include <vector>
 
 #include <isoline/Features.hpp>
+#include <isoline/Inline.hpp>
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
@@ -36,9 +37,12 @@ namespace isoline::validate
 
 namespace
 {
+    using binary::AbstractHeapType;
     using binary::AddressType;
+    using binary::ArrayType;
     using binary::ConstExpr;
     using binary::ExternKind;
+    using binary::FieldType;
     using binary::Function;
     using binary::FuncType;
     using binary::GlobalType;
@@ -53,6 +57,7 @@ namespace
     using binary::Opcode;
     using binary::OpcodeSignature;
     using binary::SegmentMode;
+    using binary::StructType;
     using binary::TableType;
     using binary::ValueKind;
     using binary::ValueType;
@@ -156,8 +161,8 @@ namespace
         std::optional<Feature> required; ///< The proposal that makes it constant; nullopt: always.
     };
 
-    /// Every instruction a constant expression may hold (WebAssembly 2.0, plus extended-const).
-    /// global.get is further restricted to immutable imported globals.
+    /// Every instruction a constant expression may hold (WebAssembly 2.0, plus extended-const and GC).
+    /// global.get is further restricted to immutable globals it can see (ModuleValidator::checkConstant()).
     constexpr auto ConstantTable = std::to_array<ConstantRow>({
         { .opcode = Opcode::I32Const, .required = std::nullopt },
         { .opcode = Opcode::I64Const, .required = std::nullopt },
@@ -174,7 +179,163 @@ namespace
         { .opcode = Opcode::I64Add, .required = Feature::ExtendedConst },
         { .opcode = Opcode::I64Sub, .required = Feature::ExtendedConst },
         { .opcode = Opcode::I64Mul, .required = Feature::ExtendedConst },
+        { .opcode = Opcode::StructNew, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::StructNewDefault, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::ArrayNew, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::ArrayNewDefault, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::ArrayNewFixed, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::RefI31, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::AnyConvertExtern, .required = Feature::GarbageCollection },
+        { .opcode = Opcode::ExternConvertAny, .required = Feature::GarbageCollection },
     });
+
+    // --- GC instructions ----------------------------------------------------------------------
+
+    /// A reference type to heap @p kind.
+    [[nodiscard]] constexpr ValueType referenceTo(AbstractHeapType kind, binary::Nullable nullable) noexcept
+    {
+        return ValueType { .kind = ValueKind::Ref, .nullable = nullable, .heap = { .kind = kind } };
+    }
+
+    /// A GC instruction whose operand and result types are fixed, though no SignatureRow can spell them,
+    /// as they name heaps: what it pops, bottom of the stack first, and what it pushes.
+    struct FixedReferenceRow
+    {
+        Opcode opcode;                   ///< The instruction.
+        std::array<ValueType, 2> params; ///< Its operand types; the first paramCount are used.
+        uint8_t paramCount;              ///< How many operands it pops.
+        ValueType result;                ///< The type it pushes.
+
+        /// Its operand types, bottom of the stack first.
+        [[nodiscard]] constexpr std::span<ValueType const> operands() const noexcept
+        {
+            return std::span { params }.first(paramCount);
+        }
+    };
+
+    /// Every GC instruction of a fixed type (valid.ml): ref.eq compares two eqrefs; ref.i31 boxes an i32,
+    /// i31.get_s and i31.get_u unbox it; array.len reads any array's length.
+    constexpr auto FixedReferenceTable = std::to_array<FixedReferenceRow>({
+        { .opcode = Opcode::RefEq,
+          .params = { referenceTo(AbstractHeapType::Eq, binary::Nullable::Yes),
+                      referenceTo(AbstractHeapType::Eq, binary::Nullable::Yes) },
+          .paramCount = 2,
+          .result = binary::I32 },
+        { .opcode = Opcode::RefI31,
+          .params = { binary::I32, {} },
+          .paramCount = 1,
+          .result = referenceTo(AbstractHeapType::I31, binary::Nullable::No) },
+        { .opcode = Opcode::I31GetS,
+          .params = { referenceTo(AbstractHeapType::I31, binary::Nullable::Yes), {} },
+          .paramCount = 1,
+          .result = binary::I32 },
+        { .opcode = Opcode::I31GetU,
+          .params = { referenceTo(AbstractHeapType::I31, binary::Nullable::Yes), {} },
+          .paramCount = 1,
+          .result = binary::I32 },
+        { .opcode = Opcode::ArrayLen,
+          .params = { referenceTo(AbstractHeapType::Array, binary::Nullable::Yes), {} },
+          .paramCount = 1,
+          .result = binary::I32 },
+    });
+
+    /// A conversion between the any and extern hierarchies, which keeps its operand's nullability.
+    struct ConversionRow
+    {
+        Opcode opcode;         ///< The instruction.
+        AbstractHeapType from; ///< The heap of the reference it takes.
+        AbstractHeapType to;   ///< The heap of the reference it gives.
+    };
+
+    /// Every conversion (valid.ml's type_externop): any.convert_extern internalizes, extern.convert_any
+    /// externalizes.
+    constexpr auto ConversionTable = std::to_array<ConversionRow>({
+        { .opcode = Opcode::AnyConvertExtern, .from = AbstractHeapType::Extern, .to = AbstractHeapType::Any },
+        { .opcode = Opcode::ExternConvertAny, .from = AbstractHeapType::Any, .to = AbstractHeapType::Extern },
+    });
+
+    /// How a field or element read extends what it reads.
+    enum class Extension : uint8_t
+    {
+        None,     ///< Not at all: struct.get and array.get, of a value type only.
+        Signed,   ///< Sign-extends a packed value to an i32.
+        Unsigned, ///< Zero-extends a packed value to an i32.
+    };
+
+    /// A struct or array read, and what it requires of the packing of what it reads.
+    struct ReadRow
+    {
+        Opcode opcode;              ///< The instruction.
+        Extension extension;        ///< How it extends; None reads a value type, the others a packed one.
+        ValidationErrorCode misfit; ///< What reading the other kind of storage is.
+    };
+
+    /// Every struct and array read (valid.ml's StructGet and ArrayGet): one without an extension of
+    /// packed storage, or one with an extension of unpacked storage, is invalid.
+    constexpr auto ReadTable = std::to_array<ReadRow>({
+        { .opcode = Opcode::StructGet,
+          .extension = Extension::None,
+          .misfit = ValidationErrorCode::PackedField },
+        { .opcode = Opcode::StructGetS,
+          .extension = Extension::Signed,
+          .misfit = ValidationErrorCode::UnpackedField },
+        { .opcode = Opcode::StructGetU,
+          .extension = Extension::Unsigned,
+          .misfit = ValidationErrorCode::UnpackedField },
+        { .opcode = Opcode::ArrayGet,
+          .extension = Extension::None,
+          .misfit = ValidationErrorCode::PackedArray },
+        { .opcode = Opcode::ArrayGetS,
+          .extension = Extension::Signed,
+          .misfit = ValidationErrorCode::UnpackedArray },
+        { .opcode = Opcode::ArrayGetU,
+          .extension = Extension::Unsigned,
+          .misfit = ValidationErrorCode::UnpackedArray },
+    });
+
+    /// Whether every row of @p table names a GC instruction typed by code, once.
+    template <typename Row, std::size_t Count>
+    [[nodiscard]] consteval bool namesGarbageCollectionOpcodes(std::array<Row, Count> const& table) noexcept
+    {
+        for (auto const& row: table)
+        {
+            auto const info = std::ranges::find(binary::OpcodeTable, row.opcode, &binary::OpcodeInfo::opcode);
+            if (info == binary::OpcodeTable.end() || info->proposal != Feature::GarbageCollection
+                || info->signature != OpcodeSignature::Special
+                || std::ranges::count(table, row.opcode, &Row::opcode) != 1)
+                return false;
+        }
+        return true;
+    }
+
+    static_assert(namesGarbageCollectionOpcodes(FixedReferenceTable)
+                      && namesGarbageCollectionOpcodes(ConversionTable)
+                      && namesGarbageCollectionOpcodes(ReadTable),
+                  "FixedReferenceTable, ConversionTable and ReadTable each name GC instructions once");
+
+    /// Which outcome of a cast a br_on_cast or br_on_cast_fail branches on.
+    enum class CastBranchTaken : uint8_t
+    {
+        OnSuccess, ///< br_on_cast: the label gets the target type, the fallthrough the difference.
+        OnFailure, ///< br_on_cast_fail: the label gets the difference, the fallthrough the target type.
+    };
+
+    /// What a struct.new or an array.new takes its fields' or elements' values from.
+    enum class InitialValues : uint8_t
+    {
+        Operands, ///< The operand stack: struct.new, array.new.
+        Defaults, ///< Each type's default: struct.new_default, array.new_default.
+    };
+
+    /// @p source without what a failed cast to @p target rules out (valid.ml's diff_reftype): a null
+    /// passes a cast to a nullable target, so what fails it is never null; otherwise it keeps its
+    /// nullability. The heap stays @p source's.
+    [[nodiscard]] constexpr ValueType castDifference(ValueType source, ValueType const& target) noexcept
+    {
+        if (target.nullable == binary::Nullable::Yes)
+            source.nullable = binary::Nullable::No;
+        return source;
+    }
 
     // --- Lanes --------------------------------------------------------------------------------
 
@@ -320,17 +481,29 @@ namespace
         std::vector<uint32_t> canonical;         ///< The canonical id of every type (canonicalTypeIds).
         IValidationObserver* observer;           ///< Told of each type comparison, if any is watching.
 
-        /// Whether @p sub matches @p super, concrete types compared by their canonical ids.
+        /// The module's types as subtyping reads them: by canonical id, and by declared supertype.
+        [[nodiscard]] ModuleTypeContext typeContext() const noexcept
+        {
+            return ModuleTypeContext { module.types, canonical, limits.maxSubtypeDepth };
+        }
+
+        /// Whether @p sub matches @p super, concrete types compared by their canonical ids and declared
+        /// supertypes.
         [[nodiscard]] bool matches(ValueType const& sub, ValueType const& super) const noexcept
         {
             if (observer != nullptr)
                 observer->typeCompared();
-            return isSubtype(sub, super, canonical);
+            // Numbers and vectors, nearly every operand a body pops, match when their kinds are equal:
+            // decided here, so that only a reference pays for the type context and subtyping's call
+            // (isSubtype() decides the same way).
+            if (sub.kind != binary::ValueKind::Ref || super.kind != binary::ValueKind::Ref) [[likely]]
+                return sub.kind == super.kind;
+            return isSubtype(sub, super, typeContext());
         }
 
         [[nodiscard]] FuncType const& functionType(uint32_t function) const
         {
-            return module.types[functionTypes[function]];
+            return module.funcType(functionTypes[function]);
         }
 
         [[nodiscard]] std::expected<TableType const*, Fault> table(uint32_t index) const
@@ -357,19 +530,30 @@ namespace
             return checkIndex(index, module.types.size(), ValidationErrorCode::UnknownType);
         }
 
+        /// Checks that @p index names a function type: a known type, and not a struct or array type,
+        /// as every place that takes a type index without GC requires (valid.ml's func_type).
+        [[nodiscard]] Check funcType(uint32_t index) const
+        {
+            return type(index).and_then([&]() -> Check {
+                if (binary::asFuncType(module.types[index]) == nullptr)
+                    return failNaming(ValidationErrorCode::NonFunctionType, index);
+                return {};
+            });
+        }
+
         /// The function type of tag @p index: its params are the payload's types.
         [[nodiscard]] std::expected<FuncType const*, Fault> tag(uint32_t index) const
         {
             if (index >= tagTypes.size())
                 return failNaming(ValidationErrorCode::UnknownTag, index);
-            return &module.types[tagTypes[index]];
+            return &module.funcType(tagTypes[index]);
         }
 
         /// Checks a tag's type: a known function type without results.
         [[nodiscard]] Check tagType(uint32_t typeIndex) const
         {
-            return type(typeIndex).and_then([&] {
-                return check(module.types[typeIndex].results.empty(),
+            return funcType(typeIndex).and_then([&] {
+                return check(module.funcType(typeIndex).results.empty(),
                              ValidationErrorCode::NonEmptyTagResultType);
             });
         }
@@ -378,6 +562,32 @@ namespace
         [[nodiscard]] Check valueType(ValueType const& type) const
         {
             return checkTypeIndex(type, module.types.size());
+        }
+
+        /// The struct type @p index names: a known type, and a struct type (valid.ml's struct_type).
+        [[nodiscard]] std::expected<StructType const*, Fault> structType(uint32_t index) const
+        {
+            return compositeOf<StructType>(index, ValidationErrorCode::NonStructType);
+        }
+
+        /// The type of the elements of the array type @p index names: a known type, and an array type
+        /// (valid.ml's array_type).
+        [[nodiscard]] std::expected<FieldType const*, Fault> arrayElement(uint32_t index) const
+        {
+            return compositeOf<ArrayType>(index, ValidationErrorCode::NonArrayType)
+                .transform([](ArrayType const* type) { return &type->element; });
+        }
+
+        /// The composite type of kind @p Composite that @p index names, or @p mismatch naming @p index.
+        template <typename Composite>
+        [[nodiscard]] std::expected<Composite const*, Fault> compositeOf(uint32_t index,
+                                                                         ValidationErrorCode mismatch) const
+        {
+            return type(index).and_then([&]() -> std::expected<Composite const*, Fault> {
+                if (auto const* const composite = std::get_if<Composite>(&module.types[index].composite))
+                    return composite;
+                return failNaming(mismatch, index);
+            });
         }
 
         /// The type ref.func @p function pushes: a non-null reference to its function type.
@@ -851,8 +1061,8 @@ namespace
                     });
                 case binary::BlockType::Kind::TypeIndex: break; // checked below the switch
             }
-            return _context.type(instruction.a).transform([&] {
-                auto const& type = _context.module.types[instruction.a];
+            return _context.funcType(instruction.a).transform([&] {
+                auto const& type = _context.module.funcType(instruction.a);
                 return BlockSignature { .params = type.params, .results = type.results };
             });
         }
@@ -1089,15 +1299,16 @@ namespace
                 case Opcode::CallIndirect:
                     return indirectTable(instruction).and_then([&](TableType const* table) {
                         return pop(addressOf(table)).and_then([&](Operand const&) {
-                            return call(_context.module.types[instruction.a]);
+                            return call(_context.module.funcType(instruction.a));
                         });
                     });
 
                 case Opcode::CallRef:
-                    return _context.type(instruction.a)
+                    return _context.funcType(instruction.a)
                         .and_then(
                             [&] { return pop(binary::concreteRef(instruction.a, binary::Nullable::Yes)); })
-                        .and_then([&](Operand const&) { return call(_context.module.types[instruction.a]); });
+                        .and_then(
+                            [&](Operand const&) { return call(_context.module.funcType(instruction.a)); });
 
                 // The tail forms, as valid.ml: what a call checks of its immediates, then the callee's
                 // results against the function's, then the call's operands popped, and the stack
@@ -1108,12 +1319,12 @@ namespace
                     });
                 case Opcode::ReturnCallIndirect:
                     return indirectTable(instruction).and_then([&](TableType const* table) {
-                        return tailCall(body, _context.module.types[instruction.a], addressOf(table));
+                        return tailCall(body, _context.module.funcType(instruction.a), addressOf(table));
                     });
                 case Opcode::ReturnCallRef:
-                    return _context.type(instruction.a).and_then([&] {
+                    return _context.funcType(instruction.a).and_then([&] {
                         return tailCall(body,
-                                        _context.module.types[instruction.a],
+                                        _context.module.funcType(instruction.a),
                                         binary::concreteRef(instruction.a, binary::Nullable::Yes));
                     });
 
@@ -1258,14 +1469,342 @@ namespace
                         })
                         .transform([&] { push(_context.functionReference(instruction.a)); });
 
-                default: break; // uncovered(special-default)
+                default: break;
             }
+            // The GC instructions are typed apart (aggregate()), out of line, so that this switch stays the
+            // size it is without them and its hot cases inline as they would: a module without GC never
+            // reaches them.
+            if (binary::opcodeInfo(instruction.opcode).proposal == Feature::GarbageCollection)
+                return aggregate(instruction);
             // uncovered-begin(special-default)
-            // Every Special opcode has a case above, a row in MemoryAccessTable, or atomic operands
-            // (atomicMemoryOperandsOf: AtomicAccessTable or AtomicSynchronizationTable).
+            // Every Special opcode has a case above or in aggregate(), a row in MemoryAccessTable, or atomic
+            // operands (atomicMemoryOperandsOf: AtomicAccessTable or AtomicSynchronizationTable).
             core::todo(binary::opcodeInfo(instruction.opcode).text);
         }
         // uncovered-end(special-default)
+
+        /// Types a GC instruction of the Special signature (special()'s, apart): out of line, and laid out
+        /// apart from the hot code, which a module without GC never leaves for it.
+        /// @param instruction A GC instruction.
+        /// @return Whether it is well typed here.
+        [[nodiscard]] ISOLINE_COLD Check aggregate(Instruction const& instruction)
+        {
+            switch (instruction.opcode)
+            {
+                case Opcode::RefEq:
+                case Opcode::RefI31:
+                case Opcode::I31GetS:
+                case Opcode::I31GetU:
+                case Opcode::ArrayLen: return fixedReference(instruction.opcode);
+                case Opcode::AnyConvertExtern:
+                case Opcode::ExternConvertAny: return conversion(instruction.opcode);
+                case Opcode::RefTest:
+                case Opcode::RefTestNull:
+                    return castOperand(instruction.type).transform([this] { push(binary::I32); });
+                case Opcode::RefCast:
+                case Opcode::RefCastNull:
+                    return castOperand(instruction.type).transform([&] { push(instruction.type); });
+                case Opcode::BrOnCast: return brOnCast(instruction, CastBranchTaken::OnSuccess);
+                case Opcode::BrOnCastFail: return brOnCast(instruction, CastBranchTaken::OnFailure);
+
+                case Opcode::StructNew: return structNew(instruction.a, InitialValues::Operands);
+                case Opcode::StructNewDefault: return structNew(instruction.a, InitialValues::Defaults);
+                case Opcode::StructGet:
+                case Opcode::StructGetS:
+                case Opcode::StructGetU:
+                    return structField(instruction).and_then([&](FieldType const* field) {
+                        return checkRead(instruction.opcode, *field).and_then([&] {
+                            return pushAfter(pop(objectReference(instruction.a)),
+                                             binary::unpackedType(field->storage));
+                        });
+                    });
+                case Opcode::StructSet:
+                    return structField(instruction).and_then([&](FieldType const* field) {
+                        return check(field->mutability == Mutability::Var,
+                                     ValidationErrorCode::ImmutableField)
+                            .and_then([&] {
+                                return popOperands(
+                                    { objectReference(instruction.a), binary::unpackedType(field->storage) });
+                            });
+                    });
+
+                case Opcode::ArrayNew: return arrayNew(instruction.a, InitialValues::Operands);
+                case Opcode::ArrayNewDefault: return arrayNew(instruction.a, InitialValues::Defaults);
+                case Opcode::ArrayNewFixed:
+                    return _context.arrayElement(instruction.a).and_then([&](FieldType const* element) {
+                        return popRepeated(binary::unpackedType(element->storage), instruction.b)
+                            .transform([&] { push(newObjectReference(instruction.a)); });
+                    });
+                case Opcode::ArrayNewData:
+                    return arrayFromData(instruction).and_then([&](FieldType const*) {
+                        return popOperands({ binary::I32, binary::I32 }).transform([&] {
+                            push(newObjectReference(instruction.a));
+                        });
+                    });
+                case Opcode::ArrayNewElem:
+                    return arrayFromElements(instruction).and_then([&](FieldType const*) {
+                        return popOperands({ binary::I32, binary::I32 }).transform([&] {
+                            push(newObjectReference(instruction.a));
+                        });
+                    });
+                case Opcode::ArrayGet:
+                case Opcode::ArrayGetS:
+                case Opcode::ArrayGetU:
+                    return _context.arrayElement(instruction.a).and_then([&](FieldType const* element) {
+                        return checkRead(instruction.opcode, *element).and_then([&] {
+                            return popOperands({ objectReference(instruction.a), binary::I32 })
+                                .transform([&] { push(binary::unpackedType(element->storage)); });
+                        });
+                    });
+                case Opcode::ArraySet:
+                    return mutableArray(instruction.a).and_then([&](FieldType const* element) {
+                        return popOperands({ objectReference(instruction.a),
+                                             binary::I32,
+                                             binary::unpackedType(element->storage) });
+                    });
+                case Opcode::ArrayFill:
+                    return mutableArray(instruction.a).and_then([&](FieldType const* element) {
+                        return popOperands({ objectReference(instruction.a),
+                                             binary::I32,
+                                             binary::unpackedType(element->storage),
+                                             binary::I32 });
+                    });
+                case Opcode::ArrayCopy: return arrayCopy(instruction);
+                case Opcode::ArrayInitData:
+                case Opcode::ArrayInitElem: {
+                    // The destination's mutability first, then the segment, as valid.ml checks them.
+                    auto const segment = [&] {
+                        return instruction.opcode == Opcode::ArrayInitData ? arrayFromData(instruction)
+                                                                           : arrayFromElements(instruction);
+                    };
+                    return mutableArray(instruction.a)
+                        .and_then([&](FieldType const*) { return segment(); })
+                        .and_then([&](FieldType const*) {
+                            return popOperands(
+                                { objectReference(instruction.a), binary::I32, binary::I32, binary::I32 });
+                        });
+                }
+
+                default: break; // uncovered(aggregate-default)
+            }
+            // uncovered-begin(aggregate-default)
+            // Every GC instruction special() hands here has a case above.
+            core::todo(binary::opcodeInfo(instruction.opcode).text);
+        }
+        // uncovered-end(aggregate-default)
+
+        // --- GC ---
+
+        /// A nullable reference to the type @p typeIndex names: what a GC instruction takes its object as.
+        [[nodiscard]] static ValueType objectReference(uint32_t typeIndex) noexcept
+        {
+            return binary::concreteRef(typeIndex, binary::Nullable::Yes);
+        }
+
+        /// A non-null reference to the type @p typeIndex names: what a struct.new or array.new pushes.
+        [[nodiscard]] static ValueType newObjectReference(uint32_t typeIndex) noexcept
+        {
+            return binary::concreteRef(typeIndex, binary::Nullable::No);
+        }
+
+        /// Types @p opcode by its FixedReferenceTable row.
+        [[nodiscard]] Check fixedReference(Opcode opcode)
+        {
+            auto const row = std::ranges::find(FixedReferenceTable, opcode, &FixedReferenceRow::opcode);
+            return popAll(row->operands()).transform([&] { push(row->result); });
+        }
+
+        /// Types @p opcode by its ConversionTable row: the operand's nullability, looked at before the pop
+        /// as valid.ml's peek_ref does, is the result's.
+        [[nodiscard]] Check conversion(Opcode opcode)
+        {
+            auto const row = std::ranges::find(ConversionTable, opcode, &ConversionRow::opcode);
+            return peekReference().and_then([&](ValueType const& reference) {
+                return pushAfter(pop(referenceTo(row->from, reference.nullable)),
+                                 referenceTo(row->to, reference.nullable));
+            });
+        }
+
+        /// Checks that @p field, which @p opcode reads, is stored as its ReadTable row requires: packed for
+        /// an extending read, unpacked for any other.
+        [[nodiscard]] static Check checkRead(Opcode opcode, FieldType const& field)
+        {
+            auto const row = std::ranges::find(ReadTable, opcode, &ReadRow::opcode);
+            auto const packed = field.storage.packed != binary::PackedType::None;
+            return check(packed == (row->extension != Extension::None), row->misfit);
+        }
+
+        /// Pops what ref.test and ref.cast of @p target take: a reference of the hierarchy @p target belongs
+        /// to, admitting null (valid.ml's top_of_heaptype), once @p target names only known types.
+        [[nodiscard]] Check castOperand(ValueType const& target)
+        {
+            return _context.valueType(target).and_then([&] {
+                auto const top = topOf(target.heap, _context.typeContext());
+                return pop(referenceTo(top, binary::Nullable::Yes)).transform([](Operand const&) {});
+            });
+        }
+
+        /// Types br_on_cast and br_on_cast_fail, as valid.ml: both types known, the target a subtype of
+        /// the source, and a label whose last type takes what the branch carries (@p taken decides: the
+        /// target, or the source without it, castDifference()); then the source and the label's other
+        /// types are popped, those passed through, and the fallthrough's type pushed.
+        [[nodiscard]] Check brOnCast(Instruction const& instruction, CastBranchTaken taken)
+        {
+            auto const source = instruction.castSource();
+            auto const target = instruction.type;
+            return _context.valueType(source)
+                .and_then([&] { return _context.valueType(target); })
+                .and_then([&] {
+                    return check(_context.matches(target, source), ValidationErrorCode::TypeMismatch);
+                })
+                .and_then([&] { return label(instruction.a); })
+                .and_then([&](Frame const* frame) -> Check {
+                    auto const difference = castDifference(source, target);
+                    auto const branching = taken == CastBranchTaken::OnSuccess ? target : difference;
+                    auto const fallingThrough = taken == CastBranchTaken::OnSuccess ? difference : target;
+                    auto const types = frame->labelTypes();
+                    if (types.empty() || !_context.matches(branching, types.back()))
+                        return fail(ValidationErrorCode::TypeMismatch);
+                    return pop(source)
+                        .and_then([&](Operand const&) { return passThrough(types.first(types.size() - 1)); })
+                        .transform([&] { push(fallingThrough); });
+                });
+        }
+
+        /// The field struct.get or struct.set @p instruction names: a's struct type's field b.
+        [[nodiscard]] std::expected<FieldType const*, Fault> structField(Instruction const& instruction) const
+        {
+            return _context.structType(instruction.a)
+                .and_then([&](StructType const* type) -> std::expected<FieldType const*, Fault> {
+                    if (instruction.b >= type->fields.size())
+                        return failNaming(ValidationErrorCode::UnknownField, instruction.b);
+                    return &type->fields[instruction.b];
+                });
+        }
+
+        /// Types struct.new and struct.new_default of type @p typeIndex: its fields' values popped, last
+        /// field on top, or every field defaultable.
+        [[nodiscard]] Check structNew(uint32_t typeIndex, InitialValues values)
+        {
+            return _context.structType(typeIndex).and_then([&](StructType const* type) -> Check {
+                if (values == InitialValues::Defaults)
+                {
+                    if (!std::ranges::all_of(type->fields, [](FieldType const& field) {
+                            return binary::isDefaultable(binary::unpackedType(field.storage));
+                        }))
+                        return fail(ValidationErrorCode::NonDefaultableField);
+                }
+                else
+                {
+                    for (auto const& field: type->fields | std::views::reverse)
+                        if (auto const popped = pop(binary::unpackedType(field.storage)); !popped)
+                            return fail(popped.error());
+                }
+                push(newObjectReference(typeIndex));
+                return {};
+            });
+        }
+
+        /// Types array.new and array.new_default of type @p typeIndex: the length, beneath it the elements'
+        /// value unless the element type's default is taken, which it must have.
+        [[nodiscard]] Check arrayNew(uint32_t typeIndex, InitialValues values)
+        {
+            return _context.arrayElement(typeIndex).and_then([&](FieldType const* element) -> Check {
+                auto const type = binary::unpackedType(element->storage);
+                if (values == InitialValues::Defaults)
+                {
+                    if (!binary::isDefaultable(type))
+                        return fail(ValidationErrorCode::NonDefaultableArray);
+                    return pushAfter(pop(binary::I32), newObjectReference(typeIndex));
+                }
+                return popOperands({ type, binary::I32 }).transform([&] {
+                    push(newObjectReference(typeIndex));
+                });
+            });
+        }
+
+        /// The element type of the array type @p typeIndex names, which must be mutable: array.set,
+        /// array.fill and the array.init forms write it.
+        [[nodiscard]] std::expected<FieldType const*, Fault> mutableArray(uint32_t typeIndex) const
+        {
+            return _context.arrayElement(typeIndex).and_then(
+                [](FieldType const* element) -> std::expected<FieldType const*, Fault> {
+                    if (element->mutability != Mutability::Var)
+                        return fail(ValidationErrorCode::ImmutableArray);
+                    return element;
+                });
+        }
+
+        /// The element type of the array @p instruction makes or fills from data segment b: a's array type,
+        /// a known segment, and elements that bytes can make: numbers or vectors, packed ones included.
+        [[nodiscard]] std::expected<FieldType const*, Fault> arrayFromData(
+            Instruction const& instruction) const
+        {
+            return _context.arrayElement(instruction.a)
+                .and_then([&](FieldType const* element) -> std::expected<FieldType const*, Fault> {
+                    if (auto const known = data(instruction.b); !known)
+                        return fail(known.error());
+                    if (binary::unpackedType(element->storage).kind == ValueKind::Ref)
+                        return fail(ValidationErrorCode::NonNumericArray);
+                    return element;
+                });
+        }
+
+        /// The element type of the array @p instruction makes or fills from element segment b: a's array
+        /// type, a known segment, and a segment type that matches the elements'.
+        [[nodiscard]] std::expected<FieldType const*, Fault> arrayFromElements(
+            Instruction const& instruction) const
+        {
+            return _context.arrayElement(instruction.a)
+                .and_then([&](FieldType const* element) -> std::expected<FieldType const*, Fault> {
+                    if (auto const known = elem(instruction.b); !known)
+                        return fail(known.error());
+                    if (!_context.matches(_context.module.elements[instruction.b].type,
+                                          binary::unpackedType(element->storage)))
+                        return fail(ValidationErrorCode::TypeMismatch);
+                    return element;
+                });
+        }
+
+        /// Types array.copy: a's array type the destination, mutable; b's the source, whose elements are
+        /// stored as a subtype of the destination's (isStorageSubtype()).
+        [[nodiscard]] Check arrayCopy(Instruction const& instruction)
+        {
+            return _context.arrayElement(instruction.a).and_then([&](FieldType const* destination) {
+                return _context.arrayElement(instruction.b).and_then([&](FieldType const* source) {
+                    return check(destination->mutability == Mutability::Var,
+                                 ValidationErrorCode::ImmutableArray)
+                        .and_then([&] {
+                            return check(isStorageSubtype(
+                                             source->storage, destination->storage, _context.typeContext()),
+                                         ValidationErrorCode::ArrayTypesDoNotMatch);
+                        })
+                        .and_then([&] {
+                            return popOperands({ objectReference(instruction.a),
+                                                 binary::I32,
+                                                 objectReference(instruction.b),
+                                                 binary::I32,
+                                                 binary::I32 });
+                        });
+                });
+            });
+        }
+
+        /// Pops @p count operands of @p type, as array.new_fixed does, however many it names: below an
+        /// unreachable frame's floor the polymorphic stack supplies the rest without a pop each, so a count
+        /// of 2^32 - 1 costs what the stack holds, not the count.
+        [[nodiscard]] Check popRepeated(ValueType const& type, uint32_t count)
+        {
+            auto const& frame = _frames.back();
+            auto const present = std::min<std::size_t>(count, _operands.size() - frame.height);
+            if (present < count && frame.reachability == Reachability::Reachable)
+                return fail(ValidationErrorCode::TypeMismatch);
+            for (auto const& operand: std::span { _operands }.last(present))
+                if (operand && !_context.matches(*operand, type))
+                    return fail(ValidationErrorCode::TypeMismatch);
+            shrinkTo(_operands.size() - present);
+            return {};
+        }
 
         [[nodiscard]] Check call(FuncType const& type)
         {
@@ -1279,7 +1818,7 @@ namespace
         {
             return _context.table(instruction.b)
                 .and_then([&](TableType const* table) -> std::expected<TableType const*, Fault> {
-                    return _context.type(instruction.a)
+                    return _context.funcType(instruction.a)
                         .and_then([this, table] {
                             return check(_context.matches(table->element, binary::FuncRef),
                                          ValidationErrorCode::TypeMismatch);
@@ -1433,6 +1972,13 @@ namespace
 
     // --- The module ---------------------------------------------------------------------------
 
+    /// The globals a constant expression sees, a prefix of the module's, imports first.
+    struct VisibleGlobals
+    {
+        std::size_t count;                 ///< How many it sees.
+        std::size_t withGarbageCollection; ///< How many it would see with GC enabled.
+    };
+
     /// Validates one module: builds its context, then checks it in the interpreter's order.
     class ModuleValidator
     {
@@ -1487,24 +2033,69 @@ namespace
       private:
         [[nodiscard]] Module const& module() const noexcept { return _context.module; }
 
-        /// Checks that each type names only the types before it, as a type section without rec
-        /// groups must, then finds every type's canonical id.
+        /// Checks that each type names only the types it may see, finds every type's canonical id, then
+        /// checks each declared sub type against its supertype (checkSubtypeDeclaration()).
+        ///
+        /// A type's composite type may name every type of its own recursion group, itself and those after
+        /// it included, and every type before the group. A sub type lists one supertype, a type before it:
+        /// a second is MultipleSupertypes, one past its group UnknownType, and itself or a later type of
+        /// its group ForwardSupertype, as valid.ml checks them. Every index is checked before any sub type
+        /// is, so a declaration's field comparisons only meet types that exist, and canonical ids.
+        ///
+        /// Precondition (checked): the module's recursion groups partition its types, as the decoder
+        /// and the text reader make them.
         [[nodiscard]] std::expected<void, ValidationError> checkTypeSection()
         {
-            for (auto const [index, type]: core::views::enumerate(module().types))
+            Require(binary::partitionsTypes(module().recursionGroups, module().types.size()));
+            for (auto const& group: module().recursionGroups)
             {
-                auto const before = [index](std::span<ValueType const> types) -> Check {
-                    for (auto const& valueType: types)
-                        if (auto const result = checkTypeIndex(valueType, index); !result)
-                            return result;
-                    return {};
-                };
-                if (auto const result = before(type.params).and_then([&] { return before(type.results); });
-                    !result)
-                    return moduleError(result.error());
+                // Without GC a type names only the types before it, as a self-reference has no meaning.
+                auto const visible = _context.features.has(Feature::GarbageCollection)
+                                         ? std::size_t { group.first } + group.count
+                                         : std::size_t { group.first };
+                for (auto const index: std::views::iota(group.first, group.first + group.count))
+                    if (auto const named = checkNamedTypes(index, visible); !named)
+                        return moduleError(named.error());
             }
-            _context.canonical = binary::canonicalTypeIds(module().types);
+            _context.canonical = binary::canonicalTypeIds(module().types, module().recursionGroups);
+            auto const types = _context.typeContext();
+            auto const indices =
+                std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module().types.size()));
+            // Every depth first: a comparison walks a chain at most maxSubtypeDepth steps, so a too-deep
+            // chain a declaration's fields name would otherwise read as a mismatch, not as the limit it
+            // exceeds.
+            for (auto const index: indices)
+                if (auto const depth = checkSubtypeDepth(index, types); !depth)
+                    return std::unexpected { depth.error() };
+            for (auto const index: indices)
+                if (auto const declared = checkSubtypeDeclaration(index, types); !declared)
+                    return std::unexpected { declared.error() };
             return {};
+        }
+
+        /// Checks the type indices type @p index names: its supertypes (one, before it) and its composite
+        /// type's (below @p visible).
+        [[nodiscard]] Check checkNamedTypes(uint32_t index, std::size_t visible) const
+        {
+            auto const& type = module().types[index];
+            if (!type.furtherSupertypes.empty())
+                return fail(ValidationErrorCode::MultipleSupertypes);
+            if (type.supertype)
+            {
+                auto const supertype = *type.supertype;
+                if (auto const known = checkIndex(supertype, visible, ValidationErrorCode::UnknownType);
+                    !known)
+                    return known;
+                if (supertype >= index)
+                    return failNaming(ValidationErrorCode::ForwardSupertype, supertype);
+            }
+            // The first index it names that it may not see, whatever kind of type it is.
+            auto result = Check {};
+            binary::forEachCompositeTypeIndex(type, [&](uint32_t named) {
+                if (result)
+                    result = checkIndex(named, visible, ValidationErrorCode::UnknownType);
+            });
+            return result;
         }
 
         [[nodiscard]] std::expected<void, ValidationError> checkImports()
@@ -1515,7 +2106,7 @@ namespace
                 switch (import.kind)
                 {
                     case ExternKind::Func:
-                        result = _context.type(import.typeIndex);
+                        result = _context.funcType(import.typeIndex);
                         _context.functionTypes.push_back(import.typeIndex);
                         break;
                     case ExternKind::Table:
@@ -1560,7 +2151,7 @@ namespace
         {
             for (auto const typeIndex: module().functions)
             {
-                if (auto const result = _context.type(typeIndex); !result)
+                if (auto const result = _context.funcType(typeIndex); !result)
                     return moduleError(result.error());
                 _context.functionTypes.push_back(typeIndex);
             }
@@ -1578,16 +2169,31 @@ namespace
             // Before multi-value, a function returns at most one value; with it the types are not scanned.
             if (_context.features.has(Feature::MultiValue))
                 return {};
-            if (std::ranges::all_of(module().types,
-                                    [](FuncType const& type) { return type.results.size() <= 1; }))
+            if (std::ranges::all_of(module().types, [](binary::SubType const& type) {
+                    auto const* const function = binary::asFuncType(type);
+                    return function == nullptr || function->results.size() <= 1;
+                }))
                 return {};
             return moduleError(
                 failDisabled(ValidationErrorCode::InvalidResultArity, Feature::MultiValue).error());
         }
 
+        /// How many globals, imports first, a constant expression sees that GC would let see
+        /// @p withGarbageCollection: as many with GC, the imported ones without it.
+        [[nodiscard]] VisibleGlobals visibleGlobals(std::size_t withGarbageCollection) const noexcept
+        {
+            auto const count = _context.features.has(Feature::GarbageCollection)
+                                   ? withGarbageCollection
+                                   : _context.importedGlobalCount;
+            return VisibleGlobals { .count = count, .withGarbageCollection = withGarbageCollection };
+        }
+
         /// Types a constant expression of type @p type: constness first, as the interpreter checks
-        /// it, then the stack algorithm over the globals constant expressions see, the imported ones.
-        [[nodiscard]] Check checkConstant(ConstExpr const& expression, ValueType const& type)
+        /// it, then the stack algorithm over the globals it sees (@p visible): global.get names one of
+        /// them, immutable. One GC would let it see is unknown, GC named as the proposal that admits it.
+        [[nodiscard]] Check checkConstant(ConstExpr const& expression,
+                                          ValueType const& type,
+                                          VisibleGlobals const& visible)
         {
             for (auto const& instruction: expression)
             {
@@ -1598,8 +2204,18 @@ namespace
                     return failDisabled(ValidationErrorCode::ConstantExpressionRequired, *row->required);
                 if (instruction.opcode != Opcode::GlobalGet)
                     continue;
-                if (instruction.a >= _context.importedGlobalCount)
-                    return failNaming(ValidationErrorCode::UnknownGlobal, instruction.a);
+                if (instruction.a >= visible.count)
+                {
+                    // GC is the fix only for a global it would let the expression read: one it sees,
+                    // immutable.
+                    auto const admitted = instruction.a < visible.withGarbageCollection
+                                          && _context.globals[instruction.a].mutability == Mutability::Const;
+                    return fail(Fault { .code = ValidationErrorCode::UnknownGlobal,
+                                        .subject = instruction.a,
+                                        .mismatch = std::nullopt,
+                                        .disabled = admitted ? std::optional { Feature::GarbageCollection }
+                                                             : std::nullopt });
+                }
                 if (_context.globals[instruction.a].mutability != Mutability::Const)
                     return fail(ValidationErrorCode::ConstantExpressionRequired);
             }
@@ -1609,18 +2225,29 @@ namespace
                 .params = {},
                 .localRuns = {},
                 .results = std::span { &type, 1 },
-                .globals = std::span { _context.globals }.first(_context.importedGlobalCount),
+                .globals = std::span { _context.globals }.first(visible.count),
             };
             return _bodies.validate(body)
                 .transform([](FrameShape const&) {})
                 .transform_error([](BodyError const& error) { return error.fault; });
         }
 
+        /// The globals a segment's constant expressions see, checked after every global (valid.ml's
+        /// check_module): all of them with GC.
+        [[nodiscard]] VisibleGlobals everyGlobal() const noexcept
+        {
+            return visibleGlobals(_context.globals.size());
+        }
+
+        /// Checks the defined globals in order: with GC each initializer sees the imported globals and
+        /// the defined ones before it (valid.ml's check_global), without it the imported ones only.
         [[nodiscard]] std::expected<void, ValidationError> checkGlobals()
         {
-            for (auto const& global: module().globals)
+            for (auto const [index, global]: core::views::enumerate(module().globals))
                 if (auto const result = _context.valueType(global.type.type).and_then([&] {
-                        return checkConstant(global.init, global.type.type);
+                        return checkConstant(global.init,
+                                             global.type.type,
+                                             visibleGlobals(_context.importedGlobalCount + index));
                     });
                     !result)
                     return moduleError(result.error());
@@ -1628,14 +2255,15 @@ namespace
         }
 
         /// Checks a defined table: its type, and that its slots start with a value of its element
-        /// type: its initializer's, or the null, which a non-null element type has none of.
+        /// type: its initializer's, or the null, which a non-null element type has none of. Tables come
+        /// before the globals (valid.ml's check_module), so an initializer sees the imported globals only.
         [[nodiscard]] Check checkDefinedTable(binary::Table const& table)
         {
             auto const& element = table.type.element;
             return _context.valueType(element).and_then([&] { return checkTable(table.type); }).and_then([&] {
                 if (table.init.empty())
                     return check(binary::isDefaultable(element), ValidationErrorCode::TypeMismatch);
-                return checkConstant(table.init, element);
+                return checkConstant(table.init, element, visibleGlobals(_context.importedGlobalCount));
             });
         }
 
@@ -1668,13 +2296,14 @@ namespace
             else
             {
                 for (auto const& item: std::get<std::vector<ConstExpr>>(segment.items))
-                    if (auto const result = checkConstant(item, segment.type); !result)
+                    if (auto const result = checkConstant(item, segment.type, everyGlobal()); !result)
                         return result;
             }
             if (segment.mode != SegmentMode::Active)
                 return {};
             return _context.table(segment.table).and_then([&](TableType const* table) {
-                return checkConstant(segment.offset, binary::addressValueType(table->limits.addressType))
+                return checkConstant(
+                           segment.offset, binary::addressValueType(table->limits.addressType), everyGlobal())
                     .and_then([&] {
                         return check(_context.matches(segment.type, table->element),
                                      ValidationErrorCode::TypeMismatch);
@@ -1697,8 +2326,8 @@ namespace
                 if (segment.mode != SegmentMode::Active)
                     continue;
                 auto const result = _context.memory(segment.memory).and_then([&](MemoryType const* memory) {
-                    return checkConstant(segment.offset,
-                                         binary::addressValueType(memory->limits.addressType));
+                    return checkConstant(
+                        segment.offset, binary::addressValueType(memory->limits.addressType), everyGlobal());
                 });
                 if (!result)
                     return moduleError(result.error());

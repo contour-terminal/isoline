@@ -20,12 +20,14 @@ isoline_apply_target_policy(isoline_recipe_fixture)
 
 # The row. The library's HEADER_SET is the module's surface; IMPORTS re-exports module isoline, and links
 # its module target PUBLIC, so an importer of isoline.recipe_fixture names isoline::api's types too.
+# --8<-- [start:row]
 isoline_add_module(
-    NAME isoline.recipe_fixture
-    LIBRARY isoline_recipe_fixture
+    NAME isoline.recipe_fixture       # what consumers import
+    LIBRARY isoline_recipe_fixture    # its HEADER_SET is the surface
     SOURCE isoline.recipe_fixture.cppm
     NAMESPACES isoline::recipe_fixture
     IMPORTS isoline)
+# --8<-- [end:row]
 
 # The consumer: imports isoline.recipe_fixture, and nothing else of Isoline.
 add_executable(isoline_recipe_module_test RecipeConsumer_test.cpp)

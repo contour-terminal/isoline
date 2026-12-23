@@ -28,7 +28,9 @@ inline constexpr auto NoHandler = std::numeric_limits<uint32_t>::max();
 /// What a call site is to the unwinder.
 enum class SiteKind : uint8_t
 {
-    Call,      ///< A call of a Wasm function, an import or a host function: its frame is a Wasm frame.
+    /// A call of a Wasm function, an import or a host function, or a wait's stub call: its frame is a Wasm
+    /// frame.
+    Call,
     Throw,     ///< A throw or throw_ref's stub call: the frame the exception starts unwinding from.
     Discarded, ///< A host tail call's out-of-line call (P5b D7): a native frame only, no Wasm frame of its
                ///< own.
@@ -133,15 +135,18 @@ struct CatchRecord
     [[nodiscard]] bool operator==(CatchRecord const&) const = default;
 };
 
-/// The exception roots of one site (CompiledCode::stackMaps, sorted by codeOffset, unique): the root cells of
-/// every exnref in the reference's root set there, dead ones included, as frame-pointer-relative spill slots,
-/// each holding a one-word RefWord; and how many items of the root set hold no exnref.
+/// The roots of one site (CompiledCode::stackMaps, sorted by codeOffset, unique): the root cells of every
+/// traced reference in the reference's root set there (an exnref; and, in a compile with garbage collection,
+/// an object or an externref, P20 Decision D6), dead ones included unless the root policy is Live, as
+/// frame-pointer-relative spill slots, each holding a one-word RefWord; and how many items of the root set it
+/// does not read. A slot may be listed twice, for two items one cell backs: each is a logical root, and the
+/// cell is forwarded once (D18).
 struct StackMapEntry
 {
     uint32_t codeOffset = 0;  ///< The offset into CompiledCode::code of its site's return address.
     uint32_t firstSlot = 0;   ///< Its first slot, as an index into CompiledCode::stackMapSlots.
     uint32_t slotCount = 0;   ///< How many slots it has.
-    uint32_t opaqueCount = 0; ///< The items of the root set it does not read: those that hold no exnref.
+    uint32_t opaqueCount = 0; ///< The items of the root set it does not read: untraced or, under Live, dead.
 
     /// Whether both are the same entry.
     [[nodiscard]] bool operator==(StackMapEntry const&) const = default;

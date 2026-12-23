@@ -1,16 +1,46 @@
-# The command-line tool: `aot` and `run`
+# The command-line tool
 
-`isoline` is a thin client of the library; the README has a tour of every verb, this page is the reference
-for the two that use the compiled engine and its [cache](cache.md): `aot` compiles a module to an object, and
-`run` runs a module or an object, keeping what it compiles.
+`isoline` is a thin client of the library. This page is the reference of its verbs: `compile` and `disassemble`
+convert between WebAssembly text and binary, `aot` compiles a module to an object, and `run` runs a module or an
+object. `aot` and `run` use the compiled engine, and `run` keeps what it compiles in the [cache](cache.md). The
+build makes the tool at `out/<preset>/src/isoline/cli/isoline`.
 
+<!-- command: examples/website/commands/cli.sh#verbs -->
 ```sh
+isoline compile app.wat -o app.wasm       # text to a binary
+isoline disassemble app.wasm -o app.wat   # a binary to text
 isoline aot app.wasm -o app.isoline       # compile once, to an object sealed under the per-user key
 isoline run app.isoline                   # load that code: no compile; runs _start
 isoline run app.wasm                      # compile and cache the first time, load from the cache after
 isoline run app.wasm --invoke add 2 3     # call an export with arguments, print its results
 isoline run app.wasm --no-cache           # neither read nor write the cache
 ```
+
+## Every verb
+
+The verbs, and the options each takes, as the tool's own rows (`cli::Verbs`) say; `isoline help` prints the same:
+
+<!-- cli-verbs:begin -->
+| Verb | What it does | Options |
+| --- | --- | --- |
+| `compile` | Compiles a text module (.wat) to a binary (.wasm). | `--output`, `--features` |
+| `disassemble` | Writes a binary (.wasm) as text (.wat). | `--output`, `--features` |
+| `run` | Runs a module (.wasm, .wat) or an object (.isoline): calls its _start, or the export --invoke names; or runs a wasi:cli/command component with the grants given. | `--engine`, `--bounds`, `--mode`, `--cpu-features`, `--features`, `--invoke`, `--no-cache`, `--cache-dir`, `--cache-max-bytes`, `--dir`, `--read-only-dir`, `--env`, `--cwd`, `--wasi-call-log`, `--prepare-only`, `--allow-connect`, `--allow-bind`, `--allow-listen`, `--allow-lookup`, `--inherit-network`, `--tls-trust` |
+| `aot` | Compiles a core module (.wasm) to an object (.isoline) that run loads without compiling. | `--output`, `--engine`, `--bounds`, `--mode`, `--cpu-features`, `--features` |
+| `serve` | Serves a wasi:http/service component over HTTP, a store per request, until interrupted. | `--engine`, `--bounds`, `--mode`, `--cpu-features`, `--features`, `--dir`, `--read-only-dir`, `--env`, `--cwd`, `--wasi-call-log`, `--allow-connect`, `--allow-bind`, `--allow-listen`, `--allow-lookup`, `--inherit-network`, `--tls-trust`, `--listen`, `--max-connections`, `--drain-timeout`, `--max-concurrent-requests`, `--max-queued-requests`, `--request-timeout`, `--post-response-grace`, `--memory-budget` |
+<!-- cli-verbs:end -->
+
+## `compile` and `disassemble`
+
+`compile` decodes and validates what it compiles; `disassemble` writes any module that decodes, valid or not.
+Both take components too: `compile` reads component text and validates the component under the WASI 0.3 features,
+and `disassemble` writes a component's text, its core modules nested.
+
+The inputs are bounded by the text format's published limits (`text::TextLimits`, see
+[docs/conformance.md](conformance.md#text-format-limits)): `compile` reads at most 1 GiB of text, nested at most
+10 000 lists deep, and refuses a module whose binary would pass 64 MiB; `disassemble` reads at most 64 MiB of
+binary and writes at most 1 GiB of text, so that what it writes reads back. Past a limit the run is refused,
+having held about the limit, never the whole input.
 
 ## `aot <input> -o <output> [options]`
 
@@ -34,10 +64,22 @@ created on first use, only once a module has compiled.
 ## `run <input> [options] [-- arguments]`
 
 Runs a module (`.wasm` or `.wat`) or an object (`.isoline`), calling `_start` (taking and returning nothing)
-unless `--invoke <export>` names another; the arguments after the export are its parameters, written as the
-text format writes constants. The options `--engine`, `--bounds`, `--mode`, `--cpu-features` and `--features`
-are `aot`'s, with `--engine`'s default the compiled engine where the host has a code generator and the
-interpreter elsewhere.
+unless `--invoke <export>` names another. The options `--engine`, `--bounds`, `--mode`, `--cpu-features` and
+`--features` are `aot`'s, with `--engine`'s default the compiled engine where the host has a code generator and
+the interpreter elsewhere. `reference` is the specification's semantics, and the slowest.
+
+The arguments after the export's name are its parameters, written as the text format writes constants: integers
+in decimal or `0x` hexadecimal, signed or unsigned within their type's range (`-1` and `4294967295` are the same
+i32), floats in decimal or hexadecimal, `inf`, `nan` and `nan:0x…`; a `v128` or reference parameter cannot be
+given. An argument that starts with `-` follows a `--`: `isoline run app.wasm --invoke f -- -1`. The results
+print one per line: integers in signed decimal, floats in the shortest decimal that reads back (`nan:0x…` for a
+NaN of another payload than the canonical one), a `v128` as `i32x4 a b c d`, a reference as `ref.null`,
+`ref.func`, `ref.extern` or `ref.exn`. A trap ends the run with `app.wasm: trap: <message>` and its own exit
+status.
+
+The store is fitted to the thread that runs it: where the thread's stack holds fewer nested calls between the
+guest and the host than the store's default limit (a debug build on Windows' 1 MiB main thread), the store takes
+the lower limit rather than being refused.
 
 - **A module** on the compiled engine goes through the cache: the key is the module's hash, the engine's
   identity, this build and the key's holder, so a changed module, option, CPU feature a lowering reads, or build misses and
@@ -54,13 +96,184 @@ interpreter elsewhere.
 - A module that imports anything is refused before it is compiled: `run` provides no host functions yet.
   An object that imports is refused the same way (exit 126, with the same words), once it has verified and
   loaded, since `aot` seals any module.
-  A component is refused (it runs with WASI 0.3, not yet).
+- **A component** (binary or text) runs as a `wasi:cli/command` with WASI 0.3.2: see below.
 - Cache options: `--no-cache` neither reads nor writes; `--cache-dir <path>` names another directory (a
   relative path is taken below the working directory; a missing last component is created owner-only);
   `--cache-max-bytes <n>` is the size past which the least recently used entries go (default 268435456, 256
   MiB; at least 1). A cache that cannot be opened or written costs one `warning:` line, never the run. That
   includes a cache directory that is, or contains, the key directory (also by a link or a `..`): it is
   refused, and the run goes on uncached.
+
+### Components: `wasi:cli/command`
+
+`isoline run app.wasm [grants] [-- arguments]` instantiates a component over the WASI 0.3.2 host (wasi:cli,
+wasi:clocks, wasi:random, wasi:filesystem, wasi:sockets and wasi:http, every network operation denied unless
+granted, see [Network grants](#network-grants)) and calls its
+`wasi:cli/run@0.3.2#run`, or that of any semver-compatible 0.3 release the component was built against (the WASI 0.2.9 interfaces `wasm32-wasip3` toolchains still link are served too, and
+`wasi:cli/run@0.2.0` is never called: [wasi.md](wasi.md) has what is implemented and the permission model). A
+component gets its arguments (the first is the component file's name, without its directory), the standard
+streams, the clocks and randomness, and **nothing else unless granted**:
+
+| Option | Grants |
+| --- | --- |
+| `--dir HOST[::GUEST]` | the directory HOST, read-write, as GUEST (by default the same path); repeatable |
+| `--read-only-dir HOST[::GUEST]` | the directory HOST, read-only; repeatable |
+| `--env NAME[=VALUE]` | the variable NAME with VALUE, or with the tool's own value (none if it has none); repeatable |
+| `--cwd GUEST` | the initial working directory the component is told |
+
+Every path a component opens resolves beneath one of its granted directories, by the opened handles. No grant
+may be, contain or lie inside the directory that holds the tool's key (`cache.key`, see below), through a
+symbolic link on either path too, and with `--read-only-dir` as with `--dir`: such a grant is refused with exit
+125, naming the grant, the key directory and the reason. The key directory is created before any grant is
+checked, under `--no-cache` too. `--invoke` is refused for a component (126); so is a component without
+`wasi:cli/run` (126, "not a wasi:cli/command component"; a component that exports `wasi:http/handler` instead is told to use
+`isoline serve`) and one importing what this build does not provide (126, naming the import). `--prepare-only` loads the component (decodes, validates and compiles its core modules)
+and exits 0: it parses the grants but opens none, does not instantiate (an import this build lacks is not yet
+found), and runs nothing; as components are not cached yet, it warms nothing for the next run.
+`--wasi-call-log FILE` writes every WASI function the component reached to FILE, one `<path> import|export`
+per line.
+
+The component's exit status passes through: `exit(ok)` is 0, `exit(err)` 1, `exit-with-code(n)` n, `run`
+returning `ok` 0 and `err` 1, unchanged even in the tool's band of 125 to 127 (see [Exit status](#exit-status)). A
+trap is 134 on every OS, and a failure of the host (not the guest) 125 with an `isoline: host failure: …` line.
+Standard output and error are written through, never buffered by the tool, and a write to a closed pipe
+(`isoline run app.wasm | head -c1`) is the component's `pipe` error, not the tool's death by SIGPIPE: the tool
+ignores SIGPIPE. Components' core modules are compiled on every run: they do not go through the cache yet.
+
+### Network grants
+
+A component reaches the network only as its command line allows, row by row; with no flag, every connect, bind,
+listen and name lookup is denied (wasi:sockets answers `access-denied`, wasi:http `destination-IP-prohibited` or a
+`DNS-error`). The same flags apply to `run` and to the guest side of `serve`:
+
+| Option | Allows |
+| --- | --- |
+| `--allow-connect ADDRESS[/PREFIX]:PORT[-PORT]` | TCP and UDP connects, UDP sends and HTTP requests to those addresses and ports; repeatable |
+| `--allow-bind ADDRESS[/PREFIX]:PORT[-PORT]` | binding a socket there (the implicit bind of an unbound listen too); repeatable |
+| `--allow-listen ADDRESS[/PREFIX]:PORT[-PORT]` | listening there, on the address the socket is bound to; repeatable |
+| `--allow-lookup NAME\|*.SUFFIX\|*` | looking up the name, every name below the suffix, or every name; repeatable |
+| `--inherit-network` | everything, as the tool itself could |
+| `--tls-trust system\|FILE` | what `https` trusts: the system's store (the default) or a PEM file; never nothing |
+
+An address is an IPv4 address, an IPv6 one in brackets (`[::1]`, `[2001:db8::]/32`) or `*`; a port is a number, a
+range or `*`. Rules are checked on the resolved address at the moment of the operation, never on a name. A build
+without TLS (`ISOLINE_WITH_TLS` off, the default) answers an `https` request with `configuration-error`. With TLS,
+every `https` connection is TLS 1.2 or later and verified for the host the request named (an IP literal by its
+certificate's IP address); a `--tls-trust` file that cannot be read or holds no certificate ends the run or serve
+with exit 125, naming the file: trust never falls back to nothing.
+
+## `serve <input> [options]`
+
+`isoline serve app.wasm --listen 127.0.0.1:8080` serves a `wasi:http/service` component: it loads the component
+once, listens, and answers each request with a store of its own (a fresh instance, its grants opened anew), calling
+its `wasi:http/handler@0.3.2#handle` (or a semver-compatible release's) and streaming the response as the component writes it. The first line on
+standard error is `isoline: serving http://ADDRESS:PORT/`, with the port the system picked for `:0`. The guest side
+takes `run`'s grants (`--dir`, `--read-only-dir`, `--env`, `--cwd`), its network grants and `--wasi-call-log`, and
+its standard input is at its end. A component without a `wasi:http/handler` export is refused (126, "not a
+wasi:http/service component"); an address that cannot be listened on is 125. A trap before the response head is a
+500 for that request alone; one after it aborts the connection.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--listen ADDRESS:PORT` | `127.0.0.1:8080` | where to accept connections; port 0 picks a free one |
+| `--max-connections COUNT` | 1024 | connections held at once; a further one waits, unaccepted |
+| `--drain-timeout DURATION` | `10s` | how long requests in flight may finish once asked to stop (`ms`, `s`, `m`) |
+| `--max-concurrent-requests COUNT` | 256 | requests that hold a store at once; a further one waits in the queue |
+| `--max-queued-requests COUNT` | 1024 | requests that may wait for a store, each at most the head timeout (10 s); a further one is answered 503 |
+| `--request-timeout DURATION` | `30s` | a request's deadline: its store is interrupted past it (a 500 before the head, an aborted connection after) |
+| `--post-response-grace DURATION` | `1s` | how long a store runs on after its response's body ended, for the guest's tasks that outlive `handle` |
+| `--memory-budget BYTES` | `4GiB` | what the live stores may take together, each counted at its worst case (`B`, `KiB`, `MiB`, `GiB`) |
+
+Every request's store is held to serve's own limits: 16 fibers whose stacks take at most 64 MiB together, 64 MiB
+of memory over all its memories (whatever they declare) and 1,000,000 table elements. A store's worst case is
+those 64 MiB of memory plus its fibers' stacks and the 4 MiB its wasi:http fields, requests and responses may hold
+(`maxHttpHostBytes`); a request is admitted while fewer than `--max-concurrent-requests`
+hold a store and the worst cases fit `--memory-budget`, and holds its slot until its store is destroyed. The
+second line on standard error says what a store may take and how many fit. The request deadline and the grace are
+kept by a thread of the tool's own, because a guest spinning on the serve's one loop thread stops everything else
+that runs there: past either, the store is interrupted. A deadline counts only the time its store could run:
+while one store holds the loop's thread for 10 ms or more, the other stores' deadlines stand still.
+
+SIGINT or SIGTERM (Ctrl-C, Ctrl-Break or a closed console on Windows) stops the serve: it stops accepting, closes
+idle keep-alive connections at once, lets the requests in flight finish within `--drain-timeout`, each connection
+closed once its response is written, closes what remains and interrupts their stores, writes the call log and
+exits 0, saying so on standard error.
+
+How the request arrives differs per OS (core-cpp's `core::net::makeTerminationRequests`, set up before anything
+else, so a request that arrives while the component loads is kept):
+
+| OS | Requests | How |
+| --- | --- | --- |
+| Linux, macOS, FreeBSD | SIGINT, SIGTERM | a `sigaction` handler writing to a self-pipe the loop watches: correct whichever thread the kernel picks. A serve that cannot claim both signals (something else handles them) exits 125 |
+| Windows | Ctrl-C, Ctrl-Break, closing the console, logging off, shutting down | a console control handler; for a close, the handler holds Windows' thread until the serve has drained (within the few seconds Windows grants) |
+
+Windows has no SIGTERM to send another process: `TerminateProcess` ends the serve at once, with no drain, exit 1.
+To stop a serve gracefully from a script there, start it in a process group of its own and send it Ctrl-Break
+(`GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)`); Ctrl-C would reach every process on the console.
+
+## Inputs, outputs and diagnostics
+
+`-` names standard input as the input and standard output as the output; `compile` refuses to write a binary to a
+terminal, and both verbs refuse an output that names their input. Options may come before or after the input.
+`--features wasm3` accepts WebAssembly 3.0 alone; the default, `--features all`, also accepts every proposal
+Isoline implements.
+
+Diagnostics go to standard error, one line each, as `app.wat:3:7: error: …` for text, `app.wasm: error at offset
+0x1f: …` for a binary, and `app.wat: error: function 0, instruction 2: …` for a module that does not validate.
+
+An option's name is an option even without its dashes (`o`, `output`, `features`), so an input of that name
+follows `--`: `isoline compile -o out.wasm -- output`. A `--` ends the options, so nothing but `run`'s arguments
+may follow the input after it. On Windows the tool takes its command line in UTF-16 and reads it as UTF-8, so a
+path of any characters can be named, whatever the ANSI code page.
+
+The output is written atomically: to a new file beside it, which replaces it only once it is whole and on the
+disk, so a run that fails leaves an existing output as it was. The new file keeps the mode of the file it
+replaces. A device such as `/dev/null` is written in place. A symbolic link is replaced itself, by a file of the
+mode of the file it named, which is left untouched.
+
+An input is opened as you named it, every symbolic link on its path followed, and read only when what it opens is
+a regular file, decided on the opened file itself: a directory, a FIFO or a device named as the input is refused
+at once. Standard input, `-`, may be a pipe.
+
+## Every option
+
+Every option, the values it accepts, its default and the verbs that take it, from the tool's option rows
+(`cli::VerbOptions`). An option a verb does not take is a command-line error (exit 125):
+
+<!-- cli-options:begin -->
+| Option | Values | Default | Verbs | What it does |
+| --- | --- | --- | --- | --- |
+| `-o FILE`, `--output FILE` | any | none | `compile`, `disassemble`, `aot` | Where to write the result; - is standard output. Required. |
+| `--features SET` | `all`, `wasm3` | `all` | `compile`, `disassemble`, `run`, `aot`, `serve` | The proposals the input may use: all (the default) or wasm3. |
+| `--engine ENGINE` | `compiled`, `interpreter`, `reference` | none | `run`, `aot`, `serve` | The engine: compiled (the default where the host has a code generator), interpreter or reference. |
+| `--bounds BOUNDS` | `explicit`, `guard-pages` | `explicit` | `run`, `aot`, `serve` | How memory accesses are checked: explicit (the default) or guard-pages. |
+| `--mode MODE` | `production`, `deterministic` | `production` | `run`, `aot`, `serve` | How the input runs: production (the default) or deterministic. |
+| `--cpu-features CPU` | `native`, `baseline` | `native` | `run`, `aot`, `serve` | The CPU features compiled code may use: native (the default, this host's) or baseline. |
+| `--invoke EXPORT` | any | `_start` | `run` | The export to call: _start by default. |
+| `--no-cache` | none: a flag | none | `run` | Neither reads nor writes the cache. |
+| `--cache-dir DIRECTORY` | any | none | `run` | The cache's directory, instead of the user's cache directory. |
+| `--cache-max-bytes BYTES` | any | `268435456` | `run` | The most bytes the cache holds: 268435456 (256 MiB) by default; at least 1, --no-cache turns the cache off. |
+| `--dir HOST[::GUEST]` | any | none | `run`, `serve` | Grants a component the directory HOST, read-write, as GUEST (by default, the same path). Repeatable. |
+| `--read-only-dir HOST[::GUEST]` | any | none | `run`, `serve` | Grants a component the directory HOST, read-only, as GUEST. Repeatable. |
+| `--env NAME[=VALUE]` | any | none | `run`, `serve` | Passes a component the variable NAME, with VALUE, or the tool's own value. Repeatable. |
+| `--cwd GUEST` | any | none | `run`, `serve` | A component's initial working directory, by its guest path: none by default. |
+| `--wasi-call-log FILE` | any | none | `run`, `serve` | Writes every WASI function a component reached to FILE, one per line (diagnostics). |
+| `--prepare-only` | none: a flag | none | `run` | Loads a component and exits, running nothing. |
+| `--allow-connect ADDRESS[/PREFIX]:PORT[-PORT]` | any | none | `run`, `serve` | Lets a component connect to the addresses and ports given (* for any): TCP, UDP and HTTP. Repeatable. |
+| `--allow-bind ADDRESS[/PREFIX]:PORT[-PORT]` | any | none | `run`, `serve` | Lets a component bind a socket to the addresses and ports given. Repeatable. |
+| `--allow-listen ADDRESS[/PREFIX]:PORT[-PORT]` | any | none | `run`, `serve` | Lets a component listen on the addresses and ports given. Repeatable. |
+| `--allow-lookup NAME\|*.SUFFIX\|*` | any | none | `run`, `serve` | Lets a component look up the name, every name below the suffix, or every name. Repeatable. |
+| `--inherit-network` | none: a flag | none | `run`, `serve` | Lets a component connect, bind, listen and look up anything, as the tool could. |
+| `--tls-trust system\|FILE` | any | `system` | `run`, `serve` | What a component's TLS connections trust: the system's store (the default) or the certificates of a PEM file. Never nothing. |
+| `--listen ADDRESS:PORT` | any | `127.0.0.1:8080` | `serve` | Where serve accepts connections: 127.0.0.1:8080 by default; port 0 picks a free one. |
+| `--max-connections COUNT` | any | `1024` | `serve` | The connections serve holds at once: 1024 by default; a further one waits to be accepted. |
+| `--drain-timeout DURATION` | any | `10s` | `serve` | How long serve lets its requests finish once asked to stop: 10s by default (ms, s or m). |
+| `--max-concurrent-requests COUNT` | any | `256` | `serve` | The requests serve gives a store at once: 256 by default; a further one waits in the queue. |
+| `--max-queued-requests COUNT` | any | `1024` | `serve` | The requests that may wait for a store: 1024 by default; a further one is answered 503. |
+| `--request-timeout DURATION` | any | `30s` | `serve` | A request's deadline: 30s by default; its store is interrupted past it. |
+| `--post-response-grace DURATION` | any | `1s` | `serve` | How long a store runs on after its response ended: 1s by default; then it goes. |
+| `--memory-budget BYTES` | any | `4GiB` | `serve` | The memory serve's stores may take together, each counted at its worst case: 4GiB by default (B, KiB, MiB or GiB). |
+<!-- cli-options:end -->
 
 ## Where the key and the cache live
 
@@ -78,15 +291,17 @@ must be made again. [cache.md](cache.md#key-custody) has the details and the thr
 ## Exit status
 
 The tool's own failures live in a band of their own, 125 to 127 (docker's convention), so that the codes
-below the band are free for a guest's own exit status once `run` runs WASI commands. A guest that traps ends
-`run` with status 3 until that mapping is defined. **From then on, the codes 0 to 124 belong to the guest**:
-a trap will no longer be 3, and a guest status in 125 to 127 is the tool's to clamp or document. A failure of
-the cache inside `run` never changes the exit status: it is one warning and the run goes on uncached.
+below the band are free for a component's own exit status. A guest that traps ends `run` with status 134 on
+every OS (wasmtime's Unix value; wasmtime exits 3 on Windows, Isoline does not). A component's own exit status
+passes through unchanged, 125 to 127 included: so a status in the band is not proof of a tool failure, and
+neither is an `isoline:` line on standard error, which a guest can write as well; the exit code together with
+the table below decides. A failure of the cache inside `run` never changes the exit status: it is one warning
+and the run goes on uncached.
 
 The table is generated from the tool's own refusal rows (`cli::Refusals`) and checked against them by the
 lint `cache-doc-current`:
 
-<!-- generated:exit-codes -->
+<!-- cli-exit-codes:begin -->
 | Status | Refusal |
 | --- | --- |
 | 0 | none: the verb did what was asked |
@@ -105,14 +320,19 @@ lint `cache-doc-current`:
 | 126 | the module's text would be too large |
 | 126 | a page size the text format cannot say |
 | 126 | the engine cannot run the module |
-| 126 | the input is a component, which run and aot do not take yet |
-| 126 | the module imports what run does not provide |
+| 126 | the input is a component, which aot does not take and run does not --invoke |
+| 126 | the module or component imports what run does not provide |
 | 127 | the input does not exist |
-| 3 | the guest trapped |
+| 134 | the guest trapped |
 | 126 | the input is an object, which aot does not take |
 | 125 | the per-user key cannot be opened or is exposed |
 | 126 | the module compiles to an object larger than an object may be |
-<!-- /generated:exit-codes -->
+| 126 | the component is not a wasi:cli/command component |
+| 125 | a granted directory cannot be opened or holds the key |
+| 125 | the WASI host failed |
+| 126 | the component is not a wasi:http/service component, which serve runs |
+| 125 | serve cannot listen on the address given |
+<!-- cli-exit-codes:end -->
 
 The tool used to exit with 1 for a rejected input and 2 for a usage or I/O error; those are 126 and 125 now,
 and a missing input file is 127.

@@ -382,6 +382,7 @@ struct ReferenceRun
 {
     std::expected<std::vector<runtime::Value>, runtime::Abrupt> outcome; ///< Its results, or how it ended.
     uint64_t steps = 0;                                                  ///< The steps it took.
+    uint64_t collections = 0; ///< The collections its store completed (Store::completedCollections()).
 };
 
 /// Runs the function of code index @p codeIndex of @p module with @p arguments on the reference interpreter,

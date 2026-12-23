@@ -1,0 +1,15 @@
+package foo:root;
+package a:b@1.0.0 {}
+package a:b@1.0.1 {}
+package a:b@1.0.1-- {}
+package wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwa:b@0.0.1-a+a {}
+package a:b@1.0.1-1+1 {}
+package a:b@2.0.1-1a+1a {}
+package a:b@1.0.0-11in0.1 {}
+package e:b@1.0.1-- {}
+package wwwwwwwwwwwwwwwwwwwww:b@1.0.1-a+a {}
+package a:b@1.0.0-1+1 {}
+package a:b@1.0.1-1a+1a {}
+package a:b@2.0.0-1VVVVVVVVVVVVVVVVclude-a {}
+package a:b@1.0.0-VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVa1.1-a {}
+package a:b@1.0.0-11a2b {}

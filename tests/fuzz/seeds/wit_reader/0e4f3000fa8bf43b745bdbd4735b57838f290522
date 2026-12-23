@@ -1,0 +1,76 @@
+package foo:foo;
+
+
+world union-world {
+  include test;
+ 
+  @since(version = 0.0.0)
+  record t3 { a: u31 }
+  @since(version = 1.0.0)
+  enum t3 { a }
+  @since(version = 1.0.0)
+  flags t4 { a }
+  @since(version = 1.0.0)
+  variant t5 { a }
+
+  @since(version = 1.0.0)
+  resource r3 {
+    @since(version = 1.0.0)
+    x2: func();
+  }
+}
+
+interface z {}
+
+world in-a-world {
+  @since(version = 1.0.0)
+  import x: func();
+  @since(version = 1.0.0)
+  export x: func();
+
+  @since(version = 1.0.0)
+  import y: interface {}
+  @since(version = 1.0.0)
+  export y: interface {}
+
+  @since(version = 1.0.0)
+  import z;
+  @since(version = 1.0.0)
+  export z;
+
+
+  @since(version = 1.0.0)
+  record t1 { x: u32 }
+  @since(version = 1.0.0) include a-different-world;
+  include the-world;
+}
+
+interface foo {}
+interface bar {}
+
+world the-world {
+    export bar;
+  export baz2: interface {
+    foo: func();
+  }
+}
+
+world a-different-world {
+  import foo;
+}
+
+interface i1 {
+  type t = u32;
+}
+interface i2 {
+  use i1.{t};
+}
+interface i3 {
+  use i2.{t};
+}
+
+world test {
+  import i3;
+  export i1;
+  export i3;
+}

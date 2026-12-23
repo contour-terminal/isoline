@@ -1,0 +1,6 @@
+package foo:s;
+
+interface str {
+ 
+  type t = future<l -> future<re>;
+}

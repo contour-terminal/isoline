@@ -68,6 +68,7 @@ using isoline::interpreter::lower;
 using isoline::interpreter::LoweringConfig;
 using isoline::interpreter::LoweringError;
 using isoline::interpreter::LoweringFailure;
+using isoline::interpreter::loweringPeakBound;
 using isoline::interpreter::loweringReservation;
 using isoline::interpreter::MaxFrameSlots;
 using isoline::interpreter::NoFunction;
@@ -613,6 +614,10 @@ TEST_CASE("Lowering.refLocalsStartAsTheirBottom")
                                                        binary::F64 },
                                                      {})));
     auto const& runs = module->functions()[0].localInit;
+    // Type 0, the one concrete type named, is the function's.
+    auto const kinds = [](uint32_t) noexcept {
+        return binary::CompositeKind::Func;
+    };
     // Adjacent locals that start alike share a run; each reference hierarchy its own, so a concrete function
     // type's nulls and funcref's are one run of nofunc.
     auto const expected = std::to_array<std::tuple<uint32_t, uint32_t, LocalInit, ValueType>>({
@@ -632,11 +637,11 @@ TEST_CASE("Lowering.refLocalsStartAsTheirBottom")
         if (kind == LocalInit::Null)
         {
             // A run's heap is its locals' bottom, and its null that bottom's.
-            CHECK(runs[index].heap == runtime::bottomOf(type.heap));
+            CHECK(runs[index].heap == runtime::bottomOf(type.heap, kinds));
             auto const value = isoline::interpreter::loadValue(type, nullSlots(runs[index].heap));
             CHECK(value
                   == runtime::Value { runtime::Ref { .kind = runtime::RefKind::Null,
-                                                     .heap = runtime::bottomOf(type.heap) } });
+                                                     .heap = runtime::bottomOf(type.heap, kinds) } });
         }
     }
 }
@@ -808,6 +813,86 @@ TEST_CASE("Lowering.recordsWhatItTook")
         CHECK(function.code.capacity() == function.code.size());
 }
 
+TEST_CASE("Lowering.peakBoundCountsEveryModuleTable")
+{
+    // A module without code lowers to its own tables alone, each allocated once at its size, so its bound is
+    // its peak to the byte: a table counted at another element's size shows here, whatever its slack hides
+    // in a module with bodies. Each table is filled on its own, with as many entries as the default limits
+    // admit memories.
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = {}, .results = {} });
+    auto const repeat = [](auto const& add) {
+        for (auto const index: std::views::iota(uint32_t { 0 }, DecodeLimits {}.maxMemories))
+            add(std::format("e{}", index));
+    };
+    auto const memory = binary::MemoryType {};
+    auto const table = binary::TableType {};
+    SECTION("types alone")
+    {
+    }
+    SECTION("defined memories")
+    {
+        repeat([&](std::string const& /*name*/) { builder.memory(memory); });
+    }
+    SECTION("imported memories")
+    {
+        repeat([&](std::string const& name) { builder.importMemory("host", name, memory); });
+    }
+    SECTION("defined tables")
+    {
+        repeat([&](std::string const& /*name*/) { builder.table(table); });
+    }
+    SECTION("imported tables")
+    {
+        repeat([&](std::string const& name) { builder.importTable("host", name, table); });
+    }
+    SECTION("imported globals")
+    {
+        repeat([&](std::string const& name) {
+            builder.importGlobal("host", name, GlobalType { .type = binary::I32 });
+        });
+    }
+    SECTION("imported functions")
+    {
+        repeat([&](std::string const& name) { builder.importFunction("host", name, 0); });
+    }
+    SECTION("imported tags")
+    {
+        repeat([&](std::string const& name) { builder.importTag("host", name, 0); });
+    }
+    SECTION("struct types")
+    {
+        // (struct (field i32) (field i64)), both immutable.
+        repeat(
+            [&](std::string const& /*name*/) { builder.typeEntry({ 0x5F, 0x02, 0x7F, 0x00, 0x7E, 0x00 }); });
+    }
+    auto const module = validated(builder);
+    auto const bound = loweringPeakBound(*module);
+    auto const arena = arenaOf(bound);
+    auto const result = lower(*module, LoweringConfig {}, arena);
+    CAPTURE(bound, arena->peak());
+    REQUIRE(result.has_value());
+    CHECK(arena->peak() == bound);
+}
+
+TEST_CASE("Lowering.aModuleOfManyMemoriesLowersWithinItsBound")
+{
+    // The most memories the default limits admit around one empty body, whose slack is a few hundred bytes:
+    // the module lowers under a budget of exactly its bound.
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = {}, .results = {} });
+    for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, DecodeLimits {}.maxMemories))
+        builder.memory(binary::MemoryType {});
+    builder.function(0, {}, {});
+    auto const module = validated(builder);
+    auto const bound = loweringPeakBound(*module);
+    auto const arena = arenaOf(bound);
+    auto const result = lower(*module, LoweringConfig {}, arena);
+    CAPTURE(bound, arena->peak());
+    REQUIRE(result.has_value());
+    CHECK(arena->peak() <= bound);
+}
+
 TEST_CASE("Lowering.hostileShapesStayLinear")
 {
     // Under the memory caps: 50'000 locals and 1M local.get/local.set over a 50'000-high stack, and a
@@ -843,9 +928,9 @@ namespace
 }
 
 /// @p builder with a second function type, index 1, which a block names.
-[[nodiscard]] ModuleBuilder withBlockType(ModuleBuilder builder, FuncType type)
+[[nodiscard]] ModuleBuilder withBlockType(ModuleBuilder builder, FuncType const& type)
 {
-    builder.type(std::move(type));
+    builder.type(type);
     return builder;
 }
 

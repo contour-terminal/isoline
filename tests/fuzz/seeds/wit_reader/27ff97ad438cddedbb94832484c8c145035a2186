@@ -1,0 +1,12 @@
+// pa
+package foo:foo;
+
+interface store {
+  get: func() -> option<string>;
+}
+
+world test {
+  import p44444444000imary: store;
+  import prima00000000000012885206813imary: store;
+  import primary: store;
+}

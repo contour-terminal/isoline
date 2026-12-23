@@ -1,0 +1,5 @@
+package foo:mume;
+
+interface bar {
+ use foo1.{x -> x;
+}

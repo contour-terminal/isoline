@@ -52,6 +52,18 @@ if(ISOLINE_BENCHMARKS)
                                                                             SKIP_RETURN_CODE 77)
     endif()
 
+    # The C API's cost over the C++ API (docs/c-api.md, "What the C layer costs"): CApiCalls.cpp says how. Linked
+    # against the static library, beside the C++ API it compares with, as the C API's own C++ tests are.
+    if(TARGET isoline_c_static)
+        add_executable(isoline-benchmark-c-calls CApiCalls.cpp)
+        target_link_libraries(isoline-benchmark-c-calls PRIVATE isoline::c_static isoline::core isoline_text)
+        isoline_apply_target_policy(isoline-benchmark-c-calls)
+        if(ISOLINE_TESTING)
+            add_test(NAME isoline-benchmark-c-calls-runs COMMAND isoline-benchmark-c-calls --iterations 1000)
+            set_tests_properties(isoline-benchmark-c-calls-runs PROPERTIES LABELS benchmark TIMEOUT 120)
+        endif()
+    endif()
+
     add_subdirectory(wamr)
 endif()
 
@@ -71,13 +83,28 @@ if(ISOLINE_TESTING)
                          --module "richards=${CMAKE_CURRENT_SOURCE_DIR}/guests/js-richards.wasm")
         set_tests_properties(isoline_cache_benchmark_smoke PROPERTIES LABELS perf TIMEOUT 300)
     endif()
+    # The per-request cost of `isoline serve` (docs/performance.md, "isoline serve: a store per request"): a
+    # store made and destroyed as serve's makeStore() does, on the wasi-testsuite's http-service.wasm. Built
+    # with the tests, as isoline_cache_benchmark is, so that it compiles everywhere; its entry is a smoke run
+    # that asserts no time, skipped (77) until wasi-testsuite-fetch ran. The numbers are taken by hand on a
+    # quiet machine.
+    add_executable(isoline-benchmark-serve-instantiation ServeInstantiationBenchmark.cpp)
+    target_link_libraries(isoline-benchmark-serve-instantiation PRIVATE isoline_benchmarks isoline::cli
+                                                                        core::platform)
+    isoline_apply_target_policy(isoline-benchmark-serve-instantiation)
+    add_test(NAME isoline-benchmark-serve-instantiation-runs
+             COMMAND isoline-benchmark-serve-instantiation --iterations 3 --engine interpreter
+                     --component "${ISOLINE_WASI_TESTSUITE_DIR}/prebuilt/http-service.wasm")
+    set_tests_properties(isoline-benchmark-serve-instantiation-runs PROPERTIES LABELS benchmark TIMEOUT 300
+                                                                                  SKIP_RETURN_CODE 77)
     # Isoline's column of the threads benchmarks (benchmark.py threads): the threads lanes' harness on real
     # threads, behind wasmtime-threads-runner's protocol. Built with the tests, whose harness it is.
     add_executable(isoline-threads-runner IsolineThreadsRunner.cpp)
     target_link_libraries(isoline-threads-runner PRIVATE isoline_differential core::platform)
     isoline_apply_target_policy(isoline-threads-runner)
-    add_executable(isoline_benchmark_test AaSpread_test.cpp BenchmarkGuests_test.cpp)
-    target_link_libraries(isoline_benchmark_test PRIVATE isoline_benchmarks core::platform Catch2::Catch2WithMain)
+    add_executable(isoline_benchmark_test AaSpread_test.cpp BenchmarkGuests_test.cpp CollectionLatency_test.cpp)
+    target_link_libraries(isoline_benchmark_test PRIVATE isoline_benchmarks isoline::text core::platform
+                                                         Catch2::Catch2WithMain)
     # The committed guests and their lock, read from the source tree.
     # testing/EngineRows.hpp's guard-page row follows the build's rule (cmake/IsolineOptions.cmake).
     target_compile_definitions(isoline_benchmark_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
@@ -120,6 +147,15 @@ if(ISOLINE_TESTING)
                                  ENVIRONMENT "ISOLINE_TEST_PART=${part};ISOLINE_TEST_PARTS=${parts}")
         endforeach()
     endforeach()
+    # The interrupt latency inside a collection (P20 D7; docs/garbage-collection.md): wall-clock time, so a Release
+    # build alone measures it, under the perf label every preset but clang-release-perf excludes, as
+    # isoline_interrupt_latency is. Its default size is a smoke run's (32 MiB live, 100 interrupts per
+    # interpreter); the gate's 512 MiB and 10,000 are set through ISOLINE_COLLECTION_LATENCY_LIVE_MIB and
+    # ISOLINE_COLLECTION_LATENCY_INTERRUPTS by hand on the reference machine.
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_test(NAME isoline_collection_latency COMMAND isoline_benchmark_test "CollectionLatency.interruptP99")
+        set_tests_properties(isoline_collection_latency PROPERTIES LABELS perf TIMEOUT 600)
+    endif()
     math(EXPR isolineBenchmarkTimeout "600 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     string(STRIP "${isolineBenchmarkApart}" isolineBenchmarkApart)
     add_test(NAME isoline_benchmark_test COMMAND isoline_benchmark_test "${isolineBenchmarkApart}")

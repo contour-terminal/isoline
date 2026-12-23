@@ -1,0 +1,11 @@
+// parse-fail
+package foo:foo;
+
+interface foo {
+  flags f{ 
+    b0,
+    b1mmmmmmmmmmmmmmmm32,
+ mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm32,mmmmmmmmmmmmmmmmmmm32,
+ mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm32,
+  }
+}

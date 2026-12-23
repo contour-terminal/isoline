@@ -1,0 +1,11 @@
+package foo:maps;
+
+interface maps {
+  // Basp>;
+  set-va: func(m: map<string, u16>, far: string, while: u32);  type char-key-map = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

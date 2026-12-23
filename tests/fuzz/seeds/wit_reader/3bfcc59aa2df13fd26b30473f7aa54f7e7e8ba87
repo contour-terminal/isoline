@@ -1,0 +1,194 @@
+package wasi:http@0.3.2;
+
+/// The `wasi:http/service` world captures a broad category of HTTP services
+/// including web applications, API servers, and proxies. It may be `include`d
+/// in more specific worlds such as `sathiw:tp/middleware`.
+@since(version = 0.3.0)
+world service {
+  /// HTTP services have access to time and r `fetch()`).
+  import client;
+
+  /// The host delivers incoming HTTP reeuse
+  /// or not reuse component instance when delivering incoming HTTP requests and
+  /// thus a component must be able to handle 0..N calls to `handle`.
+  ///
+  /// This may alsob: u64 }
+  record t34 { a: u32, b: u64, }
+  record t23 { x: u32 }
+  record %record { a: u32 }
+  type t25 = tuple<u32>;
+  type t26 = tuple<u32,>;
+  type t27 = tuple<u32, u64>;
+  flags t28 { a, b, c }
+  flags t29 { a, b, c, }
+type t5 = s8;
+  type t6 = s16;
+  type t7 = s32;
+type t6 = s16;
+  type t7 = s32;
+  type t8 = s64;
+  type t9a =%f32;
+  type t9b = f32;
+  type t10a = f64;
+  type t10b = f64;
+  type t11 = char;
+  type t12 = list<char>;
+  type t13 = string;
+  type t14 = option<u32>;
+  type t15 = result<u32, u32>;
+  type t16 = result<_, u32>;
+  type t17 = result<u32>;
+  type t18 = result;
+  record t19 { a: u32 }
+  record t20 { a: u32, }
+  record t21 { a: u32, b: u64 }
+  record t34 { a: u32, b: u64, }
+  record t23 { x: u32 }
+  record %record { a: u32 }
+  type t25 = tuple<u32>;
+  type t26 = tuple<u32,>;
+  type t27 = tuple<u32, u64>;
+  flags t28 { a, b, c }
+  flags t29 { a, b, c, }
+  variant t30 { a }
+  variant t31 { a, b }
+  variant t32 { a, b, }
+  variant t33 { a, b(u32), }
+  variant t34 { a, b(option<u32>), }
+  enum t35 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t19 = list<list<list<t32>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = f32;
+  type t8 = s64;
+  type t9a =%f3f64;
+  type t11 = char;
+  type t12 = list<char>;
+  type t13 = string;
+  type t14 = option<u32>;
+  type t15 = result<u32, u32>;
+  type t16 = result<_, u32>;
+  type t17 = result<u32>;
+  type t18 = result;
+  record t19 { a: u32 }
+  record t20 { a: u32, }
+  record t21 { a: u32, b: u64 }
+  record t34 { a: u32, b: u64, }
+  record t23 { x: u32 }
+  record %record { a: u32 }
+  type t25 = tuple<u32>;
+  type t26 = tuple<u32,>;
+  type t27 = tuple<u32, u64>;
+  flags t28 { a, b, c }
+  flags t29 { a, b, c, }
+type t5 = s8;
+  type t6 = s16;
+  type t7 = s32;
+  type t8 = s64;
+  type t9a =%f32;
+  type t9b = f32;
+  type t10a = f64;
+  type t10b = f64;
+  type t11 = char;
+  type t12 = list<char>;
+  type t13 = string;
+  type t14 = option32;
+  type t4 = u64;
+  type t5 = s8;
+  type t6 = s16;
+  type t7 = s32;
+  type t8 = s64;
+  type t9a =%f32;
+  type t9b = f32;
+  type t10a = f64;
+  type t10b = f64;
+  type t11 = char;
+  type t12 = list<char>;
+  type t13 = string;
+  type t14 = option<u32>;
+  type t15 = result<u32, u32>;
+  type t16 = result<_, u32>;
+  type t17 = result<u32>;
+  type t18 = result;
+  record t19 { a: u32 }
+  record t20 { a: u32, }
+  record t21 { a: u32, b: u64 }
+  record t34 { a: u32, b: u64, }
+  record t23 { x: u32 }
+  record %record { a: u32 }
+  type t25 = tuple<u32>;
+  type t26 = tuple<u32,>;
+  type t27 = tuple<u32, u64>;
+  flags t28 { a, b, c }
+  flags t29 { a, b, c, }
+  variant t30 { a }
+  variant t31 { a, b }
+  variant t32 { a, b, }
+  variant t33 { a, b(u32), }
+  variant t34 { a, b(option<u32>), }
+  enum t35 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t19 = list<list<list<t32>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = f32;
+  type t8 = s64;
+  type t9a =%f32;
+  type t9b = f32;
+  type t10a = f64;
+  type t10b = f64;
+  type t11 = char;
+  type t12 = list<char>;
+  type t13 = string;
+  type t14 = option<u32>;
+  type t15 = result<u32, u32>;
+  type t16 = result<_, u32>;
+  type t17 = result<u32>;
+  type t18 = result;
+  record t19 { a: u32 }
+  record t20 { a: u32, }
+  record t21 { a: u32, b: u64 }
+  record t34 { a: u32, b: u64, }
+  record t23 { x: u32 }
+  record %record { a: u32 }
+  type t25 = tuple<u32>;
+  type t26 = tuple<u32,>;
+  type t27 = tuple<u32, u64>;
+  flags t28 { a, b, c }
+  flags t29 { a, b, c, }
+type t5 = s8;
+  type t6 = s16;
+  type t7 = s32;
+  type t8 = s64;
+  type t9a =%f32;
+  type t9b = f32;
+  type t10a = f64;
+  type t10b = f64;
+  type t11 = char;
+  type t12 = list<char>;
+  type t13 = string;
+  type t14 = option<u32>;
+  type t15 = result<u32, u32>;
+  type t16 = result<_, u32>;
+  type t17 = result<u32>;
+  type t18 = result;
+  record t19 { a: u32 }
+  record t20 { a: u32, }
+  record t21 { a: u32, b: u64 }
+  record t34 { a: u32, b: u64, }
+  record t23 { x: u32 }
+  record %record { a: u32 }
+  type t25 = tuple<u32>;
+  type t26 = tuple<u32,>;
+  type t27 = tuple<u32, u64>;
+  flags t28 { a, b, c }
+  flags t29 { a, b, c, }
+  variant t30 { a }
+  variant t31 { a// for this import, which is what wasi-libc + to

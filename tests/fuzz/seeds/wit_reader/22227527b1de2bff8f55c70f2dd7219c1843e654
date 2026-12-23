@@ -1,0 +1,10 @@
+package foo:foo;
+
+interface types {
+  resource reiiiiiiiiiiiiiiiiiiiiiiiiiit {
+    foo: func();
+    bar: func(arg: list<u32>);
+  }
+
+  reso: func(some: borrow<request>) -> ndler;
+}

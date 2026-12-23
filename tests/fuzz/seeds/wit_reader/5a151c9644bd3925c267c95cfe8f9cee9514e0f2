@@ -1,0 +1,15 @@
+package foo:maps;
+
+interface maps {
+  // Bqqqh complexng maps
+  gaaaaaaaaaaaaaaaaaaaaaaae-tvalue: func(m: map<string, u32>, key: string) -> option<u32>;
+  set-value: func(m: map<string, u16>, key: string, vamue: u32) -> map<string, u32>;
+  merge-maps: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+  
+  // Map with vape char-key-map = map?char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

@@ -15,6 +15,7 @@
 
 #include <isoline/interpreter/Backends.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 
 namespace isoline::interpreter
 {
@@ -26,10 +27,9 @@ namespace
                                      std::pmr::memory_resource const* arena) noexcept
     {
         auto const resources = std::array {
-            function.code.get_allocator().resource(),      function.localInit.get_allocator().resource(),
-            function.operands.get_allocator().resource(),  function.sites.get_allocator().resource(),
-            function.handlers.get_allocator().resource(),  function.catches.get_allocator().resource(),
-            function.constants.get_allocator().resource(),
+            function.code.get_allocator().resource(),     function.localInit.get_allocator().resource(),
+            function.operands.get_allocator().resource(), function.sites.get_allocator().resource(),
+            function.handlers.get_allocator().resource(), function.catches.get_allocator().resource(),
         };
         return std::ranges::count(resources, arena) == std::ssize(resources);
     }
@@ -50,7 +50,8 @@ namespace
     {
         return allocateFrom(arena, bodies.functions) && allocateFrom(arena, bodies.observed)
                && bodies.productionSet.get_allocator().resource() == arena
-               && bodies.observedSet.get_allocator().resource() == arena;
+               && bodies.observedSet.get_allocator().resource() == arena
+               && bodies.debugStops.get_allocator().resource() == arena;
     }
 
     /// One header word of a dispatch that publishes its own (Threaded, TailCall) and its operation: what
@@ -66,10 +67,13 @@ namespace
     {
         static auto const sorted = [] {
             auto entries = std::vector<HeaderOperation> {};
-            for (auto const words: { threadedHeaderWords(), tailCallHeaderWords() })
+            for (auto const words:
+                 { threadedHeaderWords(), threadedDebugHeaderWords(), tailCallHeaderWords() })
                 for (auto const index: std::views::iota(std::size_t { 0 }, words.size()))
-                    entries.push_back(
-                        { .header = words[index], .operation = static_cast<OperationId>(index) });
+                    // 0 is no header word: the production threaded function has no label for the debug stop.
+                    if (words[index] != 0)
+                        entries.push_back(
+                            { .header = words[index], .operation = static_cast<OperationId>(index) });
             std::ranges::sort(entries, {}, &HeaderOperation::header);
             // Distinct handlers at one address (identical code folding), or a threaded offset that is a
             // handler's address, would name two operations alike.
@@ -88,12 +92,16 @@ namespace
     }
 } // namespace
 
-Word headerWord(Dispatch dispatch, OperationId operation)
+Word headerWord(Dispatch dispatch, OperationId operation, runtime::DebugCode debugCode)
 {
+    Require(operation != OperationId::DebugStop || debugCode == runtime::DebugCode::Emitted);
     switch (dispatch)
     {
         case Dispatch::Switch: return Word { std::to_underlying(operation) };
-        case Dispatch::Threaded: return publishedHeaderWord(threadedHeaderWords(), operation);
+        case Dispatch::Threaded:
+            return publishedHeaderWord(debugCode == runtime::DebugCode::Emitted ? threadedDebugHeaderWords()
+                                                                                : threadedHeaderWords(),
+                                       operation);
         case Dispatch::TailCall: break;
     }
     return publishedHeaderWord(tailCallHeaderWords(), operation);
@@ -144,6 +152,7 @@ void indexBodies(LoweredBodies& bodies)
 LoweredModule::LoweredModule(std::shared_ptr<std::pmr::memory_resource> arena,
                              LoweredBodies bodies,
                              Dispatch dispatch,
+                             runtime::DebugCode debugCode,
                              runtime::ExecutionMode mode,
                              uint64_t loweredBytes,
                              LoweringStats stats):
@@ -153,6 +162,8 @@ LoweredModule::LoweredModule(std::shared_ptr<std::pmr::memory_resource> arena,
     _sets { _bodies.productionSet.data(),
             (_bodies.observedSet.empty() ? _bodies.productionSet : _bodies.observedSet).data() },
     _dispatch { dispatch },
+    _debugCode { debugCode },
+    _kind { codeKindOf(dispatch, debugCode) },
     _mode { mode },
     _loweredBytes { loweredBytes },
     _stats { stats }
@@ -164,6 +175,11 @@ LoweredModule::LoweredModule(std::shared_ptr<std::pmr::memory_resource> arena,
 runtime::ExecutionMode LoweredModule::mode() const noexcept
 {
     return _mode;
+}
+
+std::span<uint64_t const> LoweredModule::debugStops() const noexcept
+{
+    return _bodies.debugStops;
 }
 
 uint64_t LoweredModule::loweredBytes() const noexcept

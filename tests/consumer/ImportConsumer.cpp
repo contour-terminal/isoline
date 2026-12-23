@@ -14,7 +14,9 @@
 //  - import-std (ISOLINE_CONSUMER_IMPORT_STD): `import std;`, and no #include at all.
 
 #if defined(ISOLINE_CONSUMER_IMPORT_STD)
+// --8<-- [start:import-std]
 import std;
+// --8<-- [end:import-std]
 #else
     #include <array>
     #include <cstdio>
@@ -24,7 +26,9 @@ import std;
     #include <variant>
 #endif
 
+// --8<-- [start:import-isoline]
 import isoline;
+// --8<-- [end:import-isoline]
 import isoline_consumer.wasm_modules;
 
 namespace

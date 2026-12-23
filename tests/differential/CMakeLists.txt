@@ -30,11 +30,14 @@ else()
 endif()
 
 add_library(isoline_differential STATIC
-            Arguments.cpp Comparison.cpp Corpus.cpp DifferentialRunner.cpp ProcessRunner.cpp Reach.cpp
+            Arguments.cpp Comparison.cpp Corpus.cpp DifferentialRunner.cpp ObservedReference.cpp ProcessRunner.cpp
+            Reach.cpp
             ${isolineProcessRunnerSource} RecordingHost.cpp ThreadsCpuClock.cpp ${isolineThreadsCpuClockSource}
             ThreadsObservation.cpp ThreadsRunner.cpp TypedInvocation.cpp WasmtimeOracle.cpp
             WasmtimeThreadsRunner.cpp WorkBudget.cpp
-            ${isolineSmallStackThreadSource})
+            ${isolineSmallStackThreadSource}
+            # The stress lane's collector (underStressCollector()), as the spec runner's stress runs build it.
+            "${PROJECT_SOURCE_DIR}/src/isoline/garbagecollection/testing/StressCollector.cpp")
 target_include_directories(isoline_differential PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The build WorkBudget.hpp's BuildCosts row is looked up by: a sanitizer without a row does not compile.
 target_compile_definitions(isoline_differential PRIVATE ISOLINE_DIFFERENTIAL_SANITIZER="${ISOLINE_SANITIZE}")
@@ -47,7 +50,7 @@ if(NOT WIN32)
 endif()
 # The text format compiles the .wat modules a replay or a test is given; the threads lanes run their agents
 # under the interleaving scheduler (tests/threads).
-target_link_libraries(isoline_differential PUBLIC isoline::core isoline::text isoline_threads_testing)
+target_link_libraries(isoline_differential PUBLIC isoline::core isoline::text isoline_state_trace isoline_threads_testing)
 target_link_libraries(isoline_differential PRIVATE core::platform)
 isoline_apply_target_policy(isoline_differential)
 

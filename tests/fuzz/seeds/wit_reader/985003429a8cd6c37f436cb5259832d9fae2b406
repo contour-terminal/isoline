@@ -1,0 +1,8 @@
+package foo:foo;
+
+world a {
+  resource r {
+    constructor();
+    m: func();
+     @unstable(feature= inactive222222218022)
+  

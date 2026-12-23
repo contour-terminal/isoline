@@ -3,9 +3,9 @@
 """Generates the differential corpus: one module per seed, by the pinned `wasm-tools smith`.
 
 Each seed's entropy is derived from the seed alone (SHA-256 in counter mode), so seed N is the same
-module on every machine with the same wasm-tools. smith is given the features of the cut
-(scripts/tools.lock's cut.features) and the store limits of the harness (tests/differential's
-FuzzLimits), and every module it makes is validated with the cut's features; one that does not validate
+module on every machine with the same wasm-tools. smith is given the corpus's features
+(scripts/tools.lock's differential.features) and the store limits of the harness (tests/differential's
+FuzzLimits), and every module it makes is validated with those features; one that does not validate
 is left out and counted. The modules go to out/corpus/differential/<seed>.wasm, never committed: CI
 caches the directory by the hash of tools.lock and this script.
 
@@ -51,7 +51,7 @@ ENTROPY_DOMAIN = b"isoline-differential-corpus"
 # 64 MiB: FuzzLimits::maxMemoryBytes, so that a memory smith makes fits the harness's store.
 MAX_MEMORY_BYTES = 64 << 20
 
-# The smith flags each feature of the cut turns on: (cut feature, its smith flags). A cut feature without
+# The smith flags each feature of the corpus turns on: (its feature, its smith flags). A feature without
 # a row is refused, so that a new feature in tools.lock is a decision here, not a silent gap.
 FEATURE_FLAGS = [
     ("wasm3", [
@@ -62,8 +62,8 @@ FEATURE_FLAGS = [
         "--max-memories", "4",
     ]),
     ("-gc", ["--gc-enabled", "false"]),
-    # The cut admits threads (the spec suite's threads files), but COMMON_FLAGS keep them off whatever the
-    # cut, until the generator learns them (P21 Task 13).
+    # The oracle admits threads (the spec suite's threads files), but COMMON_FLAGS keep them off whatever the
+    # features, until the generator learns them (P21 Task 13).
     ("threads", []),
     ("wide-arithmetic", ["--wide-arithmetic-enabled", "true"]),
     ("compact-imports", ["--compact-imports-enabled", "true"]),
@@ -77,7 +77,7 @@ MIN_FUNCS = 8
 # few instructions to the loops, calls, accesses and throws further in.
 MAX_INSTRUCTIONS = 400
 
-# The flags every module is generated with, whatever the cut: no threads (P21 Task 13), memories within
+# The flags every module is generated with, whatever the features: no threads (P21 Task 13), memories within
 # the harness's limit, every function exported so that the harness calls it, NaNs left as they are (lane 1
 # compares their bits; lane 2 replays the canonical twin), and enough functions and instructions to reach the
 # edges.
@@ -185,13 +185,13 @@ def entropyOf(seed, size=ENTROPY_BYTES):
     return b"".join(blocks)[:size]
 
 
-def smithFlags(cutFeatures):
-    """smith's flags for the cut's features (a comma-separated list), then the common ones."""
+def smithFlags(corpusFeatures):
+    """smith's flags for the corpus's features (a comma-separated list), then the common ones."""
     rows = dict(FEATURE_FLAGS)
     flags = []
-    for feature in [name.strip() for name in cutFeatures.split(",") if name.strip()]:
+    for feature in [name.strip() for name in corpusFeatures.split(",") if name.strip()]:
         if feature not in rows:
-            raise SystemExit(f"the cut's feature {feature!r} has no FEATURE_FLAGS row in {pathlib.Path(__file__).name}")
+            raise SystemExit(f"the corpus's feature {feature!r} has no FEATURE_FLAGS row in {pathlib.Path(__file__).name}")
         flags += rows[feature]
     return flags + COMMON_FLAGS
 
@@ -202,8 +202,8 @@ def run(wasmTools, seed, arguments, data):
     return result.stdout if result.returncode == 0 else None
 
 
-def canonicalTwin(wasmTools, seed, module, cutFeatures):
-    """The canonical twin of seed's module (canonicalTwinText()), validated with the cut's features; None when
+def canonicalTwin(wasmTools, seed, module, corpusFeatures):
+    """The canonical twin of seed's module (canonicalTwinText()), validated with the corpus's features; None when
     it does not validate."""
     text = run(wasmTools, seed, ["print"], module)
     if text is None:
@@ -211,19 +211,19 @@ def canonicalTwin(wasmTools, seed, module, cutFeatures):
     twin = run(wasmTools, seed, ["parse", "-o", "/dev/stdout"], canonicalTwinText(text.decode()).encode())
     if twin is None:
         return None
-    return twin if run(wasmTools, seed, ["validate", "--features", cutFeatures, "-"], twin) is not None else None
+    return twin if run(wasmTools, seed, ["validate", "--features", corpusFeatures, "-"], twin) is not None else None
 
 
-def generate(wasmTools, seed, flags, cutFeatures, out):
+def generate(wasmTools, seed, flags, corpusFeatures, out):
     """Generates seed's module and its canonical twin into out; returns whether both validated (and were
     kept)."""
     smith = subprocess.run([os.fspath(wasmTools), "smith", *flags], input=entropyOf(seed), capture_output=True)
     if smith.returncode != 0:
         raise SystemExit(f"seed {seed}: wasm-tools smith failed: {smith.stderr.decode(errors='replace')}")
     module = smith.stdout
-    if run(wasmTools, seed, ["validate", "--features", cutFeatures, "-"], module) is None:
+    if run(wasmTools, seed, ["validate", "--features", corpusFeatures, "-"], module) is None:
         return False
-    twin = canonicalTwin(wasmTools, seed, module, cutFeatures)
+    twin = canonicalTwin(wasmTools, seed, module, corpusFeatures)
     if twin is None:
         return False
     for suffix, bytes in ((".wasm", module), (TWIN_SUFFIX, twin)):
@@ -234,12 +234,12 @@ def generate(wasmTools, seed, flags, cutFeatures, out):
     return True
 
 
-def generateCorpus(wasmTools, seeds, cutFeatures, out, jobs):
+def generateCorpus(wasmTools, seeds, corpusFeatures, out, jobs):
     """Generates every seed's module; returns how many validated and were kept."""
     out.mkdir(parents=True, exist_ok=True)
-    flags = smithFlags(cutFeatures)
+    flags = smithFlags(corpusFeatures)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        kept = sum(pool.map(lambda seed: generate(wasmTools, seed, flags, cutFeatures, out), seeds))
+        kept = sum(pool.map(lambda seed: generate(wasmTools, seed, flags, corpusFeatures, out), seeds))
     return kept
 
 
@@ -261,7 +261,7 @@ def main():
         print(f"warning: {arguments.wasm_tools} is not checked against the wasm-tools pinned in {LOCK.name}; "
               "the corpus is reproducible only with the pinned build", file=sys.stderr)
     seeds = range(arguments.first, arguments.first + arguments.seeds)
-    kept = generateCorpus(wasmTools, seeds, lock["cut.features"], arguments.out, arguments.jobs)
+    kept = generateCorpus(wasmTools, seeds, lock["differential.features"], arguments.out, arguments.jobs)
     print(f"{kept} of {len(seeds)} modules validated with their canonical twins, in {arguments.out}")
     return 0
 

@@ -1,0 +1,10 @@
+package foo:streams-and-futures;
+
+interface streams-and-futures {
+  type t1 = stream;
+  type t2 = stream<stream<string>>;
+ type t5 = option<stream<future>>;
+  resource r1;
+  type t6 = stream<r1>;
+  type t8 = stream;o: func(x: stream<u32>, y: t6) -> future<result<list<string>, stream>>;
+}

@@ -1,0 +1,7 @@
+package foo:multe;
+
+interface bar {
+  use fooifferent-nmme;
+
+inc(+ -> x;
+}

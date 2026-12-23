@@ -1,0 +1,24 @@
+package wasi:filesystem;
+
+interface wasi {
+  enum clockid {
+    /// ported.
+    nosys,
+    /// The socket0 is not con<instant>,
+    }
+
+    /// Flags determining the method of how paths are resolvedOSIX.
+    @since(version = 0.3.0)
+    variant error-code {
+       notsock,
+    /// Not supported, or opedevice or address.
+    nxio,
+    /// Vaverable.
+    notrecoverable,
+    /// pported.
+    protonosupport,
+    /// Protocol w.rong type for socket.
+    prototypepa,
+    /// Resul1t too
+  }
+}

@@ -55,9 +55,9 @@ def fakeCommandOf(runner, guest, iterations, invocations):
     return [runner.name, guest.file, str(iterations)]
 
 
-# How many guests benchmarks/guests.lock pins: the 19 shootout guests, 6 micro-kernels, 3 JavaScript guests and the
-# 20 of P5b.
-COMMITTED_GUESTS = 48
+# How many guests benchmarks/guests.lock pins: the 19 shootout guests, 6 micro-kernels, 3 JavaScript guests, the
+# 20 of P5b and P20's 10 GC kernels.
+COMMITTED_GUESTS = 58
 
 
 def guest(file, features="mvp,bulk-memory"):
@@ -436,7 +436,7 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(benchmark.guestGroupOf("simd-fir.wasm").selection, "on-request")
         # Every committed guest's features are known to the runners' sets.
         for committed in benchmark.checkGuests():
-            self.assertLessEqual(set(committed.features.split(",")), benchmark.EVERY_FEATURE, committed.file)
+            self.assertLessEqual(set(committed.features.split(",")), benchmark.INTERPRETER_FEATURES, committed.file)
 
     def test_instruction_rows_count_the_round_trip_with_its_guest(self):
         # Counting the JavaScript guests leaves the round trip alone; a selection with micro-loop counts it.
@@ -710,8 +710,24 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(commandOf(benchmark.runnerNamed("isoline-compiled"), g, 5, 1),
                          [str(pathlib.Path("/c") / "benchmarks/isoline-benchmark"), path, "5", "--engine",
                           "compiled"])
+        # Debug code (--debug): the fast dispatch of the release builds, a debugger attached.
+        self.assertEqual(commandOf(benchmark.runnerNamed("isoline-interpreter-debug"), g, 5, 1),
+                         [str(pathlib.Path("/c") / "benchmarks/isoline-benchmark"), path, "5", "--engine",
+                          "interpreter", "--dispatch", "tailcall", "--debug"])
         with self.assertRaises(benchmark.Refused):
             commandOf(benchmark.runnerNamed("wasmtime"), g, 0, 10)
+
+    def test_the_debug_row_gates_nothing(self):
+        # Debug code is information: no ratio of a dispatch row, engine bar or cell bar reads it, so that it counts
+        # at its counter's own N, as the reference interpreter it is held against by hand does.
+        debug = benchmark.runnerNamed("isoline-interpreter-debug")
+        self.assertEqual(debug.roles, ("information",))
+        self.assertEqual(benchmark.comparedRunners(debug), {debug.name})
+        self.assertNotIn(debug.name, {name for bar in benchmark.ENGINE_BARS for name in (bar.runner, bar.against)})
+        self.assertNotIn(debug.name, {name for gate in benchmark.CELL_GATES for name in gate.runners})
+        g = guest("shootout-fib2.wasm")
+        self.assertEqual(benchmark.guestIterations(debug, g, {}),
+                         benchmark.guestIterations(benchmark.runnerNamed("isoline-reference"), g, {}))
 
     def test_an_invalid_cell_stays_out_of_the_geomean(self):
         # A time per iteration that is not positive (t(N) - t(0) under load) is no ratio: its cell is invalid and
@@ -1470,10 +1486,12 @@ class CellGateTest(unittest.TestCase):
 
     def test_arm64_cells_are_decided_by_instruction_counts(self):
         # The owner's ruling of 2026-12-14: every P5b cell gate decides its cells by callgrind instruction count,
-        # on Linux arm64 (aarch64) alone; the wall clock is a metric of its own, published beside them.
+        # on Linux arm64 (aarch64) alone; the wall clock is a metric of its own, published beside them. P20's GC
+        # gates count on the reference machine, x86-64 (D13).
         self.assertEqual(set(benchmark.CELL_METRICS), {"instructions", "wall-clock"})
         for gate in benchmark.CELL_GATES:
-            self.assertEqual((gate.metric, gate.machines), ("instructions", ("aarch64",)), gate.name)
+            machines = ("x86_64",) if gate.name.startswith("p20") else ("aarch64",)
+            self.assertEqual((gate.metric, gate.machines), ("instructions", machines), gate.name)
         self.assertEqual(benchmark.CELL_METRICS["instructions"].command, "instructions")
 
     def test_p5b_a_cells_are_committed_guests_every_bar_row_runs(self):
@@ -1603,6 +1621,54 @@ class CellGateTest(unittest.TestCase):
         self.assertIn("| wide-bignum-mul | missed (1.2000) | met (0.5000) |", text)
         self.assertIn("| wide-bignum-mul | 1.1000 +0.5 % A/A | 0.5000 +0.5 % A/A |", text)
         self.assertIn("| wide-bignum-mul | 1'000'000 | 833'333 | 2'000'000 |", text)
+
+
+class GcGroupTest(unittest.TestCase):
+    """P20's gc group (D13, D14): its blocking rows, its columns and its cell gates."""
+
+    # D14's ten blocking kernels, by name: what the gc group must hold.
+    KERNELS = ("gc-binary-trees", "gc-linked-list", "gc-array-sum", "gc-casts", "gc-i31", "gc-array-copy",
+               "gc-struct-fields", "gc-vtable-dispatch", "gc-packed-strings", "gc-large-retained-heap")
+
+    def test_gc_group_has_blocking_rows(self):
+        # Every D14 kernel is a committed guest of the gc group and a cell of both of P20's gates, whose bars are
+        # D13's: the fast interpreter strictly below WAMR with GC (P20a) and the compiled engine at most Wasmtime
+        # with GC (P20b); wasmtime-gc-null is published beside them, never a bar.
+        self.assertEqual(set(benchmark.GC_KERNELS), set(self.KERNELS))
+        committed = {g.name: g for g in benchmark.checkGuests()}
+        for name in self.KERNELS:
+            self.assertIn(name, committed)
+            self.assertEqual(committed[name].group, "gc", name)
+        interpreter = benchmark.cellGateNamed("p20a-gc")
+        compiled = benchmark.cellGateNamed("p20b-gc")
+        for gate in (interpreter, compiled):
+            self.assertEqual(set(gate.guests), set(self.KERNELS), gate.name)
+            self.assertNotIn("wasmtime-gc-null", gate.runners, gate.name)
+        self.assertEqual(interpreter.runners, ("isoline-interpreter-tailcall", "wamr-gc"))
+        self.assertEqual(compiled.runners, ("isoline-compiled", "wasmtime-gc"))
+        self.assertEqual(benchmark.runnerNamed("wasmtime-gc").roles, ("baseline",))
+        self.assertEqual(benchmark.runnerNamed("wamr-gc").roles, ("baseline",))
+        self.assertEqual(benchmark.runnerNamed("wasmtime-gc-null").roles, ("information",))
+        # Every column runs every kernel, the compiled engine's since P20b (its guard-page rows too); WAMR without
+        # GC runs none.
+        for name in ("isoline-interpreter-tailcall", "isoline-reference", "isoline-compiled",
+                     "isoline-compiled-guard-parity", "isoline-compiled-guard-capped", "wasmtime-gc",
+                     "wasmtime-gc-null", "wamr-gc"):
+            for kernel in self.KERNELS:
+                self.assertTrue(benchmark.runnerNamed(name).runs(committed[kernel]), (name, kernel))
+        self.assertFalse(benchmark.runnerNamed("wamr-contour").runs(committed["gc-casts"]))
+
+    def test_gc_columns_name_their_collector(self):
+        # D13: the reference is Wasmtime's default collector, Collector::Auto's choice, which Task 0 measured to be
+        # its copying collector, named so that the column does not move with the default; the null collector's
+        # column is information. Both run with the wasmtime row's explicit bounds checks.
+        commandOf = benchmark.commandFactory({}, pathlib.Path("/w/wasmtime"))
+        g = guest("gc-casts.wasm", "mvp,reference-types,function-references,gc")
+        for name, collector in (("wasmtime-gc", "collector=copying"), ("wasmtime-gc-null", "collector=null")):
+            command = commandOf(benchmark.runnerNamed(name), g, 5, 1)
+            self.assertEqual(command[2:2 + len(benchmark.WASMTIME_EXPLICIT)], list(benchmark.WASMTIME_EXPLICIT))
+            self.assertIn(collector, command)
+            self.assertIn("gc=y", command)
 
 
 class ThreadsGroupTest(unittest.TestCase):
@@ -1792,6 +1858,27 @@ class ThreadsGroupTest(unittest.TestCase):
 def aaOf(first, second):
     """The A/A spread of two medians."""
     return abs(first - second) / ((first + second) / 2)
+
+
+class TablesTest(unittest.TestCase):
+    """The tables the methodology page shows (`tables`): every row of the harness, each once."""
+
+    def test_every_runner_listed(self):
+        rows = benchmark.runnersMarkdown().splitlines()[2:]
+        self.assertEqual([row.split("`")[1] for row in rows], [runner.name for runner in benchmark.RUNNERS])
+
+    def test_every_bar_listed_with_its_limit(self):
+        rows = benchmark.barsMarkdown().splitlines()[2:]
+        self.assertEqual(len(rows), len(benchmark.ENGINE_BARS))
+        for row, bar in zip(rows, benchmark.ENGINE_BARS):
+            self.assertIn(f"| {bar.title} |", row)
+            self.assertIn(f"| {bar.limit:.2f} |", row)
+
+    def test_command_prints_a_table(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(benchmark.main(["tables", "bars"]), 0)
+        self.assertEqual(output.getvalue(), benchmark.barsMarkdown() + "\n")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,7 @@
+// onl
+package foo:ilid-mkey;
+
+interface t {
+  
+  type invalid = map<tuple<u32, string>, u32>;
+}

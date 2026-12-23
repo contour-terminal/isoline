@@ -68,10 +68,9 @@ class IStackBounds
     /// @param address How far down.
     /// @param lowest The thread's lowest usable address now (lowestUsableAddress()).
     /// @return How far down an answer now holds without its key: @p address, or lower (0 where the stack is
-    /// the
-    ///         thread's for good); or none, the default, when it cannot be had.
-    [[nodiscard]] virtual std::optional<std::uintptr_t> settle(std::uintptr_t /*address*/,
-                                                               std::uintptr_t /*lowest*/) const noexcept
+    ///         the thread's for good); or none, the default, when it cannot be had.
+    [[nodiscard]] virtual std::optional<std::uintptr_t> settle(
+        [[maybe_unused]] std::uintptr_t address, [[maybe_unused]] std::uintptr_t lowest) const noexcept
     {
         return std::nullopt;
     }

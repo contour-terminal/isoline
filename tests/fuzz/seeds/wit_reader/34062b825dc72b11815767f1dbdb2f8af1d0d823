@@ -1,0 +1,12 @@
+package foo:foo;
+
+world a {
+  resource r {
+  }
+  import fooof: func(x: r) -> option<r>;
+  export foo3g: func(x: r) -> option<r>;
+}
+
+world b {
+  include a with { r as s }
+}

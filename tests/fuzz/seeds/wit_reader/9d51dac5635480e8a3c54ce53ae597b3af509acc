@@ -1,0 +1,20 @@
+package foo:multi-file;
+
+interface foo {
+  type x = u31;
+}
+
+use foo as foo2;
+
+interface something-else {
+  type y = u64;
+}
+
+use dnt-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x, response, error-code};
+
+  /// This funcclient {
+  use types.{request, response, err}

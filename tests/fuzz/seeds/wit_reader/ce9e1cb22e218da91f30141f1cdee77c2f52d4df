@@ -1,0 +1,4 @@
+//
+
+interface f{
+  type z = list<u32,

@@ -105,7 +105,9 @@ class Fixture
     /// Evaluates @p expression in the instance.
     [[nodiscard]] Value evaluate(ConstExpr const& expression)
     {
-        return evaluateConstantExpression(_store, _address, expression);
+        auto const value = evaluateConstantExpression(_store, _address, expression);
+        REQUIRE(value.has_value());
+        return *value;
     }
 
     /// The store address of the instance's function @p index.

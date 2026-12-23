@@ -82,6 +82,7 @@ TEST_CASE("FrameWalker.nestedInvocationRestoresTheOuterExit")
     {
         auto const nested = ExitFrameScope { state };
         CHECK(state.exitFramePointer == 0);
+        CHECK(state.exitReturnAddress == 0);
         CHECK(walk(index, state).empty());
         state.exitFramePointer = inner;
         state.exitReturnAddress = InnerBase + syntheticSiteOffset(0);

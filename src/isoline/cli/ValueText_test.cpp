@@ -126,6 +126,11 @@ TEST_CASE("ValueText.formatsEachType")
         CHECK(formatResult(api::Ref { .kind = api::RefKind::Extern, .heap = {}, .address = 1 })
               == "ref.extern");
         CHECK(formatResult(api::Ref { .kind = api::RefKind::Exn, .heap = {}, .address = 2 }) == "ref.exn");
+        CHECK(formatResult(api::Ref { .kind = api::RefKind::Struct, .heap = {}, .address = 4 })
+              == "ref.struct");
+        CHECK(formatResult(api::Ref { .kind = api::RefKind::Array, .heap = {}, .address = 5 })
+              == "ref.array");
+        CHECK(formatResult(api::Ref { .kind = api::RefKind::I31, .heap = {}, .address = 6 }) == "ref.i31");
     }
     SECTION("every finite value reads back as itself")
     {

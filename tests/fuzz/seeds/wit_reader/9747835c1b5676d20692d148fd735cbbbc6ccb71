@@ -1,0 +1,9 @@
+// parse-fail
+
+package rrrrrrrrrrrrrfoo:foo;
+interface foo {
+  type x = u32;
+}
+
+interface bar {
+}

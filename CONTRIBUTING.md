@@ -56,8 +56,8 @@ Everything needed to take a task lives on GitHub and in this repository; nothing
    Copy the issue's *area* labels onto the pull request (`engine: compiler`, `backend: arm64`,
    `performance`, …), and `ci:full` where the task asks for it. Do not copy the *triage* labels
    (`help wanted`, `good first issue`, `question`, `needs repro`): they describe the issue, not the change.
-5. **Pass what CI enforces.** A change needs *clang-format*, *Linux Clang (ASan + UBSan, clang-tidy)* and
-   *macOS Apple Clang*, and one approving review. The quick lane
+5. **Pass what CI enforces.** A change needs *clang-format*, *Linux Clang (ASan + UBSan, clang-tidy)*,
+   *macOS Apple Clang* and *Documentation site*, and one approving review. The quick lane
    runs these on every push; [docs/ci.md](docs/ci.md) says what the `ci:full` label adds and when a change
    needs it. GCC's jobs run at night (the owner's decision, 2026-12-16), on `ci:gcc` and on `ci:full`: before a merge,
    the local GCC gate compiles the change instead ([Merge flow](#merge-flow), rule 5). *Windows MSVC* is no required check (the owner's decision, 2026-12-10): it runs as the `windows`
@@ -84,7 +84,7 @@ Everything needed to take a task lives on GitHub and in this repository; nothing
    list.
 
 Setting up a machine: CMake 3.25 or newer, Ninja, and a C++23 compiler. CI builds with Clang 22 and GCC 14;
-README.md's [Building](README.md#building) has the full requirements. The presets in
+[docs/building.md](docs/building.md) has the full requirements. The presets in
 [CMakePresets.json](CMakePresets.json) are the only build configurations, so there is nothing else to set.
 [scripts/tools.lock](scripts/tools.lock) is where every pinned external tool lives: its version, its download
 URL and checksum, and the flags pinned for it (such as `wasmtime.flags.*`, the Wasmtime command-line flags a

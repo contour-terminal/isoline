@@ -141,3 +141,29 @@ TEST_CASE("Fiber.pooledStackReusedUnderShadowStacks", "[shadow-stack]")
     CHECK(runs == 3);
     CHECK(pool.pooled() == 1);
 }
+
+TEST_CASE("Fiber.retiredStackReusedWithoutThePoolUnderShadowStacks", "[shadow-stack]")
+{
+    // No pool renews the token the first fiber's entry consumed: Fiber::create() does, or the next fiber's
+    // rstorssp / gcsss1 faults (#225).
+    isoline::execution::testing::requireShadowStacks();
+    requireFiberBackends();
+    auto stacks = SystemFiberStacks {};
+    auto& backend = backendOf(runningFiberBackends().front());
+    auto allocated = stacks.allocator().allocate(FiberStackConfig { .usableBytes = uint64_t { 128 } * 1024 });
+    REQUIRE(allocated.has_value());
+    auto stack = std::move(*allocated);
+    auto runs = 0;
+    for ([[maybe_unused]] auto const round: std::views::iota(0, 3))
+    {
+        auto fiber = Fiber::create(backend, std::move(stack), [&](Fiber& self) {
+            callDeep(10, [&] { std::ignore = self.suspend(); });
+            ++runs;
+        });
+        REQUIRE(fiber.has_value());
+        CHECK((*fiber)->resume(ResumeSignal::Continue) == FiberState::Suspended);
+        CHECK((*fiber)->resume(ResumeSignal::Continue) == FiberState::Finished);
+        stack = Fiber::retire(std::move(*fiber));
+    }
+    CHECK(runs == 3);
+}

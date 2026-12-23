@@ -1,0 +1,2 @@
+GREETING=hello
+A note in the granted directory.

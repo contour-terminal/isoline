@@ -1,0 +1,10 @@
+package foo:functions;
+
+interface ftions {
+  f1: func();
+  f2: func(a: u32);
+ rf3: func(a: u32,);
+  f4: func() -> u32;
+  f6: func() -> tuple<u32, u32>;
+  f7: func(a: f32, b: f32) -> tuple<u32, u32>;
+}

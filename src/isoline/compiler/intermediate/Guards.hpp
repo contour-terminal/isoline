@@ -80,6 +80,7 @@
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 
 namespace isoline::compiler::intermediate
 {
@@ -107,6 +108,9 @@ enum class GuardBound : uint8_t
     /// Nothing at run time: the layout's reservation and guard hold every index (unguardedAddress), and an
     /// access past the end faults in the guard.
     Reservation,
+    /// The array's length, which its header holds (checkArrayIndex, P20b D12): the I32 index is compared to
+    /// it unsigned, and selected 0 past it.
+    ArrayLength,
 };
 
 /// Whether a guard's end can overflow, and what an overflow does.
@@ -283,6 +287,17 @@ inline constexpr auto GuardTable = std::to_array<GuardRow>({
       .overflow = EndOverflow::Impossible,
       .subject = GuardSubject::None,
       .serves = Operation::CheckFunctionReference,
+      .baseOperand = NoBaseOperand },
+    // An array element's (P20b, D12): the index against the array's length, its pointer the heap base plus
+    // the clamped index times the element's width, which the element's loadField and storeField take with the
+    // array. Its uses are held by the heap-address rules (HeapAddresses.hpp), not by GuardedUseTable: a
+    // field's access takes heapBase's pointer as well.
+    { .operation = Operation::CheckArrayIndex,
+      .indexOperand = 2,
+      .bound = GuardBound::ArrayLength,
+      .overflow = EndOverflow::Impossible,
+      .subject = GuardSubject::None,
+      .serves = Operation::CheckArrayIndex,
       .baseOperand = NoBaseOperand },
 });
 
@@ -774,13 +789,19 @@ struct MemoryMotionRow
 /// memory.grow is one) and every Poll one (a poll's slow path may run the store's observer, host code) may
 /// move a memory; of those, storeContext only writes a field of the execution state, trapCountdown writes
 /// nothing, and enterFrame and leaveFrame only charge and release the frame's depth and stack values (a
-/// failed charge traps; neither runs code). The one column that says which Poll operations run no code: store
-/// forwarding reads it too (such an operation also leaves guest memory alone).
+/// failed charge traps; neither runs code), reserveObject and reserveArray only advance the GC heap's
+/// bump pointer and the countdown, or leave both, and run no code either, and copyArrayInline's stub only
+/// moves GC heap bytes (P20b). The one column that says
+/// which Poll operations run no code: store forwarding reads it too (such an operation also leaves guest
+/// memory alone).
 inline constexpr auto MemoryMotionTable = std::to_array<MemoryMotionRow>({
     { .operation = Operation::StoreContext, .motion = MemoryMotion::None },
     { .operation = Operation::TrapCountdown, .motion = MemoryMotion::None },
     { .operation = Operation::EnterFrame, .motion = MemoryMotion::None },
     { .operation = Operation::LeaveFrame, .motion = MemoryMotion::None },
+    { .operation = Operation::ReserveObject, .motion = MemoryMotion::None },
+    { .operation = Operation::ReserveArray, .motion = MemoryMotion::None },
+    { .operation = Operation::CopyArrayInline, .motion = MemoryMotion::None },
 });
 
 static_assert(isInOperationOrder(MemoryMotionTable, &MemoryMotionRow::operation),

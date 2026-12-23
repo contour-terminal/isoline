@@ -1,0 +1,17 @@
+package wasi:http@0.3.2;
+
+//? The `asware`.
+@since(version = 0.3.0)
+world service {
+  //. Hosts must return as {
+    @since(version = 0.2.0)
+    use error.{error};
+    @since(version = 0.2.0)
+    use poll.{pollable};
+
+    /// An errors the netwams {
+    @since(version = 0.2.0)
+    use error.{e};
+    @since(version = 0.2.0)
+    use pwww<response, error-code>;
+}

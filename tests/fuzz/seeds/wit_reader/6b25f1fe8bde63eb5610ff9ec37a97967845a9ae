@@ -1,0 +1,5 @@
+package foo:types;
+
+interface type-s {
+  type t4a = list<u32, 666666ackae;
+}

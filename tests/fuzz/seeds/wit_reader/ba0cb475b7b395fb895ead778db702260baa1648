@@ -1,0 +1,20 @@
+package fuzz:sink@1.2.3;
+
+interface types {
+  type id = u64;
+  record point { x: s32, y: s32, label: option<string> }
+  variant shape {ygon(list<point>), none }
+  enum color { red, green, b,ue }
+  flags access { read, write, execute }
+  resource handle {
+    constructor(name: string);    merge:func(a: borrow<handle>, b: own<handle>) -> handle;
+    wait: async func(ticks: u32) -> tuple<u32, bool>;
+  }////ipe: fuuse types.{point, shape, handle, access};
+  draw: func(at: point, what: shape, rights: access) -> list<tuple<char, s8, u16, f32>>;
+  openaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: async func(name: string) -> result<handle>;
+}
+
+world sink {
+  //port host;
+  export types
+;}

@@ -27,6 +27,7 @@ using isoline::spectest::ExpectedValue;
 using isoline::spectest::Failure;
 using isoline::spectest::LaneShape;
 using isoline::spectest::matches;
+using isoline::spectest::pendingReason;
 using isoline::spectest::Stage;
 using isoline::spectest::stageName;
 
@@ -223,6 +224,18 @@ TEST_CASE("SpecCheck.newStages")
     CHECK_FALSE(checkFailure(Stage::Exception, "", trap).has_value());
 }
 
+TEST_CASE("SpecCheck.pendingReasons")
+{
+    CHECK(stageName(Stage::Pending) == "pending");
+    // One row per engine while P20 gave the engines GC: every pending command waited for execution. The
+    // reference interpreter executes GC since P20 Task 12, the fast interpreter since Task 16, and each task
+    // deleted its row: a pending refusal fails its command on either.
+    CHECK_FALSE(pendingReason("reference").has_value());
+    CHECK_FALSE(pendingReason("interpreter").has_value());
+    // An engine without a row has no pending commands: a refusal fails its command there.
+    CHECK_FALSE(pendingReason("compiler").has_value());
+}
+
 TEST_CASE("SpecCheck.malformedCustomStage")
 {
     // assert_malformed_custom is satisfied by a malformed custom annotation only: any other malformed
@@ -253,6 +266,71 @@ TEST_CASE("SpecCheck.anyReferenceOfAKind")
     CHECK_FALSE(matches(pattern(Pattern::AnyExceptionRef), I32 { 0 }));
     CHECK(describeAll(std::vector { pattern(Pattern::AnyExternRef), pattern(Pattern::AnyExceptionRef) })
           == "ref.extern ref.exn");
+}
+
+TEST_CASE("SpecCheck.referenceMatchesByItsView")
+{
+    // D2: a GC object or an i31 externalized (extern.convert_any) is an externref, (ref.extern), and no
+    // longer (ref.struct), (ref.i31) or (ref.eq); a host object internalized (any.convert_extern) is an
+    // anyref, (ref), and no longer (ref.extern).
+    using isoline::binary::AbstractHeapType;
+    auto const object =
+        Ref { .kind = RefKind::Struct, .heap = { .kind = AbstractHeapType::Extern }, .address = 8 };
+    auto const i31 = Ref { .kind = RefKind::I31, .heap = { .kind = AbstractHeapType::Extern }, .address = 7 };
+    auto const internalized =
+        Ref { .kind = RefKind::Extern, .heap = { .kind = AbstractHeapType::Any }, .address = 3 };
+    for (auto const& externalized: { object, i31 })
+    {
+        CHECK(matches(pattern(Pattern::AnyExternRef), externalized));
+        CHECK_FALSE(matches(pattern(Pattern::AnyStructRef), externalized));
+        CHECK_FALSE(matches(pattern(Pattern::AnyI31Ref), externalized));
+        CHECK_FALSE(matches(pattern(Pattern::AnyEqRef), externalized));
+    }
+    CHECK(matches(pattern(Pattern::AnyRef), internalized));
+    CHECK_FALSE(matches(pattern(Pattern::AnyExternRef), internalized));
+    // Viewed by its own hierarchy, a struct is (ref.struct) still.
+    CHECK(matches(pattern(Pattern::AnyStructRef),
+                  Ref { .kind = RefKind::Struct, .heap = { .kind = AbstractHeapType::Any }, .address = 8 }));
+}
+
+TEST_CASE("SpecCheck.refStructMatchesOnlyAStruct")
+{
+    // A pattern of a non-null reference by its heap matches a reference of every kind below that heap, as the
+    // reference interpreter's match_ref_pat does: (ref) any but a function, (ref.struct) a struct only. A
+    // reference matches by its kind, not its view, so (ref.struct), (ref.array), (ref.eq) and (ref.i31) match
+    // none of the non-GC kinds, an internalized host reference (kind extern, viewed as any) included.
+    using isoline::binary::AbstractHeapType;
+    auto const function = Ref { .kind = RefKind::Func, .heap = FuncHeap, .address = 1 };
+    auto const host = Ref { .kind = RefKind::Extern, .heap = ExternHeap, .address = 2 };
+    auto const internalized =
+        Ref { .kind = RefKind::Extern, .heap = { .kind = AbstractHeapType::Any }, .address = 3 };
+    auto const exception =
+        Ref { .kind = RefKind::Exn, .heap = { .kind = AbstractHeapType::Exn }, .address = 4 };
+    auto const none = Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::None }, .address = 0 };
+    for (auto const kind:
+         { Pattern::AnyStructRef, Pattern::AnyArrayRef, Pattern::AnyEqRef, Pattern::AnyI31Ref })
+    {
+        CAPTURE(static_cast<int>(kind));
+        for (auto const& actual: { function, host, internalized, exception, none })
+            CHECK_FALSE(matches(pattern(kind), actual));
+        CHECK_FALSE(matches(pattern(kind), I32 { 0 }));
+    }
+    CHECK(matches(pattern(Pattern::AnyRef), host));
+    CHECK(matches(pattern(Pattern::AnyRef), internalized));
+    CHECK(matches(pattern(Pattern::AnyRef), exception));
+    CHECK_FALSE(matches(pattern(Pattern::AnyRef), function));
+    CHECK_FALSE(matches(pattern(Pattern::AnyRef), none));
+    CHECK(describeAll(std::vector { pattern(Pattern::AnyRef),
+                                    pattern(Pattern::AnyEqRef),
+                                    pattern(Pattern::AnyI31Ref),
+                                    pattern(Pattern::AnyStructRef),
+                                    pattern(Pattern::AnyArrayRef) })
+          == "ref ref.eq ref.i31 ref.struct ref.array");
+    // A null of any's hierarchy is spelled by it, and matches the suite's null of any GC heap.
+    CHECK(describeAll(std::vector<Value> { none, internalized }) == "ref.null:any ref.any:3");
+    CHECK(
+        matches(exactly(Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::Struct } }), none));
+    CHECK_FALSE(matches(exactly(Ref { .kind = RefKind::Null, .heap = FuncHeap }), none));
 }
 
 TEST_CASE("SpecCheck.nullOfAConcreteTypeIsANullFunc")

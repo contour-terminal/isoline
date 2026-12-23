@@ -1,0 +1,12 @@
+package foo:maps;
+
+interface maps {
+  //p = ma, c }
+  flags t28 { a, yyyyyyyyyyy9yyyyyb, }
+ 
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

@@ -20,4 +20,9 @@ namespace isoline::cli
 /// byte for byte. Elsewhere it does nothing.
 void useBinaryStandardStreams() noexcept;
 
+/// Ignores the signal a write to a closed pipe raises (SIGPIPE on POSIX; Windows raises none), so that a
+/// component writing to `isoline run … | head` sees its write fail with the pipe error, not the tool die by
+/// 141 (P14a D10).
+void ignoreBrokenPipeSignal() noexcept;
+
 } // namespace isoline::cli

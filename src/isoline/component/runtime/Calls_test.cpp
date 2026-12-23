@@ -279,7 +279,8 @@ TEST_CASE("Calls.boundInvocationKeyIsAPasskey")
 TEST_CASE("Calls.directCallsNeedATaskOnlyWhereOneIsObserved")
 {
     // A direct call pushes a Task only where something may observe it: a handle (a borrow lent to it, a
-    // handle naming it) or an async call's built-ins. A plan carries the decision (DirectPlan::needsTask).
+    // handle naming it) or an async call's built-ins. One that needs a Task has no direct plan
+    // (directPlanOf()).
     using isoline::component::runtime::NeedsTask;
     using isoline::component::runtime::needsTaskOf;
     auto type = isoline::component::types::FunctionTypeInfo {};

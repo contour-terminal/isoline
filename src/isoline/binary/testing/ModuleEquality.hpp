@@ -112,8 +112,8 @@ namespace detail
         auto const sameRun = [](std::string const& at, LocalRun const& x, LocalRun const& y) {
             return (x.count == y.count && x.type == y.type) || differs(at);
         };
-        // Branch site offsets count bytes, which differ between encodings; which instructions are
-        // branch sites does not.
+        // Branch site offsets count bytes, which differ between encodings, as bodyOffset and
+        // instructionOffsets do; which instructions are branch sites does not.
         auto const sameSite = [](std::string const& at, BranchSite const& x, BranchSite const& y) {
             return x.instruction == y.instruction || differs(at);
         };
@@ -168,6 +168,7 @@ namespace detail
                                           BranchHint const& hint)
     {
         [[maybe_unused]] auto const& [types,
+                                      recursionGroups,
                                       imports,
                                       importModules,
                                       functions,
@@ -180,6 +181,7 @@ namespace detail
                                       elements,
                                       dataCount,
                                       code,
+                                      codeSectionOffset,
                                       dataSegments,
                                       customs,
                                       v128Literals,
@@ -190,6 +192,7 @@ namespace detail
                                       localCount,
                                       body,
                                       bodyOffset,
+                                      instructionOffsets,
                                       brTableLabels,
                                       selectTypes,
                                       catchClauses,
@@ -263,6 +266,8 @@ namespace detail
                 return x.code == y.code || differs(at);
             };
         return sameValues("types", std::span { a.types }, std::span { b.types })
+               && sameValues(
+                   "recursionGroups", std::span { a.recursionGroups }, std::span { b.recursionGroups })
                && sameSequence("imports", std::span { a.imports }, std::span { b.imports }, sameImport)
                && sameValues("functions", std::span { a.functions }, std::span { b.functions })
                && sameSequence("tables", std::span { a.tables }, std::span { b.tables }, sameTable)

@@ -1,0 +1,10 @@
+package foo:maps;
+
+interface maps {e: func(ey: string, valu: map<string, u32>) -> map<string, u32>;
+  
+  // Maimportsp with map<char, string>;
+}
+
+world maps-world {
+  export maps;
+}

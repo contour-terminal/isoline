@@ -1,0 +1,12 @@
+package foo:rrrrrrrrrroo;
+
+world foo { import a: func(); }
+world bag{
+    include foo with { a as bggggggggggggggggggggggg }
+   }
+world baz {
+    include foo with { a as bgggggggggggggggggggggggggggggg }
+   }
+world baz {
+    include foo with { a as bggggggggggggggggggggggggggg(ggggggggg }
+ggggggg

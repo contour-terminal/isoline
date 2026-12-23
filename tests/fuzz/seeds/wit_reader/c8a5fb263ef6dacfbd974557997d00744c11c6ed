@@ -1,0 +1,193 @@
+package wasi:http@0.3.2;
+
+/// The `wasi:http/service` world captures a broad category of HTTP services
+/// including web applications, API servers, and proxies. It may be `include`d
+/// in more specific worlds such as `wasi:http/middleware`.
+@since(version = 0.3.0)
+world service {
+  /// HTTP services have access to time and randomness.
+  include wasi:clocks/imports@0.3.2;
+  include wasi:random/imports@0.3.2;
+
+  /// Services have standard output and error streams which are expected to
+  /// terminate in a dentext of a proxy server requires that outgoing
+  /// HTTP requests can be attributed to the incoming HTTP request that induced
+  /// them.
+  ///
+  /// Hosts wype t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type order doesn't mattant t30 { a }
+  variant t31 { a, b }
+  variant t32 { a, b, }
+  variant t33 { a, b(u34), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 5>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type order doesn't mattant t30 t t31 { a, b }
+  variant t32 { a, b, }
+  variant t33 { a, b(u34), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t41 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type order d  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type order doesn't mattant t30 { a }
+  variant t31 { a, b }
+  variant t32 { a, b, }
+  variant t33 { a, b(u34), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type orde2 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t45b = list<list<u32, 4>, 2>;
+
+  /// type order doesn't mattant t30 { a }
+  variant t31 { a, b }
+  variant t32 { a, b, }
+  variant t33 { a, b(u34), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;
+  type t4tring;
+ type foo = bar;
+  type bar = 5b = list<list<u32, 4>, 2>;
+
+  /// }
+  variant t34 { a, b(option<u32>), }
+  enum t34 { a, b, c }
+  enum t36 { a, b, c, }
+  type t37 = bool;
+  type t38 = string;
+  type t39 = list<list<list<t31>>>;
+  type t40 = t44;
+  type t41 = %t44;
+  type t42 = stream<u32>;
+  type t43 = future<u32>;
+  type t44 = future;
+  type t45a = list<u32, 4>;erminal
+/// `service` and corresponding `response` flows in the opposite directfunc(
+    request: request,
+  ) -> result<respuon16se, error-c;
+ode>;}
+
+}

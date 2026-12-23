@@ -29,6 +29,11 @@ namespace isoline::validate
 class ValidatedModule;
 } // namespace isoline::validate
 
+namespace isoline::debug
+{
+class CodeMap;
+} // namespace isoline::debug
+
 namespace isoline::api
 {
 
@@ -102,8 +107,8 @@ struct HostMemoryExhausted
 /// Which of the interpreter's limits a module's lowering exceeded.
 enum class CompileLimit : uint8_t
 {
-    Budget =
-        0, ///< The bytes lowering holds at once, LoadLimits::maxCompileBytes: raising it lifts the refusal.
+    /// The bytes lowering holds at once, LoadLimits::maxCompileBytes: raising it lifts the refusal.
+    Budget = 0,
     FrameSlots, ///< The slots one frame may have, which the code's 32-bit slot operands address.
     CodeWords,  ///< The code words of one function, which the code's 32-bit branch targets reach.
 };
@@ -475,11 +480,19 @@ class Module
 
     /// Its type section, which the concrete type indices of its descriptions index (and a FuncType of
     /// one points into): what reading a description's types across modules needs.
-    /// @return The function types, in section order, valid while any copy of this module lives.
-    [[nodiscard]] std::span<FuncType const> types() const& noexcept;
+    /// @return The types, in section order, valid while any copy of this module lives.
+    [[nodiscard]] std::span<SubType const> types() const& noexcept;
 
     /// Deleted: the types of a temporary module would dangle at the end of the expression.
-    [[nodiscard]] std::span<FuncType const> types() const&& = delete;
+    [[nodiscard]] std::span<SubType const> types() const&& = delete;
+
+    /// The recursion groups of its type section, which partition types(): what canonicalizing its types
+    /// across modules needs.
+    /// @return The groups, in section order, valid while any copy of this module lives.
+    [[nodiscard]] std::span<binary::RecursionGroup const> recursionGroups() const& noexcept;
+
+    /// Deleted: the groups of a temporary module would dangle at the end of the expression.
+    [[nodiscard]] std::span<binary::RecursionGroup const> recursionGroups() const&& = delete;
 
     /// The features it was decoded and validated with: those of the engine that loaded it.
     /// @return The feature set.
@@ -507,6 +520,7 @@ class Module
   private:
     friend class Store;
     friend struct ComponentRuntimeAccess;
+    friend class debug::CodeMap;
     friend struct testing::ModuleAccess;
 
     struct Contents;
@@ -521,7 +535,7 @@ class Module
         EngineIdentity const& engine,
         std::shared_ptr<runtime::ModuleCode const> code);
 
-    /// The validated module it describes, which a Store instantiates.
+    /// The validated module it describes, which a Store instantiates and a debugger's CodeMap reads.
     /// @return The validated module, shared with every copy of this one.
     [[nodiscard]] std::shared_ptr<validate::ValidatedModule const> const& validated() const noexcept;
 

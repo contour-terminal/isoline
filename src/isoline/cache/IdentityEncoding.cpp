@@ -20,12 +20,15 @@
 #include <isoline/cache/ObjectError.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/ObserverPolls.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
 #include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
+#include <isoline/garbagecollection/CollectorTraits.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/ExecutionEngine.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
@@ -335,10 +338,15 @@ namespace
         MaxStackMapSlots,
         SpeculationBarrier,
         RowContextEntry,
+        RootPolicy,
+        CollectorMoves,
+        CollectorBarrier,
+        ObjectLayoutVersion,
+        DebugCode,
     };
 
     /// The last FieldId enumerator; it must name whichever enumerator is listed last above.
-    constexpr auto LastFieldId = FieldId::RowContextEntry;
+    constexpr auto LastFieldId = FieldId::DebugCode;
 
     /// One field of the encoding.
     struct IdentityField
@@ -450,6 +458,17 @@ namespace
                       compiler::LastSpeculationBarrier>(FieldId::SpeculationBarrier, "speculationBarrier"),
         enumeratorRow<[](auto& identity) -> auto& { return identity.rowContextEntry; },
                       compiler::LastRowContextEntry>(FieldId::RowContextEntry, "rowContextEntry"),
+        enumeratorRow<[](auto& identity) -> auto& { return identity.rootPolicy; }, compiler::LastRootPolicy>(
+            FieldId::RootPolicy, "rootPolicy"),
+        enumeratorRow<[](auto& identity) -> auto& { return identity.collectorMoves; },
+                      garbagecollection::LastMovesObjects>(FieldId::CollectorMoves, "collectorMoves"),
+        enumeratorRow<[](auto& identity) -> auto& { return identity.collectorBarrier; },
+                      garbagecollection::LastBarrierKind>(FieldId::CollectorBarrier, "collectorBarrier"),
+        unsignedRow<[](auto& identity) -> auto& {
+            return identity.objectLayoutVersion;
+        }>(FieldId::ObjectLayoutVersion, "objectLayoutVersion"),
+        enumeratorRow<[](auto& identity) -> auto& { return identity.debugCode; }, runtime::LastDebugCode>(
+            FieldId::DebugCode, "debugCode"),
     });
     static_assert(meta::firstMisplacedRow<LastFieldId>(IdentityFields, &IdentityField::id)
                       == meta::NoMisplacedRow,
@@ -471,7 +490,18 @@ namespace
                      dispatch,
                      observerPolls,
                      speculationBarrier,
-                     rowContextEntry] = identity;
+                     rowContextEntry,
+                     rootPolicy,
+                     collectorMoves,
+                     collectorBarrier,
+                     objectLayoutVersion,
+                     debugCode] = identity;
+        // The root policy, the collector's rows and the layout's version are no inputs: identityOf() derives
+        // them, and isCanonical() holds a decoded identity to what it derives.
+        static_cast<void>(rootPolicy);
+        static_cast<void>(collectorMoves);
+        static_cast<void>(collectorBarrier);
+        static_cast<void>(objectLayoutVersion);
         return api::IdentityInputs {
             .engine = engine,
             .mode = mode,
@@ -484,6 +514,7 @@ namespace
             .observerPolls = observerPolls,
             .speculationBarrier = speculationBarrier,
             .rowContextEntry = rowContextEntry,
+            .debugCode = debugCode,
         };
     }
 
@@ -518,7 +549,12 @@ std::vector<std::byte> encodeIdentity(EngineIdentity const& identity)
                                   dispatch,
                                   observerPolls,
                                   speculationBarrier,
-                                  rowContextEntry] = identity;
+                                  rowContextEntry,
+                                  rootPolicy,
+                                  collectorMoves,
+                                  collectorBarrier,
+                                  objectLayoutVersion,
+                                  debugCode] = identity;
     [[maybe_unused]] auto const& [maxFunctionBodyUnits,
                                   maxFunctionInstructions,
                                   maxBlockParameters,
@@ -534,8 +570,8 @@ std::vector<std::byte> encodeIdentity(EngineIdentity const& identity)
                                   maxStackMapSlots] = compileLimits;
     [[maybe_unused]] auto const& [architecture, abi, cpuFeatures] = target;
     [[maybe_unused]] auto const [reservationBytes, guardBytes] = runtime::MemoryLayout {};
-    // The rows: the eleven members, less the two structures, plus their thirteen and three members.
-    static_assert(IdentityFields.size() == 11 - 2 + 13 + 3, "IdentityFields has one row per bound member");
+    // The rows: the sixteen members, less the two structures, plus their thirteen and three members.
+    static_assert(IdentityFields.size() == 16 - 2 + 13 + 3, "IdentityFields has one row per bound member");
 
     auto bytes = std::vector<std::byte> {};
     auto out = IdentityWriter { bytes };

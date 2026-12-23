@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <core/Assert.hpp>
+
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -57,10 +60,29 @@ enum class ValidationErrorCode : uint8_t
     UnsupportedProposal,
     SharedMemoryMustHaveMaximum,
     AtomicAlignmentMustBeNatural,
+    NonFunctionType,
+    MultipleSupertypes,
+    ForwardSupertype,
+    FinalSupertype,
+    SubtypeMismatch,
+    SubtypeHierarchyTooDeep,
+    NonStructType,
+    NonArrayType,
+    UnknownField,
+    PackedField,
+    UnpackedField,
+    ImmutableField,
+    NonDefaultableField,
+    PackedArray,
+    UnpackedArray,
+    ImmutableArray,
+    NonDefaultableArray,
+    NonNumericArray,
+    ArrayTypesDoNotMatch,
 };
 
 /// The last ValidationErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastValidationErrorCode = ValidationErrorCode::AtomicAlignmentMustBeNatural;
+inline constexpr auto LastValidationErrorCode = ValidationErrorCode::ArrayTypesDoNotMatch;
 
 /// The proposals the decoder reads and the validator types in full, but not every engine runs yet. A
 /// module that is valid and uses one (an instruction or a type of the proposal) is refused once it has been
@@ -71,7 +93,12 @@ inline constexpr auto LastValidationErrorCode = ValidationErrorCode::AtomicAlign
 ///
 /// Threads: every engine runs it (the compiled engine since P21b, compiler::compiledFeatures()) and validates
 /// with no unrunnable proposal; it stays the refusal of a validateModule() that names no engine.
-inline constexpr auto UnrunnableProposals = FeatureSet::none().with(Feature::Threads);
+///
+/// Garbage collection: both interpreters run it (P20 Tasks 12 and 16); the compiled engine refuses a function
+/// body's GC instruction until P20b gives it GC. A GC type or a
+/// constant expression's GC instruction is no use the refusal counts: the runtime evaluates those (Task 11).
+inline constexpr auto UnrunnableProposals =
+    FeatureSet::none().with(Feature::Threads).with(Feature::GarbageCollection);
 
 /// What the reference interpreter appends to an error's message.
 enum class MessageDetail : uint8_t
@@ -84,7 +111,15 @@ enum class MessageDetail : uint8_t
     /// The operand types an instruction requires and those the stack has (ValidationError::mismatch),
     /// as valid.ml's match_stack spells them: ": instruction requires [t*] but stack has [t*]".
     Operands,
+    /// A sub type declaration's two indices, as valid.ml's check_subtype_sub spells them: the sub type
+    /// (ValidationError::subject) after the row's leading SubTypeLead, and the supertype it declares
+    /// (ValidationError::supertype) at the end: "sub type x does not match super type y".
+    SubtypeAndSupertype,
 };
+
+/// The words every MessageDetail::SubtypeAndSupertype row's message starts with, which the sub type's
+/// index follows.
+inline constexpr auto SubTypeLead = std::string_view { "sub type" };
 
 /// The bounds the interpreter's table size errors spell, one row per binary::AddressType in
 /// enumerator order; a table size error's subject is the address type's enumerator value.
@@ -261,12 +296,76 @@ inline constexpr auto ValidationErrorTable = std::to_array<ValidationErrorRow>({
     // more; valid.ml's text.
     { .code = ValidationErrorCode::AtomicAlignmentMustBeNatural,
       .specMessage = "atomic alignment must be natural" },
+    // GC: a struct or array type where a function type is required (valid.ml's func_type).
+    { .code = ValidationErrorCode::NonFunctionType,
+      .specMessage = "non-function type",
+      .detail = MessageDetail::Index },
+    // GC: a sub type listing more than one supertype (the binary admits several, validation one).
+    { .code = ValidationErrorCode::MultipleSupertypes, .specMessage = "multiple supertypes" },
+    // GC: a supertype that is the sub type itself or a later type of its recursion group; the subject is
+    // the supertype. The interpreter's text goes on " in sub type definition".
+    { .code = ValidationErrorCode::ForwardSupertype,
+      .specMessage = "forward use of type",
+      .detail = MessageDetail::Index },
+    // GC: a supertype declared final: "sub type x has final super type y".
+    { .code = ValidationErrorCode::FinalSupertype,
+      .specMessage = "sub type has final super type",
+      .detail = MessageDetail::SubtypeAndSupertype },
+    // GC: a sub type whose composite type does not match its supertype's: "sub type x does not match super
+    // type y", which the suite asserts up to the supertype.
+    { .code = ValidationErrorCode::SubtypeMismatch,
+      .specMessage = "sub type does not match super type",
+      .detail = MessageDetail::SubtypeAndSupertype },
+    // GC: a supertype chain deeper than DecodeLimits::maxSubtypeDepth, wasm-tools' wording. The spec has
+    // no such bound; the JS API and wasm-tools have this one.
+    { .code = ValidationErrorCode::SubtypeHierarchyTooDeep,
+      .specMessage = "sub type hierarchy too deep",
+      .kind = ValidationErrorKind::ImplementationLimit },
+    // GC: a struct instruction's type index names a function or array type; the subject is the index.
+    { .code = ValidationErrorCode::NonStructType,
+      .specMessage = "non-structure type",
+      .detail = MessageDetail::Index },
+    // GC: an array instruction's type index names a function or struct type; the subject is the index.
+    { .code = ValidationErrorCode::NonArrayType,
+      .specMessage = "non-array type",
+      .detail = MessageDetail::Index },
+    // GC: a struct.get or struct.set field index past the struct's fields; the subject is the field index.
+    { .code = ValidationErrorCode::UnknownField,
+      .specMessage = "unknown field",
+      .detail = MessageDetail::Index },
+    // GC: struct.get of a packed field, which only struct.get_s and struct.get_u read.
+    { .code = ValidationErrorCode::PackedField, .specMessage = "field is packed" },
+    // GC: struct.get_s or struct.get_u of a field that is not packed.
+    { .code = ValidationErrorCode::UnpackedField, .specMessage = "field is unpacked" },
+    // GC: struct.set of an immutable field.
+    { .code = ValidationErrorCode::ImmutableField, .specMessage = "field is immutable" },
+    // GC: struct.new_default of a struct with a field of a non-null reference type.
+    { .code = ValidationErrorCode::NonDefaultableField, .specMessage = "field type is not defaultable" },
+    // GC: array.get of a packed array, which only array.get_s and array.get_u read.
+    { .code = ValidationErrorCode::PackedArray, .specMessage = "array is packed" },
+    // GC: array.get_s or array.get_u of an array that is not packed.
+    { .code = ValidationErrorCode::UnpackedArray, .specMessage = "array is unpacked" },
+    // GC: array.set, array.fill, array.copy, array.init_data or array.init_elem into an immutable array.
+    { .code = ValidationErrorCode::ImmutableArray, .specMessage = "array is immutable" },
+    // GC: array.new_default of an array of a non-null reference type.
+    { .code = ValidationErrorCode::NonDefaultableArray, .specMessage = "array type is not defaultable" },
+    // GC: array.new_data or array.init_data of an array of references, which bytes cannot make.
+    { .code = ValidationErrorCode::NonNumericArray, .specMessage = "array type is not numeric or vector" },
+    // GC: array.copy from an array whose elements do not match the destination's.
+    { .code = ValidationErrorCode::ArrayTypesDoNotMatch, .specMessage = "array types do not match" },
 });
 
 static_assert(
     meta::firstMisplacedRow<LastValidationErrorCode>(ValidationErrorTable, &ValidationErrorRow::code)
         == meta::NoMisplacedRow,
     "ValidationErrorTable must hold one row per ValidationErrorCode, at the index of its enumerator");
+
+static_assert(std::ranges::all_of(ValidationErrorTable,
+                                  [](ValidationErrorRow const& row) {
+                                      return row.detail != MessageDetail::SubtypeAndSupertype
+                                             || row.specMessage.starts_with(SubTypeLead);
+                                  }),
+              "every SubtypeAndSupertype row's message starts with SubTypeLead, which the sub type follows");
 
 /// ValidationError::function of an error outside any function body: in a type, an import, a table,
 /// a memory, a global, a segment, the start function or an export.
@@ -298,6 +397,12 @@ inline constexpr auto AbstractHeapTypeNames = std::to_array<std::string_view>({
     "noextern",
     "noexn",
     "something", // valid.ml's spelling of bot
+    "any",
+    "eq",
+    "i31",
+    "struct",
+    "array",
+    "none",
     "",
 });
 
@@ -357,18 +462,21 @@ struct ValidationError
     /// @param mismatch The operands that did not match, if the validator recorded them.
     /// @param disabled The proposal the validator's FeatureSet lacks that would admit the module past
     ///                 this point; empty when none would.
+    /// @param supertype For a sub type declaration error, the supertype the sub type (@p subject) declares.
     constexpr explicit ValidationError(ValidationErrorCode code,
                                        uint32_t function = NoFunction,
                                        uint32_t instruction = NoInstruction,
                                        std::optional<uint32_t> subject = {},
                                        std::optional<OperandMismatch> mismatch = {},
-                                       std::optional<Feature> disabled = {}) noexcept:
+                                       std::optional<Feature> disabled = {},
+                                       std::optional<uint32_t> supertype = {}) noexcept:
         code { code },
         function { function },
         instruction { instruction },
         subject { subject },
         mismatch { std::move(mismatch) },
-        disabled { disabled }
+        disabled { disabled },
+        supertype { supertype }
     {
     }
 
@@ -395,6 +503,11 @@ struct ValidationError
     /// extended-const. The error is the one the spec suite expects of a validator without it, and the
     /// message appends the proposal (isoline::detail::appendDisabledFeature()).
     std::optional<Feature> disabled;
+
+    /// For a sub type declaration error (MessageDetail::SubtypeAndSupertype), the type index of the supertype
+    /// the sub type (subject) declares, which such an error always names (specMessage() requires it);
+    /// empty otherwise.
+    std::optional<uint32_t> supertype;
 
     bool operator==(ValidationError const&) const = default;
 };
@@ -429,7 +542,8 @@ struct ValidationError
 /// The message the reference interpreter reports for @p error: its row's message, followed by what
 /// its detail names (the index, the size bound, or the operands), and then by the disabled proposal
 /// that would admit the module, when the error names one (isoline::detail::appendDisabledFeature()).
-/// @param error The error to describe.
+/// @param error The error to describe; a sub type declaration error that names its sub type names its
+///              supertype too (ValidationError::supertype).
 /// @return The message the spec suite's assertions match as a prefix.
 [[nodiscard]] inline std::string specMessage(ValidationError const& error)
 {
@@ -453,6 +567,11 @@ struct ValidationError
                 return std::format("{} {}", row.specMessage, AddressBoundTable.at(*error.subject).tableBound);
             case MessageDetail::Proposal:
                 return std::format("{} {}", row.specMessage, FeatureTable.at(*error.subject).name);
+            case MessageDetail::SubtypeAndSupertype: {
+                auto const rest = row.specMessage.substr(SubTypeLead.size());
+                Require(error.supertype.has_value()); // a declaration error names both types
+                return std::format("{} {}{} {}", SubTypeLead, *error.subject, rest, *error.supertype);
+            }
         }
         return std::string { row.specMessage };
     }();

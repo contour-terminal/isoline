@@ -39,8 +39,11 @@
 #   ISOLINE_GATE_CPUS     a CPU list to pin the build and tests to (taskset -c), e.g. 0-5,7-15; default unpinned
 #   ISOLINE_GATE_CACHE    off: no compile cache
 #
-# Exit status: 0 when the gate passed or was not needed, 1 when the build or a test failed, 2 when the change could
-# not be read or the gate could not run. Runs at nice 10.
+# A pass needs ctest's own JUnit report (gate-junit.xml, gate-junit-rerun.xml) to say that every selected entry ran:
+# an entry that did not run, a report that is missing or short, and an interrupted ctest fail the gate.
+#
+# Exit status: 0 when the gate passed or was not needed, 1 when the build or a test failed, or a test did not run, 2
+# when the change could not be read or the gate could not run. Runs at nice 10.
 #
 # @see docs/windows-gate.md, docs/cross-compiling.md
 
@@ -55,7 +58,7 @@ while [ $# -gt 0 ]; do
         --force) force=1 ;;
         --build-only) buildOnly=1 ;;
         --jobs) jobs="$2"; shift ;;
-        -h | --help) sed -n '3,44p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '3,47p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "windows-gate: unknown option $1" >&2; exit 2 ;;
         *) range="$1" ;;
     esac
@@ -198,7 +201,11 @@ notCi='^module-exports-'
 #    ToolCache.keepsTheCacheApartFromTheKeyThroughLinks fails; native Windows uses drive paths.
 #  - cache.tamperedEntryNeverExecutes, cache.concurrentRuns: wine's GetFinalPathNameByHandleW fails (system
 #    error 4390), so the cache is turned off.
-knownUnderWine='^(isoline_test\.ThreadCpuTime|isoline_cli_test|cache\.tamperedEntryNeverExecutes|cache\.concurrentRuns)$'
+#  - isoline_wasi_test: the same GetFinalPathNameByHandleW failure makes the key-directory guard answer
+#    IdentityUnavailable, failing closed, in KeyDirectoryGuard.symlinkedKeyPathComponent, .symlinkedGrant and
+#    .swapBetweenCheckAndOpen (measured 2026-12-21 on master 71641d121; native Windows passes them in CI's
+#    "WASI suite (windows)").
+knownUnderWine='^(isoline_test\.ThreadCpuTime|isoline_cli_test|isoline_wasi_test|cache\.tamperedEntryNeverExecutes|cache\.concurrentRuns)$'
 
 # The quick lane's share, as CI's Windows MSVC x64 shards pick it (.github/actions/ctest-shard), in one shard.
 cd "$tree"
@@ -207,17 +214,44 @@ python3 -I scripts/ctest-shards.py shard --tests "$build/gate-tests.json" --time
     --lane quick --shard 1 --shards 1 | grep -Ev "$notCi" > "$build/gate-tests.txt"
 test -s "$build/gate-tests.txt"
 failedLog="$build/Testing/Temporary/LastTestsFailed.log"
-rm -f "$failedLog"
+report="$build/gate-junit.xml"
+rerunReport="$build/gate-junit-rerun.xml"
+rm -f "$failedLog" "$report" "$rerunReport"
+
+# What a run of ctest says of the entries in a list (scripts/windows-gate-report.py): only its report counts, and
+# only when ctest ran to its end, which is exit status 0, or 8 for failed tests.
+results() { # <ctest's status> <the list> <the report>
+    case "$1" in
+        0 | 8) ;;
+        *) echo "windows-gate: FAILED: ctest ended with status $1: interrupted, or it did not run" >&2; return 1 ;;
+    esac
+    python3 -I "$source/scripts/windows-gate-report.py" --tests "$2" --report "$3"
+}
+# The names a run's results give one of the outcomes, an extended regular expression.
+named() { # <results> <outcomes>
+    printf '%s\n' "$1" | awk -F '\t' -v wanted="^($2)\$" '$1 ~ wanted { print $2 }' | sort
+}
+
+status=0
 run ctest --preset "$preset" --tests-from-file "$build/gate-tests.txt" --output-on-failure --no-tests=error \
-    --parallel "$jobs" --output-junit gate-junit.xml || true
+    --parallel "$jobs" --output-junit gate-junit.xml || status=$?
+outcomes=$(results "$status" "$build/gate-tests.txt" "$report") || exit 1
 # A failure runs once more, alone: a timing test fails under the load of a parallel run under wine and passes alone
 # (isoline_text_linear_time_test in the proof run, a ratio of 2.7 for a bound of 2.0, then a pass).
-if [ -s "$failedLog" ]; then
-    echo "windows-gate: running the $(wc -l < "$failedLog") failed entries once more, one at a time"
-    run ctest --preset "$preset" --rerun-failed --output-on-failure || true
+named "$outcomes" 'failed|notrun' > "$build/gate-failed.txt"
+if [ -s "$build/gate-failed.txt" ]; then
+    echo "windows-gate: running the $(wc -l < "$build/gate-failed.txt") failed entries once more, one at a time"
+    status=0
+    run ctest --preset "$preset" --rerun-failed --output-on-failure --output-junit gate-junit-rerun.xml || status=$?
+    outcomes=$(results "$status" "$build/gate-failed.txt" "$rerunReport") || exit 1
 fi
-failed=$(if [ -s "$failedLog" ]; then cut -d: -f2- "$failedLog" | sort; fi)
-unknown=$(printf '%s\n' "$failed" | grep -Ev "$knownUnderWine" | grep . || true)
+failed=$(named "$outcomes" 'failed|notrun')
+# An entry that did not run fails the gate, whether or not it is known to fail under wine.
+notRun=$(named "$outcomes" notrun)
+unknown=$({
+    printf '%s\n' "$failed" | grep -Ev "$knownUnderWine" || true
+    printf '%s\n' "$notRun"
+} | grep . | sort -u || true)
 known=$(printf '%s\n' "$failed" | grep -E "$knownUnderWine" || true)
 fixed=$(grep -E "$knownUnderWine" "$build/gate-tests.txt" | while read -r name; do
     printf '%s\n' "$failed" | grep -qxF "$name" || echo "$name"
@@ -225,7 +259,7 @@ done)
 finished=$(date +%s)
 minutes() { echo "$(( $1 / 60 )) min $(( $1 % 60 )) s"; }
 entries=$(wc -l < "$build/gate-tests.txt")
-failures=$(printf '%s\n' "$failed" | grep -c . || true)
+failures=$(printf '%s\n' "$failed" | grep -cxFf "$build/gate-tests.txt" || true)
 echo "windows-gate: configure $(minutes $((configured - started))), build $(minutes $((built - configured)))," \
     "tests $(minutes $((finished - built))); $((entries - failures)) of $entries entries passed"
 [ -z "$known" ] || echo "windows-gate: failing under wine, as on master (knownUnderWine):" $known

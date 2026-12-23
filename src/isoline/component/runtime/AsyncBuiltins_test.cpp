@@ -24,6 +24,7 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/AsyncBuiltins.hpp>
+#include <isoline/component/runtime/BuiltinCalls.hpp>
 #include <isoline/component/runtime/Builtins.hpp>
 #include <isoline/component/runtime/CallSides.hpp>
 #include <isoline/component/runtime/ComponentStore.hpp>
@@ -1241,6 +1242,43 @@ TEST_CASE("AsyncBuiltins.taskCancelNotDelivered")
     host.resources().tasks().end(task.id());
 }
 
+TEST_CASE("AsyncBuiltins.taskWhoseCallerLeftTraps")
+{
+    // A task whose caller went (D15) runs on, with nobody to take arguments from, to resolve to or to tell of
+    // its cancellation: each traps, and the task stays as it was.
+    auto host = FakeBuiltinHost {};
+    REQUIRE(host.resources().instances().add() == 0);
+    auto lifted = AsyncFunction {};
+    auto caller = UnreachedCaller {};
+    auto& task = host.resources().tasks().begin(0, TaskExclusivity::Exclusive, caller, lifted.function());
+    task.detachCaller();
+    auto const started = task.start();
+    REQUIRE_FALSE(started.has_value());
+    CHECK(trapCodeOf(started.error()) == TrapCode::CannotEnter);
+    CHECK(task.state() == isoline::component::runtime::Task::State::Initial);
+
+    task.markStarted();
+    auto const arena = isoline::component::types::TypeArena { isoline::component::ComponentLimits {} };
+    auto none =
+        isoline::component::canonical::ValueBuilder {
+            arena, {}, std::make_shared<isoline::component::canonical::LiveBytesBudget>(1024)
+        }
+            .finish();
+    REQUIRE(none.has_value());
+    CHECK(trapCodeOf(task.returnResult(PassedValues::withoutOwns(std::move(*none))).error())
+          == TrapCode::CannotEnter);
+
+    task.markPendingCancel();
+    REQUIRE(task.deliverPendingCancel() == isoline::component::runtime::CancelDelivery::Delivered);
+    // The task's own state first: a borrow it was lent is still out.
+    task.borrowCount = 1;
+    CHECK(trapCodeOf(task.cancel().error()) == TrapCode::BorrowOutstanding);
+    task.borrowCount = 0;
+    CHECK(trapCodeOf(task.cancel().error()) == TrapCode::CannotEnter);
+    CHECK(task.state() != isoline::component::runtime::Task::State::Resolved);
+    host.resources().tasks().end(task.id());
+}
+
 namespace
 {
 /// The trap an outcome carries; nothing when it succeeded.
@@ -1502,8 +1540,53 @@ TEST_CASE("AsyncBuiltins.waitableSetLifecycle")
           == TrapCode::UnknownHandle);
     CHECK(trapCodeOf(callRootCallingG("(call $join (i32.const 1) (i32.const 0)) (i32.const 0)", engine))
           == TrapCode::UnknownHandle);
+    // Each built-in that takes a set traps on a handle the table does not hold.
+    for (auto const* const body:
+         { "(call $wait (i32.const 9) (i32.const 8))",
+           "(call $poll (i32.const 9) (i32.const 8))",
+           "(call $join (i32.shr_u (call $w) (i32.const 4)) (i32.const 9)) (i32.const 0)",
+           "(call $cancel (i32.const 9))" })
+    {
+        CAPTURE(body);
+        CHECK(trapCodeOf(callRootCallingG(body, engine)) == TrapCode::UnknownHandle);
+    }
     CHECK(trapCodeOf(callRootCallingG("(call $join (call $set-new) (i32.const 0)) (i32.const 0)", engine))
           == TrapCode::WrongHandleType);
+}
+
+TEST_CASE("AsyncBuiltins.waitableSetNewWithoutRoomMakesNothing")
+{
+    // A set is charged to the live bytes and takes a handle: without room for either the built-in traps, and
+    // keeps no set.
+    isoline::fiber::testing::requireFiberBackends();
+    auto options = asyncOptions(isoline::api::ExecutionEngine::Reference);
+    options.limits.maxHandles = 8;
+    auto harness = Harness { componentOfText("(component)"), options };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto& budget = *store.liveBytes();
+    auto const taken = budget.available();
+    REQUIRE(budget.charge(taken).has_value());
+    auto const uncharged = isoline::component::runtime::waitableSetNew(store, instance);
+    budget.release(taken);
+    REQUIRE_FALSE(uncharged.has_value());
+    CHECK(uncharged.error().code == TrapCode::LiveValueBytes);
+    CHECK(store.waitables().sets() == 0);
+
+    auto refused = std::optional<TrapCode> {};
+    auto made = std::size_t { 0 };
+    for ([[maybe_unused]] auto const attempt: std::views::iota(0, 16))
+    {
+        auto const set = isoline::component::runtime::waitableSetNew(store, instance);
+        if (!set)
+        {
+            refused = set.error().code;
+            break;
+        }
+        ++made;
+    }
+    CHECK(refused == TrapCode::Handles);
+    CHECK(store.waitables().sets() == made);
 }
 
 TEST_CASE("AsyncBuiltins.subtaskCancelInSet")
@@ -1584,8 +1667,9 @@ TEST_CASE("AsyncBuiltins.joinWithSyncWaiter")
 TEST_CASE("AsyncBuiltins.cancelBeforeStartDeliversCancelledBeforeStarted")
 {
     // definitions.py's request_cancellation of an INITIAL task: its implicit thread, waiting to enter behind
-    // G's backpressure, is resumed at once, delivers the cancellation and resolves: the subtask reads
-    // CANCELLED_BEFORE_STARTED (3), synchronously or not, and its resolution is delivered (it drops).
+    // G's backpressure with no fiber (#246: staged, or parked at the callback loop's Entering stop), is
+    // resolved at once, on the canceller's stack: the subtask reads CANCELLED_BEFORE_STARTED (3),
+    // synchronously or not, and its resolution is delivered (it drops).
     isoline::fiber::testing::requireFiberBackends();
     auto const engine = GENERATE(from_range(Engines));
     auto const callee = GENERATE(std::string_view { "$g" }, std::string_view { "$s" });
@@ -1604,6 +1688,70 @@ TEST_CASE("AsyncBuiltins.cancelBeforeStartDeliversCancelledBeforeStarted")
                                           engine);
     // The lower returned STARTING (0); the cancel, 3.
     CHECK(u32Result(outcome) == 3U);
+}
+
+TEST_CASE("AsyncBuiltins.cancelStagedCallTakesItsEvent")
+{
+    // definitions.py's canon_subtask_cancel of a call waiting to enter (#246): the cancellation resolves it
+    // while the cancel runs, so the cancel, sync or async, never answers BLOCKED but takes the subtask's
+    // event itself and returns its state, CANCELLED_BEFORE_STARTED (3). No event is left for a set the
+    // subtask joins afterwards (EVENT_NONE, 0), and its resolution is delivered (it drops).
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const callee = GENERATE(std::string_view { "$g" }, std::string_view { "$s" });
+    auto const cancel = GENERATE(std::string_view { "$cancel" }, std::string_view { "$cancel-async" });
+    CAPTURE(callee, cancel);
+    auto const outcome = callRootCallingG(std::string { R"(
+      (call $block)
+      (local.set $h (i32.shr_u (call )" } + std::string { callee }
+                                              + R"() (i32.const 4)))
+      (i32.store (i32.const 64) (i32.shl (call )"
+                                              + std::string { cancel } + R"( (local.get $h)) (i32.const 8)))
+      (local.set $s (call $set-new))
+      (call $join (local.get $h) (local.get $s))
+      (i32.store (i32.const 64) (i32.or (i32.load (i32.const 64)) (call $poll (local.get $s) (i32.const 0))))
+      (call $subtask-drop (local.get $h))
+      (i32.load (i32.const 64)))",
+                                          engine);
+    CHECK(u32Result(outcome) == 0x300U);
+}
+
+TEST_CASE("AsyncBuiltins.cancelStagedCallTwiceTraps")
+{
+    // definitions.py's canon_subtask_cancel: trap_if(subtask.resolve_delivered()). The first cancel of a call
+    // waiting to enter delivered its resolution (#246), so a second, sync or async, traps.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto const callee = GENERATE(std::string_view { "$g" }, std::string_view { "$s" });
+    auto const first = GENERATE(std::string_view { "$cancel" }, std::string_view { "$cancel-async" });
+    auto const second = GENERATE(std::string_view { "$cancel" }, std::string_view { "$cancel-async" });
+    CAPTURE(callee, first, second);
+    auto const outcome = callRootCallingG(std::string { R"(
+      (call $block)
+      (local.set $h (i32.shr_u (call )" } + std::string { callee }
+                                              + R"() (i32.const 4)))
+      (drop (call )" + std::string { first } + R"( (local.get $h)))
+      (call )" + std::string { second } + " (local.get $h))",
+                                          engine);
+    CHECK(trapCodeOf(outcome) == TrapCode::SubtaskDelivered);
+}
+
+TEST_CASE("AsyncBuiltins.stagedOnTheExclusiveLock")
+{
+    // definitions.py's enter_implicit_thread (425-439): `x`, async-typed but lifted without `async`, needs
+    // G's exclusive lock, which its first call holds while it waits forever. Each later call waits to enter,
+    // so its lower answers STARTING (0), not STARTED (1); staged with no fiber (#246), the seven of them fit
+    // in a fiber budget of two stacks, which the root and the first call fill.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto body = std::string { "(local.set $s (i32.and (call $x) (i32.const 15)))" };
+    for ([[maybe_unused]] auto const made: std::views::iota(0, 7))
+        body += "(local.set $s (i32.add (local.get $s) (i32.and (call $x) (i32.const 15))))";
+    body += "(local.get $s)";
+    auto options = threadingOptions(engine);
+    options.limits.maxFiberStackBytes = 2 * options.limits.fiberHostReserveBytes;
+    auto harness = Harness { componentOfText(rootCallingG(body)), options };
+    CHECK(u32Result(call(*harness.store, harness.instance(), "f")) == 1U);
 }
 
 TEST_CASE("AsyncBuiltins.cancelStartedCallbackDeliversTaskCancelled")
@@ -1731,6 +1879,152 @@ TEST_CASE("AsyncBuiltins.unknownThreadTraps")
                           : std::string { "(call " } + std::string { kind } + " (i32.const 9))";
     auto harness = Harness { componentOfText(threadComponent(body, "")), threadingOptions(engine) };
     CHECK(trapCodeOf(call(*harness.store, harness.instance(), "f")) == TrapCode::UnknownThread);
+}
+
+TEST_CASE("AsyncBuiltins.resumeLaterOfAReadyThreadTraps")
+{
+    // definitions.py's canon_thread_resume_later: trap_if(not other_thread.suspended()). A thread made to
+    // wait once is ready, no longer suspended.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = Harness { componentOfText(threadComponent(R"(
+      (local.set $t (call $new (i32.const 0) (i32.const 0)))
+      (call $resume-later (local.get $t))
+      (call $resume-later (local.get $t))
+      (i32.const 0))",
+                                                             "")),
+                             threadingOptions(engine) };
+    CHECK(trapCodeOf(call(*harness.store, harness.instance(), "f")) == TrapCode::ResumeNotSuspended);
+}
+
+namespace
+{
+/// A component whose `f: async func() -> u32`, lifted stackful, makes a thread running @p start, makes it
+/// wait and returns, its task left to that thread; `$task.return` (param i32) is in scope of both.
+[[nodiscard]] std::string leavingItsTaskToAThread(std::string_view start)
+{
+    return std::string { R"((component
+  (core type $start (func (param i32)))
+  (core module $libc (table (export "t") 1 funcref))
+  (core instance $libc (instantiate $libc))
+  (core func $task.return (canon task.return (result u32)))
+  (core func $new (canon thread.new-indirect $start (core table $libc "t")))
+  (core func $resume-later (canon thread.resume-later))
+  (core module $m
+    (import "" "t" (table 1 funcref))
+    (import "" "task.return" (func $task.return (param i32)))
+    (import "" "new" (func $new (param i32 i32) (result i32)))
+    (import "" "resume-later" (func $resume-later (param i32)))
+    (elem (i32.const 0) func $start)
+    (func $start (param i32) )" }
+           + std::string { start } + R"()
+    (func (export "f") (call $resume-later (call $new (i32.const 0) (i32.const 0)))))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "t" (table $libc "t"))
+    (export "task.return" (func $task.return))
+    (export "new" (func $new))
+    (export "resume-later" (func $resume-later))))))
+  (func (export "f") async (result u32) (canon lift (core func $i "f") async))))";
+}
+} // namespace
+
+TEST_CASE("AsyncBuiltins.lastThreadLeavesItsTaskResolved")
+{
+    // definitions.py's unregister_thread: a task's last thread may not leave it unresolved.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto resolving = Harness { componentOfText(leavingItsTaskToAThread("(call $task.return (i32.const 7))")),
+                               threadingOptions(engine) };
+    CHECK(u32Result(call(*resolving.store, resolving.instance(), "f")) == 7);
+    auto leaving = Harness { componentOfText(leavingItsTaskToAThread("")), threadingOptions(engine) };
+    CHECK(trapCodeOf(call(*leaving.store, leaving.instance(), "f")) == TrapCode::TaskUnresolved);
+}
+
+TEST_CASE("AsyncBuiltins.threadInAStoreItsCallerLockedDownTraps")
+{
+    // The thread's task.return runs the caller's code, which locks the store down and reports success: the
+    // thread ends CannotEnter all the same.
+    isoline::fiber::testing::requireFiberBackends();
+    auto harness = Harness { componentOfText(leavingItsTaskToAThread("(call $task.return (i32.const 7))")),
+                             threadingOptions(isoline::api::ExecutionEngine::Reference) };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const outcome = isoline::component::runtime::testing::callWith(
+        store,
+        isoline::component::runtime::testing::liftedExport(store, instance, "f"),
+        [](ValueBuilder&) {},
+        isoline::component::runtime::testing::ArgumentOwnership::Owned,
+        [&store](auto const&) { store.lockDown(); });
+    CHECK(trapCodeOf(outcome) == TrapCode::CannotEnter);
+}
+
+TEST_CASE("AsyncBuiltins.newIndirectWithoutAStackTraps")
+{
+    // A new thread's stack is charged as it is made: with room for f's alone, the built-in traps.
+    isoline::fiber::testing::requireFiberBackends();
+    auto options = threadingOptions(isoline::api::ExecutionEngine::Reference);
+    options.limits.maxFiberStackBytes = options.limits.fiberHostReserveBytes;
+    auto harness = Harness { componentOfText(leavingItsTaskToAThread("")), options };
+    CHECK(trapCodeOf(call(*harness.store, harness.instance(), "f")) == TrapCode::FiberStackBytes);
+}
+
+TEST_CASE("AsyncBuiltins.taskReturnOfAnotherResultTraps")
+{
+    // definitions.py's canon_task_return: trap_if(result_type != task.ft.result), a result where the task has
+    // none, or none where it has one, included.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto harness = Harness { componentOfText(R"((component
+  (core func $task.return (canon task.return))
+  (core module $m
+    (import "" "task.return" (func $task.return))
+    (func (export "f") (call $task.return)))
+  (core instance $i (instantiate $m (with "" (instance (export "task.return" (func $task.return))))))
+  (func (export "f") async (result u32) (canon lift (core func $i "f") async))))"),
+                             asyncOptions(engine) };
+    CHECK(trapCodeOf(call(*harness.store, harness.instance(), "f")) == TrapCode::TaskReturnMismatch);
+}
+
+TEST_CASE("AsyncBuiltins.bitsOfEitherWidth")
+{
+    using isoline::component::runtime::bitsOf;
+    CHECK(bitsOf(isoline::api::I32 { .bits = 0xffff'ffff }) == 0xffff'ffffU);
+    CHECK(bitsOf(isoline::api::I64 { .bits = 0x1'0000'0002 }) == 0x1'0000'0002U);
+}
+
+TEST_CASE("AsyncBuiltins.fullThreadTableRefusesADestructor")
+{
+    // A guest destructor runs as a call of its own, in a thread of its instance's table.
+    isoline::fiber::testing::requireFiberBackends();
+    auto options = threadingOptions(isoline::api::ExecutionEngine::Reference);
+    options.limits.maxThreads = 1;
+    auto harness = Harness { componentOfText(DestructorReadsContext), options };
+    auto& store = *harness.store;
+    auto const instance = harness.instance();
+    auto const made = call(store, instance, "make");
+    REQUIRE(made.result.has_value());
+    auto const own = made.values->root(0).resource();
+    auto const* const guest = std::get_if<GuestImplementor>(&store.resources().types()[own.type]);
+    REQUIRE(guest != nullptr);
+    auto const held = isoline::component::runtime::TaskInProgress::begin(
+        store.resources().tasks(), store.scheduler(), store.instanceState(guest->componentInstance));
+    REQUIRE(held.has_value());
+    auto const destroyed = store.callGuestDestructor(*guest, guest->componentInstance, own.rep);
+    REQUIRE_FALSE(destroyed.has_value());
+    CHECK(destroyed.error().code == TrapCode::Threads);
+}
+
+TEST_CASE("AsyncBuiltins.trappingReallocOfItsOwnThreadEndsTheCall")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto const engine = GENERATE(from_range(Engines));
+    auto text = std::string { ReallocSetsContext };
+    constexpr auto Sets = std::string_view { "(call $set (i32.const 99))" };
+    text.replace(text.find(Sets), Sets.size(), "(call $set (i32.const 99)) (unreachable)");
+    auto harness = Harness { componentOfText(text), threadingOptions(engine) };
+    auto const outcome =
+        call(*harness.store, harness.instance(), "f", [](ValueBuilder& args) { args.string("abc"); });
+    CHECK(trapCodeOf(outcome) == TrapCode::Core);
 }
 
 TEST_CASE("AsyncBuiltins.resumeLaterRunsOnTick")

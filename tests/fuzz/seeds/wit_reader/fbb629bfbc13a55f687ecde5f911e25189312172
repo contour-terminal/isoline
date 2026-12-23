@@ -1,0 +1,9 @@
+package foo:foo;
+
+world foo {
+  import fowwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwackbhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhnhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export%some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhhhhhhwhhhhhwwbr: func(arg: list<u32>);
+  export%some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhhhhhnnnnnnnnnnnnnnninnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhhhh;
+  export%some-nahhhhhhh: list<u32>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh-e: func() -> list<option<u16>>;
+}

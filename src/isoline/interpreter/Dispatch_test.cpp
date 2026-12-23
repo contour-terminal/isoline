@@ -17,6 +17,8 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/binary/testing/OpcodeRowModules.hpp>
+#include <isoline/interpreter/AggregateTable.hpp>
 #include <isoline/interpreter/Backends.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
@@ -27,6 +29,7 @@
 #include <isoline/interpreter/testing/Engines.hpp>
 #include <isoline/interpreter/testing/Lowering.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -46,22 +49,30 @@ using isoline::interpreter::describe;
 using isoline::interpreter::Dispatch;
 using isoline::interpreter::familyRow;
 using isoline::interpreter::headerWord;
+using isoline::interpreter::indexPairWord;
 using isoline::interpreter::isAvailable;
+using isoline::interpreter::LoweredModule;
 using isoline::interpreter::LoweringConfig;
 using isoline::interpreter::OperationCount;
 using isoline::interpreter::OperationFamilyTable;
+using isoline::interpreter::OperationId;
 using isoline::interpreter::operationOfHeader;
 using isoline::interpreter::OperationTable;
+using isoline::interpreter::ProductionOperationCount;
+using isoline::interpreter::ThreadedDebugHeaderBias;
 using isoline::interpreter::ThreadedHeaderBias;
 using isoline::interpreter::threadedPublishedBase;
 using isoline::interpreter::Word;
+using isoline::interpreter::testing::debugInterpreterUnder;
 using isoline::interpreter::testing::functionOf;
+using isoline::interpreter::testing::handWritten;
 using isoline::interpreter::testing::Harness;
 using isoline::interpreter::testing::interpreterUnder;
 using isoline::interpreter::testing::lowered;
 using isoline::interpreter::testing::op;
 using isoline::interpreter::testing::validated;
 using isoline::runtime::Abrupt;
+using isoline::runtime::DebugCode;
 using isoline::runtime::ExternValue;
 using isoline::runtime::HostContext;
 using isoline::runtime::I32;
@@ -186,11 +197,17 @@ TEST_CASE("Dispatch.threadedHeaderWordsAreOffsets")
     // label), so the words are alike in every process wherever the library is loaded.
     if (!isAvailable(Dispatch::Threaded))
         SKIP("Threaded is not compiled");
+    // Debug code's are those of the debug function's labels, under a bias of their own.
     constexpr auto Reach = Word { 64 } << 20;
     for (auto const& row: OperationTable)
     {
         INFO(row.name);
-        auto const offset = headerWord(Dispatch::Threaded, row.id) - ThreadedHeaderBias;
+        auto const debugOffset =
+            headerWord(Dispatch::Threaded, row.id, DebugCode::Emitted) - ThreadedDebugHeaderBias;
+        CHECK((debugOffset < Reach || debugOffset > ~Reach));
+        if (row.id == OperationId::DebugStop)
+            continue;
+        auto const offset = headerWord(Dispatch::Threaded, row.id, DebugCode::Omitted) - ThreadedHeaderBias;
         CHECK((offset < Reach || offset > ~Reach));
     }
 }
@@ -212,14 +229,17 @@ TEST_CASE("Dispatch.everyOperationHasOneHeaderWord")
 {
     // Switch code names an operation by its OperationId, Threaded code by its label's biased offset, TailCall
     // code by its handler's address: one label or handler per operation, distinct, and none an OperationId,
-    // so a header names its operation under every dispatch.
-    for (auto const dispatch: availableDispatches())
+    // so a header names its operation under every dispatch. Production code has none for a debug stop.
+    auto const dispatch = GENERATE(from_range(availableDispatches()));
+    for (auto const debugCode: { DebugCode::Omitted, DebugCode::Emitted })
     {
         auto words = std::set<Word> {};
         for (auto const& row: OperationTable)
         {
+            if (row.id == OperationId::DebugStop && debugCode == DebugCode::Omitted)
+                continue;
             INFO(row.name);
-            auto const word = headerWord(dispatch, row.id);
+            auto const word = headerWord(dispatch, row.id, debugCode);
             CHECK(operationOfHeader(word) == row.id);
             if (dispatch == Dispatch::Switch)
                 CHECK(word == std::to_underlying(row.id));
@@ -227,7 +247,7 @@ TEST_CASE("Dispatch.everyOperationHasOneHeaderWord")
                 CHECK(word >= OperationCount);
             words.insert(word);
         }
-        CHECK(words.size() == OperationCount);
+        CHECK(words.size() == (debugCode == DebugCode::Emitted ? OperationCount : ProductionOperationCount));
     }
 }
 
@@ -270,6 +290,34 @@ TEST_CASE("Dispatch.threadedCodeListsAlike")
     CHECK(threaded->dispatch() == dispatch);
     REQUIRE(threadedFunction.code.size() == switchFunction.code.size());
     CHECK((threadedFunction.code == switchFunction.code) == (dispatch == Dispatch::Switch));
+}
+
+TEST_CASE("Dispatch.debugLoopsRunHandAssembledCode")
+{
+    // Debug code runs through dispatch code of its own, which alone holds the debug stop.
+    auto const dispatch = GENERATE(from_range(availableDispatches()));
+    auto const byHand = [dispatch](LoweredModule const& lowered) {
+        REQUIRE(lowered.functions().front().frameSlots >= 1);
+        auto const header = [dispatch](OperationId operation) {
+            return headerWord(dispatch, operation, DebugCode::Emitted);
+        };
+        return handWritten(lowered,
+                           { header(OperationId::DebugStop),
+                             indexPairWord(0, 0),
+                             header(OperationId::Const64),
+                             0,
+                             42,
+                             header(OperationId::DebugStop),
+                             indexPairWord(1, 1),
+                             header(OperationId::Return),
+                             0 });
+    };
+    // The module's own code returns 7, so that 42 is the hand-assembled code's.
+    auto harness =
+        Harness { functionOf({}, { binary::I32 }, {}, i32Const(7)), debugInterpreterUnder(dispatch), byHand };
+    CHECK(harness.result(0, {}) == Value { I32 { 42 } });
+    CHECK(describe(harness.code()->functions().front())
+          == "debug.stop #0, #0\nconst64 s0, #42\ndebug.stop #1, #1\nreturn s0\n");
 }
 
 TEST_CASE("Dispatch.nestedInvocationsFitASmallThread")
@@ -322,4 +370,47 @@ TEST_CASE("Dispatch.nestedInvocationsFitASmallThread")
           == std::expected<std::vector<Value>, Abrupt> {
               std::unexpected { Abrupt { Trap { TrapCode::CallStackExhausted } } } });
     CHECK(harness.store().chargedStackValues() == 0);
+}
+
+TEST_CASE("Dispatch.gcRowsOnEveryDispatch")
+{
+    // P20 Task 15: every row of AggregateOperationTable runs its instruction's fixture
+    // (binary::testing::fixtureOf()) on the interpreter under every dispatch, its arguments its params'
+    // defaults, and ends as the reference interpreter does: the same results (a reference by its kind), or
+    // the same trap (a null reference's, mostly).
+    for (auto const& row: isoline::interpreter::AggregateOperationTable)
+    {
+        auto const& info = isoline::binary::opcodeInfo(row.opcode);
+        INFO(info.text);
+        auto const fixture = isoline::binary::testing::fixtureOf(info);
+        auto const module = isoline::binary::testing::recursiveModuleOf(fixture);
+        auto const outcomeOn = [&](isoline::interpreter::testing::EngineUnderTest engine) {
+            auto harness = isoline::interpreter::testing::Harness { module, engine };
+            auto const kinds = isoline::runtime::SectionKinds { harness.instance().module->types };
+            auto args = std::vector<isoline::runtime::Value> {};
+            for (auto const& type: fixture.params)
+                args.push_back(isoline::runtime::defaultValue(type, kinds));
+            return harness.outcome(1, args).transform(
+                [](std::vector<isoline::runtime::Value> const& results) {
+                    auto shapes = std::vector<isoline::runtime::Value> {};
+                    for (auto const& result: results)
+                    {
+                        // An object's address is the store's; its kind is what every engine agrees on.
+                        if (auto const* reference = std::get_if<isoline::runtime::Ref>(&result))
+                            shapes.emplace_back(
+                                isoline::runtime::I32 { static_cast<uint32_t>(reference->kind) });
+                        else
+                            shapes.push_back(result);
+                    }
+                    return shapes;
+                });
+        };
+        auto const expected = outcomeOn(isoline::interpreter::testing::Reference);
+        for (auto const& engine: isoline::interpreter::testing::interpretersOfEachDispatch())
+        {
+            INFO("dispatch " << std::to_underlying(*engine.dispatch) << ", debug code "
+                             << std::to_underlying(engine.debugCode));
+            CHECK(outcomeOn(engine) == expected);
+        }
+    }
 }

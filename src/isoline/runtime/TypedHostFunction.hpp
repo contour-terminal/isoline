@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <tuple>
 #include <type_traits>
@@ -71,10 +72,16 @@ namespace typed
     template <typename... Args>
     [[nodiscard]] consteval std::array<std::size_t, sizeof...(Args)> wordOffsetsOf() noexcept
     {
+        // A loop, not a fold over the pack: GCC 14 calls the fold's running total set but unused for an
+        // empty pack (-Wunused-but-set-variable).
+        constexpr auto Words = std::array<std::size_t, sizeof...(Args)> { TypedValue<Args>::Words... };
         auto offsets = std::array<std::size_t, sizeof...(Args)> {};
         auto next = std::size_t { 0 };
-        auto index = std::size_t { 0 };
-        ((offsets[index++] = next, next += TypedValue<Args>::Words), ...);
+        for (auto const index: std::views::iota(std::size_t { 0 }, Words.size()))
+        {
+            offsets[index] = next;
+            next += Words[index];
+        }
         return offsets;
     }
 
@@ -99,6 +106,21 @@ namespace typed
     /// A word of the thunk's, by index: what expands `uint64_t` once per word.
     template <std::size_t>
     using Word = uint64_t;
+
+    /// What the callable @p F returns when called as @p Kind says it takes its arguments @p Args: after a
+    /// HostContext& for a context callable, alone for a leaf. A specialization each, so that only the form
+    /// the kind names is ever formed.
+    template <TypedHostKind Kind, typename F, typename... Args>
+    struct ReturnedBy
+    {
+        using Type = std::invoke_result_t<F const&, Args...>; ///< What a leaf returns.
+    };
+    template <typename F, typename... Args>
+    struct ReturnedBy<TypedHostKind::Context, F, Args...>
+    {
+        using Type =
+            std::invoke_result_t<F const&, HostContext&, Args...>; ///< What a context callable returns.
+    };
 } // namespace typed
 
 /// Whether the C++ signature @p Signature is one a typed host function may have: `R(Args...)`, every argument
@@ -156,14 +178,7 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
 
   private:
     /// What F returns, given what Kind says it takes.
-    [[nodiscard]] static auto returnedOf() noexcept
-    {
-        if constexpr (Kind == TypedHostKind::Context)
-            return std::type_identity<std::invoke_result_t<F const&, HostContext&, Args...>> {};
-        else
-            return std::type_identity<std::invoke_result_t<F const&, Args...>> {};
-    }
-    using Returned = decltype(returnedOf())::type;
+    using Returned = typed::ReturnedBy<Kind, F, Args...>::Type;
     static constexpr bool Fallible = typed::ResultOf<Returned>::Fallible;
     static_assert(Fallible ? std::is_same_v<Returned, std::expected<R, Abrupt>>
                            : (std::is_void_v<R> || std::is_convertible_v<Returned, R>),

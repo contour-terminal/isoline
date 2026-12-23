@@ -1,0 +1,3 @@
+grow(1) = 1
+grow(1) = -1
+refused: above the store's limit

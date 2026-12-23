@@ -1,0 +1,6 @@
+
+
+interface maps {
+  // nes`d-m
+  record person {
+e: u32 -> map<s

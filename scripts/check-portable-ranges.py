@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
-"""Refuses the C++23 range adaptors that a supported standard library lacks.
+"""Refuses the C++23 range adaptors and library types a supported standard library lacks, and a find result bound
+to a pointer.
 
 Every first-party C++ file must build with each toolchain CI builds it with. GCC's libstdc++ and MSVC's STL
 implement every C++23 range adaptor, so a Linux or Windows build never notices one that Apple's libc++ (the
@@ -12,8 +13,19 @@ A use is `views::<name>` (std::views, std::ranges::views, or a namespace alias o
 `ranges::<name>_view`. A line may carry `// portable-ranges: <name> <reason>` to mark a deliberate use behind a
 feature test; none exists today.
 
+The second rule: a declaration of a pointer type (`auto const*`, `auto*`, `T const*`) initialized directly from
+an iterator-returning search algorithm (std::ranges::find, find_if, min_element and the rest of FindAlgorithms,
+or their std:: forms). Clang and GCC accept it over a std::array, whose iterator is a raw pointer in libc++ and
+libstdc++; MSVC's is a class, and the build fails there with C3535 or C2440. It broke master's Windows build
+twice (P14b's TcpStates.hpp, ImplicitBindRows.hpp and SocketOptions.hpp; P16's cli/Reference.cpp, #465). The fix
+is always `auto const x = std::ranges::find(...)`. The declaration may span lines; it has no exemption.
+
+The third rule: a library type a supported standard library lacks (MissingTypes), by its std:: name. std::jthread
+is missing from the libc++ of the macos-15 runner's toolchain; it broke master's macOS build twice (#457's
+DispatchRows_test.cpp, fixed in #475; P17a's c/Cache_test.cpp). The replacement is isoline::testing::JoiningThread.
+
 Usage:
-  check-portable-ranges.py [--root <dir>] [path...]   (default: src/, tests/, benchmarks/ under the root)
+  check-portable-ranges.py [--root <dir>] [path...]   (default: src/, tests/, examples/, benchmarks/ under the root)
 """
 
 import argparse
@@ -38,9 +50,31 @@ MissingAdaptors = (
     ("as_const", "Apple libc++ (Xcode 26)", "std::as_const on the range, or a const reference to it"),
 )
 
-SourceSuffixes = (".cpp", ".hpp", ".h", ".cppm", ".ixx", ".inl")
-DefaultRoots = ("src", "tests", "benchmarks")
+# The library types a supported library lacks: (name, where, instead). Each is found as std::<name>, a whole word.
+MissingTypes = (
+    ("jthread", "the libc++ of the macos-15 runner's toolchain (Xcode 16)",
+     "isoline::testing::JoiningThread (src/isoline/testing/JoiningThread.hpp), as the other thread tests use"),
+)
+TypePatterns = tuple((name, where, instead, re.compile(r"\bstd::" + name + r"\b")) for name, where, instead in MissingTypes)
+
+SourceSuffixes = (".cpp", ".hpp", ".h", ".cppm", ".ixx", ".inl", ".inc")
+DefaultRoots = ("src", "tests", "examples", "benchmarks")
 Exemption = re.compile(r"//\s*portable-ranges:\s*(\w+)\s+\S")
+
+
+# The iterator-returning search algorithms whose result must not be bound to a pointer.
+FindAlgorithms = ("find", "find_if", "find_if_not", "find_end", "find_first_of", "adjacent_find", "search",
+                  "min_element", "max_element")
+
+# A pointer declaration initialized from one of FindAlgorithms: a type (a word or a template-id, then an optional
+# const), one or more `*`, an optional const, the name, and `=`, `{`, `= {` or `(`, then std:: or std::ranges::
+# (or an alias's ranges::) and the algorithm. The word before the `*` is a type, never return or throw: an
+# assignment through a dereference (`*out = std::ranges::find(...)`) has no word before its `*`.
+PointerFromFind = re.compile(
+    r"\b(?P<type>[A-Za-z_][\w:]*(?:<[^;{}()]*>)?)(?:\s+const)?\s*\*+\s*(?:const\s+)?(?P<name>[A-Za-z_]\w*)\s*"
+    r"(?:=\s*\{?|\{|\()\s*(?:::)?(?:std::ranges::|std::|ranges::)(?P<algorithm>" + "|".join(FindAlgorithms)
+    + r")\s*[(<]")
+NotATypeWords = frozenset(("return", "co_return", "co_yield", "throw", "case", "else", "do", "delete"))
 
 
 def patternOf(name):
@@ -98,10 +132,41 @@ def findingsIn(text, path):
     return findings
 
 
+def pointerFindingsIn(text, path):
+    """The declarations in @p text of the file @p path that bind a FindAlgorithms result to a pointer:
+    (path, line number of the declaration, algorithm, name), across lines, comments and strings aside."""
+    lines = []
+    inBlock = False
+    for line in text.splitlines():
+        code, inBlock = stripComments(line, inBlock)
+        lines.append(code)
+    code = "\n".join(lines)
+    findings = []
+    for match in PointerFromFind.finditer(code):
+        if match.group("type") in NotATypeWords:
+            continue
+        number = code.count("\n", 0, match.start()) + 1
+        findings.append((path, number, match.group("algorithm"), match.group("name")))
+    return findings
+
+
+def typeFindingsIn(text, path):
+    """The uses in @p text of the file @p path of a MissingTypes row: (path, line number, name, where, instead), each
+    line once per type, comments and strings aside."""
+    findings = []
+    inBlock = False
+    for number, line in enumerate(text.splitlines(), start=1):
+        code, inBlock = stripComments(line, inBlock)
+        for name, where, instead, pattern in TypePatterns:
+            if pattern.search(code):
+                findings.append((path, number, name, where, instead))
+    return findings
+
+
 def sourcesUnder(root, paths):
-    """The first-party C++ sources: @p paths, or src/, tests/ and benchmarks/ under @p root; never vendor/ or
-    a build tree."""
-    starts = [pathlib.Path(path) for path in paths] or [root / name for name in DefaultRoots]
+    """The first-party C++ sources: @p paths, or src/, tests/, examples/ and benchmarks/ under @p root; never
+    vendor/ or a build tree."""
+    starts = [pathlib.Path(path) for path in paths] or [root / name for name in DefaultRoots if (root / name).is_dir()]
     for start in starts:
         if start.is_file():
             yield start
@@ -118,13 +183,26 @@ def main(argv):
     arguments = parser.parse_args(argv)
     root = pathlib.Path(arguments.root)
     findings = []
+    pointerFindings = []
+    typeFindings = []
     for path in sourcesUnder(root, arguments.paths):
-        findings += findingsIn(path.read_text(encoding="utf-8", errors="replace"), path)
+        text = path.read_text(encoding="utf-8", errors="replace")
+        findings += findingsIn(text, path)
+        pointerFindings += pointerFindingsIn(text, path)
+        typeFindings += typeFindingsIn(text, path)
+
+    def shown(path):
+        return path.relative_to(root) if path.is_relative_to(root) else path
+
     for path, number, name, where, instead in findings:
-        shown = path.relative_to(root) if path.is_relative_to(root) else path
-        print(f"{shown}:{number}: views::{name} is missing in {where}: {instead}")
-    if findings:
-        print(f"check-portable-ranges: {len(findings)} finding(s)")
+        print(f"{shown(path)}:{number}: views::{name} is missing in {where}: {instead}")
+    for path, number, algorithm, name in pointerFindings:
+        print(f"{shown(path)}:{number}: {name} binds {algorithm}'s iterator to a pointer, which MSVC refuses (its "
+              f"std::array iterator is no raw pointer: C3535/C2440): write auto const {name} = ...")
+    for path, number, name, where, instead in typeFindings:
+        print(f"{shown(path)}:{number}: std::{name} is missing in {where}: {instead}")
+    if findings or pointerFindings or typeFindings:
+        print(f"check-portable-ranges: {len(findings) + len(pointerFindings) + len(typeFindings)} finding(s)")
         return 1
     return 0
 

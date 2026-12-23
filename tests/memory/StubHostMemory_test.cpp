@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "AllocationCounter.hpp"
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
@@ -146,6 +147,35 @@ TEST_CASE("RuntimeStubs.callHostRefusesHostMemoryWithATrap", "[host-memory]")
         CHECK(status == std::to_underlying(StubStatus::Pending));
         CHECK(pendingTrapOf(instance) == TrapCode::CallStackExhausted);
         CHECK(calls == 0);
+        instance.record().abrupt.reset();
+    }
+}
+
+TEST_CASE("RuntimeStubs.allocateObjectRefusesHostMemoryWithATrap", "[host-memory]")
+{
+    // AllocateObject decodes its operands' types, then their values, into vectors of the host's heap: either
+    // refused (struct.new's types of its one field, struct.new_default's room for the new object's reference,
+    // its types being none), the allocation traps CallStackExhausted (a resource exhausted, as the spec
+    // allows) left pending, as CallHost's refusal does, and the process lives.
+    auto created = CompiledInstance::create(
+        isoline::execution::testing::moduleOf("(module (type $s (struct (field i32))) (func))"),
+        isoline::execution::testing::hostConfig(isoline::runtime::ExecutionMode::Deterministic, {}),
+        InstanceOptions {});
+    REQUIRE(created.has_value());
+    auto& instance = **created;
+    auto const entry = isoline::execution::rowOf(RuntimeStub::AllocateObject).entry;
+    for (auto const opcode: { isoline::binary::Opcode::StructNew, isoline::binary::Opcode::StructNewDefault })
+    {
+        INFO("opcode " << std::to_underlying(opcode));
+        auto status = uint64_t { 0 };
+        instance.lent([&](ExecutionState& state, InstanceContext const& context) {
+            auto const words =
+                std::array { uint64_t { std::to_underlying(opcode) }, uint64_t { 0 }, uint64_t { 0 } };
+            auto const refuseAll = AllocationLimit { 0 };
+            status = isoline::execution::testing::callStub(entry, state, context, words).status;
+        });
+        CHECK(status == std::to_underlying(StubStatus::Pending));
+        CHECK(pendingTrapOf(instance) == TrapCode::CallStackExhausted);
         instance.record().abrupt.reset();
     }
 }

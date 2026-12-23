@@ -26,26 +26,48 @@ namespace isoline::cli
 /// (VerbRow::options).
 enum class VerbOption : uint8_t
 {
-    Output,         ///< `-o`/`--output`: where the result goes.
-    Features,       ///< `--features`: the proposals the input may use.
-    Engine,         ///< `--engine`: the engine that runs the input (D14).
-    Bounds,         ///< `--bounds`: how memory accesses are bounds-checked (D14).
-    Mode,           ///< `--mode`: production or deterministic execution (D14).
-    CpuFeatures,    ///< `--cpu-features`: the CPU features compiled code may use (D14).
-    Invoke,         ///< `--invoke`: the export to call (D14).
-    NoCache,        ///< `--no-cache`: neither read nor write the cache (D14).
-    CacheDirectory, ///< `--cache-dir`: where the cache lies instead of the user's cache directory (D14).
-    CacheMaxBytes,  ///< `--cache-max-bytes`: the most bytes the cache holds (D14).
+    Output,            ///< `-o`/`--output`: where the result goes.
+    Features,          ///< `--features`: the proposals the input may use.
+    Engine,            ///< `--engine`: the engine that runs the input (D14).
+    Bounds,            ///< `--bounds`: how memory accesses are bounds-checked (D14).
+    Mode,              ///< `--mode`: production or deterministic execution (D14).
+    CpuFeatures,       ///< `--cpu-features`: the CPU features compiled code may use (D14).
+    Invoke,            ///< `--invoke`: the export to call (D14).
+    NoCache,           ///< `--no-cache`: neither read nor write the cache (D14).
+    CacheDirectory,    ///< `--cache-dir`: where the cache lies instead of the user's cache directory (D14).
+    CacheMaxBytes,     ///< `--cache-max-bytes`: the most bytes the cache holds (D14).
+    Directory,         ///< `--dir`: a directory granted to a component, read-write (P14a D9).
+    ReadOnlyDirectory, ///< `--read-only-dir`: a directory granted to a component, read-only (P14a D9).
+    Environment,       ///< `--env`: an environment variable granted to a component (P14a D9).
+    WorkingDirectory,  ///< `--cwd`: a component's initial working directory (P14a).
+    WasiCallLog,       ///< `--wasi-call-log`: where the WASI functions a component reached are listed (D11).
+    PrepareOnly,       ///< `--prepare-only`: load a component and exit, running nothing (D12).
+    AllowConnect,      ///< `--allow-connect`: an address a component may connect to (P14b D10).
+    AllowBind,         ///< `--allow-bind`: an address a component may bind (P14b D10).
+    AllowListen,       ///< `--allow-listen`: an address a component may listen on (P14b D10).
+    AllowLookup,       ///< `--allow-lookup`: a name a component may look up (P14b D10).
+    InheritNetwork,    ///< `--inherit-network`: every network operation allowed (P14b D10).
+    TlsTrust,          ///< `--tls-trust`: what a component's TLS connections trust (P14b D8).
+    Listen,            ///< `--listen`: where `serve` accepts connections (P14b D9).
+    MaxConnections,    ///< `--max-connections`: the connections `serve` holds at once (P14b D9).
+    DrainTimeout,      ///< `--drain-timeout`: how long `serve` drains its requests once asked to stop (D9).
+    MaxConcurrentRequests, ///< `--max-concurrent-requests`: the requests `serve` gives a store at once (D9).
+    MaxQueuedRequests,     ///< `--max-queued-requests`: the requests `serve` lets wait for one (D9).
+    RequestTimeout,        ///< `--request-timeout`: a request's deadline, its store interrupted past it (D9).
+    PostResponseGrace,     ///< `--post-response-grace`: how long a store runs on after its response (D9).
+    MemoryBudget, ///< `--memory-budget`: the bytes `serve`'s stores may take together, worst case (D9).
 };
 
 /// The last VerbOption enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastVerbOption = VerbOption::CacheMaxBytes;
+inline constexpr auto LastVerbOption = VerbOption::MemoryBudget;
 
 /// Whether an option takes a value.
 enum class OptionKind : uint8_t
 {
     Value, ///< It is given a value: `--name VALUE` or `--name=VALUE`.
     Flag,  ///< It is given or not, with no value: `--name`.
+    /// It is given a value, and may be given again: every value is kept, in order (`--dir A --dir B`).
+    Repeated,
 };
 
 /// The `--engine` values (D14).
@@ -173,6 +195,192 @@ inline constexpr auto VerbOptions = std::to_array<VerbOptionRow>({
       .help = "The most bytes the cache holds: 268435456 (256 MiB) by default; at least 1, --no-cache "
               "turns the cache off.",
       .minimum = 1 },
+    { .option = VerbOption::Directory,
+      .shortName = '\0',
+      .name = "dir",
+      .kind = OptionKind::Repeated,
+      .placeholder = "HOST[::GUEST]",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Grants a component the directory HOST, read-write, as GUEST (by default, the same path). "
+              "Repeatable." },
+    { .option = VerbOption::ReadOnlyDirectory,
+      .shortName = '\0',
+      .name = "read-only-dir",
+      .kind = OptionKind::Repeated,
+      .placeholder = "HOST[::GUEST]",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Grants a component the directory HOST, read-only, as GUEST. Repeatable." },
+    { .option = VerbOption::Environment,
+      .shortName = '\0',
+      .name = "env",
+      .kind = OptionKind::Repeated,
+      .placeholder = "NAME[=VALUE]",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Passes a component the variable NAME, with VALUE, or the tool's own value. Repeatable." },
+    { .option = VerbOption::WorkingDirectory,
+      .shortName = '\0',
+      .name = "cwd",
+      .kind = OptionKind::Value,
+      .placeholder = "GUEST",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "A component's initial working directory, by its guest path: none by default." },
+    { .option = VerbOption::WasiCallLog,
+      .shortName = '\0',
+      .name = "wasi-call-log",
+      .kind = OptionKind::Value,
+      .placeholder = "FILE",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Writes every WASI function a component reached to FILE, one per line (diagnostics)." },
+    { .option = VerbOption::PrepareOnly,
+      .shortName = '\0',
+      .name = "prepare-only",
+      .kind = OptionKind::Flag,
+      .placeholder = {},
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Loads a component and exits, running nothing." },
+    { .option = VerbOption::AllowConnect,
+      .shortName = '\0',
+      .name = "allow-connect",
+      .kind = OptionKind::Repeated,
+      .placeholder = "ADDRESS[/PREFIX]:PORT[-PORT]",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Lets a component connect to the addresses and ports given (* for any): TCP, UDP and HTTP. "
+              "Repeatable." },
+    { .option = VerbOption::AllowBind,
+      .shortName = '\0',
+      .name = "allow-bind",
+      .kind = OptionKind::Repeated,
+      .placeholder = "ADDRESS[/PREFIX]:PORT[-PORT]",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Lets a component bind a socket to the addresses and ports given. Repeatable." },
+    { .option = VerbOption::AllowListen,
+      .shortName = '\0',
+      .name = "allow-listen",
+      .kind = OptionKind::Repeated,
+      .placeholder = "ADDRESS[/PREFIX]:PORT[-PORT]",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Lets a component listen on the addresses and ports given. Repeatable." },
+    { .option = VerbOption::AllowLookup,
+      .shortName = '\0',
+      .name = "allow-lookup",
+      .kind = OptionKind::Repeated,
+      .placeholder = "NAME|*.SUFFIX|*",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Lets a component look up the name, every name below the suffix, or every name. Repeatable." },
+    { .option = VerbOption::InheritNetwork,
+      .shortName = '\0',
+      .name = "inherit-network",
+      .kind = OptionKind::Flag,
+      .placeholder = {},
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Lets a component connect, bind, listen and look up anything, as the tool could." },
+    { .option = VerbOption::TlsTrust,
+      .shortName = '\0',
+      .name = "tls-trust",
+      .kind = OptionKind::Value,
+      .placeholder = "system|FILE",
+      .defaultValue = "system",
+      .choices = {},
+      .choiceName = {},
+      .help = "What a component's TLS connections trust: the system's store (the default) or the "
+              "certificates of a PEM file. Never nothing." },
+    { .option = VerbOption::Listen,
+      .shortName = '\0',
+      .name = "listen",
+      .kind = OptionKind::Value,
+      .placeholder = "ADDRESS:PORT",
+      .defaultValue = "127.0.0.1:8080",
+      .choices = {},
+      .choiceName = {},
+      .help = "Where serve accepts connections: 127.0.0.1:8080 by default; port 0 picks a free one." },
+    { .option = VerbOption::MaxConnections,
+      .shortName = '\0',
+      .name = "max-connections",
+      .kind = OptionKind::Value,
+      .placeholder = "COUNT",
+      .defaultValue = "1024",
+      .choices = {},
+      .choiceName = {},
+      .help = "The connections serve holds at once: 1024 by default; a further one waits to be accepted.",
+      .minimum = 1 },
+    { .option = VerbOption::DrainTimeout,
+      .shortName = '\0',
+      .name = "drain-timeout",
+      .kind = OptionKind::Value,
+      .placeholder = "DURATION",
+      .defaultValue = "10s",
+      .choices = {},
+      .choiceName = {},
+      .help = "How long serve lets its requests finish once asked to stop: 10s by default (ms, s or m)." },
+    { .option = VerbOption::MaxConcurrentRequests,
+      .shortName = '\0',
+      .name = "max-concurrent-requests",
+      .kind = OptionKind::Value,
+      .placeholder = "COUNT",
+      .defaultValue = "256",
+      .choices = {},
+      .choiceName = {},
+      .help = "The requests serve gives a store at once: 256 by default; a further one waits in the queue.",
+      .minimum = 1 },
+    { .option = VerbOption::MaxQueuedRequests,
+      .shortName = '\0',
+      .name = "max-queued-requests",
+      .kind = OptionKind::Value,
+      .placeholder = "COUNT",
+      .defaultValue = "1024",
+      .choices = {},
+      .choiceName = {},
+      .help = "The requests that may wait for a store: 1024 by default; a further one is answered 503." },
+    { .option = VerbOption::RequestTimeout,
+      .shortName = '\0',
+      .name = "request-timeout",
+      .kind = OptionKind::Value,
+      .placeholder = "DURATION",
+      .defaultValue = "30s",
+      .choices = {},
+      .choiceName = {},
+      .help = "A request's deadline: 30s by default; its store is interrupted past it." },
+    { .option = VerbOption::PostResponseGrace,
+      .shortName = '\0',
+      .name = "post-response-grace",
+      .kind = OptionKind::Value,
+      .placeholder = "DURATION",
+      .defaultValue = "1s",
+      .choices = {},
+      .choiceName = {},
+      .help = "How long a store runs on after its response ended: 1s by default; then it goes." },
+    { .option = VerbOption::MemoryBudget,
+      .shortName = '\0',
+      .name = "memory-budget",
+      .kind = OptionKind::Value,
+      .placeholder = "BYTES",
+      .defaultValue = "4GiB",
+      .choices = {},
+      .choiceName = {},
+      .help = "The memory serve's stores may take together, each counted at its worst case: 4GiB by default "
+              "(B, KiB, MiB or GiB)." },
 });
 
 static_assert(meta::firstMisplacedRow<LastVerbOption>(VerbOptions, &VerbOptionRow::option)
@@ -193,11 +401,18 @@ static_assert(std::ranges::all_of(VerbOptions,
               "VerbOptions' defaults must be among their choices");
 static_assert(std::ranges::all_of(VerbOptions,
                                   [](VerbOptionRow const& row) {
-                                      return row.kind == OptionKind::Value
+                                      return row.kind != OptionKind::Flag
                                              || (row.placeholder.empty() && row.defaultValue.empty()
                                                  && row.choices.empty());
                                   }),
               "VerbOptions' flags take no value: no placeholder, default or choices");
+static_assert(std::ranges::all_of(VerbOptions,
+                                  [](VerbOptionRow const& row) {
+                                      return row.kind != OptionKind::Repeated
+                                             || (row.shortName == '\0' && row.defaultValue.empty()
+                                                 && row.choices.empty() && row.minimum == 0);
+                                  }),
+              "VerbOptions' repeated options have a long name alone, and no default, choices or minimum");
 
 /// The row of @p option.
 /// @param option The option.
@@ -223,6 +438,16 @@ struct VerbArguments
     std::array<std::optional<std::string>, VerbOptions.size()> options {};
     /// The tokens after the input, for a verb whose trailing arguments are Allowed; else empty.
     std::vector<std::string> trailing;
+    /// Each Repeated row's values, by index, in the order given; empty for every other row.
+    std::array<std::vector<std::string>, VerbOptions.size()> repeated {};
+
+    /// The values of the Repeated @p option, in the order given.
+    /// @param option The option.
+    /// @return Them; empty when it was not given.
+    [[nodiscard]] std::vector<std::string> const& values(VerbOption option) const
+    {
+        return repeated[static_cast<std::size_t>(option)];
+    }
 
     /// The value of @p option as given.
     /// @param option The option.
@@ -289,10 +514,11 @@ struct VerbSyntax
 /// ::core::cli also reads a bare option name as the option (its Natural style), so an input named `o`,
 /// `output` or `features` must follow `--`.
 /// @param syntax The verb.
-/// @param tokens The tokens after the verb's name.
+/// A Repeated option (`--dir`) is taken out first, every value kept in order (VerbArguments::values()).
+/// @param given The tokens after the verb's name.
 /// @return The arguments, or a sentence saying what is wrong.
 [[nodiscard]] std::expected<VerbArguments, std::string> parseVerbArguments(
-    VerbSyntax const& syntax, std::span<std::string_view const> tokens);
+    VerbSyntax const& syntax, std::span<std::string_view const> given);
 
 namespace detail
 {

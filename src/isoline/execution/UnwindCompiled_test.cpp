@@ -78,10 +78,11 @@ void requireCompiledExceptions()
         SKIP("this host's backend does not lower exception handling yet");
 }
 
-/// @p config without exception handling: the configuration of a module compiled without sites (D15).
-[[nodiscard]] isoline::compiler::CompileConfig withoutExceptions(isoline::compiler::CompileConfig config)
+/// @p config without exception handling and garbage collection: the configuration of a module compiled
+/// without sites (D15), since a compile that holds garbage collection makes every call one (P20 Decision D5).
+[[nodiscard]] isoline::compiler::CompileConfig withoutSites(isoline::compiler::CompileConfig config)
 {
-    config.features = config.features.without(Feature::ExceptionHandling);
+    config.features = config.features.without(Feature::ExceptionHandling).without(Feature::GarbageCollection);
     return config;
 }
 
@@ -423,10 +424,12 @@ constexpr auto Sweeps = std::string_view { R"((module
 
 TEST_CASE("CompiledRoots.sweepVisitsTheReferenceCount")
 {
-    // With the exception arena small, every throw past it first sweeps (Store::addException()): each sweep
-    // reads the root cells of every compiled frame and counts the opaque items as the reference's roots
-    // count its locals and operands, so the Sweep polls and the steps they charge are the reference's; and
-    // where the live exnrefs fill the arena, ExceptionLimitExceeded fires at the reference's throw.
+    // With the exception arena small, every throw past it first collects (Store::addException()): each
+    // collection reads the root cells of every compiled frame and counts the opaque items as the reference's
+    // roots count its locals and operands, so the Collection polls (none for a collection of fewer than
+    // CollectionPollItems units, P20 D7) and the collections completed are the reference's; and where the
+    // live exnrefs fill the arena, ExceptionLimitExceeded fires at the reference's throw: in Deterministic
+    // mode, whose code roots the abstract stack as the reference does (P20 D6).
     requireCompiledExceptions();
     auto const module = moduleOf(Sweeps);
     for (auto const exceptions: { 4U, 2U })
@@ -452,15 +455,27 @@ TEST_CASE("CompiledRoots.sweepVisitsTheReferenceCount")
                                                 InstanceOptions { .limits = limits,
                                                                   .observer = &referencePolls,
                                                                   .imports = probeImport(probed) });
-            CHECK(outcome == reference.outcome);
+            CHECK(reference.collections != 0);
             if (exceptions == 4)
-                CHECK(outcome == Called { std::vector<Value> { I32 { 12 } } });
+                CHECK(reference.outcome == Called { std::vector<Value> { I32 { 12 } } });
             else
-                CHECK(outcome
+                CHECK(reference.outcome
                       == Called { std::unexpected { Abrupt { Trap { TrapCode::ExceptionLimitExceeded } } } });
+            if (mode == isoline::runtime::ExecutionMode::Production)
+            {
+                // Production code roots the live exnrefs alone (RootPolicy::Live, P20 D6, since P20b compiles
+                // garbage collection): its collections free the dead ones the reference keeps, so it succeeds
+                // where the reference fills the arena, never the reverse, and where both succeed it collects
+                // no more often.
+                CHECK(outcome == Called { std::vector<Value> { I32 { 12 } } });
+                if (exceptions == 4)
+                    CHECK(instance->store().completedCollections() <= reference.collections);
+                continue;
+            }
+            CHECK(outcome == reference.outcome);
             CHECK(compiledProbed == probed);
-            CHECK(polls.count(PollSite::Sweep) == referencePolls.count(PollSite::Sweep));
-            CHECK(polls.count(PollSite::Sweep) != 0);
+            CHECK(polls.count(PollSite::Collection) == referencePolls.count(PollSite::Collection));
+            CHECK(instance->store().completedCollections() == reference.collections);
         }
 }
 
@@ -533,8 +548,12 @@ TEST_CASE("StackMaps.rootCellsHoldTheValue")
         matches.clear();
         CHECK(instance->call(0, std::vector<Value> { I32 { 4 } })
               == Called { std::vector<Value> { I32 { 1 } } });
-        // $x's cell at the first call; $x's and $y's at the second.
-        CHECK(matches == std::vector<std::size_t> { 1, 2 });
+        // $x's cell at the first call; $x's and $y's at the second. Production code roots the live references
+        // alone (RootPolicy::Live, P20 D6): $x, live past the first call, and at the second none, both locals
+        // being dead past it.
+        CHECK(matches
+              == (mode == isoline::runtime::ExecutionMode::Production ? std::vector<std::size_t> { 1, 0 }
+                                                                      : std::vector<std::size_t> { 1, 2 }));
     }
 }
 
@@ -611,8 +630,9 @@ TEST_CASE("Unwind.acrossModulesWithAndWithoutSites")
       (i32.const -1))
     (i32.add (i32.const 100)))
 ))" };
-    // The host's configuration offers exception handling since the P5b-b gate (Task 17): left out here.
-    auto const plainConfig = withoutExceptions(hostConfig(ExecutionMode::Deterministic, {}));
+    // The host's configuration offers exception handling since the P5b-b gate (Task 17), and garbage
+    // collection since P20b: both left out here.
+    auto const plainConfig = withoutSites(hostConfig(ExecutionMode::Deterministic, {}));
     auto const plain = compileModule(*moduleOf(Plain), plainConfig);
     REQUIRE(plain.has_value());
     CHECK((*plain)->compiled().exceptionSites.empty());
@@ -691,7 +711,7 @@ TEST_CASE("Unwind.noStaleExitFrame")
     };
     for (auto const mode: { ExecutionMode::Deterministic, ExecutionMode::Production })
     {
-        auto const plainConfig = withoutExceptions(hostConfig(mode, {}));
+        auto const plainConfig = withoutSites(hostConfig(mode, {}));
         auto x = compiled(moduleOf(X), mode, options);
         auto const& own = x->store().moduleInstance(x->context().moduleInstance);
         using isoline::runtime::ExternValue;

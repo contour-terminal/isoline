@@ -36,9 +36,11 @@ enum class StoreState : uint8_t
 /// Whether a tick found a thread to run.
 enum class TickOutcome : uint8_t
 {
-    Idle,         ///< No waiting thread was ready, and no host completion can make one so.
-    Ran,          ///< It resumed one.
-    AwaitingHost, ///< No waiting thread was ready; a host completion outstanding may make one so.
+    Idle, ///< No waiting thread was ready, and no host completion can make one so.
+    Ran,  ///< It resumed one.
+    /// No waiting thread was ready; a host completion outstanding, or an atomic wait suspended on a fiber
+    /// (which a notify from any thread, an interrupt or its deadline ends), may make one so.
+    AwaitingHost,
 };
 
 /// How Scheduler::runUntil() ended.
@@ -234,9 +236,32 @@ class Scheduler
     [[nodiscard]] std::expected<std::reference_wrapper<Thread>, canonical::Trap> createWorkerThread(
         Task& task, ThreadStep step);
 
+    /// Makes a staged thread of @p task (#246, Wasmtime 51's stage_call()): one that runs @p entry on a fiber
+    /// of its own, as createThread()'s, but may not start yet. It waits on @p ready (Cancellable::No) with no
+    /// fiber, and takes its fiber from the stacks' pool only when a resume starts it, keeping it from then
+    /// on. A stackful call waiting to enter its instance so holds no stack.
+    /// @param task Its task; outlives it.
+    /// @param entry What it runs once started.
+    /// @param ready What it waits for before it starts.
+    /// @return It, until it exits; or Threads past maxThreads; a refusal leaves nothing behind. A fiber
+    ///         refused later (FiberStackBytes, FiberUnavailable) is the error of the resume that asked for
+    ///         it, and the thread is released, its task ending unresolved. That is the tick that starts it
+    ///         (a waiting call's loop, or the embedder's tick() or runUntil()), whose entry locks the store
+    ///         down, not the caller's `canon lower`, which returned STARTING when the call was staged: a
+    ///         stackful call made under backpressure traps where it starts, not where it was made.
+    /// @throws std::bad_alloc When it cannot be stored; that leaves nothing behind either.
+    [[nodiscard]] std::expected<std::reference_wrapper<Thread>, canonical::Trap> createStagedThread(
+        Task& task, ThreadEntry entry, ReadyPredicate ready);
+
+    /// Releases @p thread, which waits with no fiber (a staged thread, or a parked worker-fiber thread),
+    /// without resuming it: what it runs never continues. Its task ends with it if it was its last thread.
+    /// @param thread A waiting thread with no fiber (checked).
+    void releaseFiberless(Thread& thread) noexcept;
+
     /// Resumes @p thread, and every thread it switches to in turn, in one loop (D1): when it suspends with a
     /// thread to switch to, the loop resumes that one, never a host frame per hop. A thread that exits is
-    /// released; a worker-fiber thread gets its worker fiber first, and gives it back when its step parks.
+    /// released; a thread with no fiber (a staged one, or a worker-fiber thread) gets one first, and a
+    /// worker-fiber thread gives it back when its step parks.
     /// @param thread A thread neither running nor exited (checked).
     /// @return Nothing; or the outcome of the first thread of the chain that exited with an error.
     /// @throws Whatever a thread of the chain threw out of its body, once that thread is released.
@@ -251,8 +276,10 @@ class Scheduler
     [[nodiscard]] std::expected<TickOutcome, CallError> tick();
 
     /// Ticks until @p done holds or nothing can change: with no thread ready and a host completion
-    /// outstanding it waits for one (IHostCompletions::wait()), again after each wake, as only what is posted
-    /// or still outstanding tells whether it goes on. Its caller counts as an entry, as tick()'s.
+    /// outstanding, or an atomic wait suspended on a fiber, it waits for one (IHostCompletions::wait()),
+    /// until the earliest deadline of those waits at the latest, again after each wake, as only what is
+    /// posted, still outstanding or still suspended tells whether it goes on. Its caller counts as an entry,
+    /// as tick()'s.
     /// @param done What to run until.
     /// @return Done or Idle; or a thread's or a completion's error, or Interrupted.
     [[nodiscard]] std::expected<RunOutcome, CallError> runUntil(ReadyPredicate done);
@@ -278,6 +305,18 @@ class Scheduler
     /// @param instance Only threads of this instance's tasks that entered it (Thread::index()), if given.
     /// @return It; null for none.
     [[nodiscard]] Thread* firstReady(std::optional<uint32_t> instance) const noexcept;
+
+    /// The atomic waits suspended on fibers (AtomicWaitEnded) that have not ended yet: what a loop parks for
+    /// besides the host's completions, until the earliest of their deadlines.
+    /// @param instance Only threads of this instance's tasks that entered it, if given, as firstReady()
+    /// picks.
+    /// @return Their count and earliest finite deadline.
+    [[nodiscard]] SuspendedWaits suspendedWaits(std::optional<uint32_t> instance) const noexcept;
+
+    /// Wakes the loop parked for the host's completions, from any OS thread, or makes its next park return at
+    /// once (IHostCompletions::wake()): what a notify of an atomic wait suspended on a fiber does, so that
+    /// the loop resumes the fiber, on the store's thread, never on the notifier's.
+    void wakeLoop() noexcept { _completions->wake(); }
 
     /// Unwinds every live thread, in the order they were made, until none lives: a store's release, once it
     /// is locked down and its outermost host entry returned, or at its end (D13).

@@ -1,0 +1,11 @@
+package foo:maps;
+
+interface maps {
+  // Ba  y>;
+  type u32-complex-mapto-string = map<s64, string>;
+  
+  // Maps with >;
+  type u31-comppt= map<s64, string>;
+  
+  // Nespe;
+}

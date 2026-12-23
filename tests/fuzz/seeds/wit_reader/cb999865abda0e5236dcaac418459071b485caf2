@@ -1,0 +1,30 @@
+package foo:maps;
+
+interface maps {
+  // Basiaps
+  type plex-omplex-mapto-string = map<u16, string>;
+  
+  //ng, u32>>;
+  
+  // Mapstrng-to-u32 = map<string, u32>;
+  type u32-cxxxxxxxxxxxxxxxxxxxxxxxxxxxxring = map<u16, string>;
+  
+  //ng, u32>>;
+  
+  // Mapstrng-to-u32 = map<string, u32>;
+  type u32-cxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxoxxxxxxxxxxxxxring = map<u16, string>;
+  
+  //ng, u32>>;
+  
+  // Mapstrng-to-u32 = map<string, u32>;
+  type u32-cxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxmplex-mapto-string = map<u16, string>;
+  
+  // Nes0tring, u32>>;
+  
+  // Maps war, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

@@ -54,21 +54,6 @@ namespace
         { .kind = ValueKind::V128, .byte = 0x7B },
     });
 
-    /// One abstract heap type's code, which is also the shorthand of a nullable reference to it.
-    struct AbstractHeapRow
-    {
-        AbstractHeapType kind; ///< The heap.
-        uint8_t code;          ///< Its code, an s7.
-    };
-
-    /// Every abstract heap type a decoded core type may name: the core decoder's own rows, no GC heap.
-    constexpr auto AbstractHeapCodes = std::to_array<AbstractHeapRow>({
-        { .kind = AbstractHeapType::Func, .code = 0x70 },
-        { .kind = AbstractHeapType::Extern, .code = 0x6F },
-        { .kind = AbstractHeapType::Exn, .code = 0x69 },
-        { .kind = AbstractHeapType::NoExn, .code = 0x74 },
-    });
-
     /// The bytes of a reference type's long form: nullable or not, its heap type after it.
     constexpr auto NullableReference = uint8_t { 0x63 };
     constexpr auto NonNullReference = uint8_t { 0x64 };
@@ -341,7 +326,7 @@ namespace
         out.leb(scope.definitions.size());
         for (auto const& definition: scope.definitions)
         {
-            auto const kind = DefinitionDeclarationTable[definition.index()];
+            auto const kind = DefinitionDeclarationTable[definition.index()].kind;
             Require(kind.has_value());
             auto const row = std::ranges::find(DeclarationTable, *kind, &DeclarationRow::kind);
             out.byte(row->byte);
@@ -768,9 +753,11 @@ namespace
             out.s33(heap.typeIndex);
             return;
         }
-        auto const row = std::ranges::find(AbstractHeapCodes, heap.kind, &AbstractHeapRow::kind);
-        Require(row != AbstractHeapCodes.end());
-        out.byte(row->code);
+        // The core decoder's codes, which are also the shorthand of a nullable reference to the heap.
+        auto const row = std::ranges::find(
+            isoline::binary::AbstractHeapEncodings, heap.kind, &isoline::binary::HeapEncoding::kind);
+        Require(row != isoline::binary::AbstractHeapEncodings.end());
+        out.byte(row->byte);
     }
 
     void ComponentEncoder::coreFuncType(Layout& out, isoline::binary::FuncType const& type)

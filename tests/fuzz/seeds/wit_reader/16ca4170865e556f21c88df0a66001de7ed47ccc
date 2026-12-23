@@ -1,0 +1,5 @@
+package foo:ezextr;
+
+interface error-ts {
+
+  foo: func(x: er0) -> result<_, errmr,cxt>;

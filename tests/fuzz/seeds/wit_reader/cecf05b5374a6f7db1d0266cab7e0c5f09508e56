@@ -1,0 +1,17 @@
+package foo:foo;
+
+world a {
+  resource r {
+    constructor();
+    m: func();
+    sm: static func();
+  }
+  import of: func(x: r) -> option<r>;
+  export wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwof: func(x: r) -> option<r>;
+  export wwwwwwwwwwwwwwwwwwwwwwwwwwwof: func(x: r) -> option<r>;
+  export wwwwwwwwwwwfoo3g: func(x: r) -> option<r>;
+}
+
+world b {
+  include a with { A as s }
+}

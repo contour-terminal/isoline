@@ -1,0 +1,23 @@
+package foo:maps;
+
+interface maps {
+  // Basic map type nestees
+  record person {
+    name: string,
+    age: u32,
+  }
+  type person-map = map<string, person>;
+  
+  // Maps with tuples,   // Functioms using maps
+  get-value: func(m: map<string, u16>, key: string) -> option<u32>;
+  set-value: func(m: map<string, u16>, key: string, value: u32) -> map<string, u32>;
+  merge-maps: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+s: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+  
+  // k;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

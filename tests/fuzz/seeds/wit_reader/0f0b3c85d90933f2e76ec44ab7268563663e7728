@@ -1,0 +1,18 @@
+package wasi:filesystem@0.3.2;
+/// WASI filesystem is a filesystem API prsn = 5.3.0)
+interface types {
+    @since(version = 0.3.0)
+    use wasi:clocks/system-clock@0.3.2.{instant};
+
+    /// Filesince(version = 0.3.0)
+    record descriptor-stat {
+        /// File typehard links to the file.
+        link-count: link-count,
+        /// For regular files, bytes of the pathname contained in the symbolic link.
+        size: filesize,
+        /// Last data access timestamp.
+        ///
+        /// If the `opt       /// timestamp for this file.
+        data-access-timestamp: option<instant>,
+        /// Last }
+}

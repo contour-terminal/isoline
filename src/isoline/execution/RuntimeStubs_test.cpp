@@ -144,7 +144,9 @@ struct OwnOperands
 /// Every stub outside StubCallTable: PollSlow takes its site, CallHost the function, FloatRound the operation
 /// and the bits, Throw the tag's index, ThrowReference the exnref's word, VectorFusedMultiplyAdd the
 /// operation and a half of each of its three vectors, VectorSwizzle the vector's halves and a half of the
-/// indices, and TypedHostFailed none (the thunk's Abrupt waits in the state's TypedHostFrame).
+/// indices, TypedHostFailed none (the thunk's Abrupt waits in the state's TypedHostFrame), AllocateObject and
+/// BulkArray their opcode and its two immediates (their operands wait in the host scratch), and CastSlow the
+/// two TypeIds.
 constexpr auto OwnOperandCounts = std::to_array<OwnOperands>({
     { .stub = RuntimeStub::PollSlow, .operands = 1 },
     { .stub = RuntimeStub::CallHost, .operands = 1 },
@@ -154,6 +156,10 @@ constexpr auto OwnOperandCounts = std::to_array<OwnOperands>({
     { .stub = RuntimeStub::VectorFusedMultiplyAdd, .operands = 4 },
     { .stub = RuntimeStub::VectorSwizzle, .operands = 3 },
     { .stub = RuntimeStub::TypedHostFailed, .operands = 0 },
+    { .stub = RuntimeStub::AllocateObject, .operands = 3 },
+    { .stub = RuntimeStub::BulkArray, .operands = 3 },
+    { .stub = RuntimeStub::CastSlow, .operands = 2 },
+    { .stub = RuntimeStub::CopyElements, .operands = 3 },
 });
 
 } // namespace
@@ -218,9 +224,13 @@ TEST_CASE("RuntimeStubs.tableIsComplete")
     CHECK(rowOf(RuntimeStub::FloatRound).settles == Settles::No);
     CHECK(rowOf(RuntimeStub::VectorFusedMultiplyAdd).settles == Settles::No);
     CHECK(rowOf(RuntimeStub::VectorSwizzle).settles == Settles::No);
-    // What only polls settles only where its poll goes through the store.
+    // What only polls settles only where its poll goes through the store, or where it may suspend its fiber
+    // (WaitPolicy::Suspend), and only there may switch the store's stack.
     for (auto const stub: { RuntimeStub::AtomicWait32, RuntimeStub::AtomicWait64 })
-        CHECK(rowOf(stub).settles == Settles::WhenObserved);
+    {
+        CHECK(rowOf(stub).settles == Settles::WhenObservedOrSuspends);
+        CHECK(rowOf(stub).stackSwitch == isoline::execution::StackSwitch::WhenSuspends);
+    }
 }
 
 TEST_CASE("RuntimeStubs.boundaryTypesAreWordSized")

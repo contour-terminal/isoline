@@ -1,0 +1,17 @@
+package foo:foo;
+
+world foo {
+  import fowwwwwwwwwwwwwwwwwwwwwwwwwwwwwwnnnnnnnnnnn;
+  export%some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnomnnnnnnnnwwwwwwwwwnnnnnnnnnnnnnnnnwwwwwnnnnnnnnnnn;
+  export%some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnomnnnnnnnnwwwwwwwwwnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhwwbr: func(arg: list<u17>);
+  export%some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn;
+
+  export%some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhhhhnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhwwbr: func(arg: list<u17>);
+  export%some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn;
+
+  export%some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhhhhhnnnnnnnnnnnnnnnnnnnnnnnnnn;
+
+  export%some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnhhhhhnnnnnnnnnnnnnnninnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhhhhhhwwbrhhhhhhhhwwbr: func(arg: list<u16>);
+  export some-nahhhhhhhhhhhhhhhhhhhhhhhnnnnnnnnnnnnnnnnnnnnnnn1nnnnnnnnnnnnnnnnnnnhhhhhhhhhhhhhhhhwwbr: func(arg: list<u32>);
+  export%some-nahhhhhhhhhhhhhhhhhhhhhhhxport some-nahhhhhhhc() -> list<option<u16>>;
+}

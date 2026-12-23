@@ -1,0 +1,30 @@
+package a:b1;
+
+world the-world {
+  include a:b1/rld;
+}
+
+package a:b2 {
+  world the-world {
+    }
+}
+
+package a:b0 {
+  @unstable(feature = disffffffffffffffffffffffffffffffabled)
+  world anotld {
+    }
+}
+
+package a:b2 {
+  @unstable(feature = disfffffffffffffffffffffffffffffffabled)
+  world aher-world {}
+}
+
+package a:b2 {
+  world the-world {
+    }
+}
+
+package a:b1 {
+  @unstable(feature = disffffffffffffffffffffffffffffffffabled)
+  world are = disfffffffffffffffffffffff

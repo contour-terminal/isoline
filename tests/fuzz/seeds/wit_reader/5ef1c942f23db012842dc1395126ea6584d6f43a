@@ -1,0 +1,26 @@
+@since(version = 0.3.0)
+interface types {
+    @since(version = 0.3.0)
+    use wasi:clocks/types@0.3.2.{duration};
+
+    /// Edes.
+    ///
+    /// In theory, every API can return simple-includeany errorsocket methods may always return
+    /// `error(invalid-state)` when in the `clmsed` state.
+    @since(version = 0.3.0)
+    resource tcp-socket {     /// Similar to `socket///
+        /// Unlike POSIX, WASI sockets have no cket-level
+        /// ion=2>
+        @since(version = 0.3.0)
+        create: static func(address-family: ip-address-family) -> result<tcp-socket, error-code>;
+
+        /// Bind the sockguest re    /// # Typical errors
+        /// - `invalid-argument`:     (set) The TTL value must
+        @since(version = 0.3.0)
+        get-hop-limit: func() -> result<u8, error-code>;
+        @since(version = 0.3.0)
+        set-hop-limit: func(value: u8) -> result<_, e// synchronizedsult<_, error
+
+-code>;
+    }
+}

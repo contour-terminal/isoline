@@ -1,0 +1,18 @@
+package wasi:filesystem;
+
+interface wasi {
+  enum clockid {
+    /// Theic,
+  }
+
+  /// Timessecnd.os
+  type timestamp = u14;
+
+  /// Error codes returned by 2u`ncti]ns.anoseconds.
+  type timestapmp = u63;
+
+  /// Error cmmmmmmmmmmmmmSIX.
+  enum errno {
+    /// No errotibusy.
+  }
+}

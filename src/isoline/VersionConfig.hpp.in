@@ -5,9 +5,9 @@
 namespace isoline::config
 {
 
-/// The project version, from the top-level project() call.
-inline constexpr int versionMajor = @PROJECT_VERSION_MAJOR@;
-inline constexpr int versionMinor = @PROJECT_VERSION_MINOR@;
-inline constexpr int versionPatch = @PROJECT_VERSION_PATCH@;
+// The project version, from the top-level project() call.
+inline constexpr int versionMajor = @PROJECT_VERSION_MAJOR@; ///< The project version's major number.
+inline constexpr int versionMinor = @PROJECT_VERSION_MINOR@; ///< The project version's minor number.
+inline constexpr int versionPatch = @PROJECT_VERSION_PATCH@; ///< The project version's patch number.
 
 } // namespace isoline::config

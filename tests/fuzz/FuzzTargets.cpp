@@ -85,8 +85,8 @@ namespace
         DifferentialInput const& input,
         std::span<std::byte const> seed)
     {
-        auto const module =
-            differentialModule(input, row, selection.engines, selection.modes, selection.compiledFeatures);
+        auto const module = differentialModule(
+            input, row, selection.engines, selection.modes, selection.compiledFeatures, selection.collector);
         // Loaded once: the limits are sized from the same module the participants observe.
         auto const loaded = differential::loadForComparison(module);
         if (!loaded)
@@ -186,7 +186,19 @@ std::vector<std::byte> differentialModule(DifferentialInput const& input,
                                           std::span<GeneratorMode const> modes,
                                           FeatureSet compiledFeatures)
 {
+    return differentialModule(
+        input, row, engines, modes, compiledFeatures, differential::ParticipantCollector::Copying);
+}
+
+std::vector<std::byte> differentialModule(DifferentialInput const& input,
+                                          DifferentialLaneRow const& row,
+                                          EngineSet engines,
+                                          std::span<GeneratorMode const> modes,
+                                          FeatureSet compiledFeatures,
+                                          differential::ParticipantCollector collector)
+{
     auto limits = DifferentialGeneratorLimits;
+    limits.maxExtraGlobals = CollectorGenerations[std::to_underlying(collector)].maxExtraGlobals;
     limits.nans = row.nans;
     limits.compiledFeatures = compiledFeatures;
     limits.accessEdges = EngineSetGenerations[std::to_underlying(engines)].accessEdges;
@@ -375,7 +387,12 @@ std::expected<CompileVerdict, std::string> runCompile(std::span<std::byte const>
         generated = generateModule(request.moduleBytes, limits, GeneratorMode::Compiled);
         bytes = generated;
     }
-    auto const loaded = validate::ValidatedModule::load(bytes, FeatureSet::all(), binary::DecodeLimits {});
+    // GC bodies load: the compiler compiles them (P20b), and GeneratorMode::Compiled draws them.
+    auto const loaded = validate::ValidatedModule::load(bytes,
+                                                        FeatureSet::all(),
+                                                        binary::DecodeLimits {},
+                                                        validate::BodyOrder::InSectionOrder,
+                                                        differential::ComparedUnrunnableProposals);
     if (!loaded)
     {
         if (request.source == CompileSource::Generated)

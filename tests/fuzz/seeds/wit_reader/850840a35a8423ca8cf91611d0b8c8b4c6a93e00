@@ -1,0 +1,86 @@
+package a:b1;
+
+world the-world {
+  include a:b2/rld;
+}
+
+package a:b2 {
+  world the-world {
+    }
+}
+
+package a:b1 {
+  @unstable(feature = ded)
+  world aher-world {}
+}
+
+package a:b2 {
+  world the-world {
+    }
+}
+
+package a:b1 {
+  @unstable(feature = disffffffffffffffffffffffffffffffabled)
+  world anotld {
+    }
+}
+
+package a:b1 {
+  @unstable(feature = disffffffffffffffffffffffffffbfffffabled)
+  world aher-world {}
+}
+
+package a:b2 {
+  world the-world {
+    }
+}
+
+package a:b1 {
+  @unstable(feature = disffffffffffffffffffffffffffffffffabled)
+  world anotld {
+    }
+}
+
+package a:b1 {
+  @unstable(feature = disfffffffffffffffffffffffffabmed)
+  world aher-world {}
+}
+
+package a:b2 {
+  world the-world {
+    }
+}
+
+package a:b1 {
+  @unstable(feature = disffffffffffffffffffffffffabled)
+  world aher-world {}
+}
+
+package a:b2 {
+  world the-world {
+    }
+}
+
+package a:b1 {
+  @unstable(feature = disffffffffffffffffffffffffffffffffabled)
+  world anotld {
+    }
+}
+
+package a:b1 {
+  @unstable(feature = disfffffffffffffffffffffffffabmed)
+  world aher-world {}
+}
+
+package a:b2 {
+  world the-world {
+    }
+}
+
+package a:b1 {
+  @unstable(feature = dnotld {
+    }
+}
+
+package a:b1 {
+  @unstable(

@@ -28,6 +28,7 @@
 #include <isoline/compiler/HostScratch.hpp>
 #include <isoline/compiler/IndirectTargets.hpp>
 #include <isoline/compiler/LiveInCharge.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
 #include <isoline/compiler/StackMapBuilder.hpp>
 #include <isoline/compiler/WindowsUnwind.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
@@ -107,7 +108,7 @@ namespace
         {
             if (entry.kind != binary::ExternKind::Func)
                 continue;
-            values.push_back(hostScratchCellsOf(module.types[entry.typeIndex]));
+            values.push_back(hostScratchCellsOf(module.funcType(entry.typeIndex)));
         }
         return values;
     }
@@ -283,7 +284,7 @@ namespace
             adapterAreas.reserve(functionCount);
             for (auto const codeIndex: std::views::iota(uint32_t { 0 }, functionCount))
             {
-                auto const& type = module.types[module.functions[codeIndex]];
+                auto const& type = module.funcType(module.functions[codeIndex]);
                 adapters.push_back(buffer.offset());
                 if (auto emitted = _target.emitEntryAdapter(type, buffer); !emitted)
                 {
@@ -355,7 +356,7 @@ namespace
             for (auto const typeIndex: module.functions)
             {
                 auto& entry = byType[typeIndex];
-                if (!entry && !_target.hasTypedEntry(module.types[typeIndex]))
+                if (!entry && !_target.hasTypedEntry(module.funcType(typeIndex)))
                     entry = 0;
                 if (!entry)
                 {
@@ -367,7 +368,7 @@ namespace
                            % CallTargetAlignment)));
                     buffer.closeFrame();
                     auto const start = buffer.offset();
-                    _target.emitTypedEntry(module.types[typeIndex], buffer, trapExit);
+                    _target.emitTypedEntry(module.funcType(typeIndex), buffer, trapExit);
                     if (auto const capped = checkCap(buffer, buffer.offset() - start, std::nullopt); !capped)
                         return std::unexpected { capped.error() };
                     entry = narrowedOffset(start);
@@ -856,7 +857,7 @@ uint64_t callArgumentsOf(translation::ModuleIndex const& index, binary::Function
         auto const type =
             callee == CalleeType::OfFunction ? index.functionType(instruction.a) : instruction.a;
         ISOLINE_PRECONDITION(type < module.types.size());
-        arguments += module.types[type].params.size();
+        arguments += module.funcType(type).params.size();
     }
     return arguments;
 }
@@ -877,7 +878,7 @@ uint64_t compileReservationOf(translation::ModuleIndex const& index,
     bytes += weight(CompileWeightClass::SwitchLabel) * function.brTableLabels.size();
     bytes += weight(CompileWeightClass::Plain) * (function.catchClauses.size() + function.selectTypes.size());
     bytes += weight(CompileWeightClass::Local) * uint64_t { function.localCount };
-    bytes += weight(CompileWeightClass::Parameter) * module.types[function.typeIndex].params.size();
+    bytes += weight(CompileWeightClass::Parameter) * module.funcType(function.typeIndex).params.size();
     bytes += weight(CompileWeightClass::CallArgument) * callArgumentsOf(index, function);
     return bytes;
 }
@@ -895,7 +896,7 @@ ArtifactShape artifactShapeOf(binary::Module const& module, uint32_t codeIndex) 
 {
     ISOLINE_PRECONDITION(codeIndex < module.code.size() && codeIndex < module.functions.size());
     auto const& function = module.code[codeIndex];
-    auto const& type = module.types[module.functions[codeIndex]];
+    auto const& type = module.funcType(module.functions[codeIndex]);
     return ArtifactShape { .bodyUnits = binary::bodyUnits(function),
                            .locals =
                                uint64_t { function.localCount } + type.params.size() + type.results.size() };
@@ -966,7 +967,8 @@ namespace
     [[nodiscard]] machine::SiteTables siteTablesOf(FunctionInput const& input) noexcept
     {
         auto const sites =
-            translation::exceptionSitesFor(input.config.features) == translation::ExceptionSites::AtEveryCall
+            translation::exceptionSitesFor(input.config.features, input.target.loweredFeatures())
+                    == translation::ExceptionSites::AtEveryCall
                 ? translation::ExceptionSites::AtEveryCall
                 : input.index.exceptionSites();
         return sites == translation::ExceptionSites::AtEveryCall ? machine::SiteTables::Present
@@ -982,7 +984,10 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
     if (input.config.boundsMode == BoundsMode::GuardPages
         && !machine::offersGuardPages(input.targetRows, input.config.target.architecture))
         return std::unexpected { CompileError { .code = CompileErrorCode::UnsupportedTarget } };
-    auto const lowered = translatedFeatures();
+    // What the target lowers ahead of CompilerFeatureTable translates too: a test target's
+    // (compiledFeaturesFor()).
+    auto const targetFeatures = input.target.loweredFeatures();
+    auto const lowered = translatedFeaturesWith(compiledFeaturesFor(input.config.features, targetFeatures));
     auto translated = translation::translate(
         translation::TranslationInput {
             .module = input.module,
@@ -997,7 +1002,8 @@ std::expected<SelectedFunction, CompileError> selectFunction(FunctionInput const
                 machine::platformArchitectureOf(input.config.target.architecture)),
             .features = lowered,
             .observerPolls = input.config.observerPolls,
-            .exceptionSites = translation::exceptionSitesFor(input.config.features) },
+            .exceptionSites = translation::exceptionSitesFor(input.config.features, targetFeatures),
+            .tracedReferences = translation::tracedReferencesFor(input.config.features, targetFeatures) },
         memory);
     auto const interruption = CancellationInterruption { input.cancellation };
     auto const selection = machine::SelectionContext { .config = input.config,

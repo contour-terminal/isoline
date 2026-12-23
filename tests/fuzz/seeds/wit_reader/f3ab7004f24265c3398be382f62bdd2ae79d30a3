@@ -1,0 +1,8 @@
+package foo:foo;
+
+interface foo {
+  type t = u32;
+}
+world baz {
+  export  anon:foo;
+}

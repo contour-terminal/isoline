@@ -21,6 +21,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/meta/EnumRows.hpp>
 #include <isoline/text/FloatLiteral.hpp>
 #include <isoline/text/Instructions.hpp>
 #include <isoline/text/IntegerLiteral.hpp>
@@ -95,8 +96,9 @@ namespace
     }
 
     /// The keywords of the lists an instruction takes as immediates rather than as folded operands: a
-    /// type use's, and typed select's `(result …)`.
-    constexpr auto TypeUseKeywords = std::to_array<std::string_view>({ "type", "param", "result" });
+    /// type use's, typed select's `(result …)`, and the `(ref …)` types of GC's casts.
+    constexpr auto ImmediateListKeywords =
+        std::to_array<std::string_view>({ "type", "param", "result", "ref" });
 
     /// Whether @p list is a folded block, loop, if or try_table, whose end its `)` makes.
     /// @param tree The tree.
@@ -347,7 +349,7 @@ Outcome InstructionReader::emitDeferred(Frame const& frame)
     if (auto const immediates = readImmediates(cursor, head, instruction); !immediates)
         return immediates;
     // The immediates must be exactly what skipImmediates() stepped over: what follows is an operand.
-    if (!cursor.atEnd() && (!_fields.isList(cursor.peek()) || isTypeUseList(cursor.peek())))
+    if (!cursor.atEnd() && (!_fields.isList(cursor.peek()) || isImmediateList(cursor.peek())))
         return std::unexpected { _fields.unexpected(cursor.peek()) };
     emit(instruction, startOf(frame.list));
     return {};
@@ -356,13 +358,13 @@ Outcome InstructionReader::emitDeferred(Frame const& frame)
 void InstructionReader::skipImmediates(Cursor& cursor) const noexcept
 {
     // Immediates are atoms and the lists of a type use or typed select; operands are any other list.
-    while (!cursor.atEnd() && (!_fields.isList(cursor.peek()) || isTypeUseList(cursor.peek())))
+    while (!cursor.atEnd() && (!_fields.isList(cursor.peek()) || isImmediateList(cursor.peek())))
         cursor.take();
 }
 
-bool InstructionReader::isTypeUseList(NodeId node) const noexcept
+bool InstructionReader::isImmediateList(NodeId node) const noexcept
 {
-    return std::ranges::find(TypeUseKeywords, headKeyword(_tree, node)) != TypeUseKeywords.end();
+    return std::ranges::find(ImmediateListKeywords, headKeyword(_tree, node)) != ImmediateListKeywords.end();
 }
 
 void InstructionReader::emit(Instruction const& instruction, uint32_t offset)
@@ -435,55 +437,128 @@ Outcome InstructionReader::readInstruction(Cursor& cursor, uint32_t base)
 
 Outcome InstructionReader::readImmediates(Cursor& cursor, NodeId node, Instruction& instruction)
 {
-    // One case per immediate shape, never per opcode, as the decoder and the encoder read them: the
+    // One reader per immediate shape, never per opcode, as the decoder and the encoder read them: the
     // opcode table names the shape, and Instructions.hpp's rows give the text grammar of the shapes that
     // are indices only.
-    switch (auto const kind = binary::opcodeInfo(instruction.opcode).immediate)
+    using Reader = Outcome (InstructionReader::*)(Cursor&, NodeId, Instruction&);
+    struct ImmediateReader
     {
-        case ImmediateKind::None:
-        case ImmediateKind::ReservedByte: return {}; // The text format spells no reserved byte.
-        case ImmediateKind::BlockType:
-        case ImmediateKind::TryTable: return readBlock(cursor, node, instruction);
-        case ImmediateKind::LabelIndex:
-        case ImmediateKind::FunctionIndex:
-        case ImmediateKind::TypeIndex:
-        case ImmediateKind::TagIndex:
-        case ImmediateKind::LocalIndex:
-        case ImmediateKind::GlobalIndex:
-        case ImmediateKind::TableIndex:
-        case ImmediateKind::TableCopy:
-        case ImmediateKind::TableInit:
-        case ImmediateKind::ElemIndex:
-        case ImmediateKind::MemoryIndex:
-        case ImmediateKind::MemoryCopy:
-        case ImmediateKind::MemoryInit:
-        case ImmediateKind::DataIndex: {
-            auto const* row = indexImmediateOf(kind);
-            Require(row != nullptr); // Every kind of this case is a row of IndexImmediates.
-            return readIndices(cursor, *row, instruction);
-        }
-        case ImmediateKind::LabelTable: return readLabelTable(cursor, instruction);
-        case ImmediateKind::CallIndirect: return readCallIndirect(cursor, instruction);
-        case ImmediateKind::SelectTypes: return readSelectTypes(cursor, instruction);
-        case ImmediateKind::MemArg: return readMemArg(cursor, instruction);
-        case ImmediateKind::MemArgLane: return readMemArgLane(cursor, instruction);
-        case ImmediateKind::LaneIndex: return readLane(cursor, instruction);
-        case ImmediateKind::I32Const:
-        case ImmediateKind::I64Const:
-        case ImmediateKind::F32Const:
-        case ImmediateKind::F64Const: return readConstant(cursor, instruction);
-        case ImmediateKind::V128Const: return readVector(cursor, node, instruction);
-        case ImmediateKind::Shuffle: return readShuffle(cursor, node, instruction);
-        case ImmediateKind::HeapType: break;
-    }
-    return readHeapType(cursor, instruction);
+        ImmediateKind kind; ///< The immediate shape; equal to the row's index.
+        Reader read;        ///< Reads it, or none where nothing follows the opcode.
+    };
+    // opcodeNamed() finds a cast's non-null form, which readCastType() makes the nullable one when its
+    // type is: the nullable row reads alike, and text reaches it only through the non-null one.
+    static constexpr auto ImmediateReaders = std::to_array<ImmediateReader>({
+        { .kind = ImmediateKind::None, .read = nullptr },
+        { .kind = ImmediateKind::BlockType, .read = &InstructionReader::readBlock },
+        { .kind = ImmediateKind::LabelIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::LabelIndex> },
+        { .kind = ImmediateKind::LabelTable,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readLabelTable> },
+        { .kind = ImmediateKind::FunctionIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::FunctionIndex> },
+        { .kind = ImmediateKind::CallIndirect,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readCallIndirect> },
+        { .kind = ImmediateKind::TypeIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TypeIndex> },
+        { .kind = ImmediateKind::TagIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TagIndex> },
+        { .kind = ImmediateKind::TryTable, .read = &InstructionReader::readBlock },
+        { .kind = ImmediateKind::LocalIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::LocalIndex> },
+        { .kind = ImmediateKind::GlobalIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::GlobalIndex> },
+        { .kind = ImmediateKind::TableIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TableIndex> },
+        { .kind = ImmediateKind::TableCopy,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TableCopy> },
+        { .kind = ImmediateKind::TableInit,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TableInit> },
+        { .kind = ImmediateKind::ElemIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::ElemIndex> },
+        { .kind = ImmediateKind::MemArg,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readMemArg> },
+        { .kind = ImmediateKind::MemoryIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::MemoryIndex> },
+        { .kind = ImmediateKind::MemoryCopy,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::MemoryCopy> },
+        { .kind = ImmediateKind::MemoryInit,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::MemoryInit> },
+        { .kind = ImmediateKind::DataIndex,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::DataIndex> },
+        { .kind = ImmediateKind::I32Const,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readConstant> },
+        { .kind = ImmediateKind::I64Const,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readConstant> },
+        { .kind = ImmediateKind::F32Const,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readConstant> },
+        { .kind = ImmediateKind::F64Const,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readConstant> },
+        { .kind = ImmediateKind::HeapType,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readHeapType> },
+        { .kind = ImmediateKind::SelectTypes,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readSelectTypes> },
+        { .kind = ImmediateKind::V128Const, .read = &InstructionReader::readVector },
+        { .kind = ImmediateKind::Shuffle, .read = &InstructionReader::readShuffle },
+        { .kind = ImmediateKind::LaneIndex,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readLane> },
+        { .kind = ImmediateKind::MemArgLane,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readMemArgLane> },
+        // The text format spells no reserved byte (atomic.fence's).
+        { .kind = ImmediateKind::ReservedByte, .read = nullptr },
+        { .kind = ImmediateKind::TypeField,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TypeField> },
+        { .kind = ImmediateKind::TypeLength,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readTypeLength> },
+        { .kind = ImmediateKind::TypeData,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TypeData> },
+        { .kind = ImmediateKind::TypeElement,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TypeElement> },
+        { .kind = ImmediateKind::TypeType,
+          .read = &InstructionReader::readIndexImmediate<ImmediateKind::TypeType> },
+        { .kind = ImmediateKind::HeapTypeNullable,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readCastType> },
+        { .kind = ImmediateKind::HeapTypeNonNull,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readCastType> },
+        { .kind = ImmediateKind::CastBranch,
+          .read = &InstructionReader::readWithoutNode<&InstructionReader::readCastBranch> },
+    });
+    static_assert(meta::firstMisplacedRow<binary::LastImmediateKind>(ImmediateReaders, &ImmediateReader::kind)
+                      == meta::NoMisplacedRow,
+                  "ImmediateReaders must hold one row per ImmediateKind, at the index of its enumerator");
+
+    auto const kind = binary::opcodeInfo(instruction.opcode).immediate;
+    // The opcode table holds ImmediateKind enumerators only, so the row is in bounds.
+    auto const read = ImmediateReaders[std::to_underlying(kind)].read;
+    if (read == nullptr)
+        return {};
+    return (this->*read)(cursor, node, instruction);
+}
+
+template <auto Read>
+Outcome InstructionReader::readWithoutNode(Cursor& cursor, NodeId /*node*/, Instruction& instruction)
+{
+    return (this->*Read)(cursor, instruction);
+}
+
+template <ImmediateKind Kind>
+Outcome InstructionReader::readIndexImmediate(Cursor& cursor, NodeId /*node*/, Instruction& instruction)
+{
+    static constexpr auto Row = static_cast<std::size_t>(
+        std::ranges::find(IndexImmediates, Kind, &IndexImmediate::kind) - IndexImmediates.begin());
+    static_assert(Row < IndexImmediates.size(),
+                  "ImmediateReaders gives this reader to IndexImmediates' kinds only");
+    return readIndices(cursor, IndexImmediates[Row], instruction);
 }
 
 Outcome InstructionReader::readIndices(Cursor& cursor, IndexImmediate const& row, Instruction& instruction)
 {
     auto const assign = [&](IndexOperand const& operand, NodeId node) -> Outcome {
-        return readIndex(operand.space, node).transform([&](uint32_t index) {
-            (operand.field == InstructionField::A ? instruction.a : instruction.b) = index;
+        // A field is one of the type read before it, into A (IndexImmediates).
+        auto const index = operand.space == IndexSpace::Field ? _fields.lookupField(instruction.a, node)
+                                                              : readIndex(operand.space, node);
+        return index.transform([&](uint32_t value) {
+            (operand.field == InstructionField::A ? instruction.a : instruction.b) = value;
         });
     };
     auto const& [first, second] = row.operands;
@@ -499,6 +574,12 @@ Outcome InstructionReader::readIndices(Cursor& cursor, IndexImmediate const& row
             if (!_fields.isIndex(cursor.peek()))
                 return {};
             if (auto const read = assign(first, cursor.take()); !read)
+                return read;
+            return _fields.required(cursor).and_then([&](NodeId node) { return assign(second, node); });
+        case IndexArity::Two:
+            if (auto const read =
+                    _fields.required(cursor).and_then([&](NodeId node) { return assign(first, node); });
+                !read)
                 return read;
             return _fields.required(cursor).and_then([&](NodeId node) { return assign(second, node); });
         case IndexArity::OneOrTwo: break;
@@ -763,6 +844,44 @@ Outcome InstructionReader::readHeapType(Cursor& cursor, Instruction& instruction
                                                    .nullable = binary::Nullable::Yes,
                                                    .heap = heap };
         });
+}
+
+Outcome InstructionReader::readTypeLength(Cursor& cursor, Instruction& instruction) const
+{
+    // array.new_fixed's array type, then its operand count, a u32.
+    auto const type =
+        _fields.required(cursor).and_then([&](NodeId node) { return readIndex(IndexSpace::Type, node); });
+    if (!type)
+        return std::unexpected { type.error() };
+    instruction.a = *type;
+    return _fields.required(cursor)
+        .and_then([&](NodeId node) { return _fields.readNatural(node, IntegerWidth::I32); })
+        .transform([&](uint64_t count) { instruction.b = static_cast<uint32_t>(count); });
+}
+
+Outcome InstructionReader::readCastType(Cursor& cursor, Instruction& instruction) const
+{
+    return _fields.readReferenceType(cursor).transform([&](binary::ValueType const& type) {
+        instruction.type = type;
+        if (type.nullable == binary::Nullable::Yes)
+            instruction.opcode = nullableFormOf(instruction.opcode);
+    });
+}
+
+Outcome InstructionReader::readCastBranch(Cursor& cursor, Instruction& instruction) const
+{
+    // A label, then the source's reference type and the target's.
+    auto const label =
+        _fields.required(cursor).and_then([&](NodeId node) { return readIndex(IndexSpace::Label, node); });
+    if (!label)
+        return std::unexpected { label.error() };
+    instruction.a = *label;
+    auto const source = _fields.readReferenceType(cursor);
+    if (!source)
+        return std::unexpected { source.error() };
+    instruction.packCastSource(*source);
+    return _fields.readReferenceType(cursor).transform(
+        [&](binary::ValueType const& target) { instruction.type = target; });
 }
 
 // -------------------------------------------------------------------------------------------------

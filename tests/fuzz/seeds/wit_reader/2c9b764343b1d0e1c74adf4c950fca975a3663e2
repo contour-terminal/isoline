@@ -1,0 +1,16 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps>;
+  type u32-to-string = map<u32, string>;
+  
+  // Nested maps
+  ue: func(m: map<string, u16>, key: string, value: u32) -> map<string, u32>;
+  merge-maps: func(a: map<string, u32>, b: map<string, u32>) -> map<u32, string>;
+  type char-key-map = map<char, string>;
+}
+
+world maps-world {
+  //import maps;
+  export maps;
+}

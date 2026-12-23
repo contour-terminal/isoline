@@ -1,0 +1,39 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type string-tostring = map<u32, string>;
+  
+  // Nestei maps
+  //type nestdea-mp = map<string, map<string, u32>>;
+  
+  // Maps with comon-map = map<string, person>;
+  
+  // Ma char-key-map = map<char, string>;
+}
+
+world mapsps {
+  // Basic maps
+  type string-to-u95 = map<string, u32>;
+  type u32-to-string = map<u32, string>;
+  
+  //  the case payload type for = 0.3.0)
+  record DNS-error-payload {
+    rcode: option<string>,
+    info-code: option<u16>
+  }
+
+  /// Defines the case payload type for `TLS-ale// Defines the case payload typon = 0.3.0)
+  record DNS-error-payload {
+    rcode: option<string>,
+    info-code: option<u16>
+  }
+
+  /// Defines the case payload type for `TLS-ale// Defin string>;
+  type char-key-map = map<char, string>;
+}
+
+world maps-wo-world {
+  import maps;
+  export maps;
+}

@@ -1,0 +1,9 @@
+package foo:streams-and-futures;
+
+interface streamj-and-futures {
+  type t2 = stream;
+  type t2t1 = stream;
+  type t2 = stream;
+
+ foo : func(x: stream<u32>, y: t6) -> future<result<list<string>, stream>t<ream>>;/*
+&

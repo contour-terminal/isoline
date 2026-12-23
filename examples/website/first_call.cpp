@@ -4,14 +4,14 @@
 // website's pages show the regions between the --8<-- markers (website/, examples/website/CMakeLists.txt).
 
 // --8<-- [start:program]
-#include <array>
+#include <cstdint>
 #include <cstdlib>
 #include <format>
 #include <iostream>
-#include <variant>
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Store.hpp>
+#include <isoline/api/TypedCall.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -63,20 +63,20 @@ int main()
     // --8<-- [end:instantiate]
 
     // --8<-- [start:call]
-    auto const add = instance->function("add");
+    // add() as a C++ function: its signature is checked here, once.
+    auto const add = instance->typed<int32_t(int32_t, int32_t)>("add");
     if (!add)
     {
-        std::cerr << "the guest has no function called add\n";
+        std::cerr << "the guest has no function add(i32, i32) -> i32\n";
         return EXIT_FAILURE;
     }
-    auto const arguments = std::to_array<api::Value>({ api::I32 { 2 }, api::I32 { 3 } });
-    auto results = std::array<api::Value, 1> {};
-    if (!instance->call(*add, arguments, results))
+    auto const sum = add->call(**store, 2, 3);
+    if (!sum)
     {
         std::cerr << "the call failed\n";
         return EXIT_FAILURE;
     }
-    std::cout << std::format("2 + 3 = {}\n", std::get<api::I32>(results[0]).bits);
+    std::cout << std::format("2 + 3 = {}\n", *sum);
     return EXIT_SUCCESS;
     // --8<-- [end:call]
 }

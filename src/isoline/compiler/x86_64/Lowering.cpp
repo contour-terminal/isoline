@@ -371,7 +371,7 @@ void Writer::noteWrites(std::span<MachineOperand const> operands, std::span<Oper
         // A value's register is written by its defining row alone; should another write it whole, it no
         // longer holds what zeroThroughout() recorded.
         if (auto const at = std::to_underlying(written); !zeroExtends && at < _zeroThroughout.size())
-            _zeroThroughout[at] = HighHalf::Unknown;
+            _zeroThroughout[at] = HighHalf::Unknown; // uncovered(value-written-once)
     }
 }
 
@@ -3796,7 +3796,9 @@ namespace
             // In xmm0, as System V returns a vector.
             auto const returned = std::get<PhysicalRegister>(host.results.locations[0]);
             if (target != returned)
+                // uncovered-begin(vector-result-in-xmm0)
                 assembler.emit(Mnemonic::MovapsRR, { operandOf(target), operandOf(returned) });
+            // uncovered-end(vector-result-in-xmm0)
             return;
         }
         assembler.emit(Mnemonic::MovqXR, { operandOf(target), gpr(Gpr::Rax) });
@@ -4335,14 +4337,15 @@ void FunctionEmitter::expand(uint32_t instruction, std::optional<machine::BlockI
         case Pseudo::CallStub: {
             auto const stub = immediateOf(operands[0]);
             // A throw's stub call is its site (P5b Decision D16), its exit frame recorded first (D17): its
-            // own return address, where the walk starts.
-            auto const throws = isThrowingStub(static_cast<uint64_t>(stub));
+            // own return address, where the walk starts. So is a wait's, which may suspend its fiber while
+            // another of the store sweeps (ExitRecordingStubs).
+            auto const records = recordsExitFrame(static_cast<uint64_t>(stub));
             auto const returned = assembler.label();
-            if (throws)
+            if (records)
                 recordExitFrame(assembler, returned);
             callStubEntry(assembler, static_cast<RuntimeStub>(stub));
             assembler.bind(returned);
-            if (throws)
+            if (records)
                 recordReturnAddress(*this, instruction);
         }
             return;

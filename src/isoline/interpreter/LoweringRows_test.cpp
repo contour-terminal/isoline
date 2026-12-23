@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <format>
 #include <optional>
@@ -15,8 +16,11 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/binary/testing/OpcodeRowModules.hpp>
+#include <isoline/interpreter/AggregateTable.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/LoweringTable.hpp>
+#include <isoline/interpreter/testing/Engines.hpp>
 #include <isoline/interpreter/testing/Lowering.hpp>
 
 using isoline::binary::AddressType;
@@ -487,6 +491,49 @@ TEST_CASE("LoweringRows.everyRowIsExercised")
     CHECK(loweringRow(Opcode::Throw).form == OperationForm::Special);
     CHECK(loweringRow(Opcode::Throw).operation == OperationId::Nop);
     CHECK(OpcodeTable.size() == LoweringTable.size());
+}
+
+TEST_CASE("LoweringRows.everyGcRowLowered")
+{
+    // P20 Tasks 15 and 16: every row of AggregateOperationTable lowers its instruction's fixture
+    // (binary::testing::fixtureOf()) to the row's operation; an allocating row's operation is a site, at its
+    // own code offset, and no other row's is one. The GC instructions without a row are br_on_cast and
+    // br_on_cast_fail, which lower to one of their CastBranchTable row's operations.
+    auto rows = std::size_t { 0 };
+    auto castBranches = std::size_t { 0 };
+    for (auto const& info: OpcodeTable)
+    {
+        if (!isoline::binary::testing::isGarbageCollectionRow(info.opcode))
+            continue;
+        INFO(info.text);
+        auto const module =
+            isoline::interpreter::testing::lowered(isoline::interpreter::testing::validatedRunnable(
+                isoline::binary::testing::recursiveModuleOf(isoline::binary::testing::fixtureOf(info))));
+        auto const& function = module->functions()[1];
+        auto const operations = isoline::interpreter::testing::operationsOf(function);
+        auto const* row = isoline::interpreter::aggregateOperationOf(info.opcode);
+        if (row == nullptr)
+        {
+            auto const* branch = isoline::interpreter::castBranchOf(info.opcode);
+            REQUIRE(branch != nullptr);
+            ++castBranches;
+            CHECK(std::ranges::any_of(
+                std::array { branch->branch, branch->branchLoop, branch->move, branch->moveLoop },
+                [&](auto const operation) { return operations.contains(operation); }));
+            CHECK(function.sites.empty());
+            continue;
+        }
+        ++rows;
+        CHECK(row->opcode == info.opcode);
+        CHECK(operations.contains(row->operation));
+        auto const allocates = row->allocation == isoline::interpreter::Allocation::Allocates;
+        REQUIRE(function.sites.size() == (allocates ? 1U : 0U));
+        if (allocates)
+            CHECK(isoline::interpreter::operationOfHeader(function.code[function.sites.front().codeOffset])
+                  == row->operation);
+    }
+    CHECK(rows == isoline::interpreter::AggregateOperationTable.size());
+    CHECK(castBranches == isoline::interpreter::CastBranchTable.size());
 }
 
 TEST_CASE("LoweringRows.namingChecksDecide")

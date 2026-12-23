@@ -287,9 +287,11 @@ std::expected<std::reference_wrapper<WaitableSet>, Trap> WaitableStore::createSe
     }
     catch (...)
     {
+        // uncovered-begin(host-memory)
         _budget->release(sizeof(WaitableSet));
         throw;
     }
+    // uncovered-end(host-memory)
     made->_storeSlot = _sets.size();
     auto& set = *made;
     _sets.push_back(std::move(made));

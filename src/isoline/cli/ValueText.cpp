@@ -82,7 +82,7 @@ namespace
 
     /// The text of a reference, by what it refers to.
     /// @param kind Its kind.
-    /// @return `ref.null`, `ref.func`, `ref.extern` or `ref.exn`.
+    /// @return `ref.null`, `ref.func`, `ref.extern`, `ref.exn`, `ref.struct`, `ref.array` or `ref.i31`.
     std::string_view referenceText(api::RefKind kind) noexcept
     {
         switch (kind)
@@ -91,6 +91,9 @@ namespace
             case api::RefKind::Func: return "ref.func";
             case api::RefKind::Extern: return "ref.extern";
             case api::RefKind::Exn: return "ref.exn";
+            case api::RefKind::Struct: return "ref.struct";
+            case api::RefKind::Array: return "ref.array";
+            case api::RefKind::I31: return "ref.i31";
         }
         return "ref"; // uncovered(exhaustive-switch)
     }

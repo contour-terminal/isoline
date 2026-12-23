@@ -1,0 +1,13 @@
+package foo:maps;
+
+interface maps {
+  // Basicaps with complex types
+  record person {
+    name: string,
+    age: u32,
+  }
+  type person-map = map<string, person>;
+  
+  // Maps with tuples, lists, options
+  type crson-map = map<string, person>;
+}

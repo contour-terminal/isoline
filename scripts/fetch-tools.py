@@ -9,7 +9,8 @@ the CI lanes that install a pinned CMake, Ninja or LLVM.
 
 Every tool is a set of lock rows, so pinning another one is adding rows, not code:
   <tool>.version                the release
-  <tool>.url                    its download URL, a template of {version} and {archive}
+  <tool>.url                    its download URL, a template of {version}, {versionWithUnderscores} (1_18_0 for
+                                1.18.0, as Doxygen's release tags spell it) and {archive}
   <tool>.archive.<platform>     the release asset for a platform, a template of {version}
   <tool>.executable.<platform>  the executable's path inside that archive, a template of {version}
   <tool>.sha256.<platform>      the asset's SHA-256
@@ -17,6 +18,8 @@ Every tool is a set of lock rows, so pinning another one is adding rows, not cod
                                 {version}; without it the whole archive is. A tarball is then read as one
                                 stream that stops once every member is out, so of LLVM's ~2 GB release
                                 only bin/llvm-mc reaches the disk.
+The platform `any` names data that is the same on every host (libunicode's Unicode data): a tool with rows
+for `any` uses them on every platform it has no rows of its own for, and on a host no platform name fits.
 
 Concurrent runs may share a cache (parallel worktrees do). A run of one tool holds an exclusive lock on
 downloads/<stem>/.lock from its first look at the cache to its last, so runs of the same tool, version
@@ -81,6 +84,8 @@ PLATFORMS = [
     ("darwin", {"arm64", "aarch64"}, "aarch64-macos"),
     ("win32", {"amd64", "x86_64"}, "x86_64-windows"),
 ]
+# The platform name of data that is the same on every host.
+ANY_PLATFORM = "any"
 
 
 # Seconds a download may stall (connecting, or between reads) before it fails instead of hanging.
@@ -175,8 +180,9 @@ class ToolLock(contextlib.AbstractContextManager):
 
 
 def readLock(path):
-    """Returns the lock file's `key = value` lines as a dict."""
+    """Returns the lock file's `key = value` lines as a dict; a key may be pinned once only."""
     entries = {}
+    lines = {}
     for number, line in enumerate(pathlib.Path(path).read_text(encoding="utf-8").splitlines(), 1):
         line = line.split("#", 1)[0].strip()
         if not line:
@@ -184,7 +190,11 @@ def readLock(path):
         key, separator, value = line.partition("=")
         if not separator:
             raise SystemExit(f"{path}:{number}: expected `key = value`")
-        entries[key.strip()] = value.strip()
+        key = key.strip()
+        if key in lines:
+            raise SystemExit(f"{path}:{number}: {key} is pinned already on line {lines[key]}")
+        lines[key] = number
+        entries[key] = value.strip()
     return entries
 
 
@@ -195,6 +205,19 @@ def hostPlatform():
         if sys.platform.startswith(prefix) and machine in machines:
             return name
     raise SystemExit(f"no platform name for {sys.platform}/{machine}")
+
+
+def toolPlatform(lock, tool, name=None):
+    """Returns the platform whose rows of tool to use: name (default: this host's), or ANY_PLATFORM when the
+    tool has rows for it and none for name."""
+    if f"{tool}.sha256.{ANY_PLATFORM}" not in lock:
+        return name or hostPlatform()
+    if name is None:
+        try:
+            name = hostPlatform()
+        except SystemExit:
+            return ANY_PLATFORM
+    return name if f"{tool}.sha256.{name}" in lock else ANY_PLATFORM
 
 
 def sha256Of(path):
@@ -350,7 +373,7 @@ def cachedTool(tool, lockPath=DEFAULT_LOCK, cache=DEFAULT_CACHE, name=None):
     host's). It reads the tree without the tool's lock: a tree is renamed into place complete."""
     lock = readLock(lockPath)
     try:
-        name = name or hostPlatform()
+        name = toolPlatform(lock, tool, name)
     except SystemExit:
         return None
     if f"{tool}.sha256.{name}" not in lock:
@@ -363,16 +386,21 @@ def cachedTool(tool, lockPath=DEFAULT_LOCK, cache=DEFAULT_CACHE, name=None):
     return None
 
 
+def templateFields(version):
+    """What a lock row's template may name of @p version: {version} itself and {versionWithUnderscores}."""
+    return {"version": version, "versionWithUnderscores": version.replace(".", "_")}
+
+
 def ensureTool(tool, lockPath=DEFAULT_LOCK, cache=DEFAULT_CACHE, name=None):
     """Returns the path of the pinned tool's executable, downloading and verifying it when not cached.
     name is the platform to fetch for (default: this host's)."""
     lock = readLock(lockPath)
-    name = name or hostPlatform()
+    name = toolPlatform(lock, tool, name)
     version = lockRow(lock, f"{tool}.version", lockPath)
     archiveName = lockRow(lock, f"{tool}.archive.{name}", lockPath).format(version=version)
     executablePath = lockRow(lock, f"{tool}.executable.{name}", lockPath).format(version=version)
     expected = lockRow(lock, f"{tool}.sha256.{name}", lockPath).lower()
-    url = lockRow(lock, f"{tool}.url", lockPath).format(version=version, archive=archiveName)
+    url = lockRow(lock, f"{tool}.url", lockPath).format(**templateFields(version), archive=archiveName)
     members = [member.format(version=version) for member in lock.get(f"{tool}.members.{name}", "").split()]
     stem = f"{tool}-{version}-{name}"
 
@@ -401,8 +429,9 @@ def ensureTool(tool, lockPath=DEFAULT_LOCK, cache=DEFAULT_CACHE, name=None):
 
 
 def markExecutable(executable, name):
-    """Sets executable's executable bits where platform name has them (a zip loses the mode)."""
-    if not name.endswith("windows"):
+    """Sets executable's executable bits where platform name has them (a zip loses the mode); data of
+    ANY_PLATFORM is left as it is."""
+    if not name.endswith("windows") and name != ANY_PLATFORM:
         executable.chmod(executable.stat().st_mode | 0o111)
     return executable
 
@@ -445,6 +474,8 @@ VERSION_LINES = [
     # cl.exe, run without arguments: "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35217 for x64".
     ("msvc", re.compile(rf"\bCompiler Version {VERSION}(?:\s|$)"), None),
     ("wasm-tools", re.compile(rf"^wasm-tools {VERSION}"), None),
+    # Doxygen prints its version and the commit: "1.18.0 (8e1b0b2a…)".
+    ("doxygen", re.compile(rf"^{VERSION}(?:\s|$)"), None),
     # "wasmtime 50.0.3 (9bbe3e2f8 2026-11-19)".
     ("wasmtime", re.compile(rf"^wasmtime {VERSION}"), None),
     # wit-bindgen's CLI names its crate: "wit-bindgen-cli 0.63.0".

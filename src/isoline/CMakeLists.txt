@@ -229,6 +229,7 @@ target_sources(isoline_identity
             compiler/CompileLimits.hpp
             compiler/CompilerFeatureTable.hpp
             compiler/ObserverPolls.hpp
+            compiler/RootPolicy.hpp
             compiler/RowContextEntry.hpp
             compiler/SpeculationBarrier.hpp
             compiler/SpectreGuard.hpp
@@ -237,9 +238,11 @@ target_sources(isoline_identity
             execution/CpuFeatureCap.hpp
             execution/CpuFeatureProbe.hpp
             execution/PageSizeProbe.hpp
+            garbagecollection/CollectorTraits.hpp
             interpreter/DispatchKind.hpp
             meta/EnumRows.hpp
             platform/Platform.hpp
+            runtime/DebugCode.hpp
             runtime/ExecutionEngine.hpp
             runtime/ExecutionMode.hpp
             runtime/MemoryLayoutTable.hpp
@@ -504,6 +507,8 @@ target_sources(isoline_core
         api/RunnableHere.cpp
         api/SharedMemory.cpp
         api/Store.cpp
+        api/Roots.cpp
+        api/Aggregates.cpp
         binary/BranchHints.cpp
         binary/ByteReader.cpp
         binary/Decoder.cpp
@@ -511,8 +516,16 @@ target_sources(isoline_core
         binary/NameSection.cpp
         binary/Opcode.cpp
         binary/TypeCanon.cpp
+        garbagecollection/Collector.cpp
+        garbagecollection/CopyingCollector.cpp
+        garbagecollection/Heap.cpp
+        garbagecollection/HeapMemory.cpp
+        garbagecollection/NullCollector.cpp
+        garbagecollection/ObjectLayout.cpp
+        garbagecollection/Roots.cpp
         object/Payload.cpp
         object/Structure.cpp
+        reference/Aggregates.cpp
         reference/Atomics.cpp
         reference/Numerics.cpp
         reference/ReferenceInterpreter.cpp
@@ -529,6 +542,7 @@ target_sources(isoline_core
         runtime/DispatchRows.cpp
         runtime/ExecutionContext.cpp
         runtime/HostFunction.cpp
+        runtime/HostRoots.cpp
         runtime/Instantiate.cpp
         runtime/LinearMemory.cpp
         runtime/MemoryLayout.cpp
@@ -562,6 +576,8 @@ target_sources(isoline_core
             api/RunnableHere.hpp
             api/SharedMemory.hpp
             api/Store.hpp
+            api/Roots.hpp
+            api/Aggregates.hpp
             api/Types.hpp
             binary/BodyUnits.hpp
             binary/BranchHints.hpp
@@ -581,12 +597,21 @@ target_sources(isoline_core
             binary/Opcodes.def
             binary/TypeCanon.hpp
             binary/Types.hpp
+            garbagecollection/CollectionPoll.hpp
+            garbagecollection/Collector.hpp
+            garbagecollection/CopyingCollector.hpp
+            garbagecollection/Heap.hpp
+            garbagecollection/HeapMemory.hpp
+            garbagecollection/ObjectLayout.hpp
+            garbagecollection/Roots.hpp
+            garbagecollection/StorageTypes.hpp
             meta/FixedText.hpp
             object/Payload.hpp
             object/PayloadError.hpp
             object/RegisterFiles.hpp
             object/Sections.hpp
             object/Structure.hpp
+            reference/Aggregates.hpp
             reference/Atomics.hpp
             reference/Numerics.hpp
             reference/ReferenceInterpreter.hpp
@@ -602,15 +627,20 @@ target_sources(isoline_core
             runtime/FloatEnvironment.hpp
             runtime/Forwarders.hpp
             runtime/HostCall.hpp
+            runtime/HostRoots.hpp
+            runtime/StoredValues.hpp
             runtime/HostFunction.hpp
             runtime/Instantiate.hpp
             runtime/Interrupt.hpp
+            runtime/DebugHook.hpp
             runtime/DispatchRows.hpp
             runtime/InterruptWake.hpp
             runtime/Limits.hpp
             runtime/LinearMemory.hpp
             runtime/MemoryLayout.hpp
             runtime/MemoryView.hpp
+            runtime/GcHeapView.hpp
+            runtime/TypeId.hpp
             runtime/RefSlot.hpp
             runtime/ModuleCode.hpp
             runtime/PollGate.hpp
@@ -670,7 +700,17 @@ add_subdirectory(fiber)
 set_property(SOURCE api/Store.cpp TARGET_DIRECTORY isoline_core APPEND PROPERTY COMPILE_DEFINITIONS
              "${ISOLINE_FIBER_SWITCH_SITE_DEFINITION}")
 add_subdirectory(interpreter)
+# Guest debugging (isoline::debug), which engines reach through runtime/DebugHook.hpp alone.
+add_subdirectory(debug)
 add_subdirectory(text)
+# The debug information format DWARF (isoline::dwarf), on the standard library alone.
+add_subdirectory(dwarf)
+# JSON values (isoline::json), on the standard library alone.
+add_subdirectory(json)
+# The source behind a module's code (isoline::symbols), on isoline::core and the DWARF reader.
+add_subdirectory(symbols)
+# The WIT reader (isoline::wit), on the text format's positions.
+add_subdirectory(wit)
 # The test support of the code that reaches files through core::fs, before the tool whose tests link it.
 if(ISOLINE_TESTING)
     add_subdirectory(testing)
@@ -680,7 +720,8 @@ add_subdirectory(cache)
 
 # Module isoline: the public names of isoline_core's and isoline_identity's header sets, re-exported by the
 # generated isoline.cppm.
-# binary, runtime, validate, interpreter, reference, compiler, execution, numerics, meta, platform, cache and object are internal:
+# binary, runtime, validate, interpreter, reference, compiler, execution, numerics, garbagecollection, meta, platform,
+# cache and object are internal:
 # isoline::api re-exports what of them is public. isoline::api::engines, the engine rows, is public.
 isoline_add_module(
     NAME isoline
@@ -688,9 +729,9 @@ isoline_add_module(
     SOURCE isoline.cppm
     # isoline_identity: the engine identity's closure, split out of isoline_core for the cache's tools.
     HEADER_LIBRARIES isoline_identity
-    NAMESPACES isoline isoline::api isoline::api::engines isoline::config
+    NAMESPACES isoline isoline::api isoline::api::engines isoline::config isoline::debug
     INTERNAL_NAMESPACES isoline::binary isoline::runtime isoline::validate isoline::interpreter isoline::reference
-                        isoline::compiler isoline::execution isoline::fiber isoline::numerics isoline::meta isoline::platform isoline::cache isoline::object
+                        isoline::compiler isoline::execution isoline::fiber isoline::numerics isoline::garbagecollection isoline::meta isoline::platform isoline::cache isoline::object
     # isoline/Contracts.hpp's: the declarations of the set spell their contracts through them. And
     # isoline/interpreter/DispatchAvailability.hpp's: the spelling of the tail calls the probe row passed with,
     # of the operation bodies' forced inlining where the front end has it, and of the threaded dispatch's
@@ -722,7 +763,7 @@ if(ISOLINE_TESTING)
     # Those under a posix/ directory test what only POSIX systems have (signal dispositions), and those under a
     # linux/ directory what only Linux has (glibc's stack query), each added on those alone, so that no test
     # source checks for the platform.
-    set(isolineSeparateTestDirectories text cli cache meta/reflection)
+    set(isolineSeparateTestDirectories text dwarf json symbols wit wasi cli cache meta/reflection)
     file(GLOB_RECURSE isolineTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     foreach(directory IN LISTS isolineSeparateTestDirectories)
         list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/([^/]+/)*[^/]*_test\\.cpp$")
@@ -782,6 +823,9 @@ if(ISOLINE_TESTING)
         list(APPEND isolineTestSources runtime/testing/ContractViolationHandler.cpp)
         set_source_files_properties(runtime/testing/ContractViolationHandler.cpp PROPERTIES SKIP_LINTING ON)
     endif()
+    # The stress collector (garbagecollection/testing/StressCollector.hpp), which the stress runs decorate their
+    # collector with.
+    list(APPEND isolineTestSources garbagecollection/testing/StressCollector.cpp)
     # The compiled-code harness (execution/testing/CompileOne.hpp) and the platform's half of the page
     # protection the code memory tests read (execution/testing/PageProtection.hpp), one row per platform.
     list(APPEND isolineTestSources execution/testing/CompileOne.cpp execution/testing/SentinelThunk.cpp
@@ -903,6 +947,7 @@ if(ISOLINE_TESTING)
     set(isolineTestAreas
         "AlternateSignalStack"
         "AlternateStack"
+        "ApiAggregates"
         "Arm64Atomics"
         "Arm64Conventions"
         "Arm64Encoder|300"
@@ -910,6 +955,7 @@ if(ISOLINE_TESTING)
         "Arm64Exceptions|300"
         "Arm64Executed|600"
         "Arm64Frame|300"
+        "Arm64Gc|300"
         "Arm64GuardMode|300"
         "Arm64Hardening"
         "Arm64Hostile"
@@ -943,13 +989,17 @@ if(ISOLINE_TESTING)
         "CodeBuffer"
         "CodeDump"
         "CodeMap"
+        "CodeMapping|interpreter"
         "CodeRegistry"
+        "CollectionTrigger"
+        "Collector"
         "CompileCancellation"
         "CompileConfig"
         "CompileConfigOf"
         "CompileError"
         "CompiledCodeIndex"
         "CompiledExecutor"
+        "CompiledGc"
         "CompiledModuleCode"
         "CompiledRoots"
         "Compiler|300"
@@ -960,6 +1010,7 @@ if(ISOLINE_TESTING)
         "ControlFlowGuard"
         "Contract|300"
         "Contracts"
+        "CopyingCollector"
         "CountingArena"
         "CountingSort"
         "CpuFeatureCap"
@@ -968,6 +1019,12 @@ if(ISOLINE_TESTING)
         "DecodeError"
         "Decoder"
         "Disassembler"
+        "DebugCalls|interpreter"
+        "DebugGuests|interpreter"
+        "Debugger|interpreter"
+        "DebugLowering|interpreter"
+        "DebugStepping|interpreter"
+        "DebugTraps|interpreter"
         "Dispatch|interpreter"
         "Dominators|300"
         "Encoder|300"
@@ -999,12 +1056,15 @@ if(ISOLINE_TESTING)
         "FunctionArena"
         "GuardMode"
         "Guards"
+        "Heap"
+        "HeapMemory"
         "HandlerValidation"
         "HardwareCapabilities"
         "HeapMemoryAllocator"
         "HostBoundary|interpreter"
         "HostCall"
         "HostContext"
+        "HostExceptions"
         "HostFunction"
         "HostTarget"
         "Hostile|600"
@@ -1014,6 +1074,7 @@ if(ISOLINE_TESTING)
         "Instantiate"
         "InstructionCache"
         "Interpreter|interpreter"
+        "InterpreterGc|interpreter"
         "InterpreterThreads|interpreter"
         "Interrupt"
         "Interrupter"
@@ -1041,20 +1102,25 @@ if(ISOLINE_TESTING)
         "NameSection"
         "NullNormalization|interpreter"
         "NumericEdges|600"
+        "NullCollector"
         "Numerics"
         "ObjectLimits"
         "Observer"
+        "ObjectLayout"
         "Opcode"
         "OpcodeNames"
         "OperationTable|interpreter"
+        "OwnedRoot"
         "Optimization|300"
         "PageSizeProbe"
         "ParallelMoves"
         "Passes"
+        "PausedGuest|interpreter"
         "Payload"
         "PlatformCodeMemory"
         "PlatformTable"
         "PollGate"
+        "PollSites"
         "PollSiteTable"
         "PolledGrowth"
         "PoolValidation"
@@ -1065,16 +1131,19 @@ if(ISOLINE_TESTING)
         "ProvidedMemoryAllocator"
         "PublishedLimits"
         "RawValue"
-        "Readme"
         "ReallocatingMemoryAllocator"
+        "RecordingBarrier"
         "Reference"
         "ReferenceAtomics"
+        "ReferenceGc"
         "ReferenceInterpreter|300"
         "ReservedSharedMemory"
         "Registers"
         "Relaxed"
         "RelaxedResults"
         "Rewrite"
+        "Roots"
+        "RootScope"
         "RowContextEntry"
         "RunnableHere"
         "RuntimeStubs"
@@ -1096,11 +1165,15 @@ if(ISOLINE_TESTING)
         "SpillSlots"
         "StableVector"
         "StackBounds"
+        "StorageTypes"
         "StackMapValidation"
         "StackMaps"
         "StagedFeatures"
+        "Stepper"
         "Store"
+        "StoredValues"
         "StoreForwarding"
+        "StressCollector"
         "Structure"
         "Subtyping"
         "Tables|interpreter"
@@ -1145,6 +1218,7 @@ if(ISOLINE_TESTING)
         "X86Atomics"
         "X86_64Encoder|300"
         "X86_64Exceptions|300"
+        "X86_64Gc|300"
         "X86_64MachineVerifier"
         "X86_64Relaxed|300"
         "X86_64Selector"
@@ -1439,8 +1513,9 @@ if(ISOLINE_TESTING)
     # private, but the test helpers' and the checks' own.
     isoline_add_reflection_check(isoline_meta_reflection_test TEST LABELS unit
         SOURCES meta/reflection/EnumReflection_test.cpp meta/reflection/ModuleSurface_test.cpp
-                meta/reflection/CApiReflection_test.cpp
-        LINK_LIBRARIES isoline::core)
+                meta/reflection/CApiReflection_test.cpp meta/reflection/RowReflection_test.cpp
+                meta/reflection/BindingsReflection_test.cpp
+        LINK_LIBRARIES isoline::core isoline::component)
     # The annotations rehearsal (P19 Task 7): rows derived from enumerator annotations, only where
     # annotations are native.
     isoline_add_reflection_check(isoline_meta_annotations_test TEST LABELS unit FEATURE annotations
@@ -1458,7 +1533,7 @@ if(ISOLINE_TESTING)
                                           PROGRAM isoline_meta_surface_reflection)
     # The C API's private headers include its C headers (wasm.h among them): reached through its static
     # library where the C API is built, and left out where it is not.
-    set(isolineEnumTablesLinks isoline::cli isoline::cache)
+    set(isolineEnumTablesLinks isoline::cli isoline::cache isoline::dwarf isoline::json isoline::symbols)
     set(isolineEnumTablesExcludes "/testing/" "^isoline/meta/reflection/" "^isoline/meta/(fallback/)?contracts/")
     if(TARGET isoline::c_static)
         list(APPEND isolineEnumTablesLinks isoline::c_static)
@@ -1494,15 +1569,21 @@ if(ISOLINE_TESTING)
     isoline_add_declaration_contracts_proof(isoline_declaration_contracts_check
         SOURCES meta/reflection/DeclarationContractsCheck.cpp
         LINK_LIBRARIES ${isolineEnumTablesLinks} Catch2::Catch2
-        HEADER_TARGETS isoline_core isoline_text isoline_cli isoline_cache
+        HEADER_TARGETS isoline_core isoline_text isoline_cli isoline_cache isoline_dwarf isoline_json isoline_symbols
         EXCLUDE ${isolineDeclarationContractsExcludes})
     # The test helpers it reads include runtime/testing/SmallStackThread.hpp, whose stack size is the build's
     # host-stack row, api/testing/EngineRows.hpp, which reads whether the guard-page rows run, and
     # execution/testing/ShadowStacks.hpp, which reads whether the build asks for shadow stacks, as
-    # isoline_test's do.
+    # isoline_test's do; and wasi/http/testing/ServiceWorld.hpp, which names where wasi-testsuite-fetch puts
+    # the pinned suite, as isoline_wasi_http_test's does (tests/wasi/ declares that cache entry later).
     if(TARGET isoline_declaration_contracts_check)
+        set(isolineContractsWasiTestsuiteDir "${ISOLINE_WASI_TESTSUITE_DIR}")
+        if(NOT isolineContractsWasiTestsuiteDir)
+            set(isolineContractsWasiTestsuiteDir "${CMAKE_BINARY_DIR}/wasi-testsuite")
+        endif()
         target_compile_definitions(isoline_declaration_contracts_check
-                                   PRIVATE ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
+                                   PRIVATE ISOLINE_WASI_TESTSUITE_DIR="${isolineContractsWasiTestsuiteDir}"
+                                           ISOLINE_SMALL_STACK_BYTES=${isolineSmallStackBytes}
                                            ISOLINE_TEST_RUNS_GUARD_PAGES=${ISOLINE_TEST_RUNS_GUARD_PAGES}
                                            ISOLINE_TEST_REQUESTS_SHADOW_STACKS=${isolineTestRequestsShadowStacks})
     endif()
@@ -1510,6 +1591,8 @@ endif()
 
 # The component model, on isoline_core.
 add_subdirectory(component)
+# The WASI 0.3 host (isoline::wasi, P14a), on the component model.
+add_subdirectory(wasi)
 
 # The exhaustive enum-table checks, only where reflection is native: one translation unit per scope, each
 # over its libraries' headers, installed or private, but the test helpers' and the checks' own, against
@@ -1520,8 +1603,10 @@ if(ISOLINE_TESTING)
     list(JOIN isolineEnumTablesLinks "," isolineCoreEnumTablesLinks)
     list(JOIN isolineEnumTablesExcludes "," isolineCoreEnumTablesExcludes)
     set(isolineEnumTablesChecks
-        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/"
-        "isoline_component_enum_tables_check|isoline/meta/reflection/ComponentEnumTablesScope.hpp|isoline_component,isoline_component_text|isoline::component,isoline::component_text,isoline::component_async_task|/testing/")
+        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache,isoline_dwarf,isoline_json,isoline_symbols|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/,^isoline/wasi/,^isoline/wit/"
+        "isoline_component_enum_tables_check|isoline/meta/reflection/ComponentEnumTablesScope.hpp|isoline_component,isoline_component_text|isoline::component,isoline::component_text,isoline::component_async_task|/testing/"
+        "isoline_wasi_enum_tables_check|isoline/meta/reflection/WasiEnumTablesScope.hpp|isoline_wasi,isoline_wasi_http|isoline::wasi,isoline::wasi_http|/testing/"
+        "isoline_wit_enum_tables_check|isoline/meta/reflection/WitEnumTablesScope.hpp|isoline_wit,isoline_wit_component,isoline_wit_generator,isoline_wit_loader|isoline::wit,isoline::wit_component,isoline::wit_generator,isoline::wit_loader|/testing/")
     foreach(row IN LISTS isolineEnumTablesChecks)
         string(REPLACE "|" ";" columns "${row}")
         list(GET columns 0 checkTarget)
