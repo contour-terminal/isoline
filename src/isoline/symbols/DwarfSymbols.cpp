@@ -29,7 +29,9 @@
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
+#include <isoline/symbols/detail/Characters.hpp>
 #include <isoline/symbols/detail/CodeFunctions.hpp>
+#include <isoline/symbols/detail/Entries.hpp>
 #include <isoline/symbols/detail/FunctionSearch.hpp>
 #include <isoline/symbols/detail/FunctionUnits.hpp>
 #include <isoline/symbols/detail/FunctionView.hpp>
@@ -71,7 +73,8 @@ namespace
         "inlined copies are not told apart, so there may be more places than needed, or some missing"
     };
 
-    /// The name in a section ExternalSection: its length and its bytes; nothing if it is malformed.
+    /// The name in a section ExternalSection: its length and its bytes, as it can be shown; nothing if it is
+    /// malformed or longer than detail::LongestName.
     [[nodiscard]] std::optional<std::string> externalName(std::span<std::byte const> section)
     {
         // Neither the section an error would name nor the count matters here.
@@ -79,9 +82,9 @@ namespace
         auto reader = dwarf::ByteReader { section, dwarf::SectionId::Info, counters };
         auto const name =
             reader.readUleb().and_then([&reader](uint64_t size) { return reader.readBytes(size); });
-        if (!name.has_value() || name->empty())
+        if (!name.has_value() || name->empty() || name->size() > detail::LongestName)
             return std::nullopt;
-        return std::string { reinterpret_cast<char const*>(name->data()), name->size() };
+        return detail::shownName({ reinterpret_cast<char const*>(name->data()), name->size() });
     }
 
     /// What SymbolError::detail says of @p failure: nothing if there was none.

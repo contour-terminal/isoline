@@ -883,6 +883,19 @@ TEST_CASE("DwarfSymbols.namesTheFileWithTheDebugInformation")
     };
     CHECK(errorOf(Bytes {}.uleb(8).raw({ 'a', '.', 'd', '.', 'w', 'a', 's', 'm' }))
           == SymbolError { .code = SymbolErrorCode::ExternalDebugInformation, .files = { "a.d.wasm" } });
+    // What is no text is shown as an escape.
+    CHECK(errorOf(Bytes {}.uleb(3).raw({ 'a', 0xFF, '\n' })).files
+          == std::vector<std::string> { "a\\xff\\x0a" });
+    // Longer than any name.
+    auto const nameOf = [](uint32_t size) {
+        auto bytes = Bytes {};
+        bytes.uleb(size);
+        for ([[maybe_unused]] auto const each: std::views::iota(0U, size))
+            bytes.raw({ 'a' });
+        return bytes;
+    };
+    CHECK(errorOf(nameOf(0x4000)).files == std::vector { std::string(0x4000, 'a') });
+    CHECK(errorOf(nameOf(0x4001)) == SymbolError { .code = SymbolErrorCode::NoDebugInformation });
     // Malformed: a name that is longer than its section, none, and nothing at all.
     for (auto const& bytes: { Bytes {}.uleb(9).raw({ 'a' }), Bytes {}.uleb(0), Bytes {} })
         CHECK(errorOf(bytes) == SymbolError { .code = SymbolErrorCode::NoDebugInformation });

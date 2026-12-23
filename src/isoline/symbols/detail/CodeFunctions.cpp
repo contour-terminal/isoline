@@ -32,6 +32,7 @@
 #include <isoline/dwarf/Ranges.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unit.hpp>
+#include <isoline/symbols/detail/Characters.hpp>
 #include <isoline/symbols/detail/Entries.hpp>
 #include <isoline/symbols/detail/LineIndex.hpp>
 #include <isoline/symbols/detail/Names.hpp>
@@ -183,7 +184,8 @@ namespace
         return owners;
     }
 
-    /// The name that the module's name section has for a function; empty if it has none.
+    /// The name that the module's name section has for a function, as it can be shown; empty if it has none,
+    /// or one longer than LongestName.
     [[nodiscard]] std::string nameInModule(uint32_t function, debug::CodeMap const& map)
     {
         constexpr auto Functions = uint8_t { 1 };
@@ -212,8 +214,9 @@ namespace
                 if (!index.has_value() || !name.has_value() || *index > function)
                     return {};
                 if (*index == function)
-                    return std::string { reinterpret_cast<char const*>(name->data()),
-                                         std::min<std::size_t>(name->size(), LongestName) };
+                    return name->size() <= LongestName
+                               ? shownName({ reinterpret_cast<char const*>(name->data()), name->size() })
+                               : std::string {};
             }
         }
         return {};
