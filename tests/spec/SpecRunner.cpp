@@ -3,7 +3,8 @@
 // isoline_spec_runner <dir> <skips> --features <set> [--engine <e>] [--dispatch <d>]
 // [--debug-code <omitted|emitted>] [--mode <m>] [--bounds <b>] [--suite <s>] [--component-features <f>]
 // [--force-fibers <on|off>] [--seeds <n>]
-// [--via-object <r>] [--expect-outside <n>] [--write-objects <directory>] [--pending <n>]:
+// [--via-object <r>] [--expect-outside <n>] [--write-objects <directory>] [--pending <n>]
+// [--debug compare] [--debug-sample <n>]:
 // runs one imported .wast file of a spec suite, <dir>/<name>.wast with its oracle <dir>/<name>.oracle,
 // against the text reader, the decoder, the validator and an engine (ScriptRunner, which runs each thread of
 // the script as an agent of its own), with the features of <set> on (wasm2, wasm3 or all). A component, told
@@ -18,7 +19,9 @@
 // (ThreadSchedule::Interleaved, D15), and fails when any of those runs does. A guard-page run (--bounds) on a
 // host whose backend withholds guard-page code (execution::hostRunsGuardPageCode()) runs nothing and exits
 // with status 4, which its test counts as skipped. A `--via-object` run sends the compiled engine's code
-// through sealed objects (ObjectRoundTrip), and `--write-objects` keeps them.
+// through sealed objects (ObjectRoundTrip), and `--write-objects` keeps them. A `--debug compare` run, on
+// debug code, compares its state before every instruction, or every <n>-th, with the reference interpreter's
+// (StateTrace); a script that starts threads is not compared, and exits with status 5, a skip too.
 
 #include <core/Assert.hpp>
 #include <core/Overloaded.hpp>
@@ -45,6 +48,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -57,9 +61,11 @@
 #include "ScriptRunner.hpp"
 #include "SpecCheck.hpp"
 #include "SpecEngine.hpp"
+#include "StateTrace.hpp"
 #include "WastReader.hpp"
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/ExecutionEngines.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Encoder.hpp>
@@ -77,6 +83,8 @@
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/platform/FaultInterception.hpp>
+#include <isoline/runtime/DebugCode.hpp>
+#include <isoline/runtime/ExecutionEngine.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -547,6 +555,13 @@ namespace
         ObjectCounts _counts;                            ///< What went through, and what did not.
     };
 
+    /// What a run of debug code is checked against, beside its script.
+    enum class DebugRun : uint8_t
+    {
+        None,    ///< Nothing.
+        Compare, ///< The reference interpreter's state before every instruction (compareStates()).
+    };
+
     /// A command line's options: how the script runs, and how its compiled code goes through objects.
     struct RunnerOptions
     {
@@ -562,11 +577,19 @@ namespace
         /// How many commands are pinned pending (PendingRows): `--pending`, tests/spec/files.txt's count of
         /// the engine.
         std::size_t pending = 0;
+        /// What a run of debug code is checked against (`--debug`).
+        DebugRun debugRun = DebugRun::None;
+        /// Every how many stops a state is compared (`--debug-sample`); none given for every one.
+        std::optional<uint32_t> debugSample;
     };
 
     /// The exit status of a guard-page run on a host whose backend withholds guard-page code: its test's
     /// SKIP_RETURN_CODE (tests/spec/CMakeLists.txt).
     constexpr auto GuardPageCodeWithheldStatus = 4;
+
+    /// The exit status of a `--debug compare` run of a script that starts threads, which runs nothing: its
+    /// test's SKIP_RETURN_CODE.
+    constexpr auto SeveralAgentsStatus = 5;
 
     /// Removes the objects an earlier run left in @p directory, so that none but this run's can be found
     /// there. Only `.isoline` files go; the directory is made if it does not exist.
@@ -631,6 +654,12 @@ namespace
         return status;
     }
 
+    /// Whether @p script starts a thread.
+    [[nodiscard]] bool startsThreads(Script const& script)
+    {
+        return std::ranges::contains(script.commands, CommandKind::Thread, &Command::kind);
+    }
+
     /// Runs @p script again under each of ScriptOptions::interleavedSeeds seeds, its threads interleaved
     /// (ThreadSchedule::Interleaved), if it starts any: each run must fail no command and skip, and leave
     /// pending, as many as the concurrent run did. A failure is printed with its seed.
@@ -646,9 +675,7 @@ namespace
                                           std::size_t skipped,
                                           std::size_t pending)
     {
-        auto const startsThreads =
-            std::ranges::find(script.commands, CommandKind::Thread, &Command::kind) != script.commands.end();
-        if (!startsThreads || options.interleavedSeeds == 0)
+        if (!startsThreads(script) || options.interleavedSeeds == 0)
             return 0;
         auto observer = NoAgentObserver {};
         auto failed = uint32_t { 0 };
@@ -672,6 +699,60 @@ namespace
         return failed;
     }
 
+    /// Runs @p script on debug code as @p options say, and compares its state before every instruction with
+    /// the reference interpreter's, which runs it too: the first difference is printed, with both states. The
+    /// reference's own verdicts must be the interpreter's.
+    /// @param script The script, its skips marked.
+    /// @param location Its path.
+    /// @param options How it runs, on debug code.
+    /// @param trace What is compared.
+    /// @return The interpreter's verdicts; or nothing where the two differ.
+    [[nodiscard]] std::optional<std::vector<Verdict>> runCompared(Script const& script,
+                                                                  std::string const& location,
+                                                                  ScriptOptions const& options,
+                                                                  TraceOptions const& trace)
+    {
+        auto observer = NoAgentObserver {};
+        // A run's failures are printed the first time only: the others repeat it.
+        auto discarded = std::ostringstream {};
+        auto const runOn = [&](SpecEngine const& engine, std::optional<std::vector<Verdict>>& verdicts) {
+            return [&, engine](IStopObserver& stops) {
+                auto traced = options;
+                traced.engine = engine;
+                traced.stops = &stops;
+                auto const runner = ScriptRunner {
+                    traced, verdicts ? static_cast<std::ostream&>(discarded) : std::cout, observer
+                };
+                verdicts = runner.run(script.commands, script.oracle, location);
+            };
+        };
+        auto referenceEngine = options.engine;
+        referenceEngine.row = api::engines::rowOf(runtime::ExecutionEngine::Reference);
+        referenceEngine.debugCode = runtime::DebugCode::Omitted;
+        auto expected = std::optional<std::vector<Verdict>> {};
+        auto actual = std::optional<std::vector<Verdict>> {};
+        auto const compared =
+            compareStates(runOn(referenceEngine, expected), runOn(options.engine, actual), trace);
+        if (!compared)
+        {
+            auto const& difference = compared.error();
+            std::cout << std::format("{}: the states differ at stop {}\nreference: {}{}: {}",
+                                     location,
+                                     difference.stop,
+                                     difference.expected,
+                                     options.engine.row->name,
+                                     difference.actual);
+            return std::nullopt;
+        }
+        std::cout << std::format("debug: {} states compared, none differs\n", *compared);
+        if (expected != actual)
+        {
+            std::cout << std::format("{}: the reference's verdicts differ\n", location);
+            return std::nullopt;
+        }
+        return actual;
+    }
+
     /// Runs the script in @p directory: `<name>.wast` against `<name>.oracle`.
     /// @param directory The directory of one imported .wast file.
     /// @param expectedSkips How many of its commands are skipped.
@@ -680,7 +761,8 @@ namespace
     /// @return 0 when every command passed, exactly @p expectedSkips were skipped and the options' pinned
     ///         count were pending, 1 when not or when
     ///         the oracle does not describe the script, 2 when a file cannot be read, and
-    ///         GuardPageCodeWithheldStatus when the run needs guard-page code this host does not run.
+    ///         GuardPageCodeWithheldStatus when the run needs guard-page code this host does not run, and
+    ///         SeveralAgentsStatus when states cannot be compared.
     [[nodiscard]] int runDirectory(std::filesystem::path directory,
                                    std::size_t expectedSkips,
                                    RunnerOptions const& runnerOptions)
@@ -697,6 +779,11 @@ namespace
         }
 
         auto const location = scriptPath.string();
+        if (runnerOptions.debugRun == DebugRun::Compare && startsThreads(*script))
+        {
+            std::cout << "isoline_spec_runner: skipped, no two engines interleave a script's threads alike\n";
+            return SeveralAgentsStatus;
+        }
         // Parity is a fact of each module's text, checked before anything runs; a command whose check fails
         // fails whatever its run gives.
         auto parityHolds = std::vector<bool>(script->commands.size(), true);
@@ -744,9 +831,18 @@ namespace
 
         auto observer = NoAgentObserver {};
         auto const runner = ScriptRunner { options, std::cout, observer };
-        auto const verdicts = runner.run(script->commands, script->oracle, location);
+        auto const verdicts =
+            runnerOptions.debugRun == DebugRun::Compare
+                ? runCompared(*script,
+                              location,
+                              options,
+                              TraceOptions { .parts = StateParts::Positions,
+                                             .sample = runnerOptions.debugSample.value_or(1) })
+                : std::optional { runner.run(script->commands, script->oracle, location) };
+        if (!verdicts)
+            return 1;
         auto counts = std::array<std::size_t, static_cast<std::size_t>(Verdict::Pending) + 1> {};
-        for (auto const [ordinal, verdict]: core::views::enumerate(verdicts))
+        for (auto const [ordinal, verdict]: core::views::enumerate(*verdicts))
             ++counts.at(static_cast<std::size_t>(parityHolds[ordinal] ? verdict : Verdict::Failed));
         std::cout << std::format("passed {}, failed {}, skipped {}, pending {}\n",
                                  counts[static_cast<std::size_t>(Verdict::Passed)],
@@ -918,6 +1014,24 @@ namespace
               return {};
           },
           .usage = "<count>" },
+        { .flag = "--debug",
+          .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              if (value != "compare")
+                  return std::unexpected { std::format("--debug takes compare, not '{}'", value) };
+              options.debugRun = DebugRun::Compare;
+              return {};
+          },
+          .usage = "<compare>" },
+        { .flag = "--debug-sample",
+          .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              auto const count = parseCount(value);
+              if (!count || *count == 0 || *count > std::numeric_limits<uint32_t>::max())
+                  return std::unexpected { std::format("--debug-sample takes a count from 1, not '{}'",
+                                                       value) };
+              options.debugSample = static_cast<uint32_t>(*count);
+              return {};
+          },
+          .usage = "<count>" },
     });
 
     /// The options a command line gives after its directory and skip count, as `--flag value` pairs: the
@@ -959,6 +1073,14 @@ namespace
             return std::unexpected { std::string { "--via-object needs --engine compiled" } };
         if (options.objectRoute == ObjectRoute::None && options.expectedOutside != 0)
             return std::unexpected { std::string { "--expect-outside needs --via-object" } };
+        if (options.debugRun != DebugRun::None
+            && options.script.engine.debugCode != runtime::DebugCode::Emitted)
+            return std::unexpected { std::string { "--debug needs --debug-code emitted" } };
+        // A component's guests run in stores of their own, which tell of no stop.
+        if (options.debugRun != DebugRun::None && options.script.suite.name != Suites.front().name)
+            return std::unexpected { std::string { "--debug needs the core suite" } };
+        if (options.debugRun == DebugRun::None && options.debugSample)
+            return std::unexpected { std::string { "--debug-sample needs --debug" } };
         return options;
     }
 

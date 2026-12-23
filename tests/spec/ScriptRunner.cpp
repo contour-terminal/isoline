@@ -7,11 +7,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
 #include <exception>
 #include <expected>
 #include <format>
@@ -37,6 +39,7 @@
 #include "CoreTrapWording.hpp"
 #include "InterleavingScheduler.hpp"
 #include "SpecCheck.hpp"
+#include "StateTrace.hpp"
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
@@ -67,7 +70,10 @@
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugCode.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -510,6 +516,61 @@ namespace
         return config;
     }
 
+    /// Tells an IStopObserver of every instruction an agent's guest comes to, whichever engine runs it: the
+    /// reference interpreter's instruction observer, and the debugger of a store of debug code that asks for
+    /// every stop.
+    class StopRelay final: public reference::IInstructionObserver, public runtime::IDebugHook
+    {
+      public:
+        /// @param stops What it tells.
+        /// @param store The agent's store, which may be constructed after this: it is first used at a stop.
+        StopRelay(IStopObserver& stops, runtime::Store& store) noexcept: _stops { stops }, _store { store } {}
+
+        void before(runtime::IDebuggedInvocation& invocation, uint32_t depth) override
+        {
+            _stops.stopped(_store, invocation, depth);
+        }
+
+        [[nodiscard]] runtime::InstanceDebugState const* stateOf(runtime::ModuleInstance const& instance,
+                                                                 uint32_t /*address*/) override
+        {
+            // Every stop asks for the attention flag first, but reads the breakpoints' bits as well.
+            auto instructions = std::size_t { 0 };
+            for (auto const& function: instance.module->code)
+                instructions += function.body.size();
+            auto& bits = _breakpoints.emplace_back((instructions / 64) + 1);
+            return &_states.emplace_back(
+                runtime::InstanceDebugState { .attention = &_attention, .breakpoints = bits.data() });
+        }
+
+        void entered(runtime::IDebuggedInvocation& /*invocation*/) noexcept override {}
+
+        [[nodiscard]] runtime::DebugVerdict left(
+            runtime::IDebuggedInvocation& /*invocation*/) noexcept override
+        {
+            return runtime::DebugVerdict::Continue;
+        }
+
+        [[nodiscard]] runtime::DebugVerdict onStop(runtime::IDebuggedInvocation& invocation,
+                                                   uint32_t depth) noexcept override
+        {
+            _stops.stopped(_store, invocation, depth);
+            return runtime::DebugVerdict::Continue;
+        }
+
+        void onTrap(runtime::IDebuggedInvocation& /*invocation*/,
+                    runtime::Trap const& /*trap*/) noexcept override
+        {
+        }
+
+      private:
+        IStopObserver& _stops;
+        runtime::Store& _store;
+        std::atomic<uint32_t> _attention = 1;            ///< Every stop asks.
+        std::deque<std::vector<uint64_t>> _breakpoints;  ///< One per instance; none is set.
+        std::deque<runtime::InstanceDebugState> _states; ///< One per instance, where its stops read it.
+    };
+
     class Agent;
 
     /// The threads a run of consecutive Thread commands starts under ThreadSchedule::Interleaved: one
@@ -607,8 +668,15 @@ namespace
             _thread { thread },
             _config { agentConfigOf(context.options) },
             _boundsEngine { boundsEngineOf(_config) },
-            _executor { makeExecutor(
-                context.options.engine, _config, _limits, _stackBounds, _boundsEngine.get()) },
+            _stopRelay { thread || context.options.stops == nullptr
+                             ? nullptr
+                             : std::make_unique<StopRelay>(*context.options.stops, _store) },
+            _executor { makeExecutor(context.options.engine,
+                                     _config,
+                                     _limits,
+                                     _stackBounds,
+                                     _boundsEngine.get(),
+                                     _stopRelay.get()) },
             _allocator { _boundsEngine ? _boundsEngine->defaultMemoryAllocator()
                                        : std::make_unique<runtime::HeapMemoryAllocator>() },
             _store { _limits,
@@ -616,6 +684,7 @@ namespace
                          .allocator = *_allocator,
                          .guardPageLayout = isoline::api::engines::guardPageLayoutOf(_config),
                          .pollObserver = scheduler,
+                         .debugHook = _stopRelay.get(),
                          .dispatchRows = runtime::testing::dispatchRowsOf(
                              context.options.engine.row->dispatchRows, _limits.maxFunctionInstances),
                          .waitEnvironment =
@@ -750,8 +819,17 @@ namespace
             isoline::api::EngineConfig const& config,
             runtime::StoreLimits const& limits,
             execution::IStackBounds const& stackBounds,
-            isoline::api::Engine const* boundsEngine)
+            isoline::api::Engine const* boundsEngine,
+            StopRelay* stopRelay)
         {
+            if (stopRelay != nullptr)
+            {
+                // The engine's own row knows no observer: it is for tests alone.
+                if (engine.row->engine == runtime::ExecutionEngine::Reference)
+                    return std::make_unique<reference::ReferenceInterpreter>(
+                        static_cast<reference::IInstructionObserver&>(*stopRelay));
+                Require(engine.debugCode == runtime::DebugCode::Emitted);
+            }
             // Guard-page code takes its faults on the alternate signal stack the bounds engine prepares the
             // thread with; explicit checks take none.
             auto const alternateStack = boundsEngine != nullptr
@@ -2162,6 +2240,7 @@ namespace
         execution::ThreadStackBounds _stackBounds; ///< The running thread's stack, as its executor reads it.
         /// Guard mode's engine of the compiled language (boundsEngineOf()); null for explicit checks.
         std::unique_ptr<isoline::api::Engine const> _boundsEngine;
+        std::unique_ptr<StopRelay> _stopRelay; ///< Tells ScriptOptions::stops; null where nobody is told.
         std::unique_ptr<runtime::ICodeExecutor> _executor;
         std::unique_ptr<runtime::IMemoryAllocator> _allocator; ///< The store's memories' allocator.
         runtime::Store _store;
