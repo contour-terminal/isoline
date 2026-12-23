@@ -126,6 +126,10 @@ struct Unstated
 };
 
 constexpr auto UnstatedVariables = std::to_array<Unstated>({
+    // No rule shows a std::vector<bool>.
+    { "containers",
+      "Tracked.other Tracked.this cached.value growing.last growing.names growing.numbers growing.tracked "
+      "locals.emptyLocalBits locals.localBits ofInstances.failure run.failure" },
     { "inlined",
       "looped.index middle.shifted middle.value pieces.left pieces.right templates.narrow twoCalls.both" },
     { "linked", "run.counted run.there run.total" },
