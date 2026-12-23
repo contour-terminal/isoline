@@ -164,6 +164,13 @@ T twice(T value)
     return result; // stop: template
 }
 
+/// A static member whose value stands in the debug information alone, as those of std::numeric_limits do.
+struct Bounded
+{
+    int id;
+    static constexpr long long Lowest = INT64_MIN;
+};
+
 /// Three members: too many for one Wasm value, so that a caller passes the address of a copy.
 struct Triple
 {
@@ -332,9 +339,12 @@ int wideIntegers()
     char16_t middle = u'\u00e9';
     // shows: wide = 8364 '€'
     char32_t wide = U'\u20ac';
+    // shows: bounded = { id = 3, Lowest = -9223372036854775808 }
+    Bounded bounded { 3 };
 
     EXPECT(negative < 0 && (negative >> 100) == -1 && largest + 1 == 0); // stop: wide-integers
     EXPECT(narrow == 120 && middle == 233 && wide == 8364);
+    EXPECT(bounded.id == 3 && Bounded::Lowest == INT64_MIN);
     return 0;
 }
 
@@ -347,6 +357,10 @@ Point globalPoint { 9, Color::Green, 8, 0.25 };
 Point* globalPointer = &globalPoint;
 // shows: globalOperation = &add
 Operation globalOperation = &add;
+
+/// A constant without a place in memory. Clang writes its value as an unsigned number.
+// shows: lowest = -9223372036854775808
+constexpr long long lowest = INT64_MIN;
 
 /// Nobody calls it: the linker drops its code, and its debug information stays.
 int dropped(Point const& point)
@@ -372,6 +386,7 @@ extern "C" __attribute__((export_name("run"))) int run()
     EXPECT(globalPointer->id == 9 && globalPoint.color == Color::Green && globalPoint.x == 8);
     EXPECT(globalOperation(2, 3) == 5);
     EXPECT(twice(4) == 8 && twice(1.5) == 3.0);
+    EXPECT(lowest + globalPointer->id == 9 - INT64_MAX - 1);
     // shows: result = 42
     int const result = globalPointer->x * 5 + Point::count;
     return result; // stop: run
