@@ -2286,7 +2286,7 @@ interface takes one of two shapes:
   that thread too, so that its limits are fitted to the right stack.
 
 Prefer to carry requests out on the guest's thread. While `onStop()` waits for another thread, that one may read and
-write the `PausedGuest`, and set and clear breakpoints, but only the guest's thread may call the guest
+write the `PausedGuest` and set and clear breakpoints, but only the guest's thread may call the guest
 (`PausedGuest::call()`) or use the store.
 
 `onStop()` must not throw, which ends the process, and must not destroy the store or the debugger. The `PausedGuest`
@@ -2297,8 +2297,16 @@ next stop.
 before its next instruction, with `StopReason::Pause`. It does not interrupt a host function or an atomic wait the
 guest is in; the stop comes after it. With no guest running, the next call stops at once.
 
-**Breakpoints while the guest runs.** Setting or clearing one then is a data race. Call `requestPause()` first, and
-do it in the handler.
+**Breakpoints from another thread.** The debugger locks nothing. Another thread than the store's may set and clear
+breakpoints at two times only: while there is no store or it is idle, and while its thread waits in `onStop()`. Idle
+means that no call into the store runs, that nothing is being instantiated, and that the store is neither being made
+nor destroyed. It is not enough that no guest code runs: `Store::instantiate()` and the end of the store write the
+same tables, and a breakpoint set meanwhile is a data race.
+
+A debug adapter gets this right by its order. Breakpoints usually arrive before the program starts. Load the module,
+set them all, and only then let the guest's thread instantiate it: that catches the start function too. A breakpoint
+that arrives later waits in the queue. Call `requestPause()`, carry the request out in the handler, and answer the
+`Pause` stop with `Proceed` if the user asked for none. A mutex or a queue between the two threads gives the order.
 
 **Watchdogs.** A paused guest takes no steps, but the clock goes on. An interrupt raised during a pause ends the
 guest as soon as it goes on, and is final for the store (*Interrupts and poll sites*, above). So stop a wall-clock
@@ -2445,6 +2453,9 @@ one.
 - **No components, no suspended fibers.** A component store takes no debugger.
 - **Threads one by one.** Each thread of a guest is a store, with a debugger of its own. Pausing one leaves the others
   running, and they may change a shared memory while you look at it.
+- **A tail call hides the frame it replaced.** Where a tail call itself traps, by the step limit or an interrupt, say,
+  its function's frame is gone already. `frames()` then begins with the caller, or is empty: a tail-recursive loop that
+  is ended this way may show nothing at all.
 
 ## Bulk operations
 

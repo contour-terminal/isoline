@@ -141,9 +141,12 @@ struct DebuggerOptions
 /// A debugger, attached to a store by api::StoreOptions::debugger for as long as the store lives, and free
 /// for another after it, which finds the breakpoints as they are.
 ///
-/// It is used on the thread that uses its store, or on another while no guest runs or while the guest's
-/// thread waits in IDebugHandler::onStop(), the client ordering the two; requestPause() on any thread at any
-/// time.
+/// It is used on the thread that uses its store. Another thread may use it only while there is no store, or
+/// it is idle, or its thread waits in IDebugHandler::onStop(), and the client orders the two threads: nothing
+/// here locks. A store is idle while no call into it runs, no module is being instantiated, and it is neither
+/// being made nor destroyed. That no guest code runs is not enough: instantiating a module and destroying the
+/// store write what setBreakpoint() writes.
+/// requestPause() alone may be called on any thread at any time, as long as the debugger lives.
 class Debugger
 {
   public:
@@ -164,8 +167,9 @@ class Debugger
     /// module is instantiated, it stops its start function too. Several may be set at one instruction. It
     /// holds until it is cleared, also in a later store, and keeps the module alive.
     ///
-    /// The guest must not run meanwhile, but may be paused: a client on another thread calls requestPause()
-    /// first, and sets it once its handler is called.
+    /// On another thread than the store's, the store must be idle or its thread wait in the handler, as the
+    /// class says: a client sets what it has before it lets the store's thread instantiate, and after that
+    /// calls requestPause() first, and sets it once its handler is called.
     ///
     /// Conditions, hit counts and log messages are the client's: its handler tests them, and returns
     /// ResumeKind::Proceed where the guest is not to stop, which keeps a step in progress.
