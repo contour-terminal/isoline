@@ -918,6 +918,13 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME windows-affected-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/windows-affected_test.py")
     set_tests_properties(windows-affected-selftest PROPERTIES LABELS lint)
+    # That gate passes only when ctest's report says every selected entry ran, driven with a fake cmake and ctest.
+    # The gate is a Linux script (flock, /proc/meminfo).
+    if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME windows-gate-selftest
+                 COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/windows-gate_test.py")
+        set_tests_properties(windows-gate-selftest PROPERTIES LABELS lint)
+    endif()
     # The fuzz tables (docs/fuzzing.md, "The fuzz-target table"): tests/fuzz/targets.txt against the harnesses,
     # FuzzTools.hpp, the build presets and the workflow that reads it, and scripts/build-kinds.txt's caps against
     # the capped tests' (scripts/fuzz-tables.py reads both).
