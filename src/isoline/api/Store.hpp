@@ -24,6 +24,12 @@
 #include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Types.hpp>
 
+namespace isoline::debug
+{
+class Debugger;
+class PausedGuest;
+} // namespace isoline::debug
+
 namespace isoline::fiber
 {
 class Fiber;
@@ -40,6 +46,7 @@ struct TypedTarget;
 
 namespace isoline::runtime
 {
+class IDebugHook;
 struct InvocationResult;
 } // namespace isoline::runtime
 
@@ -234,6 +241,13 @@ enum class StoreError : uint8_t
     /// The host refused the address space of the store's dispatch rows (runtime::DispatchRowTable), which a
     /// store of the compiled engine reserves for StoreLimits::maxFunctionInstances functions at its creation.
     HostMemory,
+    /// The store has a debugger (StoreOptions::debugger), but its engine makes no debug code
+    /// (EngineConfig::debugCode), which alone can stop.
+    DebugCodeMissing,
+    /// The store has a debugger and a poll observer (StoreOptions::observer): it may have one of them.
+    DebuggerWithObserver,
+    /// The debugger is attached to another store that lives.
+    DebuggerInUse,
 };
 
 /// The last StoreError enumerator; it must name whichever enumerator is listed last above. The C API's error
@@ -260,7 +274,7 @@ enum class StackFit : uint8_t
 inline constexpr auto DefaultReservedStackBytes = std::size_t { 64 } << 10U;
 
 /// What one store changes about the engine it is made for, fixed at its construction: its limits, how they
-/// fit the creating thread's stack, and who observes its polls.
+/// fit the creating thread's stack, who observes its polls, and who debugs its guests.
 ///
 /// None of it is part of EngineIdentity, so a store of any options instantiates every module its
 /// engine loads, and a module of an engine of other limits but the same identity.
@@ -306,6 +320,11 @@ struct StoreOptions
 
     /// Observes every poll of the store's executions; none when null. Must outlive the store.
     IPollObserver* observer = nullptr;
+
+    /// Debugs the store's guests; none when null. Attached to the store from its creation to its end, and to
+    /// no other store meanwhile. It needs an engine of debug code (EngineConfig::debugCode) and goes with no
+    /// observer. Must outlive the store.
+    debug::Debugger* debugger = nullptr;
 
     /// What a guest's memory.atomic.wait32 or wait64 does when it would park (D8): Block parks the thread,
     /// the default of a store such as this one, which runs on the thread that calls it; Trap traps
@@ -467,6 +486,17 @@ class CollectorKey
     CollectorKey() noexcept = default;
 };
 
+/// The key to what a debugger alone does to its store, a passkey: only debug::PausedGuest makes one, which
+/// checks every value it writes, and reads and calls a paused guest without keeping its exceptions alive
+/// (Store::runtimeStore(), callForDebugger()), so that looking does not change what the guest does next.
+class DebuggerKey
+{
+  private:
+    friend class debug::PausedGuest;
+
+    DebuggerKey() noexcept = default;
+};
+
 /// An invocation held open as InvocationScope holds one, by its rules, for a caller the store outlives: one
 /// that opens and closes it within one of its own calls, such as a component call. It keeps no alive-token,
 /// so opening and closing it counts no reference. Neither copied nor moved; only a holder of a
@@ -530,7 +560,7 @@ class Store
     ///               be destroyed before the store.
     /// @param allocator Allocates every linear memory of the store; must outlive it.
     /// @param options The store's own limits, if it overrides its engine's, how they fit the thread
-    ///                (StoreOptions::stackFit), and its poll observer.
+    ///                (StoreOptions::stackFit), its poll observer, and its debugger.
     /// @return The store, with maxNestedInvocations lowered to what the thread holds after the reserve under
     ///         StackFit::FitToThisThread (Store::limits()); NativeStackTooSmall when the creating thread's
     ///         stack cannot hold maxNestedInvocations nestings of the engine (fitted: not one after the
@@ -538,7 +568,8 @@ class Store
     ///         set aside), when the grant does not cover execution::requiredNativeStack() of the limits or
     ///         exceeds the stack the thread has left; StackBoundsUnavailable when the compiled engine cannot
     ///         learn where the thread's stack ends (an interpreter's store is not checked then);
-    ///         NoBackendForHost for the compiled engine on a host without a backend.
+    ///         NoBackendForHost for the compiled engine on a host without a backend; DebugCodeMissing,
+    ///         DebuggerWithObserver or DebuggerInUse for a debugger the store cannot have.
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     [[nodiscard]] static std::expected<std::unique_ptr<Store>, StoreError> create(
         Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options = {});
@@ -550,11 +581,13 @@ class Store
     /// refuse: Store::create() refuses every such store with a value, so an embedder whose limits or
     /// threads it does not control calls that instead. Precondition (checked): @p options asks for no fit
     /// (StackFit::AsGiven), as only Store::create() fits a store to its thread; and the host reserves the
-    /// store's dispatch rows (Store::create() refuses HostMemory where it does not).
+    /// store's dispatch rows (Store::create() refuses HostMemory where it does not). Precondition (checked):
+    /// the store can have the debugger @p options names, if any (StoreOptions::debugger).
     /// @param engine The engine: its configuration (limits, identity, guard size) is copied, so it may
     ///               be destroyed before the store.
     /// @param allocator Allocates every linear memory of the store; must outlive it.
-    /// @param options The store's own limits, if it overrides its engine's, and its poll observer.
+    /// @param options The store's own limits, if it overrides its engine's, its poll observer, and its
+    ///                debugger.
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     Store(Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options = {});
 
@@ -770,6 +803,34 @@ class Store
     /// @param key The caller's key: the component runtime's.
     /// @return The environment; it outlives the store.
     [[nodiscard]] runtime::IWaitEnvironment& waitEnvironment(ExecutionContextKey key) const noexcept;
+
+    /// The store proper, for a debugger to read a paused guest from.
+    /// @param key The caller's key: a paused guest's.
+    /// @return It, valid as long as the store.
+    [[nodiscard]] runtime::Store& runtimeStore([[maybe_unused]] DebuggerKey key) noexcept { return _runtime; }
+
+    /// The handle of an entity of the store, exported or not, for a debugger to reach it by.
+    /// @param key The caller's key: a paused guest's.
+    /// @param value Its kind and address, which must exist.
+    /// @return The handle.
+    [[nodiscard]] Extern entity([[maybe_unused]] DebuggerKey key, runtime::ExternValue value) const noexcept
+    {
+        return externOf(value);
+    }
+
+    /// call(), for a debugger: an exnref among the results, or in the payload of the exception the call ended
+    /// with, is not escaped, so a client that evaluates in a loop keeps none alive. It is valid only until
+    /// the next collection. An exnref among @p args is refused, as nothing tells whether it still names the
+    /// exception it was given for: ArgumentMismatch of ForeignReference. A null one is not.
+    /// @param key The caller's key: a paused guest's.
+    /// @param function As call()'s.
+    /// @param args As call()'s.
+    /// @param results As call()'s.
+    /// @return As call().
+    [[nodiscard]] std::expected<void, CallError> callForDebugger(DebuggerKey key,
+                                                                 Function const& function,
+                                                                 std::span<Value const> args,
+                                                                 std::span<Value> results) noexcept;
 
     /// Counts host code a component's event loop runs, which may call into the guest, as one more invocation
     /// on the current stack (StoreLimits::maxNestedInvocations), for as long as the result lives: no guest
@@ -1009,6 +1070,21 @@ class Store
                                                         uint32_t length,
                                                         Value const& init) noexcept;
 
+    /// A new array of @p type whose elements are @p bytes, as array.new_data makes one of a data segment's:
+    /// little-endian on every host, a float as its bits. It is allocated and filled in one step. In an
+    /// invocation it polls once, at its allocation, as newArray() does; the copy itself polls nothing, and
+    /// neither does an array whose header and elements exceed maxGcHeapBytes, which is refused before the
+    /// allocation. One that exceeds the half of it that can be live is refused by the allocation, after its
+    /// poll.
+    /// @param type An array type of this store, its element type a number or packed.
+    /// @param bytes The elements' bytes, a whole number of elements; read, never kept.
+    /// @return A handle to it in the innermost RootScope; WrongStore for another store's type; TypeMismatch
+    ///         for elements that are references or v128s, or for a size that is no whole number of elements;
+    ///         LimitExceeded past StoreLimits::maxGcHeapBytes or maxHostRoots, or when the allocation's poll
+    ///         stopped it (an interrupt, a spent step budget), nothing allocated.
+    [[nodiscard]] std::expected<Ref, RefError> newArrayFromBytes(ArrayTypeHandle const& type,
+                                                                 std::span<std::byte const> bytes) noexcept;
+
     /// Field @p field of the struct @p object names, as struct.get reads it: a packed field zero-extended
     /// (struct.get_u), an object as a handle in the innermost RootScope. Completes a paused collection first.
     /// @param object A handle to a struct.
@@ -1050,6 +1126,35 @@ class Store
                                                          uint32_t index,
                                                          Value const& value) noexcept;
 
+    /// Copies elements of the array @p array names, from element @p first on, into @p destination, whose
+    /// size says how many: little-endian on every host, as linear memory holds them, a float as its bits.
+    /// Completes a paused collection first.
+    ///
+    /// In an invocation, a copy of more than BulkPollBytes bytes polls before every BulkPollBytes of them
+    /// (PollSite::HostBulk, a step each). A poll observer must not call it (IPollObserver, checked): it may
+    /// run while a collection moves the array.
+    /// @param array A handle to an array, its element type a number or packed.
+    /// @param first The first element's index; at most the array's length.
+    /// @param destination Receives the bytes, a whole number of elements; empty copies nothing.
+    /// @return Nothing; refused, nothing copied, as arrayLength() refuses, TypeMismatch for elements that are
+    ///         references or v128s or for a size that is no whole number of elements, OutOfBounds for a range
+    ///         past the array's end; LimitExceeded when a poll stopped it (an interrupt, a spent step
+    ///         budget), the bytes before that poll copied.
+    [[nodiscard]] std::expected<void, RefError> arrayReadBytes(Ref const& array,
+                                                               uint32_t first,
+                                                               std::span<std::byte> destination) noexcept;
+
+    /// Copies @p source into the elements of the array @p array names, from element @p first on: the
+    /// inverse of arrayReadBytes(), in its byte order and with its polls. A poll observer must not call it
+    /// either.
+    /// @param array A handle to a mutable array, its element type a number or packed.
+    /// @param first The first element's index; at most the array's length.
+    /// @param source The elements' bytes, a whole number of elements; empty copies nothing.
+    /// @return Nothing; refused as arrayReadBytes() refuses, Immutable for an immutable array.
+    [[nodiscard]] std::expected<void, RefError> arrayWriteBytes(Ref const& array,
+                                                                uint32_t first,
+                                                                std::span<std::byte const> source) noexcept;
+
     /// Whether @p reference is of @p type, as ref.test asks it of a guest's value.
     /// @param reference A reference as the host holds it.
     /// @param type A reference type in store form: a concrete heap names a TypeId (StructTypeHandle::id()).
@@ -1090,12 +1195,41 @@ class Store
     /// @return It; NotAnObject, TypeMismatch for one of another kind, Released or WrongStore.
     [[nodiscard]] std::expected<Ref, RefError> objectOf(Ref const& handle, RefKind kind) noexcept;
 
+    /// A range of an array's elements in the heap: what arrayReadBytes() and arrayWriteBytes() copy, valid
+    /// until the store next allocates or collects. It never leaves the api.
+    struct ArrayRange
+    {
+        std::span<std::byte> bytes; ///< The elements, in host byte order.
+        uint32_t elementBytes;      ///< One element's size.
+        Mutability mutability;      ///< Whether they may be written.
+    };
+
+    /// The @p byteCount bytes of the array @p array names from element @p first on.
+    /// @return They; refused as arrayReadBytes() refuses.
+    [[nodiscard]] std::expected<ArrayRange, RefError> arrayRange(Ref const& array,
+                                                                 uint32_t first,
+                                                                 std::size_t byteCount) noexcept;
+
+    /// Copies @p from to @p to, as large, one of them elements of @p elementBytes bytes in the heap and the
+    /// other their little-endian bytes, polling as arrayReadBytes() says.
+    /// @return Nothing; LimitExceeded when a poll stopped it.
+    [[nodiscard]] std::expected<void, RefError> copyElementBytes(std::span<std::byte const> from,
+                                                                 std::span<std::byte> to,
+                                                                 uint32_t elementBytes) noexcept;
+
     /// @p value, of @p type, ready to store: its handle resolved and its type checked.
     [[nodiscard]] std::expected<Value, RefError> storable(Value const& value, ValueType const& type) noexcept;
 
     /// @p values as the host holds them: each object a handle in the innermost RootScope.
     /// @return Nothing; LimitExceeded past maxHostRoots.
     [[nodiscard]] std::expected<void, RefError> toHandles(std::span<Value> values);
+
+    /// Whether the exnrefs a call gives its caller stay valid.
+    enum class GivenExceptions : uint8_t
+    {
+        Lent,    ///< Until the next collection: a debugger's (callForDebugger()).
+        Escaped, ///< For the store's life (runtime::Store::markEscaped()): the embedder's.
+    };
 
     /// call(), out of line, its spans by reference. By value, with the error returned in memory, the
     /// results span is the seventh word and passes on the stack, where the caller's compiler writes it as
@@ -1113,25 +1247,31 @@ class Store
     /// argument may be a handle (D9): a paused collection is completed and every handle resolved before the
     /// entry, so that no collection runs between the resolution and the entry. Out of line and cold: a store
     /// without GC types never reaches it.
+    /// @param exceptions Whether the exnrefs the caller is given are escaped.
     /// @return As callThrough().
     [[nodiscard]] std::expected<void, CallError> callWithObjects(Function const& function,
                                                                  std::span<Value const> args,
-                                                                 std::span<Value> results) noexcept;
+                                                                 std::span<Value> results,
+                                                                 GivenExceptions exceptions) noexcept;
 
     /// Hands a returned call's @p results to the embedder: each exnref escaped, and, in a store with a struct
     /// or array type, each object a handle in the innermost RootScope (toHandles()). Out of line: a call
     /// whose results are numbers alone needs none of it.
     /// @param results The call's results.
     /// @param refusedGrowth The call's own first refused grows, for its error.
+    /// @param exceptions Whether the exnrefs are escaped.
     /// @return Nothing; AllocationLimitExceeded past maxHostRoots.
     [[nodiscard]] std::expected<void, CallError> holdResults(std::span<Value> results,
-                                                             GrowthRecord const& refusedGrowth) noexcept;
+                                                             GrowthRecord const& refusedGrowth,
+                                                             GivenExceptions exceptions) noexcept;
 
     /// The error of a call that @p invoked describes as failed: the mismatch of a refused call, else how it
     /// ended (callError()).
     /// @param invoked The failed invocation's outcome.
+    /// @param exceptions Whether the exnrefs in an exception's payload are escaped.
     /// @return The error.
-    [[nodiscard]] CallError failedCall(runtime::InvocationResult const& invoked) noexcept;
+    [[nodiscard]] CallError failedCall(runtime::InvocationResult const& invoked,
+                                       GivenExceptions exceptions) noexcept;
 
     /// The host functions of the store, by implementation and type: empty while an instantiation or
     /// define() has reserved the entry and not yet added the function.
@@ -1255,8 +1395,11 @@ class Store
     /// exnrefs in its payload escaped.
     /// @param abrupt How the call ended.
     /// @param refusedGrowth The call's own first refused grows.
+    /// @param exceptions Whether those exnrefs are escaped.
     /// @return The error.
-    [[nodiscard]] CallError callError(Abrupt const& abrupt, GrowthRecord const& refusedGrowth) noexcept;
+    [[nodiscard]] CallError callError(Abrupt const& abrupt,
+                                      GrowthRecord const& refusedGrowth,
+                                      GivenExceptions exceptions) noexcept;
 
     /// The constructor's store, its collector built by @p collector rather than its engine's
     /// (EngineConfig::collector): what a test makes a store under the stress collector with
@@ -1266,15 +1409,43 @@ class Store
           StoreOptions const& options,
           CollectorFactory collector);
 
+    /// Detaches a store's debugger (DebuggerLease).
+    struct DebuggerDetacher
+    {
+        /// @param debugger The debugger, attached to the store; not null.
+        void operator()(debug::Debugger* debugger) const noexcept;
+    };
+
+    /// A store's debugger, attached for as long as this lives; null for none.
+    using DebuggerLease = std::unique_ptr<debug::Debugger, DebuggerDetacher>;
+
+    /// What a store has of its debugger.
+    struct AttachedDebugger
+    {
+        DebuggerLease lease;                 ///< The debugger; null for none.
+        runtime::IDebugHook* hook = nullptr; ///< What its engine tells it; null for none.
+    };
+
+    /// Attaches the debugger @p options names, if any, for a store of @p engine.
+    /// @return It; or DebugCodeMissing, DebuggerWithObserver or DebuggerInUse.
+    [[nodiscard]] static std::expected<AttachedDebugger, StoreError> attachDebugger(
+        Engine const& engine, StoreOptions const& options) noexcept;
+
+    /// attachDebugger(), which must succeed (checked): the constructor's, which has no refusal to return.
+    [[nodiscard]] static AttachedDebugger requiredDebugger(Engine const& engine,
+                                                           StoreOptions const& options) noexcept;
+
     /// A store whose executor @p executor is, and whose dispatch rows @p dispatchRows are (none where its
-    /// engine keeps none, runtime::DispatchRows): what create() and the constructors make.
+    /// engine keeps none, runtime::DispatchRows), with @p debugger attached: what create() and the
+    /// constructors make.
     Store(Engine const& engine,
           IMemoryAllocator& allocator,
           StoreOptions const& options,
           std::shared_ptr<execution::IStackBounds const> stackBounds,
           std::unique_ptr<runtime::ICodeExecutor> executor,
           std::optional<runtime::DispatchRowTable> dispatchRows,
-          CollectorFactory collector);
+          CollectorFactory collector,
+          AttachedDebugger debugger);
 
     EngineIdentity _identity;           ///< The identity of the engine it was made for.
     std::shared_ptr<StoreId const> _id; ///< Its identity; shared with the Imports that name it.
@@ -1291,6 +1462,8 @@ class Store
     std::shared_ptr<runtime::ISharedMemoryAllocator> _sharedAllocator;
     /// Its tag in its handles (D9), leased for its life. Declared before _runtime, which is made with it.
     detail::StoreTagLease _tag;
+    /// Its debugger. Declared before _runtime, whose instances read the debugger's state.
+    DebuggerLease _debugger;
     runtime::Store _runtime; ///< The store proper.
     /// Where its threads' stacks end, which its executor refers to: its engine's, else the system's.
     std::shared_ptr<execution::IStackBounds const> _stackBounds;

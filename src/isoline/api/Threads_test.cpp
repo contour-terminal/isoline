@@ -18,6 +18,7 @@
 #include <expected>
 #include <future>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -617,12 +618,13 @@ TEST_CASE("SharedMemory.unalignedAtomicLoadRefused", "[atomics]")
     CHECK(bytes == std::array { std::byte { 0x07 }, std::byte { 0x06 }, std::byte { 0x05 } });
     REQUIRE(memory.write(End - 3, bytes).has_value());
     CHECK(memory.write(End - 2, bytes) == std::unexpected { MemoryAccessError::OutOfBounds });
-    CHECK(memory.read(End + 1, std::span<std::byte> {})
-          == std::unexpected { MemoryAccessError::OutOfBounds });
-    CHECK(memory.read(End, std::span<std::byte> {}).has_value());
-    CHECK(memory.write(End + 1, std::span<std::byte const> {})
-          == std::unexpected { MemoryAccessError::OutOfBounds });
-    CHECK(memory.write(End, std::span<std::byte const> {}).has_value());
+    CHECK(memory.read(End - 2, bytes) == std::unexpected { MemoryAccessError::OutOfBounds });
+    // No byte at any offset is no byte outside, as for Store::memoryRange().
+    for (auto const offset: { End, End + 1, std::numeric_limits<uint64_t>::max() })
+    {
+        CHECK(memory.read(offset, std::span<std::byte> {}).has_value());
+        CHECK(memory.write(offset, std::span<std::byte const> {}).has_value());
+    }
 }
 
 TEST_CASE("Store.memoryRangeRefusesShared", "[atomics]")

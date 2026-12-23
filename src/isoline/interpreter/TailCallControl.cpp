@@ -37,6 +37,7 @@ namespace
         &exceptionHandlers,
         &atomicHandlers,
         &aggregateHandlers,
+        &debugHandlers,
     });
 } // namespace
 

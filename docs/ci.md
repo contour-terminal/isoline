@@ -43,7 +43,10 @@ and the runners stay free for the other pull requests' runs.
   - The stress, differential, fuzz, benchmark, timing and memory-cap executables
     (`QUICK_SKIP_EXECUTABLES`).
   - The threads lanes' T1 parts, a differential run inside an executable that is otherwise not one
-    (`QUICK_SKIP_ENTRIES`).
+    (`QUICK_SKIP_ENTRIES`); and the spec suite on debug code with its state compared at every instruction
+    (`spec.debug-compare*`, `spec.debug-step-stress*`), of which it keeps a sample on one dispatch
+    (`spec.debug-sample.*`). Every stop of the whole suite runs in the nightly differential run
+    (`spec.debug-nightly-*`).
   - Any other entry its build's table measured above 90 seconds (`QUICK_MAX_SECONDS`), except the threads
     lanes' rest and their race-free case, which the quick lane keeps whatever they cost
     (`QUICK_KEEP_ENTRIES`).
@@ -263,6 +266,10 @@ report and the ratchet.
 Each sharded row of `MATRICES` names its configuration in `build`. The build jobs' matrix is derived from the shards'
 rows, one row per configuration (`buildRows`). In the full lane, ASan and MSVC have an x86-64 and an arm64
 configuration, and GCC has a debug and a release one. Coverage has an x86-64 and an arm64 configuration in either lane.
+
+**A hung transfer fails fast.** Every save and restore of the tree has `timeout-minutes: 30`. A save takes about
+8 minutes; without the bound, a hung upload once held a Windows build job for over an hour, and could have held it
+until the 6-hour job limit.
 
 **What the artifact holds.** The artifact is the whole build tree, packed as a tar and compressed with zstd. The tests
 use more of the tree than their executables:
@@ -663,7 +670,7 @@ Tests run eight at a time. Those that measure time are kept out of that: the tim
 runner without a container. A root LaunchDaemon gives each job a wiped home and a fresh runner tree, as the
 `runner` user in a group of its own, at `nice 10` with throttled I/O.
 
-It takes the macOS Apple Clang build and its tests, six at a time, in one job (`SELF_HOSTED_MATRICES["macos"]`), when
+It takes the macOS Apple Clang build and its tests, four at a time, in one job (`SELF_HOSTED_MATRICES["macos"]`), when
 `ISOLINE_SELF_HOSTED_MACOS` is on. The macOS hardened-runtime and x86-64 jobs stay hosted. The Mac's install details:
 - **Ninja.** The runner user may not write the owner's Homebrew, so `.github/actions/macos-ninja` takes the Ninja on
   its PATH, or the pinned release.

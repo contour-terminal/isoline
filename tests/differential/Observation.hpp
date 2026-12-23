@@ -18,6 +18,7 @@
 #include "ObservedReference.hpp"
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -134,6 +135,12 @@ struct Participant
     std::string_view name;
     /// Makes a fresh executor for a store of the limits, one per store, on the thread that runs the store.
     std::function<std::unique_ptr<runtime::ICodeExecutor>(runtime::StoreLimits const&)> makeExecutor;
+    /// Makes one whose guest's state is traced before every instruction (Observation::states), in place of
+    /// makeExecutor: the reference interpreter's tells the observer, and debug code's its store's debug hook.
+    /// None for a participant without a trace.
+    std::function<std::unique_ptr<runtime::ICodeExecutor>(runtime::StoreLimits const&,
+                                                          reference::IInstructionObserver&)>
+        makeTracedExecutor {};
     /// The code its executor runs @p module with, lowered for the mode.
     std::function<LoweredCode(std::shared_ptr<validate::ValidatedModule const>, runtime::ExecutionMode)>
         lowerModule;
@@ -258,6 +265,16 @@ struct SegmentStates
     [[nodiscard]] bool operator==(SegmentStates const&) const = default;
 };
 
+/// The states a guest came through, as a trace digests them.
+struct TracedStates
+{
+    uint64_t count = 0;  ///< How many.
+    uint64_t digest = 0; ///< Their digest (spectest::StateTrace::total()).
+
+    /// Equal when both are.
+    [[nodiscard]] bool operator==(TracedStates const&) const = default;
+};
+
 /// What one participant did in one export call, or in the instantiation: everything compared, each field
 /// exactly (Comparison.hpp's ObservationFields, one row per field).
 struct Observation
@@ -303,6 +320,9 @@ struct Observation
     std::vector<std::string> hostTrace;
     /// The exception the call threw, when it threw one.
     std::optional<ThrownException> thrown;
+    /// The guest's states before every instruction so far (spectest::StateTrace); none of a participant
+    /// without a trace.
+    std::optional<TracedStates> states;
 };
 
 /// Everything one participant did with one module, in one lane and one observation mode.

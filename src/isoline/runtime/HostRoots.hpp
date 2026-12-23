@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <variant>
 #include <vector>
@@ -25,8 +26,8 @@ enum class RefError : uint8_t
     FieldIndex,    ///< The field index is not below the struct's field count.
     Immutable,     ///< Only a mutable field or element is set: it is immutable.
     TypeMismatch,  ///< The object, or the value, is not of the type the access needs.
-    OutOfBounds,   ///< The element index is not below the array's length.
-    LimitExceeded, ///< A limit refused it: StoreLimits::maxHostRoots, or the GC heap's.
+    OutOfBounds,   ///< The element index is not below the array's length, or a range ends past it.
+    LimitExceeded, ///< A limit refused it: StoreLimits::maxHostRoots, or the GC heap's; or a poll stopped it.
 };
 
 /// The last RefError enumerator; it must name whichever enumerator is listed last above.
@@ -204,6 +205,47 @@ class HostRootScope
     HostRootScope** _innermost;      ///< Its stack's innermost scope.
     HostRootScope* _outer;           ///< The scope it nests in; null for none.
     std::vector<uint32_t> _slots {}; ///< The slots taken in it.
+};
+
+/// The pins of the exceptions one host call borrows (HostContext::addException(), invoke()), released when it
+/// ends: for a host call that opens no HostRootScope of its own, whose pins would otherwise go to a scope
+/// outside the call, or live as long as the store. A call that borrows none pays for no scope. The pins are
+/// on no stack's chain of scopes, so a handle the host takes meanwhile goes where it would without them.
+///
+/// It may end while a collection is paused (D7), which one a host's re-entry left behind is until the
+/// HostReturn poll completes it, though what writes the roots completes one first elsewhere (api::RootScope).
+/// That is harmless: a release only nulls cells, the table keeping its size, so the resumed walk still counts
+/// every cell; what it no longer reaches is garbage; and that poll ends the call in its trap.
+class BorrowedRoots
+{
+  public:
+    /// Nothing borrowed yet.
+    /// @param outer The stack's innermost scope as the call begins (ExecutionContext::innermostRootScope());
+    ///              null for none.
+    explicit BorrowedRoots(HostRootScope* outer) noexcept: _outer { outer } {}
+
+    /// Keeps @p reference's referent alive (HostRootTable::pin()) for the call, or for the innermost scope
+    /// the host opened within it.
+    /// @param table The store's root table; it outlives the call.
+    /// @param reference A reference in store form.
+    /// @param innermost The stack's innermost scope now.
+    /// @return Nothing; LimitExceeded once the table holds StoreLimits::maxHostRoots slots.
+    [[nodiscard]] std::expected<void, RefError> pin(HostRootTable& table,
+                                                    Ref const& reference,
+                                                    HostRootScope* innermost);
+
+  private:
+    /// A scope on a stack of its own.
+    struct OwnScope
+    {
+        explicit OwnScope(HostRootTable& table) noexcept: scope { table, innermost } {}
+
+        HostRootScope* innermost = nullptr; ///< The stack: no other scope is ever on it.
+        HostRootScope scope;                ///< The scope.
+    };
+
+    HostRootScope* _outer;           ///< The innermost scope outside the call; null for none.
+    std::optional<OwnScope> _own {}; ///< What the call borrows, from its first pin on.
 };
 
 /// Whether @p value is a reference to a GC object (isObjectReference()).

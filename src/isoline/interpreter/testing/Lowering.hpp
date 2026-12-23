@@ -26,6 +26,7 @@
 #include <isoline/interpreter/Listing.hpp>
 #include <isoline/interpreter/Lowering.hpp>
 #include <isoline/runtime/CountingArena.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 /// What the lowering tests share: modules of one function, lowered under a budget, and their listings.
@@ -197,8 +198,13 @@ inline constexpr auto DefaultBudget = uint64_t { 256 } * 1024 * 1024;
         copy.localInit.assign(other.localInit.begin(), other.localInit.end());
     }
     indexBodies(bodies);
-    return std::make_shared<LoweredModule const>(
-        std::move(arena), std::move(bodies), model.dispatch(), model.mode(), 0, LoweringStats {});
+    return std::make_shared<LoweredModule const>(std::move(arena),
+                                                 std::move(bodies),
+                                                 model.dispatch(),
+                                                 model.debugCode(),
+                                                 model.mode(),
+                                                 0,
+                                                 LoweringStats {});
 }
 
 /// A load or store of @p opcode at natural alignment, of @p offset, naming @p memory where it is not memory 0
@@ -216,27 +222,33 @@ inline constexpr auto DefaultBudget = uint64_t { 256 } * 1024 * 1024;
     return binary::testing::code({ bytes, binary::testing::encodeU64(offset) });
 }
 
-/// @p builder's module lowered under the default budget, checked against every published bound: its
-/// code per function and in all, its work, what the arena kept and its peak.
+/// @p builder's module lowered to production code, or to debug code (@p debugCode), checked against every
+/// published bound: its code per function and in all, its work, what the arena kept and its peak.
 ///
 /// The budget is the module's reservations, room for the exact copy of the largest function's code (at most
 /// its code bound), and @p temporaries, the allowance for the abstract stack, the forwarding chains and the
 /// locals' runs: a lowering that allocates past that is refused, not merely measured.
-[[nodiscard]] inline std::shared_ptr<LoweredModule const> loweredWithinTheBounds(ModuleBuilder const& builder,
-                                                                                 uint64_t temporaries)
+[[nodiscard]] inline std::shared_ptr<LoweredModule const> loweredWithinTheBounds(
+    ModuleBuilder const& builder,
+    uint64_t temporaries,
+    runtime::DebugCode debugCode = runtime::DebugCode::Omitted)
 {
+    auto const form = ownBodyForm(debugCode);
+    auto const debug = debugCode == runtime::DebugCode::Emitted;
+    auto const wordsPerUnit = debug ? MaxWordsPerDebugBodyUnit : MaxWordsPerBodyUnit;
+    auto const workPerUnit = debug ? WorkPerDebugBodyUnit : WorkPerBodyUnit;
     auto const module = validated(builder);
     auto const& source = module->module();
     auto budget = temporaries;
     auto largestCode = uint64_t { 0 };
     for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(source.code.size())))
     {
-        budget += loweringReservation(source, index);
-        largestCode = std::max(largestCode, codeBoundWords(source.code[index]) * sizeof(Word));
+        budget += loweringReservation(source, index, debugCode);
+        largestCode = std::max(largestCode, codeBoundWords(source.code[index], form) * sizeof(Word));
     }
     budget += largestCode;
     auto const arena = arenaOf(budget);
-    auto const result = lower(*module, LoweringConfig {}, arena);
+    auto const result = lower(*module, LoweringConfig { .debugCode = debugCode }, arena);
     if (!result)
         UNSCOPED_INFO("refused at " << result.error().codeIndex << ": " << result.error().requested
                                     << " bytes of " << result.error().limit << ", peak " << arena->peak());
@@ -246,16 +258,15 @@ inline constexpr auto DefaultBudget = uint64_t { 256 } * 1024 * 1024;
     auto codeWords = uint64_t { 0 };
     for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(source.code.size())))
     {
-        reservations += loweringReservation(source, index);
+        reservations += loweringReservation(source, index, debugCode);
         codeWords += lowered.functions()[index].code.size();
-        CHECK(lowered.functions()[index].code.size() <= codeBoundWords(source.code[index]));
+        CHECK(lowered.functions()[index].code.size() <= codeBoundWords(source.code[index], form));
     }
     auto const& stats = lowered.stats();
-    CHECK(codeWords
-          <= (stats.bodyUnits * MaxWordsPerBodyUnit) + (source.code.size() * FunctionOverheadWords));
+    CHECK(codeWords <= (stats.bodyUnits * wordsPerUnit) + (source.code.size() * FunctionOverheadWords));
     CHECK(lowered.loweredBytes() <= reservations);
     CHECK(stats.observedBodyUnits <= stats.bodyUnits);
-    CHECK(stats.work <= WorkPerBodyUnit * (stats.bodyUnits + stats.observedBodyUnits));
+    CHECK(stats.work <= workPerUnit * (stats.bodyUnits + stats.observedBodyUnits));
     CHECK(arena->peak() <= arena->budget());
     return *result;
 }

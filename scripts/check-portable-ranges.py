@@ -57,7 +57,7 @@ MissingTypes = (
 )
 TypePatterns = tuple((name, where, instead, re.compile(r"\bstd::" + name + r"\b")) for name, where, instead in MissingTypes)
 
-SourceSuffixes = (".cpp", ".hpp", ".h", ".cppm", ".ixx", ".inl")
+SourceSuffixes = (".cpp", ".hpp", ".h", ".cppm", ".ixx", ".inl", ".inc")
 DefaultRoots = ("src", "tests", "examples", "benchmarks")
 Exemption = re.compile(r"//\s*portable-ranges:\s*(\w+)\s+\S")
 

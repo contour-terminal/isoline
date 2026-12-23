@@ -63,11 +63,13 @@ QUICK_SKIP_EXECUTABLES = re.compile(
     r"^isoline_(hostile|differential_test|fuzz_test|benchmark|component_benchmark|timing)|memory")
 QUICK_MAX_SECONDS = 90.0
 #  - QUICK_SKIP_ENTRIES: entries, by their whole name, that are differential runs inside an executable that is
-#    not: the threads lanes' T1 parts, 1'000 programs compared on every engine (60 s each under ASan).
+#    not: the threads lanes' T1 parts, 1'000 programs compared on every engine (60 s each under ASan), and the spec
+#    suite on debug code with every state compared, whose sample of every 64th (spec.debug-sample.*) it keeps.
 #  - QUICK_KEEP_ENTRIES: entries kept whatever their measured cost, which QUICK_MAX_SECONDS would otherwise leave
 #    out: the threads lanes' rest (the generator's shapes and the lanes' own cases) and
 #    raceFreeModeIsScheduleIndependent, which the quick lane ran whole before T1 was split off (P21b Task 20).
-QUICK_SKIP_ENTRIES = re.compile(r"^isoline_threads_lanes_test\.t1\.")
+QUICK_SKIP_ENTRIES = re.compile(
+    r"^(isoline_threads_lanes_test\.t1|spec\.debug-(compare|step)(-stress)?)\.")
 QUICK_KEEP_ENTRIES = re.compile(r"^isoline_threads_lanes_test(\.raceFreeModeIsScheduleIndependent)?$")
 
 LANES = ("full", "quick")

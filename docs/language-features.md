@@ -153,13 +153,13 @@ by the name at its invocation, so a macro invoked through another macro is not s
 
 | Files | Refused | Why |
 |---|---|---|
-| `src/isoline/**/*.cpp` | a raw `contract_assert` | it bypasses the macros, and their `noexcept` proof |
+| `src/isoline/**/*.{cpp,inc}` | a raw `contract_assert` | it bypasses the macros, and their `noexcept` proof |
 | `src/isoline/**/*.{hpp,def}`, installed or private, except the two seam headers | `ISOLINE_PRECONDITION`, `ISOLINE_INVARIANT`, `contract_assert`, and a `pre`/`post` specifier after a declarator and any qualifiers, ref-qualifiers, `override`, `final` or trailing return type (`) pre(`, `) const & post(`, `) -> T pre(`, `) override pre(`; not a call such as `loop.post(`, nor `ISOLINE_PRE(`) | a contract in a header is `ISOLINE_PRE` or `ISOLINE_POST` on a declaration, whose expansion is fixed per package |
-| `src/**/*.{cpp,def,h}`, `tests/**/*.{cpp,hpp,h,def}` but the header's fixtures, and the seam's headers (`meta/reflection/`, `meta/contracts/`, `meta/fallback/`) | `ISOLINE_PRE`, `ISOLINE_POST` (rule `declaration-contract-unproven`) | the noexcept proof does not read them |
+| `src/**/*.{cpp,inc,def,h}`, `tests/**/*.{cpp,inc,hpp,h,def}` but the header's fixtures, and the seam's headers (`meta/reflection/`, `meta/contracts/`, `meta/fallback/`) | `ISOLINE_PRE`, `ISOLINE_POST` (rule `declaration-contract-unproven`) | the noexcept proof does not read them |
 | `src/isoline/**/*.hpp` | `ISOLINE_PRE`/`ISOLINE_POST` on a declaration that does not end with `;` after them (a body, member initializers, `= default`), or that is `inline`, `constexpr`, `consteval` or a template's, or that sits inside a class template's braces at any depth (rule `declaration-contract-inline`) | its consumers would compile the check under their own semantic |
 | installed headers (every `FILE_SET HEADERS` of `src/isoline/**/CMakeLists.txt`) | `#include <isoline/meta/…>` other than `EnumRows.hpp` | an installed header includes only `meta/EnumRows.hpp` |
-| `src/isoline/**/*.cpp` | `ISOLINE_PRECONDITION` or `ISOLINE_INVARIANT` inside a lambda's body, at any depth (rule `contract-in-lambda`): an introducer `[…]` that follows no operand, then optional template parameters and their requires clause, a parameter list, specifiers, `noexcept`, attributes, a requires clause and a trailing return type, then `{` | GCC 16.2 miscompiles a contract inside a lambda (below) |
-| `src/isoline/**/*.cpp`, tests and `testing/` directories left out | a `Require(` or `Guarantee(` beyond the file's throwing-site rows, fewer than they count, or a row whose file is gone or no longer defines its function (the name before a parameter list a definition's tail follows, not a call) | use `ISOLINE_PRECONDITION`/`ISOLINE_INVARIANT` in a `noexcept` function, or add a row |
+| `src/isoline/**/*.{cpp,inc}` | `ISOLINE_PRECONDITION` or `ISOLINE_INVARIANT` inside a lambda's body, at any depth (rule `contract-in-lambda`): an introducer `[…]` that follows no operand, then optional template parameters and their requires clause, a parameter list, specifiers, `noexcept`, attributes, a requires clause and a trailing return type, then `{` | GCC 16.2 miscompiles a contract inside a lambda (below) |
+| `src/isoline/**/*.{cpp,inc}`, tests and `testing/` directories left out | a `Require(` or `Guarantee(` beyond the file's throwing-site rows, fewer than they count, or a row whose file is gone or no longer defines its function (the name before a parameter list a definition's tail follows, not a call) | use `ISOLINE_PRECONDITION`/`ISOLINE_INVARIANT` in a `noexcept` function, or add a row |
 
 **No contract inside a lambda.** GCC 16.2 miscompiles a native contract assertion inside a lambda: it
 evaluates the check against the closure object instead of the `this` the lambda captured, so a check of
@@ -296,7 +296,7 @@ throwing interface (not declared `noexcept`, a lambda or a virtual override amon
 calls may not throw). The rows were made by spelling every check as a contract and building the native
 lane, whose `static_assert` names each site in a function that may throw.
 
-Forty-nine checks, in thirty-five functions, are contracts. The entry checks: `Engine::Engine`'s three and
+Fifty-two checks, in thirty-eight functions, are contracts. The entry checks: `Engine::Engine`'s three and
 `ThreadPreparation`'s constructor (`api/Engine.cpp`), `StoreLink::owner()`, `Function::type()` and
 `Tag::type()` (`api/Extern.cpp`), `Store::define()` (`api/Store.cpp`), `sectionWriterOf()`'s two, that its
 anchor is neither `BeforeFirst` nor past `LastSectionAnchor` (`binary/Encoder.cpp`), `storeValue()` and
@@ -310,7 +310,8 @@ anchor is neither `BeforeFirst` nor past `LastSectionAnchor` (`binary/Encoder.cp
 maintenance (`platform/InstructionCache.cpp`), and `storeFaultAtomicityOf()`'s architecture, `strategyRuleFor()`,
 `boundsStrategyFor()` and `memoryRequirementsFor()`, that a guard-page layout is well-formed, `requireAccessSize()`'s,
 which the first two call, that an access's size is a power of two of at most 16 bytes, and `layoutOf()`'s three
-(`runtime/MemoryLayout.cpp`), and `ReservedMemoryAllocator`'s constructor, that its layout is well-formed
+(`runtime/MemoryLayout.cpp`), `CodeMap::locationAt()`'s instruction (`debug/CodeMap.cpp`), `Debugger`'s destructor, that no live store has it, and
+`Debugger::Hook::left()`'s invocation, that it was entered (`debug/Debugger.cpp`), and `ReservedMemoryAllocator`'s constructor, that its layout is well-formed
 (`runtime/ReservedMemoryAllocator.cpp`). The others: `Store::call()`'s refusal naming a mismatch
 (`api/Store.cpp`), `throwReferenceFrom()`'s exnref (`interpreter/Interpreter.cpp`), `callHostFunction()`'s
 argument and result counts (`runtime/HostCall.cpp`), `addressOf()`'s value (`runtime/Instantiate.cpp`),
@@ -897,6 +898,7 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/arm64/Selector.hpp`: `ranges`, the working copy of a constexpr grouping that becomes rowsByOperation()'s result
 - `compiler/arm64/Target.cpp`: `RegisterCopies`, a set of Mnemonic, not indexed by it: the forms only Arm64Target::copiesRegister() reads
 - `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take
+- `debug/PausedGuest.cpp`: `RefusalOf`, one DebugError per runtime::RefError, no row struct; read by the file's debugErrorOf() alone
 - `interpreter/Interpreter.cpp`: `Runners`, indexed by Dispatch, no row struct; the file's own runner functions
 - `interpreter/Lowering.cpp`: `RefusalFailures`, indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports
 - `interpreter/LoweringTable.hpp`: `seen`, not a table: loweringRowsAreUnique()'s consteval scratch, which opcodes it has met

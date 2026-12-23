@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -16,6 +17,7 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/Store.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/execution/FaultHandler.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -44,6 +46,9 @@ struct GuestRunRequest
     uint32_t invocations = 1;
     /// How each call ends; a call that ends otherwise fails the run (CallFailed).
     RunOutcome outcome = RunOutcome::Returns;
+    /// Given the store once the guest is instantiated in it, before the first call and in no phase's time:
+    /// how a test sees what a run is made of. Empty for none.
+    std::function<void(api::Store&)> onInstantiated {};
 };
 
 /// What a run computed and how long its phases took by the injected clock.
@@ -151,8 +156,10 @@ inline constexpr auto BoundsTable = std::to_array<BoundsRow>({
 [[nodiscard]] std::span<std::byte const> outOfBoundsModule() noexcept;
 
 /// Loads, instantiates and runs a guest on an engine of @p config, as an embedder does: on a thread the
-/// engine prepared, its memories from the engine's default allocator (guard mode's reserved memories).
-/// @param config The engine: its execution engine, dispatch, features and bounds checks.
+/// engine prepared, its memories from the engine's default allocator (guard mode's reserved memories). An
+/// engine of debug code (EngineConfig::debugCode) runs it under an attached debugger, whose one breakpoint is
+/// in a function that never runs.
+/// @param config The engine: its execution engine, dispatch, debug code, features and bounds checks.
 /// @param request The guest and how to call it.
 /// @param clock Times the load and the calls.
 /// @return The checksum and the phases' times, or the step that failed.

@@ -168,6 +168,8 @@ class Tree(unittest.TestCase):
             self.assertEqual(check.main(["--root", str(root)]), 1)
             (root / "examples" / "row.cpp").write_text("auto const row = std::ranges::find(rows, key);\n")
             self.assertEqual(check.main(["--root", str(root)]), 0)
+            (root / "src" / "function.inc").write_text("auto r = v | std::views::chunk(2);\n")
+            self.assertEqual(check.main(["--root", str(root)]), 1)
 
     def test_theRepositoryIsClean(self):
         # The tree this script lives in: master holds none of the missing adaptors and no find result bound to a

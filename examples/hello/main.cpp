@@ -260,6 +260,10 @@ std::string describe(api::StoreError error)
         case api::StoreError::NoBackendForHost: return "the compiled engine has no backend for this host";
         case api::StoreError::HostMemory:
             return "the host refused the address space of the store's dispatch rows";
+        case api::StoreError::DebugCodeMissing: return "a debugger needs an engine of debug code";
+        case api::StoreError::DebuggerWithObserver:
+            return "a store has a debugger or a poll observer, not both";
+        case api::StoreError::DebuggerInUse: return "the debugger is attached to another store";
     }
     return "the store was refused";
 }

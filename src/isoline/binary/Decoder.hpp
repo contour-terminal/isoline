@@ -15,6 +15,14 @@
 namespace isoline::binary
 {
 
+/// Whether decoding records where in the module each instruction of a function lies
+/// (Function::instructionOffsets), and where the code section does (Module::codeSectionOffset).
+enum class InstructionOffsets : uint8_t
+{
+    Omitted,  ///< No offset is recorded: nothing is held or done for them.
+    Recorded, ///< Every function's are, for a debugger to name instructions by.
+};
+
 /// Decodes a binary module.
 ///
 /// The decoder reports what the spec reference interpreter reports for the same bytes, so a module
@@ -29,10 +37,15 @@ namespace isoline::binary
 ///                 point a FeatureSet enters the engine, and the validator and runtime take the set
 ///                 decoding accepted.
 /// @param limits The implementation limits to enforce.
+/// @param offsets Whether the offsets of the instructions and of the code section are recorded. They are
+///                32 bits wide, so then a larger module is refused with ImplementationLimitExceeded at
+///                offset 0.
 /// @return The module, or the first error, at its absolute offset.
-[[nodiscard]] std::expected<Module, DecodeError> decodeModule(std::span<std::byte const> bytes,
-                                                              FeatureSet const& features,
-                                                              DecodeLimits const& limits = {});
+[[nodiscard]] std::expected<Module, DecodeError> decodeModule(
+    std::span<std::byte const> bytes,
+    FeatureSet const& features,
+    DecodeLimits const& limits = {},
+    InstructionOffsets offsets = InstructionOffsets::Omitted);
 
 /// Reads one function type (`0x60`, its parameters, its results) where another binary embeds the core
 /// grammar: a component's core type definitions and module type declarations.

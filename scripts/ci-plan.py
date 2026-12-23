@@ -236,11 +236,13 @@ SELF_HOSTED_MATRICES = {
         + shardRows(1, lane="full", **ours(GCC_RELEASE, 8, "linux-gcc14")),
         "quick": shardRows(1, lane="quick", **ours(GCC_DEBUG, 8, "linux-gcc14")),
     },
-    # The M1 Max's 8 performance cores, its one slot: the quick share took 52 minutes of tests serially under Apple
-    # Clang (2026-12-10), so six at a time leave about 9; the full suite, 131 (2026-12-04), about 22.
+    # The M1 Max's 8 performance cores, its one slot, shared with the macOS session's own builds: the quick share took
+    # 52 minutes of tests serially under Apple Clang (2026-12-10), so four at a time leave about 13; the full suite,
+    # 131 (2026-12-04), about 33. Six at a time timed out the CPU-heavy cases (Translator, InterpreterThreads,
+    # TypedHostContext, Disassembler) whenever the Mac also built (2026-12-21/22, #448, #456, #461, #463).
     "macos": {
-        "full": shardRows(1, lane="full", **ours(MACOS_CLANG, 6, "macos")),
-        "quick": shardRows(1, lane="quick", **ours(MACOS_CLANG, 6, "macos")),
+        "full": shardRows(1, lane="full", **ours(MACOS_CLANG, 4, "macos")),
+        "quick": shardRows(1, lane="quick", **ours(MACOS_CLANG, 4, "macos")),
     },
 }
 

@@ -34,6 +34,7 @@
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/testing/Engines.hpp>
 #include <isoline/interpreter/testing/Lowering.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -58,6 +59,7 @@ using isoline::garbagecollection::CollectorTable;
 using isoline::interpreter::OperandNodeKind;
 using isoline::interpreter::testing::Harness;
 using isoline::interpreter::testing::referenceAndInterpreterOfEachDispatch;
+using isoline::runtime::DebugCode;
 using isoline::runtime::I32;
 using isoline::runtime::PollSite;
 using isoline::runtime::Ref;
@@ -267,7 +269,7 @@ TEST_CASE("InterpreterGc.localOperandAliasesItsSlot")
                { 0x6A } }));
     auto harness = Harness { module, engine, stress };
     CHECK(harness.result(0) == i32(7));
-    if (!engine.dispatch)
+    if (!engine.dispatch || engine.debugCode == DebugCode::Emitted)
         return;
     // The pair's allocation, the second site: its two operands are Slot nodes, the local's box copied there.
     auto const& function = harness.code()->functions().front();
@@ -345,7 +347,7 @@ TEST_CASE("InterpreterGc.noReferenceInScratchAcrossSafepoint")
             CHECK(
                 fieldOf(harness.store(), std::get<Ref>(result), isoline::garbagecollection::ObjectHeaderBytes)
                 == 9);
-        if (!engine.dispatch)
+        if (!engine.dispatch || engine.debugCode == DebugCode::Emitted)
             continue;
         auto const& function = harness.code()->functions()[index];
         // The box's allocation, then the row's.

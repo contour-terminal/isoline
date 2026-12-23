@@ -39,7 +39,8 @@ EngineIdentity identityOf(IdentityInputs const& inputs) noexcept
                  dispatch,
                  observerPolls,
                  speculationBarrier,
-                 rowContextEntry] = inputs;
+                 rowContextEntry,
+                 debugCode] = inputs;
     auto const use = engines::engineUseOf(engine);
     auto const isCompiled = use.compile == engines::CompileUse::Compiled;
     auto const canonical = EngineIdentity {};
@@ -67,6 +68,7 @@ EngineIdentity identityOf(IdentityInputs const& inputs) noexcept
         .collectorBarrier = isCompiled ? garbagecollection::BarrierKind::None : canonical.collectorBarrier,
         .objectLayoutVersion =
             isCompiled ? garbagecollection::ObjectLayoutVersion : canonical.objectLayoutVersion,
+        .debugCode = use.debugCode == engines::DebugCodeUse::Lowered ? debugCode : canonical.debugCode,
     };
 }
 

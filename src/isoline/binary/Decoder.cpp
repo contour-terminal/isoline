@@ -160,6 +160,12 @@ namespace
         std::size_t siteBase;                   ///< The module offset branch site offsets count from.
     };
 
+    /// Records no instruction's offset: what ModuleDecoder::readExpression() calls where none is asked for.
+    struct NoOffsets
+    {
+        void operator()(std::size_t /*offset*/) const noexcept {}
+    };
+
     /// The instructions a branch hint may attach to, which CodeSink::branchSites records.
     constexpr auto BranchSiteOpcodes = std::to_array<Opcode>({ Opcode::If, Opcode::BrIf });
 
@@ -181,18 +187,25 @@ namespace
     class ModuleDecoder
     {
       public:
-        ModuleDecoder(std::span<std::byte const> bytes, FeatureSet features, DecodeLimits const& limits):
-            ModuleDecoder { ByteReader { bytes }, features, limits }
+        ModuleDecoder(std::span<std::byte const> bytes,
+                      FeatureSet features,
+                      DecodeLimits const& limits,
+                      InstructionOffsets offsets):
+            ModuleDecoder { ByteReader { bytes }, features, limits, offsets }
         {
         }
 
         /// A decoder reading from where @p reader stands, its offsets those of @p reader.
-        ModuleDecoder(ByteReader reader, FeatureSet features, DecodeLimits const& limits):
+        ModuleDecoder(ByteReader reader,
+                      FeatureSet features,
+                      DecodeLimits const& limits,
+                      InstructionOffsets offsets):
             _reader { reader },
             _moduleSize { reader.offset() + reader.remaining() },
             _features { features },
             _limitsGrammar { limitsGrammarOf(features) },
-            _limits { limits }
+            _limits { limits },
+            _offsets { offsets }
         {
         }
 
@@ -365,7 +378,12 @@ namespace
         [[nodiscard]] static std::expected<void, DecodeError> countImport(uint32_t& count,
                                                                           uint32_t limit,
                                                                           std::size_t offset);
-        [[nodiscard]] std::expected<void, DecodeError> readExpression(CodeSink sink);
+        /// Reads an expression into @p sink, up to the end that closes it.
+        /// @param onInstruction Told each instruction's module offset, in order; the last call's instruction
+        ///                      may then fail to decode.
+        template <typename OnInstruction>
+        [[nodiscard]] std::expected<void, DecodeError> readExpression(CodeSink sink,
+                                                                      OnInstruction onInstruction);
         /// Reads the instruction whose first byte, @p byte, readExpression has peeked already.
         [[nodiscard]] std::expected<Instruction, DecodeError> readInstruction(uint8_t byte, CodeSink sink);
         [[nodiscard]] std::expected<void, DecodeError> readImmediates(Instruction& instruction,
@@ -445,6 +463,7 @@ namespace
         FeatureSet _features;
         LimitsGrammar _limitsGrammar; ///< The grammar of limits under _features.
         DecodeLimits _limits;
+        InstructionOffsets _offsets; ///< Whether the functions' instruction offsets are recorded.
         Module _module;
         /// The tables and memories the import section has declared, which count towards
         /// DecodeLimits::maxTables and maxMemories with those the module defines.
@@ -1039,7 +1058,8 @@ namespace
                                          .selectTypes = _constSelectTypes,
                                          .catchClauses = _constCatchClauses,
                                          .branchSites = _constBranchSites,
-                                         .siteBase = _reader.offset() })
+                                         .siteBase = _reader.offset() },
+                              NoOffsets {})
             .transform([&] { return std::move(expression); });
     }
 
@@ -1088,7 +1108,8 @@ namespace
         return {};
     }
 
-    std::expected<void, DecodeError> ModuleDecoder::readExpression(CodeSink sink)
+    template <typename OnInstruction>
+    std::expected<void, DecodeError> ModuleDecoder::readExpression(CodeSink sink, OnInstruction onInstruction)
     {
         // Reads instructions up to the end that closes the expression, as the interpreter's
         // instr_block and end_ do, but with an explicit stack of open blocks instead of recursion,
@@ -1100,6 +1121,7 @@ namespace
         while (true)
         {
             auto const index = static_cast<uint32_t>(sink.body.size());
+            onInstruction(_reader.offset());
             auto const next = peekByte();
             if (next == elseCode && !open.empty() && sink.body[open.back().opener].opcode == Opcode::If
                 && !open.back().elseIndex)
@@ -1768,6 +1790,7 @@ namespace
             .localCount = locals->count,
             .body = {},
             .bodyOffset = _reader.offset(),
+            .instructionOffsets = {},
             .brTableLabels = {},
             .selectTypes = {},
             .catchClauses = {},
@@ -1776,12 +1799,17 @@ namespace
         // The body is read from the module's stream, not from its declared bytes: one whose end
         // lies elsewhere reads on, or stops short, and then mismatches its size, as in the
         // interpreter.
-        auto const body = readExpression(CodeSink { .body = function.body,
-                                                    .brTableLabels = function.brTableLabels,
-                                                    .selectTypes = function.selectTypes,
-                                                    .catchClauses = function.catchClauses,
-                                                    .branchSites = function.branchSites,
-                                                    .siteBase = start });
+        auto const sink = CodeSink { .body = function.body,
+                                     .brTableLabels = function.brTableLabels,
+                                     .selectTypes = function.selectTypes,
+                                     .catchClauses = function.catchClauses,
+                                     .branchSites = function.branchSites,
+                                     .siteBase = start };
+        auto const record = [&function](std::size_t offset) {
+            function.instructionOffsets.push_back(static_cast<uint32_t>(offset));
+        };
+        auto const body = _offsets == InstructionOffsets::Recorded ? readExpression(sink, record)
+                                                                   : readExpression(sink, NoOffsets {});
         if (!body)
             return std::unexpected { body.error() };
         if (_reader.offset() != end)
@@ -1791,6 +1819,9 @@ namespace
 
     std::expected<void, DecodeError> ModuleDecoder::codeSection()
     {
+        // decodeModule() refused a module whose offsets exceed 32 bits.
+        if (_offsets == InstructionOffsets::Recorded)
+            _module.codeSectionOffset = static_cast<uint32_t>(_reader.offset());
         return readVector(
             _limits.maxFunctions, _module.code, [this](uint32_t index) { return readFunction(index); });
     }
@@ -1845,13 +1876,16 @@ namespace
 
 std::expected<Module, DecodeError> decodeModule(std::span<std::byte const> bytes,
                                                 FeatureSet const& features,
-                                                DecodeLimits const& limits)
+                                                DecodeLimits const& limits,
+                                                InstructionOffsets offsets)
 {
     // The one place a FeatureSet enters the engine; every later part takes the set decoding used.
     if (auto const closed = features.checkPrerequisites(); !closed)
         return std::unexpected { DecodeError {
             DecodeErrorCode::MissingFeaturePrerequisite, 0, prerequisiteSubject(closed.error()) } };
-    return ModuleDecoder { bytes, features, limits }.decode();
+    if (offsets == InstructionOffsets::Recorded && !std::in_range<uint32_t>(bytes.size()))
+        return std::unexpected { DecodeError { DecodeErrorCode::ImplementationLimitExceeded, 0 } };
+    return ModuleDecoder { bytes, features, limits, offsets }.decode();
 }
 
 namespace
@@ -1868,7 +1902,7 @@ namespace
             return std::unexpected { DecodeError { DecodeErrorCode::MissingFeaturePrerequisite,
                                                    reader.offset(),
                                                    prerequisiteSubject(closed.error()) } };
-        auto decoder = ModuleDecoder { reader, features, limits };
+        auto decoder = ModuleDecoder { reader, features, limits, InstructionOffsets::Omitted };
         auto item = read(decoder);
         if (item)
             reader = decoder.reader();
