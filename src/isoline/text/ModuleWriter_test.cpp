@@ -41,6 +41,7 @@
 #include <isoline/text/TextError.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
+#include <isoline/text/testing/InstructionPrinterAccess.hpp>
 #include <isoline/text/testing/ReadModule.hpp>
 #include <isoline/validate/ValidationError.hpp>
 #include <isoline/validate/Validator.hpp>
@@ -83,6 +84,7 @@ using isoline::text::NameSectionForm;
 using isoline::text::TextLimits;
 using isoline::text::WriteError;
 using isoline::text::WriterOptions;
+using isoline::text::testing::InstructionPrinterAccess;
 
 namespace
 {
@@ -1299,5 +1301,8 @@ TEST_CASE("InstructionText.refusesAHugeTableAtTheOutputLimit")
     {
         CAPTURE(instruction);
         CHECK(printer.textOf(0, instruction) == std::unexpected { InstructionTextError::TextTooLarge });
+        // At most one piece per byte of the limit, and the few of the entry that passed it: not one of
+        // each of the Count entries.
+        CHECK(InstructionPrinterAccess::offeredPieces(printer, 0, instruction) < 100);
     }
 }
