@@ -286,7 +286,7 @@ CHARACTER = r"'(?:[^'\\]|\\.[0-9a-f]*)'"
 NUMBER = r"-?(?:0x[0-9a-f]+|inf|\d+(?:\.\d+)?(?:e[+-]\d+)?)"
 STRING = r'"(?:[^"\\]|\\.)*"'
 NAME = r"[A-Za-z_]\w*"
-TEXT = re.compile(rf"not available|size \d+|&{NAME}|{NUMBER}(?: {CHARACTER})?|{STRING}|{NAME}(?: \| {NAME})*")
+TEXT = re.compile(rf"not available|may have expired|size \d+|&{NAME}|{NUMBER}(?: {CHARACTER})?|{STRING}|{NAME}(?: \| {NAME})*")
 CHILD = re.compile(rf"\*|\[(?:\d+|{STRING})\]|\(anonymous (?:union|struct)\)|{NAME}(?:::{NAME})*")
 
 
@@ -427,7 +427,7 @@ class Grammar(unittest.TestCase):
 
     def test_everyKindOfTextIsRead(self):
         for text in ["-5 '\\xfb'", "10 '\\n'", "39 '\\''", "0 '\\0'", "8364 '€'", "0xfffffff0", "1e+100", "-0", "inf",
-                     "-2.25", "Read | Execute", "null", "not available", 'error "bad"', "()", '(1, 2.5, "z")', '""']:
+                     "-2.25", "Read | Execute", "null", "not available", "may have expired", 'error "bad"', "()", '(1, 2.5, "z")', '""']:
             with self.subTest(text):
                 self.assertEqual(ValueParser(text).parse().text, text)
 
