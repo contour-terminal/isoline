@@ -770,6 +770,7 @@ and one that deletes a registered table's row, which must fail.
 - `cache/DirectoryCacheStorage.cpp`: `DirectoryRefusals`, indexed by detail::DirectoryRefusal; maps the shared walk's refusals to the storage's errors, read by the file alone
 - `cache/IdentityEncoding.cpp`: `IdentityFields`, indexed by FieldId, the encoding's own field ids; each row writes and reads one field, read by the file's encodeIdentity() and decodeIdentity() alone
 - `cache/KeyCustody.cpp`: `DirectoryRefusals`, indexed by detail::DirectoryRefusal; maps the shared walk's refusals to key errors, read by the file alone
+- `dwarf/Unit.cpp`: `IndexTables`, keyed by the attribute of a unit's root that gives its base, a subset of At; where each offset table lies and what it holds, read by the file's Unit members alone
 - `object/Structure.cpp`: `ArchitectureRows`, indexed by compiler::machine::Architecture; the signing and unwind-blob reading only the structure checks ask of an architecture
 - `object/Structure.cpp`: `OperationRegisters`, indexed by compiler::UnwindOperation; the registers a record names and where it saves them, which only the structure checks read
 - `object/Structure.cpp`: `LandingPadEntries`, indexed by compiler::machine::Architecture; the instruction a landing pad starts with, which only the structure checks read
