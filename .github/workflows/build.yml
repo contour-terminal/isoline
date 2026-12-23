@@ -2550,8 +2550,10 @@ jobs:
           for dir in src tests benchmarks; do
             if [ -d "$dir" ]; then dirs+=("$dir"); fi
           done
-          # C++ and C sources alike: the C API's headers (*.h) and its C tests (*.c) included.
-          find "${dirs[@]}" \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.c' \) -print0 \
+          # C++ and C sources alike: the C API's headers (*.h) and its C tests (*.c) included, and the function
+          # bodies several files include (*.inc), but for the generated test vectors in testing/ directories.
+          find "${dirs[@]}" \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.c' \
+              -o \( -name '*.inc' ! -path '*/testing/*' \) \) -print0 \
             | xargs -0 "clang-format-$LLVM_VERSION" --dry-run --Werror
 
   vendor-check:
@@ -2721,6 +2723,10 @@ jobs:
           WASI_SDK="$(dirname "$(dirname "$(fetch wasi-sdk)")")"
           export WASM_TOOLS
           benchmarks/build-guests.sh --check "$WASI_SDK"
+      - name: Rebuild the debug guests with the pinned wasi-sdk and compare
+        # scripts/build-debug-guests.py --check: every guest of tests/debug-guests and llvm-dwarfdump's record of it,
+        # byte for byte against the committed files.
+        run: python3 -I scripts/build-debug-guests.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"
       # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
       # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
       - name: Save the pinned tools' archives

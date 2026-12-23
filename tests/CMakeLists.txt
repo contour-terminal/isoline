@@ -20,6 +20,8 @@ add_subdirectory(differential)
 add_subdirectory(fuzz)
 # The guest suites: real programs compiled to WebAssembly, run on every engine (docs/javascript-guests.md).
 add_subdirectory(guests/quickjs)
+# Guests with debug information, and what LLVM says about it.
+add_subdirectory(debug-guests)
 add_subdirectory(encoding)
 # Compiled code is byte-identical across two processes.
 add_subdirectory(determinism)
@@ -733,7 +735,8 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(check-conformance-selftest PROPERTIES LABELS lint)
     # The Spectre select survives optimization (docs/interpreter.md, "Spectre"): every memory-0 load and
     # store and every bulk operation of an optimized ELF build feeds its access from a sign select under every
-    # dispatch it builds: the tail-call handlers, the threaded dispatch's labels and the switch loop's cases
+    # dispatch it builds: the tail-call handlers, the threaded dispatch's labels and the switch loop's cases, and
+    # those of the loops that run debug code
     # (scripts/check-spectre-select.py, which traces the select's value to the access's address),
     # and the checker's own fixtures. Unoptimized, sanitized or coverage builds keep the mask's arithmetic as
     # written, so only an optimized one can lose it. Switch is built always, so every optimized ELF build runs it.
@@ -749,7 +752,19 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check-spectre-select-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select_test.py")
     set_tests_properties(check-spectre-select-selftest PROPERTIES LABELS lint)
+    # The switch dispatch's layout, by which it runs up to a third slower or not (scripts/check-dispatch-layout.py), in
+    # an optimized x86-64 build by Clang, whose options set it, and the checker's own fixtures.
+    add_test(NAME check-dispatch-layout-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-dispatch-layout_test.py")
+    set_tests_properties(check-dispatch-layout-selftest PROPERTIES LABELS lint)
     get_property(isolineDispatchNames GLOBAL PROPERTY ISOLINE_INTERPRETER_DISPATCH_NAMES)
+    # The switch and threaded dispatches run debug code in functions of their own.
+    set(isolineSpectreDispatches ${isolineDispatchNames})
+    foreach(name IN ITEMS switch threaded)
+        if(name IN_LIST isolineDispatchNames)
+            list(APPEND isolineSpectreDispatches "${name}-debug")
+        endif()
+    endforeach()
     # The target's objdump where the toolchain names one (CMAKE_OBJDUMP: a cross build's
     # s390x-linux-gnu-objdump), so that the checker reads a cross build's objects, then skips an ISA it has
     # no rule for (SKIP_RETURN_CODE below) rather than failing to read them.
@@ -762,11 +777,26 @@ if(Python3_Interpreter_FOUND)
        AND NOT ISOLINE_COVERAGE)
         add_test(NAME interpreter-spectre-select
                  COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-spectre-select.py"
-                         --objdump "${ISOLINE_OBJDUMP}" --dispatches "${isolineDispatchNames}"
+                         --objdump "${ISOLINE_OBJDUMP}" --dispatches "${isolineSpectreDispatches}"
                          --object "$<TARGET_OBJECTS:isoline_core>")
         # Objects a disassembler reads but the checker has no ISA for (s390x) are a visible skip, not a pass
         # and not a failure: the script's SKIP_STATUS.
         set_tests_properties(interpreter-spectre-select PROPERTIES LABELS "lint;interpreter" SKIP_RETURN_CODE 77)
+        # Not in a MinSizeRel build: a compiler that optimizes for size need not align a loop, so the dispatch may cross a
+        # line there.
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+            # An object of another ISA is a visible skip, as above, and so is a Clang without the option that keeps the
+            # cases' ends apart (src/isoline/interpreter/CMakeLists.txt probes it).
+            set(isolineDispatchLayoutSkip)
+            if(NOT ISOLINE_CLANG_KEEPS_CASE_ENDS)
+                set(isolineDispatchLayoutSkip --skip "this Clang has no -mllvm -enable-tail-merge")
+            endif()
+            add_test(NAME interpreter-dispatch-layout
+                     COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-dispatch-layout.py"
+                             --objdump "${ISOLINE_OBJDUMP}" --object "$<TARGET_OBJECTS:isoline_core>"
+                             ${isolineDispatchLayoutSkip})
+            set_tests_properties(interpreter-dispatch-layout PROPERTIES LABELS "lint;interpreter" SKIP_RETURN_CODE 77)
+        endif()
     endif()
     # README.md's badges block is the one scripts/badges.py generates, every static badge's evidence still
     # matches, and the endpoint JSON CI publishes is valid, unknown on a missing or failed input.
@@ -793,9 +823,15 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check-site-pages-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-site-pages_test.py")
     # The generated blocks of the documentation stay on their pages (scripts/generated-blocks.txt).
+    # A cross build's generator programs run under its emulator (wine, qemu): one argument, split as a shell would.
+    set(isolineBlocksEmulator "")
+    if(CMAKE_CROSSCOMPILING_EMULATOR)
+        string(REPLACE ";" "' '" isolineBlocksEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
+        set(isolineBlocksEmulator --emulator "'${isolineBlocksEmulator}'")
+    endif()
     add_test(NAME generated-blocks-current
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-generated-blocks.py"
-                     --bin-dir "${PROJECT_BINARY_DIR}")
+                     --bin-dir "${PROJECT_BINARY_DIR}" ${isolineBlocksEmulator})
     add_test(NAME check-generated-blocks-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-generated-blocks_test.py")
     # A generated block that quotes a CMake file's message (scripts/quote-cmake-message.py).
@@ -1637,6 +1673,7 @@ set(isolineContractRows
     "Contract.SlotCodec.loadFromItsWidth|slots\\.size\\(\\) == width"
     "Contract.ValueWords.decodeRefusesATypedNull|isStoredForm\\(reference\\)"
     "Contract.Code.everyContainerUsesTheArena|allocateFrom\\(_arena\\.get\\(\\), _bodies\\)"
+    "Contract.Code.productionCodeHasNoDebugStop|operation != OperationId::DebugStop \\|\\| debugCode == runtime::DebugCode::Emitted"
     "Contract.CountingArena.releaseOnlyWhatIsReserved|bytes <= _reserved"
     "Contract.Translator.constructOutrunsItsReservation|covers\\(pools\\)"
     "Contract.HostCall.onlyHostFunctions|function\\.host != nullptr"
@@ -1696,6 +1733,8 @@ set(isolineContractRows
     "Contract.Observer.arraySet|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.arrayReadBytes|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.arrayWriteBytes|_frameAdmission\\.observation == PollObservation::Idle"
+    "Contract.Store.stepBudgetScopeNeedsARunningBudget|store\\.isStepBudgetRunning\\(\\)"
+    "Contract.Store.stepBudgetScopeNeedsASettledBudget|store\\.budgetState\\(\\) == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsStorePolls|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsChargingFrames|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Store.lentBudgetForbidsReleasingFrames|_frameAdmission\\.budget == BudgetState::Settled"
@@ -1737,10 +1776,15 @@ set(isolineContractRows
     "Contract.Heap.gapFirstInToSpace|_phase == HeapPhase::Collecting && _used == 0 && bytes % ObjectAlignment == 0"
     "Contract.Listing.wholeOperations|row\\.words <= code\\.size\\(\\)"
     "Contract.Interpreter.dispatchMustBeAvailable|isAvailable\\(dispatch\\)"
+    "Contract.Interpreter.debugCodeNeedsItsInterpreter|lowered\\.kind\\(\\) == kind"
+    "Contract.Interpreter.productionCodeNeedsItsInterpreter|lowered\\.kind\\(\\) == kind"
     # Engine's constructor checks each engine's own precondition through its row (EngineRow::admits).
     "Contract.Engine.interpreterDispatchMustBeAvailable|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
+    "Contract.Engine.debugCodeNeedsTheInterpreter|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
     "Contract.Engine.deterministicCompiledNeedsAFittingGrant|engines::rowOf\\(_config\\.engine\\)->admits\\(_config\\)"
     "Contract.Store.constructorRefusesAStackFit|options\\.stackFit == StackFit::AsGiven"
+    "Contract.Store.debuggerServesOneLiveStore|debugger\\.has_value\\(\\)"
+    "Contract.Debugger.outlivesItsStore|_hook->attachment\\(\\) == Attachment::Free"
     "Contract.Store.constructorNeedsAnExecutor|executor\\.has_value\\(\\)"
     "Contract.Engine.knownEngine|engines::rowOf\\(_config\\.engine\\) != nullptr"
     "Contract.Engine.executionEngineNameOfAnEngine|row != nullptr"

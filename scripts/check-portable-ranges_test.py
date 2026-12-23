@@ -133,6 +133,23 @@ class PointerFromFind(unittest.TestCase):
         self.assertEqual(pointersIn('puts("auto const* row = std::ranges::find(rows, key);");'), [])
 
 
+def typesIn(text):
+    return [finding[2] for finding in check.typeFindingsIn(text, pathlib.Path("fixture.cpp"))]
+
+
+class MissingTypes(unittest.TestCase):
+    def test_theTwoThatBrokeMacOS(self):
+        # #457's DispatchRows_test.cpp and P17a's c/Cache_test.cpp.
+        self.assertEqual(typesIn("auto threads = std::vector<std::jthread> {};"), ["jthread"])
+        self.assertEqual(typesIn("auto watcher = std::jthread { [&] { run(); } };"), ["jthread"])
+
+    def test_commentsAndOtherNamesAreNoFinding(self):
+        self.assertEqual(typesIn("// Apple's libc++ has no std::jthread."), [])
+        self.assertEqual(typesIn("auto t = std::thread { f };  // not a std::jthread"), [])
+        self.assertEqual(typesIn("auto t = isoline::testing::JoiningThread { f };"), [])
+        self.assertEqual(typesIn("auto t = std::jthreads;"), [])
+
+
 class Tree(unittest.TestCase):
     def test_mainReportsAndFailsOnAFixtureTree(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -151,6 +168,8 @@ class Tree(unittest.TestCase):
             self.assertEqual(check.main(["--root", str(root)]), 1)
             (root / "examples" / "row.cpp").write_text("auto const row = std::ranges::find(rows, key);\n")
             self.assertEqual(check.main(["--root", str(root)]), 0)
+            (root / "src" / "function.inc").write_text("auto r = v | std::views::chunk(2);\n")
+            self.assertEqual(check.main(["--root", str(root)]), 1)
 
     def test_theRepositoryIsClean(self):
         # The tree this script lives in: master holds none of the missing adaptors and no find result bound to a

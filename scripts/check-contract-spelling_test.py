@@ -20,6 +20,7 @@ CASES = pathlib.Path(__file__).resolve().parent / "testdata" / "contract-spellin
 # Every case the fixtures must hold: a case dropped from testdata fails here rather than passing unseen.
 EXPECTED_CASES = {
     "comments-are-not-code", "contract-in-c-api", "contract-in-header", "contract-in-lambda",
+    "contracts-in-an-included-fragment",
     "contracts-outside-lambdas-pass", "declaration-contract-inline", "declaration-contract-unproven",
     "declaration-contracts-pass",
     "loop-post-is-not-a-contract",

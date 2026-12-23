@@ -112,8 +112,8 @@ namespace detail
         auto const sameRun = [](std::string const& at, LocalRun const& x, LocalRun const& y) {
             return (x.count == y.count && x.type == y.type) || differs(at);
         };
-        // Branch site offsets count bytes, which differ between encodings; which instructions are
-        // branch sites does not.
+        // Branch site offsets count bytes, which differ between encodings, as bodyOffset and
+        // instructionOffsets do; which instructions are branch sites does not.
         auto const sameSite = [](std::string const& at, BranchSite const& x, BranchSite const& y) {
             return x.instruction == y.instruction || differs(at);
         };
@@ -181,6 +181,7 @@ namespace detail
                                       elements,
                                       dataCount,
                                       code,
+                                      codeSectionOffset,
                                       dataSegments,
                                       customs,
                                       v128Literals,
@@ -191,6 +192,7 @@ namespace detail
                                       localCount,
                                       body,
                                       bodyOffset,
+                                      instructionOffsets,
                                       brTableLabels,
                                       selectTypes,
                                       catchClauses,

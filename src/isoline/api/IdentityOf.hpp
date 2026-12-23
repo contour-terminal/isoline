@@ -15,6 +15,7 @@
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/interpreter/DispatchKind.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 
 namespace isoline::api
@@ -41,6 +42,8 @@ struct IdentityInputs
     compiler::SpeculationBarrier speculationBarrier = compiler::SpeculationBarrier::None;
     /// How the compiled engine's calls through a dispatch row enter the row's context.
     compiler::RowContextEntry rowContextEntry = compiler::RowContextEntry::SameInstanceKept;
+    /// Whether the interpreter lowers debug code.
+    runtime::DebugCode debugCode = runtime::DebugCode::Omitted;
 };
 
 /// The canonical target of the interpreted engines, whose code depends on no target: every interpreting
@@ -70,9 +73,9 @@ inline constexpr compiler::machine::TargetDescription InterpretedTarget {};
 /// The identity of an engine of @p inputs: the only function that builds one, which EngineConfig::identity()
 /// calls too. Each input the engine's code does not depend on (engines::EngineUseTable) takes
 /// EngineIdentity's default: an interpreting engine has InterpretedTarget, no layout, the default guard and
-/// caps; only the interpreter keeps its dispatch. A compiled engine's features are narrowed to what its
-/// compiler compiles (compiledPart()), as chooseEngine() narrows the engine's own: an embedder that names
-/// the proposals it asked for computes the identity of the engine those proposals configure.
+/// caps; only the interpreter keeps its dispatch and its DebugCode. A compiled engine's features are narrowed
+/// to what its compiler compiles (compiledPart()), as chooseEngine() narrows the engine's own: an embedder
+/// that names the proposals it asked for computes the identity of the engine those proposals configure.
 /// @param inputs The engine's settings.
 /// @return Its identity.
 [[nodiscard]] EngineIdentity identityOf(IdentityInputs const& inputs) noexcept;

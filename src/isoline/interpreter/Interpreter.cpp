@@ -17,6 +17,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -30,6 +31,8 @@
 #include <isoline/interpreter/SlotCodec.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
+#include <isoline/runtime/DebugCode.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -59,15 +62,42 @@ namespace
     using Runner = Exit (*)(State const&) noexcept;
     inline constexpr auto Runners = std::to_array<Runner>({ &runSwitch, &runThreaded, &runTailCall });
 
-    static_assert(Runners.size() == std::to_underlying(LastDispatch) + 1, "a runner per Dispatch");
+    /// Runs debug code from @p state with @p code, telling the store's debugger of the invocation, where the
+    /// store has one (Invocation::runDebugged()).
+    [[nodiscard]] Exit runDebugCode(State const& state, Runner code) noexcept;
 
-    /// The code of @p instance, which must be interpreter code lowered for @p dispatch (checked).
+    /// runDebugCode() with @p Code, as a Runner: an invocation calls its runner the same way for production
+    /// and for debug code, and tests for neither.
+    template <Runner Code>
+    [[nodiscard]] Exit runDebugCodeWith(State const& state) noexcept
+    {
+        return runDebugCode(state, Code);
+    }
+
+    /// What runs debug code of each dispatch: Runners' twins, but TailCall's, whose handlers run both.
+    inline constexpr auto DebugRunners = std::to_array<Runner>({ &runDebugCodeWith<&runSwitchDebug>,
+                                                                 &runDebugCodeWith<&runThreadedDebug>,
+                                                                 &runDebugCodeWith<&runTailCall> });
+
+    static_assert(Runners.size() == std::to_underlying(LastDispatch) + 1, "a runner per Dispatch");
+    static_assert(DebugRunners.size() == Runners.size(), "a debug runner per Dispatch");
+
+    /// What runs code of @p dispatch, which must be available (checked), and of @p debugCode.
+    [[nodiscard]] Runner runnerOf(Dispatch dispatch, runtime::DebugCode debugCode)
+    {
+        Require(isAvailable(dispatch));
+        auto const& runners = debugCode == runtime::DebugCode::Emitted ? DebugRunners : Runners;
+        return runners[std::to_underlying(dispatch)];
+    }
+
+    /// The code of @p instance, which must be interpreter code of @p kind (checked): lowered for the
+    /// interpreter's dispatch, and production or debug code as its runner runs.
     [[nodiscard]] ISOLINE_INTERPRETER_BODY LoweredModule const& loweredModuleOf(
-        ModuleInstance const& instance, Dispatch dispatch)
+        ModuleInstance const& instance, CodeKind kind)
     {
         Require(instance.code != nullptr && instance.code->engine() == runtime::ExecutionEngine::Interpreter);
         auto const& lowered = static_cast<LoweredModule const&>(*instance.code);
-        Require(lowered.dispatch() == dispatch);
+        Require(lowered.kind() == kind);
         return lowered;
     }
 
@@ -320,6 +350,18 @@ namespace
         Site,    ///< At the site at the offset: a throw allocating its exception, or a host function's call.
         CallBefore, ///< At the call whose operation ends at the offset: where a host function's tail call
                     ///< left it.
+        Trapped,    ///< At the debug stop come past last (Context::lastStop), whose instruction trapped and
+                    ///< may have used its operands: they are no roots. The offset is unused.
+        CalleeGone, ///< At the call at the offset, whose callee's frame ended ahead of the trap that ends the
+                    ///< invocation: the operands below the call's arguments are as they were. Noted for a
+                    ///< debugger alone (Invocation::standAt()).
+    };
+
+    /// What a trap leaves of the operands of the frame it leaves newest.
+    enum class OperandsLeft : uint8_t
+    {
+        Unknown, ///< What the instruction that trapped, or a catch clause taken, made of them.
+        Intact,  ///< Those below its call's arguments: the trap arose as its callee's frame was gone.
     };
 
     /// Where the newest frame stood when its invocation last went away from its code, and its code offset.
@@ -565,10 +607,76 @@ class Invocation final: public garbagecollection::IRootSource
                              .memory0Size = 0,
                              .stepsLeft = _stepsLeft };
         loadMemory0(state);
-        if (Runners[std::to_underlying(_interpreter->_dispatch)](state) == Exit::Trapped)
+        if (_interpreter->_runner(state) == Exit::Trapped)
             return std::unexpected { *_context.abrupt };
         loadValues(type.results, _context.results, results);
         return {};
+    }
+
+    /// Runs debug code from @p state with @p code: what the interpreter's runner does for run(), told to the
+    /// store's debugger (runtime::IDebugHook), where it has one, as the invocation begins and ends, which may
+    /// end it with Trap{Interrupted} whatever its code did.
+    [[nodiscard]] Exit runDebugged(State const& state, Runner code) noexcept
+    {
+        auto* const hook = _context.store.debugHook();
+        if (hook == nullptr)
+            return code(state);
+        auto view = DebuggedInvocation { *this };
+        _context.debugged = &view;
+        hook->entered(view);
+        auto const exit = code(state);
+        if (exit == Exit::Trapped)
+            if (auto const* const trap = std::get_if<Trap>(&*_context.abrupt))
+                reportTrap(*hook, *trap);
+        if (hook->left(view) == runtime::DebugVerdict::Continue)
+            return exit;
+        // Its code committed the countdown on every way out. Results stay unread, and an exception it ended
+        // with is referred to by nothing any more: a later sweep takes it.
+        _context.abrupt = Abrupt { Trap { TrapCode::Interrupted } };
+        return Exit::Trapped;
+    }
+
+    /// Tells the store's debugger @p hook of @p trap, which ended the invocation's code, while the frames it
+    /// left behind stand. The code committed the countdown on its way out.
+    void reportTrap(runtime::IDebugHook& hook, Trap const& trap) noexcept
+    {
+        auto& store = _context.store;
+        // Said anew, unless the trap's way out just did (standAt()): a site noted before, such as a host
+        // function's tail call's, is of an instruction the frame is past.
+        if (_newestSite.at != NewestFrameAt::CalleeGone)
+            _newestSite = NewestFrameSite { .at = NewestFrameAt::Trapped };
+        {
+            auto const scope = runtime::HostCallScope { store, runtime::HostOrigin::Embedder };
+            hook.onTrap(*_context.debugged, trap);
+        }
+        // As after a stop (stopFrom()). Where it pauses again, the invocation ends no less, and by its own
+        // trap.
+        std::ignore = store.completePausedCollection(garbagecollection::PollMode::Polls);
+    }
+
+    /// Hands the debug stop at the pc to the store's debugger (debugStop()).
+    [[nodiscard]] Flow stopFrom(State& state) noexcept
+    {
+        auto& store = _context.store;
+        _newestSite = NewestFrameSite { .at = NewestFrameAt::Site,
+                                        .offset = static_cast<std::size_t>(state.pc - _context.code) };
+        _context.gate.commit(state.stepsLeft);
+        auto const verdict = [&] {
+            auto const scope = runtime::HostCallScope { store, runtime::HostOrigin::Embedder };
+            return store.debugHook()->onStop(*_context.debugged, _interpreter->_depth);
+        }();
+        // An interrupt may have paused a collection during the stop: completed before the guest reads the
+        // heap again, since it goes on without a poll. For either verdict, as at a host function's return
+        // (runtime::callHostFunction()), whose call ends too.
+        auto const completed = store.completePausedCollection(garbagecollection::PollMode::Polls);
+        state.stepsLeft = _context.gate.reload();
+        reloadHeap(_context);
+        refreshMemory0(state);
+        if (!completed)
+            return leaveTrapped(_context, state.stepsLeft, completed.error());
+        if (verdict == runtime::DebugVerdict::Terminate)
+            return leaveTrapped(_context, state.stepsLeft, Trap { TrapCode::Interrupted });
+        return Flow::Continue;
     }
 
     /// Visits the values the frames hold where a collection reads them: at a throw allocating its exception
@@ -646,7 +754,8 @@ class Invocation final: public garbagecollection::IRootSource
         reloadHeap(_context);
         if (!exception)
             return leaveTrapped(_context, state.stepsLeft, exception.error());
-        return unwind(state, *exception, siteAt(*_storage->frames.back().function, offset));
+        return unwind(
+            state, *exception, siteAt(*_storage->frames.back().function, offset), _storage->frames.size());
     }
 
     /// Runs throw_ref from the current frame (throwReference()).
@@ -658,7 +767,10 @@ class Invocation final: public garbagecollection::IRootSource
         // Validation typed it an exnref, and every exnref from a host is checked.
         ISOLINE_INVARIANT(reference.kind == runtime::RefKind::Exn);
         auto const offset = static_cast<std::size_t>(state.pc - _context.code);
-        return unwind(state, reference.address, siteAt(*_storage->frames.back().function, offset));
+        return unwind(state,
+                      reference.address,
+                      siteAt(*_storage->frames.back().function, offset),
+                      _storage->frames.size());
     }
 
     /// Calls what @p site names from the current frame (callFunction()). A call of a function of the frame's
@@ -744,7 +856,8 @@ class Invocation final: public garbagecollection::IRootSource
             if (auto const* thrown = std::get_if<runtime::Thrown>(&called.error()))
                 return unwind(state,
                               thrown->exception,
-                              siteAt(*caller.function, static_cast<std::size_t>(state.pc - _context.code)));
+                              siteAt(*caller.function, static_cast<std::size_t>(state.pc - _context.code)),
+                              _storage->frames.size());
             return leaveAbruptly(_context, state.stepsLeft, called.error());
         }
         // The host may have grown a memory, directly or through a guest it invoked.
@@ -818,6 +931,169 @@ class Invocation final: public garbagecollection::IRootSource
     }
 
   private:
+    /// The invocation as a debugger sees it: an object apart, so that an invocation of production code pays
+    /// for none of it.
+    class DebuggedInvocation final: public runtime::IDebuggedInvocation
+    {
+      public:
+        /// @param invocation The invocation; must outlive this.
+        explicit DebuggedInvocation(Invocation const& invocation) noexcept: _invocation { invocation } {}
+
+        [[nodiscard]] uint32_t frameCount() const noexcept override
+        {
+            // At most StoreLimits::maxCallDepth, a uint32_t.
+            return static_cast<uint32_t>(_invocation._storage->frames.size());
+        }
+
+        [[nodiscard]] runtime::DebugPosition position(uint32_t frame) const override
+        {
+            auto const index = indexOf(frame);
+            auto& frames = _invocation._storage->frames;
+            auto const& record = frames.at(index);
+            auto const* const stop =
+                frame == 0 ? newestStop(record) : stopBeforeCall(record, frames.at(index + 1).returnPc);
+            // The stop's one immediate, after its header word: it has no slots.
+            static_assert(operationRow(OperationId::DebugStop).slots == 0);
+            return { .instance = record.instanceAddress,
+                     .codeIndex = record.function->codeIndex,
+                     .instruction = firstIndexOf(stop[1]) };
+        }
+
+        [[nodiscard]] std::optional<runtime::TagAddr> thrownTag() const override
+        {
+            auto const& frame = _invocation._storage->frames.back();
+            auto const& instruction = sourceOf(frame).body[position(0).instruction];
+            if (instruction.opcode == binary::Opcode::Throw)
+                return frame.instance->tags[instruction.a];
+            if (instruction.opcode != binary::Opcode::ThrowRef)
+                return std::nullopt;
+            // The operation follows its stop at once, as the stop left the reference in a slot of its own
+            // (SiteRecord::operands), and names that slot in the low half of the word after its header.
+            auto const* const operation = newestStop(frame) + operationRow(OperationId::DebugStop).words;
+            auto const slots = std::span<Slot const, 2> { frame.fp + firstIndexOf(operation[1]), 2 };
+            if (isNullReference(slots[0]))
+                return std::nullopt;
+            return _invocation._context.store.exception(loadReference(slots).address).tag;
+        }
+
+        void readLocals(uint32_t frame, std::vector<Value>& into) const override
+        {
+            auto const& record = _invocation._storage->frames.at(indexOf(frame));
+            auto const& source = sourceOf(record);
+            into.clear();
+            auto const* slots =
+                appendValues(record.instance->module->funcType(source.typeIndex).params, record.fp, into);
+            for (auto const& run: source.locals)
+                for ([[maybe_unused]] auto const local: std::views::iota(uint32_t { 0 }, run.count))
+                    slots = appendValues(std::span { &run.type, 1 }, slots, into);
+        }
+
+        [[nodiscard]] bool hasOperands(uint32_t frame) const override
+        {
+            // Whether the frame is one is checked for either answer.
+            return indexOf(frame) + 1 != _invocation._storage->frames.size()
+                   || _invocation._newestSite.at != NewestFrameAt::Trapped;
+        }
+
+        void readOperands(uint32_t frame, std::vector<Value>& into) const override
+        {
+            Require(hasOperands(frame));
+            auto const index = indexOf(frame);
+            auto const& record = _invocation._storage->frames.at(index);
+            auto const& function = *record.function;
+            // The tree names the top first.
+            auto nodes = std::vector<OperandNode const*> {};
+            auto node = _invocation.siteOf(index).operands;
+            while (node != NoNode)
+            {
+                nodes.push_back(&function.operands[node]);
+                node = nodes.back()->parent;
+            }
+            into.clear();
+            for (auto const* const operand: nodes | std::views::reverse)
+                appendOperands(record, *operand, into);
+        }
+
+        void writeLocal(uint32_t frame, uint32_t local, Value const& value) override
+        {
+            storeValue(value, slotsOfLocal(_invocation._storage->frames.at(indexOf(frame)), local));
+        }
+
+      private:
+        /// The place of frame @p frame, which must be one (checked), from the oldest.
+        [[nodiscard]] std::size_t indexOf(uint32_t frame) const
+        {
+            Require(frame < frameCount());
+            return _invocation._storage->frames.size() - 1 - frame;
+        }
+
+        /// The slots of the local @p local of @p frame, which its function must have (checked).
+        [[nodiscard]] static std::span<Slot> slotsOfLocal(Frame const& frame, uint32_t local)
+        {
+            auto const widthOf = [](binary::ValueType const& type) {
+                return std::size_t { slotWidth(slotClassOf(type)) };
+            };
+            auto const& source = sourceOf(frame);
+            auto const params = std::span { frame.instance->module->funcType(source.typeIndex).params };
+            Require(local < params.size() + source.localCount);
+            auto* first = frame.fp;
+            for (auto const& type: params.first(std::min(params.size(), std::size_t { local })))
+                first += widthOf(type);
+            if (local < params.size())
+                return { first, widthOf(params[local]) };
+            auto const declared = local - static_cast<uint32_t>(params.size());
+            auto before = declared;
+            for (auto const& run: source.locals)
+            {
+                auto const passed = std::min(before, run.count);
+                first += passed * widthOf(run.type);
+                before -= passed;
+            }
+            return { first, widthOf(binary::localType(source, declared).value()) };
+        }
+
+        /// Appends the values of the operand stack entry @p node of @p frame, which debug code keeps in slots
+        /// of its own (SiteRecord::operands), to @p into, the lowest first.
+        static void appendOperands(Frame const& frame, OperandNode const& node, std::vector<Value>& into)
+        {
+            Require(node.kind != OperandNodeKind::Local && node.kind != OperandNodeKind::Constant);
+            auto const* const slots = frame.fp + node.source;
+            if (node.kind == OperandNodeKind::Slot)
+            {
+                auto const type =
+                    binary::ValueType { .kind = static_cast<binary::ValueKind>(node.typeOrSignature) };
+                appendValues(std::span { &type, 1 }, slots, into);
+                return;
+            }
+            auto const& signature = frame.instance->module->funcType(node.typeOrSignature);
+            auto const& types = node.kind == OperandNodeKind::Results ? signature.results : signature.params;
+            appendValues(std::span { types }.first(node.count), slots, into);
+        }
+
+        /// The debug stop the newest frame, @p frame, stands at: the last one the invocation came past, but
+        /// where a host function's tail call left the frame (tailCall()), as that stop is then the function's
+        /// that is gone. Read while the invocation is stopped, in a host function or trapped, each of which
+        /// says where the frame is as it begins (_newestSite), so an earlier tail call's is never read here.
+        [[nodiscard]] Word const* newestStop(Frame const& frame) const
+        {
+            auto const& site = _invocation._newestSite;
+            return site.at == NewestFrameAt::CallBefore
+                       ? stopBeforeCall(frame, frame.function->code.data() + site.offset)
+                       : _invocation._context.lastStop;
+        }
+
+        /// The debug stop before the call @p frame is in, whose callee returns to @p returnPc: the last site
+        /// before the call's own, as a stop comes before every instruction and is a site.
+        [[nodiscard]] static Word const* stopBeforeCall(Frame const& frame, Word const* returnPc)
+        {
+            auto const* const code = frame.function->code.data();
+            auto const& call = siteBefore(*frame.function, static_cast<std::size_t>(returnPc - code));
+            return code + siteBefore(*frame.function, call.codeOffset).codeOffset;
+        }
+
+        Invocation const& _invocation;
+    };
+
     /// The callee of a function address: a host function, or a module function and its code. Out of line
     /// where a call resolves it (an import, a table element, a reference), whose paths the Spectre check
     /// traces within its budget; inline at the entry (entryCalleeAt()).
@@ -830,7 +1106,7 @@ class Invocation final: public garbagecollection::IRootSource
         if (function.isHost())
             return Callee { .host = &function };
         auto const& instance = _context.store.moduleInstance(function.moduleInstance);
-        auto const bodies = loweredModuleOf(instance, _interpreter->_dispatch).bodies(_bodySet);
+        auto const bodies = loweredModuleOf(instance, _interpreter->_codeKind).bodies(_bodySet);
         return Callee { .instance = &instance,
                         .instanceAddress = function.moduleInstance,
                         .bodies = bodies.data(),
@@ -1103,47 +1379,63 @@ class Invocation final: public garbagecollection::IRootSource
             loadMemory0(state);
     }
 
+    /// tailCall() of the host function @p host, which runs once the current frame ended, and whose results
+    /// are the frame's. A function of its own, and called before tailCall() does anything: what it keeps
+    /// across the host's call would else cost a register, or a spill, in every tail call of a module's
+    /// function, which loops are made of.
+    /// @param state The registers.
+    /// @param host The callee.
+    /// @param arguments The arguments, in the current frame's slots.
+    /// @return Flow::Continue in the frame's caller, or how execution stops.
+    [[nodiscard]] ISOLINE_INTERPRETER_APART Flow tailCallHost(State& state,
+                                                              FunctionInstance const& host,
+                                                              Slot* arguments) noexcept
+    {
+        auto const ending = _storage->frames.back();
+        leaveFrame();
+        if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
+            return leaveAtCall(state, ending.returnPc, Abrupt { polled.error() });
+        // A host callee is called by the instance whose frame it replaces; a sweep meanwhile reads the
+        // frame left newest at the call the ending frame was to return after.
+        if (!_storage->frames.empty())
+            _newestSite =
+                NewestFrameSite { .at = NewestFrameAt::CallBefore,
+                                  .offset = static_cast<std::size_t>(
+                                      ending.returnPc - _storage->frames.back().function->code.data()) };
+        if (auto const called =
+                callHost(state.stepsLeft, host, ending.instanceAddress, arguments, ending.results);
+            !called)
+        {
+            // The tail-calling frame is gone: an exception the host threw goes on in its caller, from the
+            // call it went on after, or ends the invocation where there is none.
+            auto const* thrown = std::get_if<runtime::Thrown>(&called.error());
+            if (thrown == nullptr || _storage->frames.empty())
+                return leaveAtCall(state, ending.returnPc, called.error());
+            auto const& caller = *_storage->frames.back().function;
+            return unwind(state,
+                          thrown->exception,
+                          siteBefore(caller, static_cast<std::size_t>(ending.returnPc - caller.code.data())),
+                          _storage->frames.size() + 1);
+        }
+        if (_storage->frames.empty())
+            return leaveReturning(_context, state.stepsLeft, ending.results);
+        // The host may have grown a memory, directly or through a guest it invoked.
+        refreshMemory0(state);
+        return resumeCaller(state, ending.returnPc, ending.instance);
+    }
+
     /// Tail-calls @p callee, whose arguments are at @p arguments: the current frame ends first, its charge
     /// given back, and the callee enters in its place. A Wasm callee's frame replaces it, at its first slot,
     /// so neither the depth nor the slots grow; a host callee runs, and its results are the frame's.
     [[nodiscard]] Flow tailCall(State& state, Callee callee, Slot* arguments) noexcept
     {
         auto const ending = _storage->frames.back();
-        if (callee.host == nullptr)
-            moveSlots(ending.fp, arguments, callee.function->paramSlots);
+        if (callee.host != nullptr)
+            return tailCallHost(state, *callee.host, arguments);
+        moveSlots(ending.fp, arguments, callee.function->paramSlots);
         leaveFrame();
         if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
-            return leaveTrapped(_context, state.stepsLeft, polled.error());
-        if (callee.host != nullptr)
-        {
-            // A host callee is called by the instance whose frame it replaces; a sweep meanwhile reads the
-            // frame left newest at the call the ending frame was to return after.
-            if (!_storage->frames.empty())
-                _newestSite =
-                    NewestFrameSite { .at = NewestFrameAt::CallBefore,
-                                      .offset = static_cast<std::size_t>(
-                                          ending.returnPc - _storage->frames.back().function->code.data()) };
-            if (auto const called = callHost(
-                    state.stepsLeft, *callee.host, ending.instanceAddress, arguments, ending.results);
-                !called)
-            {
-                // The tail-calling frame is gone: an exception the host threw goes on in its caller, from the
-                // call it went on after, or ends the invocation where there is none.
-                auto const* thrown = std::get_if<runtime::Thrown>(&called.error());
-                if (thrown == nullptr || _storage->frames.empty())
-                    return leaveAbruptly(_context, state.stepsLeft, called.error());
-                auto const& caller = *_storage->frames.back().function;
-                return unwind(
-                    state,
-                    thrown->exception,
-                    siteBefore(caller, static_cast<std::size_t>(ending.returnPc - caller.code.data())));
-            }
-            if (_storage->frames.empty())
-                return leaveReturning(_context, state.stepsLeft, ending.results);
-            // The host may have grown a memory, directly or through a guest it invoked.
-            refreshMemory0(state);
-            return resumeCaller(state, ending.returnPc, ending.instance);
-        }
+            return leaveAtCall(state, ending.returnPc, Abrupt { polled.error() });
         // Where no other frame is left in the ending frame's chunk, the callee takes that chunk, replacing it
         // where it is too small: a chain of ever larger tail-called frames holds one chunk, not one each.
         auto const alone = _storage->frames.empty() || _storage->frames.back().chunk != ending.chunk;
@@ -1155,7 +1447,7 @@ class Invocation final: public garbagecollection::IRootSource
         auto const entered =
             enterFrame(callee, ending.fp, ending.chunk, target, ending.returnPc, resultsAt, ending.results);
         if (!entered)
-            return leaveTrapped(_context, state.stepsLeft, entered.error());
+            return leaveAtCall(state, ending.returnPc, Abrupt { entered.error() });
         state.pc = callee.function->code.data();
         state.fp = *entered;
         switchMemory0(state, ending.instance);
@@ -1189,6 +1481,49 @@ class Invocation final: public garbagecollection::IRootSource
         return {};
     }
 
+    /// Leaves with @p abrupt where the frame it arose in is gone: the newest left stands at the call that
+    /// frame was to return after, to @p returnPc, which debug code notes for its debugger (standAt()).
+    [[nodiscard]] ISOLINE_INTERPRETER_COLD Flow leaveAtCall(State const& state,
+                                                            Word const* returnPc,
+                                                            Abrupt const& abrupt) noexcept
+    {
+        if (!_storage->frames.empty())
+        {
+            auto const& caller = *_storage->frames.back().function;
+            standAt(siteBefore(caller, static_cast<std::size_t>(returnPc - caller.code.data())),
+                    OperandsLeft::Intact);
+        }
+        return leaveAbruptly(_context, state.stepsLeft, abrupt);
+    }
+
+    /// leaveTrapped() by @p trap, which arose with the newest frame at the call or throw @p site, and left
+    /// @p operands of its operands (standAt()).
+    [[nodiscard]] ISOLINE_INTERPRETER_COLD Flow leaveTrappedAt(State const& state,
+                                                               SiteRecord const& site,
+                                                               OperandsLeft operands,
+                                                               Trap trap) noexcept
+    {
+        standAt(site, operands);
+        return leaveTrapped(_context, state.stepsLeft, trap);
+    }
+
+    /// Notes that the newest frame stands at its call or throw @p site, where the debug stop the invocation
+    /// came past last (Context::lastStop) is of a frame that is gone: as if it had come past that call's stop
+    /// last. Its operands below the call's arguments, where @p operands left them, are the debugger's to
+    /// read, and so roots. Nothing in an invocation without a debugger, whose code may have no stops.
+    void standAt(SiteRecord const& site, OperandsLeft operands) noexcept
+    {
+        if (_context.debugged == nullptr)
+            return;
+        auto const& function = *_storage->frames.back().function;
+        // A stop comes before every instruction, and is a site.
+        _context.lastStop = function.code.data() + siteBefore(function, site.codeOffset).codeOffset;
+        // reportTrap() comes next, and notes the frame as Trapped otherwise.
+        _newestSite = operands == OperandsLeft::Intact
+                          ? NewestFrameSite { .at = NewestFrameAt::CalleeGone, .offset = site.codeOffset }
+                          : NewestFrameSite { .at = NewestFrameAt::Trapped };
+    }
+
     // --- Exceptions ---
 
     /// Unwinds @p exception from @p site of the current frame, frame by frame, as the reference interpreter
@@ -1198,9 +1533,14 @@ class Invocation final: public garbagecollection::IRootSource
     /// item, the count starting at this throw, and a poll at runtime::PollSite::Unwind comes at every
     /// runtime::UnwindPollItems of them, in their order: runtime::UnwindItems, the count the compiled
     /// unwinder shares.
+    /// @param throwing How many frames stood as the instruction that throws began: more than now where it was
+    ///        a tail call.
     /// @return The registers where the catching clause goes on; or how execution stops: a poll's trap, or the
     ///         exception, uncaught by every frame of the invocation (runtime::Thrown).
-    [[nodiscard]] Flow unwind(State& state, ExnAddr exception, SiteRecord const& site) noexcept
+    [[nodiscard]] Flow unwind(State& state,
+                              ExnAddr exception,
+                              SiteRecord const& site,
+                              std::size_t throwing) noexcept
     {
         auto const tag = _context.store.exception(exception).tag;
         // The instance whose memory 0 the registers hold, which the catching frame's replaces.
@@ -1208,6 +1548,11 @@ class Invocation final: public garbagecollection::IRootSource
         auto items = runtime::UnwindItems { _context.gate };
         auto const pass = [&](uint64_t count) noexcept {
             return items.pass(count, state.stepsLeft);
+        };
+        // What a poll's trap leaves of the newest frame's operands: those of the throwing instruction's own
+        // frame are the instruction's.
+        auto const operandsLeft = [&]() noexcept {
+            return _storage->frames.size() < throwing ? OperandsLeft::Intact : OperandsLeft::Unknown;
         };
         auto const* current = &site;
         while (true)
@@ -1221,37 +1566,40 @@ class Invocation final: public garbagecollection::IRootSource
                 auto const& record = function.handlers[handler];
                 // The labels out to the try_table's, its own included.
                 if (auto const passing = pass(depth - record.labelDepth + 1); !passing)
-                    return leaveTrapped(_context, state.stepsLeft, passing.error());
+                    return leaveTrappedAt(state, *current, operandsLeft(), passing.error());
                 auto const clauses =
                     std::span { function.catches }.subspan(record.clausesBegin, record.clausesCount);
                 for (auto const& clause: clauses)
                 {
                     if (auto const passing = pass(1); !passing)
-                        return leaveTrapped(_context, state.stepsLeft, passing.error());
+                        return leaveTrappedAt(state, *current, operandsLeft(), passing.error());
                     if (!binary::catchesByTag(clause.kind) || frame.instance->tags[clause.tag] == tag)
-                        return takeCatch(state, clause, exception, from);
+                        return takeCatch(state, clause, *current, exception, from);
                 }
                 depth = record.labelDepth - 1;
                 handler = record.parent;
             }
             // The rest of its labels, then the frame, which ends.
             if (auto const passing = pass(uint64_t { depth } + 1); !passing)
-                return leaveTrapped(_context, state.stepsLeft, passing.error());
-            auto const ending = _storage->frames.back();
+                return leaveTrappedAt(state, *current, operandsLeft(), passing.error());
+            // Alone, not with a copy of the frame, which a deep unwind would pay for at each.
+            auto const* const returnPc = frame.returnPc;
             leaveFrame();
             if (_storage->frames.empty())
                 return leaveAbruptly(
                     _context, state.stepsLeft, Abrupt { runtime::Thrown { .exception = exception } });
             auto const& caller = *_storage->frames.back().function;
-            current = &siteBefore(caller, static_cast<std::size_t>(ending.returnPc - caller.code.data()));
+            current = &siteBefore(caller, static_cast<std::size_t>(returnPc - caller.code.data()));
         }
     }
 
-    /// Takes @p clause of the current frame for @p exception: hands its label the payload and the exnref the
-    /// clause's kind gives it, in the label's slots, makes the registers the frame's, memory 0 included where
-    /// the registers held @p from's, and goes on at the label (polling first for a loop's) or returns.
+    /// Takes @p clause of the current frame, at its call or throw @p site, for @p exception: hands its label
+    /// the payload and the exnref the clause's kind gives it, in the label's slots, makes the registers the
+    /// frame's, memory 0 included where the registers held @p from's, and goes on at the label (polling first
+    /// for a loop's) or returns.
     [[nodiscard]] Flow takeCatch(State& state,
                                  CatchRecord const& clause,
+                                 SiteRecord const& site,
                                  ExnAddr exception,
                                  ModuleInstance const* from) noexcept
     {
@@ -1277,7 +1625,7 @@ class Invocation final: public garbagecollection::IRootSource
         if (clause.poll == LoopPoll::Yes)
         {
             if (auto const polled = _context.gate.poll(PollSite::LoopBackEdge, state.stepsLeft); !polled)
-                return leaveTrapped(_context, state.stepsLeft, polled.error());
+                return leaveTrappedAt(state, site, OperandsLeft::Unknown, polled.error());
         }
         state.pc = _context.code + clause.target;
         return Flow::Continue;
@@ -1286,31 +1634,38 @@ class Invocation final: public garbagecollection::IRootSource
     // --- Exception roots ---
 
     /// The site the newest frame, which runs @p function, is at (_newestSite): before the call at its offset,
-    /// or at its offset.
+    /// or at its offset; one without operands where the frame trapped.
     [[nodiscard]] SiteRecord const& newestSiteOf(LoweredFunction const& function) const
     {
+        static constexpr auto WithoutOperands = SiteRecord {};
+        if (_newestSite.at == NewestFrameAt::Trapped)
+            return WithoutOperands;
         return _newestSite.at == NewestFrameAt::CallBefore ? siteBefore(function, _newestSite.offset)
                                                            : siteAt(function, _newestSite.offset);
     }
 
-    /// Calls @p visit with every frame, the oldest first, and the site it is at: the newest where the
-    /// invocation went away from its code (_newestSite: the throw being allocated, or the host function's
-    /// call), every other at the call its callee returns after; up to the first that answers Stop.
+    /// The site the frame @p index from the oldest is at: the newest where the invocation went away from its
+    /// code (_newestSite: the throw being allocated, or the host function's call), every other at the call
+    /// its callee returns after.
+    [[nodiscard]] SiteRecord const& siteOf(std::size_t index) const
+    {
+        auto const& function = *_storage->frames.at(index).function;
+        return index + 1 == _storage->frames.size()
+                   ? newestSiteOf(function)
+                   : siteBefore(function,
+                                static_cast<std::size_t>(_storage->frames.at(index + 1).returnPc
+                                                         - function.code.data()));
+    }
+
+    /// Calls @p visit with every frame, the oldest first, and the site it is at (siteOf()), up to the first
+    /// that answers Stop.
     /// @return Stop once a visit answered Stop.
     template <typename Visit>
     [[nodiscard]] garbagecollection::RootWalk forEachFrameSite(Visit const& visit) const
     {
         for (auto const index: std::views::iota(std::size_t { 0 }, _storage->frames.size()))
         {
-            auto const& frame = _storage->frames.at(index);
-            auto const& function = *frame.function;
-            auto const& site =
-                index + 1 == _storage->frames.size()
-                    ? newestSiteOf(function)
-                    : siteBefore(function,
-                                 static_cast<std::size_t>(_storage->frames.at(index + 1).returnPc
-                                                          - function.code.data()));
-            if (visit(frame, site) == garbagecollection::RootWalk::Stop)
+            if (visit(_storage->frames.at(index), siteOf(index)) == garbagecollection::RootWalk::Stop)
                 return garbagecollection::RootWalk::Stop;
         }
         return garbagecollection::RootWalk::Continue;
@@ -1391,7 +1746,8 @@ class Invocation final: public garbagecollection::IRootSource
     {
         auto const& function = *frame.function;
         auto const& module = *frame.instance->module;
-        for (auto index = site.operands; index != NoNode; index = function.operands[index].parent)
+        auto index = site.operands;
+        while (index != NoNode)
         {
             auto const& node = function.operands[index];
             auto const type =
@@ -1418,6 +1774,7 @@ class Invocation final: public garbagecollection::IRootSource
             }
             if (walk == garbagecollection::RootWalk::Stop)
                 return garbagecollection::RootWalk::Stop;
+            index = function.operands[index].parent;
         }
         return garbagecollection::RootWalk::Continue;
     }
@@ -1475,6 +1832,19 @@ std::expected<runtime::Ref, Trap> allocateObject(State& state, ObjectRequest con
     return state.context->invocation.allocateFrom(state, request);
 }
 
+namespace
+{
+    Exit runDebugCode(State const& state, Runner code) noexcept
+    {
+        return state.context->invocation.runDebugged(state, code);
+    }
+} // namespace
+
+Flow debugStop(State& state) noexcept
+{
+    return state.context->invocation.stopFrom(state);
+}
+
 Flow growMemory(State& state, uint32_t resultSlot, uint32_t deltaSlot, uint32_t memory) noexcept
 {
     return state.context->invocation.grow(state, resultSlot, deltaSlot, memory);
@@ -1520,14 +1890,15 @@ Flow leaveReturning(Context& context, uint64_t stepsLeft, Slot const* results) n
     return Flow::Returned;
 }
 
-Interpreter::Interpreter(Dispatch dispatch): Interpreter { dispatch, *std::pmr::new_delete_resource() }
+Interpreter::Interpreter(Dispatch dispatch,
+                         runtime::DebugCode debugCode,
+                         std::pmr::memory_resource& slotMemory):
+    _dispatch { dispatch },
+    _codeKind { codeKindOf(dispatch, debugCode) },
+    _runner { runnerOf(dispatch, debugCode) },
+    _slotMemory { &slotMemory },
+    _spare { new InvocationStorage {} }
 {
-}
-
-Interpreter::Interpreter(Dispatch dispatch, std::pmr::memory_resource& slotMemory):
-    _dispatch { dispatch }, _slotMemory { &slotMemory }, _spare { new InvocationStorage {} }
-{
-    Require(isAvailable(dispatch));
 }
 
 runtime::ExecutionEngine Interpreter::engine() const noexcept
@@ -1567,6 +1938,15 @@ std::expected<void, Abrupt> Interpreter::invoke(Store& store,
     // memset per entry here; the constructor initializes every member the invocation reads.
     Invocation invocation ISOLINE_INTERPRETER_INDETERMINATE { store, *this };
     return invocation.run(function, type, args, results);
+}
+
+void Interpreter::prepareInstance(Store& store, uint32_t moduleInstance) noexcept
+{
+    auto* const hook = store.debugHook();
+    if (hook == nullptr)
+        return;
+    auto& instance = store.moduleInstance(moduleInstance);
+    instance.debug = hook->stateOf(instance, moduleInstance);
 }
 
 } // namespace isoline::interpreter

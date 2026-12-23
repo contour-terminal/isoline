@@ -94,6 +94,16 @@ struct EngineConfig
     /// fastest by default. The reference engine ignores it.
     Dispatch dispatch = bestDispatch();
 
+    /// Whether the interpreter lowers modules to debug code, which a store with a debugger
+    /// (StoreOptions::debugger) needs: it can stop before every instruction, and runs slower than
+    /// production code, with the same results, traps and steps. Omitted by default; Emitted needs
+    /// ExecutionEngine::Interpreter (checked). Part of the engine's identity, so a module of debug code never
+    /// runs in a store of a production engine, nor the other way round. Debug code has no observer-only poll
+    /// sites: a store with a poll observer refuses a module that has one (InstantiateError's
+    /// ObserverPollsMissing). It takes more memory to lower: a module near LoadLimits::maxCompileBytes may
+    /// exceed it as debug code alone.
+    DebugCode debugCode = DebugCode::Omitted;
+
     /// How that code computes what the specification leaves nondeterministic.
     ExecutionMode mode = ExecutionMode::Production;
 
@@ -233,10 +243,10 @@ struct EngineConfig
     ParkSpin parkSpin = DefaultParkSpin;
 
     /// What a module this configuration loads depends on: the engine, the mode, the features and, for
-    /// the interpreter alone, the dispatch, for the compiled engine alone the target (this host's
-    /// architecture and ABI, and cpuFeatures), the Spectre guard, the compile limits and the guard-page
-    /// layout; not the limits of loading or of stores. Computed by identityOf(), as an embedder computes it
-    /// without an engine.
+    /// the interpreter alone, the dispatch and debugCode, for the compiled engine alone the target (this
+    /// host's architecture and ABI, and cpuFeatures), the Spectre guard, the compile limits and the
+    /// guard-page layout; not the limits of loading or of stores. Computed by identityOf(), as an embedder
+    /// computes it without an engine.
     /// @return The identity of an engine of this configuration.
     [[nodiscard]] EngineIdentity identity() const noexcept;
 
@@ -446,7 +456,8 @@ class Engine
     /// @param config Its configuration. Its feature set must be closed (checked: an unclosed set is a
     ///               programming error of the embedder; FeatureSet::withPrerequisites() closes one).
     ///               Its engine must be an ExecutionEngine enumerator (checked), and the interpreter's
-    ///               dispatch one this build compiled (isAvailable(), checked). The compiled engine's
+    ///               dispatch one this build compiled (isAvailable(), checked); debug code is the
+    ///               interpreter's alone (checked). The compiled engine's
     ///               features must lie within compiler::admittedFeatures() (checked: every engine refuses
     ///               the same modules, a Deferred row's by use), and in Deterministic mode, on a host with a
     ///               compiled backend, its nativeStackBytes must cover execution::requiredNativeStack() of

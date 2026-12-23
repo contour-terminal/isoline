@@ -66,14 +66,6 @@ namespace
         return newError(ISOLINE_ERROR_UNKNOWN_OPTION, 0, message);
     }
 
-    /// The row of the C constant @p value in @p rows, by its column @p column.
-    template <typename Row, std::size_t Count, typename Value>
-    [[nodiscard]] auto rowOf(std::array<Row, Count> const& rows, Value Row::* column, Value value) noexcept
-        -> Row const*
-    {
-        return findRow(rows, column, value);
-    }
-
     /// The configuration of the engine @p options describe, and the engine the embedder asked for, resolved.
     struct ChosenConfig
     {
@@ -94,9 +86,7 @@ namespace
             return std::unexpected { makeError(chosen.error()) };
         auto config = std::move(chosen->config);
         auto const isCompiled = config.engine == runtime::ExecutionEngine::Compiled;
-        if (isCompiled
-            && rowOf(CpuFeatureChoiceRows, &CpuFeatureChoiceRow::cChoice, options.cpuChoice)->source
-                   == CpuFeatureSource::Explicit)
+        if (isCompiled && options.cpuChoice.source == CpuFeatureSource::Explicit)
             config.cpuFeatures = options.explicitCpuFeatures;
         if (isCompiled)
             if (auto const here = api::checkCompiledHere(config); !here)
@@ -122,15 +112,12 @@ namespace
 
 auto requestOf(isoline_engine_options_t const& options) -> api::EngineChoiceRequest
 {
-    auto const* const engineRow = rowOf(ExecutionEngineRows, &ExecutionEngineRow::cEngine, options.engine);
-    auto const* const choiceRow =
-        rowOf(CpuFeatureChoiceRows, &CpuFeatureChoiceRow::cChoice, options.cpuChoice);
     return api::EngineChoiceRequest {
         .features = options.features,
-        .engine = engineRow->engine.value_or(api::bestExecutionEngine().engine),
+        .engine = options.engine.value_or(api::bestExecutionEngine().engine),
         .mode = options.mode,
         .bounds = api::BoundsChoice::Explicit,
-        .cpuFeatures = choiceRow->choice,
+        .cpuFeatures = options.cpuChoice.choice,
         .load = api::LoadLimits { .maxModuleBytes = options.maxModuleBytes },
         .store = options.limits.store,
     };
@@ -212,9 +199,11 @@ isoline_error_t* ISOLINE_CALL isoline_engine_options_set_engine(isoline_engine_o
 {
     if (options == nullptr)
         return detail::invalid("isoline_engine_options_set_engine: the options are NULL");
-    if (detail::findRow(detail::ExecutionEngineRows, &detail::ExecutionEngineRow::cEngine, engine) == nullptr)
+    auto const* const row =
+        detail::findRow(detail::ExecutionEngineRows, &detail::ExecutionEngineRow::cEngine, engine);
+    if (row == nullptr)
         return detail::invalid("no engine has that number");
-    options->engine = engine;
+    options->engine = row->engine;
     return nullptr;
 }
 
@@ -324,7 +313,7 @@ isoline_error_t* ISOLINE_CALL isoline_engine_options_set_cpu_features(isoline_en
             return detail::unknown("no CPU feature has that number");
         set = set.with(feature->feature);
     }
-    options->cpuChoice = choice;
+    options->cpuChoice = *row;
     options->explicitCpuFeatures = set;
     return nullptr;
 }
@@ -378,12 +367,13 @@ isoline_error_t* ISOLINE_CALL isoline_engine_availability(isoline_execution_engi
 {
     return detail::boundary(
         [&]() -> isoline_error_t* {
-            if (detail::findRow(detail::ExecutionEngineRows, &detail::ExecutionEngineRow::cEngine, engine)
-                == nullptr)
+            auto const* const row =
+                detail::findRow(detail::ExecutionEngineRows, &detail::ExecutionEngineRow::cEngine, engine);
+            if (row == nullptr)
                 return detail::invalid("no engine has that number");
             // What an engine of the defaults but this one would be refused with, made as isoline_engine_new()
             // makes it: the same checks, so the two never disagree.
-            auto const chosen = detail::chooseConfig(isoline_engine_options_t { .engine = engine });
+            auto const chosen = detail::chooseConfig(isoline_engine_options_t { .engine = row->engine });
             return chosen ? nullptr : chosen.error();
         },
         outOfMemory);

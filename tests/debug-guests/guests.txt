@@ -1,0 +1,51 @@
+# The debug guests: small programs with debug information, committed as <name>.wasm, and what llvm-dwarfdump says
+# about each, as <name>.dwarfdump.json. scripts/build-debug-guests.py builds and records them from this table with
+# the wasi-sdk that scripts/tools.lock pins; with --check it compares them with what is committed.
+#
+# A row is `<name> | <sources> | <flags> [| <options>]`: the sources stand apart by blanks, the first has run(), and
+# each becomes a unit. Flags every guest is built with, and what the options mean, are in the script. A row without a
+# --target is built for wasm32-wasip1 and linked against the SDK's libraries, stripped of their debug information;
+# one with -nostdlib is linked against nothing.
+#
+# A guest imports nothing and exports run() -> i32. One that exports _initialize wants that called once before run().
+# run() compares the values its comments state with those it has, and returns
+#   the number on its first source's line `returns: N`, or
+#   -L when the first value that differs is compared in line L; inlined.cpp: -N when its Nth call returns a wrong one.
+#
+# The comments in the sources and in linked.hpp, which tests read:
+#
+#   stop: NAME          Code of this line starts a statement, and run() comes here. At this line, before it runs:
+#   shows: NAME = VALUE the variable NAME of this block (or a global, outside of all functions) has this value. It
+#                       holds at every stop in the block below the variable's declaration, and in the functions called
+#                       from there. Where a stop is met several times, it is the value at the first. The comment
+#                       stands above the declaration; an argument's stands first in its function. It names one
+#                       variable and goes on over the next lines until code or another such comment; a line
+#                       break is one space. Prose has no place there: the script's self-test refuses it.
+#   shows at STOP: NAME = VALUE
+#                       the same, but at the stop STOP only.
+#   may show: NAME = VALUE
+#                       as `shows:`, but a debugger may say `not available` instead, where the debug information does
+#                       not tell enough to know the value. Another value is wrong. `may show at STOP:` is as above.
+#   calls: NAME         The line at which the caller of the inlined function NAME stands while NAME is at a stop.
+#
+# A line may have code at several addresses, in several instances of a template or inlined copies of a function. The
+# values are as stated at the first hit alone: at the lowest address of the copy that runs first.
+#
+# VALUE is the text a debugger shows, then, optionally, `{ CHILD = VALUE, … }` with children in their order; children
+# without a stated value (a pointer to the virtual functions, the raw view) are not in the list. A text is one of
+#   a number, `true`, `false`, `null`, `empty`; a number and its character, 65 'A'; a string, "text", with C's escapes;
+#   `size N`; enumerators, Read | Execute; `error TEXT`; or a list in parentheses, (1, 2.5, "z"). In it,
+#   &NAME               is the address of the variable or the function NAME,
+#   *                   as a child's name is what a pointer points to, and
+#   not available       says that the optimiser left the variable no place there.
+# A base is a child with its type's name; an unnamed member's name is (anonymous union) or (anonymous struct).
+
+scalars-o0-v4     | scalars.c      | -O0 -gdwarf-4
+scalars-o0-v4-m64 | scalars.c      | -O0 -gdwarf-4 --target=wasm64 -nostdlib
+shapes-o0-v4      | shapes.cpp     | -O0 -gdwarf-4
+shapes-o0-v5      | shapes.cpp     | -O0 -gdwarf-5
+inlined-o2-v5     | inlined.cpp    | -O2 -gdwarf-5
+computed-o2-v4    | computed.c     | -O2 -gdwarf-4 -nostdlib
+computed-o2-v5    | computed.c     | -O2 -gdwarf-5 -nostdlib
+linked-o0-v5      | linked.cpp linked-other.cpp | -O0 -gdwarf-5
+containers-o0-v4  | containers.cpp | -O0 -gdwarf-4 | without names, without operators

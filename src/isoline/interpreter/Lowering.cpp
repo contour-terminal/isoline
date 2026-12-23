@@ -30,6 +30,7 @@
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/SimdKernels.hpp>
 #include <isoline/numerics/SimdShape.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::interpreter
@@ -156,9 +157,11 @@ namespace
         uint32_t baseHeight = 0;                          ///< The values below its params.
         uint32_t baseSlot = 0;                            ///< The slot its params and its results start at.
         uint32_t loopStart = 0;                           ///< Loop: the code offset its label continues at.
-        uint32_t pending = NoPending;  ///< The newest branch waiting for its end, linked to the older.
-        uint32_t ifTarget = NoPending; ///< If: the word of the if's target, its else or end.
-        uint32_t deadEnd = 0;          ///< The body index of its end, where dead code inside it runs to.
+        uint32_t pending = NoPending; ///< The newest branch waiting for its end, linked to the older.
+        /// If: the word of the if's target, its else or end. Else, in a debug body: the word of the then
+        /// branch's jump, which executes the end.
+        uint32_t ifTarget = NoPending;
+        uint32_t deadEnd = 0; ///< The body index of its end, where dead code inside it runs to.
         /// The newest catch clause waiting for its end, linked to the older through CatchRecord::target.
         uint32_t pendingCatches = NoPending;
         uint32_t outerHandler = NoHandler; ///< TryTable: the try_table around it, current again at its end.
@@ -416,6 +419,14 @@ namespace
         LoweringVector<uint32_t> heads; ///< Each local's newest forwarder.
     };
 
+    /// The bytes of a module table of @p entries entries, each of the element type of @p Table: the member of
+    /// ModuleContext or ChainTable that holds it, so that the table is counted as what it is allocated as.
+    template <typename Table>
+    [[nodiscard]] constexpr uint64_t tableBytes(uint64_t entries) noexcept
+    {
+        return entries * sizeof(typename Table::value_type);
+    }
+
     /// The instructions of @p function that may start a forwarding chain: its local.gets and local.tees, and
     /// its br_on_nulls, which pop their reference, a forwarded local's chain ending with it, and push it
     /// again, so that the chain starts anew. Each pushes one forwarded local at most.
@@ -437,6 +448,13 @@ namespace
         return locals;
     }
 
+    /// The DebugStops of one function, in a debug body.
+    struct FunctionStops
+    {
+        uint32_t firstOrdinal = 0;   ///< The ordinal of its first instruction.
+        std::span<uint64_t> bits {}; ///< The module's set of stops, one bit per ordinal (debugStops()).
+    };
+
     /// The lowering of one function's body: one forward pass over its instructions with an abstract
     /// operand stack whose entries are slots, forwarded locals, constants or runs of a block's values.
     ///
@@ -452,6 +470,12 @@ namespace
     /// which resolves them when it is lowered. Dead code after a terminator is skipped up to its block's else
     /// or end. Every container allocates from the lowering arena; the code's capacity is the function's
     /// bound, reserved beforehand.
+    ///
+    /// A debug body (BodyForm::Debug) has a DebugStop before every reachable instruction, ahead of which
+    /// every entry is materialized; nothing is merged across one, so an entry not in its slot lives only from
+    /// the local.get or constant that pushes it to the next stop. Its stops are those the reference
+    /// interpreter executes, in its order: a branch to a block goes on after its end's stop, and only what
+    /// runs into an end, the then branch's jump at an else and an if without an else among it, executes it.
     class FunctionLowering
     {
       public:
@@ -461,22 +485,24 @@ namespace
         /// @param validated The validated module, for the function's frame shape and cost.
         /// @param codeIndex The function's index in the code section.
         /// @param function Where its code goes.
-        /// @param body Which of its bodies it is: an observed body has an AtomicPoll before every threads
-        /// instruction but a wait (D10).
+        /// @param form Which form of its body it is.
+        /// @param stops Where a debug body's stops are recorded; no other form has any.
         /// @param chains The module's chain table, every head NoEntry; run() leaves it so again.
         /// @param resource The lowering arena.
         FunctionLowering(ModuleContext const& context,
                          validate::ValidatedModule const& validated,
                          uint32_t codeIndex,
                          LoweredFunction& function,
-                         BodySet body,
+                         BodyForm form,
+                         FunctionStops stops,
                          ChainTable& chains,
                          std::pmr::memory_resource* resource):
             _source { context.module.code.at(codeIndex) },
             _type { context.module.funcType(_source.typeIndex) },
             _context { context },
             _function { function },
-            _body { body },
+            _form { form },
+            _stops { stops },
             _code { function.code },
             _localRuns(resource),
             _stack(resource),
@@ -512,16 +538,10 @@ namespace
                                                   .typeIndex = _source.typeIndex },
                                    .baseSlot = _function.localSlots,
                                    .deadEnd = static_cast<uint32_t>(body.size() - 1) });
-            while (!_controls.empty())
-            {
-                lowerInstruction(body[_position]);
-                if (_controls.empty())
-                    break;
-                if (continuationAfter(body[_position].opcode) == Continuation::Dead)
-                    skipDeadCode();
-                else
-                    ++_position;
-            }
+            if (_form == BodyForm::Debug)
+                lowerBody(body, [this](auto const& instruction) { lowerDebugInstruction(instruction); });
+            else
+                lowerBody(body, [this](auto const& instruction) { lowerInstruction(instruction); });
             // Room for its results too: a frame that never pushes them (its body ends in a return_call, or
             // its end is dead code) still receives them in its slots, from a host function it tail-calls or
             // as the invocation's own, from its first slot on.
@@ -541,6 +561,24 @@ namespace
         }
 
       private:
+        /// Lowers the instructions of @p body, dead code skipped.
+        /// @param lower Lowers one of them: lowerInstruction() or lowerDebugInstruction(), chosen once per
+        /// body, so that production lowering tests for a debug body at no instruction.
+        template <typename Lower>
+        void lowerBody(std::span<binary::Instruction const> body, Lower const& lower)
+        {
+            while (!_controls.empty())
+            {
+                lower(body[_position]);
+                if (_controls.empty())
+                    break;
+                if (continuationAfter(body[_position].opcode) == Continuation::Dead)
+                    skipDeadCode();
+                else
+                    ++_position;
+            }
+        }
+
         /// Replaces @p records by a copy of exactly their size, from the same arena.
         template <typename Record>
         static void shrinkToFit(LoweringVector<Record>& records)
@@ -636,6 +674,72 @@ namespace
                 default: lowerSpecial(instruction); return;
             }
         }
+
+        /// Lowers one instruction of a debug body: its stop where it is executed, then the instruction.
+        void lowerDebugInstruction(binary::Instruction const& instruction)
+        {
+            if (instruction.opcode == Opcode::End)
+                stopAtEnd();
+            else if (_reachability == Reachability::Reachable)
+                stopHere();
+            if (instruction.opcode == Opcode::Else)
+                lowerDebugElse();
+            else
+                lowerInstruction(instruction);
+        }
+
+        /// Emits the stop of an end that something executes: the code before it, where that falls through, an
+        /// if without an else whose condition was zero, and the then branch's jump at the else
+        /// (Control::ifTarget). The branches to its block do not execute it: lowerEnd() resolves them, past
+        /// the stop.
+        void stopAtEnd()
+        {
+            auto& control = _controls.back();
+            if (_reachability == Reachability::Reachable)
+                materializeAll();
+            else if (control.ifTarget == NoPending)
+                return;
+            else
+            {
+                replaceByResults(control);
+                _reachability = Reachability::Reachable;
+            }
+            resolve(control.ifTarget);
+            stopHere();
+        }
+
+        /// Lowers else in a debug body: the then branch executes the end after it, so its jump goes to the
+        /// end's stop (stopAtEnd()), not past it as lowerElse()'s would.
+        void lowerDebugElse()
+        {
+            auto jump = NoPending;
+            if (_reachability == Reachability::Reachable)
+            {
+                emit(OperationId::Jump, {}, { NoPending });
+                jump = static_cast<uint32_t>(_code.size() - 1);
+                _reachability = Reachability::Unreachable;
+            }
+            lowerElse();
+            _controls.back().ifTarget = jump;
+        }
+
+        /// Emits the DebugStop of the instruction being lowered, every operand in its home slot, and records
+        /// it as a site and in the module's set of stops. A debug body's only.
+        void stopHere()
+        {
+            materializeAll();
+            auto const instruction = static_cast<uint32_t>(_position);
+            auto const ordinal = _stops.firstOrdinal + instruction;
+            auto const offset = _code.size();
+            emit(OperationId::DebugStop, {}, { indexPairWord(instruction, ordinal) });
+            addSite(offset);
+            constexpr auto BitsPerWord = uint32_t { std::numeric_limits<uint64_t>::digits };
+            _stops.bits[ordinal / BitsPerWord] |= uint64_t { 1 } << (ordinal % BitsPerWord);
+        }
+
+        /// Whether an instruction may be lowered as one operation with the next: not in a debug body, which
+        /// stops between the two.
+        [[nodiscard]] bool mergesInstructions() const noexcept { return _form != BodyForm::Debug; }
 
         /// Lowers an instruction of a Special row.
         void lowerSpecial(binary::Instruction const& instruction)
@@ -916,7 +1020,8 @@ namespace
             auto const& load = _source.body[_position + 1];
             auto const& row = loweringRow(load.opcode);
             if (row.form != OperationForm::Load || row.added == row.operation
-                || !registersHoldI32Memory(load.b) || _stack.back().kind == EntryKind::Constant)
+                || !registersHoldI32Memory(load.b) || _stack.back().kind == EntryKind::Constant
+                || !mergesInstructions())
                 return false;
             auto right = pop();
             auto left = pop();
@@ -958,7 +1063,7 @@ namespace
                 return row.multiply == instruction.opcode && row.add == add.opcode;
             });
             // Validation typed the add: its other operand is on the stack, below the factors.
-            if (fusion == MultiplyAddTable.end() || topValuesHoldAConstant())
+            if (fusion == MultiplyAddTable.end() || topValuesHoldAConstant() || !mergesInstructions())
                 return false;
             auto right = pop();
             auto left = pop();
@@ -982,7 +1087,7 @@ namespace
             // one exists.
             auto const& branch = _source.body[_position + 1];
             auto const* fusion = fusionOf(instruction.opcode, branch.opcode);
-            if (fusion == nullptr)
+            if (fusion == nullptr || !mergesInstructions())
                 return false;
             auto const unary = row.form == OperationForm::Unary;
             // The comparison's operands are i32 or i64, one slot each, and its result would take the first.
@@ -1226,7 +1331,7 @@ namespace
         /// none.
         void emitAtomicPoll()
         {
-            if (_body == BodySet::Observed)
+            if (_form == BodyForm::Observed)
                 emit(OperationId::AtomicPoll, {}, {});
         }
 
@@ -1943,6 +2048,16 @@ namespace
             _reachability = Reachability::Reachable;
         }
 
+        /// Leaves the stack as it is at the end of @p control after dead code: its results, in their slots.
+        void replaceByResults(Control const& control)
+        {
+            truncate(control.baseHeight, control.baseSlot);
+            pushRun(control.signature.results,
+                    control.signature.resultSlots,
+                    OperandNodeKind::Results,
+                    control.signature.typeIndex);
+        }
+
         /// Lowers end: the branches to a block resolve here, with its results in its slots. The function's
         /// end returns them.
         void lowerEnd()
@@ -1967,13 +2082,7 @@ namespace
             if (_reachability == Reachability::Reachable)
                 materializeAll();
             else
-            {
-                truncate(control.baseHeight, control.baseSlot);
-                pushRun(control.signature.results,
-                        control.signature.resultSlots,
-                        OperandNodeKind::Results,
-                        control.signature.typeIndex);
-            }
+                replaceByResults(control);
             if (control.kind == ControlKind::If)
                 resolve(control.ifTarget);
             if (control.kind == ControlKind::TryTable)
@@ -2170,7 +2279,7 @@ namespace
         /// local.set L or local.tee L, the operation's row says its handler writes its one-slot result after
         /// reading every operand (ResultWrite::AfterOperands), and no entry forwards L's value (its old value
         /// is then read by no one after the operation); the local.set or local.tee is then lowered with it,
-        /// and saves its move. Else to @p home, the result's home slot.
+        /// and saves its move. Else, and always in a debug body, to @p home, the result's home slot.
         /// @param operation What computes the result: for a load to another memory, the access LoadIndexed
         ///        runs.
         /// @param type The result's type.
@@ -2179,7 +2288,7 @@ namespace
         {
             auto const& next = _source.body[_position + 1];
             auto const set = next.opcode == Opcode::LocalSet || next.opcode == Opcode::LocalTee;
-            if (!set || operationRow(operation).result != ResultWrite::AfterOperands
+            if (!set || !mergesInstructions() || operationRow(operation).result != ResultWrite::AfterOperands
                 || _chains.heads[next.a] != NoEntry)
                 return Result { .type = type, .slot = home, .target = ResultTarget::Operand };
             ++_position;
@@ -2463,7 +2572,8 @@ namespace
         binary::FuncType const& _type;
         ModuleContext const& _context;
         LoweredFunction& _function;
-        BodySet _body; ///< Which of the function's bodies it lowers.
+        BodyForm _form;       ///< Which form of the function's body it lowers.
+        FunctionStops _stops; ///< Where a debug body's stops are recorded.
         LoweringVector<Word>& _code;
         LoweringVector<LocalRun> _localRuns;
         LoweringVector<Entry> _stack;
@@ -2501,20 +2611,32 @@ namespace
         return slots;
     }
 
+    /// The words of @p module's set of debug stops (LoweredModule::debugStops()): a bit per instruction.
+    [[nodiscard]] uint64_t debugStopWords(binary::Module const& module) noexcept
+    {
+        constexpr auto BitsPerWord = uint64_t { std::numeric_limits<uint64_t>::digits };
+        auto instructions = uint64_t { 0 };
+        for (auto const& function: module.code)
+            instructions += function.body.size();
+        return (instructions + BitsPerWord - 1) / BitsPerWord;
+    }
+
     /// The refusal of function @p codeIndex of @p validated for a shape no 32-bit operand names: a frame
     /// of more than MaxFrameSlots slots, or code that may pass a 32-bit branch target.
     /// @return The refusal, or nothing where the function's shape is lowerable.
+    /// @param debugCode Whether it is lowered to debug code.
     [[nodiscard]] std::optional<LoweringError> unnameableShape(validate::ValidatedModule const& validated,
-                                                               uint32_t codeIndex)
+                                                               uint32_t codeIndex,
+                                                               runtime::DebugCode debugCode)
     {
         if (auto const slots = frameSlotsOf(validated, codeIndex); slots > MaxFrameSlots)
             return LoweringError { .codeIndex = codeIndex,
                                    .requested = slots,
                                    .limit = MaxFrameSlots,
                                    .reason = LoweringFailure::FrameSlots };
-        // The observed body's bound, which is never below the function's own.
-        if (auto const words = codeBoundWords(validated.module().code[codeIndex], BodySet::Observed);
-            words > MaxCodeWords)
+        // The observed body's bound is never below the function's own; debug code has no such body.
+        auto const form = debugCode == runtime::DebugCode::Emitted ? BodyForm::Debug : BodyForm::Observed;
+        if (auto const words = codeBoundWords(validated.module().code[codeIndex], form); words > MaxCodeWords)
             // uncovered-begin(code-words-past-32-bits)
             return LoweringError { .codeIndex = codeIndex,
                                    .requested = words,
@@ -2531,10 +2653,12 @@ namespace
     /// Lowers every function of @p validated into @p functions, reserving each one's bound first; a
     /// function of a shape no 32-bit operand names (unnameableShape()) refuses the module before anything
     /// is allocated.
+    /// @param debugCode Whether to lower each to a debug body, its only one.
     /// @param codeIndex Set to the function being lowered, which a refusal names; NoFunction before the
     /// first.
     [[nodiscard]] std::expected<LoweringStats, LoweringError> lowerFunctions(
         validate::ValidatedModule const& validated,
+        runtime::DebugCode debugCode,
         runtime::ICountingArena& arena,
         LoweredBodies& bodies,
         uint32_t& codeIndex)
@@ -2543,7 +2667,7 @@ namespace
         // A frame or code that no 32-bit operand names is refused before anything is allocated.
         for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module.code.size())))
         {
-            if (auto const refusal = unnameableShape(validated, index))
+            if (auto const refusal = unnameableShape(validated, index, debugCode))
                 return std::unexpected(*refusal);
         }
         auto const importedGlobals = importedGlobalTypes(module, &arena);
@@ -2562,6 +2686,10 @@ namespace
                                              .importedTags = importedTags,
                                              .firstField = fields.firstField,
                                              .fieldWords = fields.words };
+        auto const debug = debugCode == runtime::DebugCode::Emitted;
+        auto const ordinals =
+            debug ? binary::firstInstructionOrdinals(module, LoweringAllocator<uint32_t> { &arena })
+                  : LoweringVector<uint32_t>(&arena);
         auto mostLocals = uint64_t { 0 };
         for (auto const& function: module.code)
             mostLocals = std::max(mostLocals, localsOf(module.funcType(function.typeIndex), function));
@@ -2571,7 +2699,7 @@ namespace
         for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module.code.size())))
         {
             codeIndex = index;
-            auto const reservation = loweringReservation(module, index);
+            auto const reservation = loweringReservation(module, index, debugCode);
             if (auto const reserved = arena.reserve(reservation); !reserved)
                 return std::unexpected(
                     LoweringError { .codeIndex = index, .requested = reservation, .limit = arena.budget() });
@@ -2579,7 +2707,9 @@ namespace
             // function with the first, then this function's local-initialization runs and code bound.
             if (bodies.functions.empty())
             {
-                auto const observed = observedBodyCount(module);
+                auto const observed = debug ? uint64_t { 0 } : observedBodyCount(module);
+                if (debug)
+                    bodies.debugStops.assign(static_cast<std::size_t>(debugStopWords(module)), 0);
                 bodies.functions.reserve(module.code.size());
                 bodies.observed.reserve(observed);
                 bodies.productionSet.reserve(module.code.size());
@@ -2587,23 +2717,26 @@ namespace
                     bodies.observedSet.reserve(module.code.size());
             }
             auto const& source = module.code[index];
-            auto const lowerBody = [&](LoweredFunction& function, BodySet body) {
+            auto const lowerBody = [&](LoweredFunction& function, BodyForm form) {
                 function.localInit.reserve(source.locals.size());
-                function.code.reserve(codeBoundWords(source, body));
-                auto const records = recordBounds(source);
+                function.code.reserve(codeBoundWords(source, form));
+                auto const records = recordBounds(source, form);
                 function.sites.reserve(records.sites);
                 function.handlers.reserve(records.handlers);
                 function.catches.reserve(records.catches);
                 function.operands.reserve(records.operands);
+                auto const stops =
+                    debug ? FunctionStops { .firstOrdinal = ordinals[index], .bits = bodies.debugStops }
+                          : FunctionStops {};
                 stats.work +=
-                    FunctionLowering(context, validated, index, function, body, chains, &arena).run();
+                    FunctionLowering(context, validated, index, function, form, stops, chains, &arena).run();
             };
             stats.bodyUnits += bodyUnits(source);
-            lowerBody(bodies.functions.emplace_back(&arena), BodySet::Production);
-            if (atomicPollSites(source) > 0)
+            lowerBody(bodies.functions.emplace_back(&arena), ownBodyForm(debugCode));
+            if (!debug && atomicPollSites(source) > 0)
             {
                 stats.observedBodyUnits += bodyUnits(source);
-                lowerBody(bodies.observed.emplace_back(&arena), BodySet::Observed);
+                lowerBody(bodies.observed.emplace_back(&arena), BodyForm::Observed);
             }
         }
         indexBodies(bodies);
@@ -2612,16 +2745,16 @@ namespace
 
     /// Writes every operation's header word for @p dispatch (headerWord()): lowering emits OperationIds,
     /// which TailCall code replaces by the addresses of their handlers. One pass over the code, linear.
-    void threadCode(LoweredBodies& bodies, Dispatch dispatch)
+    void threadCode(LoweredBodies& bodies, Dispatch dispatch, runtime::DebugCode debugCode)
     {
-        auto const thread = [dispatch](LoweredFunction& function) {
+        auto const thread = [dispatch, debugCode](LoweredFunction& function) {
             auto const code = std::span { function.code };
             auto offset = std::size_t { 0 };
             while (offset < code.size())
             {
                 auto const operation = static_cast<OperationId>(code[offset]);
                 auto const extent = operationExtent(operation, code.subspan(offset));
-                code[offset] = headerWord(dispatch, operation);
+                code[offset] = headerWord(dispatch, operation, debugCode);
                 offset += extent;
             }
         };
@@ -2630,7 +2763,7 @@ namespace
     }
 } // namespace
 
-RecordBounds recordBounds(binary::Function const& function) noexcept
+RecordBounds recordBounds(binary::Function const& function, BodyForm form) noexcept
 {
     auto bounds = RecordBounds { .catches = function.catchClauses.size() };
     for (auto const& instruction: function.body)
@@ -2653,40 +2786,54 @@ RecordBounds recordBounds(binary::Function const& function) noexcept
                 break;
         }
     }
+    if (form == BodyForm::Debug)
+    {
+        bounds.sites += function.body.size();
+        bounds.operands = function.body.size() + bounds.sites
+                          + static_cast<uint64_t>(std::ranges::count_if(
+                              function.body, [](binary::Instruction const& instruction) {
+                                  return wideArithmeticRowOf(instruction.opcode) != nullptr;
+                              }));
+        return bounds;
+    }
     // Nodes are made for the stacks of sites only.
     if (bounds.sites > 0)
         bounds.operands = function.body.size() + bounds.sites;
     return bounds;
 }
 
-uint64_t loweringReservation(binary::Module const& module, uint32_t codeIndex)
+uint64_t loweringReservation(binary::Module const& module, uint32_t codeIndex, runtime::DebugCode debugCode)
 {
     Require(codeIndex < module.code.size());
     auto const& function = module.code[codeIndex];
-    auto const records = recordBounds(function);
+    auto const debug = debugCode == runtime::DebugCode::Emitted;
+    auto const form = ownBodyForm(debugCode);
+    auto const records = recordBounds(function, form);
     // A body's records and local-initialization runs: its own, and an observed body's again (D10).
     auto const recordBytes =
         (function.locals.size() * sizeof(LocalInitRun)) + (records.sites * sizeof(SiteRecord))
         + (records.handlers * sizeof(HandlerRecord)) + (records.catches * sizeof(CatchRecord))
         + (records.operands * sizeof(OperandNode));
-    auto bytes = (codeBoundWords(function, BodySet::Production) * sizeof(Word)) + recordBytes;
-    if (atomicPollSites(function) > 0)
-        bytes += (codeBoundWords(function, BodySet::Observed) * sizeof(Word)) + recordBytes;
+    auto bytes = (codeBoundWords(function, form) * sizeof(Word)) + recordBytes;
+    if (!debug && atomicPollSites(function) > 0)
+        bytes += (codeBoundWords(function, BodyForm::Observed) * sizeof(Word)) + recordBytes;
     if (codeIndex == 0)
     {
         // Every function's own body and its place in the production set; every observed body and, where
-        // there is one, the observed set.
+        // there is one, the observed set. Debug code has no observed body, but the set of its stops.
         auto const functions = module.code.size();
-        auto const observed = observedBodyCount(module);
+        auto const observed = debug ? uint64_t { 0 } : observedBodyCount(module);
         bytes += (functions * (sizeof(LoweredFunction) + sizeof(LoweredFunction const*)))
                  + (observed * sizeof(LoweredFunction));
         if (observed > 0)
             bytes += functions * sizeof(LoweredFunction const*);
+        if (debug)
+            bytes += debugStopWords(module) * sizeof(uint64_t);
     }
     return bytes;
 }
 
-uint64_t loweringPeakBound(validate::ValidatedModule const& module)
+uint64_t loweringPeakBound(validate::ValidatedModule const& module, runtime::DebugCode debugCode)
 {
     auto const& source = module.module();
     // The module's tables (lowerFunctions()), each reserved to its size, and the one chain table.
@@ -2694,16 +2841,21 @@ uint64_t loweringPeakBound(validate::ValidatedModule const& module)
     for (auto const& function: source.code)
         mostLocals = std::max(mostLocals, localsOf(source.funcType(function.typeIndex), function));
     auto bytes =
-        (source.types.size() * sizeof(TypeSlots))
-        + ((source.importedCount(binary::ExternKind::Memory) + source.memories.size())
-           * sizeof(binary::AddressType))
-        + ((source.importedCount(binary::ExternKind::Table) + source.tables.size())
-           * sizeof(binary::TableType))
-        + (source.importedCount(binary::ExternKind::Global) * sizeof(ValueType))
-        + ((source.importedCount(binary::ExternKind::Func) + source.importedCount(binary::ExternKind::Tag))
-           * sizeof(uint32_t))
-        + (mostLocals * sizeof(uint32_t)) + (source.types.size() * sizeof(uint64_t))
-        + (structFieldsOf(source) * sizeof(Word));
+        tableBytes<decltype(ModuleContext::importedGlobals)>(source.importedCount(binary::ExternKind::Global))
+        + tableBytes<decltype(ModuleContext::importedFunctions)>(
+            source.importedCount(binary::ExternKind::Func))
+        + tableBytes<decltype(ModuleContext::importedTags)>(source.importedCount(binary::ExternKind::Tag))
+        + tableBytes<decltype(ModuleContext::typeSlots)>(source.types.size())
+        + tableBytes<decltype(ModuleContext::memoryTypes)>(source.importedCount(binary::ExternKind::Memory)
+                                                           + source.memories.size())
+        + tableBytes<decltype(ModuleContext::tables)>(source.importedCount(binary::ExternKind::Table)
+                                                      + source.tables.size())
+        + tableBytes<decltype(ModuleContext::firstField)>(source.types.size())
+        + tableBytes<decltype(ModuleContext::fieldWords)>(structFieldsOf(source))
+        + tableBytes<decltype(ChainTable::heads)>(mostLocals);
+    // Debug code's first instruction ordinals, one per function and their total.
+    if (debugCode == runtime::DebugCode::Emitted)
+        bytes += (source.code.size() + 1) * sizeof(uint32_t);
     // What every function keeps, at most its reservation, and while one is lowered, its temporaries, each
     // reserved to its bound, and the copies that fit its code and records to their size, at most its
     // reservation again.
@@ -2713,7 +2865,7 @@ uint64_t loweringPeakBound(validate::ValidatedModule const& module)
         auto const& function = source.code[index];
         auto const& type = source.funcType(function.typeIndex);
         auto const& shape = module.frameShape(index);
-        auto const reservation = loweringReservation(source, index);
+        auto const reservation = loweringReservation(source, index, debugCode);
         auto const temporaries = (uint64_t { shape.maxOperands } * (sizeof(Entry) + sizeof(uint32_t)))
                                  + ((uint64_t { shape.maxLabels } + 1) * sizeof(Control))
                                  + ((type.params.size() + function.locals.size()) * sizeof(LocalRun))
@@ -2745,7 +2897,7 @@ std::expected<std::shared_ptr<LoweredModule const>, LoweringError> lower(
     try
     {
         bodies.emplace(owner.get());
-        stats = lowerFunctions(module, *owner, *bodies, codeIndex);
+        stats = lowerFunctions(module, config.debugCode, *owner, *bodies, codeIndex);
     }
     catch (std::bad_alloc const&)
     {
@@ -2762,7 +2914,7 @@ std::expected<std::shared_ptr<LoweredModule const>, LoweringError> lower(
     }
     if (!stats)
         return std::unexpected(stats.error());
-    threadCode(*bodies, config.dispatch);
+    threadCode(*bodies, config.dispatch, config.debugCode);
     auto const loweredBytes = owner->charged() - chargedBefore;
     // The module's own record, and its control block, come from @p recordMemory: never from the arena or the
     // arena's upstream, which the record keeps alive and would release before its own storage is returned.
@@ -2775,6 +2927,7 @@ std::expected<std::shared_ptr<LoweredModule const>, LoweringError> lower(
                                                std::shared_ptr<std::pmr::memory_resource> { owner },
                                                std::move(*bodies),
                                                config.dispatch,
+                                               config.debugCode,
                                                config.mode,
                                                loweredBytes,
                                                *stats);

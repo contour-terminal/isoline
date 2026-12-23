@@ -140,9 +140,10 @@ struct FrameDescription
     uint32_t firstRecord = 0; ///< Its first record's index into CompiledCode::unwindRecords.
     uint32_t recordCount = 0; ///< How many records it has, in prologue order.
     ReturnAddressSigning signing = ReturnAddressSigning::None; ///< Whether it signs its return address.
-    /// Where its spill slots start, relative to the frame pointer: every stack-map slot of its sites lies in
-    /// [spillOffset, spillOffset + spillBytes) (P5b D16). 0, with spillBytes 0, for a range of no spill
-    /// slots.
+    /// Where its spill slots start, relative to the frame pointer: every stack-map slot of its function's
+    /// sites lies in [spillOffset, spillOffset + spillBytes) (P5b D16). Recorded on a function's own frame
+    /// alone, whose cells the sites of a range it resumes after a tail call name too. 0, with spillBytes 0,
+    /// for every other range and for a function without safepoints.
     int32_t spillOffset = 0;
     uint32_t spillBytes = 0; ///< The bytes of its spill slots.
 

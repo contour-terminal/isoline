@@ -7,6 +7,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -207,6 +209,10 @@ struct Function
     uint32_t localCount = 0;       ///< The number of declared locals over all runs; params excluded.
     std::vector<Instruction> body; ///< Its instructions, ending with Opcode::End.
     std::size_t bodyOffset = 0;    ///< The module offset of its body's first instruction.
+
+    /// The module offset of each instruction of body, in its order, which is increasing; empty unless the
+    /// decoder was asked for them (InstructionOffsets::Recorded).
+    std::vector<uint32_t> instructionOffsets;
 
     /// The labels of every br_table in body, one run per br_table in body order, each with its
     /// default label last; a br_table's Instruction::a and b give its run's offset and length.
@@ -432,8 +438,13 @@ struct Module
     std::vector<ElementSegment> elements; ///< The element section.
     std::optional<uint32_t> dataCount;    ///< The data count section, if present.
     std::vector<Function> code;           ///< The code section: one entry per defined function.
-    std::vector<DataSegment> data;        ///< The data section.
-    std::vector<CustomSection> customs;   ///< Every custom section, in module order.
+
+    /// The module offset of the code section's contents, its function count first; nothing without the
+    /// section, or unless the decoder was asked for offsets (InstructionOffsets::Recorded).
+    std::optional<uint32_t> codeSectionOffset;
+
+    std::vector<DataSegment> data;      ///< The data section.
+    std::vector<CustomSection> customs; ///< Every custom section, in module order.
 
     /// The 16 immediate bytes of every v128.const and i8x16.shuffle, in the order the decoder read
     /// them, constant expressions included; such an instruction's Instruction::a indexes this.
@@ -470,6 +481,32 @@ struct Module
             std::ranges::count_if(imports, [kind](Import const& entry) { return entry.kind == kind; }));
     }
 };
+
+/// Where each function's instructions begin in a count of every instruction of @p module, its functions in
+/// order and dead instructions counted too: an instruction's ordinal is its function's first one plus its
+/// index in Function::body.
+///
+/// Every ordinal fits 32 bits: an instruction takes a byte of the code section at least, whose size the
+/// binary format gives in 32 bits (checked).
+/// @param module The module.
+/// @param allocator What the ordinals are allocated from.
+/// @return The first ordinal of each function of Module::code, and the count of all instructions last.
+template <typename Allocator = std::allocator<uint32_t>>
+[[nodiscard]] std::vector<uint32_t, Allocator> firstInstructionOrdinals(Module const& module,
+                                                                        Allocator const& allocator = {})
+{
+    auto ordinals = std::vector<uint32_t, Allocator>(allocator);
+    ordinals.reserve(module.code.size() + 1);
+    auto next = uint32_t { 0 };
+    for (auto const& function: module.code)
+    {
+        ordinals.push_back(next);
+        Require(function.body.size() <= std::numeric_limits<uint32_t>::max() - next);
+        next += static_cast<uint32_t>(function.body.size());
+    }
+    ordinals.push_back(next);
+    return ordinals;
+}
 
 /// The module name of one of @p module's imports.
 ///
