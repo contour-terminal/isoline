@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Sections.hpp>
@@ -85,8 +86,8 @@ TEST_CASE("SymbolSource.valuesStandForWhatASourceGives")
     CHECK(formatted.raw().name() == "plain");
 
     // A copy is the same value.
-    auto const copy = plain;
-    CHECK(copy.write("changed").has_value());
+    auto copies = std::vector { plain, formatted };
+    CHECK(copies.front().write("changed").has_value());
     CHECK(plain.name() == "changed");
     CHECK(plain.write("").error().code == SymbolErrorCode::OutOfRange);
 }

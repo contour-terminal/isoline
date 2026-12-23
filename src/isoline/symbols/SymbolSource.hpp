@@ -159,12 +159,12 @@ struct ScopeToken
 /// language calls a frame.
 struct LogicalFrame
 {
-    std::string function;                   ///< The function's name; empty if it is not known.
-    std::optional<SourcePosition> position; ///< Where it stands; nothing for code without source.
-    uint32_t physicalFrame = 0;             ///< The frame of the IStack its variables are read through.
-    uint32_t inlineDepth = 0;               ///< How many inlined calls deep it is in that frame; 0 for none.
-    std::vector<debug::OffsetRange> ranges; ///< Its own code: of an inlined call, that of the copy.
-    FrameToken token;                       ///< What the source finds it again by.
+    std::string function {};                   ///< The function's name; empty if it is not known.
+    std::optional<SourcePosition> position {}; ///< Where it stands; nothing for code without source.
+    uint32_t physicalFrame = 0;                ///< The frame of the IStack its variables are read through.
+    uint32_t inlineDepth = 0; ///< How many inlined calls deep it is in that frame; 0 for none.
+    std::vector<debug::OffsetRange> ranges {}; ///< Its own code: of an inlined call, that of the copy.
+    FrameToken token {};                       ///< What the source finds it again by.
 
     /// Equal when all are.
     [[nodiscard]] bool operator==(LogicalFrame const&) const = default;
@@ -183,9 +183,9 @@ enum class ScopeKind : uint8_t
 /// A group of variables of a frame.
 struct Scope
 {
-    std::string name;                  ///< What to call it.
+    std::string name {};               ///< What to call it.
     ScopeKind kind = ScopeKind::Other; ///< What it is.
-    ScopeToken token;                  ///< What the source finds it again by.
+    ScopeToken token {};               ///< What the source finds it again by.
 
     /// Equal when all are.
     [[nodiscard]] bool operator==(Scope const&) const = default;
@@ -236,14 +236,8 @@ static_assert(WalkEndTable.size() == static_cast<std::size_t>(std::to_underlying
 /// How many children a value has: 0 for none, nothing where only a walk over them can tell.
 using ChildCount = std::optional<uint64_t>;
 
+struct Children;
 class Value;
-
-/// A page of a value's children.
-struct Children
-{
-    std::vector<Value> values;       ///< The children, in their order.
-    WalkEnd end = WalkEnd::Complete; ///< Why there are no more of them.
-};
 
 /// What stands behind a Value: a source's own kind of value, or a formatter's view of one.
 class IValue
@@ -306,10 +300,7 @@ class Value
     /// @param first The first one, counted from 0.
     /// @param count How many at most. The source may give fewer, with WalkEnd::PageFull.
     /// @return The children and why they end; none past the last one.
-    [[nodiscard]] Children children(uint64_t first, uint32_t count) const
-    {
-        return _value->children(first, count);
-    }
+    [[nodiscard]] Children children(uint64_t first, uint32_t count) const;
 
     /// Changes it in the guest.
     /// @param text The new value, as text() writes one: a number, `true`, `'x'`, an enumerator, `null`.
@@ -327,6 +318,18 @@ class Value
   private:
     std::shared_ptr<IValue> _value; ///< Never null.
 };
+
+/// A page of a value's children.
+struct Children
+{
+    std::vector<Value> values {};    ///< The children, in their order.
+    WalkEnd end = WalkEnd::Complete; ///< Why there are no more of them.
+};
+
+inline Children Value::children(uint64_t first, uint32_t count) const
+{
+    return _value->children(first, count);
+}
 
 /// The source behind one module, which a debugger's client asks. Every path it gives is in the client's form,
 /// and every code location is one of the module's.
