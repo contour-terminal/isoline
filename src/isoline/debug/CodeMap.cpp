@@ -12,6 +12,7 @@
 #include <utility>
 
 #include <isoline/api/Module.hpp>
+#include <isoline/api/Types.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/debug/CodeLocation.hpp>
@@ -114,7 +115,7 @@ uint32_t CodeMap::codeSectionOffset() const noexcept
     return _module->codeSectionOffset.value_or(0);
 }
 
-std::span<binary::CustomSection const> CodeMap::customSections() const noexcept
+std::span<api::CustomSection const> CodeMap::customSections() const noexcept
 {
     return _module->customs;
 }

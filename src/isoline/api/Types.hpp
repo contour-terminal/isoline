@@ -138,6 +138,7 @@ using runtime::LinkErrorCode;
 // --- Types ---
 using binary::AddressType;
 using binary::ArrayType;
+using binary::CustomSection;
 using binary::ExternKind;
 using binary::FieldType;
 using binary::FuncType;
@@ -146,6 +147,7 @@ using binary::Limits;
 using binary::MemoryType;
 using binary::Mutability;
 using binary::PackedType;
+using binary::SectionAnchor;
 using binary::Sharing;
 using binary::StorageType;
 using binary::StructType;
