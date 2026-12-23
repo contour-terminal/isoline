@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <array>
 #include <cstddef>
@@ -136,6 +137,11 @@ TEST_CASE("PausedProgram.stepsPastAModuleWithoutASource")
         auto seen = Texts {};
         live.onStopped = [&](debug::PausedGuest& paused) -> debug::Resume {
             auto program = live.program(paused);
+            if (program.innermost().source == nullptr)
+            {
+                auto const map = debug::CodeMap::of(foreign).value();
+                CHECK(program.innermostBody() == map.bodyOf(paused.frames().front().location.function));
+            }
             if (auto plan = driver.stopped(program, paused.reason()))
                 return *std::move(plan);
             seen.push_back(textsOf(driver.shown()).front());
@@ -148,6 +154,51 @@ TEST_CASE("PausedProgram.stepsPastAModuleWithoutASource")
         CHECK(seen
               == Texts { "callsOut: int result = operation(value);", "callsOut: return before + result;" });
     }
+}
+
+TEST_CASE("PausedProgram.aPauseAskedForWhileTheHostRunsEndsAStep")
+{
+    // The step goes into a module without a source, whose host function calls the guest again.
+    auto live = LiveGuest { "stack-o0-v5" };
+    live.breakAtLineWith("stack.c", "// stop: calls-out");
+    auto const calledBack = live.instance().function("calledBack").value();
+    auto const isAsked = GENERATE(true, false);
+    CAPTURE(isAsked);
+    auto imports = api::Imports {};
+    imports.define("host",
+                   "call",
+                   api::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+                   api::makeHostFunction([&](api::HostContext& context,
+                                             std::span<api::Value const> args,
+                                             std::span<api::Value> results) noexcept {
+                       if (isAsked)
+                           live.debugger().requestPause();
+                       return context.invoke(calledBack.address(), args, results);
+                   }));
+    auto const foreign = loadText(live, R"((module
+        (import "host" "call" (func $host (param i32) (result i32)))
+        (func (export "call") (param i32) (result i32) (call $host (local.get 0)))))");
+    auto const other = live.store().instantiate(foreign, imports).value();
+    auto driver = StepDriver {};
+    auto seen = Texts {};
+    auto answered = std::vector<bool> {};
+    live.onStopped = [&](debug::PausedGuest& paused) -> debug::Resume {
+        auto program = live.program(paused);
+        if (auto plan = driver.stopped(program, paused.reason()))
+            return *std::move(plan);
+        seen.push_back(textsOf(driver.shown()).front());
+        answered.push_back(paused.answersPauseRequest());
+        if (seen.size() == 2)
+            return {};
+        callInstead(paused, other, "call");
+        return driver.step(ResumeKind::StepIn).value();
+    };
+    CHECK(live.call("callsOut", { 5 }) == 115);
+    // It is shown where the guest goes on, before what sets the function up, where the step would go on.
+    CHECK(seen
+          == Texts { "callsOut: int result = operation(value);",
+                     isAsked ? "calledBack: {" : "calledBack: int twice = value * 2;" });
+    CHECK(answered == std::vector { false, isAsked });
 }
 
 TEST_CASE("PausedProgram.mayHaveNoFrames")

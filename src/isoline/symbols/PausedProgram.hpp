@@ -47,6 +47,7 @@ class PausedProgram final: public IStoppedProgram
     ~PausedProgram() override;
 
     [[nodiscard]] InnermostCode innermost() override;
+    [[nodiscard]] bool answersPauseRequest() override { return _guest->answersPauseRequest(); }
     [[nodiscard]] debug::OffsetRange innermostBody() override;
     [[nodiscard]] std::vector<LogicalFrame> frames() override;
 

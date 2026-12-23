@@ -33,6 +33,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/debug/testing/DebuggedGuest.hpp>
@@ -803,6 +804,14 @@ TEST_CASE("PausedGuest.tellsWhereAFunctionIsDefined")
             CHECK(guest.moduleOf(definitionIn(1).value().instance)->code() == library.module.code());
             CHECK(guest.moduleOf(instance) == guest.moduleOf(guest.frames()[0]));
             CHECK(guest.moduleOf(uint32_t { 1'000 }) == nullptr);
+            // The bytes of the function it stands in.
+            auto const where = guest.frames()[0].location;
+            CHECK(guest.bodyOf(0)
+                  == isoline::debug::CodeMap::of(*guest.moduleOf(instance))
+                         .value()
+                         .bodyOf(where.function)
+                         .value());
+            CHECK(errorOf(guest.bodyOf(1'000)) == DebugError::NoSuchFrame);
             // The imports come first.
             CHECK(definitionIn(2) == FunctionDefinition { .instance = instance, .function = 2 });
             CHECK(guest.frames()[0].location.function == 2);
@@ -1732,6 +1741,7 @@ TEST_CASE("PausedGuest.aTrapWithoutAFrameShowsNone")
                1,
                [](PausedGuest& guest) {
                    CHECK(guest.frames().empty());
+                   CHECK(errorOf(guest.bodyOf(0)) == DebugError::NoSuchFrame);
                    CHECK(errorOf(guest.locals(0)) == DebugError::NoSuchFrame);
                    CHECK(errorOf(guest.operands(0)) == DebugError::NoSuchFrame);
                    CHECK(errorOf(guest.setLocal(0, 0, I32 { 1 })) == DebugError::NoSuchFrame);

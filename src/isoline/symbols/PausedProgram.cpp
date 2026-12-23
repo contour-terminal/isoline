@@ -12,8 +12,8 @@
 #include <vector>
 
 #include <isoline/debug/CodeLocation.hpp>
-#include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/PausedGuest.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/symbols/PausedGuestStack.hpp>
 #include <isoline/symbols/StepDriver.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
@@ -54,13 +54,7 @@ InnermostCode PausedProgram::innermost()
 
 debug::OffsetRange PausedProgram::innermostBody()
 {
-    auto const frames = _guest->frames();
-    auto const* const module = frames.empty() ? nullptr : _guest->moduleOf(frames.front());
-    if (module == nullptr)
-        return {};
-    auto const map = debug::CodeMap::of(*module);
-    return map.has_value() ? map->bodyOf(frames.front().location.function).value_or(debug::OffsetRange {})
-                           : debug::OffsetRange {};
+    return _guest->bodyOf(0).value_or(debug::OffsetRange {});
 }
 
 std::vector<LogicalFrame> PausedProgram::frames()
