@@ -119,6 +119,13 @@ void checkStack(std::span<LogicalFrame const> shown)
 /// The comments that a value was compared with, by their files and lines.
 using Compared = std::set<std::pair<std::string, uint32_t>>;
 
+/// Whether the statics that a frame shows are looked at.
+enum class Statics : uint8_t
+{
+    PassedOver,
+    Compared,
+};
+
 /// Checks the variables of a frame against what is stated where it stands.
 /// @param compared Receives the comments that say so.
 /// @param addresses Receives the texts of the addresses, each with the name of what is there.
@@ -127,6 +134,7 @@ void checkVariables(LiveGuest& live,
                     LogicalFrame const& frame,
                     Comments const& comments,
                     std::string_view stop,
+                    Statics statics,
                     Compared& compared,
                     std::vector<std::pair<std::string, std::string>>& addresses)
 {
@@ -142,6 +150,8 @@ void checkVariables(LiveGuest& live,
     std::ranges::stable_partition(scopes, [](Scope const& scope) { return scope.kind == ScopeKind::Locals; });
     for (auto const& scope: scopes)
     {
+        if (scope.kind == ScopeKind::Statics && statics == Statics::PassedOver)
+            continue;
         auto const page =
             live.symbols().variables(frame, scope, physical.guest(frame.physicalFrame), 0, 1000);
         CHECK(page.end == WalkEnd::Complete);
@@ -229,8 +239,15 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             checkStack(client.shown());
             auto physical = PausedGuestStack { paused, live.module() };
             auto addresses = std::vector<std::pair<std::string, std::string>> {};
+            // The statics are the same in every frame of a source.
+            auto withStatics = std::set<std::string> {};
             for (auto const& frame: client.shown())
-                checkVariables(live, physical, frame, comments, stop->second, compared, addresses);
+            {
+                auto const kinds = withStatics.insert(frame.position.value_or(SourcePosition {}).path).second
+                                       ? Statics::Compared
+                                       : Statics::PassedOver;
+                checkVariables(live, physical, frame, comments, stop->second, kinds, compared, addresses);
+            }
             // One name has one address, and no two have the same.
             auto byName = std::map<std::string, std::string> {};
             auto byAddress = std::map<std::string, std::string> {};
