@@ -1,0 +1,308 @@
+{
+  "version": 1,
+  "comment": "How the types of libc++ are shown, as wasi-sdk 34 (LLVM 23, ABI version 2) lays them out. FormatterRules.hpp describes the format. Names of members were checked against its headers; a library with other members is shown as it is.",
+  "rules": [
+    {
+      "comment": "The capacity counts the zero at the end, so the size is less. It is kept divided by __endian_factor.",
+      "type": ["std::basic_string<char, **>", "std::basic_string<char8_t, **>"],
+      "variants": [
+        {
+          "when": ["__rep_.__s.__is_long_ != 0", "__endian_factor == 1"],
+          "valid": "__rep_.__l.__size_ < __rep_.__l.__cap_",
+          "items": { "data": "__rep_.__l.__data_", "size": "__rep_.__l.__size_", "text": "utf8" }
+        },
+        {
+          "when": "__rep_.__s.__is_long_ != 0",
+          "items": { "data": "__rep_.__l.__data_", "size": "__rep_.__l.__size_", "text": "utf8" }
+        },
+        { "items": { "data": "__rep_.__s.__data_", "size": "__rep_.__s.__size_", "text": "utf8" } }
+      ]
+    },
+    {
+      "type": "std::basic_string<char16_t, **>",
+      "variants": [
+        {
+          "when": ["__rep_.__s.__is_long_ != 0", "__endian_factor == 1"],
+          "valid": "__rep_.__l.__size_ < __rep_.__l.__cap_",
+          "items": { "data": "__rep_.__l.__data_", "size": "__rep_.__l.__size_", "text": "utf16" }
+        },
+        {
+          "when": "__rep_.__s.__is_long_ != 0",
+          "items": { "data": "__rep_.__l.__data_", "size": "__rep_.__l.__size_", "text": "utf16" }
+        },
+        { "items": { "data": "__rep_.__s.__data_", "size": "__rep_.__s.__size_", "text": "utf16" } }
+      ]
+    },
+    {
+      "type": ["std::basic_string<char32_t, **>", "std::basic_string<wchar_t, **>"],
+      "variants": [
+        {
+          "when": ["__rep_.__s.__is_long_ != 0", "__endian_factor == 1"],
+          "valid": "__rep_.__l.__size_ < __rep_.__l.__cap_",
+          "items": { "data": "__rep_.__l.__data_", "size": "__rep_.__l.__size_", "text": "utf32" }
+        },
+        {
+          "when": "__rep_.__s.__is_long_ != 0",
+          "items": { "data": "__rep_.__l.__data_", "size": "__rep_.__l.__size_", "text": "utf32" }
+        },
+        { "items": { "data": "__rep_.__s.__data_", "size": "__rep_.__s.__size_", "text": "utf32" } }
+      ]
+    },
+    {
+      "type": ["std::basic_string_view<char, **>", "std::basic_string_view<char8_t, **>"],
+      "variants": [{ "items": { "data": "__data_", "size": "__size_", "text": "utf8" } }]
+    },
+    {
+      "type": "std::basic_string_view<char16_t, **>",
+      "variants": [{ "items": { "data": "__data_", "size": "__size_", "text": "utf16" } }]
+    },
+    {
+      "type": ["std::basic_string_view<char32_t, **>", "std::basic_string_view<wchar_t, **>"],
+      "variants": [{ "items": { "data": "__data_", "size": "__size_", "text": "utf32" } }]
+    },
+    {
+      "comment": "An array of characters is shown as a text if it has a zero in it, and by its elements if not.",
+      "type": ["char[*]", "char const[*]", "char8_t[*]", "char8_t const[*]"],
+      "variants": [{ "items": { "array": ".", "text": "utf8", "textEnd": "zero" } }]
+    },
+    {
+      "type": "std::vector<*, **>",
+      "variants": [
+        {
+          "valid": "__layout_.__size_ <= __layout_.__capacity_",
+          "items": { "data": "__layout_.__begin_", "size": "__layout_.__size_" }
+        },
+        {
+          "comment": "The layout of ABI version 1.",
+          "valid": "__layout_.__end_ <= __layout_.__capacity_",
+          "items": { "data": "__layout_.__begin_", "end": "__layout_.__end_" }
+        }
+      ]
+    },
+    {
+      "comment": "Its elements are bits of words, which no kind shows.",
+      "type": "std::vector<bool, **>",
+      "variants": []
+    },
+    {
+      "type": "std::array<*, *>",
+      "variants": [{ "items": { "array": "__elems_", "size": "$2" } }]
+    },
+    {
+      "comment": "One without elements has a member that keeps their alignment.",
+      "type": "std::array<*, 0>",
+      "summary": "size 0",
+      "variants": [{ "fields": { "members": [] } }]
+    },
+    {
+      "type": "std::span<*, *>",
+      "variants": [
+        { "items": { "data": "__data_", "size": "__size_" } },
+        { "items": { "data": "__data_", "size": "$2" } }
+      ]
+    },
+    {
+      "comment": "Neither the guest nor its debug information has the length of a block, which another version of the library has eight times as long. The type of __map_ tells that version apart; and the blocks of the guest must be as many, and as far from each other, as this length asks for.",
+      "type": "std::deque<*, **>",
+      "variants": [
+        {
+          "when": "__map_ is std::__split_buffer<*, *, std::__split_buffer_pointer_layout>",
+          "segments": {
+            "blocks": "__map_.__begin_",
+            "end": "__map_.__end_",
+            "start": "__start_",
+            "size": "__size_",
+            "blockBytes": 512,
+            "blockLeast": 4
+          }
+        }
+      ]
+    },
+    {
+      "type": "std::list<*, **>",
+      "variants": [
+        {
+          "list": {
+            "first": "__end_.__next_",
+            "next": "__next_",
+            "previous": "__prev_",
+            "end": "__end_",
+            "node": "std::__list_node<$1, void*>",
+            "value": "__value_",
+            "size": "__size_"
+          }
+        }
+      ]
+    },
+    {
+      "type": "std::forward_list<*, **>",
+      "variants": [
+        {
+          "list": {
+            "first": "__before_begin_.__next_",
+            "next": "__next_",
+            "node": "std::__forward_list_node<$1, void*>",
+            "value": "__value_"
+          }
+        }
+      ]
+    },
+    {
+      "type": ["std::map<*, *, **>", "std::multimap<*, *, **>"],
+      "variants": [
+        {
+          "tree": {
+            "root": "__tree_.__end_node_.__left_",
+            "left": "__left_",
+            "right": "__right_",
+            "parent": "__parent_",
+            "header": "__tree_.__end_node_",
+            "node": "std::__tree_node<std::__value_type<$1, $2>, void*>",
+            "value": "__value_",
+            "key": "first",
+            "mapped": "second",
+            "size": "__tree_.__size_"
+          }
+        }
+      ]
+    },
+    {
+      "type": ["std::set<*, **>", "std::multiset<*, **>"],
+      "variants": [
+        {
+          "tree": {
+            "root": "__tree_.__end_node_.__left_",
+            "left": "__left_",
+            "right": "__right_",
+            "parent": "__parent_",
+            "header": "__tree_.__end_node_",
+            "node": "std::__tree_node<$1, void*>",
+            "value": "__value_",
+            "size": "__tree_.__size_"
+          }
+        }
+      ]
+    },
+    {
+      "type": ["std::unordered_map<*, *, **>", "std::unordered_multimap<*, *, **>"],
+      "variants": [
+        {
+          "list": {
+            "first": "__table_.__first_node_.__next_",
+            "next": "__next_",
+            "node": "std::__hash_node<std::__hash_value_type<$1, $2>, void*>",
+            "value": "__value_",
+            "key": "first",
+            "mapped": "second",
+            "size": "__table_.__size_"
+          }
+        }
+      ]
+    },
+    {
+      "type": ["std::unordered_set<*, **>", "std::unordered_multiset<*, **>"],
+      "variants": [
+        {
+          "list": {
+            "first": "__table_.__first_node_.__next_",
+            "next": "__next_",
+            "node": "std::__hash_node<$1, void*>",
+            "value": "__value_",
+            "size": "__table_.__size_"
+          }
+        }
+      ]
+    },
+    {
+      "type": "std::pair<*, *>",
+      "variants": [
+        {
+          "fields": { "members": [{ "name": "first", "path": "first" }, { "name": "second", "path": "second" }] }
+        }
+      ]
+    },
+    {
+      "type": "std::tuple<**>",
+      "variants": [{ "fields": { "basesOf": "__base_", "value": "__value_" } }]
+    },
+    {
+      "type": "std::tuple<>",
+      "variants": [{ "fields": { "members": [] } }]
+    },
+    {
+      "type": "std::optional<*>",
+      "variants": [
+        { "when": "__engaged_ == 0", "choice": { "text": "empty" } },
+        { "valid": "__engaged_ == 1", "choice": { "value": "__val_" } }
+      ]
+    },
+    {
+      "comment": "The index of one that lost its value in an exception is the greatest number of its type.",
+      "type": "std::variant<**>",
+      "variants": [
+        {
+          "when": ["__impl_.__index is unsigned char", "__impl_.__index == 0xff"],
+          "choice": { "text": "valueless" }
+        },
+        {
+          "when": ["__impl_.__index is unsigned int", "__impl_.__index == 0xffffffff"],
+          "choice": { "text": "valueless" }
+        },
+        {
+          "choice": {
+            "index": "__impl_.__index",
+            "first": "__impl_.__data",
+            "next": "__tail",
+            "value": "__head.__value"
+          }
+        }
+      ]
+    },
+    {
+      "type": "std::expected<*, *>",
+      "variants": [
+        {
+          "when": "__repr_.__v.__has_val_ == 0",
+          "summary": "error {__repr_.__v.__union_.__v.__unex_}",
+          "choice": { "value": "__repr_.__v.__union_.__v.__unex_" }
+        },
+        {
+          "valid": "__repr_.__v.__has_val_ == 1",
+          "choice": { "value": "__repr_.__v.__union_.__v.__val_" }
+        }
+      ]
+    },
+    {
+      "type": "std::expected<void, *>",
+      "variants": [
+        {
+          "when": "__repr_.__v.__has_val_ == 0",
+          "summary": "error {__repr_.__v.__union_.__v.__unex_}",
+          "choice": { "value": "__repr_.__v.__union_.__v.__unex_" }
+        },
+        { "valid": "__repr_.__v.__has_val_ == 1", "choice": { "text": "void" } }
+      ]
+    },
+    {
+      "type": ["std::unique_ptr<*, **>", "std::shared_ptr<*>"],
+      "variants": [{ "choice": { "pointer": "__ptr_" } }]
+    },
+    {
+      "comment": "How many elements there are is not known: the pointer is shown, and the first one behind it.",
+      "type": ["std::unique_ptr<*[], **>", "std::shared_ptr<*[]>", "std::shared_ptr<*[*]>"],
+      "variants": [{ "adapter": { "member": "__ptr_" } }]
+    },
+    {
+      "comment": "Whether the object still lives stands in the control block, whose type is only declared. So the text shows no value of it: it may be gone.",
+      "type": "std::weak_ptr<*>",
+      "variants": [
+        { "when": "__ptr_ == 0", "choice": { "text": "null" } },
+        { "summary": "may have expired", "adapter": { "member": "__ptr_" } }
+      ]
+    },
+    {
+      "type": ["std::stack<*, **>", "std::queue<*, **>", "std::priority_queue<*, **>"],
+      "variants": [{ "adapter": { "member": "c" } }]
+    }
+  ]
+}
