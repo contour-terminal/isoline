@@ -31,7 +31,7 @@ class Attribute
     /// there.
     /// @param unit The unit the value belongs to, which it keeps a pointer to.
     /// @param values Where the value begins, in any section; afterwards behind it.
-    /// @param name What the value is; At {} where names are of another kind.
+    /// @param name What the value is; At::Null where names are of another kind.
     /// @param form How it is written.
     /// @param implicit The value itself, for Form::ImplicitConst.
     /// @return The attribute; Truncated, or BadForm for a form whose size is not known, behind which nothing

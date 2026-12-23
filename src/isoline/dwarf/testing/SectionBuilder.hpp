@@ -114,9 +114,9 @@ class Bytes
 /// The name and form of one attribute in an abbreviation.
 struct Specification
 {
-    At name {};           ///< The name.
-    Form form {};         ///< The form.
-    int64_t implicit = 0; ///< The value, written for Form::ImplicitConst alone.
+    At name = At::Null;     ///< The name.
+    Form form = Form::Addr; ///< The form.
+    int64_t implicit = 0;   ///< The value, written for Form::ImplicitConst alone.
 };
 
 /// What the header of a unit says.

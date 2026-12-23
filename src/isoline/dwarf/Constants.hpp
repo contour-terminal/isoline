@@ -93,9 +93,10 @@ enum class Tag : uint16_t
     LLVMAnnotation = 0x6000,
 };
 
-/// What an attribute says about its entry (DW_AT_*).
+/// What an attribute says about its entry (DW_AT_*). Null ends a list of them and names none.
 enum class At : uint16_t
 {
+    Null = 0x00,
     Sibling = 0x01,
     Location = 0x02,
     Name = 0x03,
