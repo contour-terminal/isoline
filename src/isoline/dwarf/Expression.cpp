@@ -27,6 +27,7 @@
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/dwarf/detail/Number.hpp>
 #include <isoline/dwarf/detail/Operators.hpp>
+#include <isoline/dwarf/detail/Words.hpp>
 
 namespace isoline::dwarf
 {
@@ -77,15 +78,6 @@ namespace
 
     /// The index a linker writes for a global that it dropped.
     constexpr auto DroppedGlobal = uint32_t { 0xffff'ffff };
-
-    /// The little-endian number in @p bytes, at most 8.
-    [[nodiscard]] uint64_t numberIn(std::span<std::byte const> bytes) noexcept
-    {
-        auto value = uint64_t { 0 };
-        for (auto const byte: bytes | std::views::reverse)
-            value = (value << BitsPerByte) | std::to_integer<uint64_t>(byte);
-        return value;
-    }
 
     /// Where a variable or a piece of it is.
     struct Place
@@ -601,7 +593,7 @@ namespace
             if (size > sizeof(uint64_t))
                 return {};
             auto const isWidthStated = size != sizeof(uint64_t) || _unit.version() >= ConvertVersion;
-            return { detail::numberOf(numberIn(bytes.first(size)),
+            return { detail::numberOf(detail::wordOf(bytes.first(size)),
                                       static_cast<uint8_t>(size * BitsPerByte),
                                       NumberKind::Plain,
                                       isWidthStated ? Extent::Exact : Extent::Either) };
@@ -678,7 +670,7 @@ namespace
                     if (auto const read = _target.readMemory(address, into); !read.has_value())
                         return notReadable(read.error());
                     return push({ detail::numberOf(
-                        numberIn(into), _addressWidth, NumberKind::Plain, Extent::Unstated) });
+                        detail::wordOf(into), _addressWidth, NumberKind::Plain, Extent::Unstated) });
                 });
         }
 

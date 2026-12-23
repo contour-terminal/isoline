@@ -2064,7 +2064,7 @@ src/isoline/dwarf/Entry.cpp                                100.00 100.00
 src/isoline/dwarf/Entry.hpp                                100.00 -
 src/isoline/dwarf/Error.cpp                                100.00 -
 src/isoline/dwarf/Error.hpp                                100.00 -
-src/isoline/dwarf/Expression.cpp                           99.82 95.32
+src/isoline/dwarf/Expression.cpp                           99.82 95.29
 src/isoline/dwarf/Expression.hpp                           100.00 -
 src/isoline/dwarf/LineTable.cpp                            100.00 99.14
 src/isoline/dwarf/LineTable.hpp                            100.00 -
