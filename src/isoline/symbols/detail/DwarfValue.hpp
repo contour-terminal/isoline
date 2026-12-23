@@ -85,6 +85,11 @@ class DwarfValue final: public ITypedValue
     [[nodiscard]] std::optional<uint64_t> byteSize() override;
     [[nodiscard]] std::optional<uint64_t> asUnsigned() override;
     [[nodiscard]] std::optional<int64_t> asSigned() override;
+    [[nodiscard]] bool isPointer() override { return subjectType().kind == TypeKind::Pointer; }
+    [[nodiscard]] std::expected<void, Missing> probe() override;
+    void beginPage() override { _context->types.beginPage(); }
+    [[nodiscard]] TypedChildren typedChildren(uint64_t first, uint32_t count) override;
+    [[nodiscard]] TypedValuePtr at(uint64_t address) override;
     [[nodiscard]] TypedValuePtr named(std::string name) override;
 
   private:
