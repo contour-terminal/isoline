@@ -37,11 +37,12 @@ def customSection(name, contents):
 
 class GuestTable(unittest.TestCase):
     def test_rowsHaveASourceFlagsAndOptions(self):
-        guests = builder.parseGuests("# text\n\na | a.c | -O0 -g\nb | b.cpp c.c | -nostdlib | without names\n")
+        guests = builder.parseGuests("# text\n\na | a.c | -O0 -g\nb | b.cpp c.c | -nostdlib | without names, "
+                                     "without a record\n")
         self.assertEqual([(guest.name, guest.sources, guest.flags) for guest in guests],
                          [("a", ["a.c"], ["-O0", "-g"]), ("b", ["b.cpp", "c.c"], ["-nostdlib"])])
         self.assertEqual([guest.isFreestanding for guest in guests], [False, True])
-        self.assertEqual([guest.options for guest in guests], [set(), {builder.WITHOUT_NAMES}])
+        self.assertEqual([guest.options for guest in guests], [set(), {builder.WITHOUT_NAMES, builder.WITHOUT_RECORD}])
 
     def test_badRowsAreRefusedWithTheirLine(self):
         for text, message in [("a | a.c", "guests.txt:1: expected"), ("a | a.c | ", "guests.txt:1: expected"),

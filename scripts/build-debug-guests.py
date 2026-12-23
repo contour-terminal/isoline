@@ -14,7 +14,7 @@ How a guest is made reproducible, small and free of others' debug information:
   -nostdlib the driver adds no library of its own (its compiler-rt would bring units). So a guest has one unit
   for each of its sources.
 - --no-wasm-opt: the driver would run the SDK's or the PATH's wasm-opt, which fails on DWARF 5.
-- benchmarks/shim/cxx-runtime.c and library-stubs.c stand in for what would import from WASI.
+- benchmarks/shim/cxx-runtime.c and tests/debug-guests/library-stubs.c stand in for what would import from WASI.
 
 The record is one JSON object, a row a line:
   tool       what --version of the llvm-dwarfdump says
@@ -78,10 +78,12 @@ WARNINGS = ["-Wall", "-Wextra", "-Werror"]
 SYSROOT_LIBRARIES = ["crt1-reactor.o", "noeh/libc++.a", "noeh/libc++abi.a", "libc.a"]
 
 # The options a row of guests.txt may have after its flags: a module without its name section, and a record with an
-# expression's bytes but not its text.
+# expression's bytes but not its text. A guest that no test compares with LLVM's reading, such as that of an example,
+# has no record.
 WITHOUT_NAMES = "without names"
 WITHOUT_OPERATORS = "without operators"
-OPTIONS = {WITHOUT_NAMES, WITHOUT_OPERATORS}
+WITHOUT_RECORD = "without a record"
+OPTIONS = {WITHOUT_NAMES, WITHOUT_OPERATORS, WITHOUT_RECORD}
 
 
 class GuestError(Exception):
@@ -166,7 +168,7 @@ class Toolchain:
                 stripped = self.scratch / library.name
                 run([self.tool("llvm-objcopy"), "--strip-debug", library, stripped])
                 libraries.append(stripped)
-            for source in (CXX_RUNTIME, self.guests / "library-stubs.c"):
+            for source in (CXX_RUNTIME, GUESTS / "library-stubs.c"):
                 compiled = self.scratch / (source.stem + ".o")
                 run([self.tool("clang"), f"--target={DEFAULT_TARGET}", "-O2", "-std=c17", "-ffreestanding", *WARNINGS,
                      "-c", source, "-o", compiled])
@@ -658,7 +660,8 @@ def buildAll(clang, directory, scratch):
         try:
             module = toolchain.build(guest)
             files[f"{guest.name}.wasm"] = module.read_bytes()
-            files[f"{guest.name}.dwarfdump.json"] = recordOf(toolchain, guest, module).encode("utf-8")
+            if WITHOUT_RECORD not in guest.options:
+                files[f"{guest.name}.dwarfdump.json"] = recordOf(toolchain, guest, module).encode("utf-8")
         except GuestError as error:
             raise GuestError(f"{guest.name}: {error}") from error
     checkSizes(files)
@@ -731,7 +734,7 @@ def main():
             (directory / name).unlink()
         for name, data in files.items():
             (directory / name).write_bytes(data)
-    print(f"{len(files) // 2} guests, {totalOf(files, '.wasm')} bytes of modules, "
+    print(f"{len([name for name in files if name.endswith('.wasm')])} guests, {totalOf(files, '.wasm')} bytes of modules, "
           f"{totalOf(files, '.dwarfdump.json')} of records")
     return 0
 

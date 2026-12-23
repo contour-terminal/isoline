@@ -18,6 +18,17 @@ foreach(name IN ITEMS interrupt_loop store_per_thread)
     isoline_add_doc_example(NAME website-${name} SOURCES ${name}.cpp LIBRARIES isoline::text Threads::Threads
                             EXPECTED ${name}.expected.txt LABELS threading)
 endforeach()
+# A debugger for a guest's source, which only Isoline's own tree builds: an installed package's examples have the core
+# and text components alone (examples/CMakeLists.txt). Its guest is built by scripts/build-debug-guests.py.
+if(TARGET isoline::symbols)
+    isoline_add_doc_example(NAME website-debug_source SOURCES debug_source.cpp
+                            LIBRARIES isoline::symbols isoline::text EXPECTED debug_source.expected.txt
+                            DATA debug_source/inventory.wasm)
+    isoline_add_doc_example(NAME website-formatter_rules SOURCES formatter_rules.cpp LIBRARIES isoline::symbols
+                            EXPECTED formatter_rules.expected.txt)
+    # The guest's source, which the page shows.
+    isoline_register_doc_file(PATH debug_source/inventory.cpp TEST docs-example-website-debug_source)
+endif()
 # The guard-page example needs a host that runs compiled code, and, under AddressSanitizer, permission to install its
 # fault handler over the sanitizer's (ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT); ThreadSanitizer's lane runs none.
 get_property(hostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
