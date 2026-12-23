@@ -129,9 +129,9 @@ constexpr auto OnTraps = DebuggerOptions { .traps = StopOnTrap::Yes };
 /// Field 0 of the struct @p value is, an i32 (REQUIRE).
 [[nodiscard]] uint32_t boxed(PausedGuest& guest, DebugValue const& value)
 {
-    auto const field = guest.store().structGet(refOf(value), 0);
+    auto const field = guest.structField(refOf(value), 0);
     REQUIRE(field.has_value());
-    return std::get<I32>(*field).bits;
+    return std::get<I32>(std::get<Value>(*field)).bits;
 }
 
 /// A new struct of one constant i32 field, @p value, in @p store: of the type every guest here calls $box.
@@ -242,7 +242,8 @@ struct Outcome
 }
 
 /// Reads all there is at a stop: each frame's locals and operands, the globals and the table of @p instance,
-/// and what is in every exception and struct among them. None may be refused.
+/// and what is in every exception and object reached from them, of a struct its first field. None may be
+/// refused.
 /// @return How many exceptions and structs it looked into.
 std::size_t readEverything(PausedGuest& guest, uint32_t instance)
 {
@@ -265,19 +266,27 @@ std::size_t readEverything(PausedGuest& guest, uint32_t instance)
         for (auto const at: std::views::iota(uint64_t { 0 }, *size))
             pending.push_back(guest.tableElement(instance, 0, at).value());
     auto inside = std::size_t { 0 };
-    for (auto const& value: pending)
+    while (!pending.empty())
     {
+        auto const value = pending.back();
+        pending.pop_back();
         if (auto const* const borrowed = std::get_if<BorrowedException>(&value))
         {
             REQUIRE(guest.exception(*borrowed).has_value());
             ++inside;
+            continue;
         }
-        else if (auto const* const reference = std::get_if<Ref>(&std::get<Value>(value));
-                 reference != nullptr && reference->kind == RefKind::Struct)
+        auto const* const reference = std::get_if<Ref>(&std::get<Value>(value));
+        if (reference == nullptr)
+            continue;
+        if (reference->kind == RefKind::Struct)
         {
-            REQUIRE(guest.store().structGet(*reference, 0).has_value());
+            pending.push_back(guest.structField(*reference, 0).value());
             ++inside;
         }
+        else if (reference->kind == RefKind::Array)
+            for (auto const element: std::views::iota(uint32_t { 0 }, guest.arrayLength(*reference).value()))
+                pending.push_back(guest.arrayElement(*reference, element).value());
     }
     return inside;
 }
@@ -369,8 +378,8 @@ TEST_CASE("PausedGuest.readsEveryValueType")
                        CHECK(refOf(values[8]).kind == RefKind::I31);
                        CHECK(refOf(values[8]).address == 9);
                        CHECK(boxed(guest, values[9]) == 10);
-                       CHECK(guest.store().arrayLength(refOf(values[10])) == 2);
-                       CHECK(guest.store().arrayGet(refOf(values[10]), 1) == Value { I32 { 11 } });
+                       CHECK(guest.arrayLength(refOf(values[10])) == 2);
+                       CHECK(guest.arrayElement(refOf(values[10]), 1) == i32(11));
                        CHECK(refOf(values[11]).heap.kind == AbstractHeapType::Extern);
                        CHECK(boxed(guest, values[11]) == 10);
                        CHECK(values[12] == null(AbstractHeapType::Any));
@@ -841,6 +850,23 @@ constexpr auto ThrowingGuest = std::string_view { R"((module (type $box (struct 
             (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
         (local.get $count))))" };
 
+/// ThrowingGuest, but the exception caught last is held by a struct's field and an array's element alone.
+constexpr auto HoldingGuest = std::string_view { R"((module (type $cell (struct (field exnref)))
+    (type $cells (array exnref)) (tag $oops (param i32))
+    (global $cell (mut (ref null $cell)) (ref.null $cell))
+    (global $cells (mut (ref null $cells)) (ref.null $cells))
+    (func $throw (param i32) (throw $oops (local.get 0)))
+    (func (export "main") (param i32) (result i32) (local $count i32)
+        (loop $again
+            (global.set $cell (struct.new $cell (block $caught (result exnref)
+                (try_table (catch_all_ref $caught) (call $throw (local.get 0)))
+                (unreachable))))
+            (global.set $cells
+                (array.new $cells (struct.get $cell 0 (global.get $cell)) (i32.const 2)))
+            (local.set $count (i32.add (local.get $count) (i32.const 1)))
+            (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+        (local.get $count))))" };
+
 /// Allocates as many structs as its argument, all garbage but the last.
 constexpr auto AllocatingGuest = std::string_view { R"((module (type $box (struct (field i32 (ref null 0))))
     (table 1 (ref null $box)) (global $last (mut (ref null $box)) (ref.null $box))
@@ -880,11 +906,12 @@ Outcome checkReadingChangesNothing(Dispatch dispatch,
 TEST_CASE("PausedGuest.readingExceptionsLeavesTheGuestsLimitAlone")
 {
     auto const dispatch = eachDispatch();
+    auto const guest = GENERATE(ThrowingGuest, HoldingGuest);
     // The one caught last and the one thrown fit.
-    auto const fitting = checkReadingChangesNothing(dispatch, ThrowingGuest, 40, { .maxExceptions = 2 });
+    auto const fitting = checkReadingChangesNothing(dispatch, guest, 40, { .maxExceptions = 2 });
     CHECK(fitting.result == 40);
     // One more would not.
-    auto const exceeding = checkReadingChangesNothing(dispatch, ThrowingGuest, 40, { .maxExceptions = 1 });
+    auto const exceeding = checkReadingChangesNothing(dispatch, guest, 40, { .maxExceptions = 1 });
     CHECK(exceeding.trap == TrapCode::ExceptionLimitExceeded);
 }
 
@@ -953,6 +980,100 @@ TEST_CASE("PausedGuest.anExpiredExceptionIsRefused")
     };
     CHECK(debugged.call(instance, "main", 8) == 8);
     CHECK(stops == 2);
+}
+
+TEST_CASE("PausedGuest.readsAnExceptionInAnObject")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const module = debugged.load("a", R"((module (type $cell (struct (field i8) (field exnref)))
+        (type $cells (array exnref)) (tag $oops (param i32))
+        (func $id (export "id") (param i32) (result i32) (local.get 0))
+        (func (export "main") (param i32) (result i32)
+            (local $cell (ref null $cell)) (local $cells (ref null $cells)) (local $exn exnref)
+            (local.set $exn (block $caught (result exnref)
+                (try_table (catch_all_ref $caught) (throw $oops (local.get 0)))
+                (unreachable)))
+            (local.set $cell (struct.new $cell (i32.const 255) (local.get $exn)))
+            (local.set $cells (array.new $cells (local.get $exn) (i32.const 3)))
+            (local.set $exn (ref.null exn))
+            nop nop (local.get 0))))");
+    auto const instance = debugged.instantiate(module);
+    breakAtNops(debugged, module);
+    auto last = Values {};
+    auto stops = 0;
+    debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        ++stops;
+        auto const borrow = [&] {
+            auto const locals = guest.locals(0).value();
+            auto const field = guest.structField(refOf(locals.at(1)), 1).value();
+            auto const element = guest.arrayElement(refOf(locals.at(2)), 2).value();
+            CHECK(field == element);
+            CHECK(guest.exception(exceptionOf(field)).value().payload == Values { i32(8) });
+            return Values { field, element };
+        };
+        auto const checkExpired = [&](Values const& values) {
+            for (auto const& value: values)
+                CHECK(errorOf(guest.exception(exceptionOf(value))) == DebugError::Expired);
+        };
+        checkExpired(last);
+        auto const first = borrow();
+        CHECK(debugged.call(instance, "id", 1) == 1);
+        checkExpired(first);
+        auto const second = borrow();
+        CHECK(guest.store().collect().has_value());
+        checkExpired(second);
+        last = borrow();
+        return Resume {};
+    };
+    CHECK(debugged.call(instance, "main", 8) == 8);
+    CHECK(stops == 2);
+}
+
+TEST_CASE("PausedGuest.readsObjectsAndRefusesWhatIsNone")
+{
+    auto const dispatch = eachDispatch();
+    auto other = DebuggedGuest { dispatch };
+    auto debugged = DebuggedGuest { dispatch, {}, StoreLimits { .maxHostRoots = 3 } };
+    auto const outcome = lookAt(
+        debugged,
+        R"((module (type $box (struct (field i32))) (type $outer (struct (field i16) (field (ref $box))))
+            (type $boxes (array (ref $box)))
+            (func (export "main") (param i32) (result i32)
+                (local $outer (ref null $outer)) (local $boxes (ref null $boxes))
+                (local.set $outer (struct.new $outer (i32.const -1) (struct.new $box (i32.const 5))))
+                (local.set $boxes (array.new $boxes (struct.new $box (i32.const 6)) (i32.const 2)))
+                nop (local.get 0))))",
+        1,
+        1,
+        [&](PausedGuest& guest) {
+            auto const locals = guest.locals(0).value();
+            auto const outer = refOf(locals.at(1));
+            auto const boxes = refOf(locals.at(2));
+            using enum DebugError;
+            auto released = Ref {};
+            {
+                auto const scope = isoline::api::RootScope { guest.store() };
+                released = refOf(guest.structField(outer, 1).value());
+                CHECK(guest.structField(released, 0) == i32(5));
+                // The third handle is the last.
+                CHECK(errorOf(guest.structField(outer, 1)) == HostRootLimit);
+                CHECK(errorOf(guest.arrayElement(boxes, 0)) == HostRootLimit);
+            }
+            CHECK(guest.structField(outer, 0) == i32(0xFFFF));
+            CHECK(guest.arrayLength(boxes) == 2);
+            CHECK(guest.structField(refOf(guest.arrayElement(boxes, 1).value()), 0) == i32(6));
+
+            CHECK(errorOf(guest.structField(outer, 2)) == OutOfBounds);
+            CHECK(errorOf(guest.arrayElement(boxes, 2)) == OutOfBounds);
+            CHECK(errorOf(guest.structField(boxes, 0)) == TypeMismatch);
+            CHECK(errorOf(guest.arrayLength(outer)) == TypeMismatch);
+            CHECK(errorOf(guest.arrayElement(refOf(null(AbstractHeapType::Any)), 0)) == TypeMismatch);
+            CHECK(errorOf(guest.structField(released, 0)) == Expired);
+            auto const foreign = newBox(other.store(), 1);
+            CHECK(errorOf(guest.structField(foreign, 0)) == ForeignReference);
+            CHECK(errorOf(guest.arrayLength(foreign)) == ForeignReference);
+        });
+    CHECK(outcome == 1);
 }
 
 TEST_CASE("PausedGuest.anotherStoresExceptionIsRefused")

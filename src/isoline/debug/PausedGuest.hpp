@@ -174,15 +174,19 @@ struct ExceptionInfo
 /// Why a paused guest was not read or written; nothing was changed.
 enum class DebugError : uint8_t
 {
-    NoSuchFrame,      ///< The call stack has no such frame, or it is a host function's, which has no values.
-    NoSuchLocal,      ///< The frame's function has no such local.
-    NoSuchInstance,   ///< The store has no such instance.
-    NoSuchEntity,     ///< The instance has no such global, table or memory.
-    TypeMismatch,     ///< The value is not of the type of what it was to be written to.
+    NoSuchFrame,    ///< The call stack has no such frame, or it is a host function's, which has no values.
+    NoSuchLocal,    ///< The frame's function has no such local.
+    NoSuchInstance, ///< The store has no such instance.
+    NoSuchEntity,   ///< The instance has no such global, table or memory.
+    /// The value is not of the type of what it was to be written to, or the reference names no struct or
+    /// array, as the read needs one.
+    TypeMismatch,
     ForeignReference, ///< The reference is another store's, or names nothing in this one.
     Immutable,        ///< The global is constant.
-    OutOfBounds,      ///< The table has no such element, or the memory not all of the bytes.
-    Expired,          ///< The handle was released, or the exception's loan ended: read it again.
+    /// The table or the array has no such element, the struct no such field, or the memory not all of the
+    /// bytes.
+    OutOfBounds,
+    Expired, ///< The handle was released, or the exception's loan ended: read it again.
     /// What was read holds more objects than StoreLimits::maxHostRoots leaves handles for. An api::RootScope
     /// around some of the reading releases its handles before the stop ends.
     HostRootLimit,
@@ -349,16 +353,35 @@ class PausedGuest
     /// @return It; Expired once its loan ended; HostRootLimit.
     [[nodiscard]] std::expected<ExceptionInfo, DebugError> exception(BorrowedException const& borrowed);
 
-    /// The guest's store, for what this does not offer: the fields and elements of a GC object
-    /// (api::Store::structGet(), arrayGet(), arrayLength() and their setters), new objects to write to the
-    /// guest, and an api::RootScope around some of the reading.
+    /// A field of a struct, a packed one zero-extended.
+    /// @param object A handle to the struct.
+    /// @param field The field's index.
+    /// @return Its value; TypeMismatch where @p object names no struct, OutOfBounds past its fields, Expired,
+    ///         ForeignReference or HostRootLimit.
+    [[nodiscard]] std::expected<DebugValue, DebugError> structField(api::Ref const& object, uint32_t field);
+
+    /// How many elements an array has.
+    /// @param array A handle to the array.
+    /// @return Their count; TypeMismatch where @p array names no array, Expired or ForeignReference.
+    [[nodiscard]] std::expected<uint32_t, DebugError> arrayLength(api::Ref const& array);
+
+    /// An element of an array, a packed one zero-extended.
+    /// @param array A handle to the array.
+    /// @param at The element.
+    /// @return Its value; refused as arrayLength() refuses, OutOfBounds past its elements, or HostRootLimit.
+    [[nodiscard]] std::expected<DebugValue, DebugError> arrayElement(api::Ref const& array, uint32_t at);
+
+    /// The guest's store, for what this does not offer: setting the fields and elements of a GC object
+    /// (api::Store::structSet(), arraySet()), new objects to write to the guest, and an api::RootScope around
+    /// some of the reading.
     ///
     /// The client must not call the guest or instantiate a module through it only to look at something: that
     /// is charged to the paused call's steps, and may end it. Nor should it read the guest's globals and
     /// tables through it, which keeps every exception they hold alive as long as the store
-    /// (api::Store::globalValue(), tableGet()); global() and tableElement() do not. An exception a field or
-    /// an element holds is given as a plain api::Ref, good only as long as a BorrowedException, and nothing
-    /// refuses it later. It must not destroy the store.
+    /// (api::Store::globalValue(), tableGet()); global() and tableElement() do not. Fields and elements
+    /// are read by structField() and arrayElement(): the store gives an exception one holds as a plain
+    /// api::Ref, which cannot be looked into and which nothing refuses once it is stale. The client must not
+    /// destroy the store.
     /// @return The store.
     [[nodiscard]] api::Store& store() noexcept { return *_store; }
 
@@ -417,6 +440,10 @@ class PausedGuest
 
     /// present() of one value.
     [[nodiscard]] std::expected<DebugValue, DebugError> present(runtime::Value const& value);
+
+    /// @p value, an object in it a handle already, as the client gets it: an exception lent from now on. The
+    /// store must be settled (settledStore()).
+    [[nodiscard]] DebugValue lent(api::Value const& value) const;
 
     /// @p value from the client in store form, checked to be of @p type, which is in store form.
     /// @return It; TypeMismatch, ForeignReference or Expired.

@@ -2,6 +2,7 @@
 #include <isoline/debug/PausedGuest.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -50,6 +51,26 @@ namespace
         if (index >= addresses.size())
             return std::unexpected { DebugError::NoSuchEntity };
         return addresses[index];
+    }
+
+    /// What the client is told for each reason the store refuses a handle, or a read through one, by
+    /// enumerator.
+    constexpr auto RefusalOf = std::to_array<DebugError>({
+        DebugError::Expired,          // Released
+        DebugError::TypeMismatch,     // NotAnObject
+        DebugError::ForeignReference, // WrongStore
+        DebugError::OutOfBounds,      // FieldIndex
+        DebugError::Immutable,        // Immutable
+        DebugError::TypeMismatch,     // TypeMismatch
+        DebugError::OutOfBounds,      // OutOfBounds
+        DebugError::HostRootLimit,    // LimitExceeded
+    });
+    static_assert(RefusalOf.size() == std::to_underlying(runtime::LastRefError) + 1, "a row per RefError");
+
+    /// Its row of RefusalOf.
+    [[nodiscard]] DebugError debugErrorOf(runtime::RefError error) noexcept
+    {
+        return RefusalOf[std::to_underlying(error)];
     }
 
     /// The type of the local @p local, the parameters first, of the function @p codeIndex of @p instance, in
@@ -259,6 +280,28 @@ std::expected<ExceptionInfo, DebugError> PausedGuest::exception(BorrowedExceptio
     });
 }
 
+std::expected<DebugValue, DebugError> PausedGuest::structField(api::Ref const& object, uint32_t field)
+{
+    // The loan of an exception read begins once a paused collection is complete.
+    std::ignore = settledStore();
+    return _store->structGet(object, field)
+        .transform([&](api::Value const& value) { return lent(value); })
+        .transform_error(debugErrorOf);
+}
+
+std::expected<uint32_t, DebugError> PausedGuest::arrayLength(api::Ref const& array)
+{
+    return _store->arrayLength(array).transform_error(debugErrorOf);
+}
+
+std::expected<DebugValue, DebugError> PausedGuest::arrayElement(api::Ref const& array, uint32_t at)
+{
+    std::ignore = settledStore();
+    return _store->arrayGet(array, at)
+        .transform([&](api::Value const& value) { return lent(value); })
+        .transform_error(debugErrorOf);
+}
+
 runtime::Store& PausedGuest::settledStore()
 {
     auto& store = _store->runtimeStore({});
@@ -297,14 +340,16 @@ std::expected<std::vector<DebugValue>, DebugError> PausedGuest::present(
     if (objects > store.limits().maxHostRoots - roots.used()
         || !runtime::rootForHost(roots, store.innermostRootScope(), held))
         return std::unexpected { DebugError::HostRootLimit };
-    auto const loan = currentLoan();
-    return held | std::views::transform([&loan](runtime::Value const& value) -> DebugValue {
-               auto const* const reference = std::get_if<runtime::Ref>(&value);
-               if (reference != nullptr && reference->kind == runtime::RefKind::Exn)
-                   return BorrowedException { loan, reference->address };
-               return value;
-           })
+    return held | std::views::transform([this](runtime::Value const& value) { return lent(value); })
            | std::ranges::to<std::vector>();
+}
+
+DebugValue PausedGuest::lent(api::Value const& value) const
+{
+    auto const* const reference = std::get_if<runtime::Ref>(&value);
+    if (reference != nullptr && reference->kind == runtime::RefKind::Exn)
+        return BorrowedException { currentLoan(), reference->address };
+    return value;
 }
 
 std::expected<DebugValue, DebugError> PausedGuest::present(runtime::Value const& value)
@@ -322,9 +367,7 @@ std::expected<runtime::Value, DebugError> PausedGuest::storable(api::Value value
     {
         auto const resolved = store.hostRoots().resolve(*reference);
         if (!resolved)
-            return std::unexpected { resolved.error() == runtime::RefError::WrongStore
-                                         ? DebugError::ForeignReference
-                                         : DebugError::Expired };
+            return std::unexpected { debugErrorOf(resolved.error()) };
         *reference = *resolved;
     }
     auto const checked = runtime::checkValues(store, std::span { &value, 1 }, std::span { &type, 1 });
