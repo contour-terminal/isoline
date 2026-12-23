@@ -200,7 +200,7 @@ void UnitIndex::nameInlineNamespaces(std::span<uint32_t const> places)
     std::ranges::stable_sort(_inlineNamespaces, std::ranges::greater {}, &std::string::size);
 }
 
-uint64_t UnitIndex::bytes() const noexcept
+uint64_t UnitIndex::keptBytes() const noexcept
 {
     auto total = sizeof(UnitIndex) + ((_scopes.capacity() + _definitions.capacity()) * sizeof(Link))
                  + ((_statics.capacity() + _types.capacity()) * sizeof(uint32_t));

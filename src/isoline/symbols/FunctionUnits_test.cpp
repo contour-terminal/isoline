@@ -20,9 +20,16 @@ using namespace isoline::symbols;
 using namespace isoline::symbols::testing;
 namespace dwarf = isoline::dwarf;
 
+namespace
+{
+
+/// Enough for all that these tests read and keep.
+constexpr auto Budget = uint64_t { 1 } << 20U;
+
+} // namespace
+
 TEST_CASE("FunctionUnits.namesTheUnitsThatMayDescribeAFunction")
 {
-    constexpr auto Budget = uint64_t { 1 } << 20U;
     auto made = MadeUp { { nops(10), nops(10), nops(10) } };
     auto const unit = [&made](uint64_t begin, uint64_t end) {
         made.unitOfCode({ "a.c" }, LineProgram {}, begin, end);

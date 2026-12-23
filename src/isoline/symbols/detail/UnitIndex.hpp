@@ -56,7 +56,7 @@ class UnitIndex
 
     /// How much memory the index takes.
     /// @return The bytes, about.
-    [[nodiscard]] uint64_t bytes() const noexcept;
+    [[nodiscard]] uint64_t keptBytes() const noexcept;
 
   private:
     /// A place that belongs to another.

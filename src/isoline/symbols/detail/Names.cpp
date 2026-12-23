@@ -544,12 +544,12 @@ std::shared_ptr<UnitIndex const> Names::indexOf(dwarf::Unit const& unit)
         return known->index;
     auto slot = std::make_shared<Slot>();
     if (auto index = UnitIndex::of(unit, _limits.unitBytes))
-        if (index->bytes() <= _limits.keptBytes)
+        if (index->keptBytes() <= _limits.keptBytes)
             slot->index = std::make_shared<UnitIndex const>(*std::move(index));
     auto const result = slot->index;
     // That there is none is kept, too: finding it out again would read as much.
     _indexes.keep(
-        key, std::move(slot), result != nullptr ? result->bytes() : sizeof(Slot), _limits.keptBytes);
+        key, std::move(slot), result != nullptr ? result->keptBytes() : sizeof(Slot), _limits.keptBytes);
     return result;
 }
 

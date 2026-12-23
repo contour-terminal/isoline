@@ -160,9 +160,9 @@ TEST_CASE("PathCover.takesNoColumnForTheSame")
             auto const run = static_cast<uint32_t>(code.size());
             code.push_back({ .range = { .begin = begin + 1 + (2 * run), .end = begin + 2 + (2 * run) },
                              .run = run,
-                             .column = column });
+                             .column = column,
+                             .part = run + 1 == columns.size() ? last : StatementPart::Begins });
         }
-        code.back().part = last;
         auto budget = Plenty;
         return placesOnEveryWay(map.codeOf(0).value(), code, 0, budget).value().size();
     };
