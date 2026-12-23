@@ -25,6 +25,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
@@ -84,7 +85,19 @@ debug::Resume LiveGuest::onStop(debug::PausedGuest& guest)
 void LiveGuest::breakAt(BreakpointPlaces const& places)
 {
     for (auto const& place: places.places)
+    {
         REQUIRE(_debugger.setBreakpoint(_module, place.location).has_value());
+        _breakpoints.push_back(place);
+    }
+}
+
+std::vector<SourcePosition> LiveGuest::linesAt(debug::CodeLocation const& where) const
+{
+    auto lines = std::vector<SourcePosition> {};
+    for (auto const& each: _breakpoints)
+        if (each.location == where)
+            lines.push_back(each.position);
+    return lines;
 }
 
 void LiveGuest::breakAtLineWith(std::string_view source, std::string_view text)

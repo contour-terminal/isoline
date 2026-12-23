@@ -69,12 +69,18 @@ std::optional<debug::Resume> SourceClient::stopped(debug::PausedGuest& guest,
 
 std::optional<debug::Resume> SourceClient::step(ResumeKind kind)
 {
-    _kind = kind;
     _turns = 0;
+    if (shown().empty() || !shown().front().position.has_value())
+    {
+        // Without source it is of one instruction, or out, and done where it stops.
+        _kind = ResumeKind::Continue;
+        return _where.has_value() ? _symbols->stepPlan(shown().front(), *_where, kind)
+                                  : debug::Resume { .kind = kind };
+    }
+    _kind = kind;
     if (kind == ResumeKind::StepIn && _hidden > 0)
         return showOneMore();
-    return _where.has_value() ? _symbols->stepPlan(shown().front(), *_where, kind)
-                              : debug::Resume { .kind = kind };
+    return _symbols->stepPlan(shown().front(), _where.value(), kind);
 }
 
 std::optional<debug::Resume> SourceClient::showOneMore()

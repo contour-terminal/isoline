@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <optional>
 #include <ranges>
@@ -191,6 +192,37 @@ TEST_CASE("LiveStacks.whereTheStackIsUsedUp")
     };
     CHECK_FALSE(live.call("run").has_value());
     CHECK(count > 100);
+}
+
+TEST_CASE("LiveStacks.atATrapThatLeavesNoFrame")
+{
+    // The client asks for the newest frame, and there is none.
+    auto live = LiveGuest { "stack-o0-v5", api::bestDispatch(), { .traps = debug::StopOnTrap::Yes } };
+    auto const other = loadText(live, R"((module (import "host" "trap" (func $trap))
+        (func (export "main") (return_call $trap))))");
+    auto imports = api::Imports {};
+    imports.define(
+        "host",
+        "trap",
+        api::FuncType {},
+        api::makeHostFunction([](api::HostContext&,
+                                 std::span<api::Value const>,
+                                 std::span<api::Value>) noexcept -> std::expected<void, api::Abrupt> {
+            return std::unexpected { api::Abrupt { api::Trap { api::TrapCode::Unreachable } } };
+        }));
+    auto client = SourceClient { live.symbols(), live.module() };
+    auto stops = 0;
+    live.onStopped = [&](debug::PausedGuest& paused) {
+        ++stops;
+        CHECK_FALSE(client.stopped(paused, {}).has_value());
+        CHECK(client.shown().empty());
+        auto const resume = client.step(debug::ResumeKind::StepIn);
+        CHECK((resume.has_value() && resume->kind == debug::ResumeKind::StepIn));
+        return resume.value_or(debug::Resume {});
+    };
+    auto const instance = live.store().instantiate(other, imports).value();
+    CHECK_FALSE(instance.call(instance.function("main").value(), {}, {}).has_value());
+    CHECK(stops == 1);
 }
 
 TEST_CASE("LiveStacks.atAThrow")
