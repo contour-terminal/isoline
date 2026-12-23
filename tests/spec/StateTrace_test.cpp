@@ -46,10 +46,12 @@ using isoline::runtime::V128;
 using isoline::runtime::Value;
 using isoline::spectest::ComparedStates;
 using isoline::spectest::compareStates;
+using isoline::spectest::describe;
 using isoline::spectest::IStopObserver;
 using isoline::spectest::LeadingStops;
 using isoline::spectest::NewestFramesRead;
 using isoline::spectest::optionsFor;
+using isoline::spectest::ReadingBound;
 using isoline::spectest::SparseStops;
 using isoline::spectest::SpecEngine;
 using isoline::spectest::StackReading;
@@ -435,11 +437,11 @@ TEST_CASE("StateTrace.countsWhatItCompared")
     CHECK(compareStates(counting(0), counting(0), TraceOptions {}) == ComparedStates {});
     // Stops 0, 64, ... 9984.
     CHECK(compareStates(counting(10'000), counting(10'000), TraceOptions { .sample = 64 })
-          == ComparedStates { .stops = 10'000, .read = 157 });
+          == ComparedStates { .stops = 10'000, .read = 157, .bound = ReadingBound::Stops });
     // The first thousand, then stops 1000, 1064, ... 9960.
     constexpr auto Mixed = TraceOptions { .sample = 64, .whole = 1000 };
     CHECK(compareStates(counting(10'000), counting(10'000), Mixed)
-          == ComparedStates { .stops = 10'000, .read = 1141 });
+          == ComparedStates { .stops = 10'000, .read = 1141, .bound = ReadingBound::Stops });
     for (auto const wrong: { uint64_t { 999 }, uint64_t { 1064 }, uint64_t { 9960 } })
     {
         auto const compared = compareStates(counting(10'000),
@@ -458,7 +460,10 @@ TEST_CASE("StateTrace.samplesSoonerWhereAStopHoldsMuch")
     // Two values a stop: 500 of them at the first 250 stops, then stops 250, 314, ... 9978.
     constexpr auto ByValues = TraceOptions { .sample = 64, .whole = 1000, .wholeValues = 500 };
     CHECK(compareStates(counting(10'000), counting(10'000), ByValues)
-          == ComparedStates { .stops = 10'000, .read = 250 + 153 });
+          == ComparedStates { .stops = 10'000, .read = 250 + 153, .bound = ReadingBound::Values });
+    CHECK(describe(ByValues, ReadingBound::Values) == "; every 64th after 500 values read");
+    CHECK(describe(ByValues, ReadingBound::Stops) == "; every 64th after 1000 stops");
+    CHECK(describe(ByValues, ReadingBound::None).empty());
     auto const compared = compareStates(
         counting(10'000),
         counting(10'000,

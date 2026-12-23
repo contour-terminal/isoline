@@ -710,6 +710,7 @@ namespace
             if (_steppedStore)
                 _context.options.stepping->add(_steppedStore->handler().counts(),
                                                _steppedStore->handler().read(),
+                                               _steppedStore->handler().bound(),
                                                _steppedStore->handler().wrong());
             _context.observer.agentFinished(_thread, _store);
         }
