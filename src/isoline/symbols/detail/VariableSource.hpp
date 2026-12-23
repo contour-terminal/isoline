@@ -3,8 +3,10 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <isoline/dwarf/DebugInfo.hpp>
@@ -37,6 +39,13 @@ struct FramePlace
 /// @return What tokenOf() made it of; nothing for an empty one.
 [[nodiscard]] std::optional<FramePlace> placeOf(FrameToken const& token) noexcept;
 
+/// What its token does not say of a frame.
+struct FrameStanding
+{
+    std::vector<uint64_t> files {};       ///< The numbers its position's file has in its unit's line table.
+    FrameBase frameBase = FrameBase::Set; ///< Whether it stands behind its function's prologue.
+};
+
 /// The variables of frames, for DwarfSymbols: finds the entries a frame's token names, and keeps what reading
 /// them takes from one question to the next.
 class VariableSource
@@ -60,20 +69,30 @@ class VariableSource
 
     /// Some of the variables of a scope.
     /// @param frame The frame.
-    /// @param files The numbers its position's file has in its unit's line table.
-    /// @param frameBase Whether it stands behind its function's prologue.
+    /// @param standing What else is known of it.
     /// @param scope One of its scopes().
     /// @param guest What to read them through; the values keep it.
     /// @param first The first one, from 0.
     /// @param count How many at most.
     /// @return The values, which are good as long as this object, too.
     [[nodiscard]] Children variables(LogicalFrame const& frame,
-                                     std::vector<uint64_t> files,
-                                     FrameBase frameBase,
+                                     FrameStanding standing,
                                      Scope const& scope,
                                      IGuest& guest,
                                      uint64_t first,
                                      uint32_t count);
+
+    /// ISymbolSource::lookup(): the locals from the innermost block outwards, the arguments, the members of
+    /// `this`, and what findNamed() finds.
+    /// @param frame The frame.
+    /// @param standing What else is known of it.
+    /// @param name The name.
+    /// @param guest What to read the value through, which keeps it.
+    /// @return The value, which is good as long as this object, too; or none.
+    [[nodiscard]] Lookup lookup(LogicalFrame const& frame,
+                                FrameStanding standing,
+                                std::string_view name,
+                                IGuest& guest);
 
     /// Starts to count anew what is read for location lists: the guest has stopped again.
     void beginStop() noexcept { _lists = LocationLists { _info->counters(), _locationBudget }; }
@@ -93,6 +112,12 @@ class VariableSource
   private:
     /// Where a frame stands; nothing for one without source.
     [[nodiscard]] std::optional<FrameView> viewOf(LogicalFrame const& frame) const;
+
+    /// The same, with what its token does not say.
+    [[nodiscard]] std::optional<FrameView> viewOf(LogicalFrame const& frame, FrameStanding standing) const;
+
+    /// What the values of a guest read.
+    [[nodiscard]] std::shared_ptr<ValueContext const> contextOf(IGuest& guest);
 
     dwarf::DebugInfo const* _info; ///< Never null.
     Formatters _formatters;

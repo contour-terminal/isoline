@@ -54,6 +54,10 @@ class UnitIndex
     /// @return Their places, rising.
     [[nodiscard]] std::span<uint32_t const> declaredTypes() const noexcept { return _declaredTypes; }
 
+    /// The enumerations that are not just declared, also those without a name and in functions.
+    /// @return Their places, rising.
+    [[nodiscard]] std::span<uint32_t const> enumerations() const noexcept { return _enumerations; }
+
     /// The inline namespaces with what they are in, such as `std::__2`, the longest first.
     /// @return Their names.
     [[nodiscard]] std::span<std::string const> inlineNamespaces() const noexcept { return _inlineNamespaces; }
@@ -95,6 +99,7 @@ class UnitIndex
     std::vector<uint32_t> _statics;
     std::vector<uint32_t> _types;
     std::vector<uint32_t> _declaredTypes;
+    std::vector<uint32_t> _enumerations;
     std::vector<std::string> _inlineNamespaces;
 };
 

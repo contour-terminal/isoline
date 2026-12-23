@@ -136,6 +136,12 @@ class Names
     [[nodiscard]] std::vector<std::string> instancesOf(dwarf::Unit const& unit,
                                                        std::string_view templateName);
 
+    /// The variables outside of functions, and the enumerators, that have a name.
+    /// @param unit The unit they are in.
+    /// @param name The name, without what they are in.
+    /// @return For each two places: its own, and for an enumerator that of its enumeration, else 0.
+    [[nodiscard]] std::vector<uint32_t> valuesNamed(dwarf::Unit const& unit, std::string_view name);
+
     /// How much memory the indexes and names take that are kept.
     /// @return The bytes, about.
     [[nodiscard]] uint64_t keptBytes() const noexcept

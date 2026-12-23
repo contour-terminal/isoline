@@ -52,6 +52,8 @@ target_sources(isoline_symbols
         detail/Links.hpp
         detail/Names.cpp
         detail/Names.hpp
+        detail/NameSearch.cpp
+        detail/NameSearch.hpp
         detail/PathCover.cpp
         detail/PathCover.hpp
         detail/Place.cpp

@@ -132,6 +132,7 @@ class DwarfSymbols::Reader
     [[nodiscard]] std::vector<Scope> scopes(LogicalFrame const& frame);
     [[nodiscard]] Children variables(
         LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count);
+    [[nodiscard]] Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest);
 
     /// DwarfSymbols::counters().
     [[nodiscard]] dwarf::ReadCounters const& counters() const noexcept { return _info.counters(); }
@@ -255,6 +256,11 @@ class DwarfSymbols::Reader
     /// @return The number of their line table; nothing for a function without rows.
     std::optional<uint32_t> visitFunction(uint32_t function,
                                           std::function<void(FunctionLines const&)> const& visitor);
+
+    /// What the token of a frame does not say.
+    /// @param place What it says.
+    [[nodiscard]] detail::FrameStanding standingOf(LogicalFrame const& frame,
+                                                   detail::FramePlace const& place);
 
     /// What a question about functions may use.
     [[nodiscard]] detail::Room room();
@@ -793,35 +799,44 @@ std::vector<Scope> DwarfSymbols::Reader::scopes(LogicalFrame const& frame)
     return result;
 }
 
-Children DwarfSymbols::Reader::variables(
-    LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count)
+detail::FrameStanding DwarfSymbols::Reader::standingOf(LogicalFrame const& frame,
+                                                       detail::FramePlace const& place)
 {
-    auto const place = detail::placeOf(frame.token);
-    if (!place.has_value())
-        return {};
+    auto result = detail::FrameStanding {};
     // What the unit of the function calls the file the frame stands in.
-    auto files = std::vector<uint64_t> {};
     auto const index = lines();
-    auto const* const unit = _info.unitAt(place->function);
+    auto const* const unit = _info.unitAt(place.function);
     if (index.has_value() && unit != nullptr && frame.position.has_value())
     {
         auto const table = index->get().tableOf(*unit);
         if (auto const file = index->get().files().find(frame.position->path); file.has_value())
             for (auto const& use: file->uses)
                 if (use.table == table)
-                    files.push_back(use.number);
+                    result.files.push_back(use.number);
     }
-    auto const offset = _map.codeSectionOffset() + place->pc;
+    auto const offset = _map.codeSectionOffset() + place.pc;
     auto const function = _map.functionAt(offset);
-    auto const isInPrologue =
-        function.has_value() && prologueAt({ .function = *function, .offset = offset }).has_value();
-    auto result = _variables->variables(frame,
-                                        std::move(files),
-                                        isInPrologue ? detail::FrameBase::NotSet : detail::FrameBase::Set,
-                                        scope,
-                                        guest,
-                                        first,
-                                        count);
+    if (function.has_value() && prologueAt({ .function = *function, .offset = offset }).has_value())
+        result.frameBase = detail::FrameBase::NotSet;
+    return result;
+}
+
+Children DwarfSymbols::Reader::variables(
+    LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count)
+{
+    auto const place = detail::placeOf(frame.token);
+    if (!place.has_value())
+        return {};
+    auto result = _variables->variables(frame, standingOf(frame, *place), scope, guest, first, count);
+    _variables->trim(allowance());
+    return result;
+}
+
+Lookup DwarfSymbols::Reader::lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest)
+{
+    auto const place = detail::placeOf(frame.token);
+    auto standing = place.has_value() ? standingOf(frame, *place) : detail::FrameStanding {};
+    auto result = _variables->lookup(frame, std::move(standing), name, guest);
     _variables->trim(allowance());
     return result;
 }
@@ -891,6 +906,11 @@ Children DwarfSymbols::variables(
     LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count)
 {
     return _reader->variables(frame, scope, guest, first, count);
+}
+
+Lookup DwarfSymbols::lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest)
+{
+    return _reader->lookup(frame, name, guest);
 }
 
 dwarf::ReadCounters const& DwarfSymbols::counters() const noexcept
