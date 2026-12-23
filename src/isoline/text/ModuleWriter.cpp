@@ -520,6 +520,9 @@ namespace
         {
         }
 
+        /// How many pieces of text were offered to put(), those refused included: what the writing cost.
+        [[nodiscard]] std::size_t offeredPieces() const noexcept { return _offeredPieces; }
+
         /// The text of one instruction of @p function, a block's one named by @p label.
         [[nodiscard]] std::expected<std::string, WriteError> printInstruction(Instruction const& instruction,
                                                                               Function const& function,
@@ -546,6 +549,7 @@ namespace
 
         void put(std::string_view text)
         {
+            ++_offeredPieces;
             if (isStopped())
                 return;
             if (text.size() > _options.maxTextBytes - _out.size())
@@ -1383,6 +1387,7 @@ namespace
         HintRendering _hints;             ///< How the branch hint section is written.
         Names const& _names;              ///< How the name section is written, and the names.
         uint32_t _importedFunctions = 0;  ///< The index of the first defined function, set by print().
+        std::size_t _offeredPieces = 0;   ///< offeredPieces().
         std::string _out;                 ///< The text written so far.
         std::optional<WriteError> _error; ///< Why writing failed, once it has.
     };
@@ -1432,6 +1437,14 @@ InstructionPrinter& InstructionPrinter::operator=(InstructionPrinter&&) noexcept
 std::expected<std::string, InstructionTextError> InstructionPrinter::textOf(uint32_t function,
                                                                             uint32_t instruction) const
 {
+    auto pieces = std::size_t { 0 };
+    return textOf(function, instruction, pieces);
+}
+
+std::expected<std::string, InstructionTextError> InstructionPrinter::textOf(uint32_t function,
+                                                                            uint32_t instruction,
+                                                                            std::size_t& pieces) const
+{
     auto const& [module, options, names, importedFunctions, blocks] = *_prepared;
     if (function < importedFunctions)
         return std::unexpected { InstructionTextError::ImportedFunction };
@@ -1454,10 +1467,11 @@ std::expected<std::string, InstructionTextError> InstructionPrinter::textOf(uint
                              .decorations = names.indirect[kind][entry] }
                     .of(ordinal);
     }
-    return Printer { module, options, 0, HintRendering::Raw, names }
-        .printInstruction(code.body[instruction], code, label)
-        // An instruction has no memory type, so no page size to refuse.
-        .transform_error([](WriteError) { return InstructionTextError::TextTooLarge; });
+    auto printer = Printer { module, options, 0, HintRendering::Raw, names };
+    auto text = printer.printInstruction(code.body[instruction], code, label);
+    pieces = printer.offeredPieces();
+    // An instruction has no memory type, so no page size to refuse.
+    return std::move(text).transform_error([](WriteError) { return InstructionTextError::TextTooLarge; });
 }
 
 std::expected<std::string, InstructionTextError> instructionText(binary::Module const& module,
