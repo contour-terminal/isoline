@@ -55,6 +55,12 @@ namespace isoline::component::runtime
 
 class ComponentStore;
 
+/// A thread of a component store's guests (ComponentStore::guestThreads()).
+struct GuestThread
+{
+    GuestThreadState state = GuestThreadState::Waiting; ///< What it does.
+};
+
 /// Whether a direct call's caller is running its own code on the call's behalf, its lowering or its lifting
 /// (ComponentInstance::callDirect()): code that may not call into the store, since the call holds a view of
 /// the callee's memory that a nested call could grow and move.
@@ -501,6 +507,9 @@ struct ComponentStoreConfig
     ComponentLimits limits {};
     /// Observes every poll; none when null; outlives the store.
     isoline::api::IPollObserver* observer = nullptr;
+    /// Debugs its guests, as isoline::api::StoreOptions::debugger does a store's, which its core store must
+    /// be able to have (checked: isoline::api::Store::checkDebugger()); none when null; outlives the store.
+    isoline::debug::Debugger* debugger = nullptr;
     /// Takes back the owns the host passed that a lowering failed to deliver; when null, they are kept for
     /// the store's end or lockdown as a guest's are (undeliver()); outlives the store.
     IHostOwnSink* hostOwns = nullptr;
@@ -571,6 +580,17 @@ class ComponentStore final: public IBuiltinHost
 
     /// The carrier of a trap crossing core frames (canonical::PendingTrap).
     [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pendingTrap; }
+
+    /// The threads of the guests, for a debugger's client to list: for now one at most, the one whose code
+    /// runs, or where none does, the oldest. Which other threads there are, and their names, is not told.
+    /// @return It; none where no call is in progress.
+    /// @throws std::bad_alloc When the list cannot be stored.
+    [[nodiscard]] std::vector<GuestThread> guestThreads() const;
+
+    /// The component trap that is on its way through core frames: what a debugger's client reads at a
+    /// StopReason::Trap, whose own trap is then the carrier's, HostTrap.
+    /// @return It; null for none, as where the core code itself trapped.
+    [[nodiscard]] canonical::Trap const* trapInFlight() const noexcept { return _pendingTrap.peek(); }
 
     /// @copydoc IBuiltinHost::currentThread
     [[nodiscard]] Thread* currentThread() const noexcept override { return _scheduler.innermostThread(); }

@@ -26,8 +26,10 @@ class IDebugHook;
 namespace isoline::debug
 {
 
-/// How a paused guest goes on. A step ends at the latest with the outermost call it began in, and at any stop
-/// reported before its end, for whatever reason, that is not answered by Proceed.
+/// How a paused guest goes on. In a component store, "the guest" is here the thread that stopped, and an
+/// outermost call one made while no guest code runs on that thread's stack (Debugger). A step ends at the
+/// latest with the outermost call it began in, and at any stop reported before its end, for whatever reason,
+/// that is not answered by Proceed.
 ///
 /// At a StopReason::Trap the frame the guest is in now ends whatever the answer, and every frame of its call
 /// into the guest with it: what goes on is a host function that made that call and does not pass the trap on.
@@ -57,7 +59,7 @@ enum class ResumeKind : uint8_t
     /// between two calls into the guest sees the inner one trap; should it go on, the guest is ended again at
     /// its next instruction. A host function the embedder called directly is not ended: what it calls next is
     /// another outermost call. At a StopReason::Trap, too, the outermost call ends with Trap{Interrupted},
-    /// not with the trap reported.
+    /// not with the trap reported. A component store is locked down by it, as by every trap.
     Terminate,
 };
 
@@ -98,6 +100,11 @@ class IDebugHandler
     ///
     /// The object handles and exceptions @p guest gave end as this returns (DebugValue).
     ///
+    /// In a component store, a call of the guest that waits for the host suspends this function with the
+    /// thread it runs on, to go on in a later turn of the store's loop. Until then the store's other threads
+    /// run, unreported. Where the store ends first, the call fails, and whatever this returns then, the guest
+    /// runs no more.
+    ///
     /// It must not throw: an exception that leaves it terminates the process. It must not destroy the store
     /// or the debugger, and must not keep @p guest or anything it gave but copies.
     ///
@@ -106,6 +113,13 @@ class IDebugHandler
     /// @param guest The paused guest.
     /// @return How it goes on; at a StopReason::Trap, once the trap ended the call it arose in.
     [[nodiscard]] virtual Resume onStop(PausedGuest& guest) = 0;
+
+    /// A second thread of a component store runs guest code while the debugged one has guest code in
+    /// progress, and is not debugged: it stops nowhere, at no breakpoint, throw, trap or request (Debugger).
+    /// Told once for a store, as that thread enters the guest, on the thread that runs it, for the client to
+    /// tell its user. It must not throw, and must use neither the guest, the store nor the debugger. Does
+    /// nothing unless overridden.
+    virtual void onUndebuggedThread() {}
 };
 
 /// Whether an outermost call into the guest stops at its first instruction.
@@ -146,8 +160,15 @@ struct DebuggerOptions
 /// its store, or any other while there is no store, or it is idle, or its thread waits in
 /// IDebugHandler::onStop(). A store is idle while no call into it runs, no module is being instantiated, and
 /// it is neither being made nor destroyed. That no guest code runs is not enough: instantiating a module and
-/// destroying the store write what setBreakpoint() writes. requestPause() alone may be called on any thread
-/// at any time, as long as the debugger lives.
+/// destroying the store write what setBreakpoint() writes. A component store is idle, too, between two turns
+/// of its loop (component::api::ComponentStore::tick()): calls that wait for the host are in progress then,
+/// but none runs. requestPause() alone may be called on any thread at any time, as long as the debugger
+/// lives.
+///
+/// The threads of a component store run on stacks of their own, and one at a time is debugged: the one whose
+/// guest code is in progress the longest, until its outermost call ended. Its frames, steps and termination
+/// are its alone. Another that runs guest code meanwhile stops nowhere, which the handler is told once
+/// (IDebugHandler::onUndebuggedThread()). A component of one thread is debugged whole.
 class Debugger
 {
   public:
@@ -205,6 +226,9 @@ class Debugger
     friend struct testing::DebuggerAccess;
 
     class Hook;
+
+    /// Whether a live store has it attached.
+    [[nodiscard]] bool isAttached() const noexcept;
 
     /// Attaches it to a store, from any thread.
     /// @return What the store's engine tells it, valid until detach(); null where a live store has it.

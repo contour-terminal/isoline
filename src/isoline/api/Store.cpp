@@ -294,15 +294,28 @@ void Store::DebuggerDetacher::operator()(debug::Debugger* debugger) const noexce
     debugger->detach();
 }
 
+std::expected<void, StoreError> Store::checkDebugger(Engine const& engine,
+                                                     StoreOptions const& options) noexcept
+{
+    if (options.debugger == nullptr)
+        return {};
+    if (engine.config().debugCode == DebugCode::Omitted)
+        return std::unexpected { StoreError::DebugCodeMissing };
+    if (options.observer != nullptr)
+        return std::unexpected { StoreError::DebuggerWithObserver };
+    if (options.debugger->isAttached())
+        return std::unexpected { StoreError::DebuggerInUse };
+    return {};
+}
+
 std::expected<Store::AttachedDebugger, StoreError> Store::attachDebugger(Engine const& engine,
                                                                          StoreOptions const& options) noexcept
 {
     if (options.debugger == nullptr)
         return AttachedDebugger {};
-    if (engine.config().debugCode == DebugCode::Omitted)
-        return std::unexpected { StoreError::DebugCodeMissing };
-    if (options.observer != nullptr)
-        return std::unexpected { StoreError::DebuggerWithObserver };
+    if (auto const checked = checkDebugger(engine, options); !checked)
+        return std::unexpected { checked.error() };
+    // Asked anew, as another thread's store may take it meanwhile.
     auto* const hook = options.debugger->attach();
     if (hook == nullptr)
         return std::unexpected { StoreError::DebuggerInUse };

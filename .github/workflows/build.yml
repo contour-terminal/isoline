@@ -2727,6 +2727,9 @@ jobs:
         # scripts/build-debug-guests.py --check: every guest of tests/debug-guests and llvm-dwarfdump's record of it,
         # byte for byte against the committed files.
         run: python3 -I scripts/build-debug-guests.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"
+      - name: Rebuild the debug components with the pinned wasi-sdk and compare
+        # scripts/build-debug-components.py --check: every component of tests/debug-components, byte for byte.
+        run: python3 -I scripts/build-debug-components.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"
       # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
       # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
       - name: Save the pinned tools' archives

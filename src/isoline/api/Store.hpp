@@ -486,12 +486,14 @@ class CollectorKey
     CollectorKey() noexcept = default;
 };
 
-/// The key to what a debugger alone does to its store, a passkey: only debug::PausedGuest makes one, which
-/// checks every value it writes, and reads and calls a paused guest without keeping its exceptions alive
-/// (Store::runtimeStore(), callForDebugger()), so that looking does not change what the guest does next.
+/// The key to what a debugger alone does to its store, a passkey: only debug::Debugger makes one, which asks
+/// what stack the store runs on, and debug::PausedGuest, which checks every value it writes, and reads and
+/// calls a paused guest without keeping its exceptions alive (Store::runtimeStore(), callForDebugger()), so
+/// that looking does not change what the guest does next.
 class DebuggerKey
 {
   private:
+    friend class debug::Debugger;
     friend class debug::PausedGuest;
 
     DebuggerKey() noexcept = default;
@@ -573,6 +575,15 @@ class Store
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     [[nodiscard]] static std::expected<std::unique_ptr<Store>, StoreError> create(
         Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options = {});
+
+    /// Whether a store of @p engine could be made with the debugger @p options names now: what a layer whose
+    /// store is made by a constructor asks first, to refuse with a value (component::api::ComponentStore).
+    /// @param engine The engine.
+    /// @param options The options; only the debugger and the poll observer are looked at.
+    /// @return Nothing, also where @p options names no debugger; or DebugCodeMissing, DebuggerWithObserver or
+    ///         DebuggerInUse.
+    [[nodiscard]] static std::expected<void, StoreError> checkDebugger(Engine const& engine,
+                                                                       StoreOptions const& options) noexcept;
 
     /// An empty store for modules of @p engine, under @p options, its limits unchecked against the
     /// thread's stack (Store::create() checks them).

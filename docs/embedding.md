@@ -2300,7 +2300,8 @@ guest is in; the stop comes after it. With no guest running, the next call stops
 **Breakpoints from another thread.** The debugger locks nothing, so one thread at a time uses it. Another thread than
 the store's may set and clear breakpoints at two times only: while there is no store or it is idle, and while its
 thread waits in `onStop()`. Idle means that no call into the store runs, that nothing is being instantiated, and that
-the store is neither being made nor destroyed. It is not enough that no guest code runs: `Store::instantiate()` and
+the store is neither being made nor destroyed. A component store is idle between two turns of its loop, too. It is
+not enough that no guest code runs: `Store::instantiate()` and
 the end of the store write the same tables, and a breakpoint set meanwhile is a data race.
 
 A debug adapter gets this right by its order. Breakpoints usually arrive before the program starts. Load the module,
@@ -2311,6 +2312,27 @@ that arrives later waits in the queue. Call `requestPause()`, carry the request 
 **Watchdogs.** A paused guest takes no steps, but the clock goes on. An interrupt raised during a pause ends the
 guest as soon as it goes on, and is final for the store (*Interrupts and poll sites*, above). So stop a wall-clock
 watchdog when `onStop()` begins, and start it again when it returns.
+
+### Debugging a component
+
+A component store takes a debugger as `ComponentConfig::debugger`. Make the store with `ComponentStore::create()`,
+which refuses with the `StoreError`s of `Store::create()` what the constructor takes for a broken precondition.
+Breakpoints go into the component's core modules, `Component::coreModules()`. All that this section says of a call holds
+then, and besides:
+
+- **A guest that waits for the host is not stopped.** `requestPause()` stops it once it goes on. An embedder that drives
+  the store with `tick()` may set and clear breakpoints between two turns, on the store's thread or while that waits.
+  `ComponentStore::threads()` says there whether the guest waits for the host or only for its turn.
+- **A trap of the component model** is `TrapCode::HostTrap` to `PausedGuest::trap()`. `ComponentStore::trapMessage()`
+  says at that stop what it is; it is empty where the core code itself trapped.
+- **Every trap ends the store,** as it does without a debugger, and so does `ResumeKind::Terminate`. The threads that
+  still wait are taken off their stacks then, which is no stop.
+- **One thread is debugged,** which is all a program of the wasi-sdk has. A component may start more, or have several
+  calls in progress. The thread whose guest code is in progress the longest is debugged, until its outermost call ended;
+  the next one follows. Others stop at nothing meanwhile, neither at breakpoints nor at traps, and
+  `IDebugHandler::onUndebuggedThread()` tells the client once that this happens.
+- **`PausedGuest::call()` may wait.** A guest function that waits for the host suspends `onStop()` with its thread, and
+  the store's loop goes on without the stop being answered.
 
 ### Why it stopped
 
@@ -2450,7 +2472,8 @@ one.
 - **Only guests started for it.** The debugger is part of the store from its creation. It cannot be attached to a
   running store, nor to another process.
 - **Only the interpreter.** Neither compiled code nor the reference interpreter can be debugged.
-- **No components, no suspended fibers.** A component store takes no debugger.
+- **One thread of a component.** A second thread that runs guest code beside the first stops nowhere (*Debugging a
+  component*). What a thread that waits for the host is in the middle of cannot be seen while it waits.
 - **Threads one by one.** Each thread of a guest is a store, with a debugger of its own. Pausing one leaves the others
   running, and they may change a shared memory while you look at it.
 - **A tail call hides the frame it replaced.** Where a tail call itself traps, by the step limit or an interrupt, say,

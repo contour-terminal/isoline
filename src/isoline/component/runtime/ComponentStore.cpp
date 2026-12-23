@@ -91,13 +91,14 @@ namespace
     /// that the store's thread runs its other threads meanwhile, and never blocks.
     [[nodiscard]] isoline::api::StoreOptions storeOptions(isoline::api::Engine const& engine,
                                                           ComponentLimits const& limits,
-                                                          isoline::api::IPollObserver* observer,
+                                                          ComponentStoreConfig const& config,
                                                           FiberWaitEnvironment& waits) noexcept
     {
         auto store = engine.config().store;
         store.maxNestedInvocations = std::min(store.maxNestedInvocations, limits.maxNestedCalls);
         return isoline::api::StoreOptions { .limits = store,
-                                            .observer = observer,
+                                            .observer = config.observer,
+                                            .debugger = config.debugger,
                                             .waitPolicy = isoline::api::WaitPolicy::Suspend,
                                             .waitEnvironment = &waits };
     }
@@ -980,7 +981,7 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
     _fiberWait { loopWaitOf(_futexWait, _slicedWait), _scheduler, _pendingTrap },
     _store { coreStoreOf(engine,
                          allocator,
-                         storeOptions(engine, _limits, config.observer, _fiberWait),
+                         storeOptions(engine, _limits, config, _fiberWait),
                          config,
                          isoline::api::ComponentRuntimeAccess::collectorKey()) },
     _resources { _limits },
@@ -1015,6 +1016,15 @@ ComponentStore::~ComponentStore()
     _hostCalls.endAll();
     _completions->close();
     _liveBytes->release(_hostNameBytes);
+}
+
+std::vector<GuestThread> ComponentStore::guestThreads() const
+{
+    if (_scheduler.innermostThread() != nullptr)
+        return { GuestThread { .state = GuestThreadState::Running } };
+    if (auto const oldest = _scheduler.oldestThread())
+        return { GuestThread { .state = *oldest } };
+    return {};
 }
 
 void ComponentStore::unwindIfLockedDown() noexcept
