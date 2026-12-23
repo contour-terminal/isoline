@@ -1730,7 +1730,8 @@ class Invocation final: public garbagecollection::IRootSource
     {
         auto const& function = *frame.function;
         auto const& module = *frame.instance->module;
-        for (auto index = site.operands; index != NoNode; index = function.operands[index].parent)
+        auto index = site.operands;
+        while (index != NoNode)
         {
             auto const& node = function.operands[index];
             auto const type =
@@ -1757,6 +1758,7 @@ class Invocation final: public garbagecollection::IRootSource
             }
             if (walk == garbagecollection::RootWalk::Stop)
                 return garbagecollection::RootWalk::Stop;
+            index = function.operands[index].parent;
         }
         return garbagecollection::RootWalk::Continue;
     }
