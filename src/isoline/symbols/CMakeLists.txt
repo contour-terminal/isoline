@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# The source behind a module's code, isoline::symbols: files, lines, the logical call stack and variables, for a
+# debugger's client. A library of its own on isoline::core and isoline::dwarf, so that an embedder that debugs no
+# guest never links it; isoline_core never links it back.
+add_library(isoline_symbols STATIC)
+add_library(isoline::symbols ALIAS isoline_symbols)
+target_sources(isoline_symbols
+    PRIVATE
+        SourceFiles.cpp
+        SymbolSource.cpp
+    PUBLIC FILE_SET HEADERS
+        BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
+        FILES
+            SourceFiles.hpp
+            SymbolSource.hpp)
+target_link_libraries(isoline_symbols PUBLIC isoline::core isoline::dwarf isoline::json)
+isoline_apply_target_policy(isoline_symbols)
+# After the policy, as isoline_core: its checks are spelled through the contracts seam too.
+isoline_apply_language_features(isoline_symbols)
+
+if(ISOLINE_TESTING)
+    # Every *_test.cpp in this directory is one translation unit of the symbol library's test binary.
+    file(GLOB isolineSymbolsTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
+    add_executable(isoline_symbols_test ${isolineSymbolsTestSources}
+                   "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp")
+    target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols core::platform Catch2::Catch2WithMain
+                          core::testing_dialogs)
+    # Where tests/debug-guests/ is.
+    target_compile_definitions(isoline_symbols_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    isoline_apply_target_policy(isoline_symbols_test TEST)
+    add_test(NAME isoline_symbols_test COMMAND isoline_symbols_test)
+    set_tests_properties(isoline_symbols_test PROPERTIES LABELS unit TIMEOUT 300)
+endif()
