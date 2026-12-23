@@ -44,12 +44,30 @@ namespace isoline::symbols::detail
 [[nodiscard]] dwarf::Expected<std::vector<debug::OffsetRange>> codeOf(dwarf::Entry const& entry,
                                                                       debug::CodeMap const& map);
 
+/// A line of a file, as the line table of a unit numbers its files.
+struct FileLine
+{
+    uint32_t file = 0; ///< The file's number.
+    uint32_t line = 0; ///< The line, from 1; 0 if there is none.
+
+    /// Equal when both are.
+    [[nodiscard]] bool operator==(FileLine const&) const noexcept = default;
+};
+
 /// A copy of an inlined function.
 struct InlinedCopy
 {
+    /// Stands for a copy that has no first instruction, as its code is dead.
+    static constexpr auto NoStart = std::numeric_limits<uint32_t>::max();
+
     uint32_t entry = 0;  ///< The place of its entry (DW_TAG_inlined_subroutine).
     uint32_t parent = 0; ///< The copy it is inlined in, by its number, or FunctionCode::Itself.
     uint16_t depth = 0;  ///< How many copies deep it is: 1 for one in the function itself.
+    /// Its first instruction that the debugger can stop at, or that behind the function's prologue if it
+    /// begins in that; NoStart if there is none.
+    uint32_t start = NoStart;
+    FileLine call {};                          ///< The line of the call.
+    uint32_t callColumn = 0;                   ///< Its column; 0 if it is not known.
     std::vector<debug::OffsetRange> ranges {}; ///< Its code with that of the copies in it, by offset.
 };
 
@@ -66,6 +84,14 @@ struct FunctionCode
     std::vector<SourceRow> rows {};     ///< Its rows (LineIndex); none without a table.
     std::optional<dwarf::Entry> entry;  ///< Its entry; nothing where none describes just this code.
     std::vector<InlinedCopy> copies {}; ///< The copies inlined in it, each behind the one it is in.
+
+    /// Code whose innermost copy is one and the same, up to where the next begins.
+    struct Owner
+    {
+        uint32_t begin = 0;     ///< The module offset where it begins.
+        uint32_t copy = Itself; ///< The copy's number, or Itself.
+    };
+    std::vector<Owner> owners {}; ///< Whose the code is, by offset; none if nothing is inlined.
 
     /// The rows as LineIndex gives them.
     [[nodiscard]] FunctionLines lines() const noexcept

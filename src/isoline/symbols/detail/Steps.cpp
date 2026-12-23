@@ -7,7 +7,6 @@
 #include <functional>
 #include <ranges>
 #include <span>
-#include <utility>
 #include <vector>
 
 #include <isoline/debug/CodeLocation.hpp>
@@ -21,132 +20,136 @@ namespace isoline::symbols::detail
 namespace
 {
 
-    /// Ranges by offset that are asked about at rising offsets.
-    class RangeCursor
+    /// What a copy, or the function itself, is to the frame a step is seen from.
+    enum class Relation : uint8_t
     {
-      public:
-        explicit RangeCursor(std::span<debug::OffsetRange const> ranges) noexcept: _ranges { ranges } {}
+        Frame,  ///< It is the frame.
+        Around, ///< The frame is inlined in it.
+        Other,  ///< Neither.
+    };
 
-        /// Whether @p offset, no lower than the one before, lies in one.
-        [[nodiscard]] bool contains(uint32_t offset) noexcept
+    /// The relation of each copy to @p frame.
+    [[nodiscard]] std::vector<Relation> relationsTo(FunctionCode const& code, uint32_t frame)
+    {
+        auto relations = std::vector<Relation>(code.copies.size(), Relation::Other);
+        auto copy = frame;
+        while (copy != FunctionCode::Itself)
         {
-            while (!_ranges.empty() && _ranges.front().end <= offset)
-                _ranges = _ranges.subspan(1);
-            return !_ranges.empty() && _ranges.front().begin <= offset;
+            relations[copy] = copy == frame ? Relation::Frame : Relation::Around;
+            copy = code.copies[copy].parent;
         }
-
-      private:
-        std::span<debug::OffsetRange const> _ranges;
-    };
-
-    /// Code between two bounds, which is all of one row and of one copy.
-    struct Segment
-    {
-        uint32_t begin = 0;
-        SourceRow const* row = nullptr; ///< Its row; null before the first one.
-    };
-
-    /// Whether a line begins as a statement with a row.
-    [[nodiscard]] bool beginsStatement(SourceRow const* row) noexcept
-    {
-        return row != nullptr && row->line != 0 && holds(row->flags, dwarf::LineFlags::IsStatement);
+        return relations;
     }
 
-    /// Those segments of a function that @p isWanted, asked for each one in their order, and what else a step
-    /// goes on in.
-    /// @param code The function.
-    /// @param bounds Where segments begin beside those of the rows, in any order.
-    [[nodiscard]] std::vector<debug::OffsetRange> collected(
-        FunctionCode const& code,
-        std::vector<uint32_t> bounds,
-        std::function<bool(Segment const&)> const& isWanted)
+    /// Where a line begins with a row; line 0 where none does as a statement.
+    [[nodiscard]] FileLine statementOf(SourceRow const* row) noexcept
     {
-        bounds.push_back(code.body.begin);
-        for (auto const& row: code.rows)
-            bounds.push_back(row.offset);
-        std::erase_if(bounds,
-                      [&code](uint32_t bound) { return bound < code.body.begin || bound >= code.body.end; });
-        std::ranges::sort(bounds);
-        auto const repeated = std::ranges::unique(bounds);
-        bounds.erase(repeated.begin(), repeated.end());
-        bounds.push_back(code.body.end);
+        if (row == nullptr || !holds(row->flags, dwarf::LineFlags::IsStatement))
+            return {};
+        return { .file = row->file, .line = row->line };
+    }
 
-        auto ranges = std::vector<debug::OffsetRange> {};
-        auto next = std::span { code.rows };
-        auto segment = Segment {};
-        for (auto const index: std::views::iota(std::size_t { 1 }, bounds.size()))
-        {
-            segment.begin = bounds[index - 1];
-            while (!next.empty() && next.front().offset <= segment.begin)
+    /// The starts of copies at which a step ends, by offset.
+    [[nodiscard]] std::vector<uint32_t> startsToStopAt(FunctionCode const& code,
+                                                       std::vector<Relation> const& relations,
+                                                       uint32_t frame,
+                                                       StepWay way,
+                                                       std::function<bool(FileLine const&)> const& isLine)
+    {
+        auto const relationOf = [&](uint32_t copy) {
+            if (copy != FunctionCode::Itself)
+                return relations[copy];
+            return frame == FunctionCode::Itself ? Relation::Frame : Relation::Around;
+        };
+        auto const isStop = [&](InlinedCopy const& copy, Relation own) {
+            auto const isElsewhere = copy.call.line != 0 && !isLine(copy.call);
+            if (own == Relation::Around)
+                return false;
+            if (own == Relation::Frame)
             {
-                segment.row = &next.front();
-                next = next.subspan(1);
+                // Coming here again is another call of it, but for a loop that is its first line.
+                auto const* const row = code.rowAt(copy.start);
+                return way == StepWay::Out || row == nullptr
+                       || !isLine({ .file = row->file, .line = row->line });
             }
-            auto const isBehindStep = !ranges.empty() && ranges.back().end == segment.begin;
-            auto const isRowBegin = segment.row != nullptr && segment.row->offset == segment.begin;
-            // Always asked, as it goes along with the segments.
-            auto const isPart = isWanted(segment);
-            if (!isPart && isRowBegin && beginsStatement(segment.row))
-                continue;
-            if (isBehindStep)
-                ranges.back().end = bounds[index];
-            else
-                ranges.push_back({ .begin = segment.begin, .end = bounds[index] });
-        }
-        return ranges;
-    }
+            switch (relationOf(copy.parent))
+            {
+                case Relation::Frame: return way == StepWay::In || (way == StepWay::Over && isElsewhere);
+                case Relation::Around: return copy.call.line != 0;
+                case Relation::Other: return false;
+            }
+            return false;
+        };
 
-    /// Adds where ranges begin and end.
-    void addBounds(std::vector<uint32_t>& bounds, std::span<debug::OffsetRange const> ranges)
-    {
-        for (auto const& range: ranges)
-        {
-            bounds.push_back(range.begin);
-            bounds.push_back(range.end);
-        }
-    }
-
-    /// The code of the copies inlined in a frame, by offset, none touching another.
-    [[nodiscard]] std::vector<debug::OffsetRange> inlinedIn(FunctionCode const& code, uint32_t copy)
-    {
-        auto all = std::vector<debug::OffsetRange> {};
-        for (auto const& each: code.copies)
-            if (each.parent == copy)
-                all.insert(all.end(), each.ranges.begin(), each.ranges.end());
-        return merged(std::move(all));
+        auto starts = std::vector<uint32_t> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, code.copies.size()))
+            if (auto const& copy = code.copies[index];
+                copy.start != InlinedCopy::NoStart && isStop(copy, relations[index]))
+                starts.push_back(copy.start);
+        std::ranges::sort(starts);
+        return starts;
     }
 
 } // namespace
 
-std::vector<debug::OffsetRange> codeOfLine(FunctionCode const& code,
-                                           uint32_t copy,
-                                           std::function<bool(SourceRow const&)> const& isLine,
-                                           InlinedCode inlined)
+std::vector<debug::OffsetRange> codeOfStep(FunctionCode const& code,
+                                           uint32_t frame,
+                                           StepWay way,
+                                           std::function<bool(FileLine const&)> const& isLine)
 {
-    auto const all = copy == FunctionCode::Itself ? std::vector { code.body } : code.copies[copy].ranges;
-    auto const inner = inlinedIn(code, copy);
-    auto bounds = std::vector<uint32_t> {};
-    addBounds(bounds, all);
-    addBounds(bounds, inner);
-    auto frame = RangeCursor { all };
-    auto deeper = RangeCursor { inner };
-    return collected(code, std::move(bounds), [&](Segment const& segment) {
-        auto const isInFrame = frame.contains(segment.begin);
-        if (deeper.contains(segment.begin))
-            return inlined == InlinedCode::PassOver;
-        return isInFrame && segment.row != nullptr && isLine(*segment.row);
-    });
-}
+    auto const relations = relationsTo(code, frame);
+    auto const starts = startsToStopAt(code, relations, frame, way, isLine);
 
-std::vector<debug::OffsetRange> codeOfCopy(FunctionCode const& code, uint32_t copy)
-{
-    auto const& ranges = code.copies[copy].ranges;
-    auto bounds = std::vector<uint32_t> {};
-    addBounds(bounds, ranges);
-    auto inside = RangeCursor { ranges };
-    return collected(code, std::move(bounds), [&inside](Segment const& segment) {
-        return inside.contains(segment.begin);
-    });
+    // Between two bounds the code is all of one row and of one copy. A start is a bound with the byte behind
+    // it, as the instruction there alone ends the step.
+    auto bounds = std::vector<uint32_t> { code.body.begin };
+    for (auto const& row: code.rows)
+        bounds.push_back(row.offset);
+    for (auto const& owner: code.owners)
+        bounds.push_back(owner.begin);
+    for (auto const start: starts)
+    {
+        bounds.push_back(start);
+        bounds.push_back(start + 1);
+    }
+    std::erase_if(bounds,
+                  [&code](uint32_t bound) { return bound < code.body.begin || bound >= code.body.end; });
+    std::ranges::sort(bounds);
+    auto const repeated = std::ranges::unique(bounds);
+    bounds.erase(repeated.begin(), repeated.end());
+    bounds.push_back(code.body.end);
+
+    auto ranges = std::vector<debug::OffsetRange> {};
+    auto rows = std::span { code.rows };
+    auto owners = std::span { code.owners };
+    auto row = static_cast<SourceRow const*>(nullptr);
+    auto copy = FunctionCode::Itself;
+    for (auto const index: std::views::iota(std::size_t { 1 }, bounds.size()))
+    {
+        auto const begin = bounds[index - 1];
+        while (!rows.empty() && rows.front().offset <= begin)
+        {
+            row = &rows.front();
+            rows = rows.subspan(1);
+        }
+        while (!owners.empty() && owners.front().begin <= begin)
+        {
+            copy = owners.front().copy;
+            owners = owners.subspan(1);
+        }
+        if (std::ranges::binary_search(starts, begin))
+            continue;
+        auto const isFrame = copy == frame;
+        auto const isAround = copy == FunctionCode::Itself ? !isFrame : relations[copy] == Relation::Around;
+        auto const statement = row != nullptr && row->offset == begin ? statementOf(row) : FileLine {};
+        if (statement.line != 0 && (isAround || (isFrame && way != StepWay::Out && !isLine(statement))))
+            continue;
+        if (!ranges.empty() && ranges.back().end == begin)
+            ranges.back().end = bounds[index];
+        else
+            ranges.push_back({ .begin = begin, .end = bounds[index] });
+    }
+    return ranges;
 }
 
 } // namespace isoline::symbols::detail

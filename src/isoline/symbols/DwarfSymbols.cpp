@@ -509,12 +509,9 @@ StepPlan DwarfSymbols::stepPlan(LogicalFrame const& frame,
     return _functions->stepPlan(frame, where, kind, room());
 }
 
-std::optional<StepPlan> DwarfSymbols::finishStep(debug::CodeLocation const& where, debug::ResumeKind /*kind*/)
+std::optional<StepPlan> DwarfSymbols::finishStep(debug::CodeLocation const& where, debug::ResumeKind kind)
 {
-    // For now it knows prologues alone.
-    return prologueAt(where).transform([](debug::OffsetRange const& prologue) {
-        return StepPlan { .kind = debug::ResumeKind::StepOver, .within = { prologue } };
-    });
+    return _functions->finishStep(where, kind, room());
 }
 
 std::vector<Scope> DwarfSymbols::scopes(LogicalFrame const& frame)

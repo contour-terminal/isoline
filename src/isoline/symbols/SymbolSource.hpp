@@ -185,12 +185,13 @@ struct LogicalFrame
     /// Whether the call has begun. The frames that are AtEntry are the innermost ones of the stack, if any.
     ///
     /// An inlined call has no instruction of its own that calls it, so a stop on its line is already in it.
-    /// A client therefore hides the frames that are AtEntry at every stop: behind a step, a prologue, and at
-    /// a breakpoint. The innermost frame it shows is then the caller, on the line of the call, and that is
-    /// the frame it asks stepPlan() with. Only a step in shows them, one at a time:
-    /// - asked for at a stop with hidden frames, it runs nothing and shows the outermost of them;
-    /// - if it ran and comes, with all of them hidden, to the frame and line it began at, it shows the
-    ///   outermost of them as well.
+    /// A client therefore hides the frames that are AtEntry, behind a step, a prologue, and whatever else
+    /// stops the guest. The innermost frame it shows is then the caller, on the line of the call, and that is
+    /// the frame it asks stepPlan() with. It shows hidden frames after all, from the outermost of them on,
+    /// - at a breakpoint: down to the innermost one that stands on the breakpoint's line
+    ///   (BreakpointPlaces::position);
+    /// - for a step in at a stop with hidden frames, which runs nothing: one more;
+    /// - behind a step in that ran, but comes to the frame and line it began at: one more.
     FrameEntry entry = FrameEntry::Inside;
     FrameToken token {}; ///< What the source finds it again by.
 

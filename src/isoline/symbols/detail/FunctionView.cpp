@@ -17,6 +17,8 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
@@ -31,6 +33,7 @@
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/CodeFunctions.hpp>
 #include <isoline/symbols/detail/FunctionIndex.hpp>
+#include <isoline/symbols/detail/FunctionNames.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/Steps.hpp>
@@ -57,22 +60,20 @@ namespace
         { .name = "Statics", .kind = ScopeKind::Statics },
     });
 
+    /// What BreakpointPlaces::detail says where a person gave a function with its parameters.
+    constexpr auto ParametersIgnored =
+        std::string_view { "the parameters were not looked at: these are all functions of the name" };
+
     [[nodiscard]] FrameToken tokenOf(FrameEntries const& entries) noexcept
     {
         // Places in a section take 32 bits.
         return { .first = (entries.function << 32U) | entries.scope, .second = entries.pc };
     }
 
-    /// A number an entry has; nothing for none, and for one beyond 32 bits.
-    [[nodiscard]] std::optional<uint32_t> numberOf(dwarf::Entry const& entry, At name)
+    /// The line of a row; line 0 for none.
+    [[nodiscard]] FileLine lineOf(SourceRow const* row) noexcept
     {
-        auto const attribute = entry.attribute(name);
-        if (!attribute.has_value() || !attribute->has_value())
-            return std::nullopt;
-        auto const number = (*attribute)->asUnsigned();
-        if (!number.has_value() || *number > std::numeric_limits<uint32_t>::max())
-            return std::nullopt;
-        return static_cast<uint32_t>(*number);
+        return row != nullptr ? FileLine { .file = row->file, .line = row->line } : FileLine {};
     }
 
     /// The first instruction of a function from @p offset on that the debugger can stop at.
@@ -85,6 +86,58 @@ namespace
             return offset;
         return ordinal.error().nextStop.transform(
             [](debug::CodeLocation const& next) { return next.offset; });
+    }
+
+    /// The line a frame stands on, which for one that a copy is inlined in is that of the call.
+    /// @param frame The number of a copy that @p offset lies in, or FunctionCode::Itself.
+    [[nodiscard]] FileLine lineSeenFrom(FunctionCode const& code, uint32_t frame, uint32_t offset) noexcept
+    {
+        auto line = lineOf(code.rowAt(offset));
+        auto copy = code.copyAt(offset);
+        while (copy != frame && copy != FunctionCode::Itself)
+        {
+            line = code.copies[copy].call;
+            copy = code.copies[copy].parent;
+        }
+        return line;
+    }
+
+    /// A call right before an instruction.
+    struct CallBefore
+    {
+        uint32_t offset = 0;               ///< Its module offset.
+        std::optional<uint32_t> callee {}; ///< The function called; nothing if a table or reference tells it.
+    };
+
+    /// The call that ends where @p where begins; nothing if there is none.
+    [[nodiscard]] std::optional<CallBefore> callBefore(debug::CodeLocation const& where,
+                                                       debug::CodeMap const& map)
+    {
+        auto const code = map.codeOf(where.function);
+        if (!code.has_value())
+            return std::nullopt;
+        auto const& offsets = code->get().instructionOffsets;
+        auto const here = std::ranges::lower_bound(offsets, where.offset);
+        if (here == offsets.begin() || here == offsets.end() || *here != where.offset)
+            return std::nullopt;
+        auto const index = static_cast<std::size_t>(here - offsets.begin()) - 1;
+        auto const& call = code->get().body[index];
+        switch (call.opcode)
+        {
+            case binary::Opcode::Call: return CallBefore { .offset = offsets[index], .callee = call.a };
+            case binary::Opcode::CallIndirect:
+            case binary::Opcode::CallRef: return CallBefore { .offset = offsets[index] };
+            default: return std::nullopt;
+        }
+    }
+
+    /// Whether an instruction is the start of a copy: of the innermost one it is in, or of one around that.
+    [[nodiscard]] bool isAtStart(FunctionCode const& code, uint32_t innermost, uint32_t offset) noexcept
+    {
+        auto copy = innermost;
+        while (copy != FunctionCode::Itself && code.copies[copy].start != offset)
+            copy = code.copies[copy].parent;
+        return copy != FunctionCode::Itself;
     }
 
     /// Where to stop for a function: behind its prologue.
@@ -150,29 +203,27 @@ class FunctionView::PathsOfFiles
         return path->second;
     }
 
-    /// Where a row of a function is; nothing for code of no line, or of a file whose path is not known.
-    [[nodiscard]] std::optional<SourcePosition> of(FunctionCode const& code, SourceRow const* row)
+    /// Where a line of a function is; nothing for line 0, and for a file whose path is not known.
+    [[nodiscard]] std::optional<SourcePosition> of(FunctionCode const& code,
+                                                   FileLine const& line,
+                                                   uint32_t column)
     {
-        if (row == nullptr || row->line == 0)
+        if (line.line == 0 || !code.table.has_value())
             return std::nullopt;
-        return of(code.table.value(), row->file).transform([row](std::string const& path) {
-            return SourcePosition { .path = path, .line = row->line, .column = row->column };
+        return of(*code.table, line.file).transform([&](std::string const& path) {
+            return SourcePosition { .path = path, .line = line.line, .column = column };
         });
     }
 
-    /// Where an inlined copy is called.
-    [[nodiscard]] std::optional<SourcePosition> ofCall(dwarf::Entry const& copy)
+    /// Whether two lines of a function are one. A table may have a file under two numbers.
+    [[nodiscard]] bool isSame(FunctionCode const& code, FileLine const& left, FileLine const& right)
     {
-        auto const line = numberOf(copy, At::CallLine);
-        auto const file = numberOf(copy, At::CallFile);
-        auto const table = _lines != nullptr ? _lines->tableOf(copy.unit()) : std::nullopt;
-        if (!file.has_value() || line.value_or(0) == 0 || !table.has_value())
-            return std::nullopt;
-        return of(*table, *file).transform([&](std::string const& path) {
-            return SourcePosition { .path = path,
-                                    .line = *line,
-                                    .column = numberOf(copy, At::CallColumn).value_or(0) };
-        });
+        if (left == right)
+            return left.line != 0;
+        if (left.line != right.line || left.line == 0 || !code.table.has_value())
+            return false;
+        auto const& path = of(*code.table, left.file);
+        return path.has_value() && path == of(*code.table, right.file);
     }
 
   private:
@@ -194,6 +245,15 @@ void FunctionView::readNames(uint64_t allowance)
 {
     if (!_index.has_value())
         _index = FunctionIndex::of(*_info, ReadMeter { _info->counters(), _limits.nameBudget }, allowance);
+}
+
+bool FunctionView::isMeant(QualifiedName const& wanted, dwarf::Entry const& function)
+{
+    return std::ranges::any_of(
+        std::array { InlineNamespaces::LeftOut, InlineNamespaces::Written },
+        [&](InlineNamespaces inlineOnes) {
+            return wanted.fits(QualifiedName { _functions.names().functionName(function, inlineOnes) });
+        });
 }
 
 std::expected<BreakpointPlaces, SymbolError> FunctionView::placesOfFunction(std::string_view name,
@@ -219,12 +279,12 @@ std::expected<BreakpointPlaces, SymbolError> FunctionView::placesOfFunction(std:
             continue;
         // Most entries of a name in a header are those of dropped code, which costs less to see.
         auto const ranges = codeOf(*entry, *_map);
-        if (!ranges.has_value() || ranges->empty()
-            || !wanted.fits(QualifiedName { _functions.names().functionName(*entry) }))
+        if (!ranges.has_value() || ranges->empty() || !isMeant(wanted, *entry))
             continue;
         auto const function = _map->functionAt(ranges->front().begin).value();
         auto const code = _functions.find(function, room, meter);
         auto stop = std::optional<uint32_t> {};
+        auto frame = FunctionCode::Itself;
         if (entry->tag() == Tag::Subprogram)
             stop = stopIn(*code, *_map);
         else
@@ -233,15 +293,22 @@ std::expected<BreakpointPlaces, SymbolError> FunctionView::placesOfFunction(std:
             // own.
             auto const copy = std::ranges::find(code->copies, place, &InlinedCopy::entry);
             if (copy != code->copies.end())
-                stop = stopIn(*code, static_cast<uint32_t>(copy - code->copies.begin()), *_map);
+            {
+                frame = static_cast<uint32_t>(copy - code->copies.begin());
+                stop = stopIn(*code, frame, *_map);
+            }
         }
         if (!stop.has_value() || !stops.emplace(function, *stop).second)
             continue;
-        auto const position = paths.of(*code, code->rowAt(*stop)).value_or(SourcePosition {});
+        // Another call may be inlined right there: the line is that of the function asked for.
+        auto const position =
+            paths.of(*code, lineSeenFrom(*code, frame, *stop), 0).value_or(SourcePosition {});
         positions.emplace(position.path, position.line);
     }
     auto detail =
         failure.transform([](dwarf::Error const& each) { return dwarf::describe(each); }).value_or("");
+    if (wanted.parameters() == Parameters::Given && !stops.empty())
+        detail.append(detail.empty() ? "" : "; ").append(ParametersIgnored);
     if (stops.empty())
         return std::unexpected { SymbolError { .code = SymbolErrorCode::NoSuchFunction,
                                                .detail = std::move(detail) } };
@@ -257,25 +324,34 @@ std::expected<BreakpointPlaces, SymbolError> FunctionView::placesOfFunction(std:
 
 std::vector<LogicalFrame> FunctionView::framesAt(FunctionCode const& code,
                                                  uint32_t offset,
-                                                 PathsOfFiles& paths)
+                                                 PathsOfFiles& paths,
+                                                 ReadMeter const& meter)
 {
     auto frames = std::vector<LogicalFrame> {};
-    auto position = paths.of(code, code.rowAt(offset));
+    auto const* const row = code.rowAt(offset);
+    auto position = paths.of(code, lineOf(row), row != nullptr ? row->column : 0);
     auto number = code.copyAt(offset);
     auto const pc = offset - _map->codeSectionOffset();
+    // Around a frame that runs all others do.
+    auto begun = FrameEntry::AtEntry;
     while (number != FunctionCode::Itself)
     {
         auto const& copy = code.copies[number];
         // It was read before.
         auto const entry = _info->entryAt(copy.entry).value();
+        if (copy.start != offset)
+            begun = FrameEntry::Inside;
         frames.push_back(LogicalFrame {
-            .function = _functions.names().functionName(entry),
+            // A name with what it is in may cost a walk over the unit that declares it.
+            .function =
+                meter.left() > 0 ? _functions.names().functionName(entry) : FunctionNames::shortName(entry),
             .position = std::move(position),
             .inlineDepth = copy.depth,
             .ranges = copy.ranges,
+            .entry = begun,
             .token = tokenOf({ .scope = copy.entry, .function = code.entry.value().offset(), .pc = pc }),
         });
-        position = paths.ofCall(entry);
+        position = paths.of(code, copy.call, copy.callColumn);
         number = copy.parent;
     }
     auto const token = code.entry.transform([pc](dwarf::Entry const& entry) {
@@ -311,7 +387,7 @@ std::vector<LogicalFrame> FunctionView::stack(IStack const& physical, Room const
         }
         auto const [here, isNew] = known.try_emplace(std::pair { where->function, where->offset });
         if (isNew)
-            here->second = framesAt(*code, where->offset, paths);
+            here->second = framesAt(*code, where->offset, paths, meter);
         for (auto const& frame: here->second)
         {
             auto const bytes = sizeof(LogicalFrame) + frame.function.size()
@@ -320,6 +396,9 @@ std::vector<LogicalFrame> FunctionView::stack(IStack const& physical, Room const
             bytesLeft -= std::min<uint64_t>(bytesLeft, bytes);
             frames.push_back(frame);
             frames.back().physicalFrame = index;
+            // The others stand in a call that they made.
+            if (index > 0)
+                frames.back().entry = FrameEntry::Inside;
         }
     }
     return frames;
@@ -350,50 +429,80 @@ StepPlan FunctionView::stepPlan(LogicalFrame const& frame,
     if (code == nullptr)
         return { .kind = kind };
 
-    // The frame's number, and that of the copy in it that the guest stands in, if the frame is not the
-    // innermost.
     auto const entries = entriesOf(frame.token);
     auto const scope = entries.has_value() ? std::optional { entries->scope } : std::nullopt;
-    auto copy = code->copyAt(where.offset);
-    auto inner = std::optional<uint32_t> {};
-    auto const isFrame = [&](uint32_t number) {
-        return number != FunctionCode::Itself && code->copies[number].entry == scope;
-    };
-    auto const innermost = copy;
-    while (copy != FunctionCode::Itself && !isFrame(copy))
-    {
-        inner = copy;
+    auto const innermost = code->copyAt(where.offset);
+    auto copy = innermost;
+    while (copy != FunctionCode::Itself && code->copies[copy].entry != scope)
         copy = code->copies[copy].parent;
-    }
     // A frame that does not stand here is no help: the step is seen from the innermost one.
     auto const isFunction =
         code->entry.transform([](dwarf::Entry const& each) { return each.offset(); }) == scope;
     if (copy == FunctionCode::Itself && !isFunction)
-    {
         copy = innermost;
-        inner = std::nullopt;
-    }
 
+    auto paths = PathsOfFiles { room.lines };
+    auto const line = lineSeenFrom(*code, copy, where.offset);
+    auto const isLine = [&](FileLine const& each) {
+        return paths.isSame(*code, each, line);
+    };
     if (kind == debug::ResumeKind::StepOut)
         return copy == FunctionCode::Itself
                    ? StepPlan { .kind = kind }
-                   : StepPlan { .kind = debug::ResumeKind::StepOver, .within = codeOfCopy(*code, copy) };
+                   : StepPlan { .kind = debug::ResumeKind::StepOver,
+                                .within = codeOfStep(*code, copy, StepWay::Out, isLine) };
     if (code->rows.empty())
         return { .kind = kind };
+    auto const way = kind == debug::ResumeKind::StepIn ? StepWay::In : StepWay::Over;
+    return { .kind = kind, .within = codeOfStep(*code, copy, way, isLine) };
+}
 
-    auto paths = PathsOfFiles { room.lines };
+std::optional<StepPlan> FunctionView::finishStep(debug::CodeLocation const& where,
+                                                 debug::ResumeKind kind,
+                                                 Room const& room)
+{
+    if (kind != debug::ResumeKind::StepIn && kind != debug::ResumeKind::StepOver
+        && kind != debug::ResumeKind::StepOut)
+        return std::nullopt;
+    auto const meter = ReadMeter { _info->counters(), _limits.readBudget };
+    auto const code = _functions.find(where.function, room, meter);
+    if (code == nullptr)
+        return std::nullopt;
+    // Without source: a step in goes on until this function calls another or returns.
+    if (code->rows.empty())
+        return kind == debug::ResumeKind::StepIn
+                   ? std::optional { StepPlan { .kind = kind, .within = { code->body } } }
+                   : std::nullopt;
+    if (auto const prologue = prologueOf(code->lines());
+        prologue.has_value() && prologue->begin <= where.offset && where.offset < prologue->end)
+        return StepPlan { .kind = debug::ResumeKind::StepOver, .within = { *prologue } };
+
+    // Else it may stand behind a call that returned, in the middle of whatever the compiler put there.
+    auto const call = callBefore(where, *_map);
+    auto const copy = code->copyAt(where.offset);
     auto const* const row = code->rowAt(where.offset);
-    auto const position = inner.has_value() ? paths.ofCall(_info->entryAt(code->copies[*inner].entry).value())
-                                            : paths.of(*code, row);
-    // A table may have a file under two numbers. One whose path is not known is told by its number.
-    auto const isLine = [&](SourceRow const& each) {
-        if (position.has_value())
-            return each.line == position->line && paths.of(*code->table, each.file) == position->path;
-        return !inner.has_value() && row != nullptr && row->line != 0 && each.line == row->line
-               && each.file == row->file;
-    };
-    auto const inlined = kind == debug::ResumeKind::StepIn ? InlinedCode::StopIn : InlinedCode::PassOver;
-    return { .kind = kind, .within = codeOfLine(*code, copy, isLine, inlined) };
+    if (!call.has_value() || row == nullptr || isAtStart(*code, copy, where.offset))
+        return std::nullopt;
+    auto paths = PathsOfFiles { room.lines };
+    auto const line = lineOf(code->rowAt(call->offset));
+    if (paths.isSame(*code, lineOf(row), line))
+    {
+        // A step in that only came through a function without source is where it began.
+        auto const isUnseen = kind == debug::ResumeKind::StepIn && call->callee.has_value()
+                              && _map->bodyOf(*call->callee).has_value()
+                              && _functions.find(*call->callee, room, meter)->rows.empty();
+        if (!isUnseen)
+            return std::nullopt;
+        auto const isLine = [&](FileLine const& each) {
+            return paths.isSame(*code, each, line);
+        };
+        return StepPlan { .kind = kind, .within = codeOfStep(*code, copy, StepWay::In, isLine) };
+    }
+    if (row->line != 0 && holds(row->flags, dwarf::LineFlags::IsStatement))
+        return std::nullopt;
+    return StepPlan { .kind = debug::ResumeKind::StepOver,
+                      .within =
+                          codeOfStep(*code, copy, StepWay::Over, [](FileLine const&) { return false; }) };
 }
 
 std::vector<Scope> FunctionView::scopes(LogicalFrame const& frame)
