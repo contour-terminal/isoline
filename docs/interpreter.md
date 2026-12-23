@@ -63,8 +63,8 @@ decide where it is compiled. `bestDispatch()` is the last compiled of the three,
 
 | Dispatch | Header word | Compiled | Where the bodies run |
 |---|---|---|---|
-| `switch` | the `OperationId` | everywhere | one loop over a switch (`SwitchDispatch.cpp`) |
-| `threaded` | the label's offset from the base label, biased by 2^63 | where the labels-as-values probe passes: GNU-compatible front ends, never MSVC's or clang-cl's | one function, a label per operation, each body ending in a computed goto (`ThreadedDispatch.cpp`) |
+| `switch` | the `OperationId` | everywhere | one loop over a switch (`SwitchDispatch.cpp`; debug code: `SwitchDebugDispatch.cpp`) |
+| `threaded` | the label's offset from the base label, biased by 2^63 | where the labels-as-values probe passes: GNU-compatible front ends, never MSVC's or clang-cl's | one function, a label per operation, each body ending in a computed goto (`ThreadedDispatch.cpp`; debug code: `ThreadedDebugDispatch.cpp`) |
 | `tailcall` | the handler's address | where a guaranteed-tail-call probe row passes: Clang, GCC 15 and later without sanitizers | a handler per operation, each ending in a guaranteed tail call (`TailCall*.cpp`) |
 
 **One source of bodies.** Every dispatch runs the bodies `operation<Id>()` of `Operations.hpp`, one per row of
@@ -75,14 +75,14 @@ the two has its own column there: the inline atomics stay in the threaded dispat
 loop, where their cases cost every guest without one; so do the memory64 accesses (`OperationFamily::Memory64`),
 which MSVC, the compiler of the builds that ship the switch loop, otherwise pays for on every guest.
 
-**The threaded dispatch is position-independent.** Its header words hold offsets, never addresses, so lowered
-code is alike in every process. They come from the dispatch function itself: a one-time call publishes every
-label's offset from the base label and runs nothing (`threadedHeaderWords()`). Lowering never sees a label. The
-function is of external linkage, never inlined, and never cloned (GCC's `noclone`; Clang specializes no function
-of external linkage), so that one copy of its labels exists, at the offsets it published. Labels as values are
-spelled once, in `Threaded.hpp`, with `__extension__`, so that `-Wpedantic` stays an error for everything else;
-the probe compiles `ThreadedProbe.cpp`, which includes that same spelling, with the target policy's warnings as
-errors.
+**The threaded dispatch is position-independent.** Its header words hold offsets, never addresses, so lowered code is
+alike in every process. They come from the dispatch function itself: a one-time call publishes every label's offset
+from the base label and runs nothing (`threadedHeaderWords()`; debug code's function has offsets of its own,
+`threadedDebugHeaderWords()`). Lowering never sees a label. The function is of external linkage, never inlined, and
+never cloned (GCC's `noclone`; Clang specializes no function of external linkage), so that one copy of its labels
+exists, at the offsets it published. Labels as values are spelled once, in `Threaded.hpp`, with `__extension__`, so
+that `-Wpedantic` stays an error for everything else; the probe compiles `ThreadedProbe.cpp`, which includes that same
+spelling, with the target policy's warnings as errors.
 
 **The dispatch files' own compile budget.** Every operation's body is instantiated into each dispatch file, so
 those files are the build's largest: each must compile within 90 s and 3 GiB under `clang-asan` and
@@ -99,6 +99,18 @@ RSS of each file compiled alone, on a machine at load 28):
 | TailCallMemory.cpp | 8.4 s, 527 MiB | 4.2 s, 523 MiB |
 | TailCallSimd.cpp | 5.8 s, 469 MiB | 3.5 s, 475 MiB |
 | TailCallExceptions.cpp | 6.0 s, 441 MiB | 3.6 s, 459 MiB |
+
+The files of debug code (*Debug bodies*, below) are held to the same budget. Measured the same way on 2026-12-23
+(Clang 22, load 32 to 38), each beside its production twin on that day:
+
+| File | clang-asan | clang-coverage |
+|---|---|---|
+| SwitchDebugDispatch.cpp | 12.3 s, 701 MiB | 11.2 s, 690 MiB |
+| SwitchDispatch.cpp | 12.2 s, 710 MiB | 13.7 s, 690 MiB |
+| ThreadedDebugDispatch.cpp | 11.6 s, 744 MiB | 14.8 s, 716 MiB |
+| ThreadedDispatch.cpp | 12.4 s, 766 MiB | 13.0 s, 734 MiB |
+| TailCallDebug.cpp | 8.2 s, 617 MiB | 10.3 s, 633 MiB |
+| TailCallControl.cpp | 11.4 s, 680 MiB | 10.6 s, 670 MiB |
 
 An optimized GCC or Clang build without sanitizers or coverage also holds every dispatch file's frames to 4 KiB
 (`-Wframe-larger-than=4096`, a policy row of `interpreter/CMakeLists.txt`), since a host's re-entry nests one per
@@ -215,9 +227,11 @@ up to `MaximumGrownChunkSlots` (*Calls, frames and the slot stack*). The values,
 
 <!-- interpreter-bounds:begin -->
 - `interpreter::MaxWordsPerBodyUnit`: 4 code words per body unit
+- `interpreter::MaxWordsPerDebugBodyUnit`: 6 code words per body unit of debug code
 - `interpreter::FunctionOverheadWords`: 16 code words per function
 - `interpreter::BranchTableEntryWords`: 2 code words per br_table label
 - `interpreter::WorkPerBodyUnit`: 6 stack entries of work per body unit
+- `interpreter::WorkPerDebugBodyUnit`: 9 stack entries of work per body unit of debug code
 - `interpreter::FirstChunkSlots`: 256 slots
 - `interpreter::MaximumGrownChunkSlots`: 65536 slots
 - `interpreter::SlotBytesPerValue`: 16 bytes per stack value
@@ -250,6 +264,67 @@ copies that fit them double that for a moment. So the default budget refuses the
 and `isImplementationLimit()` says a raised `LoadLimits::maxCompileBytes` lifts it; the default stays Contour's
 helper data limit's quarter, the embedder's to raise. The test checks both: a module whose peak passes the default
 is refused with it, one within it loads.
+
+## Debug bodies
+
+An engine with `EngineConfig::debugCode = DebugCode::Emitted` lowers every function to a *debug body* in place of its
+production body: code a debugger can stop before any instruction ([embedding.md](embedding.md#debugging-a-guest) shows
+its use). A function has one body then, never both, and no observed body. Production lowering knows nothing of it.
+
+**The form.** A debug body differs from a production body in four ways:
+
+- A `debug.stop` operation comes before every reachable instruction, `block`, `loop`, `else` and `end` included. These
+  are the instructions the reference interpreter executes, in the same order. An `end` that only branches reach has
+  none, as a branch lands after it (`DebugLowering.aBranchLandsAfterItsBlocksEndStop`). Dead code has none either.
+- Every operand is in its home slot at every stop. No `local.get` is forwarded and no constant is pending across one.
+- Nothing is merged across a stop: no folded immediate, no fused comparison and branch, no multiply-add, no load with
+  an added address, no result written straight into a local (`DebugLowering.nothingIsMergedAcrossAStop`).
+- Every stop is a site, whose record names the whole operand stack. So a debugger can read the stack with its types,
+  and a collection can run while the guest is paused, as at a host call.
+
+Reachable is meant as validation means it. The code after an endless loop counts as reachable, so it has stops, though
+nothing ever comes there.
+
+**The stop.** `debug.stop` is two words: the header, and an immediate with the instruction's index in its function and
+its ordinal in the module. It tests two things (`isStopAskedFor()`): the debugger's attention word, which is not zero
+while a step, a pause or the like is pending and sends every stop to the debugger, and one bit per instruction of the
+module, set where a breakpoint is. So the cost does not grow with the number of breakpoints, and the lowered code,
+which stores share, is never patched. In a store without a debugger there is neither word nor bits, and nothing stops.
+A stop charges no step and polls nothing, so debug code takes the steps production code does
+(`Debugger.aStopCostsNoStep`).
+
+**The dispatches.** All three run debug code, and production code pays for none of it. The switch and the threaded
+dispatch have a second loop with one more case, apart from the production one (`SwitchDebugDispatch.cpp`,
+`ThreadedDebugDispatch.cpp`). Under the tail-call dispatch the stop is one more handler (`TailCallDebug.cpp`). Which
+code an interpreter runs is chosen once, when it is made, and `headerWord()` refuses a `debug.stop` in production code.
+
+**The bounds.** Lowering stays one linear pass. A debug body has at most `MaxWordsPerDebugBodyUnit` code words and
+takes at most `WorkPerDebugBodyUnit` entries of work per body unit (*The published bounds*, above). Every instruction
+is a site there, so it has a record per instruction beside its code. `loweringPeakBound()`, given
+`DebugCode::Emitted`, is the peak, and `DebugLowering.staysWithinItsBounds` holds lowering to it. A module may
+therefore exceed `LoadLimits::maxCompileBytes` in its debug form alone, and is then refused with
+`CompileLimitExceeded`.
+
+**The cost of a stop.** One nobody asked for takes 21 instructions under tail calls (Clang 22, x86-64), in a handler
+that holds tail calls alone and so needs no stack frame. Counted by callgrind on 2026-12-22 at `9d9262c96`, with a
+debugger attached that asks for nothing, over the 19 shootout guests at one iteration (`benchmark.py instructions
+--runners isoline-interpreter-debug,isoline-reference`):
+
+| | Geometric mean | Worst guest |
+|---|---|---|
+| debug code over production code | 6.03 | 350 (`shootout-switch`) |
+| the reference interpreter over debug code | 3.28 | 1.79 (`shootout-memmove`) |
+
+`shootout-switch` has 2'572 nested blocks, which production code lowers to nothing and which are a stop each here.
+`shootout-memmove` spends its time in copies, which cost every engine the same.
+
+One that was asked for leaves the dispatch loop, as a host call does: it gives the step countdown back to the store,
+calls the debugger (`runtime::IDebugHook::onStop()`), completes a collection the client left paused, and reads the
+countdown, memory 0 and the heap again. While a step is in progress every stop goes that way, also those of a callee
+the step passes over, which the debugger tells by their depth.
+
+`runtime/DebugHook.hpp` is the one interface between the two sides. The interpreter knows no breakpoints and no steps,
+and the debugger (`src/isoline/debug/`) no slots and no lowered code.
 
 ## Calls, frames and the slot stack
 
