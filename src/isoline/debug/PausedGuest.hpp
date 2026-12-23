@@ -273,7 +273,7 @@ class PausedGuest
     /// operand stack stays as it is.
     /// @param frame The frame.
     /// @param local The local, the parameters first.
-    /// @param value Its value, of the local's type; an object as its handle.
+    /// @param value Its value, of the local's type; an object as its handle; no exception but null.
     /// @return Nothing; NoSuchFrame, also for a host frame; NoSuchLocal, TypeMismatch, ForeignReference or
     ///         Expired.
     [[nodiscard]] std::expected<void, DebugError> setLocal(uint32_t frame, uint32_t local, api::Value value);
@@ -287,7 +287,7 @@ class PausedGuest
     /// Sets a global, exported or not.
     /// @param instance The instance.
     /// @param index The global, as for global().
-    /// @param value Its value, of the global's type; an object as its handle.
+    /// @param value Its value, of the global's type; an object as its handle; no exception but null.
     /// @return Nothing; NoSuchInstance, NoSuchEntity, Immutable, TypeMismatch, ForeignReference or Expired.
     [[nodiscard]] std::expected<void, DebugError> setGlobal(uint32_t instance,
                                                             uint32_t index,
@@ -312,7 +312,7 @@ class PausedGuest
     /// @param instance The instance.
     /// @param index The table, as for tableSize().
     /// @param at The element.
-    /// @param value Its value, of the table's element type; an object as its handle.
+    /// @param value Its value, of the table's element type; an object as its handle; no exception but null.
     /// @return Nothing; NoSuchInstance, NoSuchEntity, OutOfBounds, TypeMismatch, ForeignReference or Expired.
     [[nodiscard]] std::expected<void, DebugError> setTableElement(uint32_t instance,
                                                                   uint32_t index,
@@ -382,9 +382,10 @@ class PausedGuest
     /// tables through it, which keeps every exception they hold alive as long as the store
     /// (api::Store::globalValue(), tableGet()); global() and tableElement() do not. Fields and elements
     /// are read by structField() and arrayElement(): the store gives an exception one holds as a plain
-    /// api::Ref, which cannot be looked into and which nothing refuses once it is stale: it must not be
-    /// written to an object. The client must not
-    /// destroy the store.
+    /// api::Ref, which cannot be looked into, and which nothing refuses once it is stale. It must not be
+    /// written to an object.
+    ///
+    /// The client must not destroy the store.
     /// @return The store.
     [[nodiscard]] api::Store& store() noexcept { return *_store; }
 
