@@ -489,7 +489,8 @@ class ISymbolSource
 
     /// Whether a step that stopped is done: see stepPlan(). It is not where a person would be shown a place
     /// that is not being run: in the part of a function that sets its variables up, behind a call that
-    /// returned to code of another line, and, for a step in, in a function without source.
+    /// returned to code of another line, for a step in, in a function without source, and in one that the
+    /// compiler made to call another, such as that which adjusts `this` for a virtual function.
     /// @param where Where the guest stopped.
     /// @param kind What the step is: StepIn, StepOver or StepOut.
     /// @return How to go on; nothing if the stop is one to show.

@@ -319,6 +319,11 @@ dwarf::Expected<std::vector<debug::OffsetRange>> codeOf(dwarf::Entry const& entr
     return merged(std::move(code));
 }
 
+bool FunctionCode::hasLines() const noexcept
+{
+    return std::ranges::any_of(rows, [](SourceRow const& row) { return row.line != 0; });
+}
+
 SourceRow const* FunctionCode::rowAt(uint32_t offset) const noexcept
 {
     auto const next = std::ranges::upper_bound(rows, offset, {}, &SourceRow::offset);

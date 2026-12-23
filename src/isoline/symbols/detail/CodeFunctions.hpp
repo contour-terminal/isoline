@@ -99,6 +99,10 @@ struct FunctionCode
         return { .function = function, .body = body, .rows = rows };
     }
 
+    /// Whether any of its code has a line. What the compiler makes by itself, such as a function that adjusts
+    /// `this` for a virtual one, has rows of line 0 alone.
+    [[nodiscard]] bool hasLines() const noexcept;
+
     /// The row whose code an instruction is in.
     /// @param offset The module offset.
     /// @return The row; null before the first one, and without rows.
