@@ -86,6 +86,20 @@ namespace
         { .text = "isize", .sign = IntegerSign::Signed, .letters = SuffixCase::Exact },
     });
 
+    /// The float nearest to @p value. The text of a number was rounded to that double before, so right beside
+    /// the middle of two floats it may be the other one.
+    /// @return It; nothing if it is beyond the largest.
+    [[nodiscard]] std::optional<double> nearestFloat(double value) noexcept
+    {
+        constexpr auto Largest = double { std::numeric_limits<float>::max() };
+        // The middle between the largest float and the next one there would be. `FLT_MAX` is written with
+        // nine digits, which are above it.
+        constexpr auto Bound = 0x1.ffffffp127;
+        if (std::abs(value) >= Bound)
+            return std::nullopt;
+        return static_cast<double>(static_cast<float>(std::clamp(value, -Largest, Largest)));
+    }
+
     /// How many bits a number with a fraction is written for.
     enum class RealWidth : uint8_t
     {
@@ -123,6 +137,32 @@ namespace
         { .letter = '\'', .character = U'\'' },
         { .letter = '"', .character = U'"' },
     });
+
+    /// A character that a person does not see in a name, pasted from a page.
+    struct InvisibleRow
+    {
+        std::string_view character;
+        std::string_view hint;
+    };
+
+    constexpr auto Invisible = std::to_array<InvisibleRow>({
+        { .character = "\u00a0", .hint = "this is a no-break space, write a blank" },
+        { .character = "\u2007", .hint = "this is a figure space, write a blank" },
+        { .character = "\u202f", .hint = "this is a narrow no-break space, write a blank" },
+        { .character = "\u200b", .hint = "this is a zero-width space, leave it out" },
+        { .character = "\u2060", .hint = "this is a word joiner, leave it out" },
+        { .character = "\ufeff", .hint = "this is a byte order mark, leave it out" },
+    });
+
+    /// The row of the invisible character that @p text begins with.
+    [[nodiscard]] std::optional<InvisibleRow> invisibleAt(std::string_view text) noexcept
+    {
+        auto const row = std::ranges::find_if(
+            Invisible,
+            [text](std::string_view character) { return text.starts_with(character); },
+            &InvisibleRow::character);
+        return row == Invisible.end() ? std::nullopt : std::optional { *row };
+    }
 
     /// The symbols that are no operator of OperatorTable. Its `[` is the one that `]` closes.
     constexpr auto Brackets = std::to_array<std::string_view>({ "(", ")", "]" });
@@ -267,8 +307,18 @@ std::expected<Token, ExpressionError> ExpressionTokens::next(Token const& previo
     if (_position == _text.size() || (_end == ExpressionEnd::Brace && _text[_position] == '}'))
         return tokenFrom(TokenKind::End, _position);
     auto const first = _text[_position];
+    if (invisibleAt(rest()))
+        return refuseInvisible();
     if (isLetter(first))
         return readName();
+    // `1 000`
+    if (isDigit(first) && previous.kind == TokenKind::Literal && isDigit(previous.text.front()))
+    {
+        auto const end = std::ranges::find_if_not(rest(), isLetterOrDigit);
+        return failure(ExpressionErrorCode::MissingOperator,
+                       here(static_cast<std::size_t>(std::ranges::distance(rest().begin(), end))),
+                       "a blank ends a number");
+    }
     if (isDigit(first))
         return previous.is(".") ? readTupleMember() : readNumber();
     if (first == '\'')
@@ -278,10 +328,17 @@ std::expected<Token, ExpressionError> ExpressionTokens::next(Token const& previo
     return readSymbol(previous);
 }
 
+ExpressionTokens::Result ExpressionTokens::refuseInvisible() const
+{
+    auto const row = invisibleAt(rest()).value_or(InvisibleRow {});
+    return failure(
+        ExpressionErrorCode::UnknownCharacter, here(row.character.size()), std::string { row.hint });
+}
+
 ExpressionTokens::Result ExpressionTokens::readName()
 {
     auto const begin = _position;
-    while (isAt(_text, _position, isLetterOrDigit))
+    while (isAt(_text, _position, isLetterOrDigit) && !invisibleAt(rest()))
     {
         ++_position;
         if (rest().starts_with("::") && isAt(_text, _position + 2, isLetter))
@@ -300,9 +357,9 @@ ExpressionTokens::Result ExpressionTokens::readSymbol(Token const& previous)
     }
     auto const range = here(symbol.size());
     // `Type<int>::x` and Rust's `name::<T>`.
-    if (symbol == "::" && (previous.text.starts_with('>') || isAt(_text, range.end, [](char character) {
-                               return character == '<';
-                           })))
+    auto const isBehindArguments = (previous.is(">") || previous.is(">>")) && previous.range.end == _position;
+    if (symbol == "::"
+        && (isBehindArguments || isAt(_text, range.end, [](char character) { return character == '<'; })))
         return failure(ExpressionErrorCode::TemplateArguments, range);
     if (symbol == "." && isAt(_text, range.end, isDigit))
     {
@@ -367,6 +424,14 @@ ExpressionTokens::Result ExpressionTokens::readNumber()
     {
         _position += prefix->prefix.size();
         auto const found = readDigits(prefix->base);
+        // `0x1.8p3`
+        if (rest().starts_with('.') && !rest().starts_with(".."))
+        {
+            ++_position;
+            return failure(ExpressionErrorCode::InvalidNumber,
+                           rangeFrom(begin),
+                           "only a decimal number may have a fraction");
+        }
         return readInteger(begin, found, prefix->base);
     }
 
@@ -375,7 +440,8 @@ ExpressionTokens::Result ExpressionTokens::readNumber()
         return failure(ExpressionErrorCode::InvalidNumber,
                        rangeFrom(begin),
                        "leave the leading `0` out, or write `0o` before an octal number");
-    auto const isDecimalPoint = isAt(_text, _position, [](char character) { return character == '.'; });
+    // Two are Rust's `1..3`.
+    auto const isDecimalPoint = rest().starts_with('.') && !rest().starts_with("..");
     if (isDecimalPoint && !isAt(_text, _position + 1, isDigit))
     {
         ++_position;
@@ -411,6 +477,14 @@ ExpressionTokens::Result ExpressionTokens::readInteger(std::size_t begin, std::s
         return failure(ExpressionErrorCode::InvalidNumber, range, "digits are missing behind the prefix");
     auto const row = std::ranges::find_if(
         IntegerSuffixes, [ending](IntegerSuffixRow const& suffix) { return isSuffix(suffix, ending); });
+    if (std::ranges::contains(RealSuffixes, ending, &RealSuffixRow::text) && !ending.empty() && base == 10)
+        return failure(
+            ExpressionErrorCode::InvalidNumber, range, std::format("write `{}.0{}`", digits, ending));
+    if (!ending.empty() && isSeparator(ending.front()))
+        return failure(
+            ExpressionErrorCode::InvalidNumber,
+            range,
+            std::format("{} separates two digits and nothing else", inBackquotes(ending.substr(0, 1))));
     if (!ending.empty() && row == IntegerSuffixes.end())
         return failure(ExpressionErrorCode::InvalidNumber,
                        range,
@@ -442,8 +516,7 @@ ExpressionTokens::Result ExpressionTokens::readReal(std::size_t begin, std::stri
     auto value = number.has_value() ? number->asReal() : std::nullopt;
     if (value.has_value() && row->width == RealWidth::Float)
     {
-        auto const isInRange = std::abs(*value) <= std::numeric_limits<float>::max();
-        value = isInRange ? std::optional { static_cast<double>(static_cast<float>(*value)) } : std::nullopt;
+        value = nearestFloat(*value);
     }
     if (!value.has_value())
         return failure(ExpressionErrorCode::NumberTooLarge, range);
@@ -492,6 +565,14 @@ std::expected<char32_t, ExpressionError> ExpressionTokens::readEscape()
                 ExpressionErrorCode::InvalidEscape, rangeFrom(begin), "two hexadecimal digits follow `\\x`");
         _position += 2;
         auto const number = numberOf(digits, 16).value_or(0);
+        // C takes them all for one character.
+        if (isAt(_text, _position, [](char digit) { return isDigitOf(digit, 16); }))
+        {
+            ++_position;
+            return failure(ExpressionErrorCode::InvalidEscape,
+                           rangeFrom(begin),
+                           std::format("C reads more than two digits, write `\\u{{{:x}}}`", number));
+        }
         // C has a byte there, whose sign is the platform's, and Rust refuses it.
         if (number > 0x7f)
             return failure(ExpressionErrorCode::InvalidEscape,

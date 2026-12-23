@@ -39,6 +39,8 @@ namespace
         { .text = "false", .value = 0 },
         { .text = "null", .value = 0 },
         { .text = "nullptr", .value = 0 },
+        // A macro, which no debug information has.
+        { .text = "NULL", .value = 0 },
     });
 
     /// The error a row of @p table makes of @p text, if it has one.
@@ -545,6 +547,13 @@ namespace
             // `(int)x`: a name in parentheses with a value behind it.
             if (name != nullptr && operand.grouping == Grouping::Parentheses)
                 return failure(ExpressionErrorCode::Cast, operand.range).error();
+            // `L"text"`, `b'x'`
+            auto const isQuoted = _current.text.starts_with('"') || _current.text.starts_with('\'');
+            if (name != nullptr && isQuoted && operand.range.end == range.begin)
+                return failure(ExpressionErrorCode::MissingOperator,
+                               range,
+                               std::format("leave {} out", inBackquotes(name->name)))
+                    .error();
             if (name != nullptr)
                 if (auto refused = refusalOf(WordsBeforeValues, name->name, operand.range))
                     return *std::move(refused);
