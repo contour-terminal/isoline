@@ -2342,7 +2342,8 @@ and answers `Proceed` where the guest is not to stop. `Continue` would be wrong 
 step over a line with a false condition in it would run away. If several breakpoints are at one instruction,
 `PausedGuest::breakpoint()` names the one set first, and each `Proceed` brings the next.
 
-**A step that was reported is over.** At a `Step` stop `Proceed` does the same as `Continue`. To pass over a place the
+**A step that was reported is over.** At a `Step` stop `Proceed` does not bring it back: the guest runs on, as after
+`Continue`, unless a pause was asked for meanwhile, which `Proceed` lets it report at once. To pass over a place the
 user should not see, such as code without a line, answer with a new step.
 
 **A step may end without a stop.** It ends with the outermost call at the latest, so a `StepOut` from an exported
@@ -2376,8 +2377,8 @@ are gone. Everything can be read there but the operands of the instruction that 
 though after an interrupt, or with the stack used up, such a call traps as well.
 
 Whatever the handler answers, the trap ends the call into the guest it arose in. If a host function made that call and
-does not pass the trap on, the answer counts for what follows: a step stops in the guest function that goes on, and
-`Terminate` ends the outermost call.
+does not pass the trap on, the answer counts for what follows: a step stops in the guest function that goes on, or,
+stepping in, in what that host function calls next, and `Terminate` ends the outermost call.
 
 With `.throws = StopOnThrow::Yes` the guest stops at every `throw` and `throw_ref`, before anything is unwound. To stop
 at some only, look at `PausedGuest::thrown()` and answer the others with `Proceed`:
