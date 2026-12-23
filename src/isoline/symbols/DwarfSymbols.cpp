@@ -27,7 +27,7 @@
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Sections.hpp>
-#include <isoline/symbols/FunctionTables.hpp>
+#include <isoline/symbols/FunctionUnits.hpp>
 #include <isoline/symbols/InlinedCalls.hpp>
 #include <isoline/symbols/LineIndex.hpp>
 #include <isoline/symbols/LinePlaces.hpp>
@@ -125,7 +125,8 @@ DwarfSymbols::DwarfSymbols(debug::CodeMap map, dwarf::DebugInfo info, SymbolOpti
     _info { std::move(info) },
     _variables { std::make_unique<detail::VariableSource>(
         _info,
-        detail::NameLimits { .unitBytes = _options.readBudget, .keptBytes = _options.memoryBudget / 8 }) },
+        detail::NameLimits { .unitBytes = _options.readBudget, .keptBytes = _options.memoryBudget / 8 },
+        [this](uint64_t address) { return _functions->nameAt(address, room()); }) },
     _functions { std::make_unique<detail::FunctionView>(
         _info,
         _map,
@@ -163,8 +164,8 @@ uint64_t DwarfSymbols::fixedBytes() const noexcept
     auto bytes = _info.keptBytes() + _functions->fixedBytes();
     if (_lines.has_value() && _lines->has_value())
         bytes += (*_lines)->fixedBytes();
-    if (_functionTables.has_value() && _functionTables->has_value())
-        bytes += (*_functionTables)->keptBytes();
+    if (_units.has_value())
+        bytes += _units->keptBytes();
     return bytes;
 }
 
@@ -439,6 +440,20 @@ std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithC
     return positions;
 }
 
+std::vector<dwarf::Unit const*> DwarfSymbols::unitsOf(uint32_t function)
+{
+    if (!_units.has_value())
+    {
+        // A quarter of what is left: the caches that share the rest are of more use. Without room for the
+        // least that it takes no function has lines or a name.
+        auto const room = (_options.memoryBudget - std::min(_options.memoryBudget, fixedBytes())) / 4;
+        if (room < FunctionUnits::leastBytes(_info))
+            return {};
+        _units.emplace(_info, _map, room, _options.readBudget);
+    }
+    return _units->candidates(function);
+}
+
 std::optional<uint32_t> DwarfSymbols::visitFunction(uint32_t function,
                                                     std::function<void(FunctionLines const&)> const& visitor)
 {
@@ -447,17 +462,15 @@ std::optional<uint32_t> DwarfSymbols::visitFunction(uint32_t function,
     if (!index.has_value() || !body.has_value())
         return std::nullopt;
     auto& tables = index->get();
-    if (!_functionTables.has_value())
-    {
-        auto const fixed = fixedBytes();
-        _functionTables = FunctionTables::of(
-            _info, tables, _map, _options.memoryBudget - std::min(_options.memoryBudget, fixed));
-    }
-    if (!_functionTables->has_value())
-        return std::nullopt;
     auto readBudget = _options.readBudget;
-    for (auto const table: (*_functionTables)->candidates(function, *body))
+    // Units may share a table.
+    auto seen = std::set<uint32_t> {};
+    for (auto const* const unit: unitsOf(function))
     {
+        auto const number = tables.tableOf(*unit);
+        if (!number.has_value() || !seen.insert(*number).second)
+            continue;
+        auto const table = *number;
         auto isFound = false;
         auto const read = tables.visit(table, allowance(), readBudget, [&](FunctionLines const& lines) {
             if (isFound || lines.function != function)
@@ -497,9 +510,11 @@ detail::Room DwarfSymbols::room()
     _functions->trim(allowed);
     return { .lines = index.has_value() ? &index->get() : nullptr,
              .allowance = allowed,
-             .rowsOf = [this](uint32_t function, std::function<void(FunctionLines const&)> const& visitor) {
-                 return visitFunction(function, visitor);
-             } };
+             .rowsOf =
+                 [this](uint32_t function, std::function<void(FunctionLines const&)> const& visitor) {
+                     return visitFunction(function, visitor);
+                 },
+             .unitsOf = [this](uint32_t function) { return unitsOf(function); } };
 }
 
 std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOfFunction(std::string_view name)

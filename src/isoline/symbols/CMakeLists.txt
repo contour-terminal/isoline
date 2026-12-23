@@ -45,7 +45,7 @@ target_sources(isoline_symbols
         detail/Wide.cpp
         detail/Wide.hpp
         DwarfSymbols.cpp
-        FunctionTables.cpp
+        FunctionUnits.cpp
         InlinedCalls.cpp
         LineIndex.cpp
         LinePlaces.cpp
@@ -57,7 +57,7 @@ target_sources(isoline_symbols
         FILES
             detail/RecentlyUsed.hpp
             DwarfSymbols.hpp
-            FunctionTables.hpp
+            FunctionUnits.hpp
             InlinedCalls.hpp
             LineIndex.hpp
             LinePlaces.hpp

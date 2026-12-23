@@ -20,7 +20,7 @@
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Sections.hpp>
-#include <isoline/symbols/FunctionTables.hpp>
+#include <isoline/symbols/FunctionUnits.hpp>
 #include <isoline/symbols/InlinedCalls.hpp>
 #include <isoline/symbols/LineIndex.hpp>
 #include <isoline/symbols/SourceFiles.hpp>
@@ -194,6 +194,11 @@ class DwarfSymbols final: public ISymbolSource
                                                               uint32_t table,
                                                               Question& question);
 
+    /// The units that may describe a function, whose ranges are read by the first call.
+    /// @param function The function, which the module defines.
+    /// @return The units, in their order.
+    [[nodiscard]] std::vector<dwarf::Unit const*> unitsOf(uint32_t function);
+
     /// Gives the rows of a function: those of the first unit whose rows count (LineIndex), so the same that
     /// places are taken from.
     /// @param function The function.
@@ -215,10 +220,10 @@ class DwarfSymbols final: public ISymbolSource
     SymbolOptions _options;
     dwarf::DebugInfo _info;
     std::optional<std::expected<LineIndex, SymbolError>> _lines; ///< Nothing before the first question.
-    std::optional<std::expected<FunctionTables, SymbolError>> _functionTables; ///< As _lines.
-    detail::RecentlyUsed<InlinedCalls> _calls;          ///< By the number of the line table.
-    std::unique_ptr<detail::VariableSource> _variables; ///< Never null.
-    std::unique_ptr<detail::FunctionView> _functions;   ///< Functions, the stack and steps; never null.
+    std::optional<FunctionUnits> _units;                         ///< As _lines.
+    detail::RecentlyUsed<InlinedCalls> _calls;                   ///< By the number of the line table.
+    std::unique_ptr<detail::VariableSource> _variables;          ///< Never null.
+    std::unique_ptr<detail::FunctionView> _functions; ///< Functions, the stack and steps; never null.
 };
 
 } // namespace isoline::symbols

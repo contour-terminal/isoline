@@ -9,7 +9,6 @@
 #include <utility>
 #include <vector>
 
-#include <isoline/dwarf/AddressIndex.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
@@ -37,8 +36,10 @@ std::optional<FramePlace> placeOf(FrameToken const& token) noexcept
                         .pc = static_cast<uint32_t>(token.second) };
 }
 
-VariableSource::VariableSource(dwarf::DebugInfo const& info, NameLimits const& limits):
-    _info { &info }, _names { limits }, _lists { info.counters() }
+VariableSource::VariableSource(dwarf::DebugInfo const& info,
+                               NameLimits const& limits,
+                               std::function<std::optional<std::string>(uint64_t)> functionName):
+    _info { &info }, _names { limits }, _lists { info.counters() }, _functionName { std::move(functionName) }
 {
 }
 
@@ -93,7 +94,7 @@ Children VariableSource::variables(LogicalFrame const& frame,
     auto const context = std::make_shared<ValueContext const>(ValueContext {
         .types = Types { _names },
         .guest = guest,
-        .functionName = [this](uint64_t address) { return functionNameAt(address); },
+        .functionName = _functionName,
     });
     if (scope.kind == ScopeKind::Statics)
     {
@@ -108,33 +109,6 @@ Children VariableSource::variables(LogicalFrame const& frame,
     auto const found = variablesOf(*view);
     auto reader = VariableReader { context, _lists, std::move(view) };
     return reader.page(scope.kind == ScopeKind::Arguments ? found.arguments : found.locals, first, count);
-}
-
-std::optional<std::string> VariableSource::functionNameAt(uint64_t address)
-{
-    if (!_addresses.has_value())
-        _addresses = dwarf::AddressIndex::of(*_info);
-    auto const* const unit = _addresses->has_value() ? (*_addresses)->unitOf(address) : nullptr;
-    auto const index = unit != nullptr ? _names.indexOf(*unit) : nullptr;
-    auto const function = index != nullptr ? index->functionAt(address) : std::nullopt;
-    if (!function.has_value())
-        return std::nullopt;
-    auto name = _names.functionName(*function);
-    return name.empty() ? std::nullopt : std::optional { std::move(name) };
-}
-
-uint64_t VariableSource::keptBytes() const noexcept
-{
-    auto const addresses = _addresses.has_value() && _addresses->has_value() ? (*_addresses)->keptBytes() : 0;
-    return _names.keptBytes() + addresses;
-}
-
-void VariableSource::trim(uint64_t allowance)
-{
-    auto const addresses = keptBytes() - _names.keptBytes();
-    if (addresses > allowance)
-        _addresses.reset();
-    _names.trim(addresses > allowance ? allowance : allowance - addresses);
 }
 
 } // namespace isoline::symbols::detail

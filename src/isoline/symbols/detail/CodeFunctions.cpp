@@ -61,15 +61,6 @@ namespace
                  .end = section + static_cast<uint32_t>(std::min(range.end, last)) };
     }
 
-    /// Whether the root of a unit says which code it describes.
-    [[nodiscard]] bool tellsRanges(dwarf::Entry const& root)
-    {
-        return std::ranges::any_of(std::initializer_list { At::Ranges, At::HighPc }, [&root](At name) {
-            auto const attribute = root.attribute(name);
-            return attribute.has_value() && attribute->has_value();
-        });
-    }
-
     /// A number an entry has; 0 for none, and for one beyond 32 bits.
     [[nodiscard]] uint32_t numberOf(dwarf::Entry const& entry, At name)
     {
@@ -340,42 +331,6 @@ uint64_t FunctionCode::keptBytes() const noexcept
     return bytes;
 }
 
-std::vector<CodeFunctions::UnitRange> CodeFunctions::unitRanges(Room const& room,
-                                                                ReadMeter const& meter) const
-{
-    auto const section = _map->codeSectionOffset();
-    auto result = std::vector<UnitRange> {};
-    // A quarter of a kind's share: a vector that grew may be as large again, and is copied to its size.
-    auto rangesLeft = std::min<uint64_t>(_info->units().front().limits().addressRanges,
-                                         room.allowance / (4 * sizeof(UnitRange)));
-    auto number = uint32_t { 0 };
-    for (auto const& unit: _info->units())
-    {
-        auto const index = number++;
-        if (unit.problem().has_value())
-            continue;
-        auto const root = unit.root();
-        if (!root.has_value())
-            continue;
-        auto ranges = std::optional<std::vector<dwarf::AddressRange>> {};
-        if (meter.left() > 0 && tellsRanges(*root))
-            if (auto told = dwarf::rangesOf(*root); told.has_value() && told->size() <= rangesLeft)
-                ranges = *std::move(told);
-        if (!ranges.has_value())
-        {
-            // It may describe any code: its entries will tell.
-            result.push_back(
-                { .range = { .begin = 0, .end = std::numeric_limits<uint32_t>::max() }, .unit = index });
-            continue;
-        }
-        rangesLeft -= ranges->size();
-        for (auto const& range: *ranges)
-            result.push_back({ .range = clipped(range, section), .unit = index });
-    }
-    result.shrink_to_fit();
-    return result;
-}
-
 std::shared_ptr<CodeFunctions::UnitFunctions const> CodeFunctions::functionsOf(dwarf::Unit const& unit,
                                                                                Room const& room,
                                                                                ReadMeter const& meter)
@@ -429,6 +384,46 @@ std::optional<CodeFunctions::FunctionEntry> CodeFunctions::entryIn(dwarf::Unit c
     return row != functions->end() && row->function == function ? std::optional { *row } : std::nullopt;
 }
 
+std::optional<CodeFunctions::FunctionEntry> CodeFunctions::bestEntry(uint32_t function,
+                                                                     std::optional<uint32_t> table,
+                                                                     Room const& room,
+                                                                     ReadMeter const& meter)
+{
+    auto best = std::optional<FunctionEntry> {};
+    for (auto const* const unit: room.unitsOf(function))
+    {
+        if (best.has_value() && best->match == Match::Whole)
+            break;
+        // The rows tell the unit. Without them there may still be a name, best from an entry of just this
+        // code.
+        if (table.has_value() && room.lines->tableOf(*unit) != table)
+            continue;
+        auto const entry = entryIn(*unit, function, room, meter);
+        if (entry.has_value() && (!best.has_value() || entry->match > best->match))
+            best = entry;
+    }
+    return best;
+}
+
+std::string CodeFunctions::nameOf(FunctionEntry const& entry, ReadMeter const& meter)
+{
+    auto const found = _info->entryAt(entry.entry);
+    if (!found.has_value())
+        return {};
+    return meter.left() > 0 ? _names->functionName(*found) : Names::shortName(*found);
+}
+
+std::string CodeFunctions::nameOf(uint32_t function, Room const& room, ReadMeter const& meter)
+{
+    if (auto const known = _functions.find(function))
+        return known->name;
+    if (!_map->bodyOf(function).has_value())
+        return {};
+    auto const entry = bestEntry(function, {}, room, meter);
+    auto name = entry.has_value() ? nameOf(*entry, meter) : std::string {};
+    return name.empty() ? nameInModule(function, *_map) : name;
+}
+
 std::shared_ptr<FunctionCode const> CodeFunctions::find(uint32_t function,
                                                         Room const& room,
                                                         ReadMeter const& meter)
@@ -438,17 +433,6 @@ std::shared_ptr<FunctionCode const> CodeFunctions::find(uint32_t function,
     auto const body = _map->bodyOf(function);
     if (!body.has_value())
         return nullptr;
-    if (!_units.has_value())
-        _units = unitRanges(room, meter);
-
-    // The units that may describe it, in their order.
-    auto const first = _map->locationOf(function, 0).value().offset;
-    auto units = std::vector<dwarf::Unit const*> {};
-    for (auto const& each: *_units)
-        if (each.range.begin <= first && first < each.range.end)
-            if (auto const* const unit = &_info->units()[each.unit]; units.empty() || units.back() != unit)
-                units.push_back(unit);
-
     auto result = std::make_shared<FunctionCode>();
     result->function = function;
     result->body = *body;
@@ -457,23 +441,11 @@ std::shared_ptr<FunctionCode const> CodeFunctions::find(uint32_t function,
             result->rows.assign(lines.rows.begin(), lines.rows.end());
         });
 
-    // The rows tell the unit. Without them there may still be a name, best from an entry of just this code.
-    auto described = std::optional<FunctionEntry> {};
-    for (auto const* const unit: units)
-    {
-        if (described.has_value() && described->match == Match::Whole)
-            break;
-        if (result->table.has_value() && room.lines->tableOf(*unit) != result->table)
-            continue;
-        auto const entry = entryIn(*unit, function, room, meter);
-        if (entry.has_value() && (!described.has_value() || entry->match > described->match))
-            described = entry;
-    }
-
+    auto const described = bestEntry(function, result->table, room, meter);
     if (described.has_value())
         if (auto const entry = _info->entryAt(described->entry); entry.has_value())
         {
-            result->name = meter.left() > 0 ? _names->functionName(*entry) : Names::shortName(*entry);
+            result->name = nameOf(*described, meter);
             // The parts of another compilation lie elsewhere.
             if (described->match == Match::Whole)
             {

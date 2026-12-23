@@ -345,6 +345,18 @@ std::expected<BreakpointPlaces, SymbolError> FunctionView::placesOfFunction(std:
     return result;
 }
 
+std::optional<std::string> FunctionView::nameAt(uint64_t address, Room const& room)
+{
+    auto const section = _map->codeSectionOffset();
+    if (address > std::numeric_limits<uint32_t>::max() - section)
+        return std::nullopt;
+    auto const function = _map->functionAt(section + static_cast<uint32_t>(address));
+    if (!function.has_value())
+        return std::nullopt;
+    auto name = _functions.nameOf(*function, room, ReadMeter { _info->counters(), _limits.readBudget });
+    return name.empty() ? std::nullopt : std::optional { std::move(name) };
+}
+
 std::vector<LogicalFrame> FunctionView::framesAt(FunctionCode const& code,
                                                  uint32_t offset,
                                                  PathsOfFiles& paths,

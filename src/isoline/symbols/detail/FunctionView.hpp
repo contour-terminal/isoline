@@ -56,6 +56,12 @@ class FunctionView
     [[nodiscard]] std::expected<BreakpointPlaces, SymbolError> placesOfFunction(std::string_view name,
                                                                                 Room const& room);
 
+    /// The name of the function at an address, for a pointer to one.
+    /// @param address The address, as DWARF counts.
+    /// @param room What may be used.
+    /// @return The name; nothing if there is no function or it has none.
+    [[nodiscard]] std::optional<std::string> nameAt(uint64_t address, Room const& room);
+
     /// ISymbolSource::stack().
     [[nodiscard]] std::vector<LogicalFrame> stack(IStack const& physical, Room const& room);
 
@@ -82,7 +88,7 @@ class FunctionView
     /// @return The bytes.
     [[nodiscard]] uint64_t fixedBytes() const noexcept
     {
-        return _functions.fixedBytes() + (_index.has_value() ? _index->keptBytes() : 0);
+        return _index.has_value() ? _index->keptBytes() : 0;
     }
 
     /// How much memory the decoded things take.

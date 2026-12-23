@@ -122,6 +122,8 @@ struct Room
     /// Gives a visitor the rows of a function, those that breakpoints take their places from, and returns
     /// the number of their table; nothing for a function without rows.
     std::function<std::optional<uint32_t>(uint32_t, std::function<void(FunctionLines const&)> const&)> rowsOf;
+    /// The units that may describe a function: FunctionUnits::candidates().
+    std::function<std::vector<dwarf::Unit const*>(uint32_t)> unitsOf;
 };
 
 /// Finds what the debug information says about the functions of a module.
@@ -129,7 +131,7 @@ struct Room
 /// Several units may describe one function: a template or an inline function that two sources share. All that
 /// is told of it comes from one of them: the one breakpoints take their places from (Room::rowsOf).
 ///
-/// The first question reads the root of every unit. After that a function costs one walk over the entries of
+/// A function costs one walk over the entries of
 /// its unit, which is shared with the unit's other functions, and one over its own.
 class CodeFunctions
 {
@@ -151,6 +153,11 @@ class CodeFunctions
                                                            Room const& room,
                                                            ReadMeter const& meter);
 
+    /// The name of a function, which costs less than find().
+    /// @param function As for find(), as are the others.
+    /// @return The name; empty if it is not known.
+    [[nodiscard]] std::string nameOf(uint32_t function, Room const& room, ReadMeter const& meter);
+
     /// What names functions.
     /// @return The names.
     [[nodiscard]] Names& names() noexcept { return *_names; }
@@ -167,13 +174,6 @@ class CodeFunctions
         _functions.trim(allowance);
     }
 
-    /// How much memory is kept for good.
-    /// @return The bytes.
-    [[nodiscard]] uint64_t fixedBytes() const noexcept
-    {
-        return _units.has_value() ? _units->capacity() * sizeof(UnitRange) : 0;
-    }
-
     /// How much memory the decoded things take.
     /// @return The bytes, about.
     [[nodiscard]] uint64_t decodedBytes() const noexcept
@@ -182,13 +182,6 @@ class CodeFunctions
     }
 
   private:
-    /// Code that a unit describes.
-    struct UnitRange
-    {
-        debug::OffsetRange range {};
-        uint32_t unit = 0; ///< Its number.
-    };
-
     /// How well an entry's code is that of a function in the module.
     enum class Match : uint8_t
     {
@@ -208,9 +201,6 @@ class CodeFunctions
     /// The functions of a unit, by number, those that match whole first.
     using UnitFunctions = std::vector<FunctionEntry>;
 
-    /// Which code each unit describes, by unit.
-    [[nodiscard]] std::vector<UnitRange> unitRanges(Room const& room, ReadMeter const& meter) const;
-
     /// The functions of a unit; null if the meter is spent before its end.
     [[nodiscard]] std::shared_ptr<UnitFunctions const> functionsOf(dwarf::Unit const& unit,
                                                                    Room const& room,
@@ -222,12 +212,21 @@ class CodeFunctions
                                                        Room const& room,
                                                        ReadMeter const& meter);
 
+    /// The best entry for a function in all units.
+    /// @param table The line table its rows are in: only the units of that table count. Nothing without rows.
+    [[nodiscard]] std::optional<FunctionEntry> bestEntry(uint32_t function,
+                                                         std::optional<uint32_t> table,
+                                                         Room const& room,
+                                                         ReadMeter const& meter);
+
+    /// The name of an entry; without what it is in once the meter is spent.
+    [[nodiscard]] std::string nameOf(FunctionEntry const& entry, ReadMeter const& meter);
+
     dwarf::DebugInfo const* _info;
     debug::CodeMap const* _map;
-    Names* _names;                                ///< Never null.
-    std::optional<std::vector<UnitRange>> _units; ///< Nothing before the first question.
-    RecentlyUsed<UnitFunctions> _entries;         ///< By the place of the unit.
-    RecentlyUsed<FunctionCode> _functions;        ///< By function.
+    Names* _names;                         ///< Never null.
+    RecentlyUsed<UnitFunctions> _entries;  ///< By the place of the unit.
+    RecentlyUsed<FunctionCode> _functions; ///< By function.
 };
 
 } // namespace isoline::symbols::detail

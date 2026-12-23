@@ -10,7 +10,7 @@
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
-#include <isoline/symbols/FunctionTables.hpp>
+#include <isoline/symbols/FunctionUnits.hpp>
 #include <isoline/symbols/LineIndex.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
@@ -20,7 +20,7 @@ using namespace isoline::symbols;
 using namespace isoline::symbols::testing;
 namespace dwarf = isoline::dwarf;
 
-TEST_CASE("FunctionTables.namesTheUnitsThatMayDescribeAFunction")
+TEST_CASE("FunctionUnits.namesTheUnitsThatMayDescribeAFunction")
 {
     constexpr auto Budget = uint64_t { 1 } << 20U;
     auto made = MadeUp { { nops(10), nops(10), nops(10) } };
@@ -34,35 +34,40 @@ TEST_CASE("FunctionTables.namesTheUnitsThatMayDescribeAFunction")
     unit(made.at(1, 0), made.at(1, 5));   // 4: a part of one.
     unit(0xffff'ff00, 0xffff'fff0);       // 5: code of no module.
     unit(0, made.at(1, 5));               // 6: up to the middle of one.
-    made.unit({ "b.c" }, LineProgram {}); // 7: none.
+    made.unit({ "b.c" }, LineProgram {}); // 7: it does not say.
     made.endUnit();
     made.builder().unit({ .version = 4 });
-    made.builder().entry(3); // No line table.
+    made.builder().entry(3); // 8: nor does this one, which has no line table.
     made.builder().abbreviation(9,
                                 dwarf::Tag::CompileUnit,
                                 dwarf::HasChildren::No,
                                 { { .name = dwarf::At::StmtList, .form = dwarf::Form::SecOffset },
                                   { .name = dwarf::At::Ranges, .form = dwarf::Form::SecOffset } });
     made.builder().unit({ .version = 4 });
-    made.builder().entry(9, dwarf::testing::Bytes {}.u32(0).u32(0)); // Ranges in a section that is not there.
+    made.builder().entry(9,
+                         dwarf::testing::Bytes {}.u32(0).u32(0)); // 9: ranges in a section that is not there.
 
-    auto const candidatesWith = [&made](uint32_t function, dwarf::Limits const& limits, uint64_t budget) {
+    auto const candidatesWith = [&made](uint32_t function,
+                                        dwarf::Limits const& limits = {},
+                                        uint64_t memoryBudget = Budget,
+                                        uint64_t readBudget = Budget) {
         auto const info = dwarf::DebugInfo::of(made.sections(), limits);
         REQUIRE(info.has_value());
-        auto const lines = LineIndex::of(*info, made.map(), {}, Budget);
-        REQUIRE(lines.has_value());
-        return FunctionTables::of(*info, *lines, made.map(), budget)
-            .transform([&](FunctionTables const& tables) {
-                CHECK(tables.keptBytes() > 0);
-                return tables.candidates(function, made.map().bodyOf(function).value());
-            });
+        auto const units = FunctionUnits { *info, made.map(), memoryBudget, readBudget };
+        CHECK(units.keptBytes() > 0);
+        auto numbers = std::vector<uint32_t> {};
+        for (auto const* const each: units.candidates(function))
+            numbers.push_back(static_cast<uint32_t>(each - info->units().data()));
+        return numbers;
     };
-    CHECK(candidatesWith(0, {}, Budget) == std::vector<uint32_t> { 2, 0, 6 });
-    CHECK(candidatesWith(1, {}, Budget) == std::vector<uint32_t> { 1, 3, 0 });
-    CHECK(candidatesWith(2, {}, Budget) == std::vector<uint32_t> {});
+    // Whatever does not say which code it is of may be of any.
+    using Numbers = std::vector<uint32_t>;
+    CHECK(candidatesWith(0) == Numbers { 0, 2, 6, 7, 8, 9 });
+    CHECK(candidatesWith(1) == Numbers { 0, 1, 3, 4, 6, 7, 8, 9 });
+    CHECK(candidatesWith(2) == Numbers { 7, 8, 9 });
 
-    auto const tooLarge = std::unexpected { SymbolError { .code = SymbolErrorCode::TooLarge } };
-    CHECK(candidatesWith(0, { .addressRanges = 6 }, Budget) == tooLarge);
-    CHECK(candidatesWith(0, { .addressRanges = 7 }, Budget).has_value());
-    CHECK(candidatesWith(0, {}, 20) == tooLarge);
+    // The same holds for units whose ranges are too many, or cost too much to read or to keep.
+    CHECK(candidatesWith(2, { .addressRanges = 6 }) == Numbers { 6, 7, 8, 9 });
+    CHECK(candidatesWith(2, {}, 80) == Numbers { 2, 3, 4, 5, 6, 7, 8, 9 });
+    CHECK(candidatesWith(2, {}, Budget, 0) == Numbers { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 });
 }

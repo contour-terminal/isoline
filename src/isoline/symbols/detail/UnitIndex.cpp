@@ -8,7 +8,6 @@
 #include <expected>
 #include <functional>
 #include <iterator>
-#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -122,7 +121,6 @@ dwarf::Expected<UnitIndex> UnitIndex::of(dwarf::Unit const& unit, uint64_t readB
         return std::unexpected { entry.error() };
     // The walk goes by rising places, but a definition may stand before or behind what it defines.
     std::ranges::stable_sort(index._definitions, {}, &Link::from);
-    std::ranges::stable_sort(index._code, {}, &Code::begin);
     index.nameInlineNamespaces(inlineNamespaces);
     return index;
 }
@@ -143,15 +141,6 @@ void UnitIndex::add(dwarf::Entry const& entry, std::optional<uint32_t> scope, bo
         if (!nameOf(entry).empty() && !hasFlag(entry, At::Declaration))
             _types.push_back(offset);
     }
-    if (tag == Tag::Subprogram && !hasFlag(entry, At::Declaration))
-        if (auto const ranges = dwarf::rangesOf(entry))
-            for (auto const& range: *ranges)
-                // Code lies in a module, whose offsets have 32 bits.
-                if (range.end <= std::numeric_limits<uint32_t>::max()
-                    && _code.size() < entry.unit().limits().addressRanges)
-                    _code.push_back({ .begin = static_cast<uint32_t>(range.begin),
-                                      .end = static_cast<uint32_t>(range.end),
-                                      .function = offset });
     if (tag != Tag::Variable || hasFlag(entry, At::Declaration))
         return;
     auto const specification = entry.attribute(At::Specification);
@@ -187,20 +176,6 @@ std::optional<dwarf::Entry> UnitIndex::definitionOf(dwarf::Entry const& declarat
     return follow(_definitions, declaration);
 }
 
-std::optional<dwarf::Entry> UnitIndex::functionAt(uint64_t address) const
-{
-    // Functions do not overlap but by a mistake, so the one that begins next before the address is meant.
-    auto const behind = std::ranges::upper_bound(
-        _code, address, {}, [](Code const& code) { return uint64_t { code.begin }; });
-    if (behind == _code.begin())
-        return std::nullopt;
-    auto const code = std::ranges::prev(behind);
-    if (address >= code->end)
-        return std::nullopt;
-    auto const function = _unit->entryAt(code->function);
-    return function.has_value() ? std::optional { *function } : std::nullopt;
-}
-
 void UnitIndex::nameInlineNamespaces(std::span<uint32_t const> places)
 {
     // No real one is longer.
@@ -228,7 +203,6 @@ void UnitIndex::nameInlineNamespaces(std::span<uint32_t const> places)
 uint64_t UnitIndex::bytes() const noexcept
 {
     auto total = sizeof(UnitIndex) + ((_scopes.capacity() + _definitions.capacity()) * sizeof(Link))
-                 + (_code.capacity() * sizeof(Code))
                  + ((_statics.capacity() + _types.capacity()) * sizeof(uint32_t));
     for (auto const& name: _inlineNamespaces)
         total += sizeof(std::string) + name.capacity();

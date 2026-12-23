@@ -745,14 +745,16 @@ TEST_CASE("Steps.tellAFileWhosePathIsNotKnownByItsNumber")
     CHECK(stepFrom(*symbols, program, 1, ResumeKind::StepOver).second == Bytes { { 0, 4 }, { 6, 12 } });
 }
 
-TEST_CASE("Functions.ofAUnitThatNamesNoCodeHaveNamesButNoLines")
+TEST_CASE("Functions.ofAUnitThatNamesNoCodeHaveTheLinesThatBreakpointsHave")
 {
     auto program = Program { { nops(10) } };
     program.unit({ "a.cpp" }, LineProgram {}.row(program.at(0, 0), 1, 3, PrologueEnd).end(program.at(0, 12)));
     program.code("f", program.whole(0));
     program.end();
     auto const symbols = program.open();
-    CHECK(stackOf(*symbols, { program.place(0, 2) }) == Texts { "0 f ?" });
+    CHECK(program.places(*symbols, "a.cpp", 3) == Places { { 0, 1 } });
+    CHECK(stackOf(*symbols, { program.place(0, 2) }) == Texts { "0 f /work/a.cpp:3:0" });
+    CHECK(symbols->positionOf(program.place(0, 2)) == SourcePosition { .path = "/work/a.cpp", .line = 3 });
 }
 
 TEST_CASE("Functions.takeACallInABlockForTheFunctionsOwn")

@@ -2,11 +2,11 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
 
-#include <isoline/dwarf/AddressIndex.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
@@ -43,7 +43,10 @@ class VariableSource
   public:
     /// @param info The debug information, which must outlive this object.
     /// @param limits What to read of a unit for its index, and to keep of names.
-    VariableSource(dwarf::DebugInfo const& info, NameLimits const& limits);
+    /// @param functionName Names the function at an address, as DWARF counts, for pointers to functions.
+    VariableSource(dwarf::DebugInfo const& info,
+                   NameLimits const& limits,
+                   std::function<std::optional<std::string>(uint64_t)> functionName);
 
     /// The groups of variables a frame has, without empty ones.
     /// @param frame The frame.
@@ -67,21 +70,16 @@ class VariableSource
                                      uint64_t first,
                                      uint32_t count);
 
-    /// The name of the function whose code is at an address.
-    /// @param address The address, as DWARF counts.
-    /// @return The name; nothing if no function is described there.
-    [[nodiscard]] std::optional<std::string> functionNameAt(uint64_t address);
-
     /// Starts to count anew what is read for location lists: the guest has stopped again.
     void beginStop() noexcept { _lists = LocationLists { _info->counters() }; }
 
     /// How much memory this object keeps on the heap.
     /// @return The bytes, about.
-    [[nodiscard]] uint64_t keptBytes() const noexcept;
+    [[nodiscard]] uint64_t keptBytes() const noexcept { return _names.keptBytes(); }
 
     /// Lets go of what can be read again, until the rest takes no more than @p allowance.
     /// @param allowance The bytes.
-    void trim(uint64_t allowance);
+    void trim(uint64_t allowance) { _names.trim(allowance); }
 
     /// What names types and functions.
     /// @return It, as long as this object.
@@ -94,7 +92,7 @@ class VariableSource
     dwarf::DebugInfo const* _info; ///< Never null.
     Names _names;
     LocationLists _lists;
-    std::optional<dwarf::Expected<dwarf::AddressIndex>> _addresses; ///< Nothing before the first use.
+    std::function<std::optional<std::string>(uint64_t)> _functionName;
 };
 
 } // namespace isoline::symbols::detail

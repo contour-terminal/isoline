@@ -25,12 +25,14 @@
 #include <isoline/symbols/detail/Variables.hpp>
 #include <isoline/symbols/testing/Description.hpp>
 #include <isoline/symbols/testing/FakeGuest.hpp>
+#include <isoline/symbols/testing/FakeStack.hpp>
 #include <isoline/symbols/testing/Stopped.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 
 using namespace isoline::symbols;
 using namespace isoline::symbols::testing;
 using namespace isoline::symbols::detail;
+namespace debug = isoline::debug;
 namespace dwarf = isoline::dwarf;
 using dwarf::At;
 using dwarf::Form;
@@ -424,8 +426,6 @@ TEST_CASE("Variables.source", "[symbols]")
 {
     // The whole way of a client: a frame's scopes, and their variables, in debug guests whose memory is that
     // of a program that has not run.
-    auto const module = dwarf::testing::readGuestFile("scalars-o0-v4.wasm");
-    auto const info = dwarf::DebugInfo::of(dwarf::testing::sectionsOf(module)).value();
     auto const map = guestMap("scalars-o0-v4");
     auto const symbols = DwarfSymbols::create(map).value();
     auto const source = dwarf::testing::readGuestFile("scalars.c");
@@ -434,19 +434,14 @@ TEST_CASE("Variables.source", "[symbols]")
     auto const line = 1 + static_cast<uint32_t>(std::ranges::count(source.substr(0, stop), '\n'));
     auto const places = symbols->placesOf("/guest/scalars.c", std::span { &line, 1 }).front();
     REQUIRE(places.has_value());
-    auto const pc = places->places.front().location.offset - map.codeSectionOffset();
-    auto names = Names {};
-    auto const index = names.indexOf(info.units().front());
-    auto const function = index->functionAt(pc);
-    REQUIRE(function.has_value());
-    CHECK(names.functionName(*function) == "shadowed");
-    CHECK_FALSE(index->functionAt(0).has_value());
-    CHECK_FALSE(index->functionAt(~uint64_t { 0 }).has_value());
-
-    auto const entry = static_cast<uint32_t>(function->offset());
-    auto frame = LogicalFrame { .position = places->position,
-                                .token = tokenOf({ .scope = entry, .function = entry, .pc = pc }) };
-    CHECK(placeOf(frame.token) == FramePlace { .scope = entry, .function = entry, .pc = pc });
+    auto stack = FakeStack { { places->places.front().location } };
+    auto frame = symbols->stack(stack).front();
+    CHECK(frame.function == "shadowed");
+    CHECK(frame.position.value().line == line);
+    auto const place = placeOf(frame.token).value();
+    CHECK(place.pc == places->places.front().location.offset - map.codeSectionOffset());
+    CHECK(place.scope == place.function);
+    CHECK(tokenOf(place) == frame.token);
     auto guest = FakeGuest { 0x2'0000 };
     for (auto const index: std::views::iota(0U, 16U))
         guest.setLocal(index, 0x1000, 4);
@@ -475,31 +470,51 @@ TEST_CASE("Variables.source", "[symbols]")
     CHECK(symbols->variables({}, scopes[1], guest, 0, 100).values.empty());
 }
 
-TEST_CASE("Variables.functionNames", "[symbols]")
+TEST_CASE("Variables.functionPointersAreNamedAsFramesAre", "[symbols]")
 {
-    auto made = Description { { .version = 4 } };
-    auto const add = [&](std::string_view name, uint32_t begin, uint32_t bytes) {
-        made.add(Tag::Subprogram, { named(name), from(begin), length(bytes) });
+    auto const map = guestMap("shapes-o0-v4");
+    auto const symbols = DwarfSymbols::create(map).value();
+    auto const placeIn = [&](std::string_view function) {
+        return symbols->placesOfFunction(function).value().places.front().location;
     };
-    add("second", 0x20, 0x10);
-    add("first", 0x10, 0x10);
-    // As a producer writes one that was dropped, that does not know the dead addresses.
-    add("dropped", 0, 0x18);
-    add("dead", 0xffff'ffff, 0x10);
-    auto const info = made.open();
-    auto source = VariableSource { info, {} };
-    CHECK(source.functionNameAt(0x12) == "first");
-    CHECK(source.functionNameAt(0x20) == "second");
-    CHECK(source.functionNameAt(0x2f) == "second");
-    auto const index = source.names().indexOf(info.units().front());
-    CHECK(index->functionAt(0x2f).has_value());
-    CHECK_FALSE(index->functionAt(0x30).has_value());
-    CHECK_FALSE(source.functionNameAt(0x30).has_value());
-    CHECK_FALSE(source.functionNameAt(0xffff'ffff).has_value());
-    CHECK(source.keptBytes() > 0);
-    source.trim(0);
-    CHECK(source.keptBytes() == 0);
-    CHECK(source.functionNameAt(0x12) == "first");
+    auto stack = FakeStack { { placeIn("run") } };
+    auto const frame = symbols->stack(stack).front();
+    auto guest = FakeGuest { 0x2'0000 };
+    // All bytes are alike, and so are those of the pointer.
+    constexpr auto Pointer = uint64_t { 0x0101'0101 };
+    std::ranges::fill(guest.memory, std::byte { 1 });
+    auto const pointer = [&] {
+        for (auto const& value:
+             symbols->variables(frame, { .kind = ScopeKind::Statics }, guest, 0, 100).values)
+            if (value.name() == "globalOperation")
+                return value.text();
+        return std::string {};
+    };
+    CHECK(pointer() == "0x1010101");
+    guest.functions[Pointer] = placeIn("weighted").offset - map.codeSectionOffset();
+    CHECK(pointer() == "&geometry::weighted");
+    // An address of no code.
+    guest.functions[Pointer] = 0xffff'ffff;
+    CHECK(pointer() == "0x1010101");
+}
+
+TEST_CASE("Variables.areNotAvailableInAPrologue", "[symbols]")
+{
+    auto const map = guestMap("scalars-o0-v4");
+    auto const symbols = DwarfSymbols::create(map).value();
+    auto const behind = symbols->placesOfFunction("shadowed").value().places.front().location;
+    auto const first = map.locationOf(behind.function, 0).value();
+    REQUIRE(symbols->prologueAt(first).has_value());
+    auto guest = FakeGuest { 0x2'0000 };
+    for (auto const index: std::views::iota(0U, 16U))
+        guest.setLocal(index, 0x1000, 4);
+    auto const argumentAt = [&](debug::CodeLocation const& where) {
+        auto stack = FakeStack { { where } };
+        return shownAll(symbols->variables(
+            symbols->stack(stack).front(), { .kind = ScopeKind::Arguments }, guest, 0, 100));
+    };
+    CHECK(argumentAt(first) == Texts { "value = not available" });
+    CHECK(argumentAt(behind) == Texts { "value = 0" });
 }
 
 TEST_CASE("Variables.sizeTellsTheWidth", "[symbols]")
