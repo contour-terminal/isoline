@@ -17,6 +17,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -349,6 +350,8 @@ namespace
         Site,    ///< At the site at the offset: a throw allocating its exception, or a host function's call.
         CallBefore, ///< At the call whose operation ends at the offset: where a host function's tail call
                     ///< left it.
+        Trapped,    ///< At the debug stop come past last (Context::lastStop), whose instruction trapped and
+                    ///< may have used its operands: they are no roots. The offset is unused.
     };
 
     /// Where the newest frame stood when its invocation last went away from its code, and its code offset.
@@ -612,12 +615,32 @@ class Invocation final: public garbagecollection::IRootSource
         _context.debugged = &view;
         hook->entered(view);
         auto const exit = code(state);
+        if (exit == Exit::Trapped)
+            if (auto const* const trap = std::get_if<Trap>(&*_context.abrupt))
+                reportTrap(*hook, *trap);
         if (hook->left(view) == runtime::DebugVerdict::Continue)
             return exit;
         // Its code committed the countdown on every way out. Results stay unread, and an exception it ended
         // with is referred to by nothing any more: a later sweep takes it.
         _context.abrupt = Abrupt { Trap { TrapCode::Interrupted } };
         return Exit::Trapped;
+    }
+
+    /// Tells the store's debugger @p hook of @p trap, which ended the invocation's code, while the frames it
+    /// left behind stand. The code committed the countdown on its way out.
+    void reportTrap(runtime::IDebugHook& hook, Trap const& trap) noexcept
+    {
+        auto& store = _context.store;
+        // Said anew: a site noted before, such as a host function's tail call's, is of an instruction the
+        // frame is past.
+        _newestSite = NewestFrameSite { .at = NewestFrameAt::Trapped };
+        {
+            auto const scope = runtime::HostCallScope { store, runtime::HostOrigin::Embedder };
+            hook.onTrap(*_context.debugged, trap);
+        }
+        // As after a stop (stopFrom()). Where it pauses again, the invocation ends no less, and by its own
+        // trap.
+        std::ignore = store.completePausedCollection(garbagecollection::PollMode::Polls);
     }
 
     /// Hands the debug stop at the pc to the store's debugger (debugStop()).
@@ -921,11 +944,28 @@ class Invocation final: public garbagecollection::IRootSource
                      .instruction = firstIndexOf(stop[1]) };
         }
 
+        [[nodiscard]] std::optional<runtime::TagAddr> thrownTag() const override
+        {
+            auto const& frame = _invocation._storage->frames.back();
+            auto const& instruction = sourceOf(frame).body[position(0).instruction];
+            if (instruction.opcode == binary::Opcode::Throw)
+                return frame.instance->tags[instruction.a];
+            if (instruction.opcode != binary::Opcode::ThrowRef)
+                return std::nullopt;
+            // The operation follows its stop at once, as the stop left the reference in a slot of its own
+            // (SiteRecord::operands), and names that slot in the low half of the word after its header.
+            auto const* const operation = newestStop(frame) + operationRow(OperationId::DebugStop).words;
+            auto const slots = std::span<Slot const, 2> { frame.fp + firstIndexOf(operation[1]), 2 };
+            if (isNullReference(slots[0]))
+                return std::nullopt;
+            return _invocation._context.store.exception(loadReference(slots).address).tag;
+        }
+
       private:
         /// The debug stop the newest frame, @p frame, stands at: the last one the invocation came past, but
         /// where a host function's tail call left the frame (tailCall()), as that stop is then the function's
-        /// that is gone. Read while the invocation is stopped or in a host function, each of which says where
-        /// the frame is as it begins (_newestSite), so an earlier tail call's is never read here.
+        /// that is gone. Read while the invocation is stopped, in a host function or trapped, each of which
+        /// says where the frame is as it begins (_newestSite), so an earlier tail call's is never read here.
         [[nodiscard]] Word const* newestStop(Frame const& frame) const
         {
             auto const& site = _invocation._newestSite;
@@ -1241,7 +1281,7 @@ class Invocation final: public garbagecollection::IRootSource
             moveSlots(ending.fp, arguments, callee.function->paramSlots);
         leaveFrame();
         if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
-            return leaveTrapped(_context, state.stepsLeft, polled.error());
+            return leaveAtCall(state, ending.returnPc, Abrupt { polled.error() });
         if (callee.host != nullptr)
         {
             // A host callee is called by the instance whose frame it replaces; a sweep meanwhile reads the
@@ -1259,7 +1299,7 @@ class Invocation final: public garbagecollection::IRootSource
                 // call it went on after, or ends the invocation where there is none.
                 auto const* thrown = std::get_if<runtime::Thrown>(&called.error());
                 if (thrown == nullptr || _storage->frames.empty())
-                    return leaveAbruptly(_context, state.stepsLeft, called.error());
+                    return leaveAtCall(state, ending.returnPc, called.error());
                 auto const& caller = *_storage->frames.back().function;
                 return unwind(
                     state,
@@ -1283,7 +1323,7 @@ class Invocation final: public garbagecollection::IRootSource
         auto const entered =
             enterFrame(callee, ending.fp, ending.chunk, target, ending.returnPc, resultsAt, ending.results);
         if (!entered)
-            return leaveTrapped(_context, state.stepsLeft, entered.error());
+            return leaveAtCall(state, ending.returnPc, Abrupt { entered.error() });
         state.pc = callee.function->code.data();
         state.fp = *entered;
         switchMemory0(state, ending.instance);
@@ -1315,6 +1355,42 @@ class Invocation final: public garbagecollection::IRootSource
             return done;
         storeValues(type.results, _storage->hostResults, results);
         return {};
+    }
+
+    /// Leaves with @p abrupt where the frame it arose in is gone: the newest left stands at the call that
+    /// frame was to return after, to @p returnPc, which debug code notes for its debugger (standAt()).
+    [[nodiscard]] ISOLINE_INTERPRETER_COLD Flow leaveAtCall(State const& state,
+                                                            Word const* returnPc,
+                                                            Abrupt const& abrupt) noexcept
+    {
+        if (!_storage->frames.empty())
+        {
+            auto const& caller = *_storage->frames.back().function;
+            standAt(siteBefore(caller, static_cast<std::size_t>(returnPc - caller.code.data())));
+        }
+        return leaveAbruptly(_context, state.stepsLeft, abrupt);
+    }
+
+    /// leaveTrapped() by @p trap, which arose with the newest frame at the call or throw @p site
+    /// (standAt()).
+    [[nodiscard]] ISOLINE_INTERPRETER_COLD Flow leaveTrappedAt(State const& state,
+                                                               SiteRecord const& site,
+                                                               Trap trap) noexcept
+    {
+        standAt(site);
+        return leaveTrapped(_context, state.stepsLeft, trap);
+    }
+
+    /// Notes that the newest frame stands at its call or throw @p site, where the debug stop the invocation
+    /// came past last (Context::lastStop) is of a frame that is gone: as if it had come past that call's stop
+    /// last. Nothing in an invocation without a debugger, whose code may have no stops.
+    void standAt(SiteRecord const& site) noexcept
+    {
+        if (_context.debugged == nullptr)
+            return;
+        auto const& function = *_storage->frames.back().function;
+        // A stop comes before every instruction, and is a site.
+        _context.lastStop = function.code.data() + siteBefore(function, site.codeOffset).codeOffset;
     }
 
     // --- Exceptions ---
@@ -1349,22 +1425,22 @@ class Invocation final: public garbagecollection::IRootSource
                 auto const& record = function.handlers[handler];
                 // The labels out to the try_table's, its own included.
                 if (auto const passing = pass(depth - record.labelDepth + 1); !passing)
-                    return leaveTrapped(_context, state.stepsLeft, passing.error());
+                    return leaveTrappedAt(state, *current, passing.error());
                 auto const clauses =
                     std::span { function.catches }.subspan(record.clausesBegin, record.clausesCount);
                 for (auto const& clause: clauses)
                 {
                     if (auto const passing = pass(1); !passing)
-                        return leaveTrapped(_context, state.stepsLeft, passing.error());
+                        return leaveTrappedAt(state, *current, passing.error());
                     if (!binary::catchesByTag(clause.kind) || frame.instance->tags[clause.tag] == tag)
-                        return takeCatch(state, clause, exception, from);
+                        return takeCatch(state, clause, *current, exception, from);
                 }
                 depth = record.labelDepth - 1;
                 handler = record.parent;
             }
             // The rest of its labels, then the frame, which ends.
             if (auto const passing = pass(uint64_t { depth } + 1); !passing)
-                return leaveTrapped(_context, state.stepsLeft, passing.error());
+                return leaveTrappedAt(state, *current, passing.error());
             auto const ending = _storage->frames.back();
             leaveFrame();
             if (_storage->frames.empty())
@@ -1375,11 +1451,13 @@ class Invocation final: public garbagecollection::IRootSource
         }
     }
 
-    /// Takes @p clause of the current frame for @p exception: hands its label the payload and the exnref the
-    /// clause's kind gives it, in the label's slots, makes the registers the frame's, memory 0 included where
-    /// the registers held @p from's, and goes on at the label (polling first for a loop's) or returns.
+    /// Takes @p clause of the current frame, at its call or throw @p site, for @p exception: hands its label
+    /// the payload and the exnref the clause's kind gives it, in the label's slots, makes the registers the
+    /// frame's, memory 0 included where the registers held @p from's, and goes on at the label (polling first
+    /// for a loop's) or returns.
     [[nodiscard]] Flow takeCatch(State& state,
                                  CatchRecord const& clause,
+                                 SiteRecord const& site,
                                  ExnAddr exception,
                                  ModuleInstance const* from) noexcept
     {
@@ -1405,7 +1483,7 @@ class Invocation final: public garbagecollection::IRootSource
         if (clause.poll == LoopPoll::Yes)
         {
             if (auto const polled = _context.gate.poll(PollSite::LoopBackEdge, state.stepsLeft); !polled)
-                return leaveTrapped(_context, state.stepsLeft, polled.error());
+                return leaveTrappedAt(state, site, polled.error());
         }
         state.pc = _context.code + clause.target;
         return Flow::Continue;
@@ -1414,9 +1492,12 @@ class Invocation final: public garbagecollection::IRootSource
     // --- Exception roots ---
 
     /// The site the newest frame, which runs @p function, is at (_newestSite): before the call at its offset,
-    /// or at its offset.
+    /// or at its offset; one without operands where the frame trapped.
     [[nodiscard]] SiteRecord const& newestSiteOf(LoweredFunction const& function) const
     {
+        static constexpr auto WithoutOperands = SiteRecord {};
+        if (_newestSite.at == NewestFrameAt::Trapped)
+            return WithoutOperands;
         return _newestSite.at == NewestFrameAt::CallBefore ? siteBefore(function, _newestSite.offset)
                                                            : siteAt(function, _newestSite.offset);
     }
