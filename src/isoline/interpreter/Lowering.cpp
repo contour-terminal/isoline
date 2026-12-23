@@ -416,6 +416,14 @@ namespace
         LoweringVector<uint32_t> heads; ///< Each local's newest forwarder.
     };
 
+    /// The bytes of a module table of @p entries entries, each of the element type of @p Table: the member of
+    /// ModuleContext or ChainTable that holds it, so that the table is counted as what it is allocated as.
+    template <typename Table>
+    [[nodiscard]] constexpr uint64_t tableBytes(uint64_t entries) noexcept
+    {
+        return entries * sizeof(typename Table::value_type);
+    }
+
     /// The instructions of @p function that may start a forwarding chain: its local.gets and local.tees, and
     /// its br_on_nulls, which pop their reference, a forwarded local's chain ending with it, and push it
     /// again, so that the chain starts anew. Each pushes one forwarded local at most.
@@ -2694,16 +2702,18 @@ uint64_t loweringPeakBound(validate::ValidatedModule const& module)
     for (auto const& function: source.code)
         mostLocals = std::max(mostLocals, localsOf(source.funcType(function.typeIndex), function));
     auto bytes =
-        (source.types.size() * sizeof(TypeSlots))
-        + ((source.importedCount(binary::ExternKind::Memory) + source.memories.size())
-           * sizeof(binary::AddressType))
-        + ((source.importedCount(binary::ExternKind::Table) + source.tables.size())
-           * sizeof(binary::TableType))
-        + (source.importedCount(binary::ExternKind::Global) * sizeof(ValueType))
-        + ((source.importedCount(binary::ExternKind::Func) + source.importedCount(binary::ExternKind::Tag))
-           * sizeof(uint32_t))
-        + (mostLocals * sizeof(uint32_t)) + (source.types.size() * sizeof(uint64_t))
-        + (structFieldsOf(source) * sizeof(Word));
+        tableBytes<decltype(ModuleContext::importedGlobals)>(source.importedCount(binary::ExternKind::Global))
+        + tableBytes<decltype(ModuleContext::importedFunctions)>(
+            source.importedCount(binary::ExternKind::Func))
+        + tableBytes<decltype(ModuleContext::importedTags)>(source.importedCount(binary::ExternKind::Tag))
+        + tableBytes<decltype(ModuleContext::typeSlots)>(source.types.size())
+        + tableBytes<decltype(ModuleContext::memoryTypes)>(source.importedCount(binary::ExternKind::Memory)
+                                                           + source.memories.size())
+        + tableBytes<decltype(ModuleContext::tables)>(source.importedCount(binary::ExternKind::Table)
+                                                      + source.tables.size())
+        + tableBytes<decltype(ModuleContext::firstField)>(source.types.size())
+        + tableBytes<decltype(ModuleContext::fieldWords)>(structFieldsOf(source))
+        + tableBytes<decltype(ChainTable::heads)>(mostLocals);
     // What every function keeps, at most its reservation, and while one is lowered, its temporaries, each
     // reserved to its bound, and the copies that fit its code and records to their size, at most its
     // reservation again.
