@@ -118,6 +118,12 @@ class VariableReader
     /// @return The value, named without what it is in.
     [[nodiscard]] Value enumeratorOf(dwarf::Entry const& enumerator, dwarf::Entry const& enumeration) const;
 
+    /// A member of what a pointer leads to, found by the pointer's type alone: for one that cannot be read.
+    /// @param pointer The variable's entry.
+    /// @param name The member's name.
+    /// @return It, without a value; none, which is Uncertain if the type does not tell its members.
+    [[nodiscard]] Lookup memberBehind(dwarf::Entry const& pointer, std::string_view name) const;
+
     /// Whether a variable is declared on a later line than the frame stands on.
     /// @param variable Its entry.
     /// @return true if it is; false where that is not known.
