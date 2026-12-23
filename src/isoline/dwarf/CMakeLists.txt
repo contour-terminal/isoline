@@ -7,23 +7,28 @@ add_library(isoline_dwarf STATIC)
 add_library(isoline::dwarf ALIAS isoline_dwarf)
 target_sources(isoline_dwarf
     PRIVATE
+        AddressIndex.cpp
         Attribute.cpp
         ByteReader.cpp
         DebugInfo.cpp
         # Not installed: what the reader's own sources share.
         detail/Abbreviations.cpp
         detail/Abbreviations.hpp
+        detail/AddressList.cpp
+        detail/AddressList.hpp
         detail/Context.hpp
         detail/Forms.cpp
         detail/Forms.hpp
         Entry.cpp
         Error.cpp
         LineTable.cpp
+        Ranges.cpp
         Sections.cpp
         Unit.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            AddressIndex.hpp
             Attribute.hpp
             ByteReader.hpp
             Constants.hpp
@@ -32,6 +37,7 @@ target_sources(isoline_dwarf
             Error.hpp
             Limits.hpp
             LineTable.hpp
+            Ranges.hpp
             Sections.hpp
             Unit.hpp)
 target_link_libraries(isoline_dwarf PUBLIC core::base)
