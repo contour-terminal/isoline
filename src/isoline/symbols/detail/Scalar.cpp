@@ -328,6 +328,16 @@ bool isScalar(TypeKind kind) noexcept
     }
 }
 
+std::optional<double> realNumber(uint32_t count, Wide const& value) noexcept
+{
+    switch (count)
+    {
+        case 32: return std::bit_cast<float>(static_cast<uint32_t>(value.low));
+        case 64: return std::bit_cast<double>(value.low);
+        default: return std::nullopt;
+    }
+}
+
 std::optional<std::string> scalarText(Types const& types, Type const& type, uint32_t count, Wide const& value)
 {
     auto const number = value.extended(count, type.signedness);

@@ -74,12 +74,16 @@ class DwarfValue final: public ITypedValue
     [[nodiscard]] Children children(uint64_t first, uint32_t count) override;
     [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) override;
     [[nodiscard]] std::optional<Value> raw() override { return std::nullopt; }
+    [[nodiscard]] std::optional<AnyNumber> number() override;
+    [[nodiscard]] Lookup child(std::string_view name) override;
+    [[nodiscard]] std::optional<Value> elementAt(int64_t index) override;
 
     [[nodiscard]] std::string plainTypeName() override;
     [[nodiscard]] TypedValuePtr member(std::string_view name) override;
     [[nodiscard]] std::vector<TypedValuePtr> bases() override;
     [[nodiscard]] TypedValuePtr target() override;
     [[nodiscard]] TypedValuePtr element(uint64_t index) override;
+    [[nodiscard]] TypedValuePtr signedElement(int64_t index) override;
     [[nodiscard]] TypedValuePtr objectAt(std::string_view typeName, uint64_t address) override;
     [[nodiscard]] std::vector<std::string> instancesOf(std::string_view templateName) override;
     [[nodiscard]] std::optional<uint64_t> typeKey() override;
@@ -110,8 +114,8 @@ class DwarfValue final: public ITypedValue
     /// The type that is meant, without reading the guest.
     [[nodiscard]] Type subjectType() const;
 
-    /// The number a scalar is, in all bits; nothing if it is none or cannot be read.
-    [[nodiscard]] std::optional<Wide> number() const;
+    /// The whole number a scalar is, in all bits; nothing if it is none or cannot be read.
+    [[nodiscard]] std::optional<Wide> wholeNumber() const;
 
     /// The text of a pointer that is not null.
     [[nodiscard]] std::string pointerText(Type const& type, uint64_t address) const;
