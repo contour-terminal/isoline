@@ -18,7 +18,8 @@ namespace isoline::symbols::detail
 enum class TokenKind : uint8_t
 {
     End,     ///< There are no more.
-    Name,    ///< A name, or several joined by `::`. Words such as `true` are names here.
+    Name,    ///< A name, or several joined by `::`. Words such as `true` are names here, and so is the
+             ///< number behind a `.`.
     Literal, ///< A number, a character or a string.
     Symbol,  ///< An operator of OperatorTable or a bracket.
 };
@@ -87,6 +88,8 @@ class ExpressionTokens
     [[nodiscard]] Result readName();
     [[nodiscard]] Result readSymbol(Token const& previous);
     [[nodiscard]] Result readNumber();
+    /// Reads the number of a tuple's member. In `t.0.1` there are two, and no `0.1`.
+    [[nodiscard]] Result readTupleMember();
     [[nodiscard]] Result readInteger(std::size_t begin, std::string const& digits, int base);
     [[nodiscard]] Result readReal(std::size_t begin, std::string const& digits);
     [[nodiscard]] Result readCharacter();

@@ -270,7 +270,7 @@ std::expected<Token, ExpressionError> ExpressionTokens::next(Token const& previo
     if (isLetter(first))
         return readName();
     if (isDigit(first))
-        return readNumber();
+        return previous.is(".") ? readTupleMember() : readNumber();
     if (first == '\'')
         return readCharacter();
     if (first == '"')
@@ -306,15 +306,29 @@ ExpressionTokens::Result ExpressionTokens::readSymbol(Token const& previous)
         return failure(ExpressionErrorCode::TemplateArguments, range);
     if (symbol == "." && isAt(_text, range.end, isDigit))
     {
+        // Behind a value it is the member of a tuple, `t.0`; else a number without its first digit.
         auto const isMember = previous.kind == TokenKind::Name || previous.is(")") || previous.is("]");
-        return isMember ? failure(ExpressionErrorCode::MissingName, range, "an element is written `[0]`")
-                        : failure(ExpressionErrorCode::InvalidNumber, range, "write a digit before the `.`");
+        if (!isMember)
+            return failure(ExpressionErrorCode::InvalidNumber, range, "write a digit before the `.`");
     }
     auto const refused = std::ranges::find(RefusedOperators, symbol, &RefusedRow::text);
     if (refused != RefusedOperators.end())
         return failure(refused->code, range, std::string { refused->hint });
     _position += symbol.size();
     return tokenFrom(TokenKind::Symbol, range.begin);
+}
+
+ExpressionTokens::Result ExpressionTokens::readTupleMember()
+{
+    auto const begin = _position;
+    while (isAt(_text, _position, isDigit))
+        ++_position;
+    auto const hasLeadingZero = _text[begin] == '0' && _position > begin + 1;
+    if (!readSuffix().empty() || hasLeadingZero)
+        return failure(ExpressionErrorCode::InvalidNumber,
+                       rangeFrom(begin),
+                       "a member of a tuple has a plain number, as in `t.0`");
+    return tokenFrom(TokenKind::Name, begin);
 }
 
 std::string ExpressionTokens::readDigits(int base)

@@ -199,6 +199,14 @@ TEST_CASE("Expression.readsWhatPeopleWrite")
         { "true || false", "(1 || 0)" },
         { "p == null || p == nullptr", "((p == 0) || (p == 0))" },
         { "a.true", "(a.true)" },
+        // A tuple's members, of which none is a number with a fraction.
+        { "t.0", "(t.0)" },
+        { "t.0.1", "((t.0).1)" },
+        { "t.0.1.x[2].10 == 0.1", "((((((t.0).1).x)[2]).10) == 0.1)" },
+        { "(*t).0.1 + 1.5", "((((* t).0).1) + 1.5)" },
+        { "t . 0 . 1", "((t.0).1)" },
+        { "t.0->x", "((t.0)->x)" },
+        { "f.0 .5", "((f.0).5)" },
         // Only values know that a number has no members.
         { "9 .x", "((9).x)" },
         { "a.sizeof", "(a.sizeof)" },
@@ -373,9 +381,8 @@ TEST_CASE("Expression.saysWhatIsMissing")
         { "a.", Code::MissingName, "" },
         { "a.*b", Code::MissingName, "*" },
         { "a->[0]", Code::MissingName, "[" },
-        { "a.0", Code::MissingName, ".", "an element is written `[0]`" },
-        { "a[1].0", Code::MissingName, ".", "an element is written `[0]`" },
-        { "(a).0", Code::MissingName, ".", "an element is written `[0]`" },
+        { "p->0", Code::MissingName, "0" },
+        { "t.0(x)", Code::Call, "t.0" },
         { "1 + (a * (b + 2)", Code::UnclosedBracket, "(" },
         { "a[1", Code::UnclosedBracket, "[" },
         { "a)", Code::UnopenedBracket, ")" },
@@ -388,6 +395,7 @@ TEST_CASE("Expression.refusesDamagedTokens")
     constexpr auto Behind = std::string_view { "write a digit behind the `.`" };
     constexpr auto Octal =
         std::string_view { "leave the leading `0` out, or write `0o` before an octal number" };
+    constexpr auto TupleMember = std::string_view { "a member of a tuple has a plain number, as in `t.0`" };
     constexpr auto CodePoint = std::string_view { "write `\\u{41}`, with 1 to 6 hexadecimal digits" };
     checkRefusals(std::to_array<RefusalRow>({
         { "a $ b", Code::UnknownCharacter, "$", "`$`" },
@@ -419,6 +427,11 @@ TEST_CASE("Expression.refusesDamagedTokens")
         { "1.5x", Code::InvalidNumber, "1.5x", "`x` cannot stand behind these digits" },
         { "1.", Code::InvalidNumber, "1.", Behind },
         { "1..2", Code::InvalidNumber, "1.", Behind },
+        { "t.00", Code::InvalidNumber, "00", TupleMember },
+        { "t.0x1", Code::InvalidNumber, "0x1", TupleMember },
+        { "t.1e5", Code::InvalidNumber, "1e5", TupleMember },
+        { "t.0.1f", Code::InvalidNumber, "1f", TupleMember },
+        { "t.1_0", Code::InvalidNumber, "1_0", TupleMember },
         { "a > .5", Code::InvalidNumber, ".", "write a digit before the `.`" },
         { "18446744073709551616", Code::NumberTooLarge, "18446744073709551616", "integers have 64 bits" },
         { "9223372036854775808i64", Code::NumberTooLarge, "9223372036854775808i64", "integers have 64 bits" },

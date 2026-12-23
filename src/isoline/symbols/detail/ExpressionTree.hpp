@@ -87,7 +87,9 @@ struct MemberNode
 {
     Operator op;      ///< Member or PointerMember, which mean the same.
     NodeIndex object; ///< Whose member it is.
-    std::string name; ///< The member's name, never empty.
+    /// The member's name, never empty. Digits alone are the number of a tuple's member, `0` of Rust's `t.0`,
+    /// which debug information calls `__0`.
+    std::string name;
 };
 
 /// Whether a part of an expression has parentheses of its own.
