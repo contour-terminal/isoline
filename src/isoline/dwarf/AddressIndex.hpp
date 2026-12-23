@@ -22,7 +22,8 @@ class AddressIndex
     /// Builds the index. Units that cannot be read are left out, and of a damaged unit counts what can be
     /// read.
     /// @param info The debug information, which must outlive the index.
-    /// @return The index; LimitReached if the units together have more than Limits::addressRanges ranges.
+    /// @return The index; LimitReached if the units together have more than Limits::addressRanges ranges,
+    ///         dropped ones included.
     [[nodiscard]] static Expected<AddressIndex> of(DebugInfo const& info);
 
     /// The unit that describes the code at an address.
@@ -32,6 +33,10 @@ class AddressIndex
     /// @param pc The address.
     /// @return The unit, which lives as long as the DebugInfo; nullptr if none does.
     [[nodiscard]] Unit const* unitOf(uint64_t pc) const noexcept;
+
+    /// How much memory the index keeps on the heap.
+    /// @return The bytes, which do not change.
+    [[nodiscard]] uint64_t keptBytes() const noexcept { return _rows.capacity() * sizeof(Row); }
 
   private:
     /// Addresses that lead to one unit.

@@ -134,6 +134,7 @@ std::vector<AddressIndex::Row> AddressIndex::separate(std::vector<Row> ranges)
         else
             rows.push_back(Row { .range = between, .unit = unit });
     }
+    rows.shrink_to_fit();
     return rows;
 }
 
