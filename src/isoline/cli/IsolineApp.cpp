@@ -106,7 +106,7 @@ corecli::Command IsolineApp::parameterDefinition() const
             .name = verb.name,
             .helpText = verb.help,
             .options = verbOptionList(verb.options, {}),
-            .verbatim = verbOperand(syntaxOf(verb)),
+            .verbatim = verbOperands(syntaxOf(verb)),
         });
     return root;
 }

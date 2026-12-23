@@ -206,3 +206,41 @@ TEST_CASE("VerbArguments.repeatedOptionsKeepEveryValue")
     CHECK(ended->values(VerbOption::Directory).empty());
     CHECK(ended->trailing == std::vector<std::string> { "--dir", "/x" });
 }
+
+TEST_CASE("VerbArguments.aVerbWithoutAnInput")
+{
+    static constexpr auto Options = std::to_array<VerbOption>(
+        { VerbOption::Features, VerbOption::NoCache, VerbOption::Directory, VerbOption::CacheMaxBytes });
+    static constexpr auto Serve =
+        VerbSyntax { .verb = "plain", .options = Options, .operand = isoline::cli::OperandRule::None };
+    auto const parse = [](std::vector<std::string_view> const& tokens) {
+        return parseVerbArguments(Serve, tokens);
+    };
+    CHECK_FALSE(isoline::cli::verbOperands(Serve).has_value());
+    CHECK(isoline::cli::verbOperands(Compile).has_value());
+
+    auto const none = parse({});
+    REQUIRE(none.has_value());
+    CHECK(none->input.empty());
+    CHECK(none->trailing.empty());
+
+    auto const options = parse({ "--dir", "/a", "--features=wasm3", "--no-cache", "--dir=/b" });
+    REQUIRE(options.has_value());
+    CHECK(options->input.empty());
+    CHECK(options->option(VerbOption::Features) == "wasm3");
+    CHECK(options->isGiven(VerbOption::NoCache));
+    CHECK(options->values(VerbOption::Directory) == std::vector<std::string> { "/a", "/b" });
+
+    // Any other token is refused by name, and the options' own rules hold as for any verb.
+    for (auto const& tokens: std::vector<std::vector<std::string_view>> {
+             { "a.wasm" }, { "--no-cache", "a.wasm" }, { "a.wasm", "--no-cache" }, { "--", "a.wasm" } })
+    {
+        auto const refused = parse(tokens);
+        REQUIRE_FALSE(refused.has_value());
+        CAPTURE(refused.error());
+        CHECK_FALSE(refused.error().empty());
+    }
+    CHECK_FALSE(parse({ "--unknown" }).has_value());
+    CHECK_FALSE(parse({ "--features", "wasm9" }).has_value());
+    CHECK_FALSE(parse({ "--cache-max-bytes", "0" }).has_value());
+}

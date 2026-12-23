@@ -376,12 +376,13 @@ inline constexpr auto ServeOptions = std::to_array<VerbOption>({ VerbOption::Eng
 /// One verb of the tool.
 struct VerbRow
 {
-    std::string_view name;               ///< What the command line calls it.
-    std::string_view help;               ///< One line for the usage text.
-    std::span<VerbOption const> options; ///< The options it takes.
-    OutputRule output;                   ///< Whether it needs `-o`.
-    TrailingArguments trailing;          ///< What may follow its input.
-    VerbFunction run;                    ///< What runs it.
+    std::string_view name;                       ///< What the command line calls it.
+    std::string_view help;                       ///< One line for the usage text.
+    std::span<VerbOption const> options;         ///< The options it takes.
+    OperandRule operand = OperandRule::Required; ///< Whether it takes an input.
+    OutputRule output;                           ///< Whether it needs `-o`.
+    TrailingArguments trailing;                  ///< What may follow its input.
+    VerbFunction run;                            ///< What runs it.
 };
 
 /// Every verb of the tool. Adding one is adding a row.
@@ -389,12 +390,14 @@ inline constexpr auto Verbs = std::to_array<VerbRow>({
     { .name = "compile",
       .help = "Compiles a text module (.wat) to a binary (.wasm).",
       .options = ConversionOptions,
+      .operand = OperandRule::Required,
       .output = OutputRule::Required,
       .trailing = TrailingArguments::Refused,
       .run = &compileVerb },
     { .name = "disassemble",
       .help = "Writes a binary (.wasm) as text (.wat).",
       .options = ConversionOptions,
+      .operand = OperandRule::Required,
       .output = OutputRule::Required,
       .trailing = TrailingArguments::Refused,
       .run = &disassembleVerb },
@@ -402,18 +405,21 @@ inline constexpr auto Verbs = std::to_array<VerbRow>({
       .help = "Runs a module (.wasm, .wat) or an object (.isoline): calls its _start, or the export "
               "--invoke names; or runs a wasi:cli/command component with the grants given.",
       .options = RunOptions,
+      .operand = OperandRule::Required,
       .output = OutputRule::None,
       .trailing = TrailingArguments::Allowed,
       .run = &runVerb },
     { .name = "aot",
       .help = "Compiles a core module (.wasm) to an object (.isoline) that run loads without compiling.",
       .options = AotOptions,
+      .operand = OperandRule::Required,
       .output = OutputRule::Required,
       .trailing = TrailingArguments::Refused,
       .run = &aotVerb },
     { .name = "serve",
       .help = "Serves a wasi:http/service component over HTTP, a store per request, until interrupted.",
       .options = ServeOptions,
+      .operand = OperandRule::Required,
       .output = OutputRule::None,
       .trailing = TrailingArguments::Refused,
       .run = &serveVerb },
@@ -421,13 +427,21 @@ inline constexpr auto Verbs = std::to_array<VerbRow>({
 
 static_assert(meta::firstRepeatedKey(Verbs, &VerbRow::name) == meta::NoRepeatedKey,
               "Verbs must name each verb once, as the command line runs the first row it names");
+static_assert(std::ranges::all_of(Verbs,
+                                  [](VerbRow const& row) {
+                                      return row.operand == OperandRule::Required
+                                             || row.trailing == TrailingArguments::Refused;
+                                  }),
+              "Verbs' trailing arguments follow an input, so a verb without one takes none");
 
 /// The syntax @p verb's command line is parsed by.
 /// @param verb The verb.
-/// @return Its name, options and trailing rule.
+/// @return Its name, options, operand and trailing rule.
 [[nodiscard]] constexpr VerbSyntax syntaxOf(VerbRow const& verb) noexcept
 {
-    return VerbSyntax { .verb = verb.name, .options = verb.options, .trailing = verb.trailing };
+    return VerbSyntax {
+        .verb = verb.name, .options = verb.options, .trailing = verb.trailing, .operand = verb.operand
+    };
 }
 
 /// The magic number and version a binary starts with.
