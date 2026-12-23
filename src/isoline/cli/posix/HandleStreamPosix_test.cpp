@@ -3,10 +3,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
-#include <sys/socket.h>
-
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstddef>
@@ -25,9 +24,9 @@
 #include <unistd.h>
 
 #include <isoline/cli/HandleStream.hpp>
+#include <isoline/cli/HandleStreamPosix.hpp>
 #include <isoline/cli/testing/ClientChannel.hpp>
 #include <isoline/dap/ByteStream.hpp>
-#include <netinet/in.h>
 
 using isoline::cli::makeHandleStream;
 using isoline::cli::StreamHandles;
@@ -205,14 +204,26 @@ TEST_CASE("HandleStream.aClientThatIsGoneWithAnswersUnread")
     CHECK(read.error() == StreamError::Closed);
 }
 
+TEST_CASE("HandleStream.whatAFailedCallMeans")
+{
+    using isoline::cli::streamErrorAfter;
+    for (auto const again: { EINTR, EAGAIN, EWOULDBLOCK })
+        CHECK_FALSE(streamErrorAfter(again).has_value());
+    for (auto const gone: { EPIPE, ECONNRESET })
+        CHECK(streamErrorAfter(gone) == StreamError::Closed);
+    for (auto const other: { EBADF, EIO, EISDIR, EINVAL })
+        CHECK(streamErrorAfter(other) == StreamError::Failed);
+}
+
 TEST_CASE("HandleStream.bytesSomebodyElseTookAreWaitedForAgain")
 {
-    // Two readers of one non-blocking pipe: both are told of a byte, and one finds it gone.
+    // Two readers of one non-blocking pipe: both are told of a byte, and now and then one finds it gone. What
+    // that means is held by the case above; this one shows that no byte is lost and no reader ends.
     auto channel = makeChannel(ChannelKind::Pipe);
     makeNonBlocking(channel.read.get());
-    auto const readAll = [&channel] {
-        auto const stream =
-            makeHandleStream(StreamHandles { .input = channel.read.get(), .output = channel.write.get() });
+    // The readers get the number, not its owner: the case closes the other end while they run.
+    auto const readAll = [input = channel.read.get()] {
+        auto const stream = makeHandleStream(StreamHandles { .input = input, .output = input });
         auto byte = std::array<std::byte, 1> {};
         auto count = std::size_t { 0 };
         auto read = stream->read(byte);

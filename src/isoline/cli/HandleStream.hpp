@@ -29,9 +29,12 @@ struct StreamHandles
 ///
 /// On POSIX it waits by poll() for the handle or for close(), and writes at most PIPE_BUF bytes at a time,
 /// which a pipe or a socket with room takes without waiting. The process must ignore SIGPIPE, which a write
-/// to a client that is gone raises (ignoreBrokenPipeSignal()). On Windows close() cancels the ReadFile() and
-/// the WriteFile() in progress, and returns once they ended, or after some seconds where the system does not
-/// cancel one. The handles are not overlapped ones.
+/// to a client that is gone raises (ignoreBrokenPipeSignal()).
+///
+/// On Windows close() cancels the ReadFile() and the WriteFile() in progress and returns once they ended. The
+/// system may not cancel one: then close() returns after five seconds with that call still in progress, on a
+/// thread that cannot be joined, and the stream must not be destroyed (runServerJobs() tells of it). The
+/// handles are not overlapped ones.
 ///
 /// It is for a parent's pipes and sockets. close() may not end a write to a terminal that takes no more
 /// (Ctrl-S): a terminal is ready with less room than a write needs. macOS's poll() takes no terminal at all,

@@ -32,9 +32,8 @@ namespace
     /// before the call began to wait cancels nothing, and nothing tells of that.
     constexpr auto CancelAgainAfter = std::chrono::milliseconds { 1 };
 
-    /// How often close() cancels before it gives up on a call that no cancellation ends: within five seconds,
-    /// as the system's timer makes each wait up to 16 milliseconds long.
-    constexpr auto MaxCancels = 300;
+    /// How long close() cancels before it gives up on a call that no cancellation ends.
+    constexpr auto CancelFor = std::chrono::seconds { 5 };
 
     /// What reading or writing fails with where the client is gone, or the input is at its end.
     constexpr auto ClientGoneErrors = std::to_array<DWORD>(
@@ -88,18 +87,17 @@ namespace
         }
 
         /// Refuses every later call and cancels those in progress, both directions alike: one that cannot be
-        /// cancelled holds up neither the other's end nor, for longer than MaxCancels tries, the caller.
+        /// cancelled holds up neither the other's end nor, for longer than CancelFor, the caller.
         void end() noexcept
         {
             auto lock = std::unique_lock { _mutex };
             _isEnded = true;
-            for ([[maybe_unused]] auto const attempt: std::views::iota(0, MaxCancels))
+            auto const isCalling = [](HANDLE thread) {
+                return thread != nullptr;
+            };
+            auto const deadline = std::chrono::steady_clock::now() + CancelFor;
+            while (std::ranges::any_of(_calling, isCalling) && std::chrono::steady_clock::now() < deadline)
             {
-                auto const isCalling = [](HANDLE thread) {
-                    return thread != nullptr;
-                };
-                if (std::ranges::none_of(_calling, isCalling))
-                    return;
                 // Cancelled under the lock, which a calling thread takes before it goes on: so this never
                 // reaches what that thread does next.
                 for (auto* const thread: _calling | std::views::filter(isCalling))
