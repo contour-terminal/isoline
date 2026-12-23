@@ -121,6 +121,19 @@ void HostRootScope::releaseSlots() noexcept
         _table->free(slot);
 }
 
+std::expected<void, RefError> BorrowedRoots::pin(HostRootTable& table,
+                                                 Ref const& reference,
+                                                 HostRootScope* innermost)
+{
+    // Neither the scope outside the call nor none, which is what is left where the host ended that one: a
+    // scope the host opened.
+    if (innermost != _outer && innermost != nullptr)
+        return table.pin(reference, innermost);
+    if (!_own)
+        _own.emplace(table);
+    return table.pin(reference, &_own->scope);
+}
+
 garbagecollection::RootWalk HostRootTable::visitRoots(garbagecollection::RootVisitor& visitor)
 {
     // A free or retired slot's cell is a null: counted as a root, it reaches nothing.

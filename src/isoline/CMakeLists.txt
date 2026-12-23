@@ -1047,6 +1047,7 @@ if(ISOLINE_TESTING)
         "HostBoundary|interpreter"
         "HostCall"
         "HostContext"
+        "HostExceptions"
         "HostFunction"
         "HostTarget"
         "Hostile|600"

@@ -154,6 +154,14 @@ class Walk(unittest.TestCase):
         self.assertIn(f"| `isoline::api::Engine` | [its own]({surfaceScript.API_URL}"
                       "structisoline_1_1api_1_1Engine.html) |", self.written[surfaceScript.API_NAMES_PAGE])
 
+    def test_msvc_declspec_walked(self):
+        # The surface of a build configured for MSVC, whose ISOLINE_COLD is __declspec(noinline).
+        with (self.root / "isoline/api/Types.hpp").open("a", encoding="utf-8") as header:
+            header.write("namespace isoline::api {\n__declspec(noinline) void cold();\n}\n")
+        written = surfaceScript.outputs(self.root / "surface.json", self.clang, pathlib.Path(self.scratch.name),
+                                        self.root, self.root / "build")
+        self.assertIn("| `isoline::api::cold` |", written[surfaceScript.API_NAMES_PAGE])
+
 
 def main():
     """Runs the cases; --clang enables the walk."""

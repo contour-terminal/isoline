@@ -63,6 +63,13 @@ class Blocks(unittest.TestCase):
         self.assertEqual(self.findings(f"table page.md owner {self.printer('| b |')}\n", update=True), [])
         self.assertIn("| b |", (self.root / "page.md").read_text(encoding="utf-8"))
 
+    def test_cross_built_generator(self):
+        """A build for Windows names its program {bin}/tool.exe, and --emulator runs it (a script stands for both)."""
+        (self.root / "tool.exe").write_text("print('| a |')\n", encoding="utf-8")
+        rows = checker.readRows("table page.md owner {bin}/tool\n")
+        emulator = f"{shlex.quote(sys.executable)} -I"
+        self.assertEqual(checker.checkRow(rows[0], self.root, binDirectory=self.root, emulator=emulator), [])
+
     def test_broken_row(self):
         with self.assertRaises(checker.RowError):
             checker.readRows("table page.md\n")
