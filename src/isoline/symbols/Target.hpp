@@ -52,12 +52,31 @@ enum class WasmValueKind : uint8_t
 /// The last WasmValueKind enumerator; it must name whichever enumerator is listed last above.
 inline constexpr auto LastWasmValueKind = WasmValueKind::I31;
 
-/// A value as the machine has it.
+/// A value as the machine has it, copied: nothing in it leads to the guest's object, so that it may be kept
+/// when the guest goes on.
 struct WasmValue
 {
     WasmValueKind kind = WasmValueKind::Null; ///< What it is.
     WasmBits bits {};                         ///< That of a number or a vector; of size 0 for a reference.
 };
+
+/// Why the values that IGuest::wasmValues() gives end.
+enum class WasmValuesEnd : uint8_t
+{
+    NotReadable, ///< Those behind them are there, or may be, but cannot be read.
+    Complete,    ///< There are no more.
+    More,        ///< There are more: ask for those behind these.
+};
+
+/// Some values of a space, one behind the other.
+struct WasmValues
+{
+    std::vector<WasmValue> values {};               ///< The values.
+    WasmValuesEnd end = WasmValuesEnd::NotReadable; ///< Why there are no more of them.
+};
+
+/// The most values that IGuest::wasmValues() gives at once.
+inline constexpr auto MostWasmValues = uint32_t { 1000 };
 
 /// Why memory cannot be read.
 enum class ReadError : uint8_t
@@ -103,16 +122,19 @@ class IGuest
     /// @return The value; nothing where there is none.
     [[nodiscard]] virtual std::optional<WasmBits> readWasm(WasmSpace space, uint32_t index) = 0;
 
-    /// Some of the values of a space as the machine has them, for a source that shows the machine and not a
-    /// language (WasmSymbols): with references, which readWasm() has not, and with operands, which it may
-    /// leave out as a language's variable may be described by one that the code has used up.
+    /// Some of the values of a space as the machine has them: with references, which readWasm() has not, and
+    /// with operands, which it refuses.
     ///
-    /// The default gives none, which is right for a guest that is read for a language alone.
+    /// It is for a source that shows the machine (WasmSymbols). A source for a language must not call it: a
+    /// variable may be described by an operand that the code has used up, and nobody can say whether the
+    /// value that lies there now is still the variable's. It would be shown as if it were, and be wrong.
+    ///
+    /// The default can read none.
     /// @param space Which of them.
     /// @param first The number of the first one.
-    /// @param count How many at most.
-    /// @return The values, in their order; fewer where there are no more, and where one cannot be read.
-    [[nodiscard]] virtual std::vector<WasmValue> wasmValues(WasmSpace space, uint32_t first, uint32_t count);
+    /// @param count How many at most; no more than MostWasmValues are given at once.
+    /// @return The values, in their order, and why they end.
+    [[nodiscard]] virtual WasmValues wasmValues(WasmSpace space, uint32_t first, uint32_t count);
 
     /// Writes memory.
     /// @param address The first byte.
@@ -139,7 +161,7 @@ class IGuest
     [[nodiscard]] virtual std::optional<uint64_t> functionAt(uint64_t tableIndex) = 0;
 };
 
-inline std::vector<WasmValue> IGuest::wasmValues(WasmSpace /*space*/, uint32_t /*first*/, uint32_t /*count*/)
+inline WasmValues IGuest::wasmValues(WasmSpace /*space*/, uint32_t /*first*/, uint32_t /*count*/)
 {
     return {};
 }

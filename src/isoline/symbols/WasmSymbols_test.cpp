@@ -387,15 +387,23 @@ TEST_CASE("WasmSymbols.showsNoOperandsOfAnInstructionThatTrapped")
         (func (export "main") (param i32) (result i32) (i32.const 9) (call $divide (i32.const 0)) i32.add)))");
     auto symbols = WasmSymbols { debug::CodeMap::of(module.module).value() };
     auto operands = std::vector<Texts> {};
+    auto ends = std::vector<WalkEnd> {};
     debugged.intercept = [&](PausedGuest& paused) -> std::optional<debug::Resume> {
         auto stack = PausedGuestStack { paused, module.module };
         for (auto const& frame: symbols.stack(stack))
-            operands.push_back(textsOf(symbols, frame, stack.guest(frame.physicalFrame), "Operands"));
+        {
+            auto& guest = stack.guest(frame.physicalFrame);
+            operands.push_back(textsOf(symbols, frame, guest, "Operands"));
+            for (auto const& scope: symbols.scopes(frame))
+                if (scope.name == "Operands")
+                    ends.push_back(symbols.variables(frame, scope, guest, 0, 10).end);
+        }
         return debug::Resume {};
     };
     CHECK_FALSE(debugged.call(debugged.instantiate(module), "main", 7).has_value());
     // The caller's are those below the arguments of its call.
     CHECK(operands == std::vector<Texts> { {}, { "operand0: i32 = 9" } });
+    CHECK(ends == std::vector { WalkEnd::NotReadable, WalkEnd::Complete });
 }
 
 TEST_CASE("WasmSymbols.countsImportsFirst")
