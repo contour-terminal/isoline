@@ -147,7 +147,8 @@ struct NameSection
 [[nodiscard]] std::expected<NameSection, DecodeError> decodeNameSection(std::span<std::byte const> payload);
 
 /// The function names @p module's name section gives, by ascending function index: none when it has no
-/// name section, or one that does not decode (names are advisory, so a malformed section names nothing).
+/// name section, or one whose subsections or function names do not decode (names are advisory). The
+/// contents of the other subsections are not read, so a malformation there hides no function's name.
 /// Of several name sections the first counts. An index may name no function of the module.
 /// @param module The module.
 /// @return The names.
