@@ -12,11 +12,14 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/NameSection.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/meta/Check.hpp>
@@ -56,6 +59,8 @@ CodeMap::CodeMap(std::shared_ptr<binary::Module const> module,
     _module { std::move(module) },
     _code { std::move(code) },
     _firstOrdinals { binary::firstInstructionOrdinals(*_module) },
+    _functionNames { std::make_shared<std::vector<binary::NameAssoc> const>(
+        binary::functionNamesOf(*_module)) },
     _importedFunctions { static_cast<uint32_t>(_module->importedCount(binary::ExternKind::Func)) }
 {
 }
@@ -155,6 +160,35 @@ std::expected<std::reference_wrapper<binary::Function const>, BreakpointError> C
 {
     return codeIndexOf(function).transform(
         [this](uint32_t codeIndex) { return std::cref(_module->code[codeIndex]); });
+}
+
+std::expected<uint32_t, BreakpointError> CodeMap::instructionAt(CodeLocation const& where) const noexcept
+{
+    return codeIndexOf(where.function)
+        .and_then([this,
+                   offset = where.offset](uint32_t codeIndex) -> std::expected<uint32_t, BreakpointError> {
+            auto const& offsets = _module->code[codeIndex].instructionOffsets;
+            // The last instruction, the body's end, is one byte (endOf()).
+            if (offset < offsets.front() || offset >= endOf(_module->code[codeIndex]))
+                return std::unexpected { BreakpointError { .code = BreakpointErrorCode::NoSuchInstruction } };
+            return static_cast<uint32_t>(std::ranges::upper_bound(offsets, offset) - offsets.begin()) - 1;
+        });
+}
+
+std::optional<std::string_view> CodeMap::functionName(uint32_t function) const noexcept
+{
+    // The names may hold indices of functions that do not exist.
+    if (function >= _importedFunctions && !codeIndexOf(function))
+        return std::nullopt;
+    auto const found = std::ranges::lower_bound(*_functionNames, function, {}, &binary::NameAssoc::index);
+    if (found == _functionNames->end() || found->index != function || found->name.empty())
+        return std::nullopt;
+    return found->name;
+}
+
+binary::Module const& CodeMap::module() const noexcept
+{
+    return *_module;
 }
 
 std::optional<uint32_t> CodeMap::functionAt(uint32_t offset) const noexcept
