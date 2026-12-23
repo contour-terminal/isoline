@@ -68,10 +68,20 @@ enum class ExpressionErrorCode : uint8_t
     StrayScope,
     UnsupportedOperator,
     UnsupportedWord,
+    // From here on, what only shows when the expression is evaluated.
+    DivisionByZero,
+    ShiftOutOfRange,
+    /// An operator for integers, and a real number or a pointer.
+    NeedsInteger,
+    PointerArithmetic,
+    /// A division of a negative number and an unsigned one.
+    MixedSigns,
+    /// A pointer compared with a negative number.
+    NegativeAddress,
 };
 
 /// The last ExpressionErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpressionErrorCode = ExpressionErrorCode::UnsupportedWord;
+inline constexpr auto LastExpressionErrorCode = ExpressionErrorCode::NegativeAddress;
 
 /// One row of ExpressionErrorTable: an error and what to tell a person about it.
 struct ExpressionErrorRow
@@ -116,6 +126,13 @@ inline constexpr auto ExpressionErrorTable = std::to_array<ExpressionErrorRow>({
     { .code = ExpressionErrorCode::StrayScope, .message = "`::` stands between two names, without blanks" },
     { .code = ExpressionErrorCode::UnsupportedOperator, .message = "this operator is not supported" },
     { .code = ExpressionErrorCode::UnsupportedWord, .message = "this keyword is not supported" },
+    { .code = ExpressionErrorCode::DivisionByZero, .message = "division by zero" },
+    { .code = ExpressionErrorCode::ShiftOutOfRange, .message = "a shift is by 0 to 63 bits" },
+    { .code = ExpressionErrorCode::NeedsInteger, .message = "this operator works on integers only" },
+    { .code = ExpressionErrorCode::PointerArithmetic, .message = "arithmetic on pointers is not supported" },
+    { .code = ExpressionErrorCode::MixedSigns,
+      .message = "a negative number and an unsigned one cannot be divided" },
+    { .code = ExpressionErrorCode::NegativeAddress, .message = "an address is never negative" },
 });
 
 // As many rows as enumerators, whose codes only rise: each row is at its enumerator's index.
