@@ -2110,7 +2110,13 @@ Three things take part:
   at a time. A store cannot have a poll observer beside it (`DebuggerWithObserver`);
 - its client, your **`IDebugHandler`**, whose `onStop()` is called at every stop and answers how the guest goes on.
 
-Here is a whole one. Its guest calls `$square` twice:
+`examples/website/debug_guest.cpp` is a whole one, shown here in parts. It includes `isoline/debug/CodeMap.hpp`,
+`isoline/debug/Debugger.hpp` and `isoline/debug/PausedGuest.hpp`, and writes `api` for `isoline::api` and `debug` for
+`isoline::debug`. Its helpers are in `examples/website/Guest.hpp`: `website::load()` compiles the text
+(`text::compileText()`) and loads it (`Engine::load()`), `website::start()` is `Store::instantiate()`, and
+`website::fail()` prints a message and ends the program.
+
+The guest calls `$square` twice:
 
 <!-- example: examples/website/debug_guest.cpp#guest -->
 ```cpp
@@ -2139,6 +2145,8 @@ a local, asks the guest for a square, and lets it run:
 class Client final: public debug::IDebugHandler
 {
   public:
+    /// No exception may leave it. The output of this one throws where it cannot be written; a debugger that
+    /// must outlive that catches it here.
     [[nodiscard]] debug::Resume onStop(debug::PausedGuest& guest) override
     {
         auto const resume = answer(guest);
@@ -2162,13 +2170,22 @@ class Client final: public debug::IDebugHandler
         }
     }
 
+    /// The function the guest stands in. At a trap there may be none left, or a host function's.
+    /// @return Its frame; null where it is not one of the guest's.
+    [[nodiscard]] static debug::FrameInfo const* newestFrame(debug::PausedGuest const& guest)
+    {
+        auto const frames = guest.frames();
+        return frames.empty() || frames.front().kind == debug::FrameKind::Host ? nullptr : &frames.front();
+    }
+
     /// Shows the newest frame's locals, and steps over the call the guest is before.
     [[nodiscard]] static Answer atBreakpoint(debug::PausedGuest& guest)
     {
+        auto const* const frame = newestFrame(guest);
         auto const locals = guest.locals(0);
-        if (!locals)
+        if (frame == nullptr || !locals)
             return std::unexpected { "no locals" };
-        std::println("breakpoint in function {}", guest.frames().front().location.function);
+        std::println("breakpoint in function {}", frame->location.function);
         for (auto const& local: *locals)
             if (auto const* const value = std::get_if<api::Value>(&local))
                 if (auto const* const number = std::get_if<api::I32>(value))
@@ -2179,11 +2196,14 @@ class Client final: public debug::IDebugHandler
     /// Makes $b 5, and asks the guest itself what the square of that is.
     [[nodiscard]] static Answer afterStep(debug::PausedGuest& guest)
     {
+        auto const* const frame = newestFrame(guest);
+        if (frame == nullptr)
+            return std::unexpected { "no frame" };
         auto const five = api::Value { api::I32 { 5 } };
         if (!guest.setLocal(0, LocalB, five))
             return std::unexpected { "$b was not set" };
 
-        auto const square = guest.function(guest.frames().front().instance, Square); // It is not exported.
+        auto const square = guest.function(frame->instance, Square); // It is not exported.
         if (!square)
             return std::unexpected { "no function $square" };
         auto result = std::array<api::Value, 1> {};
@@ -2207,16 +2227,16 @@ auto client = Client {};
 auto debugger = debug::Debugger { client }; // Outlives the store, as its client outlives it.
 auto options = api::StoreOptions {};
 options.debugger = &debugger;
-options.stackFit = api::StackFit::FitToThisThread; // The first thread of a Windows program has 1 MiB.
+options.stackFit = api::StackFit::FitToThisThread; // A Windows program's first thread has 1 MiB.
 auto const created = api::Store::create(engine, memory, options);
 if (!created)
     website::fail("cannot make a store");
 auto& store = **created;
 ```
 
-`StackFit::FitToThisThread` matters on Windows, where a program's first thread has a stack of 1 MiB: the default
-limits do not fit it, and `Store::create()` refuses them with `NativeStackTooSmall` (*Limits*, above). The
-handler and what it calls run on the same stack, on top of the guest. If it goes deep, raise
+`StackFit::FitToThisThread` matters on Windows, where a program's first thread has a stack of 1 MiB: in a debug or an
+MSVC build the default limits do not fit it, and `Store::create()` refuses them with `NativeStackTooSmall` (*Limits*,
+above). The handler and what it calls run on the same stack, on top of the guest. If it goes deep, raise
 `StoreOptions::reservedStackBytes`.
 
 A breakpoint is set on a module, and stops every instance of it:
@@ -2258,7 +2278,8 @@ interface takes one of two shapes:
 - **Serve the interface inside the handler.** `onStop()` reads requests and answers them, until one says how to go
   on. This is the simplest shape, but nobody reads requests while the guest runs, so *Pause* needs a second thread.
 - **Run the guest on a thread of its own.** The interface's thread puts requests into a queue. `onStop()` announces
-  the stop, takes requests from the queue, carries them out, and returns when one resumes the guest.
+  the stop, takes requests from the queue, carries them out, and returns when one resumes the guest. Create the store on
+  that thread too, so that its limits are fitted to the right stack.
 
 Prefer to carry requests out on the guest's thread. While `onStop()` waits for another thread, that one may read and
 write the `PausedGuest`, and set and clear breakpoints, but only the guest's thread may call the guest
@@ -2279,6 +2300,26 @@ do it in the handler.
 guest as soon as it goes on, and is final for the store (*Interrupts and poll sites*, above). So stop a wall-clock
 watchdog when `onStop()` begins, and start it again when it returns.
 
+### Why it stopped
+
+`PausedGuest::reason()` says which of these it is:
+
+| `StopReason` | When | More |
+|---|---|---|
+| `Breakpoint` | before an instruction with a breakpoint | `breakpoint()` |
+| `Step` | where the step last asked for ended | |
+| `Pause` | before the next instruction after `requestPause()` | |
+| `Entry` | before the first instruction of an outermost call, with `DebuggerOptions::entry` | |
+| `Throw` | before an instruction that throws, with `DebuggerOptions::throws` | `thrown()`, `thrownPayload()` |
+| `Trap` | after an instruction trapped, with `DebuggerOptions::traps` | `trap()` |
+
+To stop at the start of a program, ask for `StopAtEntry::Yes`. Every later call from the host stops too, and so does a
+start function: answer those with `Proceed`.
+
+At every reason but `Trap` the newest frame is a function of the guest. At a trap look first: `frames()` may begin
+with a host function, or be empty, where a function's last act was a tail call that trapped. The sample's
+`newestFrame()` does.
+
 ### Going on
 
 `onStop()` answers with a `Resume`:
@@ -2286,7 +2327,7 @@ watchdog when `onStop()` begins, and start it again when it returns.
 | `ResumeKind` | The guest |
 |---|---|
 | `Continue` | runs until something else stops it |
-| `Proceed` | goes on as if it had not stopped here; a step in progress goes on too |
+| `Proceed` | goes on as if it had not stopped here; a step still in progress goes on too |
 | `StepIn` | stops at the next instruction, in whatever function |
 | `StepOver` | stops at the next instruction of this function, or in a caller once it has returned |
 | `StepOut` | stops in the caller, after its call or where it catches an exception |
@@ -2296,6 +2337,12 @@ watchdog when `onStop()` begins, and start it again when it returns.
 and answers `Proceed` where the guest is not to stop. `Continue` would be wrong there: it ends a step in progress, so a
 step over a line with a false condition in it would run away. If several breakpoints are at one instruction,
 `PausedGuest::breakpoint()` names the one set first, and each `Proceed` brings the next.
+
+**A step that was reported is over.** At a `Step` stop `Proceed` does the same as `Continue`. To pass over a place the
+user should not see, such as code without a line, answer with a new step.
+
+**A step may end without a stop.** It ends with the outermost call at the latest, so a `StepOut` from an exported
+function runs to the end of the call. A user interface must take the call's return as an end of the step, too.
 
 **Stepping by source line.** The API knows no lines, so the client brings a table of its own, from a compiler that
 wrote down which instructions it made for which line. `CodeMap::locationOf(function, instruction)` turns an
@@ -2321,8 +2368,12 @@ such as an endless loop, may be accepted all the same, and is then never hit.
 ### Traps and exceptions
 
 A `Debugger` made with `DebuggerOptions { .traps = StopOnTrap::Yes }` stops where the guest traps, before its frames
-are gone. Everything can be read there but the operands of the instruction that trapped, and guest functions can be
-called. The trap ends the call whatever the handler answers.
+are gone. Everything can be read there but the operands of the instruction that trapped. Guest functions can be called,
+though after an interrupt, or with the stack used up, such a call traps as well.
+
+Whatever the handler answers, the trap ends the call into the guest it arose in. If a host function made that call and
+does not pass the trap on, the answer counts for what follows: a step stops in the guest function that goes on, and
+`Terminate` ends the outermost call.
 
 With `.throws = StopOnThrow::Yes` the guest stops at every `throw` and `throw_ref`, before anything is unwound. To stop
 at some only, look at `PausedGuest::thrown()` and answer the others with `Proceed`:
@@ -2332,7 +2383,8 @@ at some only, look at `PausedGuest::thrown()` and answer the others with `Procee
 - its `instruction` is `ThrowRef` where an exception that was caught is thrown on, as clean-up code does. A client that
   reported the `throw` lets this one go.
 
-`PausedGuest::thrownPayload()` gives the values. An exception that a host function throws is not reported.
+`PausedGuest::thrownPayload()` gives the values. A host function's own throw is not reported. If the guest catches that
+exception and throws it on, the `ThrowRef` is the first the client hears of it, so do not ignore every `ThrowRef`.
 
 ### Reading, writing and calling
 
@@ -2356,6 +2408,10 @@ value the guest knows best, or to evaluate an expression: compile it into a modu
 - really runs: what it changes in memory, globals and objects stays changed;
 - ends the loan of every exception read before. An exception it returns becomes readable by `borrow()`.
 
+Only the call has a budget of its own. The steps of instantiating a module within `onStop()` are charged to the paused
+call and may end it, and an instance lives as long as the store. So make the module of a condition once, keep its
+function, and call it at every stop.
+
 A client that calls much at one stop opens a `RootScope` around each call, so that handles do not pile up.
 
 **Modules added while the store lives** need nothing special. Load each with the same engine, set its breakpoints
@@ -2368,9 +2424,10 @@ instantiate the same `Module`s again.
 
 ### What it costs, and what is missing
 
-- **Debug code is slower.** With a debugger attached and nothing to stop at, a guest takes about 6 times the
-  instructions of the production interpreter, and about 3.3 times fewer than the reference interpreter
-  ([interpreter.md](interpreter.md#debug-bodies) has the measurement). Load with an engine without debug code when
+- **Debug code is slower.** With a debugger attached and nothing to stop at, a guest takes on average about 6
+  times the instructions of the production interpreter, and about 3.3 times fewer than the reference interpreter. That
+  counts instructions, not time, and some guests are far from the average
+  ([interpreter.md](interpreter.md#debug-bodies)). Load with an engine without debug code when
   nobody is debugging.
 - **It is larger.** Lowering it takes more memory, so a large module may exceed `LoadLimits::maxCompileBytes` as debug
   code alone (`CompileLimitExceeded`). Raise that limit in the engine that debugs.
