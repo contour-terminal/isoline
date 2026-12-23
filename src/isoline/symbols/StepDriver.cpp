@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <isoline/symbols/StepDriver.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
+
+namespace isoline::symbols
+{
+
+using debug::ResumeKind;
+using debug::StopReason;
+
+namespace
+{
+
+    /// Whether a frame stands on one of the lines.
+    [[nodiscard]] bool isOnOneOf(LogicalFrame const& frame, std::span<SourcePosition const> lines)
+    {
+        return frame.position.has_value()
+               && std::ranges::any_of(lines, [&position = *frame.position](SourcePosition const& each) {
+                      return each.path == position.path && each.line == position.line;
+                  });
+    }
+
+    /// Whether two stacks have the same innermost frame, on the same line.
+    [[nodiscard]] bool isSameLine(std::span<LogicalFrame const> left, std::span<LogicalFrame const> right)
+    {
+        return isSameFrame(left, right) && left.front().position.has_value()
+               && isOnOneOf(right.front(), std::span { &*left.front().position, 1 });
+    }
+
+} // namespace
+
+std::span<LogicalFrame const> shownFrames(std::span<LogicalFrame const> frames,
+                                          StopReason reason,
+                                          std::span<SourcePosition const> breakpoints)
+{
+    if (frames.empty() || reason == StopReason::Trap)
+        return frames;
+    auto first = std::ranges::find(frames, FrameEntry::Inside, &LogicalFrame::entry);
+    if (reason == StopReason::Breakpoint)
+        first = std::min(first, std::ranges::find_if(frames, [breakpoints](LogicalFrame const& frame) {
+                             return isOnOneOf(frame, breakpoints);
+                         }));
+    // The outermost has begun, whatever a source says.
+    return frames.subspan(std::min(static_cast<std::size_t>(first - frames.begin()), frames.size() - 1));
+}
+
+std::optional<StepPlan> StepDriver::stopped(IStoppedProgram& program,
+                                            StopReason reason,
+                                            std::span<SourcePosition const> breakpoints)
+{
+    auto const code = program.innermost();
+    // Whatever stops the guest beside the step ends it.
+    auto step = std::exchange(_step, std::nullopt);
+    if (reason != StopReason::Step)
+        step.reset();
+    _hasGivenUp = false;
+    if (step.has_value())
+    {
+        // This notes in the step what it passed, so before goOn() keeps it.
+        auto behind = planBehind(*step, program, code);
+        if (auto plan = goOn(*step, std::move(behind)))
+            return plan;
+    }
+
+    auto const before = std::exchange(_frames, program.frames());
+    auto const shownBefore = std::span { before }.subspan(std::exchange(_hidden, 0));
+    auto const* const sourceBefore = std::exchange(_code, code).source;
+    _hidden = _frames.size() - shownFrames(_frames, reason, breakpoints).size();
+    if (_hasGivenUp || !step.has_value() || step->kind != ResumeKind::StepIn || code.source != sourceBefore
+        || !isSameLine(shownBefore, shown()))
+        return std::nullopt;
+    // A step in that came back to its line is to go into the call that is about to begin, or, behind code
+    // that has nothing to show, to the next line.
+    if (_hidden > 0)
+        return showOneMore(*step);
+    if (step->passed == Passed::Nothing || code.source == nullptr || !code.where.has_value())
+        return std::nullopt;
+    return goOn(*step, code.source->stepPlan(shown().front(), *code.where, step->kind));
+}
+
+std::optional<StepPlan> StepDriver::step(ResumeKind kind)
+{
+    _hasGivenUp = false;
+    _step.reset();
+    if (kind != ResumeKind::StepIn && kind != ResumeKind::StepOver && kind != ResumeKind::StepOut)
+        return StepPlan { .kind = kind };
+    auto step = Step { .kind = kind };
+    if (kind == ResumeKind::StepIn && _hidden > 0)
+        return showOneMore(step);
+    auto plan = StepPlan { .kind = kind };
+    if (!shown().empty() && _code.source != nullptr && _code.where.has_value())
+        plan = _code.source->stepPlan(shown().front(), *_code.where, kind);
+    // Code of no line has a source all the same, if there is a range to go on within.
+    auto const hasPosition = !shown().empty() && shown().front().position.has_value();
+    step.begun = hasPosition || !plan.within.empty() ? Begun::InSource : Begun::WithoutSource;
+    _step = step;
+    return plan;
+}
+
+std::optional<StepPlan> StepDriver::planBehind(Step& step,
+                                               IStoppedProgram& program,
+                                               InnermostCode const& code)
+{
+    if (!code.where.has_value())
+        return std::nullopt;
+    // From code without source to code without source it is of one instruction.
+    if (step.begun == Begun::WithoutSource
+        && (code.source == nullptr || !code.source->positionOf(*code.where).has_value()))
+        return std::nullopt;
+    if (code.source != nullptr)
+        return code.source->finishStep(*code.where, step.kind);
+    if (step.kind != ResumeKind::StepIn)
+        return std::nullopt;
+    step.passed = Passed::ForeignCode;
+    return StepPlan { .kind = step.kind, .within = { program.innermostBody() } };
+}
+
+std::optional<StepPlan> StepDriver::goOn(Step step, std::optional<StepPlan> plan)
+{
+    if (!plan.has_value())
+        return std::nullopt;
+    if (step.turns >= _limits.turns)
+    {
+        _hasGivenUp = true;
+        return std::nullopt;
+    }
+    ++step.turns;
+    _step = step;
+    return plan;
+}
+
+std::optional<StepPlan> StepDriver::showOneMore(Step const& step)
+{
+    --_hidden;
+    auto const& frame = shown().front();
+    if (frame.position.has_value() || _code.source == nullptr || !_code.where.has_value())
+        return std::nullopt;
+    return goOn(step, _code.source->stepPlan(frame, *_code.where, step.kind));
+}
+
+} // namespace isoline::symbols

@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <format>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <isoline/api/Imports.hpp>
+#include <isoline/api/Module.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/api/Types.hpp>
+#include <isoline/binary/Types.hpp>
+#include <isoline/debug/CodeMap.hpp>
+#include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
+#include <isoline/dwarf/testing/DebugGuest.hpp>
+#include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/Trap.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/PausedProgram.hpp>
+#include <isoline/symbols/StepDriver.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/testing/LiveGuest.hpp>
+#include <isoline/symbols/testing/SourceText.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
+
+// Programs of several modules: with a source each, without one, and a host between them.
+
+using namespace isoline::symbols;
+using namespace isoline::symbols::testing;
+namespace api = isoline::api;
+namespace debug = isoline::debug;
+using debug::ResumeKind;
+
+namespace
+{
+
+using Texts = std::vector<std::string>;
+
+/// Each frame, the innermost first: `function: line`.
+[[nodiscard]] Texts textsOf(std::span<LogicalFrame const> frames)
+{
+    auto texts = Texts {};
+    for (auto const& frame: frames)
+        texts.push_back(std::format("{}: {}", simpleName(frame.function), lineOf(frame)));
+    return texts;
+}
+
+/// Loads a module of the test's own into the engine of a guest.
+[[nodiscard]] api::Module loadText(LiveGuest const& live, std::string_view wat)
+{
+    auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    return live.load(*bytes);
+}
+
+/// Has the pointer that callsOut() of stack.c calls lead to an export of another instance.
+void callInstead(debug::PausedGuest& paused, api::Instance const& instance, std::string_view name)
+{
+    auto const function = api::Ref { .kind = api::RefKind::Func,
+                                     .heap = { .kind = isoline::binary::AbstractHeapType::Func },
+                                     .address = instance.function(name).value().address() };
+    CHECK(paused.setTableElement(paused.frames().front().instance, 0, 1, function).has_value());
+}
+
+} // namespace
+
+TEST_CASE("PausedProgram.isOfTwoModulesWithTheirSources")
+{
+    auto live = LiveGuest { "stack-o0-v5" };
+    live.breakAtLineWith("stack.c", "// stop: calls-out");
+    auto const bytes = isoline::dwarf::testing::readGuestFile("loops-o0-v4.wasm");
+    auto const loops = live.load(std::as_bytes(std::span { bytes }));
+    auto const symbols = DwarfSymbols::create(debug::CodeMap::of(loops).value()).value();
+    auto const other = live.store().instantiate(loops, api::Imports {}).value();
+    auto const modules = std::to_array<ModuleSymbols>(
+        { { .module = loops, .source = *symbols }, { .module = live.module(), .source = live.symbols() } });
+
+    auto driver = StepDriver {};
+    auto seen = std::vector<Texts> {};
+    live.onStopped = [&](debug::PausedGuest& paused) -> debug::Resume {
+        auto program = PausedProgram { paused, modules };
+        if (auto plan = driver.stopped(program, paused.reason()))
+            return *std::move(plan);
+        seen.push_back(textsOf(driver.shown()));
+        CHECK(program.sourceOf(1000) == nullptr);
+        if (seen.size() == 1)
+        {
+            callInstead(paused, other, "collatz");
+            return driver.step(ResumeKind::StepIn).value();
+        }
+        if (seen.size() == 3)
+            return {};
+        // Each frame is read by its own module's source, from its own instance.
+        CHECK(program.sourceOf(0) == symbols.get());
+        CHECK(program.sourceOf(1) == &live.symbols());
+        auto numbers = Texts {};
+        for (auto const& frame: driver.shown())
+        {
+            auto& source = *program.sourceOf(frame.physicalFrame);
+            auto const scopes = source.scopes(frame);
+            REQUIRE_FALSE(scopes.empty());
+            for (auto const& value:
+                 source.variables(frame, scopes.front(), program.guest(frame.physicalFrame), 0, 10).values)
+                numbers.push_back(std::format("{} {}", value.name(), value.text()));
+        }
+        CHECK(numbers == Texts { "number 6", "value 6" });
+        return driver.step(ResumeKind::StepOut).value();
+    };
+    CHECK(live.call("callsOut", { 6 }) == 106 + 8);
+    auto const caller = std::string { "callsOut: int result = operation(value);" };
+    CHECK(seen == std::vector<Texts> { { caller }, { "collatz: int turns = 0;", caller }, { caller } });
+}
+
+TEST_CASE("PausedProgram.stepsPastAModuleWithoutASource")
+{
+    // What the line calls has nothing to show, so that a step in ends at the next one, as one over does.
+    for (auto const kind: { ResumeKind::StepIn, ResumeKind::StepOver })
+    {
+        CAPTURE(static_cast<int>(kind));
+        auto live = LiveGuest { "stack-o0-v5" };
+        live.breakAtLineWith("stack.c", "// stop: calls-out");
+        auto const foreign = loadText(live, R"((module
+            (func $twice (param i32) (result i32) (i32.add (local.get 0) (local.get 0)))
+            (func (export "call") (param i32) (result i32) (call $twice (local.get 0)))))");
+        auto const other = live.store().instantiate(foreign, api::Imports {}).value();
+        auto driver = StepDriver {};
+        auto seen = Texts {};
+        live.onStopped = [&](debug::PausedGuest& paused) -> debug::Resume {
+            auto program = live.program(paused);
+            if (auto plan = driver.stopped(program, paused.reason()))
+                return *std::move(plan);
+            seen.push_back(textsOf(driver.shown()).front());
+            if (seen.size() == 2)
+                return {};
+            callInstead(paused, other, "call");
+            return driver.step(kind).value();
+        };
+        CHECK(live.call("callsOut", { 5 }) == 115);
+        CHECK(seen
+              == Texts { "callsOut: int result = operation(value);", "callsOut: return before + result;" });
+    }
+}
+
+TEST_CASE("PausedProgram.mayHaveNoFrames")
+{
+    // The host function that traps has taken the place of the only one of the guest.
+    auto live = LiveGuest { "stack-o0-v5", api::bestDispatch(), { .traps = debug::StopOnTrap::Yes } };
+    auto const module = loadText(
+        live, R"((module (import "host" "trap" (func $trap)) (func (export "main") (return_call $trap))))");
+    auto imports = api::Imports {};
+    imports.define(
+        "host",
+        "trap",
+        api::FuncType {},
+        api::makeHostFunction(
+            [](api::HostContext& /*context*/,
+               std::span<api::Value const> /*args*/,
+               std::span<api::Value> /*results*/) noexcept -> std::expected<void, isoline::runtime::Abrupt> {
+                return std::unexpected { isoline::runtime::Abrupt {
+                    isoline::runtime::Trap { isoline::runtime::TrapCode::HostTrap } } };
+            }));
+    auto const instance = live.store().instantiate(module, imports).value();
+    auto driver = StepDriver {};
+    auto stops = 0;
+    live.onStopped = [&](debug::PausedGuest& paused) {
+        ++stops;
+        CHECK(paused.reason() == debug::StopReason::Trap);
+        CHECK(paused.frames().empty());
+        auto program = live.program(paused);
+        CHECK_FALSE(program.innermost().where.has_value());
+        CHECK(program.innermostBody() == debug::OffsetRange {});
+        CHECK(program.sourceOf(0) == nullptr);
+        CHECK_FALSE(driver.stopped(program, paused.reason()).has_value());
+        CHECK(driver.shown().empty());
+        return driver.step(ResumeKind::StepOver).value();
+    };
+    CHECK_FALSE(instance.call(instance.function("main").value(), {}, {}).has_value());
+    CHECK(stops == 1);
+}
