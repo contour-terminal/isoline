@@ -85,10 +85,15 @@ struct Sections
     /// The bytes of a section.
     /// @param section The section.
     /// @return Its bytes, to read or to set; empty for an absent one.
-    template <typename Self>
-    [[nodiscard]] constexpr auto& operator[](this Self& self, SectionId section) noexcept
+    [[nodiscard]] constexpr std::span<std::byte const>& operator[](SectionId section) noexcept
     {
-        return self.bytes[std::to_underlying(section)];
+        return bytes[std::to_underlying(section)];
+    }
+
+    /// @copydoc operator[]
+    [[nodiscard]] constexpr std::span<std::byte const> const& operator[](SectionId section) const noexcept
+    {
+        return bytes[std::to_underlying(section)];
     }
 };
 
@@ -101,10 +106,15 @@ struct ReadCounters
     /// The count of a section.
     /// @param section The section.
     /// @return Its count, to read or to raise.
-    template <typename Self>
-    [[nodiscard]] constexpr auto& operator[](this Self& self, SectionId section) noexcept
+    [[nodiscard]] constexpr uint64_t& operator[](SectionId section) noexcept
     {
-        return self.bytes[std::to_underlying(section)];
+        return bytes[std::to_underlying(section)];
+    }
+
+    /// @copydoc operator[]
+    [[nodiscard]] constexpr uint64_t const& operator[](SectionId section) const noexcept
+    {
+        return bytes[std::to_underlying(section)];
     }
 };
 

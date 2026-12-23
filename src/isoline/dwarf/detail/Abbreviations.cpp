@@ -132,7 +132,6 @@ AbbreviationTable::Content AbbreviationTable::contentOf(ByteReader section, Limi
         }
         content.rows.push_back(*abbreviation);
     }
-    content.rows.shrink_to_fit();
     // Compilers number them from 1 upwards.
     if (std::ranges::adjacent_find(content.rows, std::ranges::greater_equal {}, &Abbreviation::code)
         != content.rows.end())
@@ -141,6 +140,8 @@ AbbreviationTable::Content AbbreviationTable::contentOf(ByteReader section, Limi
         auto const repeated = std::ranges::unique(content.rows, {}, &Abbreviation::code);
         content.rows.erase(repeated.begin(), repeated.end());
     }
+    // Last: a number declared again and again must not stay in memory.
+    content.rows.shrink_to_fit();
     return content;
 }
 

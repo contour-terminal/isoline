@@ -69,6 +69,8 @@ class Attribute
     [[nodiscard]] Expected<uint64_t> asAddress() const;
 
     /// The entry a reference leads to, in this unit or, with the form ref_addr, in any.
+    /// There is no way from it to its parent, which the format does not name: who needs parents, for
+    /// qualified names, notes them in a walk over the unit by Entry::next().
     /// @return The entry, at depth 1; BadOffset if none begins there.
     [[nodiscard]] Expected<Entry> asReference() const;
 

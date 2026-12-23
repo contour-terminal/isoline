@@ -21,8 +21,8 @@ namespace detail
 
 /// The debug information of one module: DWARF 4 and 5, in the 32-bit format, for addresses of 4 and 8 bytes.
 ///
-/// Opening reads the headers of the units and nothing else. Abbreviations are read when an entry first needs
-/// them, up to the one it needs, and kept; all else is read each time it is asked for.
+/// Opening reads the headers of the units and nothing else. A table of abbreviations is read whole
+/// when an entry first needs it, and kept; all else is read each time it is asked for.
 ///
 /// **Lifetime.** Units, entries, attributes and cursors point into this object; strings and blocks are views
 /// into the caller's sections. All of them stay good while this object lives and the sections stay where they
