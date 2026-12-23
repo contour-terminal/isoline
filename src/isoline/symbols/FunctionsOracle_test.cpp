@@ -171,7 +171,7 @@ struct Code
 
 } // namespace
 
-TEST_CASE("SymbolsOracle.stackAtEveryInstruction")
+TEST_CASE("SymbolsOracle.stackAtEveryInstruction", "[oracle]")
 {
     auto deepest = std::size_t { 0 };
     for (auto const& name: dwarf::testing::guestNames())
@@ -243,7 +243,7 @@ TEST_CASE("SymbolsOracle.stackAtEveryInstruction")
     CHECK(deepest == 3);
 }
 
-TEST_CASE("SymbolsOracle.placesOfEveryFunction")
+TEST_CASE("SymbolsOracle.placesOfEveryFunction", "[oracle]")
 {
     for (auto const& name: dwarf::testing::guestNames())
     {
