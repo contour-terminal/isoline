@@ -36,6 +36,9 @@
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/CodeFunctions.hpp>
 #include <isoline/symbols/detail/FunctionView.hpp>
+#include <isoline/symbols/detail/Names.hpp>
+#include <isoline/symbols/detail/VariableSource.hpp>
+#include <isoline/symbols/detail/Variables.hpp>
 
 namespace isoline::symbols
 {
@@ -120,12 +123,15 @@ DwarfSymbols::DwarfSymbols(debug::CodeMap map, dwarf::DebugInfo info, SymbolOpti
     _map { std::move(map) },
     _options { std::move(options) },
     _info { std::move(info) },
+    _variables { std::make_unique<detail::VariableSource>(
+        _info,
+        detail::NameLimits { .unitBytes = _options.readBudget, .keptBytes = _options.memoryBudget / 8 }) },
     _functions { std::make_unique<detail::FunctionView>(
         _info,
         _map,
+        _variables->names(),
         detail::FunctionLimits { .readBudget = _options.readBudget,
                                  .nameBudget = _options.nameBudget,
-                                 .nameBytes = _options.memoryBudget / 8,
                                  .answerBytes = _options.memoryBudget }) }
 {
 }
@@ -148,6 +154,7 @@ std::expected<std::reference_wrapper<LineIndex>, SymbolError> DwarfSymbols::line
     (*_lines)->trim(allowed);
     _calls.trim(allowed);
     _functions->trim(allowed);
+    _variables->trim(allowed);
     return std::ref(**_lines);
 }
 
@@ -163,7 +170,9 @@ uint64_t DwarfSymbols::fixedBytes() const noexcept
 
 uint64_t DwarfSymbols::allowance() const noexcept
 {
-    constexpr auto Kinds = 2 + detail::CodeFunctions::Kinds;
+    // The rows of line tables, inlined calls, names and what else variables need, and what is known of
+    // functions.
+    constexpr auto Kinds = 3 + detail::CodeFunctions::Kinds;
     auto const fixed = fixedBytes();
     return fixed >= _options.memoryBudget ? 0 : (_options.memoryBudget - fixed) / Kinds;
 }
@@ -171,7 +180,7 @@ uint64_t DwarfSymbols::allowance() const noexcept
 uint64_t DwarfSymbols::keptBytes() const noexcept
 {
     auto const rows = _lines.has_value() && _lines->has_value() ? (*_lines)->rowBytes() : 0;
-    return fixedBytes() + rows + _calls.keptBytes() + _functions->decodedBytes();
+    return fixedBytes() + rows + _calls.keptBytes() + _variables->keptBytes() + _functions->decodedBytes();
 }
 
 std::vector<std::string> DwarfSymbols::files()
@@ -286,9 +295,13 @@ std::vector<std::expected<BreakpointPlaces, SymbolError>> DwarfSymbols::placesOf
             answers.emplace_back(std::unexpect,
                                  SymbolError { .code = SymbolErrorCode::NoCode, .detail = question.lost });
         else
-            answers.emplace_back(BreakpointPlaces { .position = { .path = file->path, .line = found->first },
-                                                    .places = found->second,
-                                                    .detail = question.lost });
+        {
+            auto result = BreakpointPlaces { .position = { .path = file->path, .line = found->first },
+                                             .detail = question.lost };
+            for (auto const& place: found->second)
+                result.places.push_back({ .location = place, .position = result.position });
+            answers.emplace_back(std::move(result));
+        }
     }
     return answers;
 }
@@ -498,6 +511,8 @@ std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOfFunction(std:
 
 std::vector<LogicalFrame> DwarfSymbols::stack(IStack& physical)
 {
+    // A source is asked for the stack each time the guest stops.
+    _variables->beginStop();
     return _functions->stack(physical, room());
 }
 
@@ -520,16 +535,42 @@ std::optional<StepPlan> DwarfSymbols::finishStep(debug::CodeLocation const& wher
 
 std::vector<Scope> DwarfSymbols::scopes(LogicalFrame const& frame)
 {
-    return detail::FunctionView::scopes(frame);
+    auto result = _variables->scopes(frame);
+    _variables->trim(allowance());
+    return result;
 }
 
-Children DwarfSymbols::variables(LogicalFrame const& /*frame*/,
-                                 Scope const& /*scope*/,
-                                 IGuest& /*guest*/,
-                                 uint64_t /*first*/,
-                                 uint32_t /*count*/)
+Children DwarfSymbols::variables(
+    LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count)
 {
-    return {};
+    auto const place = detail::placeOf(frame.token);
+    if (!place.has_value())
+        return {};
+    // What the unit of the function calls the file the frame stands in.
+    auto files = std::vector<uint64_t> {};
+    auto const index = lines();
+    auto const* const unit = _info.unitAt(place->function);
+    if (index.has_value() && unit != nullptr && frame.position.has_value())
+    {
+        auto const table = index->get().tableOf(*unit);
+        if (auto const file = index->get().files().find(frame.position->path); file.has_value())
+            for (auto const& use: file->uses)
+                if (use.table == table)
+                    files.push_back(use.number);
+    }
+    auto const offset = _map.codeSectionOffset() + place->pc;
+    auto const function = _map.functionAt(offset);
+    auto const isInPrologue =
+        function.has_value() && prologueAt({ .function = *function, .offset = offset }).has_value();
+    auto result = _variables->variables(frame,
+                                        std::move(files),
+                                        isInPrologue ? detail::FrameBase::NotSet : detail::FrameBase::Set,
+                                        scope,
+                                        guest,
+                                        first,
+                                        count);
+    _variables->trim(allowance());
+    return result;
 }
 
 } // namespace isoline::symbols

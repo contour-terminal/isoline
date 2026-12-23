@@ -18,7 +18,7 @@
 #include <isoline/dwarf/Ranges.hpp>
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/LineIndex.hpp>
-#include <isoline/symbols/detail/FunctionNames.hpp>
+#include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>
 
@@ -136,13 +136,9 @@ class CodeFunctions
   public:
     /// @param info The debug information, which must outlive this object.
     /// @param map The module's code, which must outlive this object.
-    /// @param unitBytes How large a unit may be to be read for names.
-    /// @param nameBytes How much memory what names functions may keep.
-    CodeFunctions(dwarf::DebugInfo const& info,
-                  debug::CodeMap const& map,
-                  uint64_t unitBytes,
-                  uint64_t nameBytes) noexcept:
-        _info { &info }, _map { &map }, _names { unitBytes, nameBytes }
+    /// @param names What names functions, which must outlive this object.
+    CodeFunctions(dwarf::DebugInfo const& info, debug::CodeMap const& map, Names& names) noexcept:
+        _info { &info }, _map { &map }, _names { &names }
     {
     }
 
@@ -157,17 +153,16 @@ class CodeFunctions
 
     /// What names functions.
     /// @return The names.
-    [[nodiscard]] FunctionNames& names() noexcept { return _names; }
+    [[nodiscard]] Names& names() noexcept { return *_names; }
 
-    /// How many kinds of decoded things it keeps, each of which may take Room::allowance: names, the
-    /// functions of units, and functions.
-    static constexpr auto Kinds = uint64_t { 3 };
+    /// How many kinds of decoded things it keeps, each of which may take Room::allowance: the functions of
+    /// units, and functions.
+    static constexpr auto Kinds = uint64_t { 2 };
 
     /// Lets go of decoded things until each kind takes no more than @p allowance.
     /// @param allowance The bytes.
     void trim(uint64_t allowance)
     {
-        _names.trim(allowance);
         _entries.trim(allowance);
         _functions.trim(allowance);
     }
@@ -183,7 +178,7 @@ class CodeFunctions
     /// @return The bytes, about.
     [[nodiscard]] uint64_t decodedBytes() const noexcept
     {
-        return _names.keptBytes() + _entries.keptBytes() + _functions.keptBytes();
+        return _entries.keptBytes() + _functions.keptBytes();
     }
 
   private:
@@ -229,7 +224,7 @@ class CodeFunctions
 
     dwarf::DebugInfo const* _info;
     debug::CodeMap const* _map;
-    FunctionNames _names;
+    Names* _names;                                ///< Never null.
     std::optional<std::vector<UnitRange>> _units; ///< Nothing before the first question.
     RecentlyUsed<UnitFunctions> _entries;         ///< By the place of the unit.
     RecentlyUsed<FunctionCode> _functions;        ///< By function.

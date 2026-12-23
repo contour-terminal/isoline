@@ -210,8 +210,8 @@ TEST_CASE("SymbolsOracle.placesOfEveryLine")
                 auto given = std::vector<uint32_t> {};
                 for (auto const& place: places->places)
                 {
-                    CHECK(map.functionAt(place.offset) == place.function);
-                    given.push_back(place.offset);
+                    CHECK(map.functionAt(place.location.offset) == place.location.function);
+                    given.push_back(place.location.offset);
                 }
                 // There may be more of them: where one is not passed on every way over the line. That they
                 // are enough is what PathCover_test.cpp asks.

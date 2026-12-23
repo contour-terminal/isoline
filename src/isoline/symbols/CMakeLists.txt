@@ -8,19 +8,42 @@ add_library(isoline::symbols ALIAS isoline_symbols)
 target_sources(isoline_symbols
     PRIVATE
         # The headers here are not installed: no public one includes them.
+        detail/Characters.cpp
+        detail/Characters.hpp
         detail/CodeFunctions.cpp
         detail/CodeFunctions.hpp
+        detail/DwarfValue.cpp
+        detail/DwarfValue.hpp
+        detail/Entries.cpp
+        detail/Entries.hpp
         detail/FunctionIndex.cpp
         detail/FunctionIndex.hpp
-        detail/FunctionNames.cpp
-        detail/FunctionNames.hpp
         detail/FunctionView.cpp
         detail/FunctionView.hpp
+        detail/Names.cpp
+        detail/Names.hpp
+        detail/Place.cpp
+        detail/Place.hpp
         detail/QualifiedName.cpp
         detail/QualifiedName.hpp
         detail/ReadMeter.hpp
+        detail/Scalar.cpp
+        detail/Scalar.hpp
         detail/Steps.cpp
         detail/Steps.hpp
+        detail/Type.cpp
+        detail/Type.hpp
+        detail/TypedValue.hpp
+        detail/UnitIndex.cpp
+        detail/UnitIndex.hpp
+        detail/ValueWriter.cpp
+        detail/ValueWriter.hpp
+        detail/Variables.cpp
+        detail/Variables.hpp
+        detail/VariableSource.cpp
+        detail/VariableSource.hpp
+        detail/Wide.cpp
+        detail/Wide.hpp
         DwarfSymbols.cpp
         FunctionTables.cpp
         InlinedCalls.cpp

@@ -18,6 +18,7 @@
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/CodeFunctions.hpp>
 #include <isoline/symbols/detail/FunctionIndex.hpp>
+#include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 
@@ -29,22 +30,8 @@ struct FunctionLimits
 {
     uint64_t readBudget = 0;  ///< The bytes of the sections one question may read.
     uint64_t nameBudget = 0;  ///< The bytes that reading all names, once, may take of them.
-    uint64_t nameBytes = 0;   ///< The memory that what names functions may keep.
     uint64_t answerBytes = 0; ///< The memory one stack may take, about.
 };
-
-/// Where a frame's variables are described, which is what its FrameToken says.
-struct FrameEntries
-{
-    uint64_t scope = 0;    ///< The place of the entry of the function, or of the inlined copy.
-    uint64_t function = 0; ///< The place of the entry of the function whose code it is.
-    uint32_t pc = 0;       ///< The instruction the frame stands at, as DWARF counts.
-};
-
-/// Reads a frame's token.
-/// @param token The token, as stack() gave it.
-/// @return What it says; nothing for a frame without an entry.
-[[nodiscard]] std::optional<FrameEntries> entriesOf(FrameToken const& token) noexcept;
 
 /// The part of DwarfSymbols that knows functions: their names, the logical stack, and steps.
 ///
@@ -54,8 +41,12 @@ class FunctionView
   public:
     /// @param info The debug information, which must outlive this object.
     /// @param map The module's code, which must outlive this object.
+    /// @param names What names functions, which must outlive this object.
     /// @param limits What it may use.
-    FunctionView(dwarf::DebugInfo const& info, debug::CodeMap const& map, FunctionLimits const& limits);
+    FunctionView(dwarf::DebugInfo const& info,
+                 debug::CodeMap const& map,
+                 Names& names,
+                 FunctionLimits const& limits);
 
     /// Reads the names of all functions, once, for placesOfFunction().
     /// @param allowance How much memory they may take, in bytes.
@@ -83,9 +74,6 @@ class FunctionView
                                                      debug::ResumeKind kind,
                                                      Room const& room);
 
-    /// ISymbolSource::scopes().
-    [[nodiscard]] static std::vector<Scope> scopes(LogicalFrame const& frame);
-
     /// Lets go of decoded things until each kind (CodeFunctions::Kinds) takes no more than @p allowance.
     /// @param allowance The bytes.
     void trim(uint64_t allowance) { _functions.trim(allowance); }
@@ -111,7 +99,7 @@ class FunctionView
                                                      ReadMeter const& meter);
 
     /// Whether a person who asked for a name means a function.
-    [[nodiscard]] bool isMeant(QualifiedName const& wanted, dwarf::Entry const& function);
+    [[nodiscard]] bool isMeant(std::string_view typed, dwarf::Entry const& function);
 
     dwarf::DebugInfo const* _info;
     debug::CodeMap const* _map;

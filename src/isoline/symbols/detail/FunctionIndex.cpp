@@ -19,9 +19,10 @@
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unit.hpp>
-#include <isoline/symbols/detail/FunctionNames.hpp>
+#include <isoline/symbols/detail/Entries.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
+#include <isoline/symbols/detail/UnitIndex.hpp>
 
 namespace isoline::symbols::detail
 {

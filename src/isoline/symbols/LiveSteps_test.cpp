@@ -183,10 +183,10 @@ struct Start
             : (*symbols)->placesOfFunction(start.function);
     REQUIRE(places.has_value());
 
-    auto walker = std::make_unique<Walker>(**symbols, places->position, std::move(steps));
+    auto walker = std::make_unique<Walker>(**symbols, places->places.front().position, std::move(steps));
     auto debugger = debug::Debugger { *walker };
     // The first place alone: what stops the guest after it are the steps.
-    REQUIRE(debugger.setBreakpoint(*module, places->places.front()).has_value());
+    REQUIRE(debugger.setBreakpoint(*module, places->places.front().location).has_value());
     auto allocator = api::HeapMemoryAllocator {};
     auto store =
         api::Store { engine, allocator, api::StoreOptions { .limits = std::nullopt, .debugger = &debugger } };

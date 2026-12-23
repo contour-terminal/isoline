@@ -13,12 +13,13 @@ namespace isoline::symbols::detail
 
 /// Keeps the values that were asked for last, so that what is decoded once need not be decoded again at once:
 /// a few of them, and no more bytes than it is allowed.
-template <typename T>
+/// @tparam Most The most values it keeps.
+template <typename T, std::size_t Most = 16>
 class RecentlyUsed
 {
   public:
     /// The most values it keeps.
-    static constexpr auto Capacity = std::size_t { 16 };
+    static constexpr auto Capacity = Most;
 
     /// Looks a value up, which then counts as used last.
     /// @param key What it was kept under.

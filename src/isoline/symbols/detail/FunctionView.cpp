@@ -34,11 +34,12 @@
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/CodeFunctions.hpp>
 #include <isoline/symbols/detail/FunctionIndex.hpp>
-#include <isoline/symbols/detail/FunctionNames.hpp>
+#include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>
 #include <isoline/symbols/detail/Steps.hpp>
+#include <isoline/symbols/detail/VariableSource.hpp>
 
 namespace isoline::symbols::detail
 {
@@ -48,28 +49,9 @@ namespace
 
     using dwarf::Tag;
 
-    /// The groups of variables of every frame, in the order to show them.
-    struct ScopeRow
-    {
-        std::string_view name;
-        ScopeKind kind;
-    };
-
-    constexpr auto Scopes = std::to_array<ScopeRow>({
-        { .name = "Arguments", .kind = ScopeKind::Arguments },
-        { .name = "Locals", .kind = ScopeKind::Locals },
-        { .name = "Statics", .kind = ScopeKind::Statics },
-    });
-
     /// What BreakpointPlaces::detail says where a person gave a function with its parameters.
     constexpr auto ParametersIgnored =
         std::string_view { "the parameters were not looked at: these are all functions of the name" };
-
-    [[nodiscard]] FrameToken tokenOf(FrameEntries const& entries) noexcept
-    {
-        // Places in a section take 32 bits.
-        return { .first = (entries.function << 32U) | entries.scope, .second = entries.pc };
-    }
 
     /// The line of a row; line 0 for none.
     [[nodiscard]] FileLine lineOf(SourceRow const* row) noexcept
@@ -179,15 +161,6 @@ namespace
 
 } // namespace
 
-std::optional<FrameEntries> entriesOf(FrameToken const& token) noexcept
-{
-    if (token.first == 0)
-        return std::nullopt;
-    return FrameEntries { .scope = token.first & std::numeric_limits<uint32_t>::max(),
-                          .function = token.first >> 32U,
-                          .pc = static_cast<uint32_t>(token.second) };
-}
-
 /// The paths of files by their numbers, for as long as a question takes: the header of a line table is read
 /// once for all of its files, and no more once the question's meter is spent.
 class FunctionView::PathsOfFiles
@@ -269,11 +242,9 @@ class FunctionView::PathsOfFiles
 
 FunctionView::FunctionView(dwarf::DebugInfo const& info,
                            debug::CodeMap const& map,
+                           Names& names,
                            FunctionLimits const& limits):
-    _info { &info },
-    _map { &map },
-    _limits { limits },
-    _functions { info, map, limits.readBudget, limits.nameBytes }
+    _info { &info }, _map { &map }, _limits { limits }, _functions { info, map, names }
 {
 }
 
@@ -283,12 +254,26 @@ void FunctionView::readNames(uint64_t allowance)
         _index = FunctionIndex::of(*_info, ReadMeter { _info->counters(), _limits.nameBudget }, allowance);
 }
 
-bool FunctionView::isMeant(QualifiedName const& wanted, dwarf::Entry const& function)
+bool FunctionView::isMeant(std::string_view typed, dwarf::Entry const& function)
 {
+    auto& names = _functions.names();
+    auto const index = names.indexOf(function.unit());
+    // What a person copied may have the compiler's way of writing arguments, `std::__2::vector<3UL>`.
+    auto const wanted = std::array {
+        QualifiedName { typed },
+        QualifiedName { plainName(
+            typed, index != nullptr ? index->inlineNamespaces() : std::span<std::string const> {}) },
+    };
     return std::ranges::any_of(
-        std::array { InlineNamespaces::LeftOut, InlineNamespaces::Written },
-        [&](InlineNamespaces inlineOnes) {
-            return wanted.fits(QualifiedName { _functions.names().functionName(function, inlineOnes) });
+        std::array {
+            std::pair { DefaultArguments::Hidden, InlineNamespaces::LeftOut },
+            std::pair { DefaultArguments::Hidden, InlineNamespaces::Written },
+            std::pair { DefaultArguments::Shown, InlineNamespaces::LeftOut },
+        },
+        [&](auto const& how) {
+            auto const name = QualifiedName { names.functionName(function, how.first, how.second) };
+            return std::ranges::any_of(wanted,
+                                       [&name](QualifiedName const& each) { return each.fits(name); });
         });
 }
 
@@ -298,7 +283,7 @@ std::expected<BreakpointPlaces, SymbolError> FunctionView::placesOfFunction(std:
     auto const wanted = QualifiedName { name };
     auto const meter = ReadMeter { _info->counters(), _limits.readBudget };
     auto failure = _index->firstFailure();
-    auto stops = std::set<std::pair<uint32_t, uint32_t>> {};
+    auto stops = std::map<std::pair<uint32_t, uint32_t>, SourcePosition> {};
     auto positions = std::set<std::pair<std::string, uint32_t>> {};
     auto paths = PathsOfFiles { room, meter };
     for (auto const place: _index->candidates(wanted))
@@ -315,7 +300,7 @@ std::expected<BreakpointPlaces, SymbolError> FunctionView::placesOfFunction(std:
             continue;
         // Most entries of a name in a header are those of dropped code, which costs less to see.
         auto const ranges = codeOf(*entry, *_map);
-        if (!ranges.has_value() || ranges->empty() || !isMeant(wanted, *entry))
+        if (!ranges.has_value() || ranges->empty() || !isMeant(name, *entry))
             continue;
         auto const function = _map->functionAt(ranges->front().begin).value();
         auto const code = _functions.find(function, room, meter);
@@ -334,12 +319,13 @@ std::expected<BreakpointPlaces, SymbolError> FunctionView::placesOfFunction(std:
                 stop = stopIn(*code, frame, *_map);
             }
         }
-        if (!stop.has_value() || !stops.emplace(function, *stop).second)
+        if (!stop.has_value() || stops.contains({ function, *stop }))
             continue;
         // Another call may be inlined right there: the line is that of the function asked for.
         auto const position =
             paths.of(*code, lineSeenFrom(*code, frame, *stop), 0).value_or(SourcePosition {});
         positions.emplace(position.path, position.line);
+        stops.emplace(std::pair { function, *stop }, position);
     }
     auto detail =
         failure.transform([](dwarf::Error const& each) { return dwarf::describe(each); }).value_or("");
@@ -353,8 +339,9 @@ std::expected<BreakpointPlaces, SymbolError> FunctionView::placesOfFunction(std:
     if (positions.begin()->first == positions.rbegin()->first)
         result.position = { .path = positions.begin()->first,
                             .line = positions.size() == 1 ? positions.begin()->second : 0 };
-    for (auto const& [function, offset]: stops)
-        result.places.push_back({ .function = function, .offset = offset });
+    for (auto const& [place, position]: stops)
+        result.places.push_back(
+            { .location = { .function = place.first, .offset = place.second }, .position = position });
     return result;
 }
 
@@ -379,19 +366,22 @@ std::vector<LogicalFrame> FunctionView::framesAt(FunctionCode const& code,
             begun = FrameEntry::Inside;
         frames.push_back(LogicalFrame {
             // A name with what it is in may cost a walk over the unit that declares it.
-            .function =
-                meter.left() > 0 ? _functions.names().functionName(entry) : FunctionNames::shortName(entry),
+            .function = meter.left() > 0 ? _functions.names().functionName(entry) : Names::shortName(entry),
             .position = std::move(position),
             .inlineDepth = copy.depth,
             .ranges = copy.ranges,
             .entry = begun,
-            .token = tokenOf({ .scope = copy.entry, .function = code.entry.value().offset(), .pc = pc }),
+            .token = tokenOf({ .scope = copy.entry,
+                               .function = static_cast<uint32_t>(code.entry.value().offset()),
+                               .pc = pc }),
         });
         position = paths.of(code, copy.call, copy.callColumn);
         number = copy.parent;
     }
     auto const token = code.entry.transform([pc](dwarf::Entry const& entry) {
-        return tokenOf({ .scope = entry.offset(), .function = entry.offset(), .pc = pc });
+        return tokenOf({ .scope = static_cast<uint32_t>(entry.offset()),
+                         .function = static_cast<uint32_t>(entry.offset()),
+                         .pc = pc });
     });
     frames.push_back(LogicalFrame {
         .function = code.name,
@@ -465,8 +455,8 @@ StepPlan FunctionView::stepPlan(LogicalFrame const& frame,
     if (code == nullptr)
         return { .kind = kind };
 
-    auto const entries = entriesOf(frame.token);
-    auto const scope = entries.has_value() ? std::optional { entries->scope } : std::nullopt;
+    auto const entries = placeOf(frame.token);
+    auto const scope = entries.has_value() ? std::optional<uint64_t> { entries->scope } : std::nullopt;
     auto const innermost = code->copyAt(where.offset);
     auto copy = innermost;
     while (copy != FunctionCode::Itself && code->copies[copy].entry != scope)
@@ -539,17 +529,6 @@ std::optional<StepPlan> FunctionView::finishStep(debug::CodeLocation const& wher
     return StepPlan { .kind = debug::ResumeKind::StepOver,
                       .within =
                           codeOfStep(*code, copy, StepWay::Over, [](FileLine const&) { return false; }) };
-}
-
-std::vector<Scope> FunctionView::scopes(LogicalFrame const& frame)
-{
-    auto scopes = std::vector<Scope> {};
-    if (entriesOf(frame.token).has_value())
-        for (auto const& row: Scopes)
-            scopes.push_back(Scope { .name = std::string { row.name },
-                                     .kind = row.kind,
-                                     .token = { .first = std::to_underlying(row.kind) } });
-    return scopes;
 }
 
 } // namespace isoline::symbols::detail
