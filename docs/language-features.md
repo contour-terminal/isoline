@@ -87,7 +87,7 @@ feature added as one row, and which probes run with which flags.
 
 ## What a native path changes
 
-- **Contracts native:** `isoline_core`, `isoline_text`, `isoline_component` and `isoline_component_text`, the
+- **Contracts native:** `isoline_core`, `isoline_text`, `isoline_json`, `isoline_component` and `isoline_component_text`, the
   libraries whose checks are spelled through the seam, compile as C++26 with the contracts row's flags, then
   the pinned semantic's flag as the last PRIVATE option `isoline_apply_language_features()` adds, and links
   `stdc++exp` PRIVATE. A static library's PRIVATE link items reach consumers as `$<LINK_ONLY:…>`. Its
@@ -530,7 +530,7 @@ runtime picks a row at startup ([compiler.md](compiler.md#bulk-memory)).
 ## The installed headers stay C++23
 
 `isoline_apply_language_features()` records every target it is given, on either path, in the global
-property `ISOLINE_LANGUAGE_FEATURE_TARGETS`. Today those are `isoline_core`, `isoline_text` and the C API's two
+property `ISOLINE_LANGUAGE_FEATURE_TARGETS`. Today those are `isoline_core`, `isoline_text`, `isoline_json` and the C API's two
 libraries (whose C headers the check, which reads `.hpp` files, leaves to `tests/c/`); another library is one
 call.
 After all of them are defined, the top-level `CMakeLists.txt` adds one check over all of them,
@@ -690,7 +690,7 @@ error: static assertion failed: EnumTables.def: component::binary::DefinitionSec
 ### Discovery
 
 Each check compiles one generated umbrella header, which includes every `.hpp` of the header sets of its
-scope's libraries (`isoline_core`, `isoline_text` and `isoline_cli` for the core one, `isoline_component` and
+scope's libraries (`isoline_core`, `isoline_text`, `isoline_json` and `isoline_cli` for the core one, `isoline_component` and
 `isoline_component_text` for the component model's, `isoline_wasi` and `isoline_wasi_http` for the WASI host's,
 and the four `isoline_wit*` libraries for the WIT tools'; an X-macro `.def` is left out), and every other `.hpp`
 under their sources: the private headers, but not `testing/`, `meta/reflection/`, or, for the core one,
@@ -716,7 +716,7 @@ headers it asserts, from its scope's root down (`isoline`, `isoline::component`,
 
 `DiscoveredNamespaces` is `isoline` and `isoline::api`, `binary`, `c`, `cli`, `compiler` (with its
 `intermediate`, `machine`, `optimization`, `registerallocation`, `translation` and `x86_64`, and that one's
-`emitters` and `requirements`), `config`, `execution`, `garbagecollection`, `interpreter`, `runtime`, `text` and `validate`.
+`emitters` and `requirements`), `config`, `execution`, `garbagecollection`, `interpreter`, `json`, `runtime`, `text` and `validate`.
 
 Each discovery check builds its message once, as a static string (`std::define_static_string`), which the
 assertion prints as it is. A message built as a `std::string` inside the `static_assert` took GCC 16 past
