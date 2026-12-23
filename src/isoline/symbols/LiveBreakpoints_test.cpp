@@ -9,6 +9,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <span>
@@ -278,27 +279,119 @@ struct LoopCall
     bool takesTable = true;         ///< Whether the function has that argument.
 };
 
-/// How often a line runs in a call, where that is known from the source: an entry is not always a run.
-struct KnownRuns
+/// How often the breakpoint of a line stops, where that is not how often RecordedLines counts that the line
+/// is entered. All such lines are here; every other line stops exactly as often as it is entered.
+struct KnownStops
 {
-    std::string_view marker;             ///< What marks the line in loops.c.
-    int (*runsFor)(int count) = nullptr; ///< By the first argument of the call.
-    /// Whether that holds for optimised code too.
-    enum class Levels : uint8_t
-    {
-        Unoptimised,
-        All,
-    } levels = Levels::Unoptimised;
+    std::string_view levels;              ///< The guests, by the middle of their names: `o2 os`.
+    std::string_view source;              ///< The file.
+    std::string_view call;                ///< What was called: an export of loops.c, or `run`.
+    std::string_view marker;              ///< What stands in the line.
+    int (*stopsFor)(int count) = nullptr; ///< By the first argument of the call, 0 for run().
 };
 
-constexpr auto KnownLines = std::to_array<KnownRuns>({
-    { .marker = "// stop: put",
-      .runsFor = [](int count) { return 3 + (2 * count) + 2; },
-      .levels = KnownRuns::Levels::All },
-    { .marker = "// runs: ternary", .runsFor = [](int) { return 1; } },
-    { .marker = "// runs: chain", .runsFor = [](int) { return 1; } },
-    { .marker = "// runs: turning", .runsFor = [](int count) { return std::max(count, 1); } },
+/// How often `values[other] > 12` of `leaving` is asked: in three turns for each value up to the first beyond
+/// 12 that 3 does not divide.
+[[nodiscard]] constexpr int askedInLeaving(int count)
+{
+    auto const last = std::min(count, 13);
+    return 3 * (last - (last / 3));
+}
+
+constexpr auto KnownLines = std::to_array<KnownStops>({
+    // The places are as many as the line's runs, by the source: the copies of `put` have no statement of it.
+    { "o0 o2 o3 os", "loops.c", "copied", "// stop: put", [](int count) { return 3 + (2 * count) + 2; } },
+    { "o2 o3 os", "loops.c", "run", "// stop: put", [](int) { return 9; } },
+    // So they are here. The line is entered more than once in a run: a part of its statement has a line of
+    // its
+    // own, or code of another line lies in its middle.
+    { "o0", "loops.c", "parted", "// runs: ternary", [](int) { return 1; } },
+    { "o0", "loops.c", "parted", "// runs: chain", [](int) { return 1; } },
+    { "o0", "loops.c", "parted", "// runs: turning", [](int count) { return std::max(count, 1); } },
+    { "o0", "loops.c", "run", "// runs: ternary", [](int) { return 1; } },
+    { "o0", "loops.c", "run", "// runs: turning", [](int) { return 2; } },
+    { "o2", "blocks.cpp", "run", "// runs: first", [](int) { return 1; } },
+    { "o2", "computed.c", "run", "// stop: large-quotient", [](int) { return 1; } },
+    { "o2", "computed.c", "run", "// stop: small-quotient", [](int) { return 1; } },
+    { "o2", "inlined.cpp", "run", "// stop: innermost", [](int) { return 6; } },
+    { "o2", "inlined.cpp", "run", "T const result = value *", [](int) { return 2; } },
+    { "o2", "inlined.cpp", "run", "Pair pair {", [](int) { return 1; } },
+    // The line of a class is that of the constructors the compiler made: behind the members they come back to
+    // it only to return.
+    { "o0", "shapes.cpp", "run", "struct Animal", [](int) { return 1; } },
+    { "o0", "shapes.cpp", "run", "struct Swimmer:", [](int) { return 2; } },
+    { "o0", "shapes.cpp", "run", "struct Walker:", [](int) { return 2; } },
+    // One stop too few in each turn of the outer loop: the last look at the condition is at `hole > 0` alone,
+    // which the optimiser put at the end of the loop, in another column than the place.
+    { "o2 o3 os", "loops.c", "sorted", "while (hole > 0", [](int count) { return count * (count - 1) / 2; } },
+    { "o2 o3 os", "loops.c", "run", "while (hole > 0", [](int) { return 36; } },
+    // Too many: the optimiser loads the value of the line ahead, before the lines above it, in some of its
+    // copies, and that is a place too.
+    { "o2 o3",
+      "loops.c",
+      "leaving",
+      "if (values[other] > 12)",
+      [](int count) { return askedInLeaving(count) + (count < 13 ? 1 : 0); } },
+    { "os",
+      "loops.c",
+      "leaving",
+      "if (values[other] > 12)",
+      [](int count) { return askedInLeaving(count) + (count > 0 && count < 13 ? 6 : 3); } },
+    // The head of a loop whose parts have one column: it stops where the loop begins, and at every turn, of
+    // which the unrolled loop makes one of four.
+    { "o2 o3",
+      "loops.c",
+      "copied",
+      "// runs: copies",
+      [](int count) { return 1 + (count / 4) + (count % 4); } },
+    { "os", "loops.c", "copied", "// runs: copies", [](int count) { return 1 + count; } },
+    { "o2 o3 os", "loops.c", "run", "// runs: copies", [](int) { return 3; } },
 });
+
+/// The row of KnownLines for a line.
+/// @param guest The guest.
+/// @param source The file.
+/// @param call What was called.
+/// @param text The text of the line.
+/// @return The row's number; nothing for a line that is not there.
+[[nodiscard]] std::optional<std::size_t> knownLine(std::string_view guest,
+                                                   std::string_view source,
+                                                   std::string_view call,
+                                                   std::string_view text)
+{
+    auto const level = guest.substr(guest.find('-') + 1, 2);
+    auto const found = std::ranges::find_if(KnownLines, [&](KnownStops const& each) {
+        return each.levels.contains(level) && each.source == source && each.call == call
+               && text.contains(each.marker);
+    });
+    return found == KnownLines.end() ? std::nullopt
+                                     : std::optional { static_cast<std::size_t>(found - KnownLines.begin()) };
+}
+
+/// What calls a row of KnownLines is for.
+enum class Asked : uint8_t
+{
+    Run,     ///< `run`.
+    Exports, ///< Any other.
+};
+
+/// The markers of the rows for @p guest that no line needed: they are to go.
+[[nodiscard]] std::vector<std::string_view> unusedLines(std::string_view guest,
+                                                        Asked asked,
+                                                        std::set<std::size_t> const& used)
+{
+    auto unused = std::vector<std::string_view> {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, KnownLines.size()))
+    {
+        auto const& each = KnownLines.at(index);
+        auto const isAsked = (each.call == "run") == (asked == Asked::Run)
+                             && guest.starts_with(each.source.substr(0, each.source.find('.')))
+                             && knownLine(guest, each.source, each.call, each.marker) == index;
+        if (isAsked && !used.contains(index))
+            unused.push_back(each.marker);
+    }
+    return unused;
+}
 
 /// Calls that come through every loop, its remainders too.
 [[nodiscard]] std::vector<LoopCall> loopCalls()
@@ -329,6 +422,19 @@ constexpr auto KnownLines = std::to_array<KnownRuns>({
     return lines;
 }
 
+/// Checks a line that KnownLines does not have: it stops as often as it is entered.
+void checkStops(std::string_view guest, std::string_view text, int entries, int stops)
+{
+    // Without optimisation the head of a `for` is told apart from its parts, and stops where the loop begins.
+    if (guest.contains("-o0-") && text.contains("for ("))
+    {
+        CHECK(stops >= 1);
+        CHECK(stops <= entries);
+    }
+    else
+        CHECK(stops == entries);
+}
+
 constexpr auto LoopsPath = std::string_view { "/guest/loops.c" };
 
 } // namespace
@@ -344,6 +450,7 @@ TEST_CASE("LiveBreakpoints.stopAsOftenAsALineRuns")
     auto const recorded = RecordedLines { guest, debug::CodeMap::of(running.module()).value() };
     auto const source = sourceLines("loops.c");
     auto const byLine = placesByLine(running.symbols(), std::string { LoopsPath });
+    auto used = std::set<std::size_t> {};
 
     for (auto const& call: loopCalls())
     {
@@ -360,21 +467,16 @@ TEST_CASE("LiveBreakpoints.stopAsOftenAsALineRuns")
             auto const& text = source[line.second - 1];
             auto const entries = counted.marked + counted.bare;
             CAPTURE(line.second, text, counted.marked, counted.bare, stops);
-            if (entries > 0)
-                CHECK(stops >= 1);
-            auto const isOptimised = guest != "loops-o0-v4";
-            auto const known = std::ranges::find_if(
-                KnownLines, [&](KnownRuns const& each) { return text.contains(each.marker); });
-            if (known != KnownLines.end())
+            if (auto const known = knownLine(guest, "loops.c", call.name, text))
             {
-                if (!isOptimised || known->levels == KnownRuns::Levels::All)
-                    CHECK(stops == known->runsFor(call.arguments.front()));
+                used.insert(*known);
+                CHECK(stops == KnownLines.at(*known).stopsFor(call.arguments.front()));
             }
-            // The head of a `for` has one place where its parts are told apart.
-            else if (!isOptimised && !text.contains("for ("))
-                CHECK(stops == entries);
+            else
+                checkStops(guest, text, entries, stops);
         }
     }
+    CHECK(unusedLines(guest, Asked::Exports, used).empty());
 }
 
 TEST_CASE("LiveBreakpoints.onEveryLineOfEveryGuest")
@@ -397,7 +499,7 @@ TEST_CASE("LiveBreakpoints.onEveryLineOfEveryGuest")
             for (auto const& path: running.symbols().files())
                 if (path.starts_with("/guest/"))
                     byLine.merge(placesByLine(running.symbols(), path));
-            auto const isOptimised = !guest.contains("-o0-");
+            auto used = std::set<std::size_t> {};
             for (auto const& [line, counted]: recorded.entries(steps))
             {
                 if (!line.first.starts_with("/guest/"))
@@ -406,21 +508,15 @@ TEST_CASE("LiveBreakpoints.onEveryLineOfEveryGuest")
                 auto const stops = stopsAt(byLine, line, steps);
                 auto const entries = counted.marked + counted.bare;
                 CAPTURE(line, text, counted.marked, counted.bare, stops);
-                if (entries > 0)
-                    CHECK(stops >= 1);
-                // blocks.cpp has functions that are always inlined: a line that calls one is come back to
-                // from its lines, and a breakpoint stops once all the same.
-                // The line of a class is that of the constructors the compiler made: behind the members they
-                // come back to it only to return. The lines with known runs are held to them above.
-                auto const isKnown = std::ranges::any_of(
-                    KnownLines, [&text](KnownRuns const& each) { return text.contains(each.marker); });
-                if (isKnown)
-                    continue;
-                if (guest.starts_with("blocks") || text.starts_with("struct "))
-                    CHECK(stops <= entries);
-                else if (!isOptimised && !text.contains("for ("))
-                    CHECK(stops == entries);
+                if (auto const known = knownLine(guest, line.first.substr(7), "run", text))
+                {
+                    used.insert(*known);
+                    CHECK(stops == KnownLines.at(*known).stopsFor(0));
+                }
+                else
+                    checkStops(guest, text, entries, stops);
             }
+            CHECK(unusedLines(guest, Asked::Run, used).empty());
         }
 }
 

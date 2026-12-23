@@ -12,7 +12,7 @@ int volatile sink = 0;
 
 [[gnu::always_inline]] inline int first(int value)
 {
-    sink = value;
+    sink = value; // runs: first
     return value + 1;
 }
 
