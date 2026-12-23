@@ -158,6 +158,53 @@ class FullTarget final: public ITarget
     });
 }
 
+/// Checks one piece of a location, of which LLVM writes the operators as @p text, against FullTarget.
+void checkPlace(Piece const& piece, std::string_view text)
+{
+    INFO(text);
+    constexpr auto Value = std::string_view { ", DW_OP_stack_value" };
+    constexpr auto Wasm = std::string_view { "DW_OP_WASM_location 0x" };
+    if (text.empty())
+        CHECK(std::holds_alternative<Unavailable>(piece.where));
+    else if (!text.ends_with(Value))
+        CHECK(std::holds_alternative<InMemory>(piece.where));
+    else if (text.starts_with(Wasm) && text.find(',') == text.size() - Value.size())
+    {
+        auto const* const found = std::get_if<InWasm>(&piece.where);
+        REQUIRE(found != nullptr);
+        // The kinds 0 to 2, and 3 for a global whose index was relocated.
+        auto const space = std::array { 0, 1, 2, 1 }.at(static_cast<std::size_t>(text[Wasm.size()] - '0'));
+        CHECK(text.substr(0, text.find(',')).substr(Wasm.size() + 1) == std::format(" {:#x}", found->index));
+        CHECK(static_cast<int>(found->space) == space);
+    }
+    else
+        CHECK(std::holds_alternative<Constant>(piece.where));
+}
+
+/// Checks each piece of @p location, of which LLVM writes the expression as @p text.
+void checkPlaces(Location const& location, std::string_view text)
+{
+    constexpr auto End = std::string_view { "DW_OP_piece " };
+    if (!text.contains(End))
+    {
+        REQUIRE(location.pieces.size() == 1);
+        CHECK(location.pieces.front().bitSize == 0);
+        checkPlace(location.pieces.front(), text);
+        return;
+    }
+    for (auto const& piece: location.pieces)
+    {
+        auto const end = text.find(End);
+        REQUIRE(end != std::string_view::npos);
+        checkPlace(piece, text.substr(0, end == 0 ? 0 : end - std::string_view { ", " }.size()));
+        auto const next = text.find(", ", end);
+        auto const size = text.substr(end + End.size(), next - end - End.size());
+        CHECK(size == std::format("{:#x}", piece.bitSize / 8));
+        text = next == std::string_view::npos ? std::string_view {} : text.substr(next + 2);
+    }
+    CHECK(text.empty());
+}
+
 /// Compares the expression that holds at @p pc with the one of a record, as bytes and as text, and evaluates
 /// it.
 void checkExpression(Attribute const& location,
@@ -182,7 +229,11 @@ void checkExpression(Attribute const& location,
     if (bytes == "03ffffffff")
         CHECK(found == Location { { Piece { .where = Unavailable { ErrorCode::BadOffset } } } });
     else
+    {
         CHECK(isUnderstood(found));
+        if (text.has_value())
+            checkPlaces(found, *text);
+    }
 }
 
 /// How many expressions were compared.
