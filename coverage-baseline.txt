@@ -2383,6 +2383,8 @@ src/isoline/symbols/detail/DwarfValue.hpp                 100.00 -
 src/isoline/symbols/detail/Entries.cpp                    97.46 78.33
 src/isoline/symbols/detail/FunctionIndex.cpp              98.72 90.00
 src/isoline/symbols/detail/FunctionIndex.hpp              100.00 -
+src/isoline/symbols/detail/FunctionSearch.cpp             100.00 97.61
+src/isoline/symbols/detail/FunctionSearch.hpp             100.00 -
 src/isoline/symbols/detail/FunctionView.cpp               98.32 89.16
 src/isoline/symbols/detail/FunctionView.hpp               100.00 100.00
 src/isoline/symbols/detail/Names.cpp                      98.48 88.18

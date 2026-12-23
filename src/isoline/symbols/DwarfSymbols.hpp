@@ -62,9 +62,8 @@ struct SymbolOptions
 ///
 /// Opening it reads the headers of the units alone. The first question about a file reads which files the
 /// line tables name. A question about a line reads the rows of the tables that name its file, and entries of
-/// a unit only where a function has more rows of the line than the one that begins it. A stack and a step
-/// read the units of the functions they are in, and the first question for a function's name reads all
-/// entries.
+/// a function only where it has more rows of the line than the one that begins it. A stack and a step read
+/// the units of the functions they are in, and the first question for a function's name reads all entries.
 ///
 /// Functions whose rows do not fit their body have no lines, as LineIndex says.
 ///
@@ -147,10 +146,13 @@ class DwarfSymbols final: public ISymbolSource
         uint64_t entryBytes; ///< How many bytes may be decoded for entries.
         uint64_t steps;      ///< How many instructions may be looked at.
         std::string lost;    ///< What could not be read first: BreakpointPlaces::detail.
-        /// The table callsOf() was asked about last, and its answer: it may be too large to be kept for the
-        /// next question.
+        /// The table whose unit callsOf() read whole last, and its calls: they may be too large to be kept
+        /// for the next question.
         std::optional<uint32_t> callsTable {};
         std::shared_ptr<InlinedCalls const> calls {};
+        /// The table in whose unit functions were searched for last, and how many.
+        std::optional<uint32_t> searchedTable {};
+        uint64_t searches = 0;
 
         /// A question that may do @p budget of each.
         Question(uint64_t budget, std::string lostBefore):
@@ -196,24 +198,31 @@ class DwarfSymbols final: public ISymbolSource
     /// The code in a function where lines begin, with its copies told apart only if a line would have none
     /// otherwise.
     /// @param table The function's line table.
+    /// @param function The function.
     /// @param code The code of the lines.
     /// @return The code that counts: copiesIn().
     [[nodiscard]] std::vector<CopyCode> beginningsIn(LineIndex const& lines,
                                                      uint32_t table,
+                                                     FunctionLines const& function,
                                                      std::span<LineCode const> code,
                                                      Question& question);
 
-    /// The inlined calls of the unit that has a line table.
-    /// @param table The table.
-    /// @return The calls; null if they cannot be told, which @p question notes.
+    /// The inlined calls in a function. Its own entries are read, if they can be found, and not those of its
+    /// unit; but once several functions of a unit were asked for, reading it whole is cheaper.
+    /// @param table The line table of the function's rows.
+    /// @param function The function.
+    /// @return The calls, good for its code; null if they cannot be told, which @p question notes.
     [[nodiscard]] std::shared_ptr<InlinedCalls const> callsOf(LineIndex const& lines,
                                                               uint32_t table,
+                                                              FunctionLines const& function,
                                                               Question& question);
 
-    /// What callsOf() answers, from what is kept or from the entries.
-    [[nodiscard]] std::shared_ptr<InlinedCalls const> readCalls(LineIndex const& lines,
-                                                                uint32_t table,
-                                                                Question& question);
+    /// The inlined calls in the function alone.
+    /// @return The calls; nothing if its entry is not found, or not to be searched for.
+    [[nodiscard]] std::optional<dwarf::Expected<InlinedCalls>> searchCalls(dwarf::Unit const& unit,
+                                                                           uint32_t table,
+                                                                           FunctionLines const& function,
+                                                                           Question& question);
 
     /// Reads the ranges of the units, once.
     void readUnits();

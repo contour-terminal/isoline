@@ -68,9 +68,19 @@ dwarf::Expected<InlinedCalls> InlinedCalls::of(dwarf::DebugInfo const& info,
                                                debug::CodeMap const& map,
                                                uint64_t readBudget)
 {
+    return unit.root().and_then(
+        [&](dwarf::Entry const& root) { return InlinedCalls::of(info, root, map, readBudget); });
+}
+
+dwarf::Expected<InlinedCalls> InlinedCalls::of(dwarf::DebugInfo const& info,
+                                               dwarf::Entry const& function,
+                                               debug::CodeMap const& map,
+                                               uint64_t readBudget)
+{
     auto const before = bytesRead(info);
+    auto const& unit = function.unit();
     auto calls = std::vector<CallRange> {};
-    auto entry = unit.root().transform([](dwarf::Entry const& root) { return std::optional { root }; });
+    auto entry = dwarf::Expected<std::optional<dwarf::Entry>> { function };
     while (entry.has_value() && entry->has_value())
     {
         auto const& call = **entry;
