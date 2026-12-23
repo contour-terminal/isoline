@@ -121,7 +121,7 @@ struct Row
     if (mark == sequence.end())
         mark = sequence.begin() + (sequence.size() > 2 ? 1 : 0);
     auto rows = std::vector<std::vector<Row>::const_iterator> {};
-    for (auto row = sequence.begin(); row != sequence.end(); ++row)
+    for (auto const row: std::views::iota(sequence.begin(), sequence.end()))
         if (!row->flags.contains('e') && row->line != 0)
             rows.push_back(row);
     // First the rows that begin a statement; then those of inlined copies, which count if there was none.
