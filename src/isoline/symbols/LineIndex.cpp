@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -194,13 +195,14 @@ dwarf::Expected<void> LineIndex::add(dwarf::Unit const& unit)
     auto result = dwarf::Expected<void> {};
     for (auto const& file: table->files())
     {
-        auto const path = table->pathOf(file);
+        // Of a file with a problem only a part of the path is known, which may be that of another file too.
+        auto const path = file.problem.has_value()
+                              ? dwarf::Expected<std::string> { std::unexpect, *file.problem }
+                              : table->pathOf(file);
         if (path.has_value())
             _files.add(*path, SourceFiles::Use { .table = number, .number = file.number });
         else if (result.has_value())
             result = std::unexpected { path.error() };
-        if (file.problem.has_value() && result.has_value())
-            result = std::unexpected { *file.problem };
     }
     return result;
 }
