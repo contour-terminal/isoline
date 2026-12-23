@@ -140,6 +140,36 @@ struct Outcome
     [[nodiscard]] bool operator==(Outcome const&) const = default;
 };
 
+/// @p options, fitted to this thread: the default nestings need more stack than a thread of 1 MiB has, which
+/// is what a Windows program's first thread gets.
+[[nodiscard]] StoreOptions fitted(StoreOptions options)
+{
+    options.stackFit = isoline::api::StackFit::FitToThisThread;
+    return options;
+}
+
+/// The enumerator @p error is.
+[[nodiscard]] std::string_view nameOf(StoreError error)
+{
+    switch (error)
+    {
+        case StoreError::NativeStackTooSmall: return "NativeStackTooSmall";
+        case StoreError::StackBoundsUnavailable: return "StackBoundsUnavailable";
+        case StoreError::NoBackendForHost: return "NoBackendForHost";
+        case StoreError::HostMemory: return "HostMemory";
+        case StoreError::DebugCodeMissing: return "DebugCodeMissing";
+        case StoreError::DebuggerWithObserver: return "DebuggerWithObserver";
+        case StoreError::DebuggerInUse: return "DebuggerInUse";
+    }
+    return "no StoreError";
+}
+
+/// How Store::create() ended: the error's name, or "made".
+[[nodiscard]] std::string_view outcomeOf(std::expected<std::unique_ptr<Store>, StoreError> const& created)
+{
+    return created ? "made" : nameOf(created.error());
+}
+
 /// Calls LoopGuest's export @p name with @p argument in a store of @p engine and @p options.
 [[nodiscard]] Outcome callLoopGuest(Engine const& engine,
                                     StoreOptions const& options,
@@ -147,8 +177,8 @@ struct Outcome
                                     uint32_t argument)
 {
     auto allocator = HeapMemoryAllocator {};
-    auto const store = Store::create(engine, allocator, options);
-    REQUIRE(store.has_value());
+    auto const store = Store::create(engine, allocator, fitted(options));
+    REQUIRE(outcomeOf(store) == "made");
     auto const instance = (*store)->instantiate(loadText(engine, LoopGuest), Imports {});
     REQUIRE(instance.has_value());
     auto const function = instance->function(name);
@@ -449,14 +479,13 @@ TEST_CASE("Debugger.storeRefusesADebuggerWithoutDebugCode")
         auto const refused = Store::create(Engine { EngineConfig { .engine = engine } },
                                            allocator,
                                            StoreOptions { .limits = std::nullopt, .debugger = &debugger });
-        REQUIRE_FALSE(refused.has_value());
-        CHECK(refused.error() == StoreError::DebugCodeMissing);
+        CHECK(outcomeOf(refused) == "DebugCodeMissing");
     }
     // A refusal leaves the debugger free.
-    CHECK(Store::create(Engine { interpreterConfig(DebugCode::Emitted) },
-                        allocator,
-                        StoreOptions { .limits = std::nullopt, .debugger = &debugger })
-              .has_value());
+    CHECK(outcomeOf(Store::create(Engine { interpreterConfig(DebugCode::Emitted) },
+                                  allocator,
+                                  fitted(StoreOptions { .limits = std::nullopt, .debugger = &debugger })))
+          == "made");
 }
 
 TEST_CASE("Debugger.storeRefusesADebuggerBesideAPollObserver")
@@ -469,8 +498,7 @@ TEST_CASE("Debugger.storeRefusesADebuggerBesideAPollObserver")
         Store::create(Engine { interpreterConfig(DebugCode::Emitted) },
                       allocator,
                       StoreOptions { .limits = std::nullopt, .observer = &observer, .debugger = &debugger });
-    REQUIRE_FALSE(refused.has_value());
-    CHECK(refused.error() == StoreError::DebuggerWithObserver);
+    CHECK(outcomeOf(refused) == "DebuggerWithObserver");
 }
 
 TEST_CASE("Debugger.oneDebuggerServesOneLiveStore")
@@ -482,16 +510,12 @@ TEST_CASE("Debugger.oneDebuggerServesOneLiveStore")
     auto const options = StoreOptions { .limits = std::nullopt, .debugger = &debugger };
     auto const module = loadText(engine, LoopGuest);
     {
-        auto const first = Store::create(engine, allocator, options);
-        REQUIRE(first.has_value());
+        auto const first = Store::create(engine, allocator, fitted(options));
+        REQUIRE(outcomeOf(first) == "made");
         CHECK((*first)->instantiate(module, Imports {}).has_value());
-        auto const second = Store::create(engine, allocator, options);
-        REQUIRE_FALSE(second.has_value());
-        CHECK(second.error() == StoreError::DebuggerInUse);
+        CHECK(outcomeOf(Store::create(engine, allocator, options)) == "DebuggerInUse");
         // The refused store did not free it.
-        auto const third = Store::create(engine, allocator, options);
-        REQUIRE_FALSE(third.has_value());
-        CHECK(third.error() == StoreError::DebuggerInUse);
+        CHECK(outcomeOf(Store::create(engine, allocator, options)) == "DebuggerInUse");
     }
     {
         // A store refused for another reason once it had the debugger gives it back.
@@ -499,13 +523,12 @@ TEST_CASE("Debugger.oneDebuggerServesOneLiveStore")
         limits.maxNestedInvocations = 10'000'000;
         auto const refused =
             Store::create(engine, allocator, StoreOptions { .limits = limits, .debugger = &debugger });
-        REQUIRE_FALSE(refused.has_value());
-        CHECK(refused.error() == StoreError::NativeStackTooSmall);
+        CHECK(outcomeOf(refused) == "NativeStackTooSmall");
     }
     // The constructor takes it as create() does.
     auto store = Store { engine, allocator, options };
     CHECK(store.instantiate(module, Imports {}).has_value());
-    CHECK_FALSE(Store::create(engine, allocator, options).has_value());
+    CHECK(outcomeOf(Store::create(engine, allocator, options)) == "DebuggerInUse");
 }
 
 TEST_CASE("Contract.Store.debuggerServesOneLiveStore", "[.contract]")
