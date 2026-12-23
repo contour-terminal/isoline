@@ -529,7 +529,7 @@ And, per module, the time from nothing to a module that has run:
 - **fresh compile**: `Engine::load()`, then instantiation and the first call;
 - **from the cache**: every step of one `isoline run app.wasm` start that hits, in the tool's order, all inside
   the timed region of each sample: open the key and the cache (`openToolCache()`), `hashModule()` of the input
-  and the cache key derived from it (`RunVerb.cpp`'s `loadThroughCache()` does both on every start),
+  and the cache key derived from it (`ModuleRun.cpp`'s `loadThroughCache()` does both on every start),
   `lookup()` (read the entry, `verifyObject()`), `loadPrecompiled()`, instantiation and the first call.
 
 Take the real numbers on a quiet machine, pinned:

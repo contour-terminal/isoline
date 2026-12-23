@@ -39,6 +39,7 @@ target_sources(isoline_cli
         FileAccess.cpp
         GrantOptions.cpp
         IsolineApp.cpp
+        ModuleRun.cpp
         NetworkOptions.cpp
         Reference.cpp
         RunFailures.cpp
@@ -65,7 +66,9 @@ target_sources(isoline_cli
             FeatureChoices.hpp
             FileAccess.hpp
             GrantOptions.hpp
+            GuestDrive.hpp
             IsolineApp.hpp
+            ModuleRun.hpp
             NetworkOptions.hpp
             Reference.hpp
             RequestWatchdog.hpp
