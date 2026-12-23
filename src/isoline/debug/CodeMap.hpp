@@ -23,6 +23,11 @@ class ModuleCode;
 namespace isoline::debug
 {
 
+namespace detail
+{
+    class BreakpointTable;
+} // namespace detail
+
 /// Where the instructions of one module lie: between the locations a debugger's client names and the
 /// instruction ordinals its engine stops at (binary::firstInstructionOrdinals()).
 ///
@@ -57,6 +62,9 @@ class CodeMap
     [[nodiscard]] std::span<binary::CustomSection const> customSections() const noexcept;
 
   private:
+    /// Turns an engine's positions into ordinals, and looks at the instructions there.
+    friend class detail::BreakpointTable;
+
     /// Maps @p module, whose engine made @p code of it with debug stops.
     CodeMap(std::shared_ptr<binary::Module const> module, std::shared_ptr<runtime::ModuleCode const> code);
 

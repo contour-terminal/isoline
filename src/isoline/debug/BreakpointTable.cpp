@@ -64,6 +64,8 @@ std::expected<BreakpointTable::ModuleRow*, BreakpointError> BreakpointTable::row
             code, ModuleRow { .module = module, .map = std::move(map), .bits = std::move(bits) });
         auto& row = entered.first->second;
         row.state = { .attention = _attention, .breakpoints = row.bits.data() };
+        if (_throws == StopOnThrow::Yes)
+            setThrowBits(row);
         return &row;
     });
 }
@@ -122,13 +124,6 @@ runtime::InstanceDebugState const* BreakpointTable::addInstance(runtime::ModuleI
     auto const found = _modules.find(instance.code.get());
     Require(found != _modules.end());
     auto& row = found->second;
-    if (row.decoded == nullptr)
-    {
-        row.firstOrdinals = binary::firstInstructionOrdinals(*instance.module);
-        row.decoded = instance.module.get();
-        if (_throws == StopOnThrow::Yes)
-            setThrowBits(row);
-    }
     _instances.emplace(address, &row);
     ++row.instances;
     return &row.state;
@@ -136,7 +131,7 @@ runtime::InstanceDebugState const* BreakpointTable::addInstance(runtime::ModuleI
 
 void BreakpointTable::setThrowBits(ModuleRow& row)
 {
-    for (auto const& [function, first]: std::views::zip(row.decoded->code, row.firstOrdinals))
+    for (auto const& [function, first]: std::views::zip(row.map._module->code, row.map._firstOrdinals))
         for (auto const& [index, instruction]: core::views::enumerate(function.body))
             if (throwOf(instruction))
             {
@@ -147,13 +142,14 @@ void BreakpointTable::setThrowBits(ModuleRow& row)
 
 bool BreakpointTable::isThrowStop(ModuleRow const& row, uint32_t ordinal) const noexcept
 {
-    if (_throws == StopOnThrow::No || row.decoded == nullptr)
+    if (_throws == StopOnThrow::No)
         return false;
     // The last function that begins at or before it: every body holds an end at least.
-    auto const next = std::ranges::upper_bound(row.firstOrdinals, ordinal);
-    auto const codeIndex = static_cast<std::size_t>(std::distance(row.firstOrdinals.begin(), next)) - 1;
-    auto const& body = row.decoded->code[codeIndex].body;
-    return throwOf(body[ordinal - row.firstOrdinals[codeIndex]]).has_value();
+    auto const& firstOrdinals = row.map._firstOrdinals;
+    auto const next = std::ranges::upper_bound(firstOrdinals, ordinal);
+    auto const codeIndex = static_cast<std::size_t>(std::distance(firstOrdinals.begin(), next)) - 1;
+    auto const& body = row.map._module->code[codeIndex].body;
+    return throwOf(body[ordinal - firstOrdinals[codeIndex]]).has_value();
 }
 
 void BreakpointTable::forgetInstances() noexcept
@@ -183,9 +179,15 @@ BreakpointTable::ModuleRow const& BreakpointTable::rowOfInstance(uint32_t addres
     return *found->second;
 }
 
+binary::Instruction const& BreakpointTable::instructionAt(ModuleRow const& row,
+                                                          runtime::DebugPosition const& position)
+{
+    return row.map._module->code[position.codeIndex].body[position.instruction];
+}
+
 uint32_t BreakpointTable::ordinalAt(ModuleRow const& row, runtime::DebugPosition const& position)
 {
-    return row.firstOrdinals[position.codeIndex] + position.instruction;
+    return row.map._firstOrdinals[position.codeIndex] + position.instruction;
 }
 
 CodeLocation BreakpointTable::locationOf(runtime::DebugPosition const& position) const
@@ -196,8 +198,7 @@ CodeLocation BreakpointTable::locationOf(runtime::DebugPosition const& position)
 FrameEnd BreakpointTable::frameEndAt(runtime::DebugPosition const& position) const
 {
     using enum binary::Opcode;
-    auto const& function = rowOfInstance(position.instance).decoded->code[position.codeIndex];
-    auto const opcode = function.body[position.instruction].opcode;
+    auto const opcode = instructionAt(rowOfInstance(position.instance), position).opcode;
     return opcode == ReturnCall || opcode == ReturnCallIndirect || opcode == ReturnCallRef
                ? FrameEnd::TailCall
                : FrameEnd::No;
@@ -207,8 +208,7 @@ std::optional<ThrowInstruction> BreakpointTable::throwAt(runtime::DebugPosition 
 {
     if (_throws == StopOnThrow::No)
         return std::nullopt;
-    return throwOf(
-        rowOfInstance(position.instance).decoded->code[position.codeIndex].body[position.instruction]);
+    return throwOf(instructionAt(rowOfInstance(position.instance), position));
 }
 
 bool BreakpointTable::isSetAt(runtime::DebugPosition const& position) const

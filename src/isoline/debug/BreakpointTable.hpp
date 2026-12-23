@@ -130,11 +130,7 @@ class BreakpointTable
         /// The breakpoints by ordinal, in the order they were set, which is their numbers'.
         std::map<uint32_t, std::vector<BreakpointId>> breakpoints {};
 
-        uint32_t instances = 0; ///< How many the store has; positions name their instructions alone.
-        /// The decoded module, which module keeps alive; null until the first instance.
-        binary::Module const* decoded = nullptr;
-        /// binary::firstInstructionOrdinals() of it; empty until the first instance.
-        std::vector<uint32_t> firstOrdinals {};
+        uint32_t instances = 0; ///< How many the store has.
     };
 
     /// Where a breakpoint is.
@@ -150,14 +146,18 @@ class BreakpointTable
     /// The row of the module of the instance at @p address, which the table has (checked).
     [[nodiscard]] ModuleRow const& rowOfInstance(uint32_t address) const;
 
+    /// The instruction at @p position, in the module of @p row.
+    [[nodiscard]] static binary::Instruction const& instructionAt(ModuleRow const& row,
+                                                                  runtime::DebugPosition const& position);
+
     /// The ordinal of the instruction at @p position, in the module of @p row.
     [[nodiscard]] static uint32_t ordinalAt(ModuleRow const& row, runtime::DebugPosition const& position);
 
-    /// Sets the bit of every throw and throw_ref of the module of @p row, whose first instance is entered.
+    /// Sets the bit of every throw and throw_ref of the module of @p row.
     static void setThrowBits(ModuleRow& row);
 
     /// Whether the instruction @p ordinal of the module of @p row throws, and so has a bit without a
-    /// breakpoint: not before the module's first instance, nor where throws do not stop.
+    /// breakpoint: none does where throws do not stop.
     [[nodiscard]] bool isThrowStop(ModuleRow const& row, uint32_t ordinal) const noexcept;
 
     /// Forgets the module of @p row where it has neither a breakpoint nor an instance.
