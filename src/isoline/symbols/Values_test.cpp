@@ -829,6 +829,7 @@ TEST_CASE("Value.constants", "[symbols]")
     auto made = Description {};
     auto const integer = made.integer();
     auto const natural = made.base("unsigned int", Encoding::Unsigned, 4);
+    auto const wideInteger = made.base("long long", Encoding::Signed, 8);
     auto const wide = made.base("__int128", Encoding::Signed, 16);
     auto const real = made.base("double", Encoding::Float, 8);
     auto const quad = made.base("long double", Encoding::Float, 16);
@@ -851,6 +852,17 @@ TEST_CASE("Value.constants", "[symbols]")
         { natural, Form::Data1, Bytes {}.u8(255), "255" },
         { integer, Form::Data4, Bytes {}.u32(0xffff'ffff), "-1" },
         { integer, Form::Udata, Bytes {}.uleb(uint64_t { 1 } << 32U), "not available" },
+        // clang writes the constants of signed types, too, as the bits of a number without a sign.
+        { wideInteger, Form::Udata, Bytes {}.uleb(uint64_t { 1 } << 63U), "-9223372036854775808" },
+        { wideInteger, Form::Udata, Bytes {}.uleb(~uint64_t { 0 }), "-1" },
+        { integer, Form::Udata, Bytes {}.uleb(~uint64_t { 0 } << 31U), "-2147483648" },
+        { integer, Form::Udata, Bytes {}.uleb(uint64_t { 1 } << 31U), "-2147483648" },
+        { integer, Form::Udata, Bytes {}.uleb(~uint64_t { 0 } << 32U), "not available" },
+        { letter, Form::Udata, Bytes {}.uleb(0xfb), "-5 '\\xfb'" },
+        { natural, Form::Udata, Bytes {}.uleb(uint64_t { 1 } << 63U), "not available" },
+        // -1, or 2^64 - 1: 16 bytes have both.
+        { wide, Form::Udata, Bytes {}.uleb(~uint64_t { 0 }), "not available" },
+        { wide, Form::Udata, Bytes {}.uleb(7), "7" },
         { natural, Form::Sdata, Bytes {}.sleb(-1), "4294967295" },
         { natural, Form::Sdata, Bytes {}.sleb(-(int64_t { 1 } << 31U) - 1), "not available" },
         { wide, Form::Sdata, Bytes {}.sleb(-7), "-7" },

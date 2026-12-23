@@ -81,15 +81,18 @@ namespace
         if (auto const number = constant.asUnsigned())
         {
             auto const bits = Wide { .low = *number };
-            // A form of a fixed size does not say whether its highest bit is a sign, which matters where the
-            // type is wider.
-            auto const isAmbiguous = size != 0 && type.signedness == Signedness::Signed
-                                     && type.kind != TypeKind::Float && 8 * size < type.bits
-                                     && bits.testBit((8 * size) - 1);
-            auto const isSameSize = size != 0 && 8 * size == type.bits;
-            auto const signedness =
-                isSameSize || type.kind == TypeKind::Float ? Signedness::Unsigned : type.signedness;
-            return !isAmbiguous && fits(bits, signedness) ? std::optional { bits } : std::nullopt;
+            auto const isWritten = bits.lowest(type.bits) == bits;
+            if (type.signedness == Signedness::Unsigned || type.kind == TypeKind::Float)
+                return isWritten ? std::optional { bits } : std::nullopt;
+            // Of a signed type these are the bits of the number, though clang writes them as one without a
+            // sign: in as many bits as the type has, or in 64. Where the type has more than were written, the
+            // highest one written may be a sign or not.
+            auto const written = size != 0 ? 8 * size : 64;
+            if (type.bits > written)
+                return bits.testBit(written - 1) ? std::nullopt : std::optional { bits };
+            auto const inAllBits = bits.extended(written, Signedness::Signed);
+            return isWritten || fits(inAllBits, Signedness::Signed) ? std::optional { inAllBits }
+                                                                    : std::nullopt;
         }
         if (auto const number = constant.asSigned(); number.has_value())
         {

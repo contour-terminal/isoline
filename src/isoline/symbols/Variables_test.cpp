@@ -265,6 +265,61 @@ TEST_CASE("Variables.inlinedCopy", "[symbols]")
     CHECK(later.valueOf(found.locals.at(1)).typeName() == "int");
 }
 
+TEST_CASE("Variables.scopesEndByTheirDepth", "[symbols]")
+{
+    // What stands behind a scope, at the scope's own depth, is not in it, whatever its tag is.
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    auto const local = [&](std::string_view name) {
+        return made.add(Tag::Variable,
+                        { named(name), ofType(integer), expression(At::Location, valueOfLocal(0)) });
+    };
+    auto const origin = made.add(Tag::Subprogram, { named("inlined"), number(At::Inline, 1) });
+    auto const function = made.begin(Tag::Subprogram, { named("f"), from(0), length(0x40) });
+    auto const copy =
+        made.begin(Tag::InlinedSubroutine, { refers(At::AbstractOrigin, origin), from(0x10), length(0x10) });
+    local("inCopy");
+    made.end();
+    made.begin(Tag::LexicalBlock, { from(0x10), length(0x30) });
+    local("inBlock");
+    made.begin(Tag::InlinedSubroutine, { refers(At::AbstractOrigin, origin), from(0x20), length(0x10) });
+    local("inCopyInBlock");
+    made.end();
+    made.end();
+    made.begin(Tag::LexicalBlock, { from(0x30), length(0x10) });
+    local("elsewhere");
+    made.end();
+    made.begin(Tag::StructureType, { named("Local"), number(At::ByteSize, 1) });
+    made.end();
+    local("behind");
+    made.end();
+    // A namespace, a structure and a function, each followed by what is not in it.
+    made.begin(Tag::Namespace, { named("space") });
+    made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 1) });
+    made.end();
+    auto const inSpace = made.add(Tag::Typedef, { named("InSpace"), ofType(integer) });
+    made.end();
+    auto const outside = made.add(Tag::Typedef, { named("Outside"), ofType(integer) });
+    local("statical");
+    auto stopped = Stopped { made };
+    stopped.guest.setLocal(0, 1, 4);
+    auto lists = LocationLists { stopped.info.counters() };
+    auto const localsOf = [&](uint32_t scope, uint64_t pc) {
+        auto const view = FrameView { .scope = stopped.info.entryAt(scope).value(),
+                                      .function = stopped.info.entryAt(function).value(),
+                                      .pc = pc };
+        auto reader = VariableReader { stopped.context, lists, view };
+        return shownAll(reader.page(variablesOf(view).locals, 0, 100));
+    };
+    CHECK(localsOf(function, 0x18) == Texts { "inBlock = 1", "behind = 1" });
+    CHECK(localsOf(copy, 0x18) == Texts { "inCopy = 1" });
+    CHECK(stopped.names.typeName(stopped.info.entryAt(inSpace).value()) == "space::InSpace");
+    CHECK(stopped.names.typeName(stopped.info.entryAt(outside).value()) == "Outside");
+    auto const index = stopped.names.indexOf(stopped.info.units().front());
+    REQUIRE(index->statics().size() == 1);
+    CHECK(stopped.names.variableName(stopped.info.entryAt(index->statics().front()).value()) == "statical");
+}
+
 TEST_CASE("Variables.statics", "[symbols]")
 {
     auto made = Description {};
