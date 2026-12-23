@@ -8,7 +8,11 @@ add_library(isoline::symbols ALIAS isoline_symbols)
 target_sources(isoline_symbols
     PRIVATE
         # Not installed: what the DWARF source alone uses.
+        detail/Characters.cpp
+        detail/Characters.hpp
         detail/RecentlyUsed.hpp
+        detail/Wide.cpp
+        detail/Wide.hpp
         DwarfSymbols.cpp
         InlinedCalls.cpp
         LineIndex.cpp

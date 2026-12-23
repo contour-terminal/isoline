@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+
+#include <isoline/symbols/detail/Characters.hpp>
+#include <isoline/symbols/detail/Wide.hpp>
+
+using namespace isoline::symbols::detail;
+
+namespace
+{
+
+/// The text of the bytes of @p units.
+template <typename Character>
+[[nodiscard]] std::string shown(std::basic_string_view<Character> units, uint32_t longest = 200)
+{
+    return stringText(std::as_bytes(std::span { units }), sizeof(Character), longest).text;
+}
+
+} // namespace
+
+TEST_CASE("Wide.decimal", "[symbols]")
+{
+    auto const ones = Wide { .low = 1 }.negated();
+    CHECK(Wide {}.decimal(Signedness::Signed) == "0");
+    CHECK(ones.decimal(Signedness::Signed) == "-1");
+    CHECK(ones.decimal(Signedness::Unsigned) == "340282366920938463463374607431768211455");
+    auto const least = Wide { .high = uint64_t { 1 } << 63U };
+    CHECK(least.decimal(Signedness::Signed) == "-170141183460469231731687303715884105728");
+    CHECK(least.decimal(Signedness::Unsigned) == "170141183460469231731687303715884105728");
+    CHECK(Wide { .low = 1'000'000'007 }.decimal(Signedness::Unsigned) == "1000000007");
+}
+
+TEST_CASE("Wide.bits", "[symbols]")
+{
+    auto const ones = Wide { .low = 1 }.negated();
+    CHECK(ones.lowest(0).isZero());
+    CHECK(ones.lowest(64) == Wide { .low = std::numeric_limits<uint64_t>::max() });
+    CHECK(ones.lowest(65) == Wide { .low = std::numeric_limits<uint64_t>::max(), .high = 1 });
+    CHECK(ones.lowest(128) == ones);
+    CHECK(Wide { .low = 0xfb }.extended(8, Signedness::Signed) == Wide { .low = 5 }.negated());
+    CHECK(Wide { .low = 0xfb }.extended(8, Signedness::Unsigned) == Wide { .low = 0xfb });
+    CHECK(Wide { .low = 0x7b }.extended(8, Signedness::Signed) == Wide { .low = 0x7b });
+    CHECK(Wide::of(ones.bytes()) == ones);
+    CHECK(Wide::of(Wide { .low = 0x0102, .high = 3 }.bytes()) == Wide { .low = 0x0102, .high = 3 });
+    CHECK(Wide {}.negated().isZero());
+}
+
+TEST_CASE("Wide.parse", "[symbols]")
+{
+    auto const ones = Wide { .low = 1 }.negated();
+    CHECK(Wide::parse("340282366920938463463374607431768211455", 10) == ones);
+    CHECK_FALSE(Wide::parse("340282366920938463463374607431768211456", 10).has_value());
+    CHECK(Wide::parse("fF", 16) == Wide { .low = 255 });
+    CHECK(Wide::parse("00000000000000000000000000000000000000000000001", 16) == Wide { .low = 1 });
+    CHECK_FALSE(Wide::parse("", 10).has_value());
+    CHECK_FALSE(Wide::parse("1a", 10).has_value());
+    CHECK_FALSE(Wide::parse("1g", 16).has_value());
+}
+
+TEST_CASE("Characters.text", "[symbols]")
+{
+    CHECK(characterText('A', 1) == "'A'");
+    CHECK(characterText('\'', 1) == "'\\''");
+    CHECK(characterText('"', 1) == "'\"'");
+    CHECK(characterText('\\', 1) == "'\\\\'");
+    CHECK(characterText(0, 1) == "'\\0'");
+    CHECK(characterText('\n', 1) == "'\\n'");
+    CHECK(characterText(0x1b, 1) == "'\\x1b'");
+    CHECK(characterText(0xfb, 1) == "'\\xfb'");
+    CHECK(characterText(0xe9, 2) == "'\u00e9'");
+    CHECK(characterText(0x85, 2) == "'\\u0085'");
+    CHECK(characterText(0xd800, 2) == "'\\ud800'");
+    CHECK(characterText(0x1f600, 4) == "'\U0001f600'");
+    CHECK(characterText(0x110000, 4) == "'\\U00110000'");
+}
+
+TEST_CASE("Characters.string", "[symbols]")
+{
+    CHECK(shown<char>("a \"b\" 'c'\n") == "a \\\"b\\\" 'c'\\n");
+    CHECK(shown<char>("\xe2\x82\xac") == "\u20ac");
+    // Bytes that are no UTF-8: a lone one, a cut one, one too long, a surrogate, one beyond Unicode.
+    CHECK(shown<char>("\xffz") == "\\xffz");
+    CHECK(shown<char>("\xe2\x82") == "\\xe2\\x82");
+    CHECK(shown<char>("\xc0\x80") == "\\xc0\\x80");
+    CHECK(shown<char>("\xe0\x80\x80") == "\\xe0\\x80\\x80");
+    CHECK(shown<char>("\xed\xa0\x80") == "\\xed\\xa0\\x80");
+    CHECK(shown<char>("\xf4\x90\x80\x80") == "\\xf4\\x90\\x80\\x80");
+    CHECK(shown<char16_t>(u"\u20ac\U0001f600") == "\u20ac\U0001f600");
+    CHECK(shown<char16_t>(std::u16string_view { u"\xd800z" }) == "\\ud800z");
+    CHECK(shown<char32_t>(U"\U0001f600") == "\U0001f600");
+    auto const three = std::string_view { "\u20ac\u20ac\u20ac" };
+    auto const cut = stringText(std::as_bytes(std::span { three }), 1, 2);
+    CHECK(cut.text == "\u20ac\u20ac");
+    CHECK(cut.characters == 2);
+}
+
+TEST_CASE("Characters.parse", "[symbols]")
+{
+    // What characterText() writes is read back.
+    for (auto const character: { 0U, 7U, 10U, 27U, 39U, 92U, 65U, 0x80U, 0xffU })
+        CHECK(parseCharacter(characterText(character, 1), 1) == character);
+    for (auto const character: { 0x20acU, 0xd800U, 0x85U })
+        CHECK(parseCharacter(characterText(character, 2), 2) == character);
+    CHECK(parseCharacter("'\U0001f600'", 4) == 0x1f600U);
+    CHECK_FALSE(parseCharacter("'\U0001f600'", 2).has_value());
+    CHECK_FALSE(parseCharacter("'\u00e9'", 1).has_value());
+    CHECK_FALSE(parseCharacter("'\\u0100'", 1).has_value());
+    for (auto const* const text:
+         { "", "'", "''", "'''", "'ab'", "'a", "a'", "'\\'", "'\\q'", "'\\x'", "'\\x123'", "'\xff'" })
+        CHECK_FALSE(parseCharacter(text, 1).has_value());
+}
