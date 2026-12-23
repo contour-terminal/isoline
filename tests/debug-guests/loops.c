@@ -2,7 +2,8 @@
 //
 // A debug guest (guests.txt): loops whose lines the optimiser writes several times, so that a line has code in places
 // that are reached without each other. The comments `stop:`, `shows:` and `returns:` are read by tests: guests.txt says
-// what they mean. Tests call unrolled() and split() too, by their exports, to come through each of the copies.
+// what they mean. Tests call the loops too, by their exports, and compare how often each line runs with how often a
+// breakpoint on it stops.
 
 /// What the loops work on; the optimiser must not know it.
 int volatile source = 1;
@@ -34,6 +35,79 @@ __attribute__((noinline, export_name("split"))) int split(int count, int choice,
     return sum;
 }
 
+/// A `while` whose line begins with the loop itself: it runs once more than the loop turns.
+__attribute__((noinline, export_name("collatz"))) int collatz(int number)
+{
+    int turns = 0;
+    while (number != 1) // stop: while
+    {
+        if (number % 2 != 0)
+            number = 3 * number + 1;
+        else
+            number /= 2;
+        ++turns;
+    }
+    return turns;
+}
+
+/// A loop in a loop, the inner one with two conditions.
+__attribute__((noinline, export_name("sorted"))) int sorted(int count, int* values)
+{
+    for (int index = 1; index < count; ++index)
+    {
+        int const value = values[index];
+        int hole = index;
+        while (hole > 0 && values[hole - 1] < value)
+        {
+            values[hole] = values[hole - 1];
+            --hole;
+        }
+        values[hole] = value;
+    }
+    return values[0];
+}
+
+/// A loop whose first turn is unlike the others, so that the optimiser may write it before the loop.
+__attribute__((noinline, export_name("peeled"))) int peeled(int count, int* values)
+{
+    int sum = 0;
+    for (int index = 0; index < count; ++index)
+    {
+        if (index == 0)
+            sum = values[index] * 5;
+        else
+            sum ^= values[index];
+        values[index] = sum * 3 + index;
+    }
+    return sum;
+}
+
+/// Loops that are left and begun again in other places than their ends.
+__attribute__((noinline, export_name("leaving"))) int leaving(int count, int const* values)
+{
+    int sum = 0;
+    int index = 0;
+    do
+    {
+        for (int other = 0; other < count; ++other)
+        {
+            if (values[other] % 3 == 0)
+                continue;
+            if (values[other] > 12)
+                break;
+            switch (values[other] % 4)
+            {
+                case 0: sum += 2; break;
+                case 1: sum ^= other; __attribute__((fallthrough));
+                case 2: sum += index; break;
+                default: --sum;
+            }
+        }
+        ++index;
+    } while (index < 3);
+    return sum;
+}
+
 /// Gives the table its first values, and says where it is.
 __attribute__((noinline, export_name("reset"))) int* reset(void)
 {
@@ -52,6 +126,14 @@ __attribute__((export_name("run"))) int run(void)
     if (split(4, 1, reset()) != 10)
         return -__LINE__;
     if (split(2, 0, reset()) != (7 ^ 14))
+        return -__LINE__;
+    if (collatz(6) != 8)
+        return -__LINE__;
+    if (sorted(9, reset()) != 9)
+        return -__LINE__;
+    if (peeled(3, reset()) != (5 ^ 2 ^ 3))
+        return -__LINE__;
+    if (leaving(0, reset()) != 0)
         return -__LINE__;
     source = 2; // stop: run
     return 1;
