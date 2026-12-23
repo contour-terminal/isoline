@@ -327,6 +327,13 @@ std::expected<api::Function, DebugError> PausedGuest::function(uint32_t instance
         });
 }
 
+std::expected<api::Tag, DebugError> PausedGuest::tag(uint32_t instance, uint32_t index)
+{
+    return addressOf(settledStore(), instance, &ModuleInstance::tags, index).transform([&](uint32_t address) {
+        return std::get<api::Tag>(_store->entity({}, { .kind = ExternKind::Tag, .address = address }));
+    });
+}
+
 std::expected<void, api::CallError> PausedGuest::call(api::Function const& function,
                                                       std::span<api::Value const> args,
                                                       std::span<api::Value> results,
