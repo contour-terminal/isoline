@@ -77,9 +77,11 @@ class CodeMap
     /// @return Its index in the code section; NoSuchFunction or ImportedFunction.
     [[nodiscard]] std::expected<uint32_t, BreakpointError> codeIndexOf(uint32_t function) const noexcept;
 
-    /// The location of an instruction the module has, as an engine names it.
-    /// @param codeIndex The function, by its index in the code section; it must be there.
-    /// @param instruction The instruction, by its index in Function::body; it must be there.
+    /// The location of an instruction, as an engine names it.
+    ///
+    /// Precondition (checked): the module defines the function, and its body has the instruction.
+    /// @param codeIndex The function, by its index in the code section.
+    /// @param instruction The instruction, by its index in Function::body.
     /// @return Its location.
     [[nodiscard]] CodeLocation locationAt(uint32_t codeIndex, uint32_t instruction) const noexcept;
 

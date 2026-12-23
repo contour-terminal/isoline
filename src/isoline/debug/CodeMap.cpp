@@ -15,6 +15,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/debug/CodeLocation.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -102,6 +103,8 @@ std::expected<uint32_t, BreakpointError> CodeMap::codeIndexOf(uint32_t function)
 
 CodeLocation CodeMap::locationAt(uint32_t codeIndex, uint32_t instruction) const noexcept
 {
+    ISOLINE_PRECONDITION(codeIndex < _module->code.size()
+                         && instruction < _module->code[codeIndex].instructionOffsets.size());
     return CodeLocation { .function = _importedFunctions + codeIndex,
                           .offset = _module->code[codeIndex].instructionOffsets[instruction] };
 }
