@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <isoline/debug/Stepper.hpp>
+#include <isoline/debug/detail/Stepper.hpp>
 
 #include <algorithm>
 #include <span>

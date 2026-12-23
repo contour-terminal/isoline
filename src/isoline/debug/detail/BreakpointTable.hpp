@@ -14,7 +14,7 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
-#include <isoline/debug/Stepper.hpp>
+#include <isoline/debug/detail/Stepper.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 
 namespace isoline::binary

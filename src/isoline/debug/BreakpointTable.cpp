@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <isoline/debug/BreakpointTable.hpp>
+#include <isoline/debug/detail/BreakpointTable.hpp>
 
 #include <core/Assert.hpp>
 #include <core/Utils.hpp>
@@ -23,7 +23,7 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
-#include <isoline/debug/Stepper.hpp>
+#include <isoline/debug/detail/Stepper.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
