@@ -19,9 +19,9 @@
 #include <isoline/dwarf/testing/DebugGuest.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
-#include <isoline/symbols/InlinedCalls.hpp>
 #include <isoline/symbols/detail/CodeFunctions.hpp>
 #include <isoline/symbols/detail/FunctionSearch.hpp>
+#include <isoline/symbols/detail/InlinedCalls.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>

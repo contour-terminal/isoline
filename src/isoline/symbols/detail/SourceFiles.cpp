@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <isoline/symbols/SourceFiles.hpp>
+#include <isoline/symbols/detail/SourceFiles.hpp>
 
 #include <algorithm>
 #include <cstddef>

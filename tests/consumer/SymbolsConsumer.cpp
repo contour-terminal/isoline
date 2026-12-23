@@ -16,8 +16,8 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
-#include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/SourceFiles.hpp>
 
 namespace
 {

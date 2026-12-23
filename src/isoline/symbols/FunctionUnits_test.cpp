@@ -10,9 +10,9 @@
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
-#include <isoline/symbols/FunctionUnits.hpp>
-#include <isoline/symbols/LineIndex.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/FunctionUnits.hpp>
+#include <isoline/symbols/detail/LineIndex.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 

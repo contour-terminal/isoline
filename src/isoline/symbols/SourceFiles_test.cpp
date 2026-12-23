@@ -13,8 +13,8 @@
 #include <string_view>
 #include <vector>
 
-#include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/SourceFiles.hpp>
 
 using isoline::symbols::normalizedPath;
 using isoline::symbols::PathPrefix;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <isoline/symbols/LineIndex.hpp>
+#include <isoline/symbols/detail/LineIndex.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -22,8 +22,8 @@
 #include <isoline/dwarf/LineTable.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unit.hpp>
-#include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/SourceFiles.hpp>
 
 namespace isoline::symbols
 {

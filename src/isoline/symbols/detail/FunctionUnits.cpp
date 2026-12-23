@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <isoline/symbols/FunctionUnits.hpp>
+#include <isoline/symbols/detail/FunctionUnits.hpp>
 
 #include <algorithm>
 #include <cstddef>

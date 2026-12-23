@@ -23,7 +23,7 @@
 #include <isoline/json/Reader.hpp>
 #include <isoline/json/Value.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
-#include <isoline/symbols/SourceFiles.hpp>
+#include <isoline/symbols/detail/SourceFiles.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 

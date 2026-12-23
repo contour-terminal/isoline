@@ -14,7 +14,7 @@
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
-#include <isoline/symbols/InlinedCalls.hpp>
+#include <isoline/symbols/detail/InlinedCalls.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 

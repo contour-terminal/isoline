@@ -20,13 +20,13 @@
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Sections.hpp>
-#include <isoline/symbols/FunctionUnits.hpp>
-#include <isoline/symbols/InlinedCalls.hpp>
-#include <isoline/symbols/LineIndex.hpp>
-#include <isoline/symbols/LinePlaces.hpp>
-#include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/FunctionUnits.hpp>
+#include <isoline/symbols/detail/InlinedCalls.hpp>
+#include <isoline/symbols/detail/LineIndex.hpp>
+#include <isoline/symbols/detail/LinePlaces.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>
+#include <isoline/symbols/detail/SourceFiles.hpp>
 
 namespace isoline::symbols
 {

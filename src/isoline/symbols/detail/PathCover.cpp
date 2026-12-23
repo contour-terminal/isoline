@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <isoline/symbols/PathCover.hpp>
+#include <isoline/symbols/detail/PathCover.hpp>
 
 #include <algorithm>
 #include <array>

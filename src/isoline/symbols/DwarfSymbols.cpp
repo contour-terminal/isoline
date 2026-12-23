@@ -27,18 +27,18 @@
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Sections.hpp>
-#include <isoline/symbols/FunctionUnits.hpp>
-#include <isoline/symbols/InlinedCalls.hpp>
-#include <isoline/symbols/LineIndex.hpp>
-#include <isoline/symbols/LinePlaces.hpp>
-#include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/CodeFunctions.hpp>
 #include <isoline/symbols/detail/FunctionSearch.hpp>
+#include <isoline/symbols/detail/FunctionUnits.hpp>
 #include <isoline/symbols/detail/FunctionView.hpp>
+#include <isoline/symbols/detail/InlinedCalls.hpp>
+#include <isoline/symbols/detail/LineIndex.hpp>
+#include <isoline/symbols/detail/LinePlaces.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
+#include <isoline/symbols/detail/SourceFiles.hpp>
 #include <isoline/symbols/detail/VariableSource.hpp>
 #include <isoline/symbols/detail/Variables.hpp>
 

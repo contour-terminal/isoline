@@ -28,16 +28,16 @@
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/LineTable.hpp>
-#include <isoline/symbols/LineIndex.hpp>
-#include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/CodeFunctions.hpp>
 #include <isoline/symbols/detail/FunctionIndex.hpp>
+#include <isoline/symbols/detail/LineIndex.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>
+#include <isoline/symbols/detail/SourceFiles.hpp>
 #include <isoline/symbols/detail/Steps.hpp>
 #include <isoline/symbols/detail/VariableSource.hpp>
 

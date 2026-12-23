@@ -21,10 +21,10 @@
 #include <isoline/json/Reader.hpp>
 #include <isoline/json/Value.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
-#include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
+#include <isoline/symbols/detail/SourceFiles.hpp>
 #include <isoline/symbols/testing/FakeStack.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 

@@ -20,10 +20,15 @@ target_sources(isoline_symbols
         detail/FunctionIndex.hpp
         detail/FunctionSearch.cpp
         detail/FunctionSearch.hpp
+        detail/FunctionUnits.cpp
         detail/FunctionView.cpp
         detail/FunctionView.hpp
+        detail/InlinedCalls.cpp
+        detail/LineIndex.cpp
+        detail/LinePlaces.cpp
         detail/Names.cpp
         detail/Names.hpp
+        detail/PathCover.cpp
         detail/Place.cpp
         detail/Place.hpp
         detail/QualifiedName.cpp
@@ -31,6 +36,7 @@ target_sources(isoline_symbols
         detail/ReadMeter.hpp
         detail/Scalar.cpp
         detail/Scalar.hpp
+        detail/SourceFiles.cpp
         detail/Steps.cpp
         detail/Steps.hpp
         detail/Type.cpp
@@ -47,26 +53,20 @@ target_sources(isoline_symbols
         detail/Wide.cpp
         detail/Wide.hpp
         DwarfSymbols.cpp
-        FunctionUnits.cpp
-        InlinedCalls.cpp
-        LineIndex.cpp
-        LinePlaces.cpp
-        PathCover.cpp
         PausedGuestTarget.cpp
-        SourceFiles.cpp
         SymbolSource.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
+            detail/FunctionUnits.hpp
+            detail/InlinedCalls.hpp
+            detail/LineIndex.hpp
+            detail/LinePlaces.hpp
+            detail/PathCover.hpp
             detail/RecentlyUsed.hpp
+            detail/SourceFiles.hpp
             DwarfSymbols.hpp
-            FunctionUnits.hpp
-            InlinedCalls.hpp
-            LineIndex.hpp
-            LinePlaces.hpp
-            PathCover.hpp
             PausedGuestTarget.hpp
-            SourceFiles.hpp
             SymbolSource.hpp
             Target.hpp)
 target_link_libraries(isoline_symbols PUBLIC isoline::core isoline::dwarf isoline::json)

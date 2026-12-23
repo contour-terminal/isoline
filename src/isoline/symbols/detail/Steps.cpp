@@ -11,8 +11,8 @@
 
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/dwarf/LineTable.hpp>
-#include <isoline/symbols/LineIndex.hpp>
 #include <isoline/symbols/detail/CodeFunctions.hpp>
+#include <isoline/symbols/detail/LineIndex.hpp>
 
 namespace isoline::symbols::detail
 {

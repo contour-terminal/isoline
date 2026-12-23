@@ -612,7 +612,7 @@ ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Target.cpp", RegisterCopies, "a set o
 ISOLINE_SOURCE_LOCAL_TABLE("execution/RuntimeStubs.cpp", addresses, "indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take")
 ISOLINE_SOURCE_LOCAL_TABLE("debug/PausedGuest.cpp", RefusalOf, "one DebugError per runtime::RefError, no row struct; read by the file's debugErrorOf() alone")
 ISOLINE_SOURCE_LOCAL_TABLE("dwarf/Expression.cpp", Convertibles, "a set of Encoding with a sign each, not a table by enumerator: the integer types DW_OP_convert is followed to, read by the file alone")
-ISOLINE_SOURCE_LOCAL_TABLE("symbols/PathCover.cpp", IdleInstructions, "keyed by binary::Opcode, a subset: the instructions that do no work, which a line may have again without being copied, read by the file alone")
+ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/PathCover.cpp", IdleInstructions, "keyed by binary::Opcode, a subset: the instructions that do no work, which a line may have again without being copied, read by the file alone")
 ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/Place.cpp", MissingTable, "indexed by Missing, which the file asserts; the words for a value that cannot be read, read by the file's textOf() alone")
 ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/Type.cpp", Encodings, "keyed by dwarf::Encoding, a subset: the TypeKind of a base type, read by the file alone")
 ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/Type.cpp", Wrappers, "a set of dwarf::Tag, no row struct: the types that only wrap another, which the file looks through")

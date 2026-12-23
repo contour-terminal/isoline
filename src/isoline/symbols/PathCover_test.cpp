@@ -20,7 +20,7 @@
 
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
-#include <isoline/symbols/PathCover.hpp>
+#include <isoline/symbols/detail/PathCover.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 

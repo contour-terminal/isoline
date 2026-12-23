@@ -9,9 +9,9 @@
 
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
-#include <isoline/symbols/InlinedCalls.hpp>
-#include <isoline/symbols/LineIndex.hpp>
-#include <isoline/symbols/SourceFiles.hpp>
+#include <isoline/symbols/detail/InlinedCalls.hpp>
+#include <isoline/symbols/detail/LineIndex.hpp>
+#include <isoline/symbols/detail/SourceFiles.hpp>
 
 namespace isoline::symbols
 {

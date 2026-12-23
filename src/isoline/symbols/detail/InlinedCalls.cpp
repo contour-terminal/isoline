@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <isoline/symbols/InlinedCalls.hpp>
+#include <isoline/symbols/detail/InlinedCalls.hpp>
 
 #include <algorithm>
 #include <cstddef>

@@ -17,7 +17,7 @@
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Ranges.hpp>
 #include <isoline/dwarf/Unit.hpp>
-#include <isoline/symbols/LineIndex.hpp>
+#include <isoline/symbols/detail/LineIndex.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>

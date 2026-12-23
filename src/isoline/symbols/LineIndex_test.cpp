@@ -17,8 +17,8 @@
 #include <isoline/dwarf/LineTable.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
-#include <isoline/symbols/LineIndex.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/LineIndex.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 

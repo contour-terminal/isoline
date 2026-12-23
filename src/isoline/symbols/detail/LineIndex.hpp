@@ -16,9 +16,9 @@
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/LineTable.hpp>
 #include <isoline/dwarf/Unit.hpp>
-#include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>
+#include <isoline/symbols/detail/SourceFiles.hpp>
 
 namespace isoline::symbols
 {
