@@ -1260,6 +1260,15 @@
 #   into the case.
 # - cli/EngineChoice.cpp, lines 97.45 to 94.26 (115 of 122) and branches 96.55 to 95.00 (57 of 60): the message for debug code
 #   on an engine without it, which no option of the tool asks for (debug-code-not-asked-for).
+#
+# Guest debugging's first whole run (issue #17, Linux x86-64, clang 22, 2026-12-23), every line it wrote or changed covered.
+# Raised to the figures measured: debug/BreakpointTable.cpp, CodeMap.cpp and Debugger.cpp, entered from part of the tests.
+# Lowered, by branches no test records:
+# - debug/PausedGuest.cpp branches 100.00 to 98.92 (92 of 93): settledStore()'s Require that an unpolled collection completes.
+# - reference/ReferenceInterpreter.cpp branches 94.77 to 94.70 (447 of 472): the failing sides of writeLocal()'s and indexOf()'s
+#   Requires, that the frame and its local exist.
+# - runtime/Store.cpp branches 81.13 to 80.75 (600 of 743): the failing sides of StepBudgetScope's three preconditions. Without
+#   them it would be 81.00: the rest of the step came before, with the changes since the entry was last set.
 exclude src/isoline/api/Aggregates.cpp no-engine-without-gc objectTypeRefusal()'s InvalidType{ObjectsUnrooted} and defineStructType()'s and defineArrayType()'s return of it: every engine row runs GC since P20b (engines::runsObjects(); the compiled engine's unrunnable set is empty), so no store refuses an object type; the refusal stays for an engine row that runs none
 exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while prepareThread() allocates the token or the registry's entry: no test makes the heap refuse those few bytes
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
@@ -2034,12 +2043,12 @@ src/isoline/component/validate/Subtyping.cpp              99.54 95.51
 src/isoline/component/validate/Subtyping.hpp              100.00 100.00
 src/isoline/component/validate/Validator.cpp              98.81 92.31
 src/isoline/component/validate/Validator.hpp              100.00 -
-src/isoline/debug/BreakpointTable.cpp                     100.00 95.00
+src/isoline/debug/BreakpointTable.cpp                     100.00 96.55
 src/isoline/debug/CodeLocation.hpp                        100.00 -
-src/isoline/debug/CodeMap.cpp                             100.00 82.35
-src/isoline/debug/Debugger.cpp                            100.00 85.71
+src/isoline/debug/CodeMap.cpp                             100.00 86.95
+src/isoline/debug/Debugger.cpp                            100.00 95.23
 src/isoline/debug/Debugger.hpp                            100.00 -
-src/isoline/debug/PausedGuest.cpp                         100.00 100.00
+src/isoline/debug/PausedGuest.cpp                         100.00 98.92
 src/isoline/debug/PausedGuest.hpp                         100.00 -
 src/isoline/debug/Stepper.cpp                             100.00 100.00
 src/isoline/debug/detail/BreakpointTable.hpp              100.00 -
@@ -2225,7 +2234,7 @@ src/isoline/platform/VirtualMemoryPosix.cpp               99.12 78.57
 src/isoline/reference/Aggregates.cpp                      95.76 92.25
 src/isoline/reference/Atomics.cpp                         98.76 94.02
 src/isoline/reference/Numerics.cpp                        100.00 75.00
-src/isoline/reference/ReferenceInterpreter.cpp            98.92 94.77
+src/isoline/reference/ReferenceInterpreter.cpp            98.92 94.70
 src/isoline/reference/ReferenceInterpreter.hpp            100.00 -
 src/isoline/reference/Simd.cpp                            100.00 72.72
 src/isoline/runtime/Abrupt.hpp                            100.00 -
@@ -2283,7 +2292,7 @@ src/isoline/runtime/SharedCopyX86_64Tiers.cpp             100.00 -
 src/isoline/runtime/SharedLinearMemory.cpp                97.97 78.84
 src/isoline/runtime/SharedLinearMemory.hpp                100.00 100.00
 src/isoline/runtime/StableVector.hpp                      100.00 100.00
-src/isoline/runtime/Store.cpp                             99.25 81.13
+src/isoline/runtime/Store.cpp                             99.25 80.75
 src/isoline/runtime/Store.hpp                             99.49 76.59
 src/isoline/runtime/StoredValues.hpp                      96.29 95.00
 # runtime/Store.cpp's branches lowered from 82.01 (P5b): its untaken branches are the failing sides of Require and contract
