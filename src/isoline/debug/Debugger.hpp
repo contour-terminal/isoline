@@ -183,9 +183,13 @@ class Debugger
     [[nodiscard]] std::expected<void, BreakpointError> clearBreakpoint(BreakpointId breakpoint) noexcept;
 
     /// Asks the guest to pause before the next instruction it runs, from any thread. The next stop, for
-    /// whatever reason, answers every request made before it, unless ResumeKind::Proceed answers the stop.
+    /// whatever reason, answers every request made before it. Only where a stop for another reason than
+    /// StopReason::Pause is answered by ResumeKind::Proceed does the request go on, to be reported next; a
+    /// stop for StopReason::Pause answers it whatever the handler returns.
+    ///
     /// Without a guest running, the next call into it stops at once; while one is paused, it pauses again
-    /// right after it goes on. It does not wait, and does not end a wait or a host function the guest is in.
+    /// right after it goes on. A request nobody answered ends with the store. It does not wait, and does not
+    /// end a wait or a host function the guest is in.
     void requestPause() noexcept;
 
   private:

@@ -2421,7 +2421,8 @@ which one a frame runs. Its start function stops like any other code, unless the
 `onStop()`. A breakpoint keeps its module alive, so clear the breakpoints of a module you drop.
 
 **Starting over.** Breakpoints stay with the debugger when its store ends. Give the same debugger to a new store, and
-instantiate the same `Module`s again.
+instantiate the same `Module`s again. A pause that nobody answered ends with the old store, and does not stop the new
+one.
 
 ### What it costs, and what is missing
 
