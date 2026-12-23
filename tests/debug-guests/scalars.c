@@ -137,7 +137,7 @@ static int pointers(void)
     int* none = NULL;
     // shows: text = "a \"b\"\n"
     char const* text = "a \"b\"\n";
-    // shows: buffer = { [0] = 97 'a', [1] = 98 'b', [2] = 99 'c', [3] = 0 '\0' }
+    // shows: buffer = "abc"
     char buffer[4] = { 'a', 'b', 'c', 0 };
     // shows: numbers = { [0] = 10, [1] = 20, [2] = 30 }
     int numbers[3] = { 10, 20, 30 };

@@ -34,7 +34,7 @@
 # VALUE is the text a debugger shows, then, optionally, `{ CHILD = VALUE, … }` with children in their order; children
 # without a stated value (a pointer to the virtual functions, the raw view) are not in the list. A text is one of
 #   a number, `true`, `false`, `null`, `empty`; a number and its character, 65 'A'; a string, "text", with C's escapes;
-#   `size N`; enumerators, Read | Execute; `error TEXT`; or a list in parentheses, (1, 2.5, "z"). In it,
+#   `size N`; `may have expired`, for a weak_ptr; enumerators, Read | Execute; `error TEXT`; or a list in parentheses, (1, 2.5, "z"). In it,
 #   &NAME               is the address of the variable or the function NAME,
 #   *                   as a child's name is what a pointer points to, and
 #   not available       says that the optimiser left the variable no place there.
