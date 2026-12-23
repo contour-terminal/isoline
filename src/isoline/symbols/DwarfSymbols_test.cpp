@@ -614,12 +614,14 @@ TEST_CASE("DwarfSymbols.givesMorePlacesWithoutTheCopiesButNoFewer")
         auto program = LineProgram {};
         auto isMarked = std::map<uint32_t, bool> {}; // Whether the row at a byte begins a statement.
         program.row(made.at(0, 1), 1, 1, PrologueEnd);
-        for (auto byte = 2 + below(4); byte < size - 1; byte += 1 + below(5))
+        auto byte = 2 + below(4);
+        while (byte < size - 1)
         {
             auto const line = below(4);
             auto const isStatement = below(4) != 0;
             program.row(made.at(0, byte), 1, line, isStatement ? Statement : NoStatement);
             isMarked[byte] = isStatement;
+            byte += 1 + below(5);
         }
         program.end(made.at(0, size));
         made.unit({ "good.c" }, program);

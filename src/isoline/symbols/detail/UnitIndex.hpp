@@ -66,10 +66,17 @@ class UnitIndex
         uint32_t to = 0;
     };
 
+    /// Whether something is in a function, at any depth.
+    enum class Within : uint8_t
+    {
+        Unit, ///< It is in none.
+        Function,
+    };
+
     explicit UnitIndex(dwarf::Unit const& unit) noexcept: _unit { &unit } {}
 
     /// Notes what one entry is.
-    void add(dwarf::Entry const& entry, std::optional<uint32_t> scope, bool isInFunction);
+    void add(dwarf::Entry const& entry, std::optional<uint32_t> scope, Within within);
 
     /// Where the link from @p entry leads.
     [[nodiscard]] std::optional<dwarf::Entry> follow(std::span<Link const> links,

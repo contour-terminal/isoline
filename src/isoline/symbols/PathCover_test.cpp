@@ -839,7 +839,7 @@ struct RandomCase
                                       std::map<uint32_t, uint32_t> const& copies)
 {
     auto entered = std::size_t { 0 };
-    for (auto at = way.begin(); at != way.end(); ++at)
+    for (auto const at: std::views::iota(way.begin(), way.end()))
     {
         auto const copy = copies.find(*at);
         if (copy == copies.end() || *at < random.setUpEnd)

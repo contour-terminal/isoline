@@ -89,7 +89,7 @@ dwarf::Expected<UnitIndex> UnitIndex::of(dwarf::Unit const& unit, uint64_t readB
     {
         uint16_t depth = 0;
         uint32_t offset = 0;
-        bool isInFunction = false; ///< Whether it is a function or in one.
+        Within inner = Within::Unit; ///< What is in it is within: a function, if it is one or in one.
     };
 
     auto index = UnitIndex { unit };
@@ -105,13 +105,13 @@ dwarf::Expected<UnitIndex> UnitIndex::of(dwarf::Unit const& unit, uint64_t readB
                                                     .offset = current.offset() } };
         while (!open.empty() && open.back().depth >= current.depth())
             open.pop_back();
-        auto const isInFunction = !open.empty() && open.back().isInFunction;
-        index.add(current, open.empty() ? std::nullopt : std::optional { open.back().offset }, isInFunction);
+        auto const within = open.empty() ? Within::Unit : open.back().inner;
+        index.add(current, open.empty() ? std::nullopt : std::optional { open.back().offset }, within);
         auto const role = roleOf(current.tag());
         if (role != ScopeRole::None)
             open.push_back({ .depth = current.depth(),
                              .offset = static_cast<uint32_t>(current.offset()),
-                             .isInFunction = isInFunction || role == ScopeRole::Function });
+                             .inner = role == ScopeRole::Function ? Within::Function : within });
         if (role == ScopeRole::Namespace && inlineNamespaces.size() < InlineNamespaces
             && hasFlag(current, At::ExportSymbols))
             inlineNamespaces.push_back(static_cast<uint32_t>(current.offset()));
@@ -125,7 +125,7 @@ dwarf::Expected<UnitIndex> UnitIndex::of(dwarf::Unit const& unit, uint64_t readB
     return index;
 }
 
-void UnitIndex::add(dwarf::Entry const& entry, std::optional<uint32_t> scope, bool isInFunction)
+void UnitIndex::add(dwarf::Entry const& entry, std::optional<uint32_t> scope, Within within)
 {
     auto const tag = entry.tag();
     auto const offset = static_cast<uint32_t>(entry.offset());
@@ -152,7 +152,7 @@ void UnitIndex::add(dwarf::Entry const& entry, std::optional<uint32_t> scope, bo
     }
     // One without a name is a string literal of the program, and an artificial one the compiler's own.
     auto const declaration = declarationOf(entry);
-    if (!isInFunction && !nameOf(declaration).empty() && !hasFlag(entry, At::Artificial)
+    if (within == Within::Unit && !nameOf(declaration).empty() && !hasFlag(entry, At::Artificial)
         && !hasFlag(declaration, At::Artificial))
         _statics.push_back(offset);
 }
