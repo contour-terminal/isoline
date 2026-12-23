@@ -123,17 +123,31 @@ struct SourcePosition
     [[nodiscard]] bool operator==(SourcePosition const&) const = default;
 };
 
+/// Where one breakpoint goes.
+struct BreakpointPlace
+{
+    debug::CodeLocation location {}; ///< The instruction to stop before.
+
+    /// The line it is for, with its file, of column 0. For a function it is the line that the function, or
+    /// the inlined copy of it, stands on there, which LogicalFrame::entry tells a client to look for; empty
+    /// if the place has no line.
+    SourcePosition position {};
+
+    /// Equal when both are.
+    [[nodiscard]] bool operator==(BreakpointPlace const&) const = default;
+};
+
 /// Where the breakpoints for a line or a function go. Each place is one the debugger can stop at
 /// (debug::Debugger::setBreakpoint()), none is there twice, and they are in the order of the code.
 struct BreakpointPlaces
 {
-    /// The line really used, with its file, of column 0. The line is the one asked for, or the next one if
-    /// that has no code or none that can be reached. The file may be another than the client meant: a path
-    /// that is not in the debug information is matched by its end. For a function it is the line at which its
-    /// places stop; the line is 0 where they stop at several, and the path empty where these are in several
-    /// files.
+    /// The line really used, with its file, of column 0, for all places together. The line is the one asked
+    /// for, or the next one if that has no code or none that can be reached. The file may be another than the
+    /// client meant: a path that is not in the debug information is matched by its end. For a function it is
+    /// the line at which its places stop; the line is 0 where they stop at several, and the path empty where
+    /// these are in several files.
     SourcePosition position {};
-    std::vector<debug::CodeLocation> places {}; ///< The places, at least one.
+    std::vector<BreakpointPlace> places {}; ///< The places, at least one.
 
     /// What could not be read, as SymbolError::detail: places may be missing, or be more than needed, because
     /// of it. Empty if nothing was lost.
@@ -189,7 +203,7 @@ struct LogicalFrame
     /// stops the guest. The innermost frame it shows is then the caller, on the line of the call, and that is
     /// the frame it asks stepPlan() with. It shows hidden frames after all, from the outermost of them on,
     /// - at a breakpoint: down to the innermost one that stands on the breakpoint's line
-    ///   (BreakpointPlaces::position);
+    ///   (BreakpointPlace::position);
     /// - for a step in at a stop with hidden frames, which runs nothing: one more;
     /// - behind a step in that ran, but comes to the line it began at in the frame it began in
     ///   (isSameFrame()): one more.

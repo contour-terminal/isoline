@@ -69,7 +69,7 @@ namespace
     REQUIRE(places.has_value());
     REQUIRE(places->position.line == line);
     auto addresses = std::vector<uint64_t> {};
-    for (auto const& place: places->places)
+    for (auto const& place: locationsOf(*places))
     {
         CHECK(map.functionAt(place.offset) == place.function);
         CHECK(map.ordinalOf(place).has_value());
@@ -96,12 +96,6 @@ constexpr auto NoStatement = LineFlags::None;
     for (auto const& position: *positions)
         lines.push_back(position.line);
     return lines;
-}
-
-/// What the reader says of an error.
-[[nodiscard]] std::string_view messageOf(dwarf::ErrorCode code)
-{
-    return dwarf::ErrorTable[std::to_underlying(code)].message;
 }
 
 /// How many bytes of a section were decoded.
@@ -138,7 +132,7 @@ TEST_CASE("DwarfSymbols.givesAPlaceToEachInstanceOfATemplate")
         REQUIRE(places.has_value());
         CHECK(places->position.line == line);
         REQUIRE(places->places.size() == 2);
-        CHECK(places->places[0].function != places->places[1].function);
+        CHECK(places->places[0].location.function != places->places[1].location.function);
     }
 }
 

@@ -34,6 +34,7 @@ namespace detail
 {
     class FunctionView;
     struct Room;
+    class VariableSource;
 } // namespace detail
 
 /// How DwarfSymbols reads, fixed at its construction.
@@ -207,7 +208,7 @@ class DwarfSymbols final: public ISymbolSource
     /// What is kept that never goes.
     [[nodiscard]] uint64_t fixedBytes() const noexcept;
 
-    /// What each of the two kinds of decoded things, rows and inlined calls, may take.
+    /// What each of the kinds of decoded things may take: rows, inlined calls, and what variables need.
     [[nodiscard]] uint64_t allowance() const noexcept;
 
     debug::CodeMap _map;
@@ -215,8 +216,9 @@ class DwarfSymbols final: public ISymbolSource
     dwarf::DebugInfo _info;
     std::optional<std::expected<LineIndex, SymbolError>> _lines; ///< Nothing before the first question.
     std::optional<std::expected<FunctionTables, SymbolError>> _functionTables; ///< As _lines.
-    detail::RecentlyUsed<InlinedCalls> _calls;        ///< By the number of the line table.
-    std::unique_ptr<detail::FunctionView> _functions; ///< Functions, the stack and steps; never null.
+    detail::RecentlyUsed<InlinedCalls> _calls;          ///< By the number of the line table.
+    std::unique_ptr<detail::VariableSource> _variables; ///< Never null.
+    std::unique_ptr<detail::FunctionView> _functions;   ///< Functions, the stack and steps; never null.
 };
 
 } // namespace isoline::symbols

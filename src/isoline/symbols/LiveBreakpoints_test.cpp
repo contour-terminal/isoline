@@ -250,7 +250,7 @@ TEST_CASE("LiveBreakpoints.stopAsOftenAsALineRuns")
         auto const places = placesOf(*symbols, LoopsPath, position.line);
         REQUIRE(places.has_value());
         for (auto const& place: places->places)
-            placesByLine[position.line].insert(place.offset);
+            placesByLine[position.line].insert(place.location.offset);
     }
 
     for (auto const& call: loopCalls())
@@ -287,7 +287,7 @@ TEST_CASE("LiveBreakpoints.areWhatTheDebuggerStopsAt")
     auto const places = placesOf(*symbols, LoopsPath, lineWith("loops.c", "// stop: while"));
     REQUIRE(places.has_value());
     for (auto const& place: places->places)
-        REQUIRE(debugger.setBreakpoint(running.module(), place).has_value());
+        REQUIRE(debugger.setBreakpoint(running.module(), place.location).has_value());
     // 6, 3, 10, 5, 16, 8, 4, 2, 1: eight turns, and the look that ends them.
     CHECK(running.call("collatz", { 6 }) == 8);
     CHECK(counter.take() == 9);

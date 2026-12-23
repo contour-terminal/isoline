@@ -901,6 +901,15 @@ and one that deletes a registered table's row, which must fail.
 - `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take
 - `debug/PausedGuest.cpp`: `RefusalOf`, one DebugError per runtime::RefError, no row struct; read by the file's debugErrorOf() alone
 - `dwarf/Expression.cpp`: `Convertibles`, a set of Encoding with a sign each, not a table by enumerator: the integer types DW_OP_convert is followed to, read by the file alone
+- `symbols/detail/Place.cpp`: `MissingTable`, indexed by Missing, which the file asserts; the words for a value that cannot be read, read by the file's textOf() alone
+- `symbols/detail/Type.cpp`: `Encodings`, keyed by dwarf::Encoding, a subset: the TypeKind of a base type, read by the file alone
+- `symbols/detail/Type.cpp`: `Wrappers`, a set of dwarf::Tag, no row struct: the types that only wrap another, which the file looks through
+- `symbols/detail/UnitIndex.cpp`: `ScopeTable`, keyed by dwarf::Tag, a subset: what names below an entry belong to it, read by the file alone
+- `symbols/detail/UnitIndex.cpp`: `NamedTags`, a set of dwarf::Tag, no row struct: entries whose scope the index keeps
+- `symbols/detail/UnitIndex.cpp`: `OtherTypeTags`, a set of dwarf::Tag, no row struct: types beside those of ScopeTable that have a name
+- `symbols/detail/Names.cpp`: `Modifiers`, keyed by dwarf::Tag, a subset: what each writes into a declarator, read by the file alone
+- `symbols/detail/Names.cpp`: `Nameless`, keyed by dwarf::Tag, a subset: what a thing without a name is called, read by the file alone
+- `symbols/detail/DwarfValue.cpp`: `FixedForms`, keyed by dwarf::Form, a subset: the sizes of numbers of a fixed one, read by the file alone
 - `interpreter/Interpreter.cpp`: `Runners`, indexed by Dispatch, no row struct; the file's own runner functions
 - `interpreter/Lowering.cpp`: `RefusalFailures`, indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports
 - `interpreter/LoweringTable.hpp`: `seen`, not a table: loweringRowsAreUnique()'s consteval scratch, which opcodes it has met

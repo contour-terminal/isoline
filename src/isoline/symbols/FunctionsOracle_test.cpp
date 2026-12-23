@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <format>
 #include <iterator>
@@ -22,6 +23,7 @@
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
 #include <isoline/symbols/testing/FakeStack.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
@@ -114,6 +116,26 @@ struct Code
     return result;
 }
 
+/// Whether a frame's function is the one a record calls @p recorded, which has the compiler's inline
+/// namespaces and all template arguments.
+[[nodiscard]] bool isNamed(std::string_view function, std::string_view recorded)
+{
+    // One that has the linker's name alone has none in the record.
+    if (recorded.empty())
+        return !function.empty();
+    auto const libraries = std::array { std::string { "std::__2" } };
+    auto const wanted =
+        isoline::symbols::detail::QualifiedName { isoline::symbols::detail::plainName(recorded, libraries) };
+    auto const given = isoline::symbols::detail::QualifiedName { function };
+    if (wanted.parts().empty() || given.parts().empty())
+        return function == recorded;
+    auto const& own = given.parts().back();
+    // Arguments that equal the default ones are left out at the end.
+    return own == wanted.parts().back()
+           || (own.ends_with('>') && withoutArguments(own) == withoutArguments(wanted.parts().back())
+               && wanted.parts().back().starts_with(own.substr(0, own.size() - 1)));
+}
+
 /// A frame's position as the functions above write it.
 [[nodiscard]] std::string shown(std::optional<SourcePosition> const& position)
 {
@@ -192,19 +214,23 @@ TEST_CASE("SymbolsOracle.stackAtEveryInstruction")
                 for (auto const [frame, call]: std::views::zip(frames, expected | std::views::reverse))
                 {
                     auto const& code = codes.at(call);
-                    if (!frame.function.ends_with(code.name) || shown(frame.position) != position)
+                    if (shown(frame.position) != position)
                         FAIL_CHECK(std::format("{} at {}, not {} at {}",
                                                frame.function,
                                                shown(frame.position),
                                                code.name,
                                                position));
-                    if (call != entry && compared.insert(call).second)
+                    if (compared.insert(call).second)
                     {
+                        INFO(std::format("{} for {}", frame.function, code.name));
+                        CHECK(isNamed(frame.function, code.name));
                         auto addresses = std::set<uint64_t> {};
                         for (auto const& range: frame.ranges)
                             for (auto const offset: std::views::iota(range.begin, range.end))
                                 addresses.insert(offset - map.codeSectionOffset());
-                        CHECK(addresses == code.addresses);
+                        // A function's frame has its whole body, padding of its size included.
+                        if (call != entry)
+                            CHECK(addresses == code.addresses);
                     }
                     position = code.call;
                 }
@@ -241,8 +267,8 @@ TEST_CASE("SymbolsOracle.placesOfEveryFunction")
             CHECK(found->places.size() == codes.size());
             for (auto const& addresses: codes)
                 CHECK(std::ranges::count_if(found->places,
-                                            [&](debug::CodeLocation const& place) {
-                                                return addresses.contains(place.offset
+                                            [&](BreakpointPlace const& place) {
+                                                return addresses.contains(place.location.offset
                                                                           - map.codeSectionOffset());
                                             })
                       == 1);

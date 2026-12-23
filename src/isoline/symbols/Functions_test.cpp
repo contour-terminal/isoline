@@ -58,7 +58,7 @@ using Bytes = std::vector<std::pair<uint32_t, uint32_t>>;
         CHECK(found.error().code == SymbolErrorCode::NoSuchFunction);
         return places;
     }
-    for (auto const& place: found->places)
+    for (auto const& place: locationsOf(*found))
     {
         CHECK(map.ordinalOf(place).has_value());
         places.emplace_back(place.function, place.offset - map.bodyOf(place.function).value().begin);
@@ -237,7 +237,7 @@ TEST_CASE("FunctionNames.stopsBehindThePrologueAndInEachInlinedCopy")
     REQUIRE(outer.has_value());
     CHECK(outer->position == SourcePosition { .path = "/work/a.cpp", .line = 11 });
     CHECK(outer->detail.empty());
-    CHECK(outer->places == std::vector { nested.program.place(0, 5) });
+    CHECK(locationsOf(*outer) == std::vector { nested.program.place(0, 5) });
     CHECK(placesOf(*nested.symbols, map, "middle") == Places { { 0, 8 } });
     CHECK(placesOf(*nested.symbols, map, "inner") == Places { { 0, 10 } });
     // It has no lines: its first instruction.
@@ -352,17 +352,6 @@ TEST_CASE("LogicalStack.hasAFrameForEachInlinedCall")
     CHECK(program.bytes(0, frames[1].ranges) == Bytes { { 8, 18 } });
     CHECK(program.bytes(0, frames[2].ranges) == Bytes { { 0, 32 } });
     CHECK(frames[3].ranges.empty());
-
-    auto const names = [&](std::size_t index) {
-        auto result = Texts {};
-        for (auto const& scope: symbols.scopes(frames.at(index)))
-            result.push_back(scope.name);
-        return result;
-    };
-    CHECK(names(0) == Texts { "Arguments", "Locals", "Statics" });
-    CHECK(names(4) == names(0));
-    CHECK(names(3).empty());
-    CHECK(names(5).empty());
 
     // A token finds the entries again.
     CHECK(frames[0].token
@@ -602,7 +591,7 @@ TEST_CASE("FunctionNames.sayWhatWasLostBesideWhatWasFound")
     auto const symbols = program.open();
     auto const found = symbols->placesOfFunction("wanted");
     REQUIRE(found.has_value());
-    CHECK(found->places == std::vector { program.place(0, 1), program.place(1, 1) });
+    CHECK(locationsOf(*found) == std::vector { program.place(0, 1), program.place(1, 1) });
     CHECK(found->detail.contains(
         dwarf::ErrorTable[std::to_underlying(dwarf::ErrorCode::BadAbbreviation)].message));
     CHECK(symbols->placesOfFunction("none").error().detail == found->detail);
@@ -677,7 +666,7 @@ TEST_CASE("Functions.beyondTheReadBudgetHaveLessSource")
         CHECK((frames.size() == 1 || frames.size() == whole.size()));
         CHECK((frames.back().function.empty() || frames.back().function == "outer"));
         if (auto const found = symbols->placesOfFunction("inner"); found.has_value() && found->detail.empty())
-            CHECK(found->places == std::vector { nested.program.place(0, 10) });
+            CHECK(locationsOf(*found) == std::vector { nested.program.place(0, 10) });
     }
     CHECK(sizes.front() == 1);
     CHECK(sizes.back() == whole.size());
@@ -895,7 +884,7 @@ TEST_CASE("FunctionNames.ofACopyLeadToItsFirstStatement")
     auto const symbols = program.open();
     auto const found = symbols->placesOfFunction("copied");
     REQUIRE(found.has_value());
-    CHECK(found->places == std::vector { program.place(0, 6) });
+    CHECK(locationsOf(*found) == std::vector { program.place(0, 6) });
     CHECK(found->position.line == 21);
 }
 

@@ -33,6 +33,8 @@
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/LineIndex.hpp>
+#include <isoline/symbols/detail/Entries.hpp>
+#include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 
 namespace isoline::symbols::detail
@@ -471,7 +473,7 @@ std::shared_ptr<FunctionCode const> CodeFunctions::find(uint32_t function,
     if (described.has_value())
         if (auto const entry = _info->entryAt(described->entry); entry.has_value())
         {
-            result->name = meter.left() > 0 ? _names.functionName(*entry) : FunctionNames::shortName(*entry);
+            result->name = meter.left() > 0 ? _names->functionName(*entry) : Names::shortName(*entry);
             // The parts of another compilation lie elsewhere.
             if (described->match == Match::Whole)
             {

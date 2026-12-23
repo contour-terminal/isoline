@@ -38,6 +38,15 @@ using Places = std::vector<std::pair<uint32_t, uint32_t>>;
     return answers.front();
 }
 
+/// Where the places of an answer are, without their positions.
+[[nodiscard]] inline std::vector<debug::CodeLocation> locationsOf(BreakpointPlaces const& places)
+{
+    auto locations = std::vector<debug::CodeLocation> {};
+    for (auto const& place: places.places)
+        locations.push_back(place.location);
+    return locations;
+}
+
 /// A body of @p count instructions of one byte each, its `end` not counted.
 [[nodiscard]] inline std::vector<uint8_t> nops(std::size_t count)
 {
@@ -145,7 +154,8 @@ class MadeUp
         REQUIRE(found.has_value());
         auto pairs = Places {};
         for (auto const& place: found->places)
-            pairs.emplace_back(place.function, place.offset - _map.bodyOf(place.function).value().begin);
+            pairs.emplace_back(place.location.function,
+                               place.location.offset - _map.bodyOf(place.location.function).value().begin);
         return pairs;
     }
 
