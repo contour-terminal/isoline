@@ -53,6 +53,7 @@ inline constexpr auto DiscoveredNamespaces = std::to_array<std::meta::info>({
     ^^isoline::compiler::x86_64::sequences,
     ^^isoline::compiler::x86_64::shuffleRequirements,
     ^^isoline::config,
+    ^^isoline::debug,
     ^^isoline::execution,
     ^^isoline::fiber,
     ^^isoline::garbagecollection,
