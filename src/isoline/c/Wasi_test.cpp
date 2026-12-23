@@ -954,8 +954,17 @@ TEST_CASE("wasi.blockingWorkAfterHostIsNoOp", "[c-api][wasi][threading]")
         isoline_call_delete(call);
         rig.reset(); // the host ends with the work unrun
     }
-    for (auto* work: executor.stashed)
-        isoline_blocking_work_run(work); // does nothing: its host is gone
+    // The host ran the work as it ended: the embedder's run, or its letting go, does nothing but end.
+    SECTION("run")
+    {
+        for (auto* work: executor.stashed)
+            isoline_blocking_work_run(work);
+    }
+    SECTION("deleted")
+    {
+        for (auto* work: executor.stashed)
+            isoline_blocking_work_delete(work);
+    }
     isoline_wasi_grants_delete(grants);
     isoline_wasi_options_delete(options);
 }

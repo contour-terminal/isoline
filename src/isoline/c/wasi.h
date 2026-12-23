@@ -368,8 +368,14 @@ extern "C"
         isoline_wasi_options_t const* options, isoline_wasi_host_t** outHost) ISOLINE_NOEXCEPT;
 
     /**
-     * Deletes @p host: the stores it serves keep it until they are gone. Its pool's threads are joined then,
-     * after the calls they run returned. NULL is nothing to do.
+     * Deletes @p host: the stores it serves keep it until they are gone. NULL is nothing to do.
+     *
+     * The thread that ends the host (this call, or the deletion of its last store) then waits for the blocking
+     * work of the embedder's executor in progress, runs the work that executor has not run yet itself, joins
+     * the pool's threads after the calls they run returned, and runs the host's loop dry, so that every call
+     * waiting for that work ends. Its end can therefore block for as long as a blocking call takes. The loop
+     * runs for at most 5 seconds: a call that has not ended by then is left suspended, and what it holds is
+     * leaked rather than freed while it is in use.
      */
     ISOLINE_API void ISOLINE_CALL isoline_wasi_host_delete(isoline_wasi_host_t* host) ISOLINE_NOEXCEPT;
 

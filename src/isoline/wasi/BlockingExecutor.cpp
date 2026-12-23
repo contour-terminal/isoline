@@ -40,7 +40,10 @@ void BlockingExecutor::PoolFront::submit(core::async::ParkedWork work)
 {
     if (!_isFinished.load(std::memory_order_acquire))
     {
-        // While the pool joins, it runs work submitted to it inline: it is stopped, never yet gone.
+        // While the pool joins, it runs work submitted to it inline: it is stopped, never yet gone. It names
+        // itself, not this front, the executor current then (core-cpp's ThreadPoolExecutor), which is safe:
+        // only work it resumes sees it current, for as long as it runs inline, while the pool lives; a chain
+        // that parks reaches its blocking executor again through the services, which name this front.
         _pool->submit(std::move(work));
         return;
     }

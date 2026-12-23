@@ -410,7 +410,12 @@ WasiHostState::~WasiHostState()
     // back to the loop, which runs them dry (a blocking call they make now runs here), so that they end, and
     // let go of what they hold, while the services they use live. Left parked, nobody would free them.
     _blocking->finish();
-    std::ignore = _loop->runUntilIdle();
+    // Bounded as the drain above is: a chain still running at the deadline is left suspended, never resumed
+    // and never freed under itself, and what it holds is leaked with it rather than freed while it uses it.
+    auto const dryBy = std::chrono::steady_clock::now() + HostDrainDeadline;
+    while (std::chrono::steady_clock::now() < dryBy)
+        if (_loop->runOnce(std::chrono::milliseconds { 1 }).idle)
+            break;
 }
 
 void WasiHostState::inputReady()
