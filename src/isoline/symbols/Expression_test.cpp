@@ -15,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/symbols/Expression.hpp>
 #include <isoline/symbols/detail/ExpressionOperators.hpp>
 #include <isoline/symbols/detail/ExpressionParser.hpp>
@@ -160,6 +161,58 @@ TEST_CASE("Expression.everyPairOfOperatorsIsReadAsInCAndRustOrRefused")
         }
     // Three bitwise operators beside six comparisons, on either side.
     CHECK(refused == 36);
+}
+
+TEST_CASE("Expression.prefixOperatorsBindTighterThanInfixOnes")
+{
+    auto prefixes = OperatorTable | std::views::filter([](OperatorRow const& row) {
+                        return row.form == OperatorForm::Prefix;
+                    });
+    CHECK(std::ranges::distance(prefixes) == 4);
+    for (auto const& prefix: prefixes)
+    {
+        for (auto const& infix: Languages)
+        {
+            auto const before = std::format("{} a {} b", prefix.text, infix.text);
+            INFO("expression: " << before);
+            CHECK(readingOf(before) == std::format("(({} a) {} b)", prefix.text, infix.text));
+            auto const behind = std::format("a {} {} b {} c", infix.text, prefix.text, infix.text);
+            if (!isComparison(infix))
+                CHECK(readingOf(behind)
+                      == std::format("((a {} ({} b)) {} c)", infix.text, prefix.text, infix.text));
+        }
+        for (auto const postfix: { ".b", "->b", "[b]" })
+        {
+            auto const text = std::format("{} a{}", prefix.text, postfix);
+            INFO("expression: " << text);
+            CHECK(readingOf(text) == std::format("({} (a{}))", prefix.text, postfix));
+        }
+    }
+}
+
+TEST_CASE("Expression.needsLittleStack")
+{
+    constexpr auto StackBytes = std::size_t { 128 } * 1024;
+    // Every level of precedence waits for a value in each of the brackets.
+    auto const nested = repeated("(a||a&&a==a+a*", MaxExpressionDepth);
+    auto const texts = std::to_array<std::string>({
+        repeated("(a||a&&a==a|a^a&a<<a+a*", MaxExpressionDepth) + "a",
+        nested + "a" + repeated(")", MaxExpressionDepth),
+        repeated("a[", MaxExpressionDepth - 1) + "a" + repeated("]", MaxExpressionDepth - 1),
+        repeated("-(", MaxExpressionBytes / 2),
+    });
+    auto codes = std::vector<std::optional<Code>> {};
+    auto const ran = isoline::runtime::testing::runOnSmallStack(StackBytes, [&] {
+        for (auto const& text: texts)
+        {
+            auto const tree = parseExpression(text);
+            codes.push_back(tree ? std::nullopt : std::optional { tree.error().code });
+        }
+    });
+    REQUIRE(ran.has_value());
+    CHECK(codes
+          == std::vector<std::optional<Code>> {
+              Code::MixedBitwise, Code::TooDeep, std::nullopt, Code::TooDeep });
 }
 
 TEST_CASE("Expression.readsWhatPeopleWrite")
@@ -494,6 +547,10 @@ TEST_CASE("Expression.isBounded")
     // Parentheses divide a long chain, as the error says.
     auto const half = "(a" + repeated("||a", deepest - 2) + ")";
     CHECK(codeOf(half + "||" + half) == std::nullopt);
+
+    // Only what is open at the same time counts.
+    for (auto const text: { "(a)+", "a[0]+", "-a+" })
+        CHECK(codeOf(repeated("(" + repeated(text, 20) + "a)*", 4) + "a") == std::nullopt);
 
     // Texts of the greatest length, each of one token over and over.
     for (auto const& row: OperatorTable)
