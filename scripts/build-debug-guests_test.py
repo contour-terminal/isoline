@@ -70,6 +70,11 @@ class Encoding(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(builder.encodeExpression(text, size).hex(), encoded)
 
+    def test_aTypeIsNamedByItsOffsetInTheUnit(self):
+        text = 'DW_OP_convert (0x0000012b) "DW_ATE_signed_64", DW_OP_lt'
+        self.assertEqual(builder.encodeExpression(text, 4, 0x100).hex(), "a8ab8080002d")
+        self.assertEqual(builder.encodeExpression(text, 4).hex(), "a8ab8280002d")
+
     def test_unknownOperatorsFail(self):
         with self.assertRaisesRegex(builder.GuestError, "no row in OPERATORS for 'DW_OP_xderef'"):
             builder.encodeExpression("DW_OP_xderef", 4)
@@ -272,9 +277,9 @@ class Differences(unittest.TestCase):
 
 
 STOP = re.compile(r"// stop: (\S+)$")
-SHOWS = re.compile(r"^\s*// shows(?: at (\S+))?: (\w+) = (.*)$")
+SHOWS = re.compile(r"^\s*// (shows|may show)(?: at (\S+))?: (\w+) = (.*)$")
 COMMENT = re.compile(r"^\s*// (.*)$")
-KEYWORD = re.compile(r"^(stop|shows|calls|returns)\b.*?: ")
+KEYWORD = re.compile(r"^(stop|shows|may show|calls|returns)\b.*?: ")
 
 # The texts guests.txt allows for a value.
 CHARACTER = r"'(?:[^'\\]|\\.[0-9a-f]*)'"
@@ -363,10 +368,11 @@ class ValueParser:
 
 
 class ShowsComment:
-    """A `shows:` comment: the stop it is for, or None, the variable, its value, the source's function around it, or
-    None, and the stops below it in its block."""
+    """A `shows:` or `may show:` comment: whether a debugger must know the value, the stop it is for, or None, the
+    variable, its value, the source's function around it, or None, and the stops below it in its block."""
 
-    def __init__(self, stop, name, value, function, stops):
+    def __init__(self, isCertain, stop, name, value, function, stops):
+        self.isCertain = isCertain
         self.stop = stop
         self.name = name
         self.value = ValueParser(value).parse()
@@ -375,15 +381,15 @@ class ShowsComment:
 
 
 def showsOf(lines):
-    """The `shows:` comments of a source's @p lines."""
+    """The `shows:` and `may show:` comments of a source's @p lines."""
     shown = []
     code = [re.sub(r"//.*|/\*.*?\*/|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'", "", line) for line in lines]
     for number, line in enumerate(lines):
         if not (match := SHOWS.match(line)):
-            if re.search(r"// shows\b", line) and "`" not in line:
+            if re.search(r"// (shows|may show)\b", line) and "`" not in line:
                 raise GrammarError(f"not a comment of its own, or no NAME = VALUE: '{line.strip()}'")
             continue
-        value = match[3]
+        value = match[4]
         for following in lines[number + 1:]:
             if not (comment := COMMENT.match(following)) or KEYWORD.match(comment[1]):
                 break
@@ -399,7 +405,8 @@ def showsOf(lines):
         heads = (re.sub(r"__attribute__\(\(.*?\)\)\)?|\[\[.*?\]\]", "", above) for above in reversed(lines[:number]))
         function = next((found[1] for head in heads if (found := FUNCTION.match(head))), None)
         isGlobal = not line.startswith(" ")
-        shown.append(ShowsComment(match[1], match[2], value, None if isGlobal else function, stops))
+        shown.append(ShowsComment(match[1] == "shows", match[2], match[3], value, None if isGlobal else function,
+                                  stops))
     return shown
 
 
@@ -448,6 +455,11 @@ class Grammar(unittest.TestCase):
                           (None, "a", "f", ["one", "two", "three"]), ("two", "b", "f", ["one", "two", "three"]),
                           (None, "c", "f", ["two"])])
         self.assertEqual([name for name, _ in shown[1].value.children], ["x", "y"])
+
+    def test_aValueMayBeUncertain(self):
+        shown = showsOf(["// may show: a = 1", "// shows: b = 2", "// may show at x: c = 3"])
+        self.assertEqual([(each.isCertain, each.stop, each.name, each.value.text) for each in shown],
+                         [(False, None, "a", "1"), (True, None, "b", "2"), (False, "x", "c", "3")])
 
     def test_proseAfterAValueAndCommentsBehindCodeAreRefused(self):
         for text in ["    // shows: a = 1\n    // Prose.\n", "int a = 1; // shows: a = 1\n", "// shows: a\n"]:
@@ -557,6 +569,27 @@ class CommittedGuests(unittest.TestCase):
                         self.assertEqual(places[0].count("DW_OP_piece"), len(available))
                 checked += 1
         self.assertGreater(checked, 20)
+
+
+    def test_theComputedGuestsVariablesAreExpressions(self):
+        """In computed.c each `value` has, at its stop, a place that computes it."""
+        guests = [guest for guest in self.guests if guest.sources == ["computed.c"]]
+        self.assertEqual({self.records[guest.name]["units"][0]["version"] for guest in guests}, {4, 5})
+        for guest in guests:
+            record = self.records[guest.name]
+            functions = {row["offset"]: row["name"] for row in record["functions"]}
+            first = {name: min(addresses) for name, addresses in self.stopsOf(guest)}
+            places = {functions[row["function"]]: row["location"] for row in record["variables"]
+                      if row["name"] == "value"}
+            shown = [each for each in showsOf(dict(self.filesOf(guest))["computed.c"]) if each.name == "value"]
+            self.assertEqual({each.function for each in shown}, places.keys())
+            self.assertEqual({each.isCertain for each in shown}, {True, False})
+            for each in shown:
+                with self.subTest(guest.name, function=each.function):
+                    place = placeAt(places[each.function], first[each.stops[0]])
+                    self.assertIsNotNone(place)
+                    operators = set(re.findall(r"DW_OP_\w+", place))
+                    self.assertTrue(operators - {"DW_OP_WASM_location", "DW_OP_stack_value"})
 
 
 def placeAt(location, address):

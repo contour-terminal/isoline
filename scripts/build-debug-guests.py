@@ -60,7 +60,7 @@ CXX_RUNTIME = ROOT / "benchmarks" / "shim" / "cxx-runtime.c"
 # What CTest takes for a skipped test (SKIP_RETURN_CODE).
 SKIP_STATUS = 77
 # The committed files of a kind together stay below this many bytes, by the ends of their names.
-MAX_TOTAL_BYTES = {".wasm": 2_000_000, ".dwarfdump.json": 1_000_000}
+MAX_TOTAL_BYTES = {".wasm": 2_000_000, ".dwarfdump.json": 1_050_000}
 
 # The host whose SDK the committed guests are built with, as tools.lock names it.
 BUILD_PLATFORM = "x86_64-linux"
@@ -273,29 +273,57 @@ OPERATORS = {
     "DW_OP_constu": (0x10, ["uleb"]),
     "DW_OP_consts": (0x11, ["sleb"]),
     "DW_OP_dup": (0x12, []),
+    "DW_OP_and": (0x1A, []),
+    "DW_OP_div": (0x1B, []),
     "DW_OP_minus": (0x1C, []),
+    "DW_OP_mod": (0x1D, []),
     "DW_OP_mul": (0x1E, []),
+    "DW_OP_neg": (0x1F, []),
+    "DW_OP_not": (0x20, []),
+    "DW_OP_or": (0x21, []),
     "DW_OP_plus": (0x22, []),
     "DW_OP_plus_uconst": (0x23, ["uleb"]),
+    "DW_OP_shl": (0x24, []),
+    "DW_OP_shr": (0x25, []),
+    "DW_OP_shra": (0x26, []),
+    "DW_OP_xor": (0x27, []),
+    "DW_OP_eq": (0x29, []),
+    "DW_OP_ge": (0x2A, []),
+    "DW_OP_gt": (0x2B, []),
+    "DW_OP_le": (0x2C, []),
+    "DW_OP_lt": (0x2D, []),
+    "DW_OP_ne": (0x2E, []),
     **{f"DW_OP_lit{value}": (0x30 + value, []) for value in range(32)},
     "DW_OP_fbreg": (0x91, ["sleb"]),
     "DW_OP_piece": (0x93, ["uleb"]),
     "DW_OP_stack_value": (0x9F, []),
     "DW_OP_addrx": (0xA1, ["uleb"]),
+    "DW_OP_convert": (0xA8, ["type"]),
     "DW_OP_WASM_location": (0xED, ["wasm-kind", "wasm-index"]),
 }
 # DW_OP_WASM_location's kind whose index is four bytes: a global the linker may renumber.
 WASM_GLOBAL_U32 = 3
+# The bytes of an entry's offset in an operator that names a type: LLVM pads the number, as it knows it late.
+TYPE_REFERENCE_BYTES = 4
 
 
-def encodeExpression(text, addressSize):
-    """The bytes of an expression as llvm-dwarfdump writes it: `DW_OP_fbreg +12, DW_OP_deref`."""
+def paddedUleb(value, size):
+    """@p value as an unsigned LEB128 number of @p size bytes."""
+    return bytes((value >> (7 * index)) & 0x7F | (0x80 if index + 1 < size else 0) for index in range(size))
+
+
+def encodeExpression(text, addressSize, unitOffset=0):
+    """The bytes of an expression as llvm-dwarfdump writes it: `DW_OP_fbreg +12, DW_OP_deref`. A type is written by its
+    entry's offset in the section and its name, `DW_OP_convert (0x0000002b) "DW_ATE_unsigned_64"`, and encoded by its
+    offset in the unit at @p unitOffset."""
     encoded = bytearray()
     for operation in text.split(", ") if text else []:
         name, *operands = operation.split(" ")
         if name not in OPERATORS:
             raise GuestError(f"no row in OPERATORS for '{name}'")
         code, kinds = OPERATORS[name]
+        if kinds == ["type"]:
+            operands = [operand.strip("()") for operand in operands[:1]]
         if len(kinds) != len(operands):
             raise GuestError(f"'{operation}' has not the operands its row in OPERATORS says")
         encoded.append(code)
@@ -306,6 +334,8 @@ def encodeExpression(text, addressSize):
                 encoded += value.to_bytes(addressSize, "little")
             elif form == "sleb":
                 encoded += sleb(value)
+            elif form == "type":
+                encoded += paddedUleb(value - unitOffset, TYPE_REFERENCE_BYTES)
             elif form == "wasm-kind":
                 kind = value
                 encoded.append(value)
@@ -431,7 +461,7 @@ class Recorder:
     def expression(self, unit, text, section, begin, end, prefix):
         """The bytes of the expression @p text, found behind @p prefix(length), beginning between @p begin and
         @p end of @p section, and the offset after them."""
-        encoded = encodeExpression(text, unit.addressSize)
+        encoded = encodeExpression(text, unit.addressSize, unit.offset)
         whole = prefix(len(encoded)) + encoded
         found = self.sections[section].find(whole, begin, end + len(whole))
         if found < 0:

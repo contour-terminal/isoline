@@ -23,6 +23,9 @@
 #                       break is one space. Prose has no place there: the script's self-test refuses it.
 #   shows at STOP: NAME = VALUE
 #                       the same, but at the stop STOP only.
+#   may show: NAME = VALUE
+#                       as `shows:`, but a debugger may say `not available` instead, where the debug information does
+#                       not tell enough to know the value. Another value is wrong. `may show at STOP:` is as above.
 #   calls: NAME         The line at which the caller of the inlined function NAME stands while NAME is at a stop.
 #
 # A line may have code at several addresses, in several instances of a template or inlined copies of a function. The
@@ -42,5 +45,7 @@ scalars-o0-v4-m64 | scalars.c      | -O0 -gdwarf-4 --target=wasm64 -nostdlib
 shapes-o0-v4      | shapes.cpp     | -O0 -gdwarf-4
 shapes-o0-v5      | shapes.cpp     | -O0 -gdwarf-5
 inlined-o2-v5     | inlined.cpp    | -O2 -gdwarf-5
+computed-o2-v4    | computed.c     | -O2 -gdwarf-4 -nostdlib
+computed-o2-v5    | computed.c     | -O2 -gdwarf-5 -nostdlib
 linked-o0-v5      | linked.cpp linked-other.cpp | -O0 -gdwarf-5
 containers-o0-v4  | containers.cpp | -O0 -gdwarf-4 | without names, without operators
