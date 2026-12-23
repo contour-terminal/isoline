@@ -108,6 +108,30 @@ __attribute__((noinline, export_name("leaving"))) int leaving(int count, int con
     return sum;
 }
 
+/// Inlined wherever it is called. Its one line begins a statement in the first of neighbouring copies alone, as
+/// clang sees no change of the line in the others.
+__attribute__((always_inline)) static inline void put(int value)
+{
+    source += value; // stop: put
+}
+
+/// Copies of an inlined function, one behind the other and in a loop.
+__attribute__((noinline, export_name("copied"))) int copied(int count)
+{
+    put(0); put(0); put(0);
+    for (int index = 0; index < count; ++index)
+    {
+        put(index);
+        put(-index);
+    }
+    if (count > 3)
+        put(1);
+    else
+        put(2);
+    put(count > 3 ? -1 : -2);
+    return source;
+}
+
 /// Gives the table its first values, and says where it is.
 __attribute__((noinline, export_name("reset"))) int* reset(void)
 {
@@ -134,6 +158,8 @@ __attribute__((export_name("run"))) int run(void)
     if (peeled(3, reset()) != (5 ^ 2 ^ 3))
         return -__LINE__;
     if (leaving(0, reset()) != 0)
+        return -__LINE__;
+    if (copied(2) != 1)
         return -__LINE__;
     source = 2; // stop: run
     return 1;
