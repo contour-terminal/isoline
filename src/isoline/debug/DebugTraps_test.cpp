@@ -276,6 +276,18 @@ TEST_CASE("DebugTraps.theAnswerSaysHowTheGuestGoesOnAfterASwallowedTrap")
         debugged.resumes = { answer };
         check({ "Trap host a1:1" }, isStep ? "Step a1:2" : "");
     }
+    SECTION("where the first host function passes it on and the next swallows it")
+    {
+        // The host function calls "calls", which has it call $divide.
+        defineHostAs(debugged, "call", [&calls](auto const& call) -> std::expected<void, runtime::Abrupt> {
+            if (calls++ > 0)
+                return call(1);
+            CHECK_FALSE(call(2).has_value());
+            return {};
+        });
+        debugged.resumes = { answer };
+        check({ "Trap a0:2 host a1:1 host a1:1" }, isStep ? "Step a1:2" : "");
+    }
     SECTION("where the host function calls the guest again")
     {
         auto again = std::optional<bool> {};
