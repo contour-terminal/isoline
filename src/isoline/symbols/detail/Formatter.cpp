@@ -1272,19 +1272,19 @@ namespace
         }
 
         /// The paths of a kind that begin at the value.
-        [[nodiscard]] static std::vector<Path const*> pathsOf(KindRule const& kind)
+        [[nodiscard]] static std::vector<Path> pathsOf(KindRule const& kind)
         {
-            auto result = std::vector<Path const*> {};
+            auto result = std::vector<Path> {};
             auto const add = core::Overloaded {
-                [&](Path const& path) { result.push_back(&path); },
+                [&](Path const& path) { result.push_back(path); },
                 [&](std::optional<Path> const& path) {
                     if (path.has_value())
-                        result.push_back(&*path);
+                        result.push_back(*path);
                 },
                 [&](std::optional<Operand> const& operand) {
                     if (operand.has_value())
                         if (auto const* const path = std::get_if<Path>(&*operand))
-                            result.push_back(path);
+                            result.push_back(*path);
                 },
             };
             std::visit(core::Overloaded {
@@ -1348,10 +1348,10 @@ namespace
             if (when != true)
                 return { .text = faultOn(evaluator, variant.when).value_or(""),
                          .next = when.has_value() || when.error() == Miss::Layout ? Next::GoOn : Next::Stop };
-            for (auto const* const path: pathsOf(variant.kind))
-                if (auto fault = faultOn(evaluator, *path))
+            for (auto const& path: pathsOf(variant.kind))
+                if (auto fault = faultOn(evaluator, path))
                     return { .text = *std::move(fault),
-                             .next = evaluator.at(*path).error() == Miss::Layout ? Next::GoOn : Next::Stop };
+                             .next = evaluator.at(path).error() == Miss::Layout ? Next::GoOn : Next::Stop };
             if (auto const* const node = nodeOf(variant.kind))
                 if (auto const name = evaluator.nameWith(*node);
                     _context->prototype(*_value, name) == nullptr)
