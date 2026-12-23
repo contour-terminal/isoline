@@ -9,6 +9,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -54,13 +55,18 @@ namespace
     }
 } // namespace
 
+struct CodeMap::FunctionNames
+{
+    std::once_flag decode;              ///< Guards the one decoding.
+    std::vector<binary::NameAssoc> map; ///< binary::functionNamesOf() of the module, after it.
+};
+
 CodeMap::CodeMap(std::shared_ptr<binary::Module const> module,
                  std::shared_ptr<runtime::ModuleCode const> code):
     _module { std::move(module) },
     _code { std::move(code) },
     _firstOrdinals { binary::firstInstructionOrdinals(*_module) },
-    _functionNames { std::make_shared<std::vector<binary::NameAssoc> const>(
-        binary::functionNamesOf(*_module)) },
+    _functionNames { std::make_shared<FunctionNames>() },
     _importedFunctions { static_cast<uint32_t>(_module->importedCount(binary::ExternKind::Func)) }
 {
 }
@@ -175,13 +181,16 @@ std::expected<uint32_t, BreakpointError> CodeMap::instructionAt(CodeLocation con
         });
 }
 
-std::optional<std::string_view> CodeMap::functionName(uint32_t function) const noexcept
+std::optional<std::string_view> CodeMap::functionName(uint32_t function) const
 {
     // The names may hold indices of functions that do not exist.
     if (function >= _importedFunctions && !codeIndexOf(function))
         return std::nullopt;
-    auto const found = std::ranges::lower_bound(*_functionNames, function, {}, &binary::NameAssoc::index);
-    if (found == _functionNames->end() || found->index != function || found->name.empty())
+    std::call_once(_functionNames->decode,
+                   [this] { _functionNames->map = binary::functionNamesOf(*_module); });
+    auto const& names = _functionNames->map;
+    auto const found = std::ranges::lower_bound(names, function, {}, &binary::NameAssoc::index);
+    if (found == names.end() || found->index != function || found->name.empty())
         return std::nullopt;
     return found->name;
 }

@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -10,6 +11,8 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -319,8 +322,7 @@ TEST_CASE("CodeMapping.namesNothingFromNoOrADamagedNameSection")
 TEST_CASE("CodeMapping.givesAHugeNameWhole")
 {
     // A name of 100'000 bytes: it is viewed, not copied or cut.
-    auto const module =
-        isoline::binary::testing::ModuleBuilder {}.type(FuncType {}).function(0, {}, {});
+    auto const module = isoline::binary::testing::ModuleBuilder {}.type(FuncType {}).function(0, {}, {});
     auto names = isoline::binary::NameSection {};
     names.direct[std::to_underlying(isoline::binary::NameKind::Function)] = {
         { .index = 0, .name = std::string(100'000, 'n') }
@@ -366,4 +368,30 @@ TEST_CASE("CodeMapping.findsTheInstructionOfAByte")
     CHECK(map.instructionAt(CodeLocation { .function = 3, .offset = first })
           == std::unexpected { BreakpointError { .code = BreakpointErrorCode::NoSuchFunction } });
     CHECK(map.module().code.size() == 2);
+}
+
+TEST_CASE("CodeMapping.namesAsManyThreadsAskAtOnce")
+{
+    auto builder = guest();
+    builder.rawSection(0, nameSection({ 1, 2, 1, 'g' }));
+    // Copies share the decoding, which the first to ask does.
+    auto const map = mapOf(builder);
+    auto names = std::array<std::optional<std::string_view>, 4> {};
+    auto threads = std::vector<std::thread> {};
+    for (auto& name: names)
+        threads.emplace_back([&name, copy = map] { name = copy.functionName(2); });
+    for (auto& thread: threads)
+        thread.join();
+    for (auto const& name: names)
+        CHECK(name == "g");
+}
+
+TEST_CASE("CodeMapping.namesFunctionsBesideDamagedOtherNames")
+{
+    // A local subsection (2) of one byte that is no map: it is not read.
+    auto builder = guest();
+    auto payload = nameSection({ 1, 2, 1, 'g' });
+    std::ranges::copy(std::array<uint8_t, 3> { 2, 1, 0xff }, std::back_inserter(payload));
+    builder.rawSection(0, payload);
+    CHECK(mapOf(builder).functionName(2) == "g");
 }
