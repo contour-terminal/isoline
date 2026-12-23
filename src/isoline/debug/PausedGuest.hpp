@@ -63,9 +63,9 @@ enum class StopReason : uint8_t
     /// limit met as it returns, that one is taken for the first and not reported: the call may end with
     /// another trap than the last reported. Nor is a trap reported that refuses a call before its first
     /// frame, for want of steps or stack or by an interrupt: there is no guest to show.
-    /// ResumeKind::Terminate's is not reported; an interrupt's and an exhausted limit's are. The
-    /// guest can be called there too (PausedGuest::call()), also where its steps are used up; once it was
-    /// interrupted, or its stack is, such a call traps as well.
+    /// ResumeKind::Terminate's is not reported; an interrupt's and an exhausted limit's are. The guest can be
+    /// called there too (PausedGuest::call()), also where its steps are used up; once it was interrupted, or
+    /// its stack is used up, such a call traps as well.
     ///
     /// Where the function that trapped was tail-calling, its frame is gone, and the newest left stands at the
     /// call it was made by; likewise where an interrupt ends the guest as an exception unwinds its frames.
@@ -230,9 +230,8 @@ class PausedGuest
     [[nodiscard]] StopReason reason() const noexcept { return _cause.reason; }
 
     /// The breakpoint it stopped at.
-    /// @return For StopReason::Breakpoint, the one set first of those at the instruction, and the next of
-    /// them
-    ///         each time the handler answers by ResumeKind::Proceed; none for any other reason.
+    /// @return For StopReason::Breakpoint, the one set first of those at the instruction, and the next each
+    ///         time the handler answers by ResumeKind::Proceed; none for any other reason.
     [[nodiscard]] std::optional<BreakpointId> breakpoint() const noexcept { return _cause.breakpoint; }
 
     /// How it trapped.
