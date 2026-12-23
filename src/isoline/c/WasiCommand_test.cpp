@@ -361,7 +361,7 @@ TEST_CASE("wasiCommand.testsuiteSubset", "[.][c-api][wasi][wasi-suite]")
             INFO("stdout: " << rig.output.bytes);
             INFO("stderr: " << rig.output.errors);
             CHECK((outcome.end == ISOLINE_COMMAND_RETURNED || outcome.end == ISOLINE_COMMAND_EXIT_REQUESTED));
-            CHECK(outcome.exit_code == expectation.exitCode);
+            CHECK(std::cmp_equal(outcome.exit_code, expectation.exitCode));
             CHECK(rig.trap == nullptr);
         }
         isoline_wasi_grants_delete(grants);

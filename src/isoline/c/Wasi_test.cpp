@@ -393,8 +393,8 @@ TEST_CASE("wasi.preopenMissingIsSetupError", "[c-api][wasi]")
     REQUIRE(error != nullptr);
     CHECK(isoline_error_code(error) == ISOLINE_ERROR_WASI_SETUP);
     auto const message = messageOf(error);
-    CHECK(message.find("cannot open the granted directory") != std::string::npos);
-    CHECK(message.find("isoline-c-wasi-missing-preopen") != std::string::npos);
+    CHECK(message.contains("cannot open the granted directory"));
+    CHECK(message.contains("isoline-c-wasi-missing-preopen"));
     CHECK(store == nullptr);
     isoline_wasi_host_delete(host);
     wasm_engine_delete(engine);
