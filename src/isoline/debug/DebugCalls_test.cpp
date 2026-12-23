@@ -423,7 +423,7 @@ struct Shown
 TEST_CASE("DebugCalls.ignoresBreakpointsAndSteps")
 {
     auto const dispatch = eachDispatch();
-    auto const& route = GENERATE(from_range(std::views::iota(std::size_t { 0 }, routes().size())));
+    auto const route = GENERATE(range(std::size_t { 0 }, routes().size()));
     CAPTURE(routes()[route].name);
     auto const shown = runRoutes(
         dispatch, repeated(ResumeKind::Continue, 9), [](std::size_t) { return false; }, routes()[route].take);
@@ -438,7 +438,7 @@ TEST_CASE("DebugCalls.everyRouteLeavesTheGuestAsItWas")
     // Whatever the client evaluates at every stop, the guest stops where it does without, ends as it does,
     // and, where the calls have a budget of their own, takes as many steps.
     auto const dispatch = eachDispatch();
-    auto const& route = routes()[GENERATE(from_range(std::views::iota(std::size_t { 0 }, routes().size())))];
+    auto const& route = routes()[GENERATE(range(std::size_t { 0 }, routes().size()))];
     CAPTURE(route.name);
     auto const step = Resume { .kind = ResumeKind::StepOver };
     auto const proceed = Resume { .kind = ResumeKind::Proceed };
@@ -453,8 +453,7 @@ TEST_CASE("DebugCalls.everyRouteLeavesTheGuestAsItWas")
         { Resume {}, terminate },            // in $inner, whose failure the host function swallows
         { Resume {}, Resume {}, terminate }, // before its throw
     };
-    auto const& script =
-        scripts[GENERATE_REF(from_range(std::views::iota(std::size_t { 0 }, scripts.size())))];
+    auto const& script = scripts[GENERATE_REF(range(std::size_t { 0 }, scripts.size()))];
     CAPTURE(script.size(), std::to_underlying(script.back().kind));
     auto const isPaused = GENERATE(
         as<std::function<bool(std::size_t)>> {},
@@ -921,7 +920,7 @@ TEST_CASE("DebugCalls.callsAtATrap")
           .trap = TrapCode::CallStackExhausted,
           .evaluated = TrapCode::CallStackExhausted },
     };
-    auto const& row = cases[GENERATE_REF(from_range(std::views::iota(std::size_t { 0 }, cases.size())))];
+    auto const& row = cases[GENERATE_REF(range(std::size_t { 0 }, cases.size()))];
     CAPTURE(row.main);
     auto const wat = std::string { R"((module (type $unary (func (param i32) (result i32)))
         (import "host" "trap" (func $trap (type $unary)))
