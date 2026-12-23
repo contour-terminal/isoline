@@ -1141,11 +1141,11 @@ TEST_CASE("Value.isTheNumberThatItsTypeHas", "[symbols]")
     CHECK(numberOf(signed1, 0xfb) == AnyNumber { int64_t { -5 } });
     CHECK(numberOf(signed8, 7) == AnyNumber { int64_t { 7 } });
     CHECK(numberOf(unsigned8, ~uint64_t { 0 }) == AnyNumber { ~uint64_t { 0 } });
-    CHECK(numberOf(flagged, 1) == AnyNumber { uint64_t { 1 } });
-    CHECK(numberOf(single, std::bit_cast<uint32_t>(0.1F)) == AnyNumber { double { 0.1F } });
+    CHECK(numberOf(flagged, 1) == AnyNumber { true });
+    CHECK(numberOf(single, std::bit_cast<uint32_t>(0.1F)) == AnyNumber { 0.1F });
     CHECK(numberOf(real, std::bit_cast<uint64_t>(-2.5)) == AnyNumber { -2.5 });
-    CHECK(numberOf(null, 5) == AnyNumber { uint64_t { 0 } });
-    CHECK(numberOf(pointer, 0x1234) == AnyNumber { uint64_t { 0x1234 } });
+    CHECK(numberOf(null, 5) == AnyNumber { Address {} });
+    CHECK(numberOf(pointer, 0x1234) == AnyNumber { Address { 0x1234 } });
     stopped.guest.put(0x80, 9, 8);
     CHECK(numberOf(reference, 0x80) == AnyNumber { int64_t { 9 } });
     CHECK(stopped.at(reference, 0x40)->address() == 0x80U);
@@ -1217,4 +1217,40 @@ TEST_CASE("Value.childrenAreFoundByTheirNames", "[symbols]")
     CHECK_FALSE(cut.value.has_value());
     CHECK(cut.certainty == Certainty::Uncertain);
     CHECK_FALSE(cut.detail.empty());
+}
+
+TEST_CASE("Value.aLongStringIsReadWhole", "[symbols]")
+{
+    auto made = Description {};
+    auto const letter = made.base("char", Encoding::SignedChar, 1);
+    auto const wide = made.base("char16_t", Encoding::UTF, 2);
+    auto const pointer = made.leading(Tag::PointerType, letter);
+    auto const widePointer = made.leading(Tag::PointerType, wide);
+    auto stopped = Stopped { made };
+    constexpr auto Size = uint64_t { 70'000 };
+    stopped.guest.memory.assign(0x2'0000, std::byte { 0 });
+    for (auto const index: std::views::iota(uint64_t { 0 }, Size))
+        stopped.guest.put(0x100 + index, 'a' + (index % 26), 1);
+    stopped.guest.put(0x40, 0x100, 4);
+    auto const value = Value { stopped.at(pointer, 0x40) };
+    CHECK(value.text().ends_with("\"..."));
+    auto const cut = value.quoted(4096).value();
+    CHECK(cut.text.size() == 4096);
+    CHECK(cut.extent == TextExtent::Cut);
+    // No more than the most that is ever given.
+    CHECK(value.quoted(std::numeric_limits<uint32_t>::max()).value().text.size() == LongestQuoted);
+    stopped.guest.put(0x100 + 5000, 0, 1);
+    auto const whole = value.quoted(5000).value();
+    CHECK(whole.text.size() == 5000);
+    CHECK(whole.extent == TextExtent::Whole);
+    CHECK(value.quoted(4999).value().extent == TextExtent::Cut);
+    CHECK(value.quoted(0) == QuotedString { "", TextExtent::Cut });
+
+    stopped.guest.put(0x40, 0x100 + 5000 - 2, 4);
+    CHECK_FALSE(Value { stopped.at(widePointer, 0x40) }.quoted(9).value().text.empty());
+    // Without an end in the memory it is no string.
+    std::ranges::fill(stopped.guest.memory, std::byte { 'x' });
+    stopped.guest.put(0x40, 0x2'0000 - 5, 4);
+    CHECK_FALSE(value.quoted(100).has_value());
+    CHECK(value.quoted(5) == QuotedString { "xxxxx", TextExtent::Cut });
 }

@@ -117,6 +117,14 @@ namespace
         /// @param cursors What the pages before have left.
         [[nodiscard]] virtual ShapePage page(uint64_t first, uint32_t count, Cursors& cursors) const = 0;
 
+        /// Value::quoted(), for a string.
+        /// @param longest How many characters at most.
+        [[nodiscard]] virtual std::optional<QuotedString> quoted(uint32_t longest) const
+        {
+            static_cast<void>(longest);
+            return std::nullopt;
+        }
+
         /// Which child may have a name, if that can be told without a walk.
         /// @param name The name.
         /// @return Its index, to be compared; nothing where only the children tell.
@@ -749,16 +757,19 @@ namespace
         Evaluator const* _evaluator;
     };
 
-    /// The characters of a text, in quotes.
+    /// The characters of a string.
     /// @param first The first of them.
     /// @param size How many there may be.
     /// @param kind How to read them.
-    [[nodiscard]] Found<ShapePtr> textShape(ITypedValue& data, uint64_t size, ItemsKind const& kind)
+    /// @param longest How many characters to give at most.
+    [[nodiscard]] Found<QuotedString> stringIn(ITypedValue& data,
+                                               uint64_t size,
+                                               ItemsKind const& kind,
+                                               uint32_t longest)
     {
         auto const& encoding = EncodingTable[static_cast<std::size_t>(*kind.text)];
         // A character takes at most 4 bytes in each encoding. One more unit tells whether there are more.
-        auto const wanted =
-            std::min<uint64_t>(size, ((LongestText * uint64_t { 4 }) / encoding.unitBytes) + 1);
+        auto const wanted = std::min<uint64_t>(size, ((longest * uint64_t { 4 }) / encoding.unitBytes) + 1);
         auto bytes = std::vector<std::byte> {};
         auto isAtEnd = wanted == size && kind.textEnd == TextEnd::Size;
         auto const first = wanted > 0 ? data.element(0) : nullptr;
@@ -788,11 +799,46 @@ namespace
         // Without a zero it is no text.
         if (kind.textEnd == TextEnd::Zero && !isAtEnd && wanted == size)
             return std::unexpected { Miss::Layout };
-        auto const shown = stringText(bytes, encoding.unitBytes, LongestText);
+        auto shown = stringText(bytes, encoding.unitBytes, longest);
         auto const isWhole =
-            isAtEnd && stringText(bytes, encoding.unitBytes, LongestText + 1).characters <= LongestText;
-        return std::make_shared<WordShape>(std::format("\"{}\"{}", shown.text, isWhole ? "" : "..."));
+            isAtEnd && stringText(bytes, encoding.unitBytes, longest + 1).characters <= longest;
+        return QuotedString { .text = std::move(shown.text),
+                              .extent = isWhole ? TextExtent::Whole : TextExtent::Cut };
     }
+
+    /// A string, without children.
+    class StringShape final: public IShape
+    {
+      public:
+        /// @param data Where the characters are.
+        /// @param size How many there may be.
+        /// @param kind How to read them, a rule's own.
+        /// @param shown What text() shows.
+        StringShape(TypedValuePtr data, uint64_t size, ItemsKind const& kind, QuotedString shown) noexcept:
+            _data { std::move(data) }, _size { size }, _kind { &kind }, _shown { std::move(shown) }
+        {
+        }
+
+        [[nodiscard]] std::string text(TextWriter& /*writer*/) const override { return inQuotes(_shown); }
+        [[nodiscard]] ChildCount count() const override { return 0; }
+        [[nodiscard]] ShapePage page(uint64_t /*first*/,
+                                     uint32_t /*count*/,
+                                     Cursors& /*cursors*/) const override
+        {
+            return {};
+        }
+        [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) const override
+        {
+            auto found = stringIn(*_data, _size, *_kind, longest);
+            return found.has_value() ? std::optional { *std::move(found) } : std::nullopt;
+        }
+
+      private:
+        TypedValuePtr _data;
+        uint64_t _size;
+        ItemsKind const* _kind;
+        QuotedString _shown;
+    };
 
     Found<uint64_t> ShapeMaker::sizeOf(ItemsKind const& kind, ITypedValue& data) const
     {
@@ -850,7 +896,9 @@ namespace
                 return std::unexpected { Miss::Damaged };
         }
         if (kind.text.has_value())
-            return textShape(**data, *size, kind);
+            return stringIn(**data, *size, kind, LongestText).transform([&](QuotedString shown) -> ShapePtr {
+                return std::make_shared<StringShape>(*data, *size, kind, std::move(shown));
+            });
         return std::make_shared<ItemsShape>(*data, *size);
     }
 
@@ -1570,6 +1618,14 @@ namespace
             if (shown.held.has_value())
                 return shown.held->pointer != nullptr ? shown.held->pointer->number() : std::nullopt;
             return shown.shape == nullptr ? shown.value->number() : std::nullopt;
+        }
+        [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) override
+        {
+            auto const shown = this->shown();
+            // Nothing is in it, or a text of the rule's says more than the string.
+            if (shown.held.has_value() && shown.held->content == nullptr)
+                return std::nullopt;
+            return shown.shape != nullptr ? shown.shape->quoted(longest) : shown.value->quoted(longest);
         }
         [[nodiscard]] Lookup child(std::string_view name) override
         {

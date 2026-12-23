@@ -157,11 +157,11 @@ TEST_CASE("LiveNames.numbersElementsAndAddresses")
     stopAt("scalars-o0-v4", "scalars.c", "// stop: pointers", [](Find const& find) {
         CHECK(numberOf(find("target")) == AnyNumber { int64_t { 7 } });
         CHECK(numberOf(find("globalWide")) == AnyNumber { std::numeric_limits<uint64_t>::max() });
-        CHECK(numberOf(find("none")) == AnyNumber { uint64_t { 0 } });
+        CHECK(numberOf(find("none")) == AnyNumber { Address {} });
         auto const target = valueOf(find("target"));
         REQUIRE(target.address().has_value());
-        CHECK(numberOf(find("pointer")) == AnyNumber { *target.address() });
-        CHECK(numberOf(find("untyped")) == AnyNumber { *target.address() });
+        CHECK(numberOf(find("pointer")) == AnyNumber { Address { *target.address() } });
+        CHECK(numberOf(find("untyped")) == AnyNumber { Address { *target.address() } });
 
         auto const pointer = valueOf(find("pointer"));
         CHECK(shown(pointer.child("*")) == "7");
@@ -173,6 +173,15 @@ TEST_CASE("LiveNames.numbersElementsAndAddresses")
         CHECK_FALSE(valueOf(find("untyped")).element(0).has_value());
         CHECK_FALSE(target.element(0).has_value());
         CHECK_FALSE(shown(pointer.child("other")) != "-");
+
+        CHECK(valueOf(find("text")).quoted(3) == QuotedString { R"(a \")", TextExtent::Cut });
+        CHECK(valueOf(find("text")).quoted(100).value().extent == TextExtent::Whole);
+        CHECK(valueOf(find("buffer")).quoted(100) == QuotedString { "abc", TextExtent::Whole });
+        for (auto const* const none: { "pointer", "none", "untyped", "target", "numbers" })
+        {
+            CAPTURE(none);
+            CHECK_FALSE(valueOf(find(none)).quoted(100).has_value());
+        }
 
         // What a pointer leads to may be an array, whose size it does not say.
         CHECK(valueOf(find("text")).element(2).value().text() == "34 '\"'");
@@ -207,8 +216,9 @@ TEST_CASE("LiveNames.ofFormattedValues")
         // Only of a pointer or an array.
         CHECK_FALSE(valueOf(find("localVector")).element(0).has_value());
         // What the rule hides is there by its own name.
-        CHECK(numberOf(valueOf(find("localVector")).child("__layout_").value->child("__begin_"))
-              == AnyNumber { valueOf(find("localVector")).child("[0]").value->address().value() });
+        CHECK(
+            numberOf(valueOf(find("localVector")).child("__layout_").value->child("__begin_"))
+            == AnyNumber { Address { valueOf(find("localVector")).child("[0]").value->address().value() } });
         CHECK_FALSE(valueOf(find("localVector")).child("size").value.has_value());
 
         // What may be empty is not what is in it: an optional 0 is not false.
@@ -223,12 +233,23 @@ TEST_CASE("LiveNames.ofFormattedValues")
         CHECK(shown(owner.child("*")) == "22");
         CHECK(owner.element(0).value().text() == "22");
         // A pointer that owns is a pointer, though its text is that of what it owns.
-        CHECK(owner.number() == AnyNumber { owner.child("*").value->address().value() });
+        CHECK(owner.number() == AnyNumber { Address { owner.child("*").value->address().value() } });
         auto const none = valueOf(find("emptyLocalUniquePointer"));
-        CHECK(none.number() == AnyNumber { uint64_t { 0 } });
+        CHECK(none.number() == AnyNumber { Address {} });
         CHECK(shown(none.child("*")) == "-");
         CHECK_FALSE(none.element(0).has_value());
         CHECK(valueOf(find("localVector")).address().has_value());
+        // A string that text() cuts is given whole.
+        CHECK(valueOf(find("localLongString")).quoted(100)
+              == QuotedString { "another text too long to lie in the string itself", TextExtent::Whole });
+        CHECK(valueOf(find("localLongString")).quoted(12)
+              == QuotedString { "another text", TextExtent::Cut });
+        CHECK(valueOf(find("emptyLocalString")).quoted(1) == QuotedString { "", TextExtent::Whole });
+        CHECK(valueOf(find("localShortString")).quoted(100).value().text == R"(local \"text\")");
+        CHECK_FALSE(valueOf(find("localVector")).quoted(100).has_value());
+        CHECK_FALSE(valueOf(find("localUnexpected")).quoted(100).has_value());
+        CHECK_FALSE(valueOf(find("emptyLocalOptional")).quoted(100).has_value());
+        CHECK(valueOf(find("localVariant")).quoted(100) == QuotedString { "other", TextExtent::Whole });
         // The elements are formatted, too.
         CHECK(shown(valueOf(find("localStrings")).child("[0]")) == R"("d")");
         CHECK(shown(find("globalShortString")) == R"("hello")");

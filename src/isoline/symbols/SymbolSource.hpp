@@ -305,8 +305,37 @@ struct Children;
 struct Lookup;
 class Value;
 
+/// Where a pointer leads to.
+struct Address
+{
+    uint64_t value = 0; ///< The address, 0 for a null pointer.
+
+    /// Equal when the addresses are.
+    [[nodiscard]] bool operator==(Address const&) const = default;
+};
+
 /// The number a value is: a whole one with or without a sign, as its type has it, or a real one.
-using AnyNumber = std::variant<int64_t, uint64_t, double>;
+using AnyNumber = std::variant<bool, int64_t, uint64_t, float, double, Address>;
+
+/// Whether a text is all there is.
+enum class TextExtent : uint8_t
+{
+    Cut, ///< There is more, or nobody can tell whether there is.
+    Whole,
+};
+
+/// A string of the guest.
+struct QuotedString
+{
+    std::string text {}; ///< Its characters, escaped as Value::text() writes them, without quotes.
+    TextExtent extent = TextExtent::Cut; ///< Whether these are all.
+
+    /// Equal when both are.
+    [[nodiscard]] bool operator==(QuotedString const&) const = default;
+};
+
+/// The most characters that Value::quoted() gives.
+inline constexpr auto LongestQuoted = uint32_t { 65'536 };
 
 /// Whether an answer about a name can be another than the one given.
 enum class Certainty : uint8_t
@@ -351,6 +380,8 @@ class IValue
 
     /// Value::number(): nothing.
     [[nodiscard]] virtual std::optional<AnyNumber> number() { return std::nullopt; }
+    /// Value::quoted(): nothing.
+    [[nodiscard]] virtual std::optional<QuotedString> quoted(uint32_t longest);
     /// Value::child(): a walk over the children, by their names.
     [[nodiscard]] virtual Lookup child(std::string_view name);
     /// Value::element(): nothing.
@@ -417,11 +448,19 @@ class Value
 
     /// The number it is, for one who computes with it instead of reading text().
     ///
-    /// A `bool` is 0 or 1, a character its code, an enumerator its number, and a pointer its address, without
-    /// a sign and 0 for a null one. A `float` is given as the double of the same value.
+    /// A character is its code, an enumerator its number, and a pointer an Address.
     /// @return It; nothing for a structure or an array, for what cannot be read (text() says why), and for a
     ///         number that none of these types holds.
     [[nodiscard]] std::optional<AnyNumber> number() const { return _value->number(); }
+
+    /// The string it is: one of characters up to a zero that a pointer leads to, or what a formatter shows as
+    /// a string. It is for one who compares it, as text() cuts a long one.
+    /// @param longest How many characters are wanted, LongestQuoted at most.
+    /// @return It, or its beginning; nothing for a value that is no string, or that cannot be read as one.
+    [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) const
+    {
+        return _value->quoted(std::min(longest, LongestQuoted));
+    }
 
     /// The child of a name, however many there are before it: a member, `[3]` for an element, `[key]` with
     /// the text() of a key for what it leads to, and `*` for what a pointer leads to.

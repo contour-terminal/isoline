@@ -196,6 +196,7 @@ TEST_CASE("SymbolSource.aValueThatKnowsNoMoreFindsItsChildrenByAWalk")
     CHECK(whole.child("20").certainty == Certainty::Certain);
     CHECK_FALSE(whole.number().has_value());
     CHECK_FALSE(whole.element(0).has_value());
+    CHECK_FALSE(whole.quoted(9).has_value());
     CHECK_FALSE(whole.address().has_value());
 
     // Where the walk broke off there may be one.

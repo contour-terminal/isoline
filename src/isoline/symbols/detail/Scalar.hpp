@@ -34,8 +34,8 @@ namespace isoline::symbols::detail
 /// The number of a floating-point type.
 /// @param count How many bits it has.
 /// @param value Them, with 0 above.
-/// @return It; nothing for one of a form that double does not hold.
-[[nodiscard]] std::optional<double> realNumber(uint32_t count, Wide const& value) noexcept;
+/// @return It; nothing for one of a form that neither float nor double is.
+[[nodiscard]] std::optional<AnyNumber> realNumber(uint32_t count, Wide const& value) noexcept;
 
 /// Reads what a person wrote for a value: what scalarText() gives for one, or another way to write it.
 /// @param types What looks through types.

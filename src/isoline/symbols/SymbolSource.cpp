@@ -49,6 +49,11 @@ namespace
 
 } // namespace
 
+std::optional<QuotedString> IValue::quoted(uint32_t /*longest*/)
+{
+    return std::nullopt;
+}
+
 Lookup IValue::child(std::string_view name)
 {
     return findAmong([this](uint64_t first, uint32_t count) { return children(first, count); }, name);

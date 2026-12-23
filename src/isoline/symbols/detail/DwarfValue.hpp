@@ -75,6 +75,7 @@ class DwarfValue final: public ITypedValue
     [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) override;
     [[nodiscard]] std::optional<Value> raw() override { return std::nullopt; }
     [[nodiscard]] std::optional<AnyNumber> number() override;
+    [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) override;
     [[nodiscard]] Lookup child(std::string_view name) override;
     [[nodiscard]] std::optional<Value> elementAt(int64_t index) override;
 
@@ -120,8 +121,11 @@ class DwarfValue final: public ITypedValue
     /// The text of a pointer that is not null.
     [[nodiscard]] std::string pointerText(Type const& type, uint64_t address) const;
 
-    /// The first characters at an address, in quotes; nothing if they cannot be read up to their end.
-    [[nodiscard]] std::optional<std::string> textAt(uint64_t address, uint32_t characterSize) const;
+    /// The first characters at an address; nothing if they cannot be read up to their end.
+    /// @param longest How many at most.
+    [[nodiscard]] std::optional<QuotedString> stringAt(uint64_t address,
+                                                       uint32_t characterSize,
+                                                       uint32_t longest) const;
 
     /// The text of a pointer to a member.
     [[nodiscard]] std::string memberPointerText(Subject const& subject) const;
