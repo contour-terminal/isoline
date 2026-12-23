@@ -255,6 +255,16 @@ struct WasiRig
         return outcome;
     }
 
+    /// Starts the export at @p path, without arguments, and runs it to its end; the call is deleted.
+    /// @return How the run ended.
+    auto runToEnd(std::string_view path) -> isoline_run_outcome_t
+    {
+        auto* call = start(path);
+        auto const outcome = run(call);
+        isoline_call_delete(call);
+        return outcome;
+    }
+
     /// The u32 @p call returned; it is deleted.
     static auto u32Of(isoline_call_t* call) -> uint32_t
     {
@@ -335,7 +345,7 @@ TEST_CASE("wasi.stdinWouldBlockThenReady", "[c-api][wasi][threading]")
     auto* options = callbackOptions(stdio);
     auto rig = WasiRig { std::string { isoline::wasi::testing::CliGuest }, options };
     isoline_wasi_options_delete(options);
-    REQUIRE(rig.run(rig.start("stdin-open")) == ISOLINE_RUN_DONE);
+    REQUIRE(rig.runToEnd("stdin-open") == ISOLINE_RUN_DONE);
     auto* drain = rig.start("stdin-drain", { 64 });
     // The read waits: nothing makes the input ready.
     CHECK(rig.run(drain, 50'000'000) == ISOLINE_RUN_TIMED_OUT);
@@ -358,7 +368,7 @@ TEST_CASE("wasi.stdinErrorIsStreamError", "[c-api][wasi]")
     auto* options = callbackOptions(stdio);
     auto rig = WasiRig { std::string { isoline::wasi::testing::CliGuest }, options };
     isoline_wasi_options_delete(options);
-    REQUIRE(rig.run(rig.start("stdin-open")) == ISOLINE_RUN_DONE);
+    REQUIRE(rig.runToEnd("stdin-open") == ISOLINE_RUN_DONE);
     auto* drain = rig.start("stdin-drain", { 64 });
     REQUIRE(rig.run(drain) == ISOLINE_RUN_DONE);
     CHECK(WasiRig::u32Of(drain) == 0);
