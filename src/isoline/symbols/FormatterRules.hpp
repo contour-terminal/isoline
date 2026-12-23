@@ -42,23 +42,27 @@ struct RuleError
 ///               "items": { "data": "data_", "size": "used_" } },
 ///             { "choice": { "text": "empty" } } ] } ] }
 ///
-/// **Which rule.** `type` is a pattern, or an array of them, for the name of a type without typedefs, `const`
-/// and inline namespaces, but with all template arguments. `*` stands for any one argument, `**` at the end
-/// for any number of further ones, also none; `char[*]` is an array of any size. Of several rules the one of
-/// the more important source is taken (Formatters), then the one with fewer `**`, then with fewer `*`, then
-/// the later one. Its first variant whose members all exist and whose conditions hold says what is shown; if
-/// there is none, the value is shown as the language has it. A rule without variants asks for just that.
+/// Value::explanation() tells why a value is not shown as its rule was meant to.
+///
+/// **Which rule.** `type` is a pattern, or an array of them, for the name of a type without typedefs,
+/// `const`, `struct` and inline namespaces, but with all template arguments. `*` stands for any one argument,
+/// `**` at the end for any number of further ones, also none; `char[*]` is an array of any size. Of several
+/// rules the one of the more important source is taken (Formatters), then the one with fewer `**`, then with
+/// fewer `*`, then the later one. Its first variant whose members all exist and whose conditions hold says
+/// what is shown; if there is none, the value is shown as the language has it. A rule without variants asks
+/// for just that.
 ///
 /// **Paths** are names of members joined by `.`, `.` alone being the value itself. A member of a base or of
 /// an unnamed member is found by its name alone, and a pointer on the way is followed; a `*` before the path
-/// follows the pointer at its end, too. Where a number is wanted, a path, a number or `$N` may stand: what
-/// the Nth `*` of the pattern stands for.
+/// follows the pointer at its end, too. Where a number is wanted, a path, a number, `true`, `false` or `$N`
+/// may stand: what the Nth `*` of the pattern stands for.
 ///
 /// **Conditions** (`when`, `valid`) are texts, or arrays of texts that must all hold: two numbers with `==`,
-/// `!=`, `<`, `<=`, `>`, `>=` or `&` (a bit in common) between them, or `PATH is PATTERN` for the type of a
-/// member. `when` tells variants apart, such as the versions of a library. `valid` is what is true of every
-/// value the program has finished making: where it is not, the value says that it is damaged and has its
-/// plain members as children.
+/// `!=`, `<`, `<=`, `>`, `>=` or `&` (a bit in common) between them; `PATH is PATTERN` for the type of a
+/// member; or `exists PATTERN`, for whether the program names such an instance of a template. `when` tells
+/// variants apart, such as the versions of a library. `valid` is what is true of every value the program has
+/// finished making: where it is not, the value says that it is damaged and has its plain members as children.
+/// So what may be true of another library belongs into `when`.
 ///
 /// **Summaries** are the text of the value: `{PATH}` is the text of a member, `{$N}` an argument, and
 /// `{size}` the number of children; `{{` and `}}` are braces.
@@ -75,12 +79,20 @@ struct RuleError
 ///   block has as many elements as fit in those bytes, but at least so many. Optional is `end` of the
 ///   pointers.
 /// - `fields`: `members`, an array of `{ "name", "path" }`; or `basesOf`, a member, and `value`, a member of
-///   each of its bases.
+///   each of its bases. A base without it is shown by its own base, or by itself.
 /// - `choice`: `value`; or `index`, `first`, `next` and `value`, for as many `next` as `index` says; or
 ///   `pointer`; or `text`, a word.
 /// - `adapter`: `member`, which is shown instead.
 ///
-/// `comment` is allowed in the file, in a rule and in a variant.
+/// With `"readOnly": true` the children of a variant cannot be changed, as the elements of an ordered set
+/// must not be. A key of a `list` or a `tree` cannot be changed either way. `comment` is allowed in the file,
+/// in a rule and in a variant.
+///
+/// **What cannot be described** in this version of the format: a list whose pointers lead to a member within
+/// the next node instead of to its start; a size with a flag in one of its bits; elements in a buffer of
+/// plain bytes; a ring buffer. Such a rule would read the wrong bytes: write none, or one without variants.
+/// Later keys for these leave the version at 1. No rule applies to a program compiled with
+/// `-gsimple-template-names`, whose types are named without their arguments.
 class FormatterRules
 {
   public:

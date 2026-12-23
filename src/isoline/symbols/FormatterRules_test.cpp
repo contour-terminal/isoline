@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <format>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 
@@ -166,6 +167,15 @@ TEST_CASE("FormatterRules.errors of a variant", "[symbols]")
         { R"({ "fields": { "members": "a" } })", 26, "expected an array of members" },
         { R"({ "items": { "array": "a", "text": "utf8", "textEnd": "nil" } })", 55, "unknown end `nil`" },
         { R"({ "list": { "first": "f", "next": "n", "node": " ", "value": "v" } })", 48, "name is empty" },
+        // What is never in the name that a pattern is compared with.
+        { R"({ "when": "a is const int", "choice": { "text": "t" } })", 11, "expected `int`" },
+        { R"({ "when": "a is const char[*]", "choice": { "text": "t" } })", 11, "expected `char const[*]`" },
+        { R"({ "when": "a is A const", "choice": { "text": "t" } })", 11, "expected `A`" },
+        { R"({ "when": "exists A<$3>", "choice": { "text": "t" } })", 11, "there is no `$3`" },
+        { R"({ "when": "exists A", "choice": { "text": "t" } })", 11, "types with template arguments" },
+        { R"({ "when": "exists struct A<*>", "choice": { "text": "t" } })", 11, "expected `A<*>`" },
+        { R"({ "when": "a == 1 && b == 2", "choice": { "text": "t" } })", 11, "an array of texts" },
+        { R"({ "readOnly": 1, "choice": { "text": "t" } })", 15, "expected `true` or `false`, not a number" },
         { R"({ "comment": 1, "choice": { "text": "t" } })", 14, "expected a text, not a number" },
     });
     for (auto const& row: rows)
@@ -177,6 +187,63 @@ TEST_CASE("FormatterRules.errors of a variant", "[symbols]")
         CHECK(error.column == row.column);
         CHECK(error.message.contains(row.message));
     }
+}
+
+TEST_CASE("FormatterRules.patterns that describe nothing", "[symbols]")
+{
+    struct Row
+    {
+        std::string_view pattern;
+        std::string_view message;
+    };
+    auto const rows = std::to_array<Row>({
+        { "app::*", "no rule applies to `app::*`" },
+        { "app::Small*", "no rule applies to `app::Small*`" },
+        { "app::*Small", "no rule applies to `app::*Small`" },
+        { "app::Json&", "no rule applies to `app::Json&`" },
+        { "Box<*>*", "`*` stands for a whole template argument" },
+        { "const app::Json", "expected `app::Json`" },
+        { "app::Json const", "expected `app::Json`" },
+        { "app::Json volatile", "expected `app::Json`" },
+        { "struct app::Json", "without `struct`: expected `app::Json`" },
+        { "::app::Json", "expected `app::Json`" },
+    });
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.pattern);
+        CHECK(errorIn(std::format(R"({{ "version": 1, "rules": [ {{ "type": "{}", "variants": [] }} ] }})",
+                                  row.pattern))
+                  .message.contains(row.message));
+    }
+}
+
+TEST_CASE("FormatterRules.limits", "[symbols]")
+{
+    auto const repeated = [](std::string_view part, std::size_t count) {
+        auto result = std::string {};
+        for ([[maybe_unused]] auto const step: std::views::iota(std::size_t { 0 }, count))
+            result += part;
+        return result;
+    };
+    auto const withPath = [&](std::size_t count) {
+        return fileOf(std::format(R"({{ "adapter": {{ "member": "{}a" }} }})", repeated("a.", count - 1)));
+    };
+    CHECK(FormatterRules::read(withPath(64)).has_value());
+    CHECK(errorIn(withPath(65)).message == "a path of more than 64 names");
+    auto const withSummary = [&](std::size_t count) {
+        return fileOf(
+            std::format(R"({{ "summary": "{}", "choice": {{ "text": "t" }} }})", repeated("{size}", count)));
+    };
+    CHECK(FormatterRules::read(withSummary(64)).has_value());
+    CHECK(errorIn(withSummary(65)).message == "a summary of more than 64 parts");
+    auto const large =
+        std::format(R"({{ "version": 1, "comment": "{}", "rules": [] }})", repeated("x", 1U << 20U));
+    CHECK(errorIn(large).message == "text too large");
+    // Another version may have other keys, so it is looked at first.
+    CHECK(errorIn(R"({ "patterns": [], "rules": 1, "version": 2 })").message
+          == "unknown version: expected 1");
+    CHECK(detail::parseNumber("-9223372036854775808").has_value());
+    CHECK_FALSE(detail::parseNumber("-9223372036854775809").has_value());
 }
 
 TEST_CASE("FormatterRules.each pattern must have the arguments", "[symbols]")

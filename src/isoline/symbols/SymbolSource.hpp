@@ -327,6 +327,8 @@ class IValue
     [[nodiscard]] virtual std::expected<void, SymbolError> write(std::string_view text) = 0;
     /// Value::raw(): nothing where no formatter is at work.
     [[nodiscard]] virtual std::optional<Value> raw() = 0;
+    /// Value::explanation().
+    [[nodiscard]] virtual std::string explanation() { return {}; }
 };
 
 /// A variable, or a part of one: a name, a type, a text, and children.
@@ -379,6 +381,11 @@ class Value
     /// its elements. It is no child: a client shows it beside them.
     /// @return It; the value itself where no formatter is at work.
     [[nodiscard]] Value raw() const { return _value->raw().value_or(*this); }
+
+    /// Why it is shown the way it is, for a person who writes a formatter: which rule is for its type, and
+    /// what became of each of the rule's variants.
+    /// @return Some lines of text; empty where the source has no formatters.
+    [[nodiscard]] std::string explanation() const { return _value->explanation(); }
 
   private:
     std::shared_ptr<IValue> _value; ///< Never null.

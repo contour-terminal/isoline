@@ -102,11 +102,14 @@
       ]
     },
     {
-      "comment": "Neither the guest nor its debug information has the length of a block, which another version of the library has eight times as long. The type of __map_ tells that version apart; and the blocks of the guest must be as many, and as far from each other, as this length asks for.",
+      "comment": "Neither the guest nor its debug information has the length of a block. ABI version 2 has 512 bytes; it is also what gives the iterator a 0 as its last argument, where version 1, with 4096 bytes, has the length. The type of __map_ stands for a library that is new enough. The blocks of the guest must be as many, and as far from each other, as this length asks for.",
       "type": "std::deque<*, **>",
       "variants": [
         {
-          "when": "__map_ is std::__split_buffer<*, *, std::__split_buffer_pointer_layout>",
+          "when": [
+            "__map_ is std::__split_buffer<*, *, std::__split_buffer_pointer_layout>",
+            "exists std::__deque_iterator<$1, *, *, *, *, 0>"
+          ],
           "segments": {
             "blocks": "__map_.__begin_",
             "end": "__map_.__end_",
@@ -167,9 +170,11 @@
       ]
     },
     {
+      "comment": "An element that is changed would be found no more.",
       "type": ["std::set<*, **>", "std::multiset<*, **>"],
       "variants": [
         {
+          "readOnly": true,
           "tree": {
             "root": "__tree_.__end_node_.__left_",
             "left": "__left_",
@@ -203,6 +208,7 @@
       "type": ["std::unordered_set<*, **>", "std::unordered_multiset<*, **>"],
       "variants": [
         {
+          "readOnly": true,
           "list": {
             "first": "__table_.__first_node_.__next_",
             "next": "__next_",
@@ -301,8 +307,12 @@
       ]
     },
     {
-      "type": ["std::stack<*, **>", "std::queue<*, **>", "std::priority_queue<*, **>"],
+      "type": ["std::stack<*, **>", "std::queue<*, **>"],
       "variants": [{ "adapter": { "member": "c" } }]
+    },
+    {
+      "type": "std::priority_queue<*, **>",
+      "variants": [{ "readOnly": true, "adapter": { "member": "c" } }]
     }
   ]
 }

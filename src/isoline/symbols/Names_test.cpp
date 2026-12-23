@@ -399,6 +399,85 @@ TEST_CASE("Names.guests", "[symbols]")
     }
 }
 
+TEST_CASE("Names.types of one name", "[symbols]")
+{
+    // Types within functions are named without them, so instances of a template made with them share a name.
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const local = [&] {
+        return made.add(Tag::StructureType, { named("Local"), number(At::ByteSize, 4) });
+    };
+    auto const instance =
+        [&](std::string_view name, std::vector<uint32_t> const& arguments, Tag pack = Tag::Null) {
+            auto const type = made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+            if (pack != Tag::Null)
+                made.begin(pack, { named("T") });
+            for (auto const argument: arguments)
+                made.add(Tag::TemplateTypeParameter, { named("T"), ofType(argument) });
+            if (pack != Tag::Null)
+                made.end();
+            made.end();
+            return type;
+        };
+    auto const first = local();
+    auto const second = local();
+    auto const third = local();
+    auto const lists = std::array { instance("List<Local>", { first }),
+                                    instance("List<Local>", { second }),
+                                    instance("List<Local>", { third }) };
+    auto const nodes =
+        std::array { instance("Node<Pair<int, Local>>", { instance("Pair<int, Local>", { integer, first }) }),
+                     instance("Node<Pair<int, Local>>",
+                              { instance("Pair<int, Local>", { integer, second }) }) };
+    // Through pointers, `const`, functions and packs.
+    auto const pointer = made.leading(Tag::PointerType, made.leading(Tag::ConstType, second));
+    auto const function = made.begin(Tag::SubroutineType, { ofType(integer) });
+    made.add(Tag::FormalParameter, { ofType(second) });
+    made.end();
+    auto const packed = instance("Packed<Local>", { second }, Tag::GNUTemplateParameterPack);
+    auto const ofPointer =
+        instance("Ways<Local const*, void (Local), Packed<Local>>", { pointer, function, packed });
+    auto const both = instance("Map<Local, Local>", { first, second });
+    // C gives a structure and its typedef one name.
+    auto const plain = made.add(Tag::StructureType, { named("Plain"), number(At::ByteSize, 4) });
+    made.add(Tag::Typedef, { named("Plain"), ofType(plain) });
+    auto const user = made.add(Tag::StructureType, { named("User"), number(At::ByteSize, 4) });
+    auto const info = made.open();
+    auto names = Names {};
+    auto const& unit = info.units().front();
+    auto const nodeFor = [&](uint32_t place, std::string_view name = "Node<Pair<int, Local>>") {
+        return names.typeNamed(unit, name, info.entryAt(place).value()).transform(&dwarf::Entry::offset);
+    };
+    CHECK(nodeFor(lists[0]) == nodes[0]);
+    CHECK(nodeFor(lists[1]) == nodes[1]);
+    CHECK(nodeFor(ofPointer) == nodes[1]);
+    // There is none for the third: that of another type is not shown instead.
+    CHECK_FALSE(nodeFor(lists[2]).has_value());
+    // Which of the two is meant cannot be told.
+    CHECK_FALSE(nodeFor(both).has_value());
+    CHECK_FALSE(nodeFor(user).has_value());
+    CHECK_FALSE(names.typeNamed(unit, "Local").has_value());
+    CHECK(nodeFor(user, "Plain").has_value());
+    CHECK(nodeFor(user, "Packed<Local>") == packed);
+}
+
+TEST_CASE("Names.instances of a template", "[symbols]")
+{
+    auto made = Description {};
+    auto const space = made.begin(Tag::Namespace, { named("app") });
+    static_cast<void>(space);
+    made.add(Tag::StructureType, { named("Box<int>"), number(At::ByteSize, 4) });
+    made.add(Tag::StructureType, { named("Box<char>"), flag(At::Declaration) });
+    made.add(Tag::StructureType, { named("Boxes<int>"), number(At::ByteSize, 4) });
+    made.end();
+    auto const info = made.open();
+    auto names = Names {};
+    auto const& unit = info.units().front();
+    CHECK(names.instancesOf(unit, "app::Box") == Texts { "app::Box<int>", "app::Box<char>" });
+    CHECK(names.instancesOf(unit, "app::Box").size() == 2);
+    CHECK(names.instancesOf(unit, "app::Bo").empty());
+}
+
 TEST_CASE("Names.typesAreLookedUpOnce", "[symbols]")
 {
     auto made = Description {};
