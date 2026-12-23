@@ -43,6 +43,7 @@
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -791,6 +792,7 @@ TEST_CASE("GuestRun.runsDebugCodeUnderADebugger", "[benchmark]")
         bool hasDebugger = false;   ///< The store has a debugger.
         bool runsDebugCode = false; ///< The guest's code has debug stops.
         bool stopsAreWired = false; ///< Its stops read the debugger's state.
+        bool hasBreakpoint = false; ///< A breakpoint is set in the module beside the guest.
 
         [[nodiscard]] bool operator==(Seen const&) const = default;
     };
@@ -804,7 +806,10 @@ TEST_CASE("GuestRun.runsDebugCodeUnderADebugger", "[benchmark]")
                               seen = Seen { .hasDebugger = inner.debugHook() != nullptr,
                                             .runsDebugCode = instance.code != nullptr
                                                              && !instance.code->debugStops().empty(),
-                                            .stopsAreWired = instance.debug != nullptr };
+                                            .stopsAreWired = instance.debug != nullptr,
+                                            .hasBreakpoint =
+                                                inner.moduleInstanceCount() == 2
+                                                && *inner.moduleInstance(1).debug->breakpoints != 0 };
                           } };
     auto const clock = core::SteadyClock {};
     auto checked = std::size_t { 0 };
@@ -822,6 +827,7 @@ TEST_CASE("GuestRun.runsDebugCodeUnderADebugger", "[benchmark]")
         CHECK(seen.hasDebugger);
         CHECK(seen.runsDebugCode);
         CHECK(seen.stopsAreWired);
+        CHECK(seen.hasBreakpoint);
         REQUIRE(production.has_value());
         REQUIRE(debug.has_value());
         CHECK(debug->checksum == production->checksum);

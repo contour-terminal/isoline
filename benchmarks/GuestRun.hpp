@@ -157,7 +157,8 @@ inline constexpr auto BoundsTable = std::to_array<BoundsRow>({
 
 /// Loads, instantiates and runs a guest on an engine of @p config, as an embedder does: on a thread the
 /// engine prepared, its memories from the engine's default allocator (guard mode's reserved memories). An
-/// engine of debug code (EngineConfig::debugCode) runs it under an attached debugger that asks for no stop.
+/// engine of debug code (EngineConfig::debugCode) runs it under an attached debugger, whose one breakpoint is
+/// in a function that never runs.
 /// @param config The engine: its execution engine, dispatch, debug code, features and bounds checks.
 /// @param request The guest and how to call it.
 /// @param clock Times the load and the calls.

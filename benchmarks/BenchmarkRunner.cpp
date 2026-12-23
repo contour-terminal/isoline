@@ -16,7 +16,7 @@
 // of a published layout, GuestRun.hpp's BoundsTable). --measure first-fault runs outOfBoundsModule() instead
 // of a guest, once: the call's time from entry to its out-of-bounds trap returned, the process's first fault,
 // which scripts/benchmark.py publishes as a cold row. --debug runs the interpreter's debug code with a
-// debugger attached that asks for no stop (runGuest()).
+// debugger attached, whose one breakpoint is in a function that never runs (runGuest()).
 #include <core/Clock.hpp>
 #include <core/platform/NativeFileSystem.hpp>
 
