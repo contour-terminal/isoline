@@ -150,6 +150,14 @@ TEST_CASE("Variables.scopes", "[symbols]")
                      "late = not yet declared",
                      "fixed = 12",
                      "dropped = not available" });
+    // One that is not declared yet has a type, and nothing else.
+    auto const late = VariableReader { stopped.context, lists, view }.valueOf(variablesOf(view).locals.at(4));
+    CHECK(late.text() == "not yet declared");
+    CHECK(late.typeName() == "int");
+    CHECK(late.childCount() == 0U);
+    CHECK(late.children(0, 1).values.empty());
+    CHECK(late.raw().text() == late.text());
+    CHECK(late.write("1").error().code == SymbolErrorCode::NotWritable);
     // Behind the blocks, and on a line behind the last declaration.
     view.pc = 0x190;
     view.line = 21;
@@ -362,6 +370,10 @@ TEST_CASE("Variables.source", "[symbols]")
     CHECK(read(scopes[1]).back() == "late = 0");
     CHECK(symbols->keptBytes() <= SymbolOptions {}.memoryBudget);
     // A frame without source has none.
+    CHECK(symbols->variables(frame, { .kind = ScopeKind::Other }, guest, 0, 100).values.empty());
+    auto damaged = LogicalFrame { .token = { .first = 1, .second = 1 } };
+    CHECK(symbols->scopes(damaged).empty());
+    CHECK(symbols->variables(damaged, scopes[1], guest, 0, 100).values.empty());
     CHECK(symbols->scopes({}).empty());
     CHECK(symbols->variables({}, scopes[1], guest, 0, 100).values.empty());
 }

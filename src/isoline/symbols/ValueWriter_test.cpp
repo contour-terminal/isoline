@@ -126,6 +126,9 @@ TEST_CASE("ValueWriter.scalars", "[symbols]")
         { twice, "nan", "nan" },
         { twice, "1e999", "" },
         { twice, "true", "" },
+        { twice, "+2", "2" },
+        { twice, "", "" },
+        { letter16, "'\U0001f600'", "" },
         { twice, "[1]", "" },
         { pointer, "null", "null" },
         { pointer, "0x100", "0x100" },
@@ -164,6 +167,7 @@ TEST_CASE("ValueWriter.refused", "[symbols]")
     made.end();
     auto const array = made.array(integer, { 1 });
     auto const reference = made.leading(Tag::ReferenceType, integer);
+    auto const longer = made.base("long long", Encoding::Signed, 8);
     auto stopped = Stopped { made };
     auto& guest = stopped.guest;
     auto const constant =
@@ -181,6 +185,15 @@ TEST_CASE("ValueWriter.refused", "[symbols]")
         Place::of({ .pieces = { { .where = dwarf::InWasm { dwarf::WasmSpace::Global, 0 } } } });
     CHECK(stopped.value(integer, global)->text() == "0");
     CHECK(refusal(stopped.value(integer, global)->write("1")) == NotWritable);
+    // A constant one after a local that could be changed: the local gets its value back.
+    auto const wide = stopped.value(
+        longer,
+        Place::of(
+            { .pieces = { { .where = dwarf::InWasm { dwarf::WasmSpace::Local, 0 }, .bitSize = 32 },
+                          { .where = dwarf::InWasm { dwarf::WasmSpace::Global, 0 }, .bitSize = 32 } } }));
+    guest.setLocal(0, 7, 4);
+    CHECK(refusal(wide->write("1")) == NotWritable);
+    CHECK(guest.local(0) == 7);
     // Through a reference; a null one leads nowhere.
     CHECK(refusal(stopped.at(reference, 0x40)->write("1")) == NotWritable);
     guest.put(0x40, 0x80, 4);

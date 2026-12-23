@@ -855,3 +855,68 @@ TEST_CASE("Value.constants", "[symbols]")
         CHECK(value->write("1").error().code == SymbolErrorCode::NotWritable);
     }
 }
+
+TEST_CASE("Value.unusualDescriptions", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const letter = made.base("char", Encoding::SignedChar, 1);
+    // An array whose bound only its definition has, and a base in a namespace without a name.
+    auto const open = made.begin(Tag::ArrayType, { ofType(integer) });
+    made.add(Tag::SubrangeType, {});
+    made.end();
+    auto const bounded = made.array(integer, { 2 });
+    made.begin(Tag::Namespace, {});
+    auto const base = made.begin(Tag::StructureType, { named("Base"), number(At::ByteSize, 4) });
+    made.member("id", integer, 0);
+    made.end();
+    made.end();
+    auto const structure = made.begin(Tag::StructureType, { named("Unusual"), number(At::ByteSize, 8) });
+    made.add(Tag::Inheritance, { ofType(base), number(At::DataMemberLocation, 0) });
+    auto const table = made.add(Tag::Variable, { named("table"), ofType(open), flag(At::Declaration) });
+    made.add(Tag::VariantPart, {});
+    // A bit field that says no place is at the start; one whose place cannot be read is nowhere.
+    made.add(Tag::Member, { named("first"), ofType(integer), number(At::BitSize, 4) });
+    made.add(Tag::Member,
+             { named("lost"),
+               ofType(integer),
+               { At::DataMemberLocation, dwarf::Form::GNURefAlt, Bytes {}.u32(0) } });
+    made.end();
+    made.add(Tag::Variable,
+             { refers(At::Specification, table),
+               ofType(bounded),
+               expression(At::Location, Bytes {}.u8(3).u32(0x200)) });
+    auto const shortText = made.leading(Tag::PointerType, letter);
+    auto const toInteger = made.leading(Tag::PointerType, integer);
+    auto const toMember = made.add(Tag::PtrToMemberType, { ofType(integer) });
+    auto const reference = made.leading(Tag::ReferenceType, structure);
+    auto const complete = made.add(Tag::BaseType, { named("char"), number(At::ByteSize, 1) });
+    auto const oddLetter = made.base("char", Encoding::SignedChar, 3);
+    auto stopped = Stopped { made };
+    auto& guest = stopped.guest;
+    guest.put(0x40, 0x25, 4);
+    guest.put(0x200, 8, 4);
+    guest.put(0x204, 9, 4);
+
+    CHECK(shown(Value { stopped.at(structure, 0x40) })
+          == "{ Base = { id = 37 }, table = { [0] = 8, [1] = 9 }, ... = not available, first = 5, lost = not "
+             "available }");
+    // What cannot be read has no members, elements, targets or numbers.
+    for (auto const type: { reference, toInteger, shortText })
+    {
+        auto const value = stopped.at(type, 0xffff'0000);
+        CHECK(value->text() == "outside of the memory");
+        CHECK(value->member("id") == nullptr);
+        CHECK(value->bases().empty());
+        CHECK(value->target() == nullptr);
+        CHECK(value->element(0) == nullptr);
+        CHECK_FALSE(value->asUnsigned().has_value());
+        CHECK(value->children(0, 1).values.empty());
+    }
+    CHECK(stopped.at(toMember, 0xffff'0000)->text() == "outside of the memory");
+    CHECK(stopped.at(complete, 0x40)->text() == "not available");
+    CHECK(stopped.text(oddLetter, 0x41) == "65");
+    CHECK(Value { stopped.at(integer, 0x40) }.raw().text() == "65");
+    CHECK(stopped.at(bounded, 0x200)->children(0, 9).values.at(1).text() == "9");
+    CHECK(stopped.at(bounded, 0x200)->plainTypeName() == "int[2]");
+}

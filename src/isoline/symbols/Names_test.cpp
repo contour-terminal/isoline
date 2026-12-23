@@ -109,6 +109,7 @@ TEST_CASE("Names.declarators", "[symbols]")
     made.end();
     auto const toMethod =
         made.add(Tag::PtrToMemberType, { ofType(method), refers(At::ContainingType, point) });
+    auto const toMembers = made.array(toMember, { 3 });
     auto const moved = made.leading(Tag::RvalueReferenceType, point);
     auto const nothing = made.add(Tag::UnspecifiedType, { named("decltype(nullptr)") });
 
@@ -138,6 +139,7 @@ TEST_CASE("Names.declarators", "[symbols]")
         { giving, "int (*(*)())(int, char)" },
         { toMember, "int Point::*" },
         { toMethod, "int (Point::*)(char) const" },
+        { toMembers, "int Point::*[3]" },
         { moved, "Point&&" },
         { nothing, "std::nullptr_t" },
     });
@@ -231,6 +233,9 @@ TEST_CASE("Names.templateArguments", "[symbols]")
     CHECK(argumentsOf("operator<<int>") == Texts { "int" });
     CHECK(argumentsOf("operator<< <int>") == Texts { "int" });
     CHECK(splitTemplate("vector<int>::rebind<char>").value().base == "vector<int>::rebind");
+    CHECK(argumentsOf("compare<decltype(a->b), 1>") == Texts { "decltype(a->b)", "1" });
+    CHECK(argumentsOf("holds<&Point::operator+, 1>") == Texts { "&Point::operator+", "1" });
+    CHECK(argumentsOf("a)<int>") == Texts { "no template" });
     for (auto const* const name: { "",
                                    "int",
                                    "operator<",
