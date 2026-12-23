@@ -114,7 +114,7 @@ class PausedGuestStack::Functions
     /// Whether a frame, or a function, of an instance is the module's.
     [[nodiscard]] bool isOfModule(uint32_t instance) const
     {
-        auto const* const module = _guest->moduleOf(debug::FrameInfo { .instance = instance });
+        auto const* const module = _guest->moduleOf(instance);
         return module != nullptr && module->code() == _module.code();
     }
 
@@ -251,6 +251,8 @@ uint32_t PausedGuestStack::count() const
 
 std::optional<debug::CodeLocation> PausedGuestStack::locationOf(uint32_t frame) const
 {
+    if (frame >= count())
+        return std::nullopt;
     auto const& info = _guest->frames()[frame];
     if (info.kind == debug::FrameKind::Host || !_functions->isOfModule(info.instance))
         return std::nullopt;
@@ -259,7 +261,7 @@ std::optional<debug::CodeLocation> PausedGuestStack::locationOf(uint32_t frame) 
 
 IGuest& PausedGuestStack::guest(uint32_t frame)
 {
-    Require(frame < count() && locationOf(frame).has_value());
+    Require(locationOf(frame).has_value());
     auto& found = _frames[frame];
     if (found == nullptr)
         found = std::make_unique<Frame>(*_guest, *_functions, frame);

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <optional>
 #include <ranges>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include <isoline/api/Types.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
@@ -232,25 +234,32 @@ TEST_CASE("PausedGuestStack.findsFunctions")
     }));
 }
 
-TEST_CASE("PausedGuestStack.leavesOutWhatIsOfOtherModules")
+TEST_CASE("PausedGuestStack.readsAndWritesEachFrameAsItsInstance")
 {
     auto debugged = DebuggedGuest { api::bestDispatch() };
-    // Each frame's memory and global are its instance's.
+    // Each frame's memory, globals and table are its instance's, and its locals its own.
     auto const inner = debugged.load("inner", R"((module (memory 1) (data (i32.const 0) "\0b")
-        (global (mut i32) (i32.const 1))
-        (func (export "f") (param i32) (result i32) nop (local.get 0))))");
+        (global (mut i32) (i32.const 1)) (table 2 funcref) (elem (i32.const 0) func $f)
+        (func $f (export "f") (param i32) (result i32) nop (local.get 0))))");
     debugged.imports.define("inner", "f", debugged.instantiate(inner).function("f").value());
     debugged.defineHost({ 1 });
     auto const outer =
         debugged.load("outer", R"((module (import "host" "call" (func $host (param i32) (result i32)))
         (import "inner" "f" (func $f (param i32) (result i32)))
-        (memory 1) (data (i32.const 0) "\16") (global (mut i32) (i32.const 2))
-        (func (export "main") (param i32) (result i32) (call $host (i32.const 5)))))");
+        (memory 1) (data (i32.const 0) "\16") (global $own (mut i32) (i32.const 2))
+        (table 2 funcref) (elem (i32.const 1) func $main)
+        (func $main (export "main") (param i32) (result i32)
+            (i32.add (call $host (i32.const 5))
+                (i32.add (local.get 0) (i32.add (global.get $own) (i32.load8_u (i32.const 0))))))))");
     static_cast<void>(debugged.breakAt(inner, 0, 0));
-    static_cast<void>(lookAt(debugged, outer, [&](PausedGuest& paused) {
+    auto const addressIn = [](NamedModule const& module) {
+        return uint64_t { module.at(0, 0).offset }
+               - isoline::debug::CodeMap::of(module.module).value().codeSectionOffset();
+    };
+    auto const outcome = lookAt(debugged, outer, [&](PausedGuest& paused) {
         auto ofInner = PausedGuestStack { paused, inner.module };
         auto ofOuter = PausedGuestStack { paused, outer.module };
-        // f, the host, main.
+        // f, the host, main, and nothing behind them.
         REQUIRE(ofInner.count() == 3);
         REQUIRE(ofOuter.count() == 3);
         CHECK(ofInner.locationOf(0) == inner.at(0, 0));
@@ -259,17 +268,72 @@ TEST_CASE("PausedGuestStack.leavesOutWhatIsOfOtherModules")
         CHECK_FALSE(ofOuter.locationOf(0).has_value());
         CHECK_FALSE(ofOuter.locationOf(1).has_value());
         CHECK(ofOuter.locationOf(2) == outer.at(0, 1));
+        CHECK_FALSE(ofOuter.locationOf(3).has_value());
 
-        auto byte = std::array<std::byte, OneByte> {};
-        CHECK(ofInner.guest(0).readMemory(0, byte).has_value());
-        CHECK(byte[0] == std::byte { 11 });
-        CHECK(ofOuter.guest(2).readMemory(0, byte).has_value());
-        CHECK(byte[0] == std::byte { 22 });
-        CHECK(isSame(ofInner.guest(0).readWasm(WasmSpace::Global, 0), bits(1, 4)));
-        CHECK(isSame(ofOuter.guest(2).readWasm(WasmSpace::Global, 0), bits(2, 4)));
-        CHECK(isSame(ofInner.guest(0).readWasm(WasmSpace::Local, 0), bits(5, 4)));
-        CHECK(isSame(ofOuter.guest(2).readWasm(WasmSpace::Local, 0), bits(7, 4)));
-    }));
+        // What a frame has: its first byte of memory, its global and its local.
+        struct Has
+        {
+            std::byte byte {};
+            uint32_t global = 0;
+            uint32_t local = 0;
+        };
+        auto const check = [](IGuest& guest, Has const& has) {
+            auto byte = std::array<std::byte, OneByte> {};
+            CHECK(guest.readMemory(0, byte).has_value());
+            CHECK(byte[0] == has.byte);
+            CHECK(isSame(guest.readWasm(WasmSpace::Global, 0), bits(has.global, 4)));
+            CHECK(isSame(guest.readWasm(WasmSpace::Local, 0), bits(has.local, 4)));
+        };
+        auto const change = [](IGuest& guest, Has const& to) {
+            CHECK(guest.writeMemory(0, std::array { to.byte }).has_value());
+            CHECK(guest.writeWasm(WasmSpace::Global, 0, bits(to.global, 4)).has_value());
+            CHECK(guest.writeWasm(WasmSpace::Local, 0, bits(to.local, 4)).has_value());
+        };
+        auto& newest = ofInner.guest(0);
+        auto& oldest = ofOuter.guest(2);
+        check(newest, { .byte = std::byte { 11 }, .global = 1, .local = 5 });
+        check(oldest, { .byte = std::byte { 22 }, .global = 2, .local = 7 });
+        change(oldest, { .byte = std::byte { 50 }, .global = 600, .local = 7'000 });
+        check(newest, { .byte = std::byte { 11 }, .global = 1, .local = 5 });
+        check(oldest, { .byte = std::byte { 50 }, .global = 600, .local = 7'000 });
+        change(newest, { .byte = std::byte { 12 }, .global = 3, .local = 80'000 });
+        check(oldest, { .byte = std::byte { 50 }, .global = 600, .local = 7'000 });
+
+        CHECK(newest.functionAt(0) == addressIn(inner));
+        CHECK_FALSE(newest.functionAt(1).has_value());
+        CHECK(oldest.functionAt(1) == addressIn(outer));
+        CHECK_FALSE(oldest.functionAt(0).has_value());
+    });
+    CHECK(outcome == 87'650);
+}
+
+TEST_CASE("PausedGuestStack.mayHaveNoFrame")
+{
+    // The only function made a tail call of one of the host that traps.
+    auto debugged = DebuggedGuest { api::bestDispatch(), { .traps = isoline::debug::StopOnTrap::Yes } };
+    debugged.imports.define(
+        "host",
+        "trap",
+        api::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        api::makeHostFunction([](api::HostContext&,
+                                 std::span<api::Value const>,
+                                 std::span<api::Value>) noexcept -> std::expected<void, api::Abrupt> {
+            return std::unexpected { api::Abrupt { api::Trap { api::TrapCode::Unreachable } } };
+        }));
+    auto const module =
+        debugged.load("a", R"((module (import "host" "trap" (func $trap (param i32) (result i32)))
+        (func (export "main") (param i32) (result i32) (return_call $trap (local.get 0)))))");
+    auto stops = 0;
+    debugged.intercept = [&](PausedGuest& paused) -> std::optional<Resume> {
+        ++stops;
+        auto const stack = PausedGuestStack { paused, module.module };
+        CHECK(stack.count() == 0);
+        CHECK_FALSE(stack.locationOf(0).has_value());
+        CHECK_FALSE(stack.locationOf(~uint32_t { 0 }).has_value());
+        return Resume {};
+    };
+    CHECK_FALSE(debugged.call(debugged.instantiate(module), "main", 7).has_value());
+    CHECK(stops == 1);
 }
 
 TEST_CASE("PausedGuestStack.takesNoHandlesOfTheStore")
