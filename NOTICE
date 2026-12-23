@@ -65,6 +65,11 @@ The benchmark harness (benchmarks/) includes third-party code:
   (https://github.com/bytecodealliance/wasm-micro-runtime, Apache-2.0 WITH LLVM-exception), which the WAMR
   runners download and build; WAMR itself is not part of this repository.
 
+The debug guests (tests/debug-guests/*.wasm, built by scripts/build-debug-guests.py) are Isoline's, under the
+Apache License, Version 2.0. All but the one for a 64-bit memory link members of wasi-sdk 34's libraries:
+libc++, libc++abi and compiler-rt's builtins (Apache-2.0 WITH LLVM-exception), and of its libc.a, as the
+QuickJS guests below do, musl's string and stdlib functions, dlmalloc and wasi-libc's own helpers.
+
 The QuickJS guests (tests/guests/quickjs/quickjs.wasm and benchmarks/guests/js-*.wasm, built by
 tests/guests/quickjs/build-guest.sh) are compiled from third-party code, none of it kept in this repository
 as source; benchmarks/sources/PROVENANCE.md lists each part, its pin and the archive members linked:
