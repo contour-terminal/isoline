@@ -8,6 +8,12 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
 
 ### Added
 
+- **Debugging a guest from C++** ([embedding.md](docs/embedding.md#debugging-a-guest)). `isoline::debug::Debugger`,
+  given to a store as `StoreOptions::debugger`, stops its guest at breakpoints, after steps, on request, at entry, at
+  traps and at throws. While it is stopped, its client, an `IDebugHandler`, reads and changes locals, globals, tables,
+  memories and GC objects, reads the operand stack and exceptions, and calls guest functions. It needs an engine that
+  makes debug code (`EngineConfig::debugCode`), which the interpreter alone does; every other engine runs the code it
+  ran before. No source lines, no Debug Adapter Protocol and no components yet (issue #17).
 - **WASI 0.3's network: `wasi:sockets` and `wasi:http`** ([docs/wasi.md](docs/wasi.md)). TCP, UDP and name
   lookup, and an HTTP/1.1 client, service and middleware over core-cpp's `core::http`, all behind one network
   policy per `WasiHost` (`policy::NetworkPolicy`) that denies everything by default and is checked on the address
