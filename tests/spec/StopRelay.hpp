@@ -67,6 +67,7 @@ class StopRelay final: public reference::IInstructionObserver, public runtime::I
 
     void onTrap(runtime::IDebuggedInvocation& /*invocation*/, runtime::Trap const& /*trap*/) noexcept override
     {
+        _stops.trapped();
     }
 
   private:

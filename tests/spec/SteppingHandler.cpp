@@ -58,12 +58,23 @@ namespace
     /// How many of a deep stack's newest frames are checked at every stop.
     constexpr auto NewestFramesChecked = std::size_t { 4 };
 
+    /// A number that @p ordinal decides, without a period: splitmix64's.
+    [[nodiscard]] uint64_t scattered(uint64_t ordinal) noexcept
+    {
+        auto word = (ordinal + 1) * 0x9E37'79B9'7F4A'7C15;
+        word = (word ^ (word >> 30U)) * 0xBF58'476D'1CE4'E5B9;
+        word = (word ^ (word >> 27U)) * 0x94D0'49BB'1331'11EB;
+        return word ^ (word >> 31U);
+    }
+
     /// Compares what a paused guest shows of one stop with what its engine does.
     class StopCheck
     {
       public:
-        explicit StopCheck(PausedGuest& guest):
-            _guest { guest }, _runtime { api::testing::runtimeOf(guest.store()) }
+        /// @param guest The guest.
+        /// @param planted What is to look wrong, for a test; nothing otherwise.
+        StopCheck(PausedGuest& guest, std::optional<PlantedFault> planted):
+            _guest { guest }, _runtime { api::testing::runtimeOf(guest.store()) }, _planted { planted }
         {
         }
 
@@ -78,7 +89,8 @@ namespace
             for (auto const* const invocation: invocations)
                 count += invocation->frameCount();
             sweep.advance(count);
-            auto const isListed = ordinal % (1 + (count / FramesListed)) == 0;
+            // By a number that has no period, as a loop has.
+            auto const isListed = scattered(ordinal) % (1 + (count / FramesListed)) == 0;
             if (isListed)
                 checkPositions(invocations);
             // The client counts the host functions between the invocations as frames too.
@@ -105,6 +117,9 @@ namespace
             checkThrown();
             return std::move(_wrong);
         }
+
+        /// How many values it read.
+        [[nodiscard]] uint64_t valuesRead() const noexcept { return _valuesRead; }
 
       private:
         /// Checks the whole list of frames.
@@ -156,31 +171,62 @@ namespace
             check(operands, "operand", shown);
         }
 
+        /// Checks what is thrown, and that the stop is reported as a throw where, and only where, the engine
+        /// is before one.
         void checkThrown()
         {
-            auto const thrown = _guest.thrown();
             auto const payload = _guest.thrownPayload();
+            auto const isTrap = _guest.reason() == debug::StopReason::Trap;
+            // The engine says so before an instruction alone.
+            auto const tag = isTrap ? std::nullopt : newest().thrownTag();
+            auto thrown = _guest.thrown();
+            auto isThrow = _guest.reason() == debug::StopReason::Throw;
+            if (_planted == PlantedFault::WrongReason)
+                isThrow = !isThrow;
+            if (isThrow != tag.has_value() || thrown.has_value() != tag.has_value())
+            {
+                _wrong = tag ? "a throw is not reported as one" : "a throw is reported where there is none";
+                return;
+            }
             if (!thrown)
             {
                 if (payload.has_value() || payload.error() != DebugError::NotOffered)
                     _wrong = "an exception is shown where none is thrown";
                 return;
             }
-            auto const& newest = *debug::testing::DebuggerAccess::invocationsOf(_guest).front();
-            newest.readOperands(0, _values);
-            if (newest.thrownTag() != thrown->tag)
+            if (*tag != thrown->tag)
             {
                 _wrong = "the tag of what is thrown";
                 return;
             }
+            newest().readOperands(0, _values);
             if (thrown->instruction == debug::ThrowInstruction::ThrowRef)
-                _values = _runtime.exception(std::get<Ref>(_values.back()).address).payload;
+            {
+                auto const* const exception = _values.empty() ? nullptr : std::get_if<Ref>(&_values.back());
+                if (exception == nullptr || !_runtime.isLiveException(exception->address))
+                {
+                    _wrong = "the engine throws no exception of the store";
+                    return;
+                }
+                _values = _runtime.exception(exception->address).payload;
+            }
             else
             {
                 auto const count = _runtime.type(_runtime.tag(thrown->tag).typeId).params.size();
+                if (count > _values.size())
+                {
+                    _wrong = "the engine has too few operands for what is thrown";
+                    return;
+                }
                 _values.erase(_values.begin(), _values.end() - static_cast<std::ptrdiff_t>(count));
             }
             check(payload, "thrown value", 0);
+        }
+
+        /// The invocation that stopped.
+        [[nodiscard]] IDebuggedInvocation const& newest() const
+        {
+            return *debug::testing::DebuggerAccess::invocationsOf(_guest).front();
         }
 
         /// Checks @p shown, each a @p what of frame @p frame, against _values.
@@ -188,6 +234,7 @@ namespace
                    std::string_view what,
                    uint32_t frame)
         {
+            _valuesRead += _values.size();
             if (!shown)
             {
                 _wrong = std::format("the {}s of frame {} are refused, error {}",
@@ -203,11 +250,24 @@ namespace
                 return;
             }
             for (auto const index: std::views::iota(std::size_t { 0 }, _values.size()))
-                if (!agree((*shown)[index], _values[index]))
+                if (!agree((*shown)[index], _values[index]) || _planted == PlantedFault::WrongValue)
                 {
                     _wrong = std::format("{} {} of frame {}", what, index, frame);
                     return;
                 }
+        }
+
+        /// Whether @p shown is @p value of an exception's payload: a number, or a reference of its kind.
+        [[nodiscard]] static bool agreeInPayload(DebugValue const& shown, Value const& value)
+        {
+            auto const* const reference = std::get_if<Ref>(&value);
+            if (reference == nullptr)
+                return shown == DebugValue { value };
+            if (reference->kind == RefKind::Exn)
+                return std::holds_alternative<debug::BorrowedException>(shown);
+            auto const* const plain = std::get_if<api::Value>(&shown);
+            auto const* const other = plain == nullptr ? nullptr : std::get_if<Ref>(plain);
+            return other != nullptr && other->kind == reference->kind;
         }
 
         /// Whether @p shown is @p value: an object's handle names it, and an exception lent has its tag and
@@ -220,15 +280,12 @@ namespace
                 auto const* const lent = std::get_if<debug::BorrowedException>(&shown);
                 if (lent == nullptr)
                     return false;
+                if (!_runtime.isLiveException(reference->address))
+                    return false;
                 auto const info = _guest.exception(*lent);
                 auto const& exception = _runtime.exception(reference->address);
-                return info && info->tag == exception.tag && info->payload.size() == exception.payload.size()
-                       && std::ranges::all_of(std::views::iota(std::size_t { 0 }, exception.payload.size()),
-                                              [&](std::size_t index) {
-                                                  return std::holds_alternative<Ref>(exception.payload[index])
-                                                         || info->payload[index]
-                                                                == DebugValue { exception.payload[index] };
-                                              });
+                return info && info->tag == exception.tag
+                       && std::ranges::equal(info->payload, exception.payload, &agreeInPayload);
             }
             auto const* const plain = std::get_if<api::Value>(&shown);
             if (plain == nullptr)
@@ -242,34 +299,51 @@ namespace
 
         PausedGuest& _guest;
         runtime::Store& _runtime;
-        std::vector<Value> _values;        ///< What the engine shows.
+        std::optional<PlantedFault> _planted;
+        std::vector<Value> _values; ///< What the engine shows.
+        uint64_t _valuesRead = 0;
         std::optional<std::string> _wrong; ///< What is wrong first.
     };
 } // namespace
 
-void SteppingReport::add(uint64_t stops, std::optional<std::string> wrong)
+void SteppingReport::add(StopCounts const& counts, uint64_t read, std::optional<std::string> wrong)
 {
     auto const lock = std::scoped_lock { _mutex };
-    _stops += stops;
+    _counts.instructions += counts.instructions;
+    _counts.throws += counts.throws;
+    _counts.traps += counts.traps;
+    _read += read;
     if (!_wrong)
         _wrong = std::move(wrong);
 }
 
 debug::Resume SteppingHandler::onStop(PausedGuest& guest)
 {
+    constexpr auto Onwards = debug::ResumeKind::StepIn;
     auto& store = api::testing::runtimeOf(guest.store());
     // A trap may leave a collection paused; reading completes it, as a client's does.
     if (_atStop == AtStop::Collect && !store.isCollectionPaused())
         collectAtStop(store);
-    if (!_wrong)
+    auto const isTrap = guest.reason() == debug::StopReason::Trap;
+    auto const planted = !isTrap && _plant && _plant->stop == _counts.instructions
+                             ? std::optional { std::exchange(_plant, std::nullopt)->fault }
+                             : std::nullopt;
+    if (planted == PlantedFault::LostStop)
+        return { .kind = Onwards };
+    if ((_sampler.next(_valuesRead) || planted) && !_wrong)
     {
         // The engine's own values are read beside the guest's, so once no collection is paused.
         std::ignore = store.completePausedCollection(garbagecollection::PollMode::None);
-        if (auto wrong = StopCheck { guest }.run(_sweep, _stops + _traps))
-            _wrong = std::format("stop {}: {}", _stops, *wrong);
+        auto check = StopCheck { guest, planted };
+        if (auto wrong = check.run(_sweep, _read))
+            _wrong = std::format("stop {}: {}", _counts.instructions, *wrong);
+        ++_read;
+        _valuesRead += check.valuesRead();
     }
-    ++(guest.reason() == debug::StopReason::Trap ? _traps : _stops);
-    return { .kind = debug::ResumeKind::StepIn };
+    ++(isTrap ? _counts.traps : _counts.instructions);
+    if (guest.reason() == debug::StopReason::Throw)
+        ++_counts.throws;
+    return { .kind = Onwards };
 }
 
 } // namespace isoline::spectest

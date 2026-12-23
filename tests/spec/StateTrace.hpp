@@ -6,10 +6,12 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <isoline/runtime/DebugHook.hpp>
@@ -39,6 +41,9 @@ class IStopObserver
     /// @p invocation ended, and is gone after the call; it may be one that never stopped.
     /// @param invocation The invocation, not to be read any more.
     virtual void ended(runtime::IDebuggedInvocation const& invocation) noexcept = 0;
+
+    /// An invocation trapped. The reference interpreter does not say so.
+    virtual void trapped() noexcept {}
 };
 
 /// What whoever is told of a stop does before it reads the guest.
@@ -73,20 +78,67 @@ struct TraceOptions
     StateParts parts = StateParts::Values; ///< What of each state is compared.
     uint32_t sample = 1; ///< Every how many stops one is compared, the first included; not 0.
     uint64_t whole = 0;  ///< How many of the first stops are all compared, before the sample begins.
+    /// How many values are read before the sample begins, even where fewer stops than whole came.
+    uint64_t wholeValues = std::numeric_limits<uint64_t>::max();
+    uint32_t offset = 0; ///< Which stop of every so many is read once the sample begins; below sample.
     StackReading stack = StackReading::Swept; ///< How much of a deep stack is.
+
+    /// Equal when every field is.
+    [[nodiscard]] bool operator==(TraceOptions const&) const = default;
 };
 
-/// Whether @p options compare the state at stop @p stop, counted from 0.
-[[nodiscard]] constexpr bool isRead(TraceOptions const& options, uint64_t stop) noexcept
+/// Which stops a run that must not take for hours reads: every one of the first million, and from there on
+/// every 64th. A script whose frames hold thousands of locals reaches the 64th sooner, once so many values
+/// were read. The nightly run reads every stop.
+inline constexpr auto LeadingStops =
+    TraceOptions { .sample = 64, .whole = 1'000'000, .wholeValues = 100'000'000 };
+
+/// Which stops the runs of every other build read: the first 4096, which is all of most scripts, and every
+/// 64th.
+inline constexpr auto SparseStops = TraceOptions { .sample = 64, .whole = 4096 };
+
+/// @p options for the script @p name: which stop of every so many it reads depends on the name, so that not
+/// every script leaves the same ones out, and is the same in every run of it.
+[[nodiscard]] constexpr TraceOptions optionsFor(TraceOptions options, std::string_view name) noexcept
 {
-    return stop < options.whole || (stop - options.whole) % options.sample == 0;
+    // FNV-1a.
+    auto hash = uint64_t { 0xCBF2'9CE4'8422'2325 };
+    for (auto const character: name)
+        hash = (hash ^ static_cast<unsigned char>(character)) * 0x0000'0100'0000'01B3;
+    options.offset = static_cast<uint32_t>((hash >> 32U) % options.sample);
+    return options;
 }
 
-/// The stop whose state is the @p ordinal-th that @p options compare, both counted from 0.
-[[nodiscard]] constexpr uint64_t stopRead(TraceOptions const& options, uint64_t ordinal) noexcept
+/// Says of each stop whether it is read, by TraceOptions. It depends on the stops and the values read before
+/// alone, so two engines read the same stops at least up to the first at which their states differ.
+class StopSampler
 {
-    return ordinal < options.whole ? ordinal : options.whole + ((ordinal - options.whole) * options.sample);
-}
+  public:
+    /// @param options Which stops are read.
+    explicit constexpr StopSampler(TraceOptions const& options) noexcept: _options { options } {}
+
+    /// Whether the next stop is read.
+    /// @param values How many values were read at the stops before.
+    [[nodiscard]] constexpr bool next(uint64_t values) noexcept
+    {
+        auto const stop = _stops++;
+        if (!_sampledFrom)
+        {
+            if (stop < _options.whole && values < _options.wholeValues)
+                return true;
+            _sampledFrom = stop;
+        }
+        return (stop - *_sampledFrom) % _options.sample == _options.offset;
+    }
+
+    /// How many stops there were.
+    [[nodiscard]] constexpr uint64_t stops() const noexcept { return _stops; }
+
+  private:
+    TraceOptions _options;
+    uint64_t _stops = 0;
+    std::optional<uint64_t> _sampledFrom; ///< The first stop past those all read.
+};
 
 /// A stack no deeper than this is read whole at every stop.
 inline constexpr auto WholeStackFrames = std::size_t { 32 };
@@ -198,7 +250,7 @@ class StateTrace final: public IStopObserver
     void ended(runtime::IDebuggedInvocation const& invocation) noexcept override;
 
     /// How many stops it was told of.
-    [[nodiscard]] uint64_t stops() const noexcept { return _stops; }
+    [[nodiscard]] uint64_t stops() const noexcept { return _sampler.stops(); }
 
     /// How many of them it read.
     [[nodiscard]] uint64_t read() const noexcept { return _read; }
@@ -211,6 +263,10 @@ class StateTrace final: public IStopObserver
 
     /// The digests of the stops of TraceFocus::block.
     [[nodiscard]] std::span<uint64_t const> digests() const noexcept { return _digests; }
+
+    /// The number, counting every stop from 0, of the first stop read of TraceFocus::block, or of
+    /// TraceFocus::stop; none where the guest ended before it.
+    [[nodiscard]] std::optional<uint64_t> focusStop() const noexcept { return _focusStop; }
 
     /// The state at TraceFocus::stop; empty where the guest ended before it.
     [[nodiscard]] std::string const& text() const noexcept { return _text; }
@@ -238,9 +294,11 @@ class StateTrace final: public IStopObserver
 
     TraceOptions _options;
     TraceFocus _focus;
-    uint64_t _stops = 0;
+    StopSampler _sampler;
     uint64_t _read = 0;
-    StackSweep _sweep; ///< Which frames of a deep stack this stop reads.
+    uint64_t _valuesRead = 0;           ///< Over every stop, for the sampler.
+    std::optional<uint64_t> _focusStop; ///< See focusStop().
+    StackSweep _sweep;                  ///< Which frames of a deep stack this stop reads.
     /// The invocations in progress that stopped yet, the oldest first.
     std::vector<runtime::IDebuggedInvocation const*> _running;
     uint64_t _total = 0;                 ///< See total().
@@ -258,6 +316,16 @@ struct TraceDifference
     std::string actual;   ///< The other state there, or that the guest had ended.
 };
 
+/// How much two equal traces hold.
+struct ComparedStates
+{
+    uint64_t stops = 0; ///< The stops, as many on both.
+    uint64_t read = 0;  ///< Those whose states were compared.
+
+    /// Equal when both are.
+    [[nodiscard]] bool operator==(ComparedStates const&) const = default;
+};
+
 /// Runs a guest, telling the observer of every stop. Each run takes the guest through the same states.
 using TracedRun = std::function<void(IStopObserver& stops)>;
 
@@ -266,9 +334,9 @@ using TracedRun = std::function<void(IStopObserver& stops)>;
 /// @param expected Runs the guest on the engine that is right by definition.
 /// @param actual Runs it on the other.
 /// @param options What is compared.
-/// @return How many states were compared, all of them equal and as many on both; or the first that differ.
-[[nodiscard]] std::expected<uint64_t, TraceDifference> compareStates(TracedRun const& expected,
-                                                                     TracedRun const& actual,
-                                                                     TraceOptions const& options);
+/// @return How many stops there were and how many states were compared, all equal; or the first that differ.
+[[nodiscard]] std::expected<ComparedStates, TraceDifference> compareStates(TracedRun const& expected,
+                                                                           TracedRun const& actual,
+                                                                           TraceOptions const& options);
 
 } // namespace isoline::spectest

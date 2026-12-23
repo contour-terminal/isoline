@@ -4,7 +4,7 @@
 // [--debug-code <omitted|emitted>] [--mode <m>] [--bounds <b>] [--suite <s>] [--component-features <f>]
 // [--force-fibers <on|off>] [--seeds <n>]
 // [--via-object <r>] [--expect-outside <n>] [--write-objects <directory>] [--pending <n>]
-// [--debug <compare|step>] [--debug-sample <n>] [--debug-plant <n>]:
+// [--debug <compare|step>] [--debug-sample <n|leading|sparse>] [--debug-plant <[fault:]n>]:
 // runs one imported .wast file of a spec suite, <dir>/<name>.wast with its oracle <dir>/<name>.oracle,
 // against the text reader, the decoder, the validator and an engine (ScriptRunner, which runs each thread of
 // the script as an agent of its own), with the features of <set> on (wasm2, wasm3 or all). A component, told
@@ -26,6 +26,9 @@
 // A `--debug step` run steps through every instruction of every agent under a debugger that reads all there
 // is, and must do as a run without one (SteppingHandler, OutcomeLog). Under the stress collector either
 // collects at every stop too.
+// `--debug-sample leading` reads every stop of the first million and every 64th after (LeadingStops),
+// `sparse` fewer (SparseStops), which of the 64 depending on the script's name; the count line says how many
+// were read.
 
 #include <core/Assert.hpp>
 #include <core/Overloaded.hpp>
@@ -56,6 +59,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -586,10 +590,12 @@ namespace
         std::size_t pending = 0;
         /// What a run of debug code is checked against (`--debug`).
         DebugRun debugRun = DebugRun::None;
-        /// Every how many stops a state is compared (`--debug-sample`); none given for every one.
-        std::optional<uint32_t> debugSample;
+        /// Which stops are read (`--debug-sample`): every one, unless given.
+        TraceOptions debugStops;
         /// The stop whose state on debug code is falsified (`--debug-plant`), to test that it is found.
         std::optional<uint64_t> debugPlant;
+        /// What is falsified under the debugger (`--debug-plant <fault>:<stop>`), likewise.
+        std::optional<SteppingPlant> steppingPlant;
     };
 
     /// The exit status of a guard-page run on a host whose backend withholds guard-page code: its test's
@@ -802,8 +808,9 @@ namespace
             std::cout << std::format("{}: the state planted at stop {} was not found\n", location, *planted);
             return std::nullopt;
         }
-        std::cout << std::format("debug: {} states compared, {}, none differs\n",
-                                 *compared,
+        std::cout << std::format("debug: {} of {} states compared, {}, none differs\n",
+                                 compared->read,
+                                 compared->stops,
                                  trace.parts == StateParts::Values ? "positions, locals and operands"
                                                                    : "positions alone");
         return actual;
@@ -815,10 +822,12 @@ namespace
     /// @param script The script, its skips marked.
     /// @param location Its path.
     /// @param options How it runs, on debug code.
+    /// @param stepping The stops the guest is read at, and what is falsified (`--debug-plant`).
     /// @return The verdicts; or nothing where a value was shown wrong or the runs differ.
     [[nodiscard]] std::optional<std::vector<Verdict>> runStepped(Script const& script,
                                                                  std::string const& location,
-                                                                 ScriptOptions const& options)
+                                                                 ScriptOptions const& options,
+                                                                 SteppingOptions const& stepping)
     {
         auto const agents = startsThreads(script) ? Agents::Several : Agents::One;
         auto alone = OutcomeLog { agents };
@@ -827,6 +836,7 @@ namespace
         auto report = SteppingReport {};
         auto stepped = options;
         stepped.stepping = &report;
+        stepped.steppingOptions = stepping;
         auto debugged = OutcomeLog { agents };
         auto actual =
             ScriptRunner { stepped, std::cout, debugged }.run(script.commands, script.oracle, location);
@@ -834,6 +844,36 @@ namespace
         {
             std::cout << std::format(
                 "{}: the debugger shows what the engine does not hold: {}\n", location, *report.wrong());
+            return std::nullopt;
+        }
+        // A debugger that lost a stop would leave the rest unread, and nothing else would tell. The threads
+        // of a script may take other ways each time.
+        if (agents == Agents::One)
+        {
+            auto counter = StopCounter {};
+            auto counted = options;
+            counted.stops = &counter;
+            auto observer = NoAgentObserver {};
+            auto discarded = std::ostringstream {};
+            std::ignore =
+                ScriptRunner { counted, discarded, observer }.run(script.commands, script.oracle, location);
+            if (counter.counts() != report.counts())
+            {
+                auto const text = [](StopCounts const& counts) {
+                    return std::format(
+                        "{} stops, {} throws, {} traps", counts.instructions, counts.throws, counts.traps);
+                };
+                std::cout << std::format("{}: the debugger reports {}, but the engine has {}\n",
+                                         location,
+                                         text(report.counts()),
+                                         text(counter.counts()));
+                return std::nullopt;
+            }
+        }
+        if (stepping.plant)
+        {
+            std::cout << std::format(
+                "{}: what was planted at stop {} was not found\n", location, stepping.plant->stop);
             return std::nullopt;
         }
         if (auto const difference = alone.firstDifference(debugged))
@@ -847,7 +887,10 @@ namespace
             return std::nullopt;
         }
         std::cout << std::format(
-            "debug: {} stops read, {} outcomes equal without a debugger\n", report.stops(), alone.size());
+            "debug: {} of {} stops read, traps among them, {} outcomes equal without a debugger\n",
+            report.read(),
+            report.counts().instructions,
+            alone.size());
         return actual;
     }
 
@@ -929,17 +972,19 @@ namespace
 
         auto observer = NoAgentObserver {};
         auto const runner = ScriptRunner { options, std::cout, observer };
+        // The script's own name, which is the same wherever the suite lies.
+        auto const debugStops = optionsFor(runnerOptions.debugStops, directory.filename().string());
         auto const verdicts = [&]() -> std::optional<std::vector<Verdict>> {
             switch (runnerOptions.debugRun)
             {
                 case DebugRun::Compare:
-                    return runCompared(*script,
-                                       location,
-                                       options,
-                                       TraceOptions { .parts = StateParts::Values,
-                                                      .sample = runnerOptions.debugSample.value_or(1) },
-                                       runnerOptions.debugPlant);
-                case DebugRun::Step: return runStepped(*script, location, options);
+                    return runCompared(*script, location, options, debugStops, runnerOptions.debugPlant);
+                case DebugRun::Step:
+                    return runStepped(
+                        *script,
+                        location,
+                        options,
+                        SteppingOptions { .stops = debugStops, .plant = runnerOptions.steppingPlant });
                 case DebugRun::None: break;
             }
             return runner.run(script->commands, script->oracle, location);
@@ -1063,6 +1108,33 @@ namespace
         { .name = "step", .run = DebugRun::Step },
     });
 
+    /// A `--debug-sample` value that names a choice of stops.
+    struct StopChoice
+    {
+        std::string_view name; ///< `leading` or `sparse`.
+        TraceOptions stops;    ///< The stops.
+    };
+
+    /// The `--debug-sample` values that are no count.
+    constexpr auto StopChoices = std::to_array<StopChoice>({
+        { .name = "leading", .stops = LeadingStops },
+        { .name = "sparse", .stops = SparseStops },
+    });
+
+    /// A fault `--debug-plant` plants in a `--debug step` run.
+    struct PlantedFaultName
+    {
+        std::string_view name; ///< `lost`, `value` or `reason`.
+        PlantedFault fault;    ///< The fault.
+    };
+
+    /// The faults, by name.
+    constexpr auto PlantedFaults = std::to_array<PlantedFaultName>({
+        { .name = "lost", .fault = PlantedFault::LostStop },
+        { .name = "value", .fault = PlantedFault::WrongValue },
+        { .name = "reason", .fault = PlantedFault::WrongReason },
+    });
+
     /// The runner's own options. Adding one is adding a row.
     constexpr auto Options = std::to_array<OptionRow>({
         { .flag = "--suite",
@@ -1143,23 +1215,40 @@ namespace
           .usage = "<compare|step>" },
         { .flag = "--debug-plant",
           .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
-              auto const stop = parseCount(value);
+              auto const colon = value.find(':');
+              auto const stop = parseCount(colon == std::string_view::npos ? value : value.substr(colon + 1));
               if (!stop)
                   return std::unexpected { std::format("--debug-plant takes a stop, not '{}'", value) };
-              options.debugPlant = stop;
+              if (colon == std::string_view::npos)
+              {
+                  options.debugPlant = stop;
+                  return {};
+              }
+              auto const row =
+                  std::ranges::find(PlantedFaults, value.substr(0, colon), &PlantedFaultName::name);
+              if (row == PlantedFaults.end())
+                  return std::unexpected { std::format("--debug-plant knows no fault '{}'",
+                                                       value.substr(0, colon)) };
+              options.steppingPlant = SteppingPlant { .fault = row->fault, .stop = *stop };
               return {};
           },
-          .usage = "<stop>" },
+          .usage = "<[lost:|value:|reason:]stop>" },
         { .flag = "--debug-sample",
           .read = [](RunnerOptions& options, std::string_view value) -> std::expected<void, std::string> {
+              if (auto const row = std::ranges::find(StopChoices, value, &StopChoice::name);
+                  row != StopChoices.end())
+              {
+                  options.debugStops = row->stops;
+                  return {};
+              }
               auto const count = parseCount(value);
               if (!count || *count == 0 || *count > std::numeric_limits<uint32_t>::max())
-                  return std::unexpected { std::format("--debug-sample takes a count from 1, not '{}'",
-                                                       value) };
-              options.debugSample = static_cast<uint32_t>(*count);
+                  return std::unexpected { std::format(
+                      "--debug-sample takes leading, sparse or a count from 1, not '{}'", value) };
+              options.debugStops.sample = static_cast<uint32_t>(*count);
               return {};
           },
-          .usage = "<count>" },
+          .usage = "<leading|sparse|count>" },
     });
 
     /// The options a command line gives after its directory and skip count, as `--flag value` pairs: the
@@ -1207,8 +1296,10 @@ namespace
         // A component's guests run in stores of their own, which tell of no stop.
         if (options.debugRun != DebugRun::None && options.script.suite.name != Suites.front().name)
             return std::unexpected { std::string { "--debug needs the core suite" } };
-        if (options.debugRun != DebugRun::Compare && options.debugSample)
-            return std::unexpected { std::string { "--debug-sample needs --debug compare" } };
+        if (options.debugRun == DebugRun::None && options.debugStops != TraceOptions {})
+            return std::unexpected { std::string { "--debug-sample needs --debug" } };
+        if (options.debugRun != DebugRun::Step && options.steppingPlant)
+            return std::unexpected { std::string { "--debug-plant <fault>:<stop> needs --debug step" } };
         if (options.debugRun != DebugRun::Compare && options.debugPlant)
             return std::unexpected { std::string { "--debug-plant needs --debug compare" } };
         return options;
