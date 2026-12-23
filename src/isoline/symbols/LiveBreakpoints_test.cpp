@@ -6,7 +6,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -464,7 +463,9 @@ TEST_CASE("LiveBreakpoints.stopAsOftenAsALineRuns")
     INFO(guest);
     auto recorder = Recorder {};
     auto running = LiveGuest { guest, isoline::api::bestDispatch(), { .entry = debug::StopAtEntry::Yes } };
-    running.onStopped = std::bind_front(&Recorder::onStop, &recorder);
+    running.onStopped = [&recorder](debug::PausedGuest& paused) {
+        return recorder.onStop(paused);
+    };
     auto const recorded = RecordedLines { guest, debug::CodeMap::of(running.module()).value() };
     auto const source = sourceLines("loops.c");
     auto const byLine = placesByLine(running.symbols(), std::string { LoopsPath });
@@ -508,7 +509,9 @@ TEST_CASE("LiveBreakpoints.onEveryLineOfEveryGuest")
             auto recorder = Recorder {};
             auto running =
                 LiveGuest { guest, isoline::api::bestDispatch(), { .entry = debug::StopAtEntry::Yes } };
-            running.onStopped = std::bind_front(&Recorder::onStop, &recorder);
+            running.onStopped = [&recorder](debug::PausedGuest& paused) {
+                return recorder.onStop(paused);
+            };
             auto const recorded = RecordedLines { guest, debug::CodeMap::of(running.module()).value() };
             CHECK(running.run() > 0);
             auto const steps = recorder.take();
@@ -542,7 +545,9 @@ TEST_CASE("LiveBreakpoints.areWhatTheDebuggerStopsAt")
 {
     auto counter = Counter {};
     auto running = LiveGuest { "loops-o0-v4" };
-    running.onStopped = std::bind_front(&Counter::onStop, &counter);
+    running.onStopped = [&counter](debug::PausedGuest& paused) {
+        return counter.onStop(paused);
+    };
     running.breakAtLineWith("loops.c", "// stop: while");
     // 6, 3, 10, 5, 16, 8, 4, 2, 1: eight turns, and the look that ends them.
     CHECK(running.call("collatz", { 6 }) == 8);
