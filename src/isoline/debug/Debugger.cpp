@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -138,7 +137,7 @@ class Debugger::Hook final: public runtime::IDebugHook
     [[nodiscard]] runtime::DebugVerdict left(runtime::IDebuggedInvocation& invocation) noexcept override
     {
         auto const ended = std::ranges::find(_running, &invocation, &Running::invocation);
-        ISOLINE_PRECONDITION(ended != _running.end());
+        ISOLINE_PRECONDITION(ended != _running.cend());
         auto const firstDepth = ended->firstDepth;
         _running.erase(ended);
         if ((_attention.load(std::memory_order_relaxed) & TrapReported) != 0)
