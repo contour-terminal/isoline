@@ -18,6 +18,7 @@ target_sources(isoline_dwarf
         detail/Forms.hpp
         Entry.cpp
         Error.cpp
+        LineTable.cpp
         Sections.cpp
         Unit.cpp
     PUBLIC FILE_SET HEADERS
@@ -30,6 +31,7 @@ target_sources(isoline_dwarf
             Entry.hpp
             Error.hpp
             Limits.hpp
+            LineTable.hpp
             Sections.hpp
             Unit.hpp)
 target_link_libraries(isoline_dwarf PUBLIC core::base)

@@ -19,6 +19,8 @@ struct Limits
     uint32_t units = 1U << 18U;
     /// Bytes of one string.
     uint32_t stringLength = 64U << 10U;
+    /// Files of one line table, and directories of one.
+    uint32_t lineFiles = 1U << 16U;
     /// Operators one expression may execute.
     uint32_t expressionSteps = 4096;
     /// Values on the stack of an expression.
