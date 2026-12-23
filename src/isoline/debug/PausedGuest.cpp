@@ -1,16 +1,74 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/debug/PausedGuest.hpp>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
+#include <utility>
+#include <variant>
+#include <vector>
 
+#include <isoline/api/Extern.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/api/SharedMemory.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/api/Types.hpp>
+#include <isoline/binary/Module.hpp>
+#include <isoline/binary/Types.hpp>
 #include <isoline/debug/BreakpointTable.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/runtime/DebugHook.hpp>
+#include <isoline/runtime/HostRoots.hpp>
+#include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/ValueCheck.hpp>
 
 namespace isoline::debug
 {
+
+namespace
+{
+    using binary::ExternKind;
+    using runtime::ModuleInstance;
+
+    /// The address of the entity @p index of the instance at @p instance, by the index space @p entities.
+    /// @return It; NoSuchInstance or NoSuchEntity.
+    [[nodiscard]] std::expected<uint32_t, DebugError> addressOf(
+        runtime::Store const& store,
+        uint32_t instance,
+        std::vector<uint32_t> ModuleInstance::* entities,
+        uint32_t index)
+    {
+        if (instance >= store.moduleInstanceCount())
+            return std::unexpected { DebugError::NoSuchInstance };
+        auto const& addresses = store.moduleInstance(instance).*entities;
+        if (index >= addresses.size())
+            return std::unexpected { DebugError::NoSuchEntity };
+        return addresses[index];
+    }
+
+    /// The type of the local @p local, the parameters first, of the function @p codeIndex of @p instance, in
+    /// store form.
+    /// @return It; NoSuchLocal where the function has none.
+    [[nodiscard]] std::expected<binary::ValueType, DebugError> typeOfLocal(ModuleInstance const& instance,
+                                                                           uint32_t codeIndex,
+                                                                           uint32_t local)
+    {
+        auto const& function = instance.module->code[codeIndex];
+        auto const& params = instance.module->funcType(function.typeIndex).params;
+        auto const type = local < params.size()
+                              ? std::optional { params[local] }
+                              : binary::localType(function, local - static_cast<uint32_t>(params.size()));
+        if (!type)
+            return std::unexpected { DebugError::NoSuchLocal };
+        return binary::mapTypeIndex(*type, [&](uint32_t index) { return instance.types[index]; });
+    }
+} // namespace
 
 std::span<FrameInfo const> PausedGuest::frames() const noexcept
 {
@@ -35,6 +93,259 @@ std::span<FrameInfo const> PausedGuest::frames() const noexcept
 api::Module const* PausedGuest::moduleOf(FrameInfo const& frame) const noexcept
 {
     return frame.kind == FrameKind::Host ? nullptr : _table->moduleOf(frame.instance);
+}
+
+std::expected<std::vector<DebugValue>, DebugError> PausedGuest::thrownPayload()
+{
+    if (!_cause.thrown)
+        return std::unexpected { DebugError::NotOffered };
+    auto& store = settledStore();
+    auto operands = std::vector<runtime::Value> {};
+    _invocations.front()->readOperands(0, operands);
+    if (_cause.thrown->instruction == ThrowInstruction::ThrowRef)
+        return present(store.exception(std::get<runtime::Ref>(operands.back()).address).payload);
+    auto const count = store.type(store.tag(_cause.thrown->tag).typeId).params.size();
+    return present(std::span { operands }.last(count));
+}
+
+std::expected<std::vector<DebugValue>, DebugError> PausedGuest::locals(uint32_t frame)
+{
+    return wasmFrame(frame).and_then([&](WasmFrame const& found) {
+        std::ignore = settledStore();
+        auto values = std::vector<runtime::Value> {};
+        found.invocation->readLocals(found.frame, values);
+        return present(values);
+    });
+}
+
+std::expected<std::vector<DebugValue>, DebugError> PausedGuest::operands(uint32_t frame)
+{
+    return wasmFrame(frame).and_then(
+        [&](WasmFrame const& found) -> std::expected<std::vector<DebugValue>, DebugError> {
+            if (!found.invocation->hasOperands(found.frame))
+                return std::unexpected { DebugError::NotOffered };
+            std::ignore = settledStore();
+            auto values = std::vector<runtime::Value> {};
+            found.invocation->readOperands(found.frame, values);
+            return present(values);
+        });
+}
+
+std::expected<void, DebugError> PausedGuest::setLocal(uint32_t frame, uint32_t local, api::Value value)
+{
+    return wasmFrame(frame).and_then([&](WasmFrame const& found) {
+        auto const position = found.invocation->position(found.frame);
+        return typeOfLocal(settledStore().moduleInstance(position.instance), position.codeIndex, local)
+            .and_then([&](binary::ValueType const& type) { return storable(value, type); })
+            .transform([&](runtime::Value const& stored) {
+                found.invocation->writeLocal(found.frame, local, stored);
+            });
+    });
+}
+
+std::expected<DebugValue, DebugError> PausedGuest::global(uint32_t instance, uint32_t index)
+{
+    return addressOf(settledStore(), instance, &ModuleInstance::globals, index)
+        .and_then([&](uint32_t address) { return present(settledStore().global(address).value()); });
+}
+
+std::expected<void, DebugError> PausedGuest::setGlobal(uint32_t instance, uint32_t index, api::Value value)
+{
+    return addressOf(settledStore(), instance, &ModuleInstance::globals, index)
+        .and_then([&](uint32_t address) {
+            auto const handle = _store->entity({}, { .kind = ExternKind::Global, .address = address });
+            return _store->setGlobal(std::get<api::Global>(handle), value)
+                .transform_error([&](api::GlobalAccessError error) {
+                    return error == api::GlobalAccessError::Immutable
+                               ? DebugError::Immutable
+                               : refusalOf(value, settledStore().global(address).type.type);
+                });
+        });
+}
+
+std::expected<uint64_t, DebugError> PausedGuest::tableSize(uint32_t instance, uint32_t index)
+{
+    return addressOf(settledStore(), instance, &ModuleInstance::tables, index)
+        .transform([&](uint32_t address) { return uint64_t { settledStore().table(address).size() }; });
+}
+
+std::expected<DebugValue, DebugError> PausedGuest::tableElement(uint32_t instance,
+                                                                uint32_t index,
+                                                                uint64_t at)
+{
+    return addressOf(settledStore(), instance, &ModuleInstance::tables, index)
+        .and_then([&](uint32_t address) -> std::expected<DebugValue, DebugError> {
+            auto const& table = settledStore().table(address);
+            if (at >= table.size())
+                return std::unexpected { DebugError::OutOfBounds };
+            return present(runtime::Value { table.element(static_cast<std::size_t>(at)) });
+        });
+}
+
+std::expected<void, DebugError> PausedGuest::setTableElement(uint32_t instance,
+                                                             uint32_t index,
+                                                             uint64_t at,
+                                                             api::Ref value)
+{
+    return addressOf(settledStore(), instance, &ModuleInstance::tables, index)
+        .and_then([&](uint32_t address) {
+            auto const handle = _store->entity({}, { .kind = ExternKind::Table, .address = address });
+            return _store->tableSet(std::get<api::Table>(handle), at, value)
+                .transform_error([&](api::TableAccessError error) {
+                    return error == api::TableAccessError::OutOfBounds
+                               ? DebugError::OutOfBounds
+                               : refusalOf(value, settledStore().table(address).type.element);
+                });
+        });
+}
+
+std::expected<uint64_t, DebugError> PausedGuest::memorySize(uint32_t instance, uint32_t index)
+{
+    return addressOf(settledStore(), instance, &ModuleInstance::memories, index)
+        .transform([&](uint32_t address) { return settledStore().memory(address).sizeBytes(); });
+}
+
+std::expected<void, DebugError> PausedGuest::readMemory(uint32_t instance,
+                                                        uint32_t index,
+                                                        uint64_t at,
+                                                        std::span<std::byte> into)
+{
+    return addressOf(settledStore(), instance, &ModuleInstance::memories, index)
+        .and_then([&](uint32_t address) {
+            auto const read = [&]() -> std::expected<void, api::MemoryAccessError> {
+                if (into.empty())
+                    return {};
+                // A shared memory's bytes are no span: other threads may write them meanwhile.
+                if (auto const& shared = settledStore().memory(address).shared())
+                    return api::SharedMemory { shared }.read(at, into);
+                auto const handle = _store->entity({}, { .kind = ExternKind::Memory, .address = address });
+                return _store->memoryRange(std::get<api::Memory>(handle), at, into.size())
+                    .transform(
+                        [&](std::span<std::byte const> bytes) { std::ranges::copy(bytes, into.begin()); });
+            };
+            return read().transform_error([](api::MemoryAccessError) { return DebugError::OutOfBounds; });
+        });
+}
+
+std::expected<void, DebugError> PausedGuest::writeMemory(uint32_t instance,
+                                                         uint32_t index,
+                                                         uint64_t at,
+                                                         std::span<std::byte const> from)
+{
+    return addressOf(settledStore(), instance, &ModuleInstance::memories, index)
+        .and_then([&](uint32_t address) {
+            auto const write = [&]() -> std::expected<void, api::MemoryAccessError> {
+                if (from.empty())
+                    return {};
+                if (auto const& shared = settledStore().memory(address).shared())
+                    return api::SharedMemory { shared }.write(at, from);
+                auto const handle = _store->entity({}, { .kind = ExternKind::Memory, .address = address });
+                return _store->memoryRange(std::get<api::Memory>(handle), at, from.size())
+                    .transform([&](std::span<std::byte> bytes) { std::ranges::copy(from, bytes.begin()); });
+            };
+            return write().transform_error([](api::MemoryAccessError) { return DebugError::OutOfBounds; });
+        });
+}
+
+std::expected<ExceptionInfo, DebugError> PausedGuest::exception(BorrowedException const& borrowed)
+{
+    auto const& store = settledStore();
+    // Within its loan no collection ended, so what it names is there still, and is the same.
+    if (borrowed._loan != currentLoan())
+        return std::unexpected { DebugError::Expired };
+    auto const& exception = store.exception(borrowed._address);
+    return present(exception.payload).transform([&](std::vector<DebugValue> payload) {
+        return ExceptionInfo { .tag = exception.tag, .payload = std::move(payload) };
+    });
+}
+
+runtime::Store& PausedGuest::settledStore()
+{
+    auto& store = _store->runtimeStore({});
+    // Unpolled, it always completes.
+    Require(store.completePausedCollection(garbagecollection::PollMode::None).has_value());
+    return store;
+}
+
+std::expected<PausedGuest::WasmFrame, DebugError> PausedGuest::wasmFrame(uint32_t frame) const
+{
+    // As frames() lists them.
+    auto left = frame;
+    for (auto* const invocation: _invocations)
+    {
+        if (invocation != _invocations.front())
+        {
+            if (left == 0)
+                break; // a host frame
+            --left;
+        }
+        if (left < invocation->frameCount())
+            return WasmFrame { .invocation = invocation, .frame = left };
+        left -= invocation->frameCount();
+    }
+    return std::unexpected { DebugError::NoSuchFrame };
+}
+
+std::expected<std::vector<DebugValue>, DebugError> PausedGuest::present(
+    std::span<runtime::Value const> values)
+{
+    auto& store = _store->runtimeStore({});
+    auto& roots = store.hostRoots();
+    auto held = std::vector(values.begin(), values.end());
+    // Refused as a whole where they do not fit, so that a refusal takes no handle.
+    auto const objects = static_cast<uint64_t>(std::ranges::count_if(held, runtime::holdsObject));
+    if (objects > store.limits().maxHostRoots - roots.used()
+        || !runtime::rootForHost(roots, store.innermostRootScope(), held))
+        return std::unexpected { DebugError::HostRootLimit };
+    auto const loan = currentLoan();
+    return held | std::views::transform([&loan](runtime::Value const& value) -> DebugValue {
+               auto const* const reference = std::get_if<runtime::Ref>(&value);
+               if (reference != nullptr && reference->kind == runtime::RefKind::Exn)
+                   return BorrowedException { loan, reference->address };
+               return value;
+           })
+           | std::ranges::to<std::vector>();
+}
+
+std::expected<DebugValue, DebugError> PausedGuest::present(runtime::Value const& value)
+{
+    return present(std::span { &value, 1 }).transform([](std::vector<DebugValue> const& values) {
+        return values.front();
+    });
+}
+
+std::expected<runtime::Value, DebugError> PausedGuest::storable(api::Value value,
+                                                                binary::ValueType const& type)
+{
+    auto const& store = settledStore();
+    if (auto* const reference = std::get_if<runtime::Ref>(&value))
+    {
+        auto const resolved = store.hostRoots().resolve(*reference);
+        if (!resolved)
+            return std::unexpected { resolved.error() == runtime::RefError::WrongStore
+                                         ? DebugError::ForeignReference
+                                         : DebugError::Expired };
+        *reference = *resolved;
+    }
+    auto const checked = runtime::checkValues(store, std::span { &value, 1 }, std::span { &type, 1 });
+    if (!checked)
+        return std::unexpected { checked.error().kind == runtime::MismatchKind::ForeignReference
+                                     ? DebugError::ForeignReference
+                                     : DebugError::TypeMismatch };
+    // A null as its hierarchy's bottom, as every engine stores it.
+    return runtime::normalizedNull(value, runtime::StoreKinds { &store });
+}
+
+DebugError PausedGuest::refusalOf(api::Value const& value, binary::ValueType const& type)
+{
+    return storable(value, type).error_or(DebugError::TypeMismatch);
+}
+
+BorrowedException::Loan PausedGuest::currentLoan() const
+{
+    return BorrowedException::Loan { .store = _store->id().serial(),
+                                     .period = *_period,
+                                     .collections = _store->runtimeStore({}).completedCollections() };
 }
 
 } // namespace isoline::debug

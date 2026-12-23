@@ -577,7 +577,7 @@ std::expected<Instance, InstantiateError> Store::link(Module const& module,
     try
     {
         if (_debugger != nullptr)
-            _debugger->prepare(module);
+            _debugger->prepare(*this, module);
         instantiated.emplace(
             runtime::instantiateReporting(_runtime, *_executor, module.validated(), module.code(), externs));
     }
