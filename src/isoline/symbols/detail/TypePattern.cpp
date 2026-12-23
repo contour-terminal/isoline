@@ -91,12 +91,12 @@ std::expected<TypePattern::Node, std::string> TypePattern::parse(std::string_vie
         return std::unexpected { std::string { "template arguments are nested too deeply" } };
     if (text == AnyText)
     {
-        ++_vagueness.anys;
+        ++_exactness.anys;
         return Node { .part = Part::Any };
     }
     if (text == RestText)
     {
-        ++_vagueness.rests;
+        ++_exactness.rests;
         return Node { .part = Part::Rest };
     }
     auto const parts = split(text);
@@ -108,11 +108,13 @@ std::expected<TypePattern::Node, std::string> TypePattern::parse(std::string_vie
             return std::unexpected { std::format(
                 "`*` stands for a whole template argument at the end of a type's name, not as in `{}`",
                 text) };
+        ++_exactness.named;
         return Node { .part = Part::Exact, .text = std::string { text } };
     }
     if (hasStrayAny(parts->base))
         return std::unexpected { std::format("`*` stands for a whole template argument, not as in `{}`",
                                              text) };
+    ++_exactness.named;
     auto node = Node { .part = Part::Split, .text = std::string { parts->base } };
     for (auto const argument: parts->arguments)
     {

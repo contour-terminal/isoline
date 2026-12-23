@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace isoline::symbols::detail
@@ -18,14 +20,20 @@ namespace isoline::symbols::detail
 class TypePattern
 {
   public:
-    /// How exactly a pattern describes a type: the lesser one is the more exact.
-    struct Vagueness
+    /// How exactly a pattern describes a type: the greater one is the more exact.
+    struct Exactness
     {
+        uint32_t named = 0; ///< How many names it has, those of the templates and `[]` included.
         uint32_t rests = 0; ///< How many `**` it has.
         uint32_t anys = 0;  ///< How many `*` it has.
 
-        /// By `**`, then by `*`.
-        [[nodiscard]] auto operator<=>(Vagueness const&) const = default;
+        [[nodiscard]] bool operator==(Exactness const&) const = default;
+
+        /// By more names, then by fewer `**`, then by fewer `*`.
+        [[nodiscard]] constexpr std::strong_ordering operator<=>(Exactness const& other) const noexcept
+        {
+            return std::tie(named, other.rests, other.anys) <=> std::tie(other.named, rests, anys);
+        }
     };
 
     /// Reads a pattern.
@@ -39,7 +47,7 @@ class TypePattern
     [[nodiscard]] std::optional<std::vector<std::string>> match(std::string_view name) const;
 
     /// How exact it is.
-    [[nodiscard]] Vagueness vagueness() const noexcept { return _vagueness; }
+    [[nodiscard]] Exactness exactness() const noexcept { return _exactness; }
 
     /// What keyOf() gives for every type it describes.
     /// @return It; empty for the pattern `*`, which describes any type.
@@ -79,7 +87,7 @@ class TypePattern
                                       std::vector<std::string>& found);
 
     Node _root;
-    Vagueness _vagueness;
+    Exactness _exactness;
 };
 
 } // namespace isoline::symbols::detail

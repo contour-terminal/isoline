@@ -263,7 +263,10 @@ TEST_CASE("FormatterRules.the most exact pattern wins, then the later one", "[sy
         { "type": "A<int>", "variants": [{ "choice": { "text": "int" } }] },
         { "type": "A<*>", "variants": [{ "choice": { "text": "first" } }] },
         { "type": ["B", "A<*>"], "variants": [{ "choice": { "text": "second" } }] },
-        { "type": "A<**>", "variants": [{ "choice": { "text": "any" } }] } ] })");
+        { "type": "A<**>", "variants": [{ "choice": { "text": "any" } }] },
+        { "type": "A<C<*, *>>", "variants": [{ "choice": { "text": "inner" } }] },
+        { "type": "A<C<**>>", "variants": [{ "choice": { "text": "inner any" } }] },
+        { "type": "A<*>", "variants": [{ "choice": { "text": "last" } }] } ] })");
     REQUIRE(rules.has_value());
     auto const wordFor = [&](std::string_view name) -> std::optional<std::string> {
         auto const match = rules->rules().find(name);
@@ -272,7 +275,10 @@ TEST_CASE("FormatterRules.the most exact pattern wins, then the later one", "[sy
         return std::get<detail::ChoiceKind>(match->rule->variants.front().kind).text;
     };
     CHECK(wordFor("A<int>") == "int");
-    CHECK(wordFor("A<char>") == "second");
+    CHECK(wordFor("A<char>") == "last");
+    // What a pattern names counts first, however many `*` stand beside it, and wherever its rule is.
+    CHECK(wordFor("A<C<int, char>>") == "inner");
+    CHECK(wordFor("A<C<int>>") == "inner any");
     CHECK(wordFor("B") == "second");
     CHECK(wordFor("A<int, char>") == "any");
     CHECK(wordFor("A") == std::nullopt);

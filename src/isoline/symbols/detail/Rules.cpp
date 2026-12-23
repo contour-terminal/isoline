@@ -45,7 +45,7 @@ RuleSet::RuleSet(std::vector<Rule> rules): _rules { std::move(rules) }
     {
         std::ranges::reverse(entries);
         std::ranges::stable_sort(entries, [this](Entry const& left, Entry const& right) {
-            return patternOf(left).vagueness() < patternOf(right).vagueness();
+            return patternOf(left).exactness() > patternOf(right).exactness();
         });
     }
 }

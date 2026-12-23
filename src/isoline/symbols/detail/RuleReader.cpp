@@ -976,7 +976,7 @@ namespace
                     return outcome;
                 context.arguments =
                     std::ranges::min(rule.types | std::views::transform([](TypePattern const& pattern) {
-                                         return pattern.vagueness().anys;
+                                         return pattern.exactness().anys;
                                      }));
             }
         return readObject(rule, value, "a rule", RuleKeys, context);

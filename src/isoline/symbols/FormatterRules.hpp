@@ -47,10 +47,10 @@ struct RuleError
 /// **Which rule.** `type` is a pattern, or an array of them, for the name of a type without typedefs,
 /// `const`, `struct` and inline namespaces, but with all template arguments. `*` stands for any one argument,
 /// `**` at the end for any number of further ones, also none; `char[*]` is an array of any size. Of several
-/// rules the one of the more important source is taken (Formatters), then the one with fewer `**`, then with
-/// fewer `*`, then the later one. Its first variant whose members all exist and whose conditions hold says
-/// what is shown; if there is none, the value is shown as the language has it. A rule without variants asks
-/// for just that.
+/// rules the one of the more important source is taken (Formatters), then the one whose pattern has more
+/// names in it (`A<B<*, *>>` before `A<*>`), then with fewer `**`, then with fewer `*`, then the later one.
+/// Its first variant whose members all exist and whose conditions hold says what is shown; if there is none,
+/// the value is shown as the language has it. A rule without variants asks for just that.
 ///
 /// **Paths** are names of members joined by `.`, `.` alone being the value itself. A member of a base or of
 /// an unnamed member is found by its name alone, and a pointer on the way is followed; a `*` before the path

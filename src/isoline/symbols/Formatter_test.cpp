@@ -1105,6 +1105,7 @@ TEST_CASE("Formatter.built-in rules for what the guest does not have", "[symbols
                layouts.structure("Repr", 8, { { "__union_", either, 0 }, { "__has_val_", flagged, 4 } })));
 
     auto const several = inside("std::unique_ptr<int[], D>", "__ptr_", pointer);
+    auto const three = inside("std::shared_ptr<int[3]>", "__ptr_", pointer);
     auto const one = inside("std::shared_ptr<int>", "__ptr_", pointer);
     auto const weak = inside("std::weak_ptr<int>", "__ptr_", pointer);
     layouts.open("");
@@ -1136,6 +1137,13 @@ TEST_CASE("Formatter.built-in rules for what the guest does not have", "[symbols
     CHECK(layouts.at(several, 0x100).text() == "0x1000");
     CHECK(pageText(layouts.at(several, 0x100)) == "* = 1");
     CHECK(layouts.at(one, 0x100).text() == "1");
+    // It is in the name of the type.
+    CHECK(layouts.at(three, 0x100).text() == "size 3");
+    CHECK(pageText(layouts.at(three, 0x100)) == "[0] = 1, [1] = 2, [2] = 3");
+    layouts.put(0x100, { 0 });
+    CHECK(layouts.at(three, 0x100).text() == layouts.at(one, 0x100).text());
+    CHECK(layouts.at(three, 0x100).childCount() == 0);
+    layouts.put(0x100, { 0x1000 });
     // What it leads to may be gone, and its memory another object's.
     auto const target = layouts.at(weak, 0x100).children(0, 1).values.at(0);
     CHECK(target.text() == "1");

@@ -99,15 +99,20 @@ TEST_CASE("TypePattern.match", "[symbols]")
     }
 }
 
-TEST_CASE("TypePattern.vagueness", "[symbols]")
+TEST_CASE("TypePattern.exactness", "[symbols]")
 {
-    auto const vagueness = [](std::string_view text) {
-        return TypePattern::parse(text)->vagueness();
+    auto const exactness = [](std::string_view text) {
+        return TypePattern::parse(text)->exactness();
     };
-    CHECK(vagueness("A<int>") < vagueness("A<*>"));
-    CHECK(vagueness("A<*, *>") < vagueness("A<**>"));
-    CHECK(vagueness("A<int, **>") < vagueness("A<*, **>"));
-    CHECK(vagueness("A<*, B<*>>") == vagueness("A<*, *>"));
+    CHECK(exactness("A<int>") > exactness("A<*>"));
+    CHECK(exactness("A<*, *>") > exactness("A<**>"));
+    CHECK(exactness("A<int, **>") > exactness("A<*, **>"));
+    CHECK(exactness("A<*>") > exactness("A<*, *>"));
+    // A name within an argument counts more than any number of `*` and `**`.
+    CHECK(exactness("A<B<*, *>>") > exactness("A<*>"));
+    CHECK(exactness("A<B<*, *, **>, **>") > exactness("A<*>"));
+    CHECK(exactness("A<*[*]>") > exactness("A<*>"));
+    CHECK(exactness("A<B<*>, *>") == exactness("A<*, B<*>>"));
 }
 
 TEST_CASE("TypePattern.faults", "[symbols]")

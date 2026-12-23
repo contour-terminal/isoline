@@ -295,8 +295,15 @@
     },
     {
       "comment": "How many elements there are is not known: the pointer is shown, and the first one behind it.",
-      "type": ["std::unique_ptr<*[], **>", "std::shared_ptr<*[]>", "std::shared_ptr<*[*]>"],
+      "type": ["std::unique_ptr<*[], **>", "std::shared_ptr<*[]>"],
       "variants": [{ "adapter": { "member": "__ptr_" } }]
+    },
+    {
+      "type": "std::shared_ptr<*[*]>",
+      "variants": [
+        { "when": "__ptr_ == 0", "choice": { "pointer": "__ptr_" } },
+        { "items": { "data": "__ptr_", "size": "$2" } }
+      ]
     },
     {
       "comment": "Whether the object still lives stands in the control block, whose type is only declared. So the text shows no value of it, and it cannot be changed: it may be gone.",
