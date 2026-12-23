@@ -94,6 +94,21 @@ std::expected<std::vector<std::byte>, Failure> compiledText(std::string_view sou
     return std::move(*bytes);
 }
 
+std::expected<std::vector<std::byte>, Failure> binaryOf(std::vector<std::byte> bytes,
+                                                        VerbContext const& context,
+                                                        std::string_view input)
+{
+    if (!isBinary(bytes))
+    {
+        auto compiled = compiledText(
+            std::string_view { reinterpret_cast<char const*>(bytes.data()), bytes.size() }, context, input);
+        if (!compiled)
+            return std::unexpected { std::move(compiled).error() };
+        bytes = std::move(*compiled);
+    }
+    return bytes;
+}
+
 std::expected<void, Failure> checkOutput(VerbContext const& context,
                                          std::string_view input,
                                          std::string_view output,
