@@ -312,6 +312,7 @@ TEST_CASE("StateTrace.tellsWhatObjectsAndExceptionsAre")
     auto const digestWith = [](std::string_view type, std::string_view make) {
         auto const script = std::format(R"((module
             (type $short (array i16)) (type $byte (array i8)) (type $one (struct (field i32))) (type $none (struct))
+            (type $two (struct (field i32) (field anyref)))
             (tag $a) (tag $b)
             (func (export "f") (local $x {}) (local.set $x {}) (nop)))
             (assert_return (invoke "f")))",
@@ -330,6 +331,22 @@ TEST_CASE("StateTrace.tellsWhatObjectsAndExceptionsAre")
     CHECK(digestWith(Object, "(array.new_default $short (i32.const 4))") != four);
     CHECK(digestWith(Object, "(struct.new_default $one)")
           != digestWith(Object, "(struct.new_default $none)"));
+    // Of one type and length, but another object.
+    auto const holding = [&](std::string const& elements) {
+        return digestWith(Object, std::format("(array.new_fixed $byte 20 {})", elements));
+    };
+    auto const zeros = [](std::size_t count) {
+        auto text = std::string {};
+        for ([[maybe_unused]] auto const element: std::views::iota(std::size_t { 0 }, count))
+            text += "(i32.const 0)";
+        return text;
+    };
+    CHECK(holding(zeros(20)) != holding("(i32.const 1)" + zeros(19)));
+    CHECK(holding(zeros(20)) != holding(zeros(19) + "(i32.const 1)"));
+    CHECK(digestWith(Object, "(struct.new $one (i32.const 1))")
+          != digestWith(Object, "(struct.new $one (i32.const 2))"));
+    CHECK(digestWith(Object, "(struct.new $two (i32.const 1) (ref.null none))")
+          != digestWith(Object, "(struct.new $two (i32.const 1) (ref.i31 (i32.const 0)))"));
     auto const thrown = [&](std::string_view tag) {
         return digestWith("exnref",
                           std::format("(block $h (result exnref) (try_table (catch_all_ref $h) (throw {}))"
@@ -453,7 +470,7 @@ TEST_CASE("StateTrace.readsEveryFrameOfADeepStackInTurn")
     }
 }
 
-TEST_CASE("StateTrace.debugCodeStopsWhereTheReferenceDoes")
+TEST_CASE("StateTrace.debugCodeShowsTheReferencesStates")
 {
     for (auto const dispatch: isoline::interpreter::availableDispatches())
     {
@@ -465,7 +482,7 @@ TEST_CASE("StateTrace.debugCodeStopsWhereTheReferenceDoes")
         auto const compared =
             compareStates([](IStopObserver& stops) { runScript(Script, SpecEngine {}, stops); },
                           [&](IStopObserver& stops) { runScript(Script, debug, stops); },
-                          TraceOptions { .parts = StateParts::Positions });
+                          TraceOptions {});
         if (!compared)
             FAIL("stop " << compared.error().stop << "\n"
                          << compared.error().expected << compared.error().actual);

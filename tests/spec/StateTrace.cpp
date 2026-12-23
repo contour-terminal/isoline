@@ -21,12 +21,15 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/StoredValues.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::spectest
@@ -69,12 +72,49 @@ namespace
         auto const isArray = std::holds_alternative<binary::ArrayType>(store.subType(*type).composite);
         if (isArray != (reference.kind == RefKind::Array))
             return { .referent = Referent::Dangling, .first = *type };
+        // A word inside an object can pass for a header, whose object then need not lie in the heap.
+        auto const* const object = store.objectAt(reference.address);
+        auto const window = store.heapWindow();
+        auto const left = window.bound - (reference.address - window.start);
+        auto const& layout = store.objectLayouts().layoutOf(*type);
+        if (layout.fixedBytes > left || garbagecollection::objectBytes(layout, object) > left)
+            return { .referent = Referent::Dangling, .first = *type };
         auto length = uint32_t { 0 };
         if (isArray)
-            std::memcpy(&length,
-                        store.objectAt(reference.address) + garbagecollection::ArrayLengthOffset,
-                        sizeof(length));
+            std::memcpy(&length, object + garbagecollection::ArrayLengthOffset, sizeof(length));
         return { .referent = Referent::Object, .first = *type, .length = length };
+    }
+
+    /// How many of an array's first elements, and how many of its last, are read.
+    constexpr auto ElementsRead = uint32_t { 8 };
+
+    /// Calls @p visit with what the object of @p reference holds, of @p summary: a struct's fields, or an
+    /// array's first and last ElementsRead elements, a packed one as an i32.
+    template <typename Visit>
+    void forEachHeld(Store& store, Ref const& reference, ReferenceSummary const& summary, Visit const& visit)
+    {
+        if (summary.referent != Referent::Object)
+            return;
+        auto const& type = store.subType(summary.first).composite;
+        auto const& layout = store.objectLayouts().layoutOf(summary.first);
+        auto const* const object = store.objectAt(reference.address);
+        auto const read = [&](uint64_t offset, binary::FieldType const& field) {
+            visit(runtime::readStored(
+                object + offset, garbagecollection::storageKindOf(field.storage), binary::Extension::Zero));
+        };
+        if (auto const* const structure = std::get_if<binary::StructType>(&type))
+        {
+            for (auto const index: std::views::iota(std::size_t { 0 }, structure->fields.size()))
+                read(layout.fieldOffsets[index], structure->fields[index]);
+            return;
+        }
+        auto const& element = std::get<binary::ArrayType>(type).element;
+        auto const first = std::min(summary.length, ElementsRead);
+        auto const last = std::max(first, summary.length - first);
+        for (auto const range:
+             { std::views::iota(uint32_t { 0 }, first), std::views::iota(last, summary.length) })
+            for (auto const index: range)
+                read(layout.fixedBytes + (uint64_t { index } * layout.elementBytes), element);
     }
 
     [[nodiscard]] ReferenceSummary summaryOf(Store& store, Ref const& reference)
@@ -120,20 +160,14 @@ namespace
         uint64_t _state = 0;
     };
 
-    void addValue(Digest& digest, Store& store, Value const& value)
+    /// Adds @p value but for what a reference refers to: of one, its kind alone, null among them.
+    void addBits(Digest& digest, Value const& value)
     {
         digest.add(value.index());
         std::visit(
             [&]<typename T>(T const& held) {
                 if constexpr (std::is_same_v<T, Ref>)
-                {
-                    auto const summary = summaryOf(store, held);
-                    digest.add(uint64_t { std::to_underlying(held.kind) }
-                               | (uint64_t { std::to_underlying(held.heap.kind) } << 8U)
-                               | (uint64_t { std::to_underlying(summary.referent) } << 16U)
-                               | (uint64_t { held.heap.typeIndex } << 32U));
-                    digest.add(uint64_t { summary.first } | (uint64_t { summary.length } << 32U));
-                }
+                    digest.add(std::to_underlying(held.kind));
                 else if constexpr (std::is_same_v<T, runtime::V128>)
                 {
                     digest.add(held.lanes[0]);
@@ -143,6 +177,21 @@ namespace
                     digest.add(held.bits);
             },
             value);
+    }
+
+    /// Adds @p value; a reference by what it refers to, and an object by what it holds besides.
+    void addValue(Digest& digest, Store& store, Value const& value)
+    {
+        addBits(digest, value);
+        if (auto const* const held = std::get_if<Ref>(&value))
+        {
+            auto const summary = summaryOf(store, *held);
+            digest.add(uint64_t { std::to_underlying(held->heap.kind) }
+                       | (uint64_t { std::to_underlying(summary.referent) } << 8U)
+                       | (uint64_t { held->heap.typeIndex } << 32U));
+            digest.add(uint64_t { summary.first } | (uint64_t { summary.length } << 32U));
+            forEachHeld(store, *held, summary, [&](Value const& inside) { addBits(digest, inside); });
+        }
     }
 
     /// Adds @p values, and how many they are.
@@ -155,42 +204,23 @@ namespace
 
     // --- Text ---------------------------------------------------------------------------------
 
-    /// @p reference as text: its kind, the heap that views it, and what it refers to.
-    [[nodiscard]] std::string describe(Store& store, Ref const& reference)
+    /// How a text spells @p kind.
+    [[nodiscard]] std::string_view nameOf(RefKind kind) noexcept
     {
         constexpr auto Kinds =
             std::to_array<std::string_view>({ "null", "func", "extern", "exn", "struct", "array", "i31" });
         static_assert(Kinds.size() == std::to_underlying(runtime::LastRefKind) + 1);
-        auto const kind = std::to_underlying(reference.kind);
-        auto const name = kind < Kinds.size() ? Kinds.at(kind) : std::string_view { "?" };
-        auto const summary = summaryOf(store, reference);
-        auto const what = [&]() -> std::string {
-            switch (summary.referent)
-            {
-                case Referent::Nothing: return {};
-                case Referent::Number: return std::format(" {}", summary.first);
-                case Referent::Tag: return std::format(" of tag {}", summary.first);
-                case Referent::Object:
-                    return reference.kind == RefKind::Array
-                               ? std::format(" of type {}, length {}", summary.first, summary.length)
-                               : std::format(" of type {}", summary.first);
-                case Referent::Dangling: break;
-            }
-            return std::format(" at {}, which is none of the store's", reference.address);
-        }();
-        return std::format("ref.{}{} (heap {}:{})",
-                           name,
-                           what,
-                           std::to_underlying(reference.heap.kind),
-                           reference.heap.typeIndex);
+        auto const index = std::to_underlying(kind);
+        return index < Kinds.size() ? Kinds.at(index) : std::string_view { "?" };
     }
 
-    [[nodiscard]] std::string describe(Store& store, Value const& value)
+    /// @p value as text, but for what a reference refers to: of one, its kind alone.
+    [[nodiscard]] std::string bitsOf(Value const& value)
     {
         return std::visit(
             [&]<typename T>(T const& held) -> std::string {
                 if constexpr (std::is_same_v<T, Ref>)
-                    return describe(store, held);
+                    return std::format("ref.{}", nameOf(held.kind));
                 else if constexpr (std::is_same_v<T, runtime::V128>)
                     return std::format("v128:0x{:016x}'{:016x}", held.lanes[1], held.lanes[0]);
                 else if constexpr (std::is_same_v<T, runtime::I32>)
@@ -206,6 +236,42 @@ namespace
                 }
             },
             value);
+    }
+
+    /// @p reference as text: its kind, the heap that views it, what it refers to, and what an object holds.
+    [[nodiscard]] std::string describe(Store& store, Ref const& reference)
+    {
+        auto const summary = summaryOf(store, reference);
+        auto const what = [&]() -> std::string {
+            switch (summary.referent)
+            {
+                case Referent::Nothing: return {};
+                case Referent::Number: return std::format(" {}", summary.first);
+                case Referent::Tag: return std::format(" of tag {}", summary.first);
+                case Referent::Object:
+                    return reference.kind == RefKind::Array
+                               ? std::format(" of type {}, length {}", summary.first, summary.length)
+                               : std::format(" of type {}", summary.first);
+                case Referent::Dangling: break;
+            }
+            return std::format(" at {}, which is none of the store's", reference.address);
+        }();
+        auto held = std::string {};
+        forEachHeld(store, reference, summary, [&](Value const& inside) {
+            held += std::format("{}{}", held.empty() ? "" : " ", bitsOf(inside));
+        });
+        return std::format("ref.{}{}{} (heap {}:{})",
+                           nameOf(reference.kind),
+                           what,
+                           held.empty() ? held : std::format(" [{}]", held),
+                           std::to_underlying(reference.heap.kind),
+                           reference.heap.typeIndex);
+    }
+
+    [[nodiscard]] std::string describe(Store& store, Value const& value)
+    {
+        auto const* const reference = std::get_if<Ref>(&value);
+        return reference == nullptr ? bitsOf(value) : describe(store, *reference);
     }
 
     [[nodiscard]] std::string describe(Store& store, std::span<Value const> values)

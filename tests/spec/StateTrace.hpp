@@ -96,8 +96,10 @@ struct TraceFocus
 /// (tests/differential, LaneRules): the other lane tolerates the bits of a NaN because compiled code leaves
 /// them as the CPU made them, while both interpreters compute with numerics' kernels. A reference goes in by
 /// its kind and its heap, and by what it refers to: an i31's payload, a function's or a host object's
-/// address, an exception's tag, an object's TypeId and an array's length. Never by its place in the heap or
-/// among the exceptions, which are the collector's to choose.
+/// address, an exception's tag, an object's TypeId and an array's length. Never by its place in the
+/// heap or among the exceptions, which are the collector's to choose. Of the object itself, so that a wrong
+/// one of the same type shows, go in a struct's fields, or an array's first and last eight elements: numbers
+/// and vectors by their bits, references by their kind alone.
 class StateTrace final: public IStopObserver
 {
   public:
