@@ -94,6 +94,7 @@ target_sources(isoline_symbols
         PausedProgram.cpp
         StepDriver.cpp
         SymbolSource.cpp
+        WasmSymbols.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
@@ -103,7 +104,8 @@ target_sources(isoline_symbols
             PausedProgram.hpp
             StepDriver.hpp
             SymbolSource.hpp
-            Target.hpp)
+            Target.hpp
+            WasmSymbols.hpp)
 target_link_libraries(isoline_symbols PUBLIC isoline::core isoline::dwarf PRIVATE isoline::json)
 isoline_apply_target_policy(isoline_symbols)
 # After the policy, as isoline_core: its checks are spelled through the contracts seam too.
