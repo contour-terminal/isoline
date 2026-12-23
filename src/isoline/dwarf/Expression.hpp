@@ -131,17 +131,24 @@ struct Location
 /// computes is an address in memory, unless DW_OP_stack_value says that it is the value. InWasm is given for
 /// exactly `DW_OP_WASM_location, DW_OP_stack_value` alone, where the variable is what is kept there.
 ///
-/// **Width.** Numbers are computed in the width of the Wasm value or the address in them, 4 or 8 bytes. A
-/// number that is written in the expression takes the width of what it meets, and keeps 8 bytes among its
-/// like: clang writes `DW_OP_WASM_location, DW_OP_plus_uconst 0x123456789` for an i64 in a module of 4-byte
-/// addresses.
+/// **Width.** An expression does not say whether the program computes in 4 bytes or in 8, and DWARF's own
+/// rule, the size of an address, is not what clang means: for an i64 in a module of 4-byte addresses it
+/// writes `DW_OP_WASM_location, DW_OP_plus_uconst 0x123456789`. A result is given only where all the widths
+/// the expression can stand for agree on it. Before DWARF 5 clang writes a number of 4 bytes that becomes one
+/// of 8 as a mask or as shifts, and the opposite not at all; what follows is then often known in its low
+/// bytes alone, or not at all.
 ///
 /// **What is unavailable.** Whatever is not certain, with the reason: malformed expressions, unknown
 /// operators, and those that no compiler writes for WebAssembly (registers, entry values, implicit pointers,
 /// typed operators but DW_OP_convert between integers); what the target cannot read; numbers of different
 /// widths in one operation; DW_OP_mod and comparisons whose result depends on whether numbers have a sign,
-/// since clang writes the same operator for both. A failure concerns its piece alone where the next piece
-/// can be found, otherwise the whole variable.
+/// since clang writes the same operator for both, whatever type they were converted to; an address that an
+/// offset carried beyond the last one. A failure concerns its piece alone where the next piece can be found,
+/// otherwise the whole variable.
+///
+/// **Known limits.** No reader can see where clang describes a value wrongly. A shift or a division of a
+/// number of 1 or 2 bytes that the program does not make an int first takes other bits above it in its local
+/// for a part of it; before DWARF 5, so does one of a number that was cut to so few bytes.
 /// @param expression The bytes, as expressionAt() and Attribute::asExpression() give them; it may be empty.
 /// @param unit The unit it belongs to.
 /// @param frameBase Where the DW_AT_frame_base of the function leads: the result of evaluate() for it.

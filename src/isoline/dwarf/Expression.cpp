@@ -33,6 +33,9 @@ namespace isoline::dwarf
 namespace
 {
 
+    using detail::Carry;
+    using detail::Extent;
+    using detail::Narrowing;
     using detail::Number;
     using detail::NumberKind;
     using detail::NumberResult;
@@ -42,6 +45,9 @@ namespace
     using Outcome = std::expected<void, ErrorCode>;
 
     constexpr auto BitsPerByte = 8U;
+
+    /// The version of DWARF that has DW_OP_convert.
+    constexpr auto ConvertVersion = uint16_t { 5 };
 
     /// The index a linker writes for a global that it dropped.
     constexpr auto DroppedGlobal = uint32_t { 0xffff'ffff };
@@ -159,6 +165,7 @@ namespace
             _target { target },
             _limits { limits },
             _addressWidth { static_cast<uint8_t>(unit.addressSize() * BitsPerByte) },
+            _narrowing { unit.version() < ConvertVersion ? Narrowing::Unstated : Narrowing::Stated },
             _reader { expression, SectionId::Info, _counters }
         {
         }
@@ -317,16 +324,22 @@ namespace
                     });
                 case OperatorKind::AddConstant:
                     return popNumber().and_then([&](Number const& left) {
-                        return pushResult(Op::Plus, left, Number { .bits = operand });
+                        return detail::addOffset(left, operand).and_then([this](Number const& sum) {
+                            return push({ sum });
+                        });
                     });
                 case OperatorKind::Dereference: return dereference(_unit.addressSize());
                 case OperatorKind::DereferenceSized: return dereference(operand);
                 case OperatorKind::Convert: return convert(operand);
                 case OperatorKind::Skip: return jump(operand);
                 case OperatorKind::Branch:
-                    return popNumber().and_then([&](Number const& condition) {
-                        return condition.bits != 0 ? jump(operand) : Outcome {};
-                    });
+                    return popNumber()
+                        .and_then([](Number const& condition) {
+                            return detail::compute(Op::Ne, condition, Number {}, Narrowing::Stated);
+                        })
+                        .and_then([&](Number const& holds) {
+                            return holds.bits != 0 ? jump(operand) : Outcome {};
+                        });
                 case OperatorKind::ImplicitValue: return setConstant(next.block);
                 case OperatorKind::StackValue: return setStackValue();
                 case OperatorKind::Unsupported:
@@ -349,7 +362,7 @@ namespace
         /// Pushes an address, or a number of its width.
         [[nodiscard]] Outcome pushAddress(uint64_t address)
         {
-            auto const number = detail::numberOf(address, _addressWidth, NumberKind::Plain);
+            auto const number = detail::numberOf(address, _addressWidth);
             if (number.bits != address || isDeadAddress(address, _unit.addressSize()))
                 return std::unexpected { ErrorCode::BadOffset };
             return push({ number });
@@ -357,7 +370,7 @@ namespace
 
         [[nodiscard]] Outcome pushResult(Op op, Number const& left, Number const& right)
         {
-            return detail::compute(op, left, right, _addressWidth).and_then([this](Number const& result) {
+            return detail::compute(op, left, right, _narrowing).and_then([this](Number const& result) {
                 return push({ result });
             });
         }
@@ -398,9 +411,12 @@ namespace
         /// The address that @p number is.
         [[nodiscard]] std::expected<uint64_t, ErrorCode> toAddress(Number const& number) const
         {
-            // One that is narrower does not tell all of the address; one that does not fit is none.
-            if (number.width < _addressWidth
-                || detail::numberOf(number.bits, _addressWidth, NumberKind::Plain).bits != number.bits)
+            if (number.carry == Carry::Yes)
+                return std::unexpected { ErrorCode::BadOffset };
+            // One that is narrower does not tell all of the address; one that does not fit is none, nor is
+            // one that is meant wider.
+            if (number.width < _addressWidth || number.extent == Extent::Lost
+                || detail::numberOf(number.bits, _addressWidth).bits != number.bits)
                 return std::unexpected { ErrorCode::BadForm };
             return number.bits;
         }
@@ -416,13 +432,17 @@ namespace
             return *value;
         }
 
-        /// The number in the first @p size of @p bytes, if it can be computed with.
-        [[nodiscard]] static StackValue valueIn(std::span<std::byte const> bytes, uint8_t size)
+        /// The number in the first @p size of @p bytes, those of a Wasm value or a constant, if it can be
+        /// computed with.
+        [[nodiscard]] StackValue valueIn(std::span<std::byte const> bytes, uint8_t size) const
         {
             if (size > sizeof(uint64_t))
                 return {};
-            return { detail::numberOf(
-                numberIn(bytes.first(size)), static_cast<uint8_t>(size * BitsPerByte), NumberKind::Plain) };
+            auto const isWidthStated = size != sizeof(uint64_t) || _narrowing == Narrowing::Stated;
+            return { detail::numberOf(numberIn(bytes.first(size)),
+                                      static_cast<uint8_t>(size * BitsPerByte),
+                                      NumberKind::Plain,
+                                      isWidthStated ? Extent::Exact : Extent::Either) };
         }
 
         [[nodiscard]] Outcome pushWasm(uint64_t kind, uint64_t index)
@@ -458,7 +478,7 @@ namespace
             auto value = std::expected<StackValue, ErrorCode> {};
             if (auto const* const wasm = std::get_if<InWasm>(&where))
                 value = readWasm(*wasm).transform(
-                    [](WasmBits const& bits) { return valueIn(bits.bytes, bits.size); });
+                    [this](WasmBits const& bits) { return valueIn(bits.bytes, bits.size); });
             else if (auto const* const constant = std::get_if<Constant>(&where))
                 value = valueIn(constant->bytes, constant->size);
             return value.and_then([](StackValue const& read) { return read.usable(); })
@@ -490,7 +510,8 @@ namespace
                     auto const into = std::span { bytes }.first(static_cast<std::size_t>(size));
                     if (!_target.readMemory(address, into).has_value())
                         return std::unexpected { ErrorCode::BadOffset };
-                    return push({ detail::numberOf(numberIn(into), _addressWidth, NumberKind::Plain) });
+                    return push({ detail::numberOf(
+                        numberIn(into), _addressWidth, NumberKind::Plain, Extent::Unstated) });
                 });
         }
 
@@ -564,6 +585,7 @@ namespace
         ITarget& _target;
         Limits const& _limits;
         uint8_t _addressWidth;
+        Narrowing _narrowing;
         /// Not the unit's: the bytes were counted when the expression was taken from its section.
         ReadCounters _counters {};
         ByteReader _reader;

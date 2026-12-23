@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/dwarf/detail/Number.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <expected>
+#include <optional>
 
 #include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/Error.hpp>
@@ -12,6 +15,9 @@ namespace isoline::dwarf::detail
 
 namespace
 {
+
+    /// The smaller of the two widths the numbers of a program have, unless a type says otherwise.
+    constexpr auto NarrowWidth = uint8_t { 32 };
 
     using BitsResult = std::expected<uint64_t, ErrorCode>;
 
@@ -115,8 +121,20 @@ namespace
                    : 0;
     }
 
-    /// Computes with numbers of one width and kind.
-    [[nodiscard]] BitsResult computeIn(Op op, uint64_t left, uint64_t right, uint8_t width, NumberKind kind)
+    /// Whether the low bits of what @p op gives need more than the low bits of its operands.
+    [[nodiscard]] bool readsAllBits(Op op) noexcept
+    {
+        return isComparison(op) || op == Op::Abs || op == Op::Div || op == Op::Mod || op == Op::Shr
+               || op == Op::Shra;
+    }
+
+    [[nodiscard]] bool isShift(Op op) noexcept
+    {
+        return op == Op::Shl || op == Op::Shr || op == Op::Shra;
+    }
+
+    /// Computes with numbers of one width.
+    [[nodiscard]] BitsResult computeIn(Op op, uint64_t left, uint64_t right, uint8_t width)
     {
         left = truncated(left, width);
         right = truncated(right, width);
@@ -125,17 +143,80 @@ namespace
                 return truncated(bits, width);
             });
         };
-        if (kind == NumberKind::Unsigned)
-            return as(Reading::Unsigned);
         auto const result = as(Reading::Signed);
-        // DWARF has DW_OP_div divide numbers with a sign, and clang writes it for those alone. But for
-        // DW_OP_mod DWARF and clang differ on the sign, and clang writes one comparison for both signs.
-        if (kind == NumberKind::Signed || op == Op::Div || result == as(Reading::Unsigned))
+        // clang writes DW_OP_div for a division of numbers with a sign alone, as DWARF has it. For DW_OP_mod
+        // the two differ on the sign, and one comparison stands for both signs. The type of a number does not
+        // tell: it is that of the last cast.
+        if (op == Op::Div || result == as(Reading::Unsigned))
             return result;
         return std::unexpected { ErrorCode::BadForm };
     }
 
-    /// The kind of the result of two numbers that are not both literal.
+    /// Computes with numbers that have 8 bytes, or 4 of these.
+    /// @param isWide Whether it must be 8.
+    [[nodiscard]] BitsResult computeInEither(Op op, uint64_t left, uint64_t right, bool isWide)
+    {
+        auto const wide = computeIn(op, left, right, MaxNumberWidth);
+        if (isWide || !wide.has_value() || !readsAllBits(op))
+            return wide;
+        auto const narrow = computeIn(op, left, right, NarrowWidth);
+        if (!narrow.has_value() || truncated(*wide, NarrowWidth) == *narrow)
+            return narrow.has_value() ? wide : narrow;
+        return std::unexpected { ErrorCode::BadForm };
+    }
+
+    /// Whether a number of @p width can be computed with together with @p number: any but a literal that is
+    /// not the extension of one so wide.
+    [[nodiscard]] bool fits(Number const& number, uint8_t width) noexcept
+    {
+        auto const low = truncated(number.bits, width);
+        return number.kind != NumberKind::Literal || number.bits == low
+               || number.bits == extended(low, width);
+    }
+
+    /// Whether a comparison gives @p result at every width the program may compare in, down to one byte.
+    [[nodiscard]] bool holdsNarrowed(Op op, Number const& left, Number const& right, uint64_t result)
+    {
+        return std::ranges::all_of(std::array { uint8_t { 8 }, uint8_t { 16 }, NarrowWidth },
+                                   [&](uint8_t width) {
+                                       return !fits(left, width) || !fits(right, width)
+                                              || computeIn(op, left.bits, right.bits, width) == result;
+                                   });
+    }
+
+    /// Whether only numbers of 8 bytes are computed with like this.
+    [[nodiscard]] bool isMeantWide(Op op, Number const& left, Number const& right) noexcept
+    {
+        return !fits(left, NarrowWidth) || !fits(right, NarrowWidth)
+               || (isShift(op) && right.bits >= NarrowWidth);
+    }
+
+    /// What is certain about the width of two numbers together.
+    struct Common
+    {
+        uint8_t width;
+        Extent extent;
+    };
+
+    /// The width of two numbers in one operation.
+    /// @return It; nothing for two that do not go together.
+    [[nodiscard]] std::optional<Common> commonOf(Number const& left, Number const& right) noexcept
+    {
+        if (left.kind == NumberKind::Literal)
+            return Common { .width = right.width, .extent = right.extent };
+        if (right.kind == NumberKind::Literal)
+            return Common { .width = left.width, .extent = left.extent };
+        // A number whose width is known tells that of the other.
+        if (left.extent == Extent::Either)
+            return Common { .width = right.width, .extent = right.extent };
+        if (right.extent == Extent::Either)
+            return Common { .width = left.width, .extent = left.extent };
+        if (left.width != right.width)
+            return std::nullopt;
+        return Common { .width = left.width, .extent = std::max(left.extent, right.extent) };
+    }
+
+    /// The sign of the result of two numbers.
     [[nodiscard]] NumberKind kindOf(NumberKind left, NumberKind right) noexcept
     {
         if (left == NumberKind::Literal)
@@ -143,47 +224,89 @@ namespace
         return right == NumberKind::Literal || left == right ? left : NumberKind::Plain;
     }
 
-    /// Computes with two numbers that are both literal.
-    [[nodiscard]] NumberResult computeLiterals(Op op, uint64_t left, uint64_t right, uint8_t addressWidth)
+    /// Whether @p number is a literal that keeps the lowest 1 to 32 bits: how clang makes a wider number of
+    /// one without a sign.
+    [[nodiscard]] bool isMask(Number const& number) noexcept
     {
-        auto const wide = computeIn(op, left, right, MaxNumberWidth, NumberKind::Literal);
-        auto const narrow = computeIn(op, left, right, addressWidth, NumberKind::Literal);
-        if (!narrow.has_value())
-            return std::unexpected { narrow.error() };
-        // DWARF computes in the width of an address. Where that is what the wide result begins with, all of
-        // it is known.
-        if (wide.has_value() && truncated(*wide, addressWidth) == *narrow)
-            return numberOf(*wide, MaxNumberWidth, NumberKind::Literal);
-        if (isComparison(op))
-            return std::unexpected { ErrorCode::BadForm };
-        return numberOf(*narrow, addressWidth, NumberKind::Plain);
+        return number.kind == NumberKind::Literal && number.bits != 0
+               && number.bits == truncated(number.bits, NarrowWidth)
+               && (number.bits & (number.bits + 1)) == 0;
+    }
+
+    /// Whether @p left times @p right is a step of what clang writes to extend a number by its sign, gone
+    /// wrong.
+    ///
+    /// The step is the sign, 0 or 1, times ~0. It is something else where the number has bits above the sign,
+    /// of a wider one that clang does not say it was made of. A product with -1 is not written otherwise: to
+    /// LLVM it is a negation.
+    [[nodiscard]] bool isFailedExtension(Number const& left, Number const& right) noexcept
+    {
+        return right.kind == NumberKind::Literal && right.bits == ~uint64_t { 0 } && left.bits > 1;
     }
 
 } // namespace
 
-Number numberOf(uint64_t bits, uint8_t width, NumberKind kind) noexcept
+Number numberOf(uint64_t bits, uint8_t width, NumberKind kind, Extent extent) noexcept
 {
-    return Number { .bits = truncated(bits, width), .width = width, .kind = kind };
+    return Number { .bits = truncated(bits, width), .width = width, .kind = kind, .extent = extent };
 }
 
-NumberResult compute(Op op, Number const& left, Number const& right, uint8_t addressWidth)
+NumberResult compute(Op op, Number const& left, Number const& right, Narrowing narrowing)
 {
-    auto const isLeftLiteral = left.kind == NumberKind::Literal;
-    auto const isRightLiteral = right.kind == NumberKind::Literal;
-    if (isLeftLiteral && isRightLiteral)
-        return computeLiterals(op, left.bits, right.bits, addressWidth);
-    if (!isLeftLiteral && !isRightLiteral && left.width != right.width)
+    auto const common = commonOf(left, right);
+    if (!common.has_value() || (op == Op::Mul && isFailedExtension(left, right)))
         return std::unexpected { ErrorCode::BadForm };
-    auto const width = isLeftLiteral ? right.width : left.width;
-    auto const kind = kindOf(left.kind, right.kind);
-    return computeIn(op, left.bits, right.bits, width, kind).transform([&](uint64_t bits) {
-        return isComparison(op) ? numberOf(bits, MaxNumberWidth, NumberKind::Literal)
-                                : numberOf(bits, width, kind);
+    auto [width, extent] = *common;
+    auto const isWide = isMeantWide(op, left, right);
+    if (width == NarrowWidth && isWide)
+        extent = Extent::Lost;
+    if (readsAllBits(op) && (extent == Extent::Unstated || extent == Extent::Lost))
+        return std::unexpected { ErrorCode::BadForm };
+
+    auto const bits = extent == Extent::Either ? computeInEither(op, left.bits, right.bits, isWide)
+                                               : computeIn(op, left.bits, right.bits, width);
+    if (!bits.has_value())
+        return std::unexpected { bits.error() };
+    if (isComparison(op))
+    {
+        if (narrowing == Narrowing::Unstated && !holdsNarrowed(op, left, right, *bits))
+            return std::unexpected { ErrorCode::BadForm };
+        return numberOf(*bits, MaxNumberWidth, NumberKind::Plain, Extent::Either);
+    }
+
+    auto kind = kindOf(left.kind, right.kind);
+    // What is computed is no literal any more, since it may have overflowed; but ~0 is written like this.
+    if (kind == NumberKind::Literal && op != Op::Not)
+        kind = NumberKind::Plain;
+    auto result = numberOf(*bits, width, kind, extent);
+    result.carry = std::max(left.carry, right.carry);
+    if (width != NarrowWidth || kind != NumberKind::Plain)
+        return result;
+    // From here on the number may be one of 8 bytes: this is how clang extends one of 4 or less, without its
+    // sign and with it. All 8 are known then, since a mask leaves none of the upper bits, and the sign gives
+    // them.
+    if (op == Op::And && (isMask(left) || isMask(right)))
+        result = numberOf(*bits, MaxNumberWidth, kind, Extent::Either);
+    else if (op == Op::Or && extent == Extent::Exact && left.kind != NumberKind::Literal
+             && right.kind != NumberKind::Literal)
+        result = numberOf(extended(*bits, width), MaxNumberWidth, kind, Extent::Either);
+    return result;
+}
+
+NumberResult addOffset(Number const& number, uint64_t offset)
+{
+    return compute(Op::Plus, number, Number { .bits = offset }, Narrowing::Stated).transform([&](Number sum) {
+        // Compared as the width has it: an offset beyond it carries as well.
+        if (sum.bits < number.bits || sum.bits - number.bits != offset)
+            sum.carry = Carry::Yes;
+        return sum;
     });
 }
 
 NumberResult convert(Number const& number, uint8_t width, NumberKind kind)
 {
+    if (number.extent == Extent::Lost)
+        return std::unexpected { ErrorCode::BadForm };
     if (width <= number.width)
         return numberOf(number.bits, width, kind);
     switch (number.kind)
