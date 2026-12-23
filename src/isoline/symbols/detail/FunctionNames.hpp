@@ -42,6 +42,13 @@ inline constexpr auto LongestName = uint64_t { 16 } << 10U;
 /// @return true if it is.
 [[nodiscard]] bool isScope(dwarf::Tag tag) noexcept;
 
+/// Whether the inline namespaces a function is in are part of its name.
+enum class InlineNamespaces : uint8_t
+{
+    LeftOut, ///< Not: `std::sort`.
+    Written, ///< They are: `std::__2::sort`.
+};
+
 /// The names of functions with what they are in.
 ///
 /// It keeps what is in what for the units used last. Of a unit too large to be read, functions are named
@@ -56,11 +63,17 @@ class FunctionNames
     {
     }
 
-    /// The name of a function with what it is in: `Point::length`, `twice<int>`. Inline namespaces are left
-    /// out.
+    /// The name of a function with what it is in: `Point::length`, `twice<int>`.
     /// @param function The entry of a function, of a copy inlined somewhere, or of a declaration.
+    /// @param inlineOnes Whether inline namespaces are written.
     /// @return The name; the linker's where it has no other, else empty.
-    [[nodiscard]] std::string functionName(dwarf::Entry const& function);
+    [[nodiscard]] std::string functionName(dwarf::Entry const& function,
+                                           InlineNamespaces inlineOnes = InlineNamespaces::LeftOut);
+
+    /// The name of a function alone, which costs no walk over its unit.
+    /// @param function As for functionName().
+    /// @return The name without what it is in; the linker's where it has no other, else empty.
+    [[nodiscard]] static std::string shortName(dwarf::Entry const& function);
 
     /// Lets go of what was used longest ago until the rest takes no more than @p allowance.
     /// @param allowance The bytes.

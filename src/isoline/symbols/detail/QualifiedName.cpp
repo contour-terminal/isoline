@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -42,7 +43,8 @@ namespace
         if (symbols == 0)
             return 0;
         // The last `<` of `operator-<int>` begins arguments, and so does the third of `operator<<<int>`.
-        auto const hasArguments = symbols < rest.size() && symbols > 1 && rest[symbols - 1] == '<';
+        auto const hasArguments =
+            symbols < rest.size() && symbols > 1 && rest[symbols - 1] == '<' && rest[symbols] != '(';
         return Operator.size() + symbols - (hasArguments ? 1 : 0);
     }
 
@@ -64,6 +66,24 @@ namespace
             result.push_back(letter);
         }
         return result;
+    }
+
+    /// Where the parameters begin in the last part of a name, `length(int) const`; its size if it has none.
+    [[nodiscard]] std::size_t parametersOf(std::string_view part) noexcept
+    {
+        auto depth = std::size_t { 0 };
+        auto const first = operatorLength(part);
+        for (auto const at: std::views::iota(first, std::max(part.size(), first)))
+        {
+            // What stands for a name begins with a bracket: `(anonymous class)`.
+            if (part[at] == '(' && depth == 0 && at > 0)
+                return at;
+            if (part[at] == '<' || part[at] == '(')
+                ++depth;
+            else if ((part[at] == '>' || part[at] == ')') && depth > 0)
+                --depth;
+        }
+        return part.size();
     }
 
     /// Whether @p part, of what a person asked for, means @p other, of a function's name.
@@ -124,7 +144,13 @@ QualifiedName::QualifiedName(std::string_view name)
         at += 2;
         part = at;
     }
-    _parts.emplace_back(rest.substr(part));
+    auto last = rest.substr(part);
+    if (auto const parameters = parametersOf(last); parameters < last.size())
+    {
+        last = last.substr(0, parameters);
+        _parameters = Parameters::Given;
+    }
+    _parts.emplace_back(last);
     if (std::ranges::contains(_parts, std::string {}))
         _parts.clear();
 }

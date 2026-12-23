@@ -160,6 +160,9 @@ class FunctionIndex::Builder
     {
         auto const tag = entry.tag();
         auto const offset = static_cast<uint32_t>(entry.offset());
+        // Whatever the entry is, what does not lie above it has ended.
+        while (!_open.empty() && _open.back().depth >= entry.depth())
+            _open.pop_back();
         if (tag == Tag::InlinedSubroutine)
         {
             _rows.push_back({ .entry = offset });
@@ -167,16 +170,14 @@ class FunctionIndex::Builder
         }
         if (!isScope(tag))
             return;
-        while (!_open.empty() && _open.back().depth >= entry.depth())
-            _open.pop_back();
         auto const around = _open.empty() ? UnknownScope : _open.back().scope;
         if (tag != Tag::Subprogram)
         {
             auto const name = nameOf(entry);
-            // What is in an inline namespace may be named as if it were in the one around it.
-            auto const isInline = tag == Tag::Namespace && !name.empty() && hasFlag(entry, At::ExportSymbols);
-            auto const own = name.empty() ? UnknownScope : numberOfEntry(name);
-            _open.push_back({ .depth = entry.depth(), .scope = isInline ? around : own });
+            // What is in an inline namespace may be named as if it were in the one around it, or by both.
+            auto const isInline = tag == Tag::Namespace && hasFlag(entry, At::ExportSymbols);
+            _open.push_back({ .depth = entry.depth(),
+                              .scope = name.empty() || isInline ? UnknownScope : numberOfEntry(name) });
             return;
         }
         // What is in a function is named without it.

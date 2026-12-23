@@ -109,11 +109,12 @@ std::shared_ptr<FunctionNames::Scopes const> FunctionNames::scopesOf(dwarf::Unit
             scopes->clear();
             break;
         }
+        // Whatever the entry is, what does not lie above it has ended.
+        while (!open.empty() && open.back().depth >= current.depth())
+            open.pop_back();
         if (isScope(current.tag()))
         {
             auto const offset = static_cast<uint32_t>(current.offset());
-            while (!open.empty() && open.back().depth >= current.depth())
-                open.pop_back();
             if (!open.empty())
                 scopes->emplace_back(offset, open.back().offset);
             open.push_back({ .depth = current.depth(), .offset = offset });
@@ -126,15 +127,21 @@ std::shared_ptr<FunctionNames::Scopes const> FunctionNames::scopesOf(dwarf::Unit
     return scopes;
 }
 
-std::string FunctionNames::functionName(dwarf::Entry const& function)
+std::string FunctionNames::shortName(dwarf::Entry const& function)
 {
     auto const declaration = declarationOf(function);
-    auto name = std::string { nameOf(declaration) };
+    auto name = nameOf(declaration);
     if (name.empty())
-    {
-        auto const linkage = nameOf(declaration, At::LinkageName);
-        return std::string { linkage.empty() ? nameOf(function, At::LinkageName) : linkage };
-    }
+        name = nameOf(declaration, At::LinkageName);
+    return std::string { name.empty() ? nameOf(function, At::LinkageName) : name };
+}
+
+std::string FunctionNames::functionName(dwarf::Entry const& function, InlineNamespaces inlineOnes)
+{
+    auto const declaration = declarationOf(function);
+    auto name = shortName(function);
+    if (nameOf(declaration).empty())
+        return name;
 
     auto const& unit = declaration.unit();
     auto const scopes = scopesOf(unit);
@@ -152,10 +159,10 @@ std::string FunctionNames::functionName(dwarf::Entry const& function)
         auto const own = nameOf(*scope);
         if (name.size() + own.size() > LongestName)
             break;
-        auto const isInline =
-            scope->tag() == Tag::Namespace && !own.empty() && hasFlag(*scope, At::ExportSymbols);
+        auto const isLeftOut = inlineOnes == InlineNamespaces::LeftOut && scope->tag() == Tag::Namespace
+                               && !own.empty() && hasFlag(*scope, At::ExportSymbols);
         auto const row = std::ranges::find(ScopeTable, scope->tag(), &ScopeRow::tag);
-        if (!isInline && row != ScopeTable.end())
+        if (!isLeftOut && row != ScopeTable.end())
             name = std::format("{}::{}", own.empty() ? row->nameless : own, name);
         scope = around(scope->offset());
     }
