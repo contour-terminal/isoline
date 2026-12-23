@@ -50,7 +50,11 @@ enum class StopReason : uint8_t
     /// own.
     ///
     /// A trap is reported once, in the guest call it arose in, and not again as the host functions between
-    /// pass it on. One that arises after the guest that called such a function went on is another.
+    /// pass it on. One that arises after the guest that called such a function went on is another. But
+    /// where such a function does not pass it on and ends in another trap, of its own or of an interrupt or
+    /// limit met as it returns, that one is taken for the first and not reported: the call may end with
+    /// another trap than the last reported. Nor is a trap reported that refuses a call before its first
+    /// frame, for want of steps or stack or by an interrupt: there is no guest to show.
     /// ResumeKind::Terminate's is not reported; an interrupt's and an exhausted limit's are, in which case
     /// what the handler calls in the guest may trap at once.
     ///
