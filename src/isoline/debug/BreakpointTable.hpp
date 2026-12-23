@@ -64,8 +64,7 @@ class BreakpointTable
                                                                    CodeLocation const& where);
 
     /// Clears a breakpoint: its instruction stops no longer, unless another is there or it throws and throws
-    /// stop. A module is forgotten
-    /// with its last one where it has no instance.
+    /// stop. A module is forgotten with its last breakpoint where it has no instance.
     /// @param breakpoint The breakpoint.
     /// @return Nothing; NoSuchBreakpoint where it is not set.
     [[nodiscard]] std::expected<void, BreakpointError> clear(BreakpointId breakpoint) noexcept;
