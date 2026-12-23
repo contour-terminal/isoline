@@ -163,6 +163,15 @@ struct ScopeToken
     [[nodiscard]] bool operator==(ScopeToken const&) const = default;
 };
 
+/// Whether a frame has begun to run.
+enum class FrameEntry : uint8_t
+{
+    Inside, ///< It has, or it is not known.
+    /// It is that of an inlined call whose first instruction is the next to run: seen from its caller, the
+    /// guest stands on the line of the call. See LogicalFrame::entry for what a client does with it.
+    AtEntry,
+};
+
 /// A frame as the source has it: a function, a call that the compiler inlined, or whatever an interpreter's
 /// language calls a frame.
 struct LogicalFrame
@@ -172,7 +181,18 @@ struct LogicalFrame
     uint32_t physicalFrame = 0;                ///< The frame of the IStack its variables are read through.
     uint32_t inlineDepth = 0; ///< How many inlined calls deep it is in that frame; 0 for none.
     std::vector<debug::OffsetRange> ranges {}; ///< Its own code: of an inlined call, that of the copy.
-    FrameToken token {};                       ///< What the source finds it again by.
+
+    /// Whether the call has begun. The frames that are AtEntry are the innermost ones of the stack, if any.
+    ///
+    /// An inlined call has no instruction of its own that calls it, so a stop on its line is already in it.
+    /// A client therefore hides the frames that are AtEntry at every stop: behind a step, a prologue, and at
+    /// a breakpoint. The innermost frame it shows is then the caller, on the line of the call, and that is
+    /// the frame it asks stepPlan() with. Only a step in shows them, one at a time:
+    /// - asked for at a stop with hidden frames, it runs nothing and shows the outermost of them;
+    /// - if it ran and comes, with all of them hidden, to the frame and line it began at, it shows the
+    ///   outermost of them as well.
+    FrameEntry entry = FrameEntry::Inside;
+    FrameToken token {}; ///< What the source finds it again by.
 
     /// Equal when all are.
     [[nodiscard]] bool operator==(LogicalFrame const&) const = default;
@@ -405,21 +425,33 @@ class ISymbolSource
     /// @return The position; nothing for code without source.
     [[nodiscard]] virtual std::optional<SourcePosition> positionOf(debug::CodeLocation const& where) = 0;
 
-    /// The call stack as the source has it. A physical frame may stand for several, one for each call inlined
+    /// The call stack as the source has it, in which a client hides the frames that are only about to begin
+    /// (LogicalFrame::entry). A physical frame may stand for several, one for each call inlined
     /// where it stands; a source for an interpreted language makes them of the interpreter's data.
     /// @param physical The engine's frames.
     /// @return The frames, the innermost first. A physical frame without source, a host function's included,
     ///         is one without a position.
     [[nodiscard]] virtual std::vector<LogicalFrame> stack(IStack& physical) = 0;
 
-    /// The part of a function that sets its variables up, if a place lies in it. A client that stepped into a
-    /// function steps over the range before it shows the stop.
+    /// The part of a function that sets its variables up, if a place lies in it. For a client that stops at
+    /// an address its user gave, which steps over the range before it shows variables; finishStep() has it
+    /// for steps, and the places of lines and functions are behind it.
     /// @param where The place.
     /// @return The range; nothing for a place outside of any.
     [[nodiscard]] virtual std::optional<debug::OffsetRange> prologueAt(debug::CodeLocation const& where) = 0;
 
     /// How to step by a line.
-    /// @param frame The innermost frame, which the step is seen from.
+    ///
+    /// What a client does for a step, whose kind stays the one its user asked for:
+    /// 1. it answers its debugger with stepPlan() of the innermost frame it shows (LogicalFrame::entry);
+    /// 2. at the next stop, if that is for the step's end (debug::StopReason::Step), it asks finishStep();
+    /// 3. it answers with the plan it gets, and goes on with 2;
+    /// 4. where there is none the step is done, and it shows the stop.
+    ///
+    /// It bounds the turns of 2 and 3 itself, or a guest that never comes to a line keeps its user waiting. A
+    /// step that begins in code without source is of one instruction, or out, and done without 2 and 3.
+    /// @param frame The innermost frame shown, which the step is seen from. One that does not stand at
+    ///              @p where counts as the innermost one there.
     /// @param where Where the guest stands.
     /// @param kind StepIn, StepOver or StepOut.
     /// @return The answer for the debugger, whose kind may be another: leaving an inlined call is a StepOver
@@ -427,6 +459,15 @@ class ISymbolSource
     [[nodiscard]] virtual StepPlan stepPlan(LogicalFrame const& frame,
                                             debug::CodeLocation const& where,
                                             debug::ResumeKind kind) = 0;
+
+    /// Whether a step that stopped is done: see stepPlan(). It is not where a person would be shown a place
+    /// that is not being run: in the part of a function that sets its variables up, behind a call that
+    /// returned to code of another line, and, for a step in, in a function without source.
+    /// @param where Where the guest stopped.
+    /// @param kind What the step is: StepIn, StepOver or StepOut.
+    /// @return How to go on; nothing if the stop is one to show.
+    [[nodiscard]] virtual std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
+                                                             debug::ResumeKind kind) = 0;
 
     /// The groups of variables a frame has.
     /// @param frame The frame, as stack() gave it.
