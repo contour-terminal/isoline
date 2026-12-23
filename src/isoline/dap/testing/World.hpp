@@ -32,6 +32,7 @@ class ScriptedHandlers final: public detail::IRequestHandlers
     std::vector<json::Object> atLoad {};                                 ///< What programLoaded() gives.
     std::vector<std::string> served {};                                  ///< The commands answer() was given.
     std::size_t resumes = 0;                                             ///< How often resumed() was called.
+    detail::PauseAsked lastAsked = detail::PauseAsked::No;               ///< What decide() was told last.
     ClientFeatures client {};                                            ///< What clientIs() was told.
 
     void clientIs(ClientFeatures const& features) override { client = features; }
@@ -42,7 +43,11 @@ class ScriptedHandlers final: public detail::IRequestHandlers
         return reply;
     }
     [[nodiscard]] std::vector<ThreadEntry> threads() override { return threadList; }
-    [[nodiscard]] detail::StopVerdict decide(debug::StopReason /*reason*/) override { return verdict; }
+    [[nodiscard]] detail::StopVerdict decide(debug::StopReason /*reason*/, detail::PauseAsked asked) override
+    {
+        lastAsked = asked;
+        return verdict;
+    }
     void resumed() override { ++resumes; }
 };
 
@@ -150,6 +155,8 @@ class World
     [[nodiscard]] detail::GateRules const& gate() const noexcept { return _gate; }
     [[nodiscard]] detail::EventQueue const& events() const noexcept { return _events; }
     [[nodiscard]] GuestAt guest() const noexcept { return _guest; }
+    /// How the guest was released and has not gone on yet.
+    [[nodiscard]] std::optional<debug::ResumeKind> releasedBy() const noexcept { return _releasedBy; }
     [[nodiscard]] bool isPauseRequested() const noexcept { return _debugger.isRequested; }
     [[nodiscard]] bool isInterrupted() const noexcept { return _isInterrupted; }
     [[nodiscard]] bool isStreamOpen() const noexcept { return _isStreamOpen; }

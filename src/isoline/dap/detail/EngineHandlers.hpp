@@ -46,7 +46,7 @@ class EngineHandlers final: public IRequestHandlers
     [[nodiscard]] std::vector<json::Object> programLoaded() override;
     [[nodiscard]] Answer answer(Command command, Request const& request) override;
     [[nodiscard]] std::vector<ThreadEntry> threads() override;
-    [[nodiscard]] StopVerdict decide(debug::StopReason reason) override;
+    [[nodiscard]] StopVerdict decide(debug::StopReason reason, PauseAsked asked) override;
     void resumed() override;
 
   private:

@@ -537,7 +537,31 @@ TEST_CASE("dap.SessionLogic: a pause made while a step runs is not lost to the s
     handlers.verdict = Resume { .kind = ResumeKind::StepOver };
     world.stop(StopReason::Step);
     world.serveAll();
+    CHECK(handlers.lastAsked == detail::PauseAsked::ByPerson);
     CHECK(world.takeSummary() == Summary { "response:pause", "event:stopped:pause" });
+}
+
+TEST_CASE("dap.SessionLogic: a breakpoint set while a step runs does not end the step", "[dap]")
+{
+    auto handlers = ScriptedHandlers {};
+    auto world = running(handlers);
+    handlers.verdict = Resume { .kind = ResumeKind::StepOver };
+
+    // The park falls on the step's own stop: the step goes on by its plan.
+    CHECK(ask(world, "setBreakpoints").empty());
+    world.stop(StopReason::Step);
+    world.serveAll();
+    CHECK(handlers.lastAsked == detail::PauseAsked::No);
+    CHECK(world.takeSummary() == Summary { "response:setBreakpoints" });
+    CHECK(world.releasedBy() == ResumeKind::StepOver);
+    CHECK(world.leave());
+
+    // It falls between two of them: the engine keeps the step.
+    CHECK(ask(world, "setBreakpoints").empty());
+    world.stopForPause();
+    world.serveAll();
+    CHECK(world.takeSummary() == Summary { "response:setBreakpoints" });
+    CHECK(world.releasedBy() == ResumeKind::Proceed);
 }
 
 TEST_CASE("dap.SessionLogic: a pause that meets another stop shows that one, or its own where that is none",

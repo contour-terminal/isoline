@@ -118,6 +118,13 @@ struct ShownStop
 /// not over.
 using StopVerdict = std::variant<ShownStop, debug::Resume>;
 
+/// Whether a person waits for the guest to stop.
+enum class PauseAsked : uint8_t
+{
+    No, ///< Nobody does. The debugger may have been asked all the same, by the session, to park the guest.
+    ByPerson, ///< A `pause` waits: the stop is shown, whatever the handlers say.
+};
+
 /// What answers the requests the logic does not answer itself. Every function is called on the session's
 /// thread, and none waits.
 class IRequestHandlers
@@ -140,7 +147,11 @@ class IRequestHandlers
     [[nodiscard]] virtual std::vector<ThreadEntry> threads() = 0;
 
     /// Decides a stop of the guest for another reason than a pause.
-    [[nodiscard]] virtual StopVerdict decide(debug::StopReason reason) = 0;
+    /// @param reason Why it stopped.
+    /// @param asked Whether a person asked for a pause meanwhile, which ends a step. A park the session asked
+    /// for
+    ///              itself must not: the step goes on, and ends where it should.
+    [[nodiscard]] virtual StopVerdict decide(debug::StopReason reason, PauseAsked asked) = 0;
 
     /// The stop that was shown is over: references into it are stale.
     virtual void resumed() = 0;

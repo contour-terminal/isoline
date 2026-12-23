@@ -426,7 +426,7 @@ void SessionLogic::decideStop(debug::StopReason reason)
     // for a breakpoint change, or for a pause that was shown between two turns.
     if (reason != debug::StopReason::Pause)
     {
-        auto verdict = _handlers->decide(reason);
+        auto verdict = _handlers->decide(reason, isPauseWanted() ? PauseAsked::ByPerson : PauseAsked::No);
         if (auto const* const stop = std::get_if<ShownStop>(&verdict); stop != nullptr)
         {
             show(Shown::Stop, *stop);

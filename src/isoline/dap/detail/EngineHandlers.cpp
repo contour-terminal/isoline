@@ -110,7 +110,7 @@ std::vector<ThreadEntry> EngineHandlers::threads()
     return _guest->debuggee()->threads();
 }
 
-StopVerdict EngineHandlers::decide(debug::StopReason reason)
+StopVerdict EngineHandlers::decide(debug::StopReason reason, PauseAsked /*asked*/)
 {
     auto const threads = this->threads();
     auto const running = std::ranges::find(threads, ThreadState::Runs, &ThreadEntry::state);
