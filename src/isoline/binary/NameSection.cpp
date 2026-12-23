@@ -19,6 +19,7 @@
 #include <isoline/binary/ByteReader.hpp>
 #include <isoline/binary/ByteWriter.hpp>
 #include <isoline/binary/DecodeError.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/meta/EnumRows.hpp>
 
 namespace isoline::binary
@@ -229,6 +230,17 @@ namespace
         return ShapeCodecs[std::to_underlying(row.shape)];
     }
 } // namespace
+
+std::vector<NameAssoc> functionNamesOf(Module const& module)
+{
+    auto const section = std::ranges::find(module.customs, NameSectionName, &CustomSection::name);
+    if (section == module.customs.end())
+        return {};
+    auto names = decodeNameSection(section->bytes);
+    if (!names)
+        return {};
+    return std::move(names->direct[std::to_underlying(NameKind::Function)]);
+}
 
 std::expected<NameSection, DecodeError> decodeNameSection(std::span<std::byte const> payload)
 {

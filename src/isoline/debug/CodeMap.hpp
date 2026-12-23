@@ -7,10 +7,12 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/NameSection.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 
 namespace isoline::api
@@ -60,6 +62,25 @@ class CodeMap
     ///         on.
     [[nodiscard]] std::expected<CodeLocation, BreakpointError> locationOf(
         uint32_t function, uint32_t instruction) const noexcept;
+
+    /// The instruction whose bytes hold a byte, which need not be its first: locationOf() gives that.
+    /// @param where The function and the byte's module offset.
+    /// @return The instruction, counted as locationOf() counts; NoSuchFunction or ImportedFunction, or
+    ///         NoSuchInstruction for a byte that is in none of the function's instructions: among its
+    ///         declared locals, or anywhere outside its body (bodyOf()).
+    [[nodiscard]] std::expected<uint32_t, BreakpointError> instructionAt(
+        CodeLocation const& where) const noexcept;
+
+    /// The name the module's name section gives a function, as it is written there: valid UTF-8, of any
+    /// length, control characters included.
+    /// @param function The function's index, the imported functions first.
+    /// @return The name, valid while any copy of this map lives; nothing for a function without one or with
+    ///         the empty one, for a module whose name section is missing or damaged, and for no function.
+    [[nodiscard]] std::optional<std::string_view> functionName(uint32_t function) const noexcept;
+
+    /// The decoded module, for one who reads more of it than this map does.
+    /// @return The module, valid while any copy of this map lives.
+    [[nodiscard]] binary::Module const& module() const noexcept;
 
     /// The function whose body holds a byte. A body begins with the function's declared locals, as DWARF
     /// counts it (DW_AT_low_pc), so not every byte of it belongs to an instruction. The size written before a
@@ -114,7 +135,9 @@ class CodeMap
     std::shared_ptr<binary::Module const> _module;    ///< The module, its instruction offsets recorded.
     std::shared_ptr<runtime::ModuleCode const> _code; ///< Its debug code, whose stops ordinalOf() checks.
     std::vector<uint32_t> _firstOrdinals;             ///< binary::firstInstructionOrdinals() of the module.
-    uint32_t _importedFunctions;                      ///< How many functions precede the defined ones.
+    /// binary::functionNamesOf() of the module.
+    std::shared_ptr<std::vector<binary::NameAssoc> const> _functionNames;
+    uint32_t _importedFunctions; ///< How many functions precede the defined ones.
 };
 
 } // namespace isoline::debug
