@@ -24,7 +24,7 @@ namespace isoline::symbols
 ///         for (auto const& scope: symbols.scopes(frame))
 ///             show(symbols.variables(frame, scope, physical.guest(frame.physicalFrame), 0, 100));
 ///
-/// A frame without a position has no scopes, so guest() is asked only for frames that have a location.
+/// Only frames that have a location have scopes, so guest() is asked for no other.
 ///
 /// **Several modules.** The frames of modules other than @c module are there without a location, as those of
 /// host functions are. A client that has a source for each module makes a PausedGuestStack for each and asks
@@ -32,6 +32,10 @@ namespace isoline::symbols
 /// is the same number in all of them. For each number the client takes the frames of the source whose module
 /// it is, which is the one whose locationOf() gives a location. All instances of a module are the module's:
 /// each frame reads the memory and the globals of its own.
+///
+/// No source can say how a step goes on that ends in a module without one: locationOf(0) gives nothing then.
+/// For a step in the client goes on within the whole function, as debug::IDebugHandler says; any other step
+/// is done there.
 ///
 /// **Lifetime.** It refers to the PausedGuest, and ends before onStop() returns, together with every IGuest
 /// and Value that came from it: nothing refuses them later. What is plain data stays good: a LogicalFrame, a
