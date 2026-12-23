@@ -403,7 +403,7 @@ std::string_view ExpressionTokens::readSuffix() noexcept
     // A separator that no digit follows is part of what is wrong with the number.
     if (isAt(_text, _position, isSeparator))
         ++_position;
-    while (isAt(_text, _position, isLetterOrDigit))
+    while (isAt(_text, _position, isLetterOrDigit) && !invisibleAt(rest()))
         ++_position;
     return partOf(_text, rangeFrom(begin));
 }
