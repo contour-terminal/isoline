@@ -34,6 +34,8 @@
 #include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
+#include <isoline/symbols/detail/CodeFunctions.hpp>
+#include <isoline/symbols/detail/FunctionView.hpp>
 
 namespace isoline::symbols
 {
@@ -115,9 +117,20 @@ std::expected<std::unique_ptr<DwarfSymbols>, SymbolError> DwarfSymbols::createFr
 }
 
 DwarfSymbols::DwarfSymbols(debug::CodeMap map, dwarf::DebugInfo info, SymbolOptions options):
-    _map { std::move(map) }, _options { std::move(options) }, _info { std::move(info) }
+    _map { std::move(map) },
+    _options { std::move(options) },
+    _info { std::move(info) },
+    _functions { std::make_unique<detail::FunctionView>(
+        _info,
+        _map,
+        detail::FunctionLimits { .readBudget = _options.readBudget,
+                                 .nameBudget = _options.nameBudget,
+                                 .nameBytes = _options.memoryBudget / 8,
+                                 .answerBytes = _options.memoryBudget }) }
 {
 }
+
+DwarfSymbols::~DwarfSymbols() = default;
 
 std::expected<std::reference_wrapper<LineIndex>, SymbolError> DwarfSymbols::lines()
 {
@@ -134,12 +147,13 @@ std::expected<std::reference_wrapper<LineIndex>, SymbolError> DwarfSymbols::line
     auto const allowed = allowance();
     (*_lines)->trim(allowed);
     _calls.trim(allowed);
+    _functions->trim(allowed);
     return std::ref(**_lines);
 }
 
 uint64_t DwarfSymbols::fixedBytes() const noexcept
 {
-    auto bytes = _info.keptBytes();
+    auto bytes = _info.keptBytes() + _functions->fixedBytes();
     if (_lines.has_value() && _lines->has_value())
         bytes += (*_lines)->fixedBytes();
     if (_functionTables.has_value() && _functionTables->has_value())
@@ -149,14 +163,15 @@ uint64_t DwarfSymbols::fixedBytes() const noexcept
 
 uint64_t DwarfSymbols::allowance() const noexcept
 {
+    constexpr auto Kinds = 2 + detail::CodeFunctions::Kinds;
     auto const fixed = fixedBytes();
-    return fixed >= _options.memoryBudget ? 0 : (_options.memoryBudget - fixed) / 2;
+    return fixed >= _options.memoryBudget ? 0 : (_options.memoryBudget - fixed) / Kinds;
 }
 
 uint64_t DwarfSymbols::keptBytes() const noexcept
 {
     auto const rows = _lines.has_value() && _lines->has_value() ? (*_lines)->rowBytes() : 0;
-    return fixedBytes() + rows + _calls.keptBytes();
+    return fixedBytes() + rows + _calls.keptBytes() + _functions->decodedBytes();
 }
 
 std::vector<std::string> DwarfSymbols::files()
@@ -461,34 +476,46 @@ std::optional<SourcePosition> DwarfSymbols::positionOf(debug::CodeLocation const
     });
 }
 
-std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOfFunction(std::string_view /*name*/)
+detail::Room DwarfSymbols::room()
 {
-    return std::unexpected { SymbolError { .code = SymbolErrorCode::NoSuchFunction } };
+    // Without line tables functions still have names.
+    auto const index = lines();
+    auto const allowed = allowance();
+    _functions->trim(allowed);
+    return { .lines = index.has_value() ? &index->get() : nullptr,
+             .allowance = allowed,
+             .rowsOf = [this](uint32_t function, std::function<void(FunctionLines const&)> const& visitor) {
+                 return visitFunction(function, visitor);
+             } };
+}
+
+std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOfFunction(std::string_view name)
+{
+    // The names take memory for good, so the rest is shared out after them.
+    _functions->readNames(2 * room().allowance);
+    return _functions->placesOfFunction(name, room());
 }
 
 std::vector<LogicalFrame> DwarfSymbols::stack(IStack& physical)
 {
-    auto frames = std::vector<LogicalFrame> {};
-    for (auto const frame: std::views::iota(0U, physical.count()))
-        frames.push_back(LogicalFrame { .physicalFrame = frame });
-    return frames;
+    return _functions->stack(physical, room());
 }
 
-std::optional<debug::OffsetRange> DwarfSymbols::prologueAt(debug::CodeLocation const& /*where*/)
+std::optional<debug::OffsetRange> DwarfSymbols::prologueAt(debug::CodeLocation const& where)
 {
-    return std::nullopt;
+    return _functions->prologueAt(where, room());
 }
 
-StepPlan DwarfSymbols::stepPlan(LogicalFrame const& /*frame*/,
-                                debug::CodeLocation const& /*where*/,
+StepPlan DwarfSymbols::stepPlan(LogicalFrame const& frame,
+                                debug::CodeLocation const& where,
                                 debug::ResumeKind kind)
 {
-    return StepPlan { .kind = kind };
+    return _functions->stepPlan(frame, where, kind, room());
 }
 
-std::vector<Scope> DwarfSymbols::scopes(LogicalFrame const& /*frame*/)
+std::vector<Scope> DwarfSymbols::scopes(LogicalFrame const& frame)
 {
-    return {};
+    return detail::FunctionView::scopes(frame);
 }
 
 Children DwarfSymbols::variables(LogicalFrame const& /*frame*/,
