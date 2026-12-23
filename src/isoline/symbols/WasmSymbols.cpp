@@ -141,6 +141,36 @@ namespace
         return std::format("function{}", function);
     }
 
+    /// What a NaN is shown as, before its bits.
+    constexpr auto NotANumber = std::string_view { "nan" };
+
+    /// Whether the text of a real number is that of a NaN, whatever its sign.
+    [[nodiscard]] bool isNotANumber(std::string_view text)
+    {
+        return text.ends_with(NotANumber);
+    }
+
+    /// The text of a real number, of a NaN with its bits, of which the sign is one.
+    [[nodiscard]] std::string realText(uint32_t count, Wide const& bits)
+    {
+        auto text = detail::realNumberText(count, bits).value_or("not available");
+        return isNotANumber(text) ? std::format("{} 0x{:x}", NotANumber, bits.low) : text;
+    }
+
+    /// Reads what realText() gives, or another way to write a real number.
+    [[nodiscard]] std::expected<Wide, SymbolError> parseReal(std::string_view text, uint32_t count)
+    {
+        auto const prefix = std::format("{} ", NotANumber);
+        if (!text.starts_with(prefix))
+            return detail::parseRealNumber(text, count);
+        return detail::parseWholeNumber(text.substr(prefix.size()), count, Signedness::Unsigned)
+            .and_then([count](Wide const& bits) -> std::expected<Wide, SymbolError> {
+                if (!isNotANumber(detail::realNumberText(count, bits).value_or("")))
+                    return std::unexpected { SymbolError { .code = SymbolErrorCode::OutOfRange } };
+                return bits;
+            });
+    }
+
     [[nodiscard]] std::string textOf(WasmValue const& value)
     {
         auto const& row = rowOf(value.kind);
@@ -149,7 +179,7 @@ namespace
         switch (row.form)
         {
             case Form::Whole: return bits.extended(count, Signedness::Signed).decimal(Signedness::Signed);
-            case Form::Real: return detail::realNumberText(count, bits).value_or("not available");
+            case Form::Real: return realText(count, bits);
             case Form::Vector: return std::format("0x{:016x}{:016x}", bits.high, bits.low);
             case Form::Reference: break;
         }
@@ -168,26 +198,37 @@ namespace
                 return detail::parseWholeNumber(text, count, Signedness::Signed).or_else([&](auto const&) {
                     return detail::parseWholeNumber(text, count, Signedness::Unsigned);
                 });
-            case Form::Real: return detail::parseRealNumber(text, count);
+            case Form::Real: return parseReal(text, count);
             case Form::Vector: return detail::parseWholeNumber(text, count, Signedness::Unsigned);
             case Form::Reference: break;
         }
         return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
     }
 
+    /// Values that were read together, one behind the other.
+    struct Page
+    {
+        IGuest* guest = nullptr;          ///< What they are of.
+        WasmSpace space {};               ///< Where they are.
+        uint32_t first = 0;               ///< The number of the first one.
+        std::vector<WasmValue> values {}; ///< Those that could be read.
+    };
+
     /// A local, an operand or a global.
     class MachineValue final: public IValue
     {
       public:
+        /// @param page What it was read with.
+        /// @param index Its number, from Page::first on.
         /// @param type Its declared type; empty for an operand.
-        MachineValue(IGuest& guest, WasmSpace space, uint32_t index, std::string type):
-            _guest { &guest }, _space { space }, _index { index }, _type { std::move(type) }
+        MachineValue(std::shared_ptr<Page> page, uint32_t index, std::string type):
+            _page { std::move(page) }, _index { index }, _type { std::move(type) }
         {
         }
 
         [[nodiscard]] std::string name() const override
         {
-            return std::format("{}{}", SpaceTable.at(std::to_underlying(_space)).name, _index);
+            return std::format("{}{}", SpaceTable.at(std::to_underlying(_page->space)).name, _index);
         }
 
         [[nodiscard]] std::string typeName() const override
@@ -212,26 +253,34 @@ namespace
             auto const notWritable = std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
             auto const old = read();
             // An operand is refused whatever the text is.
-            if (!old.has_value() || _space == WasmSpace::Operand)
+            if (!old.has_value() || _page->space == WasmSpace::Operand)
                 return notWritable;
             return parse(*old, text).and_then([&](Wide const& bits) -> std::expected<void, SymbolError> {
                 auto const changed = WasmBits { .bytes = bits.bytes(), .size = old->bits.size };
-                if (!_guest->writeWasm(_space, _index, changed).has_value())
+                if (!_page->guest->writeWasm(_page->space, _index, changed).has_value())
                     return notWritable;
+                readAgain();
                 return {};
             });
         }
 
       private:
-        /// Its value now.
+        /// Its value; nothing where it could not be read.
         [[nodiscard]] std::optional<WasmValue> read() const
         {
-            auto const values = _guest->wasmValues(_space, _index, 1).values;
-            return values.empty() ? std::nullopt : std::optional { values.front() };
+            auto const at = _index - _page->first;
+            return at < _page->values.size() ? std::optional { _page->values[at] } : std::nullopt;
         }
 
-        IGuest* _guest;
-        WasmSpace _space;
+        /// Brings its value in the page up to date. It has one there.
+        void readAgain()
+        {
+            auto const now = _page->guest->wasmValues(_page->space, _index, 1);
+            if (!now.values.empty())
+                _page->values[_index - _page->first] = now.values.front();
+        }
+
+        std::shared_ptr<Page> _page;
         uint32_t _index;
         std::string _type;
     };
@@ -333,6 +382,17 @@ std::vector<LogicalFrame> WasmSymbols::stack(IStack& physical)
 {
     auto names = std::map<uint32_t, std::string> {};
     auto bytesLeft = MostNameBytes;
+    // Once a name did not fit, no other is made: a module may have more of them than fit into memory.
+    auto const nameOnce = [&](uint32_t function) {
+        if (bytesLeft == 0)
+            return numbered(function);
+        auto const [name, isNew] = names.try_emplace(function);
+        if (isNew)
+            name->second = nameOf(function);
+        auto const fits = name->second.size() <= bytesLeft;
+        bytesLeft = fits ? bytesLeft - name->second.size() : 0;
+        return fits ? name->second : numbered(function);
+    };
     auto frames = std::vector<LogicalFrame> {};
     for (auto const index: std::views::iota(uint32_t { 0 }, physical.count()))
     {
@@ -344,11 +404,7 @@ std::vector<LogicalFrame> WasmSymbols::stack(IStack& physical)
         auto const body = _map.bodyOf(where->function);
         if (!body.has_value())
             continue;
-        auto const [name, isNew] = names.try_emplace(where->function);
-        if (isNew)
-            name->second = nameOf(where->function);
-        frame.function = name->second.size() <= bytesLeft ? name->second : numbered(where->function);
-        bytesLeft -= std::min(bytesLeft, frame.function.size());
+        frame.function = nameOnce(where->function);
         frame.ranges = { *body };
         frame.token = { .first = uint64_t { where->function } + 1, .second = where->offset };
     }
@@ -404,30 +460,28 @@ Children WasmSymbols::variables(
         return {};
     auto const space = SpaceTable.at(static_cast<std::size_t>(scope.token.first)).space;
     auto const wanted = std::min(count, MostWasmValues);
-    // How many there are of them from the first one on: the module tells, but of operands the guest.
-    auto there = uint64_t { 0 };
-    auto result = Children { .values = {}, .end = WalkEnd::Complete };
-    if (space == WasmSpace::Operand)
-    {
-        if (first > std::numeric_limits<uint32_t>::max())
-            return result;
-        auto const operands = guest.wasmValues(space, static_cast<uint32_t>(first), wanted);
-        there = operands.values.size();
-        result.end = EndTable.at(std::to_underlying(operands.end)).shown;
-    }
-    else
+    if (first > std::numeric_limits<uint32_t>::max())
+        return {};
+    auto const begin = static_cast<uint32_t>(first);
+    auto read = guest.wasmValues(space, begin, wanted);
+    // How many there are of them: the module tells, also where they cannot be read, but of operands the
+    // guest.
+    auto there = uint64_t { read.values.size() };
+    auto result = Children { .values = {}, .end = EndTable.at(std::to_underlying(read.end)).shown };
+    if (space != WasmSpace::Operand)
     {
         auto const all = space == WasmSpace::Local ? uint64_t { localCount(*function) } : _globals.size();
-        there = all - std::min(all, first);
-        if (there > wanted)
-            result.end = WalkEnd::PageFull;
+        auto const behind = all - std::min(all, first);
+        there = std::min<uint64_t>(behind, wanted);
+        result.end = behind > wanted ? WalkEnd::PageFull : WalkEnd::Complete;
     }
-    auto const end = first + std::min<uint64_t>(there, wanted);
-    for (auto const index: std::views::iota(first, std::max(first, end)))
+    auto const page = std::make_shared<Page>(
+        Page { .guest = &guest, .space = space, .first = begin, .values = std::move(read.values) });
+    for (auto const index: std::views::iota(first, first + there))
     {
         auto const number = static_cast<uint32_t>(index);
         result.values.emplace_back(
-            std::make_shared<MachineValue>(guest, space, number, typeOf(space, *function, number)));
+            std::make_shared<MachineValue>(page, number, typeOf(space, *function, number)));
     }
     return result;
 }
