@@ -188,7 +188,7 @@ static int summed(int count)
     // shows: count = 3
     // shows: sum = 0
     int sum = 0;
-    // shows: step = 1
+    // shows at summed: step = 1
     for (int step = 1; step <= count; ++step) // stop: loop-header
         sum += step;                          // stop: summed
     return sum;

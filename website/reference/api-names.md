@@ -335,6 +335,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::debug::ExceptionInfo` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1ExceptionInfo.html) |
 | `isoline::debug::FrameInfo` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1FrameInfo.html) |
 | `isoline::debug::FrameKind` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::FunctionDefinition` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1FunctionDefinition.html) |
 | `isoline::debug::IDebugHandler` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1IDebugHandler.html) |
 | `isoline::debug::OffsetRange` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1OffsetRange.html) |
 | `isoline::debug::PausedGuest` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1PausedGuest.html) |

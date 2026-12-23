@@ -2,9 +2,12 @@
 #include <isoline/debug/CodeMap.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -30,6 +33,21 @@ namespace
     [[nodiscard]] bool isStop(std::span<uint64_t const> stops, uint32_t ordinal) noexcept
     {
         return ((stops[ordinal / 64] >> (ordinal % 64)) & 1U) != 0;
+    }
+
+    /// How many bytes a LEB128 number takes at least.
+    [[nodiscard]] constexpr uint32_t encodedSize(uint32_t value) noexcept
+    {
+        return (std::max(static_cast<uint32_t>(std::bit_width(value)), 1U) + 6) / 7;
+    }
+
+    /// The most bytes a LEB128 number of 32 bits takes.
+    constexpr auto LongestSize = encodedSize(std::numeric_limits<uint32_t>::max());
+
+    /// The offset behind the last byte of @p function, whose `end` is one byte.
+    [[nodiscard]] uint32_t endOf(binary::Function const& function) noexcept
+    {
+        return function.instructionOffsets.back() + 1;
     }
 } // namespace
 
@@ -108,6 +126,47 @@ CodeLocation CodeMap::locationAt(uint32_t codeIndex, uint32_t instruction) const
                          && instruction < _module->code[codeIndex].instructionOffsets.size());
     return CodeLocation { .function = _importedFunctions + codeIndex,
                           .offset = _module->code[codeIndex].instructionOffsets[instruction] };
+}
+
+OffsetRange CodeMap::bodyAt(uint32_t codeIndex) const noexcept
+{
+    auto const& code = _module->code;
+    ISOLINE_PRECONDITION(codeIndex < code.size());
+    // The module keeps where the first instruction is, not where the locals before it begin. But the entry
+    // begins where the last one ended, with the size of the body, which tells its own length: the fewest
+    // bytes that hold the size of what is left behind them.
+    auto const entry = codeIndex == 0 ? codeSectionOffset() + encodedSize(static_cast<uint32_t>(code.size()))
+                                      : endOf(code[codeIndex - 1]);
+    auto const end = endOf(code[codeIndex]);
+    auto const lengths = std::views::iota(1U, LongestSize);
+    auto const length = std::ranges::find_if(lengths, [entry, end](uint32_t candidate) {
+        return encodedSize(end - entry - candidate) <= candidate;
+    });
+    return OffsetRange { .begin = entry + (length == lengths.end() ? LongestSize : *length), .end = end };
+}
+
+std::expected<OffsetRange, BreakpointError> CodeMap::bodyOf(uint32_t function) const noexcept
+{
+    return codeIndexOf(function).transform([this](uint32_t codeIndex) { return bodyAt(codeIndex); });
+}
+
+std::expected<std::reference_wrapper<binary::Function const>, BreakpointError> CodeMap::codeOf(
+    uint32_t function) const noexcept
+{
+    return codeIndexOf(function).transform(
+        [this](uint32_t codeIndex) { return std::cref(_module->code[codeIndex]); });
+}
+
+std::optional<uint32_t> CodeMap::functionAt(uint32_t offset) const noexcept
+{
+    auto const& code = _module->code;
+    auto const found = std::ranges::upper_bound(code, offset, {}, endOf);
+    if (found == code.end())
+        return std::nullopt;
+    auto const codeIndex = static_cast<uint32_t>(found - code.begin());
+    if (offset < bodyAt(codeIndex).begin)
+        return std::nullopt;
+    return _importedFunctions + codeIndex;
 }
 
 uint32_t CodeMap::codeSectionOffset() const noexcept
