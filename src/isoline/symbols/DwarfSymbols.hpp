@@ -15,6 +15,7 @@
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Sections.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 
 namespace isoline::symbols
@@ -49,6 +50,8 @@ struct SymbolOptions
     /// variables may name one long list. Behind that those with such a list are not available, until
     /// ISymbolSource::stack() begins the next stop.
     uint64_t locationBudget = uint64_t { 64 } << 20U;
+    /// How to show values of library types. The C++ library is covered without any.
+    Formatters formatters {};
 };
 
 /// The source behind a module, read from its DWARF of version 4 or 5.
