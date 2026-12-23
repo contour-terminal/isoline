@@ -427,8 +427,12 @@ std::expected<std::vector<DebugValue>, DebugError> PausedGuest::present(
     if (objects > store.limits().maxHostRoots - roots.used()
         || !runtime::rootForHost(roots, store.innermostRootScope(), held))
         return std::unexpected { DebugError::HostRootLimit };
-    return held | std::views::transform([this](runtime::Value const& value) { return lent(value); })
-           | std::ranges::to<std::vector>();
+    // A loop, not views::transform | ranges::to: Clang rejects that pipe over libstdc++ 14's adaptor closure.
+    auto presented = std::vector<DebugValue> {};
+    presented.reserve(held.size());
+    for (auto const& value: held)
+        presented.push_back(lent(value));
+    return presented;
 }
 
 DebugValue PausedGuest::lent(api::Value const& value) const
