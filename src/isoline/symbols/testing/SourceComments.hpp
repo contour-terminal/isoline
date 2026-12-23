@@ -53,6 +53,9 @@ class SourceComments
     /// The stops, in the order of the lines.
     [[nodiscard]] std::vector<StatedStop> const& stops() const noexcept { return _stops; }
 
+    /// What is stated, in the order of the lines.
+    [[nodiscard]] std::vector<StatedVariable> const& variables() const noexcept { return _variables; }
+
     /// What is stated for a variable where a function stands.
     /// @param name The variable.
     /// @param line The line that the function stands on.

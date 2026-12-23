@@ -279,13 +279,63 @@ TEST_CASE("LiveStacks.belowAModuleWithoutDebugInformation")
             CHECK(textOf(live, physical, frames[0], "pages") == "2");
         }
         seen.push_back(textsOf(frames).front());
-        // Out of the guest, and once more in what called it.
+        // Out of the guest, into what called it.
         return client.step(debug::ResumeKind::StepOut).value_or(debug::Resume {});
     };
     auto results = std::array<api::Value, 1> {};
     CHECK(outer.call(outer.function("main").value(), {}, results).has_value());
     CHECK(std::get<api::I32>(results[0]).bits == 1);
     CHECK(seen == Texts { "grows: return *fresh;", "run: if (grows() != 77)", "" });
+}
+
+TEST_CASE("LiveStacks.aStepInPassesAModuleWithoutDebugInformation")
+{
+    auto live = LiveGuest { "stack-o0-v5" };
+    live.breakAtLineWith("stack.c", "// stop: run");
+    auto const other = loadText(live, R"((module (func $run (import "guest" "run") (result i32))
+        (func (export "main") (result i32) (drop (call $run)) (call $run))))");
+    auto imports = api::Imports {};
+    imports.define("guest", "run", live.instance().function("run").value());
+    auto const outer = live.store().instantiate(other, imports).value();
+    auto client = SourceClient { live.symbols(), live.module() };
+    auto seen = Texts {};
+    live.onStopped = [&](debug::PausedGuest& paused) -> debug::Resume {
+        if (auto resume = client.stopped(paused, {}))
+            return *std::move(resume);
+        seen.push_back(textsOf(client.shown()).front());
+        if (seen.size() == 5)
+            return {};
+        return client.step(debug::ResumeKind::StepIn).value_or(debug::Resume {});
+    };
+    auto results = std::array<api::Value, 1> {};
+    CHECK(outer.call(outer.function("main").value(), {}, results).has_value());
+    CHECK(seen
+          == Texts { "run: source = 1;",
+                     "run: return 1;",
+                     "run: }",
+                     "run: if (nested(source) != 460)",
+                     "nested: int own = depth * 10 + 100;" });
+}
+
+TEST_CASE("LiveStacks.framesAndScopesStayGoodBehindTheStop")
+{
+    auto live = LiveGuest { "stack-o0-v5" };
+    live.breakAtLineWith("stack.c", "// stop: in-the-guest");
+    auto kept = std::vector<LogicalFrame> {};
+    auto scopes = std::vector<Scope> {};
+    live.onStopped = [&](debug::PausedGuest& paused) {
+        auto physical = PausedGuestStack { paused, live.module() };
+        kept = live.symbols().stack(physical);
+        scopes = live.symbols().scopes(kept.front());
+        return debug::Resume {};
+    };
+    CHECK(live.run() == 1);
+    CHECK(textsOf(kept)
+          == Texts { "inTheGuest: return value + 1;",
+                     "callsOut: int result = operation(value);",
+                     "run: if (callsOut(5) != 111)" });
+    CHECK_FALSE(scopes.empty());
+    CHECK(live.symbols().scopes(kept.front()) == scopes);
 }
 
 TEST_CASE("LiveStacks.changedValuesAreWhatTheGuestGoesOnWith")

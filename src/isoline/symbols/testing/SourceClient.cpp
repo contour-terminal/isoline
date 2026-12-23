@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/dwarf/testing/DebugGuest.hpp>
@@ -27,15 +28,21 @@ std::optional<debug::Resume> SourceClient::stopped(debug::PausedGuest& guest,
                                                    std::span<SourcePosition const> breakpoints)
 {
     auto physical = PausedGuestStack { guest, _module };
-    auto const where = physical.locationOf(0);
+    _where = physical.locationOf(0);
     auto const isStep = guest.reason() == debug::StopReason::Step;
-    if (isStep && where.has_value())
-        if (auto plan = _symbols->finishStep(*where, _kind); plan.has_value() && ++_turns < MostTurns)
+    if (isStep && _where.has_value())
+        if (auto plan = _symbols->finishStep(*_where, _kind); plan.has_value() && ++_turns < MostTurns)
             return plan;
+    // A step in goes on through a function of a module without source.
+    if (isStep && !_where.has_value() && _kind == ResumeKind::StepIn && ++_turns < MostTurns)
+    {
+        auto const& frame = guest.frames().front();
+        auto const code = debug::CodeMap::of(*guest.moduleOf(frame)).value();
+        return debug::Resume { .kind = _kind, .within = { code.bodyOf(frame.location.function).value() } };
+    }
 
     auto const before = std::vector<LogicalFrame>(shown().begin(), shown().end());
     _frames = _symbols->stack(physical);
-    _where = where.value_or(debug::CodeLocation {});
     _hidden = static_cast<std::size_t>(std::ranges::find(_frames, FrameEntry::Inside, &LogicalFrame::entry)
                                        - _frames.begin());
     // At a breakpoint down to the innermost frame on its line.
@@ -66,7 +73,8 @@ std::optional<debug::Resume> SourceClient::step(ResumeKind kind)
     _turns = 0;
     if (kind == ResumeKind::StepIn && _hidden > 0)
         return showOneMore();
-    return _symbols->stepPlan(shown().front(), _where, kind);
+    return _where.has_value() ? _symbols->stepPlan(shown().front(), *_where, kind)
+                              : debug::Resume { .kind = kind };
 }
 
 std::optional<debug::Resume> SourceClient::showOneMore()
@@ -74,7 +82,7 @@ std::optional<debug::Resume> SourceClient::showOneMore()
     --_hidden;
     if (shown().front().position.has_value())
         return std::nullopt;
-    return _symbols->stepPlan(shown().front(), _where, _kind);
+    return _symbols->stepPlan(shown().front(), _where.value(), _kind);
 }
 
 std::string simpleName(std::string_view function)

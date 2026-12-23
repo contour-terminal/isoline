@@ -116,13 +116,18 @@ void checkStack(std::span<LogicalFrame const> shown)
     CHECK(called == "run");
 }
 
+/// The comments that a value was compared with, by their files and lines.
+using Compared = std::set<std::pair<std::string, uint32_t>>;
+
 /// Checks the variables of a frame against what is stated where it stands.
+/// @param compared Receives the comments that say so.
 /// @param addresses Receives the texts of the addresses, each with the name of what is there.
 void checkVariables(LiveGuest& live,
                     PausedGuestStack& physical,
                     LogicalFrame const& frame,
                     Comments const& comments,
                     std::string_view stop,
+                    Compared& compared,
                     std::vector<std::pair<std::string, std::string>>& addresses)
 {
     if (!frame.position.has_value())
@@ -153,13 +158,16 @@ void checkVariables(LiveGuest& live,
             if (index >= all.size())
                 continue;
             // What a line declares has its value behind it.
-            if (scope.kind == ScopeKind::Locals && all[index].codeLine == line)
+            if (scope.kind == ScopeKind::Locals && all[index].codeLine == line
+                && all[index].value.text != "not available")
                 continue;
+            compared.emplace(frame.position->path, all[index].line);
             auto const difference = differenceOf(variable, all[index].value, addresses);
+            CAPTURE(difference);
             if (std::ranges::contains(OnOperandStack, std::pair { stop, std::string_view { name } }))
                 CHECK(difference.contains("is not available"));
             else if (all[index].isSure || !difference.contains("is not available"))
-                CHECK(difference == "");
+                CHECK(difference.empty());
         }
     }
     for (auto const& name: stated.namesAt(line, stop))
@@ -176,7 +184,9 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
     auto const guest = GENERATE(from_range(guestRows()));
     // containers.cpp states what formatters show.
     auto const hasValues = guest.name != "containers-o0-v4";
-    for (auto const dispatch: api::availableDispatches())
+    // What a guest shows is no matter of the dispatch, as is what stops it: one is enough for the largest.
+    auto const dispatches = hasValues ? api::availableDispatches() : api::availableDispatches().last(1);
+    for (auto const dispatch: dispatches)
     {
         INFO(guest.name << " dispatch " << static_cast<int>(dispatch));
         auto live = LiveGuest { guest.name, dispatch };
@@ -201,6 +211,7 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             }
         }
         auto met = std::set<std::string> {};
+        auto compared = Compared {};
         live.onStopped = [&](debug::PausedGuest& paused) {
             auto lines = std::vector<SourcePosition> {};
             for (auto const& each: stops)
@@ -220,7 +231,7 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             auto addresses = std::vector<std::pair<std::string, std::string>> {};
             if (hasValues)
                 for (auto const& frame: client.shown())
-                    checkVariables(live, physical, frame, comments, stop->second, addresses);
+                    checkVariables(live, physical, frame, comments, stop->second, compared, addresses);
             // One name has one address, and no two have the same.
             auto byName = std::map<std::string, std::string> {};
             auto byAddress = std::map<std::string, std::string> {};
@@ -234,5 +245,12 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
         };
         CHECK(live.run() > 0);
         CHECK(met.size() == stops.size());
+        // No comment was passed over.
+        for (auto const& [path, own]: comments)
+            for (auto const& stated: own.variables())
+            {
+                CAPTURE(path, stated.line, stated.name);
+                CHECK((!hasValues || compared.contains({ path, stated.line })));
+            }
     }
 }
