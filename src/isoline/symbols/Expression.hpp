@@ -77,6 +77,8 @@ enum class ExpressionErrorCode : uint8_t
     /// An operator for integers, and a real number or a pointer.
     NeedsInteger,
     PointerArithmetic,
+    /// A signed result that its type does not hold: C has none for it, and Rust panics.
+    Overflow,
     /// A pointer compared with a negative number.
     NegativeAddress,
     /// A float beside a number without a suffix, where C counts in double and Rust in float, and that
@@ -148,6 +150,7 @@ inline constexpr auto ExpressionErrorTable = std::to_array<ExpressionErrorRow>({
       .message = "a shift is by fewer bits than the number has" },
     { .code = ExpressionErrorCode::NeedsInteger, .message = "this operator works on integers only" },
     { .code = ExpressionErrorCode::PointerArithmetic, .message = "arithmetic on pointers is not supported" },
+    { .code = ExpressionErrorCode::Overflow, .message = "the result is too large for its type" },
     { .code = ExpressionErrorCode::NegativeAddress, .message = "an address is never negative" },
     { .code = ExpressionErrorCode::MixedPrecision,
       .message = "C counts this as a double and Rust as a float, and they do not agree" },
@@ -257,9 +260,10 @@ class Expression
     /// Evaluates it where a frame stands.
     ///
     /// Integers follow C: each has 32 or 64 bits and a sign, one that is narrower is an `int`, a literal has
-    /// the type C gives it, both sides of an operator are converted as C does, and results wrap at their
-    /// width. So `size == -1` says what the program says. A Rust program panics, or wraps, at the width of a
-    /// narrower type: a `u8` of 255 plus 1 is 256 here.
+    /// the type C gives it, and both sides of an operator are converted as C does. So an expression says what
+    /// the program says: `size == -1` is true for the largest unsigned size, and `i < size` is false for an i
+    /// of -1. An unsigned result wraps, and a signed one that is too large is an error. A Rust program
+    /// panics, or wraps, at the width of a narrower type: a `u8` of 255 plus 1 is 256 here.
     ///
     /// `!x` is whether x is 0, also where it is the whole expression: a watch on `!5` shows false, where Rust
     /// gives -6. `&&` and `||` leave out their right side where the left one decides.

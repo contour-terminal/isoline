@@ -385,12 +385,13 @@ TEST_CASE("ExpressionEvaluator.countsInTheBitsThatCCountsIn")
         { "none == -1", "false" },
         { "full == -1", "true" },
         { "0 - i < size", "false" },
-        { "top + 1 < 0", "true" },
+        { "1 << 31 < 0", "true" },
         { "top == 0x7fffffff", "true" },
         { "p[no].x", "3" },
         { "numbers[yes]", "11" },
     }));
     checkErrors(std::to_array<ErrorRow>({
+        { "top + 1 < 0", Code::Overflow, "top + 1", "it has 32 bits, write `ll` behind a number for 64" },
         { "1 << 40", Code::ShiftOutOfRange, "1 << 40", "it has 32, write `ll` behind a number for 64" },
     }));
 }
@@ -635,7 +636,8 @@ TEST_CASE("ExpressionEvaluator.agreesWithTheCompiler")
             std::getline(stream, field, '|');
         std::getline(stream, fields[3]);
         auto const& [width, type, bits, text] = fields;
-        auto const number = compiledNumber(type, std::stoull(bits, nullptr, 16));
+        auto const isBeyond = bits == "overflow";
+        auto const number = compiledNumber(type, isBeyond ? 0 : std::stoull(bits, nullptr, 16));
         if (width == "let")
         {
             known.emplace(text, number);
@@ -657,8 +659,11 @@ TEST_CASE("ExpressionEvaluator.agreesWithTheCompiler")
                                         std::string { name }, Made { .number = found->second }) } };
                 },
                 addressBits);
-            REQUIRE(result.has_value());
-            CHECK(result->text() == textOfNumber(number));
+            REQUIRE(result.has_value() == !isBeyond);
+            if (isBeyond)
+                CHECK(result.error().code == Code::Overflow);
+            else
+                CHECK(result->text() == textOfNumber(number));
             ++compared;
         }
     }
