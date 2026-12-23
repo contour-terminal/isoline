@@ -209,6 +209,10 @@ ISOLINE_KEYED_TABLE(text::IndexImmediates, "the immediate kinds that take indice
 // isoline::json
 ISOLINE_ENUM_TABLE(json::ReadErrorTable, json::LastReadErrorCode, json::ReadErrorRow::code)
 
+// isoline::symbols
+ISOLINE_ENUM_TABLE(symbols::SymbolErrorTable, symbols::LastSymbolErrorCode, symbols::SymbolErrorRow::code)
+ISOLINE_ENUM_TABLE(symbols::WalkEndTable, symbols::LastWalkEnd, symbols::WalkEndRow::end)
+
 // isoline::api: the errors the C API reports. Each Last sizes c::detail::EnumErrorRows<Enum>::Rows, a class
 // template member discovery does not reach; c/detail/ErrorRows.hpp checks those rows (rowsAreComplete()).
 ISOLINE_ENUM_TABLE(api::CompileLimitTable, api::LastCompileLimit, api::CompileLimitRow::kind)
@@ -616,6 +620,16 @@ ISOLINE_SOURCE_LOCAL_TABLE("compiler/arm64/Target.cpp", RegisterCopies, "a set o
 ISOLINE_SOURCE_LOCAL_TABLE("execution/RuntimeStubs.cpp", addresses, "indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take")
 ISOLINE_SOURCE_LOCAL_TABLE("debug/PausedGuest.cpp", RefusalOf, "one DebugError per runtime::RefError, no row struct; read by the file's debugErrorOf() alone")
 ISOLINE_SOURCE_LOCAL_TABLE("dwarf/Expression.cpp", Convertibles, "a set of Encoding with a sign each, not a table by enumerator: the integer types DW_OP_convert is followed to, read by the file alone")
+ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/PathCover.cpp", IdleInstructions, "keyed by binary::Opcode, a subset: the instructions that do no work, which a line may have again without being copied, read by the file alone")
+ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/Place.cpp", MissingTable, "indexed by Missing, which the file asserts; the words for a value that cannot be read, read by the file's textOf() alone")
+ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/Type.cpp", Encodings, "keyed by dwarf::Encoding, a subset: the TypeKind of a base type, read by the file alone")
+ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/Type.cpp", Wrappers, "a set of dwarf::Tag, no row struct: the types that only wrap another, which the file looks through")
+ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/UnitIndex.cpp", ScopeTable, "keyed by dwarf::Tag, a subset: what names below an entry belong to it, read by the file alone")
+ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/UnitIndex.cpp", NamedTags, "a set of dwarf::Tag, no row struct: entries whose scope the index keeps")
+ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/UnitIndex.cpp", OtherTypeTags, "a set of dwarf::Tag, no row struct: types beside those of ScopeTable that have a name")
+ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/Names.cpp", Modifiers, "keyed by dwarf::Tag, a subset: what each writes into a declarator, read by the file alone")
+ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/Names.cpp", Nameless, "keyed by dwarf::Tag, a subset: what a thing without a name is called, read by the file alone")
+ISOLINE_SOURCE_LOCAL_TABLE("symbols/detail/DwarfValue.cpp", FixedForms, "keyed by dwarf::Form, a subset: the sizes of numbers of a fixed one, read by the file alone")
 ISOLINE_SOURCE_LOCAL_TABLE("interpreter/Interpreter.cpp", Runners, "indexed by Dispatch, no row struct; the file's own runner functions")
 ISOLINE_SOURCE_LOCAL_TABLE("interpreter/Lowering.cpp", RefusalFailures, "indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports")
 ISOLINE_SOURCE_LOCAL_TABLE("interpreter/LoweringTable.hpp", seen, "not a table: loweringRowsAreUnique()'s consteval scratch, which opcodes it has met")

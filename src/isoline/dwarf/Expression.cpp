@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <functional>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -340,7 +339,7 @@ namespace
             if (_stack.empty())
                 return Place { .where = Unavailable { Reason::Malformed } };
             auto const address =
-                _stack.back().usable().and_then([this](Number const& number) { return toAddress(number); });
+                _stack.back().usable().and_then([this](Number const& top) { return toAddress(top); });
             if (!address.has_value())
                 return Place { .where = address.error() };
             return Place { .where = InMemory { *address } };
