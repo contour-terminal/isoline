@@ -77,6 +77,14 @@ ISOLINE_LAST_ENUMERATOR(cache::LastObjectError, "indexed by Cache.cpp's source-l
 
 // isoline::dap
 ISOLINE_ENUM_TABLE(dap::FramingErrorTable, dap::LastFramingError, dap::FramingErrorRow::error)
+ISOLINE_ENUM_TABLE(dap::OutputCategoryTable, dap::LastOutputCategory, dap::OutputCategoryRow::category)
+ISOLINE_ENUM_TABLE(dap::PhaseTable, dap::LastPhase, dap::PhaseRow::phase)
+ISOLINE_ENUM_TABLE(dap::MemberKindTable, dap::LastMemberKind, dap::MemberKindRow::kind)
+ISOLINE_ENUM_TABLE(dap::CommandTable, dap::LastCommand, dap::CommandRow::command)
+ISOLINE_ENUM_TABLE(dap::ClientFeatureTable, dap::LastClientFeature, dap::ClientFeatureRow::feature)
+ISOLINE_ENUM_TABLE(dap::RequestErrorTable, dap::LastRequestErrorCode, dap::RequestErrorRow::code)
+ISOLINE_ENUM_TABLE(dap::StopKindTable, dap::LastStopKind, dap::StopKindRow::kind)
+ISOLINE_ENUM_TABLE(dap::ExceptionFilterTable, dap::LastExceptionFilter, dap::ExceptionFilterRow::filter)
 
 // isoline::dwarf
 ISOLINE_ENUM_TABLE(dwarf::ErrorTable, dwarf::LastErrorCode, dwarf::ErrorRow::code)

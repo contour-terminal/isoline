@@ -7,11 +7,16 @@ add_library(isoline::dap ALIAS isoline_dap)
 target_sources(isoline_dap
     PRIVATE
         ByteStream.cpp
+        # Not installed: what the session is made of.
+        detail/Requests.cpp
+        detail/Requests.hpp
         Framing.cpp
+        Protocol.hpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             ByteStream.hpp
+            Debuggee.hpp
             Framing.hpp
             Limits.hpp)
 target_link_libraries(isoline_dap PUBLIC isoline::core isoline::json)
