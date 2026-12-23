@@ -28,6 +28,11 @@ namespace isoline::debug
 
 namespace
 {
+    using detail::StepDecision;
+    using detail::StepKind;
+    using detail::Stepper;
+    using detail::StepPoint;
+
     /// Whether a live store has a debugger.
     enum class Attachment : uint8_t
     {

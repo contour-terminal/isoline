@@ -32,7 +32,6 @@ module;
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
-#include <isoline/debug/Stepper.hpp>
 
 export module isoline;
 
@@ -374,7 +373,6 @@ using isoline::debug::Debugger;
 using isoline::debug::DebuggerOptions;
 using isoline::debug::DebugValue;
 using isoline::debug::ExceptionInfo;
-using isoline::debug::FrameEnd;
 using isoline::debug::FrameInfo;
 using isoline::debug::FrameKind;
 using isoline::debug::IDebugHandler;
@@ -383,10 +381,6 @@ using isoline::debug::PausedGuest;
 using isoline::debug::Resume;
 using isoline::debug::ResumeKind;
 using isoline::debug::StepBudget;
-using isoline::debug::StepDecision;
-using isoline::debug::StepKind;
-using isoline::debug::Stepper;
-using isoline::debug::StepPoint;
 using isoline::debug::StopAtEntry;
 using isoline::debug::StopOnThrow;
 using isoline::debug::StopOnTrap;
