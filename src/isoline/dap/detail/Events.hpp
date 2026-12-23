@@ -25,6 +25,7 @@
 #include <isoline/dap/detail/Output.hpp>
 #include <isoline/dap/detail/Requests.hpp>
 #include <isoline/debug/PausedGuest.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
 
 /// @file
 /// What the session's thread waits for. It waits for nothing else, never for the gate.
@@ -49,8 +50,9 @@ struct RequestCame
 /// What the session is told of a program that was loaded.
 struct LoadedProgram
 {
-    std::string name {};                  ///< For people, the program's file name.
-    std::vector<std::string> usedKeys {}; ///< The keys of the launch the launcher read.
+    std::string name {};                           ///< For people, the program's file name.
+    std::vector<std::string> usedKeys {};          ///< The keys of the launch the launcher read.
+    std::vector<symbols::PathPrefix> sourceMap {}; ///< The launch's prefix pairs.
 };
 
 /// The program was loaded, or was not, and why.

@@ -163,7 +163,8 @@ class Session::Parts final:
                 _debuggee = loaded.debuggee.get();
                 auto const program = order->arguments["program"].asString();
                 _events.programLoaded(detail::LoadedProgram { .name = std::string { program.value_or("") },
-                                                              .usedKeys = std::move(loaded.usedKeys) });
+                                                              .usedKeys = std::move(loaded.usedKeys),
+                                                              .sourceMap = std::move(loaded.sourceMap) });
             }
             else
                 _events.programLoaded(std::unexpected { std::move(result).error().message });

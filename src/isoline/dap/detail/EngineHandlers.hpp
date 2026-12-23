@@ -3,7 +3,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +18,10 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/PausedProgram.hpp>
+#include <isoline/symbols/StepDriver.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
 
 namespace isoline::dap::detail
 {
@@ -33,8 +39,8 @@ class IGuestAccess
     [[nodiscard]] virtual debug::PausedGuest* pausedGuest() = 0;
 };
 
-/// The handlers over the real engine. They call no function of the guest, ever: one that waits would suspend
-/// the stop itself (debug::IDebugHandler::onStop()).
+/// The handlers over the real engine. Its steps are symbols::StepDriver's. They call no function of the
+/// guest, ever: one that waits would suspend the stop itself (debug::IDebugHandler::onStop()).
 class EngineHandlers final: public IRequestHandlers
 {
   public:
@@ -43,10 +49,13 @@ class EngineHandlers final: public IRequestHandlers
     EngineHandlers(IGuestAccess& guest, Limits const& limits);
 
     void clientIs(ClientFeatures const& features) override;
-    [[nodiscard]] std::vector<json::Object> programLoaded() override;
+    [[nodiscard]] std::vector<json::Object> programLoaded(
+        std::vector<symbols::PathPrefix> const& sourceMap) override;
     [[nodiscard]] Answer answer(Command command, Request const& request) override;
     [[nodiscard]] std::vector<ThreadEntry> threads() override;
-    [[nodiscard]] StopVerdict decide(debug::StopReason reason, PauseAsked asked) override;
+    [[nodiscard]] StopVerdict decide(debug::StopReason reason) override;
+    [[nodiscard]] ShownStop shownPause() override;
+    void continued() override;
     void resumed() override;
 
   private:
@@ -60,13 +69,54 @@ class EngineHandlers final: public IRequestHandlers
     /// Those requests; every other is refused as not supported.
     [[nodiscard]] static std::span<Row const> rows() noexcept;
 
+    /// What is known of a module's code.
+    struct ModuleView
+    {
+        std::optional<debug::CodeMap> map {};               ///< Nothing for a module without debug code.
+        std::unique_ptr<symbols::ISymbolSource> symbols {}; ///< Null where it has no source.
+    };
+
+    /// Whether the engine runs a step for the person.
+    enum class Stepping : uint8_t
+    {
+        No,
+        Yes,
+    };
+
     [[nodiscard]] Answer stackTrace(Request const& request);
+    [[nodiscard]] Answer next(Request const& request) { return step(request, debug::ResumeKind::StepOver); }
+    [[nodiscard]] Answer stepIn(Request const& request) { return step(request, debug::ResumeKind::StepIn); }
+    [[nodiscard]] Answer stepOut(Request const& request) { return step(request, debug::ResumeKind::StepOut); }
+
+    /// Answers a request to step.
+    [[nodiscard]] Answer step(Request const& request, debug::ResumeKind kind);
+
+    /// Opens what is known of a module.
+    /// @param module It.
+    /// @param sourceMap As for programLoaded().
+    /// @param events Takes what a person should be told.
+    [[nodiscard]] ModuleView opened(ModuleEntry const& module,
+                                    std::vector<symbols::PathPrefix> const& sourceMap,
+                                    std::vector<json::Object>& events) const;
+
+    /// Has the step driver look at the stop.
+    /// @return How to go on, for a step that is not over; else nothing, and the driver has the frames to
+    /// show.
+    [[nodiscard]] std::optional<symbols::StepPlan> look(debug::StopReason reason);
+
+    /// A stop to show, for which look() gave nothing.
+    [[nodiscard]] ShownStop shownStop(StopKind kind);
 
     /// One frame of a stack trace.
     /// @param id The frame's id.
     /// @param guest The paused guest.
     /// @param frame The frame.
-    [[nodiscard]] json::Object frameOf(int64_t id, debug::PausedGuest& guest, debug::FrameInfo const& frame);
+    [[nodiscard]] json::Object frameOf(int64_t id,
+                                       debug::PausedGuest& guest,
+                                       symbols::LogicalFrame const& frame) const;
+
+    /// Adds where a frame stands in the source.
+    void addPosition(json::Object& shown, symbols::SourcePosition const& position) const;
 
     /// The place of @p module among the program's.
     /// @return It; nothing where it is none of them.
@@ -75,10 +125,14 @@ class EngineHandlers final: public IRequestHandlers
     /// What a function is called: by its name, or `func[7]`.
     [[nodiscard]] std::string nameOf(std::size_t module, uint32_t function) const;
 
-    IGuestAccess* _guest;                                ///< The program.
-    Limits _limits;                                      ///< What an answer may cost.
-    ClientFeatures _client {};                           ///< What the client can do.
-    std::vector<std::optional<debug::CodeMap>> _maps {}; ///< Of each module, where it has one.
+    IGuestAccess* _guest;                            ///< The program.
+    Limits _limits;                                  ///< What an answer may cost.
+    ClientFeatures _client {};                       ///< What the client can do.
+    std::vector<ModuleView> _modules {};             ///< One for each of the program's.
+    std::vector<symbols::ModuleSymbols> _sources {}; ///< Those of them that have a source.
+    symbols::StepDriver _driver;                     ///< The steps, and the frames of the stop shown.
+    Stepping _stepping = Stepping::No;
+    int64_t _stoppedThread = 1; ///< The thread that stopped last.
     /// The first frame id of the stop that is shown; ids are never used again in a session.
     int64_t _firstFrame = 1;
     std::size_t _framesGiven = 0; ///< How many ids the stop took.

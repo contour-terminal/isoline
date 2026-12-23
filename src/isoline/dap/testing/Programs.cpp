@@ -31,8 +31,13 @@
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/debug/CodeMap.hpp>
+#include <isoline/debug/Debugger.hpp>
+#include <isoline/json/Value.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 #include <isoline/wasi/Grants.hpp>
@@ -131,6 +136,10 @@ namespace
           .kind = ProgramKind::Module,
           .text =
               R"((module (func $start (loop $again (br $again))) (func (export "run")) (start $start)))" },
+        { .name = "works.wat", .kind = ProgramKind::Module, .text = R"((module
+                     (import "host" "isAtWork" (func $is-at-work (result i32)))
+                     (func $work (loop $again (br_if $again (call $is-at-work))))
+                     (func $run (export "run") (call $work) (nop) (nop))))" },
         { .name = "unlisted.wat",
           .kind = ProgramKind::Module,
           .text = R"((module (func $run (export "run") (unreachable))))" },
@@ -159,6 +168,17 @@ namespace
         return *std::move(result);
     }
 
+    /// The bytes of a file.
+    /// @param path It, below tests/.
+    [[nodiscard]] std::vector<std::byte> fileOf(std::string_view path)
+    {
+        auto const text = valueOf(core::platform::NativeFileSystem::instance().readFile(
+                                      std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / path),
+                                  "the file is not there");
+        auto const bytes = std::as_bytes(std::span { text });
+        return { bytes.begin(), bytes.end() };
+    }
+
     [[nodiscard]] api::Engine debugEngine()
     {
         return api::Engine { api::EngineConfig { .features = FeatureSet::all(),
@@ -170,12 +190,19 @@ namespace
     class ModuleProgram final: public IDebuggee
     {
       public:
-        ModuleProgram(ProgramRow const& row, debug::Debugger& debugger, IOutputSink& output):
+        /// @param name What it is called.
+        /// @param bytes The module.
+        /// @param debugger The debugger its store uses.
+        /// @param output Where what it prints goes.
+        /// @param isAtWork What the host's `isAtWork` says.
+        ModuleProgram(std::string_view name,
+                      std::span<std::byte const> bytes,
+                      debug::Debugger& debugger,
+                      IOutputSink& output,
+                      std::atomic<bool> const& isAtWork):
             _engine { debugEngine() }, _debugger { &debugger }
         {
-            auto const bytes =
-                valueOf(text::compileText(row.text, text::TextLimits {}), "the text is no module");
-            _modules.push_back({ .name = std::string { row.name },
+            _modules.push_back({ .name = std::string { name },
                                  .module = valueOf(_engine.load(bytes), "the module does not load") });
             auto const type = binary::FuncType { .params = { binary::I32 }, .results = {} };
             _imports.define(
@@ -204,6 +231,16 @@ namespace
                         return context.invoke(
                             caller.functions.at(std::get<runtime::I32>(args[0]).bits), {}, results);
                     }));
+            _imports.define("host",
+                            "isAtWork",
+                            binary::FuncType { .params = {}, .results = { binary::I32 } },
+                            runtime::makeHostFunction([&isAtWork](runtime::HostContext& /*context*/,
+                                                                  std::span<runtime::Value const> /*args*/,
+                                                                  std::span<runtime::Value> results) noexcept
+                                                          -> std::expected<void, runtime::Abrupt> {
+                                results[0] = runtime::I32 { isAtWork ? 1U : 0U };
+                                return {};
+                            }));
         }
 
         [[nodiscard]] std::span<ModuleEntry const> modules() const noexcept override
@@ -238,9 +275,17 @@ namespace
             auto const function = instance->function("run");
             if (!function.has_value())
                 throw std::runtime_error { "there is no `run`" };
-            auto const called = instance->call(*function, {}, {});
+            // A program of the SDK without `main` wants that called first.
+            if (auto const initialize = instance->function("_initialize"); initialize.has_value())
+                if (!instance->call(*initialize, {}, {}).has_value())
+                    return { .exitCode = TrapExit, .error = "_initialize did not return" };
+            // The debug guests give a number, which is the exit code here.
+            auto results = std::vector<api::Value>(function->type().results.size());
+            auto const called = instance->call(*function, {}, results);
             if (called.has_value())
-                return {};
+                return { .exitCode = results.empty()
+                                         ? 0
+                                         : static_cast<int32_t>(std::get<api::I32>(results.front()).bits) };
             auto const* const trap = std::get_if<runtime::Trap>(&called.error().detail);
             return { .exitCode = TrapExit,
                      .error = trap != nullptr ? runtime::specMessage(*trap) : "uncaught" };
@@ -365,22 +410,12 @@ namespace
         [[nodiscard]] component::Component loaded(ProgramRow const& row) const
         {
             auto const bytes = row.kind == ProgramKind::Command
-                                   ? commandBytes()
+                                   ? fileOf("debug-components/command-o0-v4.wasm")
                                    : isoline::component::runtime::testing::componentOfText(ComponentText);
             auto loader = component::EngineCoreModuleLoader { _engine };
             auto validator = component::EngineCoreModuleValidator { _engine };
             return valueOf(component::Component::load(_engine, bytes, _config, loader, validator),
                            "the component does not load");
-        }
-
-        [[nodiscard]] static std::vector<std::byte> commandBytes()
-        {
-            auto const path = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "debug-components"
-                              / "command-o0-v4.wasm";
-            auto const text = valueOf(core::platform::NativeFileSystem::instance().readFile(path),
-                                      "the command is not there");
-            auto const bytes = std::as_bytes(std::span { text });
-            return { bytes.begin(), bytes.end() };
         }
 
         [[nodiscard]] GuestEnd runInStore(IGuestGate& gate)
@@ -469,6 +504,51 @@ namespace
         std::shared_ptr<api::Interrupter> _interrupter {};
         bool _isToEnd = false;
     };
+
+    /// The elements of the list @p name of the launch.
+    [[nodiscard]] std::span<json::Value const> listOf(json::Value const& arguments, std::string_view name)
+    {
+        auto const* const list = arguments[name].asArray();
+        return list != nullptr ? std::span<json::Value const> { *list } : std::span<json::Value const> {};
+    }
+
+    /// Stops a debug guest where the launch says.
+    void breakAt(api::Module const& module, json::Value const& arguments, debug::Debugger& debugger)
+    {
+        auto const map = valueOf(debug::CodeMap::of(module), "no debug code");
+        auto const symbols = valueOf(symbols::DwarfSymbols::create(map), "no debug information");
+        auto const stopAt = [&](std::expected<symbols::BreakpointPlaces, symbols::SymbolError> const& found) {
+            auto const places = valueOf(found, "no such place").places;
+            static_cast<void>(
+                valueOf(debugger.setBreakpoint(module, places.front().location), "no breakpoint"));
+        };
+        for (auto const& name: listOf(arguments, "functions"))
+            stopAt(symbols->placesOfFunction(name.asString().value_or("")));
+        auto const path = std::format("/guest/{}", arguments["source"].asString().value_or(""));
+        for (auto const& line: listOf(arguments, "lines"))
+        {
+            auto const number = static_cast<uint32_t>(line.asInteger().value_or(0));
+            stopAt(symbols->placesOf(path, std::span { &number, 1 }).front());
+        }
+    }
+
+    [[nodiscard]] Loaded loadedGuest(std::string_view name,
+                                     json::Value const& arguments,
+                                     debug::Debugger& debugger,
+                                     IOutputSink& output,
+                                     std::atomic<bool> const& isAtWork)
+    {
+        auto program = std::make_unique<ModuleProgram>(
+            name, fileOf(std::format("debug-guests/{}", name)), debugger, output, isAtWork);
+        breakAt(program->modules().front().module, arguments, debugger);
+        auto loaded = Loaded { .debuggee = std::move(program),
+                               .usedKeys = { "program", "functions", "lines", "source", "sourceMap" } };
+        if (auto const* const pairs = arguments["sourceMap"].asObject(); pairs != nullptr)
+            for (auto const& pair: *pairs)
+                loaded.sourceMap.push_back({ .debugInformation = std::string { pair.name },
+                                             .client = std::string { pair.value.asString().value_or("") } });
+        return loaded;
+    }
 } // namespace
 
 void Wakeup::ring() noexcept
@@ -498,12 +578,19 @@ std::expected<Loaded, LaunchError> ProgramLauncher::load(json::Value const& argu
         throw std::runtime_error { "the launcher threw" };
     if (name == "throws a number in load")
         throw 7;
+    if (name.ends_with(".wasm"))
+        return loadedGuest(name, arguments, debugger, output, isAtWork);
     auto const row = std::ranges::find(Programs, name, &ProgramRow::name);
     if (row == Programs.end())
         return std::unexpected { LaunchError { .message = std::format("there is no program `{}`", name) } };
     auto loaded = Loaded { .usedKeys = { "program" } };
     if (row->kind == ProgramKind::Module)
-        loaded.debuggee = std::make_unique<ModuleProgram>(*row, debugger, output);
+        loaded.debuggee = std::make_unique<ModuleProgram>(
+            row->name,
+            valueOf(text::compileText(row->text, text::TextLimits {}), "the text is no module"),
+            debugger,
+            output,
+            isAtWork);
     else
         loaded.debuggee = std::make_unique<ComponentProgram>(*row, debugger, output);
     return loaded;

@@ -80,6 +80,9 @@ class Editor
     /// Launches @p program and lets it run.
     void run(std::string_view program, json::Object arguments = {});
 
+    /// Lets the guest `works.wat` finish its work.
+    void finishWork() noexcept { _launcher.isAtWork = false; }
+
     /// The client sends no more, and reads on.
     void hangUp() { stream.finish(); }
 
@@ -110,6 +113,12 @@ class Editor
     int64_t _sent = 0;
     std::vector<isoline::testing::JoiningThread> _threads {};
 };
+
+/// The arguments of a request about the thread 1.
+[[nodiscard]] json::Object threadOne();
+
+/// Whether @p message is a response that says yes.
+[[nodiscard]] bool isSuccess(json::Value const& message);
 
 /// The text of the member at the end of @p path in @p value; "?" where there is none.
 [[nodiscard]] std::string textAt(json::Value const& value, std::vector<std::string_view> const& path);

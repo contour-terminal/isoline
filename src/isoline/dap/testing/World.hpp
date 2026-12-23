@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -32,22 +33,34 @@ class ScriptedHandlers final: public detail::IRequestHandlers
     std::vector<json::Object> atLoad {};                                 ///< What programLoaded() gives.
     std::vector<std::string> served {};                                  ///< The commands answer() was given.
     std::size_t resumes = 0;                                             ///< How often resumed() was called.
-    detail::PauseAsked lastAsked = detail::PauseAsked::No;               ///< What decide() was told last.
+    std::size_t continues = 0;                                           ///< How often continued() was.
+    std::size_t decisions = 0;                                           ///< How often decide() was.
     ClientFeatures client {};                                            ///< What clientIs() was told.
 
     void clientIs(ClientFeatures const& features) override { client = features; }
-    [[nodiscard]] std::vector<json::Object> programLoaded() override { return atLoad; }
+    [[nodiscard]] std::vector<json::Object> programLoaded(
+        std::vector<symbols::PathPrefix> const& /*sourceMap*/) override
+    {
+        return atLoad;
+    }
     [[nodiscard]] detail::Answer answer(Command command, detail::Request const& /*request*/) override
     {
         served.emplace_back(rowOf(command).name);
         return reply;
     }
     [[nodiscard]] std::vector<ThreadEntry> threads() override { return threadList; }
-    [[nodiscard]] detail::StopVerdict decide(debug::StopReason /*reason*/, detail::PauseAsked asked) override
+    [[nodiscard]] detail::StopVerdict decide(debug::StopReason /*reason*/) override
     {
-        lastAsked = asked;
+        ++decisions;
         return verdict;
     }
+    [[nodiscard]] detail::ShownStop shownPause() override
+    {
+        auto const running = std::ranges::find(threadList, ThreadState::Runs, &ThreadEntry::state);
+        return { .kind = StopKind::Pause,
+                 .threadId = running != threadList.end() ? running->id : threadList.front().id };
+    }
+    void continued() override { ++continues; }
     void resumed() override { ++resumes; }
 };
 

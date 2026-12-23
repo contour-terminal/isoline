@@ -405,6 +405,7 @@ TEST_CASE("dap.SessionLogic: a stop is shown with what is known of it, and conti
     world.serveAll();
     CHECK(bodyOf(world) == R"({"allThreadsContinued":true})");
     CHECK(handlers.resumes == 1);
+    CHECK(handlers.continues == 1);
     CHECK(world.leave());
     CHECK(world.guest() == GuestAt::Code);
     for (auto const command: { "continue", "stackTrace", "variables", "next" })
@@ -421,11 +422,26 @@ TEST_CASE("dap.SessionLogic: a step is answered and goes on as the handlers say,
     CHECK(world.logic().isStopShown());
     CHECK(!world.leave());
 
-    handlers.reply = { .body = json::Value {}, .resume = Resume { .kind = ResumeKind::StepOver } };
+    handlers.reply = { .body = json::Value {}, .next = Resume { .kind = ResumeKind::StepOver } };
     CHECK(ask(world, "next") == Summary { "response:next" });
     CHECK(!world.logic().isStopShown());
     CHECK(handlers.resumes == 1);
+    CHECK(handlers.continues == 0);
     CHECK(world.gate().state() == detail::GateState::Released);
+}
+
+TEST_CASE("dap.SessionLogic: a step that runs nothing shows its stop behind its answer", "[dap]")
+{
+    auto handlers = ScriptedHandlers {};
+    auto world = stopped(handlers);
+    handlers.reply = { .body = json::Value {},
+                       .next = detail::ShownStop { .kind = StopKind::Step, .threadId = 1 } };
+    CHECK(ask(world, "stepIn") == Summary { "response:stepIn", "event:stopped:step" });
+    CHECK(world.logic().isStopShown());
+    // What the client was given at the stop before is stale all the same.
+    CHECK(handlers.resumes == 1);
+    CHECK(world.guest() == GuestAt::Parked);
+    CHECK(!world.leave());
 }
 
 TEST_CASE("dap.SessionLogic: a stop the handlers do not show is no stop to the client", "[dap]")
@@ -536,7 +552,7 @@ TEST_CASE("dap.SessionLogic: a pause made while a step runs is not lost to the s
     handlers.verdict = Resume { .kind = ResumeKind::StepOver };
     world.stop(StopReason::Step);
     world.serveAll();
-    CHECK(handlers.lastAsked == detail::PauseAsked::ByPerson);
+    CHECK(handlers.decisions == 0);
     CHECK(world.takeSummary() == Summary { "event:stopped:pause" });
 }
 
@@ -550,7 +566,7 @@ TEST_CASE("dap.SessionLogic: a breakpoint set while a step runs does not end the
     CHECK(ask(world, "setBreakpoints").empty());
     world.stop(StopReason::Step);
     world.serveAll();
-    CHECK(handlers.lastAsked == detail::PauseAsked::No);
+    CHECK(handlers.decisions == 1);
     CHECK(world.takeSummary() == Summary { "response:setBreakpoints" });
     CHECK(world.releasedBy() == ResumeKind::StepOver);
     CHECK(world.leave());

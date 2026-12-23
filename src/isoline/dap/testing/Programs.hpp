@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <expected>
@@ -43,7 +44,10 @@ class Wakeup
     State _state = State::Quiet;
 };
 
-/// Loads the guests of Programs.cpp: the launch's `program` is one's name.
+/// Loads the guests of Programs.cpp: the launch's `program` is one's name. One that ends in `.wasm` is of
+/// tests/debug-guests/, with its source, and the launch may have more keys for it: `functions`, a list of
+/// names, and `lines`, a list of lines of the file `source`, stop it at the first place of each; `sourceMap`
+/// is pairs of directories.
 class ProgramLauncher final: public ILauncher
 {
   public:
@@ -53,6 +57,9 @@ class ProgramLauncher final: public ILauncher
 
     /// Called on the guest's thread as it begins to load, where set.
     std::function<void()> whileLoading {};
+
+    /// Whether the guest `works.wat` still works.
+    std::atomic<bool> isAtWork { true };
 };
 
 } // namespace isoline::dap::testing

@@ -6,12 +6,14 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
 #include <isoline/dap/Debuggee.hpp>
 #include <isoline/dap/Limits.hpp>
 #include <isoline/dap/detail/EngineHandlers.hpp>
+#include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/json/Value.hpp>
 #include <isoline/json/Writer.hpp>
@@ -87,7 +89,7 @@ TEST_CASE("dap.EngineHandlers: a module without debug code is named, since nothi
     auto program = IdleProgram { *module };
     auto access = IdleAccess { program };
     auto handlers = detail::EngineHandlers { access, Limits {} };
-    auto const events = handlers.programLoaded();
+    auto const events = handlers.programLoaded({});
     // Without a thread there is still one to show.
     REQUIRE(handlers.threads().size() == 1);
     CHECK(handlers.threads().front().state == ThreadState::Ready);
@@ -95,4 +97,21 @@ TEST_CASE("dap.EngineHandlers: a module without debug code is named, since nothi
     CHECK(isoline::json::write(events.front())
           == R"({"type":"event","event":"output","body":{"category":"console",)"
              R"("output":"a.wasm: made without debug code, so nothing in it stops\n"}})");
+}
+
+TEST_CASE("dap.EngineHandlers: a step that the person has continued from stops nothing", "[dap]")
+{
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {} };
+    constexpr auto Empty = std::to_array<unsigned char>({ 0, 'a', 's', 'm', 1, 0, 0, 0 });
+    auto const module = engine.load(std::as_bytes(std::span { Empty }));
+    REQUIRE(module.has_value());
+    auto program = IdleProgram { *module };
+    auto access = IdleAccess { program };
+    auto handlers = detail::EngineHandlers { access, Limits {} };
+    // A guest that waited for the host in the middle of a step was continued, and the engine keeps the step.
+    handlers.continued();
+    auto const verdict = handlers.decide(isoline::debug::StopReason::Step);
+    auto const* const resume = std::get_if<isoline::debug::Resume>(&verdict);
+    REQUIRE(resume != nullptr);
+    CHECK(resume->kind == isoline::debug::ResumeKind::Continue);
 }

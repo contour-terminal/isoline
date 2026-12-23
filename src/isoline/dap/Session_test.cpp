@@ -33,16 +33,13 @@
 
 using namespace isoline::dap;
 using isoline::dap::testing::Editor;
+using isoline::dap::testing::isSuccess;
 using isoline::dap::testing::textAt;
+using isoline::dap::testing::threadOne;
 namespace json = isoline::json;
 
 namespace
 {
-
-json::Object threadOne()
-{
-    return { { "threadId", 1 } };
-}
 
 /// The frames of the paused guest, each as its name.
 std::vector<std::string> frameNames(Editor& editor)
@@ -60,12 +57,6 @@ std::vector<std::string> frameNames(Editor& editor)
 std::string stopReason(Editor& editor)
 {
     return textAt(editor.event("stopped"), { "reason" });
-}
-
-/// Whether @p message is a response that says yes.
-bool isSuccess(json::Value const& message)
-{
-    return message["success"].isTrue();
 }
 
 /// Pauses the running program of @p editor until its newest frame is @p frame: it may be on its way there
@@ -543,6 +534,7 @@ TEST_CASE("dap.Session: a pause that cannot come is explained, and the program c
 {
     auto editor = Editor {};
     editor.run("waits.wat");
+    editor.awaitOutput("console", "without its source");
     // A pause may stop it before the wait: then the next is tried, until one finds it there.
     CHECK(isSuccess(editor.ask("pause", threadOne())));
     while (!editor.hasEvent("output"))

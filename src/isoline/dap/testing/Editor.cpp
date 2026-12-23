@@ -171,4 +171,14 @@ std::string textAt(json::Value const& value, std::vector<std::string_view> const
     return std::string { at->asString().value_or("?") };
 }
 
+json::Object threadOne()
+{
+    return { { "threadId", 1 } };
+}
+
+bool isSuccess(json::Value const& message)
+{
+    return message["success"].isTrue();
+}
+
 } // namespace isoline::dap::testing

@@ -128,7 +128,7 @@ void SessionLogic::take(ProgramLoaded& event)
         return;
     }
     _program = event.result->name;
-    for (auto& message: _handlers->programLoaded())
+    for (auto& message: _handlers->programLoaded(event.result->sourceMap))
         send(std::move(message));
     if (auto const* const keys = _launch->arguments.asObject(); keys != nullptr)
         for (auto const& key: *keys)
@@ -266,8 +266,16 @@ SessionLogic::Outcome SessionLogic::serveByHandlers(Command command, Request con
     if (!answer.body.has_value())
         return std::unexpected { std::move(answer.body).error() };
     send(success(request, *std::move(answer.body)));
-    if (answer.resume.has_value())
-        goOn(*std::move(answer.resume));
+    if (!answer.next.has_value())
+        return {};
+    if (auto const* const stop = std::get_if<ShownStop>(&*answer.next); stop != nullptr)
+    {
+        // The guest stays where it is, but what the client knows of it is of the stop before.
+        _handlers->resumed();
+        show(Shown::Stop, *stop);
+        return {};
+    }
+    goOn(std::get<debug::Resume>(*std::move(answer.next)));
     return {};
 }
 
@@ -366,6 +374,7 @@ SessionLogic::Outcome SessionLogic::stackTrace(Request const& request)
 SessionLogic::Outcome SessionLogic::resume(Request const& request)
 {
     send(success(request, json::Object { { "allThreadsContinued", true } }));
+    _handlers->continued();
     goOn({ .kind = debug::ResumeKind::Continue });
     return {};
 }
@@ -426,12 +435,15 @@ void SessionLogic::serveWaiting()
 
 void SessionLogic::decideStop(debug::StopReason reason)
 {
-    auto how = debug::Resume { .kind = debug::ResumeKind::Proceed };
     // A stop for a pause is shown if somebody waits for one. Else the request behind it is stale: it stood
     // for a breakpoint change, or for a pause that was shown between two turns.
-    if (reason != debug::StopReason::Pause)
+    auto how = debug::Resume { .kind = debug::ResumeKind::Proceed };
+    // The end of a step is the pause itself where one is waited for.
+    auto const isPause =
+        reason == debug::StopReason::Pause || (reason == debug::StopReason::Step && isPauseWanted());
+    if (!isPause)
     {
-        auto verdict = _handlers->decide(reason, _pause);
+        auto verdict = _handlers->decide(reason);
         if (auto const* const stop = std::get_if<ShownStop>(&verdict); stop != nullptr)
         {
             show(Shown::Stop, *stop);
@@ -439,15 +451,10 @@ void SessionLogic::decideStop(debug::StopReason reason)
         }
         how = std::get<debug::Resume>(std::move(verdict));
     }
-    if (!isPauseWanted())
-    {
+    if (isPauseWanted())
+        show(Shown::Stop, _handlers->shownPause());
+    else
         _actions.emplace_back(ReleaseGuest { std::move(how) });
-        return;
-    }
-    auto const running = std::ranges::find(_threads, ThreadState::Runs, &ThreadEntry::state);
-    show(Shown::Stop,
-         { .kind = StopKind::Pause,
-           .threadId = running != _threads.end() ? running->id : _threads.front().id });
 }
 
 void SessionLogic::decideTurn()

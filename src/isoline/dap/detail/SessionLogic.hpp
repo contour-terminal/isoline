@@ -97,13 +97,6 @@ using Action = std::variant<Send,
 // ---------------------------------------------------------------------------------------------------------------
 // What the logic leaves to what knows symbols, breakpoints and the engine.
 
-/// The answer to a request.
-struct Answer
-{
-    std::expected<json::Value, RequestError> body; ///< The response's body, null for none; or why it failed.
-    std::optional<debug::Resume> resume {};        ///< For a step: how the guest goes on after the answer.
-};
-
 /// A stop to show.
 struct ShownStop
 {
@@ -118,11 +111,21 @@ struct ShownStop
 /// not over.
 using StopVerdict = std::variant<ShownStop, debug::Resume>;
 
+/// The answer to a request.
+struct Answer
+{
+    std::expected<json::Value, RequestError> body; ///< The response's body, null for none; or why it failed.
+
+    /// For a step, what follows the answer: how the guest goes on, or the next stop, where the step was over
+    /// without a run of the guest.
+    std::optional<StopVerdict> next {};
+};
+
 /// Whether a person waits for the guest to stop.
 enum class PauseAsked : uint8_t
 {
     No, ///< Nobody does. The debugger may have been asked all the same, by the session, to park the guest.
-    ByPerson, ///< A `pause` came: the stop is shown, whatever the handlers say.
+    ByPerson, ///< A `pause` came: the next stop is shown, whatever the handlers say.
 };
 
 /// What answers the requests the logic does not answer itself. Every function is called on the session's
@@ -136,8 +139,10 @@ class IRequestHandlers
     virtual void clientIs(ClientFeatures const& features) = 0;
 
     /// The program was loaded: opens its symbols.
+    /// @param sourceMap Directories the client has under another name than the debug information.
     /// @return The events to send before `initialized`: its modules, and what is missing.
-    [[nodiscard]] virtual std::vector<json::Object> programLoaded() = 0;
+    [[nodiscard]] virtual std::vector<json::Object> programLoaded(
+        std::vector<symbols::PathPrefix> const& sourceMap) = 0;
 
     /// Answers a request, whose phase, arguments and need of the guest hold: where CommandRow::need is
     /// Parked, the debugger is free, and where it is Stopped, there is a paused guest.
@@ -146,12 +151,18 @@ class IRequestHandlers
     /// The threads there are, while the guest's thread is parked. Never none.
     [[nodiscard]] virtual std::vector<ThreadEntry> threads() = 0;
 
-    /// Decides a stop of the guest for another reason than a pause.
+    /// Decides a stop of the guest for another reason than a pause. That the session may have parked the
+    /// guest for itself meanwhile does not matter: a step goes on, and ends where it should.
     /// @param reason Why it stopped.
-    /// @param asked Whether a person asked for a pause meanwhile, which ends a step. A park the session asked
-    /// for
-    ///              itself must not: the step goes on, and ends where it should.
-    [[nodiscard]] virtual StopVerdict decide(debug::StopReason reason, PauseAsked asked) = 0;
+    [[nodiscard]] virtual StopVerdict decide(debug::StopReason reason) = 0;
+
+    /// A person asked for a pause, and the guest is at a stop that is shown for no other reason. A step in
+    /// progress ends there.
+    [[nodiscard]] virtual ShownStop shownPause() = 0;
+
+    /// The person lets the guest go on without a step: one in progress is to stop it no more. It may be,
+    /// where what is shown is a guest that waits for the host.
+    virtual void continued() = 0;
 
     /// The stop that was shown is over: references into it are stale.
     virtual void resumed() = 0;

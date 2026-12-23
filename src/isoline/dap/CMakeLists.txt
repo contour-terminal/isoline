@@ -47,7 +47,12 @@ if(ISOLINE_TESTING)
     # Every *_test.cpp in this directory is one translation unit of the server's test binary.
     file(GLOB isolineDapTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     add_executable(isoline_dap_test ${isolineDapTestSources} testing/Editor.cpp testing/MemoryStream.cpp
-                   testing/Programs.cpp testing/World.cpp)
+                   testing/Programs.cpp testing/World.cpp
+                   # The debug guests, and the walks through them.
+                   "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp"
+                   "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/SourceText.cpp"
+                   "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/TestModule.cpp"
+                   "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/Walks.cpp")
     # core::testing_dialogs sends a Windows CRT assert or abort to stderr instead of a modal dialog, which
     # would hold the run until its timeout. The guests of testing/Programs.cpp are core modules and components in the
     # text formats, and a program of the wasi-sdk with the WASI host over in-memory services.
