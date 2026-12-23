@@ -151,7 +151,7 @@ std::unique_ptr<int> emptyGlobalUniquePointer;
 std::shared_ptr<int> globalSharedPointer = std::make_shared<int>(31);
 // shows: emptyGlobalSharedPointer = null
 std::shared_ptr<int> emptyGlobalSharedPointer;
-// shows: globalWeakPointer = 31
+// shows: globalWeakPointer = may have expired { * = 31 }
 std::weak_ptr<int> globalWeakPointer { globalSharedPointer };
 // shows: emptyGlobalWeakPointer = null
 std::weak_ptr<int> emptyGlobalWeakPointer;
@@ -333,7 +333,7 @@ int locals()
     std::shared_ptr<int> localSharedPointer = std::make_shared<int>(32);
     // shows: emptyLocalSharedPointer = null
     std::shared_ptr<int> emptyLocalSharedPointer;
-    // shows: localWeakPointer = 32
+    // shows: localWeakPointer = may have expired { * = 32 }
     std::weak_ptr<int> localWeakPointer { localSharedPointer };
     // shows: emptyLocalWeakPointer = null
     std::weak_ptr<int> emptyLocalWeakPointer;
