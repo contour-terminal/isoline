@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <vector>
@@ -34,6 +36,18 @@ class IStopObserver
                          runtime::IDebuggedInvocation const& invocation,
                          uint32_t depth) = 0;
 };
+
+/// What whoever is told of a stop does before it reads the guest.
+enum class AtStop : uint8_t
+{
+    Read,    ///< Nothing.
+    Collect, ///< It collects the guest's garbage, which moves its objects, where the store holds any.
+};
+
+/// Collects @p store's garbage where it holds an object or an exception, as AtStop::Collect says: elsewhere a
+/// collection would only visit the frames, in time that grows with their number.
+/// @param store The store, in which no collection is paused.
+void collectAtStop(runtime::Store& store);
 
 /// What of a state a trace reads.
 enum class StateParts : uint8_t
@@ -100,6 +114,31 @@ class StackSweep
         return place >= _next && place < _next + SweptFramesRead;
     }
 
+    /// Calls @p visit with every frame that reads() names, the newest first, in time that does not grow with
+    /// the stack.
+    /// @param count How many frames the stack has, as advance() was told.
+    /// @param visit Called with each frame, counted from the newest.
+    template <typename Visit>
+    constexpr void forEach(std::size_t count, Visit const& visit) const
+    {
+        auto const visitRange = [&](std::size_t first, std::size_t last) {
+            for (auto const frame: std::views::iota(first, last))
+                visit(frame);
+        };
+        if (count <= WholeStackFrames)
+        {
+            visitRange(0, count);
+            return;
+        }
+        visitRange(0, NewestFramesRead);
+        // The swept frames, from the last of them to the first, as they are counted from the oldest.
+        auto const between = count - NewestFramesRead - OldestFramesRead;
+        auto const newestEnd = NewestFramesRead + between;
+        visitRange(newestEnd - std::min(_next + SweptFramesRead, between),
+                   newestEnd - std::min(_next, between));
+        visitRange(count - OldestFramesRead, count);
+    }
+
   private:
     std::size_t _next = 0; ///< The first of the swept frames, counted from the oldest one between.
 };
@@ -125,9 +164,10 @@ struct TraceFocus
 /// them as the CPU made them, while both interpreters compute with numerics' kernels. A reference goes in by
 /// its kind and its heap, and by what it refers to: an i31's payload, a function's or a host object's
 /// address, an exception's tag, an object's TypeId and an array's length. Never by its place in the
-/// heap or among the exceptions, which are the collector's to choose. Of the object itself, so that a wrong
-/// one of the same type shows, go in a struct's fields, or an array's first and last eight elements: numbers
-/// and vectors by their bits, references by their kind alone.
+/// heap or among the exceptions, which are the collector's to choose.
+/// Of what it refers to, so that a wrong one of the same type shows, go in a struct's fields, an array's
+/// first and last eight elements, or the first eight values an exception carries: numbers and vectors by
+/// their bits, references by their kind alone.
 class StateTrace final: public IStopObserver
 {
   public:

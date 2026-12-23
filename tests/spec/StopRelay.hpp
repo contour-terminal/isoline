@@ -25,11 +25,15 @@ class StopRelay final: public reference::IInstructionObserver, public runtime::I
   public:
     /// @param stops What it tells.
     /// @param store The guest's store, which may be constructed after this: it is first used at a stop.
-    StopRelay(IStopObserver& stops, runtime::Store& store) noexcept: _stops { stops }, _store { store } {}
+    /// @param atStop What it does before it tells of a stop.
+    StopRelay(IStopObserver& stops, runtime::Store& store, AtStop atStop = AtStop::Read) noexcept:
+        _stops { stops }, _store { store }, _atStop { atStop }
+    {
+    }
 
     void before(runtime::IDebuggedInvocation& invocation, uint32_t depth) override
     {
-        _stops.stopped(_store, invocation, depth);
+        tell(invocation, depth);
     }
 
     [[nodiscard]] runtime::InstanceDebugState const* stateOf(runtime::ModuleInstance const& instance,
@@ -54,7 +58,7 @@ class StopRelay final: public reference::IInstructionObserver, public runtime::I
     [[nodiscard]] runtime::DebugVerdict onStop(runtime::IDebuggedInvocation& invocation,
                                                uint32_t depth) noexcept override
     {
-        _stops.stopped(_store, invocation, depth);
+        tell(invocation, depth);
         return runtime::DebugVerdict::Continue;
     }
 
@@ -63,8 +67,16 @@ class StopRelay final: public reference::IInstructionObserver, public runtime::I
     }
 
   private:
+    void tell(runtime::IDebuggedInvocation& invocation, uint32_t depth)
+    {
+        if (_atStop == AtStop::Collect)
+            collectAtStop(_store);
+        _stops.stopped(_store, invocation, depth);
+    }
+
     IStopObserver& _stops;
     runtime::Store& _store;
+    AtStop _atStop;
     std::atomic<uint32_t> _attention = 1;            ///< Every stop asks.
     std::deque<std::vector<uint64_t>> _breakpoints;  ///< One per instance; none is set.
     std::deque<runtime::InstanceDebugState> _states; ///< One per instance, where its stops read it.

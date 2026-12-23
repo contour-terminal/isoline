@@ -25,6 +25,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/garbagecollection/StorageTypes.hpp>
 #include <isoline/runtime/DebugHook.hpp>
@@ -69,8 +70,10 @@ namespace
         auto const type = store.objectTypeAt(reference.address);
         if (!type)
             return { .referent = Referent::Dangling };
-        auto const isArray = std::holds_alternative<binary::ArrayType>(store.subType(*type).composite);
-        if (isArray != (reference.kind == RefKind::Array))
+        auto const& composite = store.subType(*type).composite;
+        auto const isArray = std::holds_alternative<binary::ArrayType>(composite);
+        if (reference.kind == RefKind::Array ? !isArray
+                                             : !std::holds_alternative<binary::StructType>(composite))
             return { .referent = Referent::Dangling, .first = *type };
         // A word inside an object can pass for a header, whose object then need not lie in the heap.
         auto const* const object = store.objectAt(reference.address);
@@ -85,14 +88,23 @@ namespace
         return { .referent = Referent::Object, .first = *type, .length = length };
     }
 
-    /// How many of an array's first elements, and how many of its last, are read.
+    /// How many of an array's first elements, and how many of its last, are read, and how many of the values
+    /// an exception carries.
     constexpr auto ElementsRead = uint32_t { 8 };
 
-    /// Calls @p visit with what the object of @p reference holds, of @p summary: a struct's fields, or an
-    /// array's first and last ElementsRead elements, a packed one as an i32.
+    /// Calls @p visit with what @p reference refers to holds, of @p summary: a struct's fields, an array's
+    /// first and last ElementsRead elements, a packed one as an i32, or the first ElementsRead values an
+    /// exception carries.
     template <typename Visit>
     void forEachHeld(Store& store, Ref const& reference, ReferenceSummary const& summary, Visit const& visit)
     {
+        if (summary.referent == Referent::Tag)
+        {
+            for (auto const& value:
+                 store.exception(reference.address).payload | std::views::take(ElementsRead))
+                visit(value);
+            return;
+        }
         if (summary.referent != Referent::Object)
             return;
         auto const& type = store.subType(summary.first).composite;
@@ -327,6 +339,13 @@ namespace
     }
 } // namespace
 
+void collectAtStop(Store& store)
+{
+    // An interrupt may pause it, and the engine completes it as the guest goes on; nothing interrupts these.
+    if (store.heap().usedBytes() != 0 || store.liveExceptions() != 0)
+        Require(store.collect(garbagecollection::CollectionCause::HostRequest).has_value());
+}
+
 StateTrace::StateTrace(TraceOptions const& options, TraceFocus const& focus):
     _options { options }, _focus { focus }
 {
@@ -377,14 +396,22 @@ template <typename Visit>
 void StateTrace::forEachFrameRead(Visit const& visit) const
 {
     auto const count = frameCount();
-    auto place = std::size_t { 0 };
-    for (auto const& running: _running | std::views::reverse)
-        for (auto const frame: std::views::iota(uint32_t { 0 }, running.invocation->frameCount()))
+    // The newest invocation whose frames reach to a place, which only grows.
+    auto running = _running.rbegin();
+    auto above = std::size_t { 0 };
+    auto const visitPlace = [&](std::size_t place) {
+        while (place >= above + running->invocation->frameCount())
         {
-            if (_options.stack == StackReading::Whole || _sweep.reads(place, count))
-                visit(place, FrameOf { .invocation = running.invocation, .frame = frame });
-            ++place;
+            above += running->invocation->frameCount();
+            ++running;
         }
+        visit(place,
+              FrameOf { .invocation = running->invocation, .frame = static_cast<uint32_t>(place - above) });
+    };
+    if (_options.stack == StackReading::Whole)
+        std::ranges::for_each(std::views::iota(std::size_t { 0 }, count), visitPlace);
+    else
+        _sweep.forEach(count, visitPlace);
 }
 
 uint64_t StateTrace::digestOf(Store& store, uint32_t depth)
