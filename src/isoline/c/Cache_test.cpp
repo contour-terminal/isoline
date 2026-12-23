@@ -29,6 +29,7 @@
 #include <isoline/c/detail/Cache.hpp>
 #include <isoline/c/detail/Engine.hpp>
 #include <isoline/c/isoline.h>
+#include <isoline/testing/JoiningThread.hpp>
 
 #ifdef __APPLE__
     #include <mach/mach.h>
@@ -516,7 +517,7 @@ TEST_CASE("CacheThreads.eightThreadsShareOneCache", "[c-api][cache][threading]")
     constexpr auto Rounds = 8;
     auto answered = std::atomic<int> { 0 };
     {
-        auto threads = std::vector<std::jthread> {};
+        auto threads = std::vector<isoline::testing::JoiningThread> {};
         for ([[maybe_unused]] auto const thread: std::views::iota(0, Threads))
             threads.emplace_back([&] {
                 for ([[maybe_unused]] auto const round: std::views::iota(0, Rounds))
