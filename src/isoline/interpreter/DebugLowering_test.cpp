@@ -108,7 +108,9 @@ struct Stop
 /// The body indices of the instructions of @p function that have a stop.
 [[nodiscard]] std::vector<uint32_t> stoppedInstructionsOf(LoweredFunction const& function)
 {
-    return stopsOf(function) | std::views::transform(&Stop::instruction) | std::ranges::to<std::vector>();
+    // The call form, not views::transform | ranges::to: Clang rejects that pipe over libstdc++ 14's adaptor
+    // closure.
+    return std::ranges::to<std::vector>(stopsOf(function) | std::views::transform(&Stop::instruction));
 }
 
 /// The ordinals @p module's debugStops() has a bit for.
