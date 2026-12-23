@@ -23,8 +23,9 @@ with libFuzzer. Every preset builds into `out/<preset>/`.
 
 A top-level build installs as the CMake package `isoline` (`-DISOLINE_INSTALL=OFF` turns that off), with
 the components `core` (`isoline::core`), `text` (`isoline::text`, the text format), `cache` (`isoline::cache`,
-the engine-free ahead-of-time cache), `dwarf` (`isoline::dwarf`, a reader of debug information, on core-cpp alone)
-and `json` (`isoline::json`, JSON values, on core-cpp alone). The component model
+the engine-free ahead-of-time cache), `dwarf` (`isoline::dwarf`, a reader of debug information, on core-cpp alone),
+`json` (`isoline::json`, JSON values, on core-cpp alone) and `symbols` (`isoline::symbols`, the source behind a
+module's code, for a debugger; on `core`, `dwarf` and `json`). The component model
 (`isoline::component`, `isoline::component_text`) is not installed yet: an embedder of components builds
 Isoline as a subproject (`add_subdirectory`) for now. Its one dependency,
 [core-cpp](https://github.com/contour-terminal/core-cpp), is not installed with it: install core-cpp

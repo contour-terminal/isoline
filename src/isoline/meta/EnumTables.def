@@ -208,6 +208,10 @@ ISOLINE_KEYED_TABLE(text::IndexImmediates, "the immediate kinds that take indice
 // isoline::json
 ISOLINE_ENUM_TABLE(json::ReadErrorTable, json::LastReadErrorCode, json::ReadErrorRow::code)
 
+// isoline::symbols
+ISOLINE_ENUM_TABLE(symbols::SymbolErrorTable, symbols::LastSymbolErrorCode, symbols::SymbolErrorRow::code)
+ISOLINE_ENUM_TABLE(symbols::WalkEndTable, symbols::LastWalkEnd, symbols::WalkEndRow::end)
+
 // isoline::api: the errors the C API reports. Each Last sizes c::detail::EnumErrorRows<Enum>::Rows, a class
 // template member discovery does not reach; c/detail/ErrorRows.hpp checks those rows (rowsAreComplete()).
 ISOLINE_ENUM_TABLE(api::CompileLimitTable, api::LastCompileLimit, api::CompileLimitRow::kind)
