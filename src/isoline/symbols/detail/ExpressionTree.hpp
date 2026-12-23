@@ -68,6 +68,10 @@ struct StringNode
 };
 
 /// A prefix operator and its operand.
+///
+/// An Operator::Not is refused where it would be a number for certain (OperatorOperands::Numbers). As an
+/// operand of a comparison it is in the tree, and the evaluator must refuse it unless its own operand is a
+/// bool: of an integer it is `x == 0` in C and `~x` in Rust.
 struct UnaryNode
 {
     Operator op;       ///< One of OperatorForm::Prefix.
