@@ -62,21 +62,24 @@ namespace
     {
         return std::visit(
             []<typename T>(T const& held) -> std::optional<WasmBits> {
-                auto bits = WasmBits {};
                 if constexpr (std::same_as<T, api::Ref>)
                     return std::nullopt;
-                else if constexpr (std::same_as<T, api::V128>)
-                {
-                    bits.size = dwarf::WasmValueSize;
-                    put(held.lanes[0], std::span { bits.bytes }.first<8>());
-                    put(held.lanes[1], std::span { bits.bytes }.last<8>());
-                }
                 else
                 {
-                    bits.size = sizeof(held.bits);
-                    put(held.bits, std::span { bits.bytes }.first<sizeof(held.bits)>());
+                    auto bits = WasmBits {};
+                    if constexpr (std::same_as<T, api::V128>)
+                    {
+                        bits.size = dwarf::WasmValueSize;
+                        put(held.lanes[0], std::span { bits.bytes }.first<8>());
+                        put(held.lanes[1], std::span { bits.bytes }.last<8>());
+                    }
+                    else
+                    {
+                        bits.size = sizeof(held.bits);
+                        put(held.bits, std::span { bits.bytes }.first<sizeof(held.bits)>());
+                    }
+                    return bits;
                 }
-                return bits;
             },
             value);
     }
