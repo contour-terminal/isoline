@@ -619,7 +619,7 @@ ExpressionTokens::Result ExpressionTokens::readCharacter()
     }
     ++_position;
     auto result = tokenFrom(TokenKind::Literal, begin);
-    result.value = IntegerNode { .bits = value, .sign = IntegerSign::Signed };
+    result.value = IntegerNode { .bits = value, .form = IntegerForm::Character };
     return result;
 }
 

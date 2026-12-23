@@ -8,9 +8,12 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+
+#include <isoline/symbols/SymbolSource.hpp>
 
 namespace isoline::symbols
 {
@@ -78,10 +81,23 @@ enum class ExpressionErrorCode : uint8_t
     MixedSigns,
     /// A pointer compared with a negative number.
     NegativeAddress,
+    /// A float compared with a number that is not one, to which it is the nearest: Rust calls them equal.
+    RoundedReal,
+    UnknownName,
+    UnknownMember,
+    UnknownElement,
+    /// A `*` before what leads nowhere.
+    NoPointer,
+    /// A structure, or a value that cannot be read, where a number is needed.
+    NoNumber,
+    /// A string compared with what is none.
+    NoString,
+    /// Two strings that are alike as far as the longer one was read.
+    StringTooLong,
 };
 
 /// The last ExpressionErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastExpressionErrorCode = ExpressionErrorCode::NegativeAddress;
+inline constexpr auto LastExpressionErrorCode = ExpressionErrorCode::StringTooLong;
 
 /// One row of ExpressionErrorTable: an error and what to tell a person about it.
 struct ExpressionErrorRow
@@ -133,6 +149,15 @@ inline constexpr auto ExpressionErrorTable = std::to_array<ExpressionErrorRow>({
     { .code = ExpressionErrorCode::MixedSigns,
       .message = "a negative number and an unsigned one cannot be divided" },
     { .code = ExpressionErrorCode::NegativeAddress, .message = "an address is never negative" },
+    { .code = ExpressionErrorCode::RoundedReal,
+      .message = "C and Rust read this number differently beside a float" },
+    { .code = ExpressionErrorCode::UnknownName, .message = "no such name was found" },
+    { .code = ExpressionErrorCode::UnknownMember, .message = "no such member was found" },
+    { .code = ExpressionErrorCode::UnknownElement, .message = "no such element was found" },
+    { .code = ExpressionErrorCode::NoPointer, .message = "`*` follows pointers only" },
+    { .code = ExpressionErrorCode::NoNumber, .message = "this is no number" },
+    { .code = ExpressionErrorCode::NoString, .message = "this cannot be compared with a string" },
+    { .code = ExpressionErrorCode::StringTooLong, .message = "the string is too long to compare" },
 });
 
 // As many rows as enumerators, whose codes only rise: each row is at its enumerator's index.
@@ -166,6 +191,45 @@ struct ExpressionError
 ///         The column counts characters of Unicode, from 1.
 [[nodiscard]] std::string describe(ExpressionError const& error, std::string_view text);
 
+/// What an expression is at a stop. It is good as long as a Value is.
+class ExpressionResult
+{
+  public:
+    /// Makes one.
+    /// @param value value().
+    /// @param text text().
+    /// @param truth Whether it counts as true; nothing where it is no number.
+    /// @param doubt doubt().
+    ExpressionResult(std::optional<Value> value,
+                     std::string text,
+                     std::optional<bool> truth,
+                     std::string doubt);
+
+    /// The guest's value that the expression leads to, with its type and its children.
+    /// @return It; nothing for a number that was computed.
+    [[nodiscard]] std::optional<Value> const& value() const noexcept { return _value; }
+
+    /// The result for a person.
+    /// @return The value's text, or the number.
+    [[nodiscard]] std::string const& text() const noexcept { return _text; }
+
+    /// Why a name in the expression may mean another variable than the one that was used.
+    /// @return A sentence for a person, valid UTF-8; empty where there is no doubt.
+    [[nodiscard]] std::string const& doubt() const noexcept { return _doubt; }
+
+    /// Whether it holds as a condition: a number other than 0 does.
+    /// @return Whether it does; or why this is not known, for a person: there is a doubt(), or it is no
+    /// number.
+    ///         A breakpoint stops for that, as one that is missed is worse.
+    [[nodiscard]] std::expected<bool, std::string> holds() const;
+
+  private:
+    std::optional<Value> _value;
+    std::string _text;
+    std::optional<bool> _truth;
+    std::string _doubt;
+};
+
 /// An expression over the variables of a frame, as a person writes one for a breakpoint's condition or a
 /// watch: `a.b[3] > 5 && *p == 2`. It runs none of the guest's code and changes nothing.
 ///
@@ -189,6 +253,20 @@ class Expression
     /// @return The expression, whose text() is all before the closing brace: `text[text().size()]` is that
     ///         brace. Or the first thing wrong, with its place in @p text.
     [[nodiscard]] static std::expected<Expression, ExpressionError> parseBraced(std::string_view text);
+
+    /// Evaluates it where a frame stands.
+    ///
+    /// Integers have 64 bits, so a `uint32_t` does not wrap at 32 bits as in C: `~x` of one has 64 of them.
+    /// Numbers are compared by what they are, -1 is less than any unsigned one. `!x` is whether x is 0, also
+    /// where it is the whole expression: a watch on `!5` shows false, where Rust gives -6. `&&` and `||`
+    /// leave out their right side where the left one decides.
+    /// @param source The source of the frame's module.
+    /// @param frame The frame, as ISymbolSource::stack() gave it.
+    /// @param guest What to read it through, as for ISymbolSource::variables().
+    /// @return The result, or the first thing that has none, with its place in text().
+    [[nodiscard]] std::expected<ExpressionResult, ExpressionError> evaluate(ISymbolSource& source,
+                                                                            LogicalFrame const& frame,
+                                                                            IGuest& guest) const;
 
     /// The text it was read from.
     /// @return A view that is good as long as the expression or a copy of it lives.
