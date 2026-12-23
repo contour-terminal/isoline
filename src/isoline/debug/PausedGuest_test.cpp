@@ -39,7 +39,9 @@
 #include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/HostRoots.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -1297,6 +1299,34 @@ TEST_CASE("PausedGuest.aReadPastTheHandleLimitTakesNone")
                    // The client's own scope gave them back.
                    CHECK(guest.locals(0).has_value());
                });
+    CHECK(outcome == 1);
+}
+
+TEST_CASE("PausedGuest.aReadIsRefusedOnceEveryHandleSlotIsRetired")
+{
+    // No limit is reached, but no slot is left: each was retired before its generation wrapped.
+    auto debugged = DebuggedGuest { isoline::api::bestDispatch() };
+    auto const outcome = lookAt(
+        debugged,
+        R"((module (type $box (struct (field i32)))
+                   (func (export "main") (param i32) (result i32)
+                       (local $a (ref null $box)) (local.set $a (struct.new $box (i32.const 5)))
+                       nop (local.get 0))))",
+        1,
+        1,
+        [&](PausedGuest& guest) {
+            auto& roots = isoline::api::testing::runtimeOf(guest.store()).hostRoots();
+            auto const object =
+                Ref { .kind = RefKind::Struct, .heap = { .kind = AbstractHeapType::Struct }, .address = 8 };
+            auto retired =
+                runtime::HostRootTable { roots.tag(), runtime::MaxHostRoots, runtime::RetiredGeneration - 1 };
+            for ([[maybe_unused]] auto const slot: std::views::iota(0U, runtime::MaxHostRoots))
+                retired.release(retired.owned(object).value());
+            REQUIRE(roots.used() == 0);
+            roots = std::move(retired);
+            CHECK(errorOf(guest.locals(0)) == DebugError::HostRootLimit);
+            CHECK(roots.used() == 0);
+        });
     CHECK(outcome == 1);
 }
 

@@ -1073,6 +1073,22 @@ TEST_CASE("ReferenceInterpreter.anObserverChangesALocal")
     CHECK(guest.call(0, { i32(1), i32(2) }) == std::vector<Value> { i32(2), i32(70) });
 }
 
+TEST_CASE("ReferenceInterpreter.anObserverChangesACallersLocal")
+{
+    auto locals = std::vector<Value> {};
+    auto guest = WatchedGuest { R"((module (func $callee (param i32) nop)
+            (func (param i32 i32) (result i32 i32) (call $callee (i32.const 3)) (local.get 0) (local.get 1))))",
+                                [&](IDebuggedInvocation& invocation, uint32_t /*depth*/) {
+                                    if (invocation.frameCount() != 2 || !locals.empty())
+                                        return;
+                                    invocation.writeLocal(1, 1, i32(70));
+                                    invocation.readLocals(0, locals);
+                                } };
+    CHECK(guest.call(1, { i32(1), i32(2) }) == std::vector<Value> { i32(1), i32(70) });
+    // The callee's, which lies next to it, stays.
+    CHECK(locals == std::vector<Value> { i32(3) });
+}
+
 TEST_CASE("ReferenceInterpreter.anObserverSeesWhatIsThrown")
 {
     auto tags = std::vector<uint32_t> {};
