@@ -141,9 +141,12 @@ struct DebuggerOptions
 /// A debugger, attached to a store by api::StoreOptions::debugger for as long as the store lives, and free
 /// for another after it, which finds the breakpoints as they are.
 ///
-/// It is used on the thread that uses its store, or on another while no guest runs or while the guest's
-/// thread waits in IDebugHandler::onStop(), the client ordering the two; requestPause() on any thread at any
-/// time.
+/// It is used by one thread at a time, which the client sees to, as nothing here locks: the thread that uses
+/// its store, or any other while there is no store, or it is idle, or its thread waits in
+/// IDebugHandler::onStop(). A store is idle while no call into it runs, no module is being instantiated, and
+/// it is neither being made nor destroyed. That no guest code runs is not enough: instantiating a module and
+/// destroying the store write what setBreakpoint() writes. requestPause() alone may be called on any thread
+/// at any time, as long as the debugger lives.
 class Debugger
 {
   public:
@@ -164,8 +167,9 @@ class Debugger
     /// module is instantiated, it stops its start function too. Several may be set at one instruction. It
     /// holds until it is cleared, also in a later store, and keeps the module alive.
     ///
-    /// The guest must not run meanwhile, but may be paused: a client on another thread calls requestPause()
-    /// first, and sets it once its handler is called.
+    /// On another thread than the store's, the store must be idle or its thread wait in the handler, as the
+    /// class says: a client sets what it has before it lets the store's thread instantiate, and after that
+    /// calls requestPause() first, and sets it once its handler is called.
     ///
     /// Conditions, hit counts and log messages are the client's: its handler tests them, and returns
     /// ResumeKind::Proceed where the guest is not to stop, which keeps a step in progress.
@@ -183,14 +187,21 @@ class Debugger
     [[nodiscard]] std::expected<void, BreakpointError> clearBreakpoint(BreakpointId breakpoint) noexcept;
 
     /// Asks the guest to pause before the next instruction it runs, from any thread. The next stop, for
-    /// whatever reason, answers every request made before it, unless ResumeKind::Proceed answers the stop.
+    /// whatever reason, answers every request made before it. Only where a stop for another reason than
+    /// StopReason::Pause is answered by ResumeKind::Proceed does the request go on, to be reported next; a
+    /// stop for StopReason::Pause answers it whatever the handler returns.
+    ///
     /// Without a guest running, the next call into it stops at once; while one is paused, it pauses again
     /// right after it goes on. It does not wait, and does not end a wait or a host function the guest is in.
+    ///
+    /// A request nobody answered ends with the store, if that has begun to instantiate a module. Else it is
+    /// kept for the next store, as where api::Store::create() refused one.
     void requestPause() noexcept;
 
   private:
     /// A store attaches its debugger as it is made, and detaches it once it is gone.
     friend class api::Store;
+    friend struct testing::DebuggerAccess;
 
     class Hook;
 

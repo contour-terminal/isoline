@@ -15,10 +15,10 @@
 #include <vector>
 
 #include <isoline/api/Roots.hpp>
-#include <isoline/debug/BreakpointTable.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/PausedGuest.hpp>
-#include <isoline/debug/Stepper.hpp>
+#include <isoline/debug/detail/BreakpointTable.hpp>
+#include <isoline/debug/detail/Stepper.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -28,6 +28,11 @@ namespace isoline::debug
 
 namespace
 {
+    using detail::StepDecision;
+    using detail::StepKind;
+    using detail::Stepper;
+    using detail::StepPoint;
+
     /// Whether a live store has a debugger.
     enum class Attachment : uint8_t
     {
@@ -102,10 +107,13 @@ class Debugger::Hook final: public runtime::IDebugHook
     /// Names the store that has the debugger, before any of its guest code runs.
     void serve(api::Store& store) noexcept { _store = &store; }
 
-    /// Frees the debugger, whose store's instances are gone.
+    /// Frees the debugger, whose store's instances are gone. A pause nobody answered goes with them: it was
+    /// asked of their guest, not of the next store's. A store that never had a module, one that could not be
+    /// made among them, leaves it.
     void detach() noexcept
     {
-        _store = nullptr;
+        if (std::exchange(_store, nullptr) != nullptr)
+            _attention.fetch_and(~PauseRequested, std::memory_order_relaxed);
         _table.forgetInstances();
         _attachment.store(Attachment::Free, std::memory_order_release);
     }

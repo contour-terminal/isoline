@@ -9,7 +9,7 @@ find_package(Threads REQUIRED)
 # must print exactly <name>.expected.txt.
 foreach(name IN ITEMS hello_add taste first_call host_function dynamic_call errors limits fastest_engine
                    engine_choice load_errors call_traps reentrant_host memory_cap declined_grow custom_allocator
-                   deterministic_nan life_cycle typed_calls store_limits stack_fit gc_roots)
+                   deterministic_nan life_cycle typed_calls store_limits stack_fit gc_roots debug_guest)
     isoline_add_doc_example(NAME website-${name} SOURCES ${name}.cpp LIBRARIES isoline::text
                             EXPECTED ${name}.expected.txt)
 endforeach()

@@ -310,7 +310,7 @@ anchor is neither `BeforeFirst` nor past `LastSectionAnchor` (`binary/Encoder.cp
 maintenance (`platform/InstructionCache.cpp`), and `storeFaultAtomicityOf()`'s architecture, `strategyRuleFor()`,
 `boundsStrategyFor()` and `memoryRequirementsFor()`, that a guard-page layout is well-formed, `requireAccessSize()`'s,
 which the first two call, that an access's size is a power of two of at most 16 bytes, and `layoutOf()`'s three
-(`runtime/MemoryLayout.cpp`), `CodeMap::locationOf()`'s instruction (`debug/CodeMap.cpp`), `Debugger`'s destructor, that no live store has it, and
+(`runtime/MemoryLayout.cpp`), `CodeMap::locationAt()`'s instruction (`debug/CodeMap.cpp`), `Debugger`'s destructor, that no live store has it, and
 `Debugger::Hook::left()`'s invocation, that it was entered (`debug/Debugger.cpp`), and `ReservedMemoryAllocator`'s constructor, that its layout is well-formed
 (`runtime/ReservedMemoryAllocator.cpp`). The others: `Store::call()`'s refusal naming a mismatch
 (`api/Store.cpp`), `throwReferenceFrom()`'s exnref (`interpreter/Interpreter.cpp`), `callHostFunction()`'s

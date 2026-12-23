@@ -37,17 +37,18 @@ struct BreakpointId
     bool operator==(BreakpointId const&) const = default;
 };
 
-/// Why a breakpoint was refused.
+/// Why a breakpoint, or a question about a module's code, was refused.
 enum class BreakpointErrorCode : uint8_t
 {
-    NoSuchFunction,   ///< The module has no function of that index.
-    ImportedFunction, ///< The function is an import, whose code is another module's or the host's.
-    NotAStop,         ///< No instruction begins there, or it is dead code, which is never reached.
-    NoDebugCode,      ///< The module's engine makes no debug code (api::EngineConfig::debugCode).
-    NoSuchBreakpoint, ///< The breakpoint is not set.
+    NoSuchFunction,    ///< The module has no function of that index.
+    ImportedFunction,  ///< The function is an import, whose code is another module's or the host's.
+    NoSuchInstruction, ///< The function has no instruction of that index (CodeMap::locationOf()).
+    NotAStop,          ///< No instruction begins there, or it is dead code, which is never reached.
+    NoDebugCode,       ///< The module's engine makes no debug code (api::EngineConfig::debugCode).
+    NoSuchBreakpoint,  ///< The breakpoint is not set.
 };
 
-/// A refused breakpoint: why, and where one could go instead.
+/// A refused breakpoint or question: why, and where a breakpoint could go instead.
 struct BreakpointError
 {
     BreakpointErrorCode code = BreakpointErrorCode::NoSuchFunction; ///< Why.

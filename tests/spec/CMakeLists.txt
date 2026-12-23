@@ -4,15 +4,22 @@
 # per .wast file: the verbatim .wast script with its oracle manifest and the oracle's .wasm files. The
 # import is committed, so running it needs neither the network nor wasm-tools.
 
+# The comparison of two engines' states before every instruction, which the differential harness runs too
+# (tests/differential).
+add_library(isoline_state_trace STATIC StateTrace.cpp)
+target_include_directories(isoline_state_trace PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(isoline_state_trace PUBLIC isoline::core)
+isoline_apply_target_policy(isoline_state_trace)
+
 add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp Hex.cpp Oracle.cpp ScriptRunner.cpp SpecCheck.cpp
-            SpecEngine.cpp WastReader.cpp)
+            OutcomeLog.cpp SpecEngine.cpp SteppingHandler.cpp WastReader.cpp)
 # The stress collector, which the reference-stress runs name (SpecEngine's CollectorNames): a test-only collector,
 # compiled into the unit tests too (src/isoline/CMakeLists.txt).
 target_sources(isoline_spectest PRIVATE
                "${PROJECT_SOURCE_DIR}/src/isoline/garbagecollection/testing/StressCollector.cpp")
 target_include_directories(isoline_spectest PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The component model's suites run through the same reader and runner (D12), so the harness links it.
-target_link_libraries(isoline_spectest PUBLIC isoline::core isoline::text isoline::component isoline::component_text)
+target_link_libraries(isoline_spectest PUBLIC isoline_state_trace isoline::core isoline::text isoline::component isoline::component_text)
 # A script's threads run on std::threads, each waiting for its agent on a thread of the host-stack row's stack
 # (ScriptRunner).
 find_package(Threads REQUIRED)
@@ -40,12 +47,15 @@ add_executable(isoline_spectest_test
                ComponentValues_test.cpp
                CoreTrapWording_test.cpp
                Oracle_test.cpp
+               OutcomeLog_test.cpp
                ScriptRunner_test.cpp
                SpecCheck_test.cpp
                SpecThreads_test.cpp
                SpecEngine_test.cpp
                SpecFeatures_test.cpp
                SpecSimdProbe_test.cpp
+               StateTrace_test.cpp
+               SteppingHandler_test.cpp
                WastReader_test.cpp
                # Spec.simdUnderAMaskedProbe compiles x86-64 code through the compiled-code harness's seam.
                "${PROJECT_SOURCE_DIR}/src/isoline/execution/testing/CompileOne.cpp")
@@ -95,6 +105,23 @@ set(specSeeds_threads 64)
 # emulator, as it does each unit-test area's.
 math(EXPR isolineSpecTestTimeout "120 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
 
+# The bound of a run that stops at every instruction (SpecRunner --debug): 15 times as
+# much, over twice the slowest one under ASan with five beside it (return_call_ref's step run, 13 minutes).
+math(EXPR isolineSpecEveryStopTimeout "15 * ${isolineSpecTestTimeout}")
+# Reading every value at every instruction of the suite takes six hours under ASan, most of it in eight scripts that
+# recurse or loop for long. The ASan build reads every stop of a script's first million and every 64th after
+# (StateTrace.hpp's LeadingStops), every other build the sample, and the nightly differential run every stop, as
+# spec.debug-nightly-* (label debug-nightly, which every preset leaves out).
+string(FIND "${ISOLINE_SANITIZE}" address specDebugLeadingStops)
+if(specDebugLeadingStops EQUAL -1)
+    set(specDebugLeadingStops OFF)
+else()
+    set(specDebugLeadingStops ON)
+endif()
+# The runner's status for a script no two engines' states can be compared on, as it starts threads (SpecRunner.cpp's
+# SeveralAgentsStatus), which its test counts as skipped.
+set(specSeveralAgentsStatus 5)
+
 # The guard-page layouts the compiled engine's spec runs leave bounds checks to (SpecRunner --bounds), by the
 # name a test carries: Wasmtime parity (checks elided) and Contour's 32 MiB cap (index checked, offsets
 # folded). Their faults need Isoline's handler over AddressSanitizer's (ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT).
@@ -121,7 +148,17 @@ set(specGuardWithheldStatus 4)
 ## (label spec), the interpreter on every dispatch, as spec.interpreter-stress.<dispatch>.<source>.<path> (labels
 ## spec and interpreter), and the compiled engine in each mode, as spec.compiled-stress.<mode>.<source>.<path>
 ## (labels spec and compiled).
-## @param engine reference, reference-stress, interpreter, interpreter-debug, interpreter-stress, compiled, compiled-stress,
+## Debug code also runs every file with its state before an instruction compared with the reference interpreter's, as
+## spec.debug-compare.<dispatch>.<source>.<path>, on the first dispatch under the stress collector, every stop collecting
+## too, as spec.debug-compare-stress.*; and there under a debugger that steps through it, compared with a run without
+## one, as spec.debug-step-stress.<dispatch>.<source>.<path>; all in an ASan build alone and at every stop of the first
+## million, then every 64th; on every dispatch and at every stop as spec.debug-nightly-<compare|step>.* (label debug-nightly alone); and
+## with the first 4096 states and every 64th after compared, as
+## spec.debug-sample.<dispatch>.<source>.<path>, which stands in for all of these in CI's quick lane
+## (scripts/ctest-shards.py). Each has the labels spec and interpreter.
+## @param engine debug-nightly-compare, debug-nightly-step, debug-compare, debug-compare-stress,
+##               debug-step-stress, debug-sample, reference, reference-stress, interpreter, interpreter-debug,
+##               interpreter-stress, compiled, compiled-stress,
 ##               compiled-guard, compiled-object or compiled-object-guard.
 ## @param variant The interpreter's dispatch (switch, threaded or tailcall), the compiled engine's mode
 ##                (production or deterministic), the guard-page run's <layout>.<mode> (specGuardLayouts);
@@ -160,6 +197,27 @@ function(isoline_add_spec_test engine variant source path skips pending)
         set(engineArguments --engine interpreter --dispatch ${variant} --debug-code emitted)
         set(seedArguments)
         set(labels spec interpreter)
+    elseif(engine MATCHES "^debug-nightly-(compare|step)$")
+        set(testName "spec.${engine}.${variant}.${testName}")
+        set(engineArguments --engine interpreter --dispatch ${variant} --debug-code emitted --debug ${CMAKE_MATCH_1})
+        set(seedArguments)
+        set(labels debug-nightly)
+    elseif(engine MATCHES "^debug-(compare|sample|step)(-stress)?$")
+        # Not under seeds, as on debug code without a debugger.
+        set(debugRun "${CMAKE_MATCH_1}")
+        set(debugStress "${CMAKE_MATCH_2}")
+        set(testName "spec.${engine}.${variant}.${testName}")
+        set(engineArguments --engine interpreter --dispatch ${variant} --debug-code emitted)
+        set(seedArguments)
+        if(debugRun STREQUAL "sample")
+            list(APPEND engineArguments --debug compare --debug-sample sparse)
+        else()
+            list(APPEND engineArguments --debug ${debugRun} --debug-sample leading)
+        endif()
+        if(debugStress)
+            list(APPEND engineArguments --collector stress)
+        endif()
+        set(labels spec interpreter)
     elseif(engine STREQUAL "interpreter-stress")
         # The whole suite under the stress collector on every dispatch (P20 Task 17), as the reference's: a root
         # the interpreter fails to report, or a heap window or display index it fails to read again after a
@@ -197,6 +255,12 @@ function(isoline_add_spec_test engine variant source path skips pending)
              COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/${source}/${path}" "${skips}"
                      --features "${specFeatures_${source}}" --pending "${pending}" ${engineArguments} ${seedArguments})
     set_tests_properties(${testName} PROPERTIES LABELS "${labels}" TIMEOUT ${isolineSpecTestTimeout})
+    if(engine MATCHES "^debug-")
+        set_tests_properties(${testName} PROPERTIES TIMEOUT ${isolineSpecEveryStopTimeout})
+    endif()
+    if(engine MATCHES "^debug-(nightly-)?(compare|sample)")
+        set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE ${specSeveralAgentsStatus})
+    endif()
     if(engine MATCHES "-guard$")
         set_tests_properties(${testName} PROPERTIES SKIP_RETURN_CODE ${specGuardWithheldStatus})
         if(specGuardEnvironment)
@@ -269,6 +333,7 @@ set(specCompiledModes production deterministic)
 # `pending reference:<n> interpreter:<n>`.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS files.txt)
 file(STRINGS files.txt specFiles REGEX "^[^#]" ENCODING UTF-8)
+list(GET specDispatches 0 specDebugDispatch)
 foreach(entry IN LISTS specFiles)
     if(entry MATCHES "^[^ ]+ +[^ ]+ +exclude .+$")
         continue()
@@ -296,7 +361,20 @@ foreach(entry IN LISTS specFiles)
         isoline_add_spec_test(interpreter "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
         isoline_add_spec_test(interpreter-debug "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
         isoline_add_spec_test(interpreter-stress "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        # The first dispatch's states are compared with every stop collecting, below: the same states.
+        if(specDebugLeadingStops AND NOT dispatch STREQUAL specDebugDispatch)
+            isoline_add_spec_test(debug-compare "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        endif()
+        isoline_add_spec_test(debug-nightly-compare "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        isoline_add_spec_test(debug-nightly-step "${dispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
     endforeach()
+    # Collecting at a stop reads the stops' own records, which every dispatch shares, and so does the debugger that
+    # steps: on one of them. So the sample. The nightly run steps on the others.
+    isoline_add_spec_test(debug-sample "${specDebugDispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+    if(specDebugLeadingStops)
+        isoline_add_spec_test(debug-compare-stress "${specDebugDispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+        isoline_add_spec_test(debug-step-stress "${specDebugDispatch}" "${source}" "${path}" "${skips}" "${interpreterPending}")
+    endif()
     list(REMOVE_ITEM specCompiledSkipFiles "${source}/${path}")
     if(DEFINED specUncompiled_${source})
         continue()
@@ -445,3 +523,88 @@ if(specHostRunsCompiledCode)
     set_tests_properties(spec.write-objects.bad-directory PROPERTIES
                          LABELS "spec;object" PASS_REGULAR_EXPRESSION "cannot create .*CMakeLists.txt/objects")
 endif()
+
+# --debug compare: the runner compares debug code's state before every instruction with the reference interpreter's
+# (StateTrace). Its count line says how many states it compared, so that a run that compared none shows. A script that
+# starts threads is skipped, and the options that make no sense are refused.
+set(specDebugCompare --engine interpreter --debug-code emitted --debug compare)
+add_test(NAME spec.debug.compares
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
+                 ${specDebugCompare})
+set_tests_properties(spec.debug.compares PROPERTIES
+                     PASS_REGULAR_EXPRESSION
+                     "debug: [1-9][0-9]+ of [1-9][0-9]+ states compared, positions, locals and operands, none differs"
+                     FAIL_REGULAR_EXPRESSION "failed [1-9];verdicts differ;states differ;are pinned")
+# A planted difference is found, at its stop, and fails the run: the expression replaces the exit status, which the
+# second row holds it to.
+add_test(NAME spec.debug.finds-a-difference
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
+                 ${specDebugCompare} --debug-plant 100)
+set_tests_properties(spec.debug.finds-a-difference PROPERTIES
+                     PASS_REGULAR_EXPRESSION "the states differ at stop 100\nreference: depth [0-9]+\n  frame 0")
+add_test(NAME spec.debug.fails-over-a-difference
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
+                 ${specDebugCompare} --debug-plant 100)
+set_tests_properties(spec.debug.fails-over-a-difference PROPERTIES WILL_FAIL TRUE)
+add_test(NAME spec.debug.misses-no-plant
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
+                 ${specDebugCompare} --debug-plant 1000000000)
+set_tests_properties(spec.debug.misses-no-plant PROPERTIES
+                     PASS_REGULAR_EXPRESSION "the state planted at stop 1000000000 was not found")
+# So does a step run whose debugger lost a stop, took an entry for a step, showed a wrong value or gave a wrong reason.
+set(specDebugFaults lost entry value reason)
+set(specDebugFaultStop_lost 100)
+set(specDebugFaultStop_entry 0)
+set(specDebugFaultStop_value 100)
+set(specDebugFaultStop_reason 100)
+set(specDebugFault_lost "the debugger reports [0-9]+ stops, [0-9]+ entries, [0-9]+ throws, [0-9]+ traps, but the engine has")
+set(specDebugFault_entry "${specDebugFault_lost}")
+set(specDebugFault_value "does not hold: stop 100: (local|operand) 0 of frame 0")
+set(specDebugFault_reason "does not hold: stop 100: a throw is reported where there is none")
+set(specDebugFaultTests)
+foreach(fault IN LISTS specDebugFaults)
+    foreach(check IN ITEMS finds fails-over)
+        add_test(NAME spec.debug.step-${check}-${fault}
+                 COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0
+                         --features "${specFeatures_wasm3}" --engine interpreter --debug-code emitted --debug step
+                         --debug-plant ${fault}:${specDebugFaultStop_${fault}})
+        list(APPEND specDebugFaultTests spec.debug.step-${check}-${fault})
+    endforeach()
+    set_tests_properties(spec.debug.step-finds-${fault} PROPERTIES PASS_REGULAR_EXPRESSION "${specDebugFault_${fault}}")
+    set_tests_properties(spec.debug.step-fails-over-${fault} PROPERTIES WILL_FAIL TRUE)
+endforeach()
+set_tests_properties(${specDebugFaultTests} PROPERTIES LABELS "spec;interpreter" TIMEOUT ${isolineSpecTestTimeout})
+# A sample that reads no stop of a script that has some fails: this one's first is past the script's end.
+foreach(run IN ITEMS compare step)
+    add_test(NAME spec.debug.${run}-reads-something
+             COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0
+                     --features "${specFeatures_wasm3}" --engine interpreter --debug-code emitted --debug ${run}
+                     --debug-sample 1000000000)
+    set_tests_properties(spec.debug.${run}-reads-something PROPERTIES
+                         PASS_REGULAR_EXPRESSION "the sample read none of [1-9][0-9]* stops"
+                         LABELS "spec;interpreter" TIMEOUT ${isolineSpecTestTimeout})
+endforeach()
+# A sampled run says which bound ended the reading of every stop.
+add_test(NAME spec.debug.names-the-bound
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/fac" 0 --features "${specFeatures_wasm3}"
+                 ${specDebugCompare} --debug-sample sparse)
+set_tests_properties(spec.debug.names-the-bound PROPERTIES
+                     PASS_REGULAR_EXPRESSION "none differs; every 64th after 4096 stops"
+                     LABELS "spec;interpreter" TIMEOUT ${isolineSpecTestTimeout})
+add_test(NAME spec.debug.skips-threads
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/threads/core/threads/LB" 0
+                 --features "${specFeatures_threads}" ${specDebugCompare})
+set_tests_properties(spec.debug.skips-threads PROPERTIES
+                     PASS_REGULAR_EXPRESSION "skipped, no two engines interleave a script's threads alike")
+add_test(NAME spec.debug.needs-debug-code
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
+                 --engine interpreter --debug compare)
+set_tests_properties(spec.debug.needs-debug-code PROPERTIES PASS_REGULAR_EXPRESSION "--debug needs --debug-code emitted")
+add_test(NAME spec.debug.sample-needs-debug
+         COMMAND isoline_spec_runner "${CMAKE_CURRENT_SOURCE_DIR}/wasm3/core/gc/array" 0 --features "${specFeatures_wasm3}"
+                 --debug-sample 2)
+set_tests_properties(spec.debug.sample-needs-debug PROPERTIES PASS_REGULAR_EXPRESSION "--debug-sample needs --debug")
+set_tests_properties(spec.debug.compares spec.debug.skips-threads spec.debug.needs-debug-code
+                     spec.debug.sample-needs-debug spec.debug.finds-a-difference
+                     spec.debug.misses-no-plant spec.debug.fails-over-a-difference
+                     PROPERTIES LABELS "spec;interpreter" TIMEOUT ${isolineSpecTestTimeout})

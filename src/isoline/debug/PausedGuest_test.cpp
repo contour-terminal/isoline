@@ -39,7 +39,9 @@
 #include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/runtime/HostFunction.hpp>
+#include <isoline/runtime/HostRoots.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -252,7 +254,7 @@ std::size_t readEverything(PausedGuest& guest, uint32_t instance)
     auto pending = Values {};
     auto const take = [&](std::expected<Values, DebugError> const& read) {
         REQUIRE(read.has_value());
-        pending.append_range(*read);
+        pending.insert(pending.end(), read->begin(), read->end());
     };
     for (auto const frame: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(guest.frames().size())))
     {
@@ -1300,6 +1302,34 @@ TEST_CASE("PausedGuest.aReadPastTheHandleLimitTakesNone")
     CHECK(outcome == 1);
 }
 
+TEST_CASE("PausedGuest.aReadIsRefusedOnceEveryHandleSlotIsRetired")
+{
+    // No limit is reached, but no slot is left: each was retired before its generation wrapped.
+    auto debugged = DebuggedGuest { isoline::api::bestDispatch() };
+    auto const outcome = lookAt(
+        debugged,
+        R"((module (type $box (struct (field i32)))
+                   (func (export "main") (param i32) (result i32)
+                       (local $a (ref null $box)) (local.set $a (struct.new $box (i32.const 5)))
+                       nop (local.get 0))))",
+        1,
+        1,
+        [&](PausedGuest& guest) {
+            auto& roots = isoline::api::testing::runtimeOf(guest.store()).hostRoots();
+            auto const object =
+                Ref { .kind = RefKind::Struct, .heap = { .kind = AbstractHeapType::Struct }, .address = 8 };
+            auto retired =
+                runtime::HostRootTable { roots.tag(), runtime::MaxHostRoots, runtime::RetiredGeneration - 1 };
+            for ([[maybe_unused]] auto const slot: std::views::iota(0U, runtime::MaxHostRoots))
+                retired.release(retired.owned(object).value());
+            REQUIRE(roots.used() == 0);
+            roots = std::move(retired);
+            CHECK(errorOf(guest.locals(0)) == DebugError::HostRootLimit);
+            CHECK(roots.used() == 0);
+        });
+    CHECK(outcome == 1);
+}
+
 namespace
 {
 /// Keeps a box of its argument in a local, an operand, and an exception's payload, and calls the host's
@@ -1402,6 +1432,45 @@ TEST_CASE("PausedGuest.readsPastACollectionPausedByATrap")
     // Where no handler ran it is still paused, as IDebugHook::left() was told, which reads nothing.
     CHECK(store.completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
     CHECK(store.completedCollections() == 1);
+}
+
+TEST_CASE("PausedGuest.givesTagsByIndex")
+{
+    // An imported tag, which is the exporter's own, and one that is not exported; the first is thrown, then
+    // the other.
+    auto debugged = DebuggedGuest { eachDispatch(), { .throws = StopOnThrow::Yes } };
+    auto const exporter =
+        debugged.instantiate(debugged.load("lib", R"((module (tag (export "e") (param i64))))"));
+    auto const exported = exporter.tag("e").value();
+    debugged.imports.define("lib", "e", exported);
+    auto const instance = debugged.instantiate(debugged.load("a", R"((module
+        (tag $shared (import "lib" "e") (param i64)) (tag $own (param i32))
+        (func (export "main") (param i32) (result i32)
+            (block $caught (try_table (catch_all $caught) (throw $shared (i64.const 1))))
+            (throw $own (local.get 0)))))"));
+    auto thrown = std::vector<runtime::TagAddr> {};
+    debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        auto const number = guest.frames().front().instance;
+        auto const shared = guest.tag(number, 0);
+        auto const own = guest.tag(number, 1);
+        REQUIRE(shared.has_value());
+        REQUIRE(own.has_value());
+        CHECK(shared->address() == exported.address());
+        CHECK(own->address() != exported.address());
+        CHECK(shared->type().params == std::vector { binary::I64 });
+        CHECK(own->type().params == std::vector { binary::I32 });
+        CHECK(guest.thrown().value().tag == (thrown.empty() ? shared : own)->address());
+        thrown.push_back(guest.thrown().value().tag);
+
+        CHECK(errorOf(guest.tag(number, 2)) == DebugError::NoSuchEntity);
+        CHECK(errorOf(guest.tag(1'000, 0)) == DebugError::NoSuchInstance);
+        return Resume {};
+    };
+    auto const outcome = debugged.call(instance, "main", 3);
+    REQUIRE_FALSE(outcome.has_value());
+    REQUIRE(thrown.size() == 2);
+    // The one nothing caught.
+    CHECK(std::get<isoline::api::UncaughtException>(outcome.error().detail).tag == thrown[1]);
 }
 
 TEST_CASE("PausedGuest.showsWhatIsThrown")

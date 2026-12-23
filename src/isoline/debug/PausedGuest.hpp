@@ -31,6 +31,11 @@ class Store;
 namespace isoline::debug
 {
 
+namespace testing
+{
+    struct DebuggerAccess;
+}
+
 namespace detail
 {
     class BreakpointTable;
@@ -97,8 +102,8 @@ enum class ThrowInstruction : uint8_t
 struct ThrownException
 {
     ThrowInstruction instruction = ThrowInstruction::Throw; ///< What throws it.
-    /// The exception's tag, which compares with api::Tag::address() of a tag of the debugger's store,
-    /// whichever module imports or exports it.
+    /// The exception's tag, which compares with api::Tag::address() of a tag of the debugger's store
+    /// (PausedGuest::tag()), whichever module imports or exports it.
     runtime::TagAddr tag = 0;
 
     /// Equal when both are.
@@ -180,7 +185,7 @@ enum class DebugError : uint8_t
     NoSuchFrame,    ///< The call stack has no such frame, or it is a host function's, which has no values.
     NoSuchLocal,    ///< The frame's function has no such local.
     NoSuchInstance, ///< The store has no such instance.
-    NoSuchEntity,   ///< The instance has no such function, global, table or memory.
+    NoSuchEntity,   ///< The instance has no such function, global, table, memory or tag.
     /// The value is not of the type of what it was to be written to, or the reference names no struct or
     /// array, as the read needs one.
     TypeMismatch,
@@ -389,6 +394,13 @@ class PausedGuest
     /// @return It; NoSuchInstance or NoSuchEntity.
     [[nodiscard]] std::expected<api::Function, DebugError> function(uint32_t instance, uint32_t index);
 
+    /// A tag, exported or not, whose address() compares with the tag of an exception (ThrownException::tag,
+    /// ExceptionInfo::tag), and whose type() has the types of the values it carries.
+    /// @param instance The instance.
+    /// @param index The tag, by its index in the instance's module, the imported ones first.
+    /// @return It, valid as long as the store lives; NoSuchInstance or NoSuchEntity.
+    [[nodiscard]] std::expected<api::Tag, DebugError> tag(uint32_t instance, uint32_t index);
+
     /// Calls a function while the guest is paused, at any stop, to format a value or evaluate an expression.
     /// It stops nowhere (IDebugHandler::onStop()), and however it ends, the paused guest goes on as answered.
     ///
@@ -453,6 +465,7 @@ class PausedGuest
 
   private:
     friend class Debugger;
+    friend struct testing::DebuggerAccess;
 
     /// A frame of the guest, as its invocation names it.
     struct WasmFrame

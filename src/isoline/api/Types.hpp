@@ -4,6 +4,7 @@
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/DecodeLimits.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -138,6 +139,7 @@ using runtime::LinkErrorCode;
 // --- Types ---
 using binary::AddressType;
 using binary::ArrayType;
+using binary::CustomSection;
 using binary::ExternKind;
 using binary::FieldType;
 using binary::FuncType;
@@ -146,6 +148,7 @@ using binary::Limits;
 using binary::MemoryType;
 using binary::Mutability;
 using binary::PackedType;
+using binary::SectionAnchor;
 using binary::Sharing;
 using binary::StorageType;
 using binary::StructType;

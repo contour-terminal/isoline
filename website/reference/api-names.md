@@ -54,6 +54,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::CpuFeature` | [`isoline::compiler::machine::CpuFeature`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1compiler_1_1machine.html) |
 | `isoline::api::CpuFeatureChoice` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::CpuFeatures` | [`isoline::compiler::machine::CpuFeatures`](https://contour-terminal.github.io/isoline/api/classisoline_1_1compiler_1_1machine_1_1CpuFeatures.html) |
+| `isoline::api::CustomSection` | [`isoline::binary::CustomSection`](https://contour-terminal.github.io/isoline/api/structisoline_1_1binary_1_1CustomSection.html) |
 | `isoline::api::DebugCode` | [`isoline::runtime::DebugCode`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |
 | `isoline::api::DebuggerKey` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1DebuggerKey.html) |
 | `isoline::api::DecodeError` | [`isoline::binary::DecodeError`](https://contour-terminal.github.io/isoline/api/structisoline_1_1binary_1_1DecodeError.html) |
@@ -209,6 +210,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::RootScope` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1RootScope.html) |
 | `isoline::api::RowContextEntry` | [`isoline::compiler::RowContextEntry`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1compiler.html) |
 | `isoline::api::SealRequest` | [`isoline::execution::SealRequest`](https://contour-terminal.github.io/isoline/api/structisoline_1_1execution_1_1SealRequest.html) |
+| `isoline::api::SectionAnchor` | [`isoline::binary::SectionAnchor`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1binary.html) |
 | `isoline::api::SharedAtomicValue` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::SharedMemory` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1SharedMemory.html) |
 | `isoline::api::SharedMemoryError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
@@ -331,7 +333,6 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::debug::Debugger` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1Debugger.html) |
 | `isoline::debug::DebuggerOptions` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1DebuggerOptions.html) |
 | `isoline::debug::ExceptionInfo` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1ExceptionInfo.html) |
-| `isoline::debug::FrameEnd` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::FrameInfo` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1FrameInfo.html) |
 | `isoline::debug::FrameKind` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::IDebugHandler` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1IDebugHandler.html) |
@@ -340,10 +341,6 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::debug::Resume` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1Resume.html) |
 | `isoline::debug::ResumeKind` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::StepBudget` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1StepBudget.html) |
-| `isoline::debug::StepDecision` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
-| `isoline::debug::StepKind` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
-| `isoline::debug::StepPoint` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1StepPoint.html) |
-| `isoline::debug::Stepper` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1Stepper.html) |
 | `isoline::debug::StopAtEntry` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::StopOnThrow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::StopOnTrap` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |

@@ -1010,8 +1010,8 @@ class Invocation final: public garbagecollection::IRootSource
                 node = nodes.back()->parent;
             }
             into.clear();
-            for (auto const* const node: nodes | std::views::reverse)
-                appendOperands(record, *node, into);
+            for (auto const* const operand: nodes | std::views::reverse)
+                appendOperands(record, *operand, into);
         }
 
         void writeLocal(uint32_t frame, uint32_t local, Value const& value) override
@@ -1379,48 +1379,63 @@ class Invocation final: public garbagecollection::IRootSource
             loadMemory0(state);
     }
 
+    /// tailCall() of the host function @p host, which runs once the current frame ended, and whose results
+    /// are the frame's. A function of its own, and called before tailCall() does anything: what it keeps
+    /// across the host's call would else cost a register, or a spill, in every tail call of a module's
+    /// function, which loops are made of.
+    /// @param state The registers.
+    /// @param host The callee.
+    /// @param arguments The arguments, in the current frame's slots.
+    /// @return Flow::Continue in the frame's caller, or how execution stops.
+    [[nodiscard]] ISOLINE_INTERPRETER_APART Flow tailCallHost(State& state,
+                                                              FunctionInstance const& host,
+                                                              Slot* arguments) noexcept
+    {
+        auto const ending = _storage->frames.back();
+        leaveFrame();
+        if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
+            return leaveAtCall(state, ending.returnPc, Abrupt { polled.error() });
+        // A host callee is called by the instance whose frame it replaces; a sweep meanwhile reads the
+        // frame left newest at the call the ending frame was to return after.
+        if (!_storage->frames.empty())
+            _newestSite =
+                NewestFrameSite { .at = NewestFrameAt::CallBefore,
+                                  .offset = static_cast<std::size_t>(
+                                      ending.returnPc - _storage->frames.back().function->code.data()) };
+        if (auto const called =
+                callHost(state.stepsLeft, host, ending.instanceAddress, arguments, ending.results);
+            !called)
+        {
+            // The tail-calling frame is gone: an exception the host threw goes on in its caller, from the
+            // call it went on after, or ends the invocation where there is none.
+            auto const* thrown = std::get_if<runtime::Thrown>(&called.error());
+            if (thrown == nullptr || _storage->frames.empty())
+                return leaveAtCall(state, ending.returnPc, called.error());
+            auto const& caller = *_storage->frames.back().function;
+            return unwind(state,
+                          thrown->exception,
+                          siteBefore(caller, static_cast<std::size_t>(ending.returnPc - caller.code.data())),
+                          _storage->frames.size() + 1);
+        }
+        if (_storage->frames.empty())
+            return leaveReturning(_context, state.stepsLeft, ending.results);
+        // The host may have grown a memory, directly or through a guest it invoked.
+        refreshMemory0(state);
+        return resumeCaller(state, ending.returnPc, ending.instance);
+    }
+
     /// Tail-calls @p callee, whose arguments are at @p arguments: the current frame ends first, its charge
     /// given back, and the callee enters in its place. A Wasm callee's frame replaces it, at its first slot,
     /// so neither the depth nor the slots grow; a host callee runs, and its results are the frame's.
     [[nodiscard]] Flow tailCall(State& state, Callee callee, Slot* arguments) noexcept
     {
         auto const ending = _storage->frames.back();
-        if (callee.host == nullptr)
-            moveSlots(ending.fp, arguments, callee.function->paramSlots);
+        if (callee.host != nullptr)
+            return tailCallHost(state, *callee.host, arguments);
+        moveSlots(ending.fp, arguments, callee.function->paramSlots);
         leaveFrame();
         if (auto const polled = _context.gate.poll(PollSite::FunctionEntry, state.stepsLeft); !polled)
             return leaveAtCall(state, ending.returnPc, Abrupt { polled.error() });
-        if (callee.host != nullptr)
-        {
-            // A host callee is called by the instance whose frame it replaces; a sweep meanwhile reads the
-            // frame left newest at the call the ending frame was to return after.
-            if (!_storage->frames.empty())
-                _newestSite =
-                    NewestFrameSite { .at = NewestFrameAt::CallBefore,
-                                      .offset = static_cast<std::size_t>(
-                                          ending.returnPc - _storage->frames.back().function->code.data()) };
-            if (auto const called = callHost(
-                    state.stepsLeft, *callee.host, ending.instanceAddress, arguments, ending.results);
-                !called)
-            {
-                // The tail-calling frame is gone: an exception the host threw goes on in its caller, from the
-                // call it went on after, or ends the invocation where there is none.
-                auto const* thrown = std::get_if<runtime::Thrown>(&called.error());
-                if (thrown == nullptr || _storage->frames.empty())
-                    return leaveAtCall(state, ending.returnPc, called.error());
-                auto const& caller = *_storage->frames.back().function;
-                return unwind(
-                    state,
-                    thrown->exception,
-                    siteBefore(caller, static_cast<std::size_t>(ending.returnPc - caller.code.data())),
-                    _storage->frames.size() + 1);
-            }
-            if (_storage->frames.empty())
-                return leaveReturning(_context, state.stepsLeft, ending.results);
-            // The host may have grown a memory, directly or through a guest it invoked.
-            refreshMemory0(state);
-            return resumeCaller(state, ending.returnPc, ending.instance);
-        }
         // Where no other frame is left in the ending frame's chunk, the callee takes that chunk, replacing it
         // where it is too small: a chain of ever larger tail-called frames holds one chunk, not one each.
         auto const alone = _storage->frames.empty() || _storage->frames.back().chunk != ending.chunk;
@@ -1567,13 +1582,14 @@ class Invocation final: public garbagecollection::IRootSource
             // The rest of its labels, then the frame, which ends.
             if (auto const passing = pass(uint64_t { depth } + 1); !passing)
                 return leaveTrappedAt(state, *current, operandsLeft(), passing.error());
-            auto const ending = _storage->frames.back();
+            // Alone, not with a copy of the frame, which a deep unwind would pay for at each.
+            auto const* const returnPc = frame.returnPc;
             leaveFrame();
             if (_storage->frames.empty())
                 return leaveAbruptly(
                     _context, state.stepsLeft, Abrupt { runtime::Thrown { .exception = exception } });
             auto const& caller = *_storage->frames.back().function;
-            current = &siteBefore(caller, static_cast<std::size_t>(ending.returnPc - caller.code.data()));
+            current = &siteBefore(caller, static_cast<std::size_t>(returnPc - caller.code.data()));
         }
     }
 

@@ -5,6 +5,7 @@
 #include <utility>
 
 #include <isoline/api/Engine.hpp>
+#include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
@@ -53,6 +54,18 @@ struct ModuleAccess
                                          std::shared_ptr<runtime::ModuleCode const> code)
     {
         return Module { Module::Key {}, module.validated(), module.engine(), std::move(code) };
+    }
+
+    /// The module an engine of @p engine would make of @p validated and @p code.
+    /// @param validated The validated module.
+    /// @param engine The engine's identity.
+    /// @param code Its code; null for the reference engine.
+    /// @return The module.
+    [[nodiscard]] static Module moduleOf(std::shared_ptr<validate::ValidatedModule const> validated,
+                                         EngineIdentity const& engine,
+                                         std::shared_ptr<runtime::ModuleCode const> code)
+    {
+        return Module { Module::Key {}, std::move(validated), engine, std::move(code) };
     }
 };
 

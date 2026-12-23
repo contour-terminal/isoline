@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <isoline/debug/BreakpointTable.hpp>
+#include <isoline/debug/detail/BreakpointTable.hpp>
 
 #include <core/Assert.hpp>
 #include <core/Utils.hpp>
@@ -23,7 +23,7 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
-#include <isoline/debug/Stepper.hpp>
+#include <isoline/debug/detail/Stepper.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -88,12 +88,16 @@ std::expected<BreakpointId, BreakpointError> BreakpointTable::set(api::Module co
         forgetUnused(row);
         return std::unexpected { ordinal.error() };
     }
-    // What allocates comes first: out of memory, nothing is set.
-    auto& there = row.breakpoints[*ordinal];
-    there.reserve(there.size() + 1);
+    // Out of memory, nothing is set, and no empty entry is left at the ordinal, which would keep the module
+    // for ever: what allocates changes nothing where it fails, and only the merge, which moves a node and
+    // allocates nothing, comes after it.
     auto const breakpoint = BreakpointId { .value = _lastBreakpoint + 1 };
-    _places.emplace(breakpoint.value, Place { .row = &row, .ordinal = *ordinal });
-    there.push_back(breakpoint);
+    auto place = decltype(_places) { { breakpoint.value, Place { .row = &row, .ordinal = *ordinal } } };
+    if (auto const there = row.breakpoints.find(*ordinal); there != row.breakpoints.end())
+        there->second.push_back(breakpoint);
+    else
+        row.breakpoints.emplace(*ordinal, std::vector { breakpoint });
+    _places.merge(place);
     _lastBreakpoint = breakpoint.value;
     row.bits[*ordinal / WordBits] |= bitOf(*ordinal);
     return breakpoint;
@@ -192,7 +196,7 @@ uint32_t BreakpointTable::ordinalAt(ModuleRow const& row, runtime::DebugPosition
 
 CodeLocation BreakpointTable::locationOf(runtime::DebugPosition const& position) const
 {
-    return rowOfInstance(position.instance).map.locationOf(position.codeIndex, position.instruction);
+    return rowOfInstance(position.instance).map.locationAt(position.codeIndex, position.instruction);
 }
 
 FrameEnd BreakpointTable::frameEndAt(runtime::DebugPosition const& position) const

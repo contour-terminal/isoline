@@ -192,9 +192,11 @@ void checkStops(binary::Module const& module, LoweredModule const& lowered)
         function.sites, stop->offset, [](auto const& record) { return std::size_t { record.codeOffset }; });
     REQUIRE(site != function.sites.end());
     auto kinds = std::vector<binary::ValueKind> {};
-    for (auto node = site->operands; node != NoNode; node = function.operands[node].parent)
+    auto node = site->operands;
+    while (node != NoNode)
     {
         auto const& operand = function.operands[node];
+        node = operand.parent;
         if (operand.kind == OperandNodeKind::Slot)
         {
             kinds.push_back(static_cast<binary::ValueKind>(operand.typeOrSignature));

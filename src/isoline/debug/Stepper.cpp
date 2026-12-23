@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <isoline/debug/Stepper.hpp>
+#include <isoline/debug/detail/Stepper.hpp>
 
 #include <algorithm>
 #include <span>
 
 #include <isoline/debug/CodeLocation.hpp>
 
-namespace isoline::debug
+namespace isoline::debug::detail
 {
 
 Stepper::Stepper(StepKind kind, StepPoint const& from, std::span<OffsetRange const> within):
@@ -44,4 +44,4 @@ void Stepper::invocationEnded(uint32_t firstDepth) noexcept
     _frameEnd = FrameEnd::TailCall;
 }
 
-} // namespace isoline::debug
+} // namespace isoline::debug::detail

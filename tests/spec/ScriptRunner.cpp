@@ -37,12 +37,18 @@
 #include "CoreTrapWording.hpp"
 #include "InterleavingScheduler.hpp"
 #include "SpecCheck.hpp"
+#include "StateTrace.hpp"
+#include "SteppedStore.hpp"
+#include "SteppingHandler.hpp"
+#include "StopRelay.hpp"
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineIdentity.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/BranchHints.hpp>
 #include <isoline/binary/DecodeError.hpp>
+#include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/compiler/CompileError.hpp>
@@ -67,7 +73,9 @@
 #include <isoline/execution/testing/SystemCodeMemory.hpp>
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -607,20 +615,37 @@ namespace
             _thread { thread },
             _config { agentConfigOf(context.options) },
             _boundsEngine { boundsEngineOf(_config) },
-            _executor { makeExecutor(
-                context.options.engine, _config, _limits, _stackBounds, _boundsEngine.get()) },
+            _stopRelay { thread || context.options.stops == nullptr
+                             ? nullptr
+                             : std::make_unique<StopRelay>(
+                                   *context.options.stops, _plainStore, atStopOf(context.options.engine)) },
+            _executor { makeExecutor(context.options.engine,
+                                     _config,
+                                     _limits,
+                                     _stackBounds,
+                                     _boundsEngine.get(),
+                                     _stopRelay.get()) },
             _allocator { _boundsEngine ? _boundsEngine->defaultMemoryAllocator()
                                        : std::make_unique<runtime::HeapMemoryAllocator>() },
-            _store { _limits,
-                     runtime::StoreServices {
-                         .allocator = *_allocator,
-                         .guardPageLayout = isoline::api::engines::guardPageLayoutOf(_config),
-                         .pollObserver = scheduler,
-                         .dispatchRows = runtime::testing::dispatchRowsOf(
-                             context.options.engine.row->dispatchRows, _limits.maxFunctionInstances),
-                         .waitEnvironment =
-                             scheduler == nullptr ? &runtime::systemWaitEnvironment() : scheduler,
-                         .collector = context.options.engine.collector } },
+            _plainStore { _limits,
+                          runtime::StoreServices {
+                              .allocator = *_allocator,
+                              .guardPageLayout = isoline::api::engines::guardPageLayoutOf(_config),
+                              .pollObserver = scheduler,
+                              .debugHook = _stopRelay.get(),
+                              .dispatchRows = runtime::testing::dispatchRowsOf(
+                                  context.options.engine.row->dispatchRows, _limits.maxFunctionInstances),
+                              .waitEnvironment =
+                                  scheduler == nullptr ? &runtime::systemWaitEnvironment() : scheduler,
+                              .collector = context.options.engine.collector } },
+            _steppedStore { context.options.stepping == nullptr
+                                ? nullptr
+                                : std::make_unique<SteppedStore>(_config,
+                                                                 _limits,
+                                                                 *_allocator,
+                                                                 context.options.engine,
+                                                                 context.options.steppingOptions) },
+            _store { _steppedStore ? _steppedStore->runtimeStore() : _plainStore },
             _engine { componentEngineConfig(_config) },
             _loader { _engine },
             _validator { _engine },
@@ -682,6 +707,11 @@ namespace
             while (ordinal < end)
                 ordinal = runCommand(ordinal);
             joinAll();
+            if (_steppedStore)
+                _context.options.stepping->add(_steppedStore->handler().counts(),
+                                               _steppedStore->handler().read(),
+                                               _steppedStore->handler().bound(),
+                                               _steppedStore->handler().wrong());
             _context.observer.agentFinished(_thread, _store);
         }
 
@@ -750,8 +780,17 @@ namespace
             isoline::api::EngineConfig const& config,
             runtime::StoreLimits const& limits,
             execution::IStackBounds const& stackBounds,
-            isoline::api::Engine const* boundsEngine)
+            isoline::api::Engine const* boundsEngine,
+            StopRelay* stopRelay)
         {
+            if (stopRelay != nullptr)
+            {
+                // The engine's own row knows no observer: it is for tests alone.
+                if (engine.row->engine == runtime::ExecutionEngine::Reference)
+                    return std::make_unique<reference::ReferenceInterpreter>(
+                        static_cast<reference::IInstructionObserver&>(*stopRelay));
+                Require(engine.debugCode == runtime::DebugCode::Emitted);
+            }
             // Guard-page code takes its faults on the alternate signal stack the bounds engine prepares the
             // thread with; explicit checks take none.
             auto const alternateStack = boundsEngine != nullptr
@@ -766,6 +805,12 @@ namespace
                 throw std::runtime_error { std::format("the engine made no executor (error {})",
                                                        std::to_underlying(executor.error())) };
             return std::move(*executor);
+        }
+
+        /// What runs the code of the store the agent uses.
+        [[nodiscard]] runtime::ICodeExecutor& executor() noexcept
+        {
+            return _steppedStore ? _steppedStore->executor() : *_executor;
         }
 
         [[nodiscard]] Verdict& verdictOf(std::size_t ordinal) { return _context.verdicts.at(ordinal); }
@@ -1059,7 +1104,10 @@ namespace
                                                    _context.options.features,
                                                    binary::DecodeLimits {},
                                                    validate::BodyOrder::InSectionOrder,
-                                                   unrunnable())
+                                                   unrunnable(),
+                                                   _context.options.stepping == nullptr
+                                                       ? binary::InstructionOffsets::Omitted
+                                                       : binary::InstructionOffsets::Recorded)
                 .transform_error(&loadFailure);
         }
 
@@ -1285,10 +1333,15 @@ namespace
                 && isoline::api::engines::lacksObserverPolls(_config.identity(), module->module()))
                 return std::unexpected { harnessFailure("the store's poll observer needs the code's "
                                                         "poll sites (ObserverPollsMissing)") };
+            if (_steppedStore)
+                _steppedStore->prepare(module, *code);
             auto const instance =
-                runtime::instantiate(_store, *_executor, std::move(module), std::move(*code), *imports);
+                runtime::instantiate(_store, executor(), std::move(module), std::move(*code), *imports);
             if (instance)
+            {
+                _context.observer.acted(_thread, _store, {});
                 return *instance;
+            }
             struct Describe
             {
                 Failure operator()(runtime::LinkError const& error) const
@@ -1320,7 +1373,9 @@ namespace
                 Failure operator()(runtime::Thrown const& thrown) const { return thrownFailure(thrown); }
                 Failure operator()(runtime::HostFailure const& failure) const { return hostFailure(failure); }
             };
-            return std::unexpected { std::visit(Describe {}, instance.error()) };
+            auto failure = std::visit(Describe {}, instance.error());
+            _context.observer.acted(_thread, _store, std::unexpected { failure });
+            return std::unexpected { std::move(failure) };
         }
 
         /// The text of a component trap: a core trap as the suite words it, else the trap's own.
@@ -1651,12 +1706,17 @@ namespace
             for (auto const& resultType: type.results)
                 results.push_back(runtime::defaultValue(resultType, runtime::StoreKinds { &_store }));
             auto const invoked =
-                runtime::invokeChecked(_store, *_executor, target->address, action.args, results);
+                runtime::invokeChecked(_store, executor(), target->address, action.args, results);
             if (invoked.entry == runtime::Entry::Refused)
                 return std::unexpected { harnessFailure(
                     std::format("arguments {} do not match '{}'", describeAll(action.args), action.field)) };
             if (!invoked.outcome)
-                return std::unexpected { abruptFailure(Stage::Execute, invoked.outcome.error()) };
+            {
+                auto failure = abruptFailure(Stage::Execute, invoked.outcome.error());
+                _context.observer.acted(_thread, _store, std::unexpected { failure });
+                return std::unexpected { std::move(failure) };
+            }
+            _context.observer.acted(_thread, _store, std::span<Value const> { results });
             return results;
         }
 
@@ -2162,9 +2222,12 @@ namespace
         execution::ThreadStackBounds _stackBounds; ///< The running thread's stack, as its executor reads it.
         /// Guard mode's engine of the compiled language (boundsEngineOf()); null for explicit checks.
         std::unique_ptr<isoline::api::Engine const> _boundsEngine;
+        std::unique_ptr<StopRelay> _stopRelay; ///< Tells ScriptOptions::stops; null where nobody is told.
         std::unique_ptr<runtime::ICodeExecutor> _executor;
         std::unique_ptr<runtime::IMemoryAllocator> _allocator; ///< The store's memories' allocator.
-        runtime::Store _store;
+        runtime::Store _plainStore; ///< The store of an agent without a debugger, else empty.
+        std::unique_ptr<SteppedStore> _steppedStore; ///< The store of one with a debugger; null without.
+        runtime::Store& _store;                      ///< The one of the two the agent uses.
         isoline::api::Engine _engine;
         component::api::EngineCoreModuleLoader _loader;
         component::api::EngineCoreModuleValidator _validator;

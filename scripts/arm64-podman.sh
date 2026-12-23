@@ -84,4 +84,4 @@ exec podman run --rm --platform linux/arm64 --security-opt label=disable \
         cd /src && cmake --preset gcc-release -B /build -DCMAKE_CXX_COMPILER=g++-14 -DISOLINE_FETCH_DEPS=ON
         cmake --build /build -j $jobs
         ulimit -d $((capGiB * 1024 * 1024))
-        ctest --test-dir /build -j $testJobs -LE 'perf|differential' --output-on-failure $quoted"
+        ctest --test-dir /build -j $testJobs -LE 'perf|differential|debug-nightly' --output-on-failure $quoted"

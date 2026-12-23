@@ -12,6 +12,7 @@
 #include <utility>
 
 #include <isoline/api/Module.hpp>
+#include <isoline/api/Types.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/debug/CodeLocation.hpp>
@@ -51,14 +52,12 @@ std::expected<CodeMap, BreakpointError> CodeMap::of(api::Module const& module)
 
 std::expected<uint32_t, BreakpointError> CodeMap::ordinalOf(CodeLocation const& where) const
 {
-    if (where.function < _importedFunctions)
-        return std::unexpected { BreakpointError { .code = BreakpointErrorCode::ImportedFunction } };
-    auto const codeIndex = where.function - _importedFunctions;
-    if (codeIndex >= _module->code.size())
-        return std::unexpected { BreakpointError { .code = BreakpointErrorCode::NoSuchFunction } };
+    auto const codeIndex = codeIndexOf(where.function);
+    if (!codeIndex)
+        return std::unexpected { codeIndex.error() };
 
-    auto const& offsets = _module->code[codeIndex].instructionOffsets;
-    auto const firstOrdinal = _firstOrdinals[codeIndex];
+    auto const& offsets = _module->code[*codeIndex].instructionOffsets;
+    auto const firstOrdinal = _firstOrdinals[*codeIndex];
     auto const from =
         static_cast<uint32_t>(std::ranges::lower_bound(offsets, where.offset) - offsets.begin());
     // The first stop from there on: the instruction asked for, or the next one to offer instead.
@@ -71,11 +70,39 @@ std::expected<uint32_t, BreakpointError> CodeMap::ordinalOf(CodeLocation const& 
         return std::unexpected { BreakpointError { .code = BreakpointErrorCode::NotAStop } };
     if (offsets[*stop] != where.offset)
         return std::unexpected { BreakpointError { .code = BreakpointErrorCode::NotAStop,
-                                                   .nextStop = locationOf(codeIndex, *stop) } };
+                                                   .nextStop = locationAt(*codeIndex, *stop) } };
     return firstOrdinal + *stop;
 }
 
-CodeLocation CodeMap::locationOf(uint32_t codeIndex, uint32_t instruction) const noexcept
+std::expected<uint32_t, BreakpointError> CodeMap::instructionCount(uint32_t function) const noexcept
+{
+    return codeIndexOf(function).transform([this](uint32_t codeIndex) {
+        return static_cast<uint32_t>(_module->code[codeIndex].instructionOffsets.size());
+    });
+}
+
+std::expected<CodeLocation, BreakpointError> CodeMap::locationOf(uint32_t function,
+                                                                 uint32_t instruction) const noexcept
+{
+    auto const count = instructionCount(function);
+    if (!count)
+        return std::unexpected { count.error() };
+    if (instruction >= *count)
+        return std::unexpected { BreakpointError { .code = BreakpointErrorCode::NoSuchInstruction } };
+    return locationAt(function - _importedFunctions, instruction);
+}
+
+std::expected<uint32_t, BreakpointError> CodeMap::codeIndexOf(uint32_t function) const noexcept
+{
+    if (function < _importedFunctions)
+        return std::unexpected { BreakpointError { .code = BreakpointErrorCode::ImportedFunction } };
+    auto const codeIndex = function - _importedFunctions;
+    if (codeIndex >= _module->code.size())
+        return std::unexpected { BreakpointError { .code = BreakpointErrorCode::NoSuchFunction } };
+    return codeIndex;
+}
+
+CodeLocation CodeMap::locationAt(uint32_t codeIndex, uint32_t instruction) const noexcept
 {
     ISOLINE_PRECONDITION(codeIndex < _module->code.size()
                          && instruction < _module->code[codeIndex].instructionOffsets.size());
@@ -88,7 +115,7 @@ uint32_t CodeMap::codeSectionOffset() const noexcept
     return _module->codeSectionOffset.value_or(0);
 }
 
-std::span<binary::CustomSection const> CodeMap::customSections() const noexcept
+std::span<api::CustomSection const> CodeMap::customSections() const noexcept
 {
     return _module->customs;
 }
