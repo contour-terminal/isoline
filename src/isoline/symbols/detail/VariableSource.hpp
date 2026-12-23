@@ -9,6 +9,7 @@
 #include <isoline/dwarf/AddressIndex.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Entry.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/Names.hpp>
@@ -43,7 +44,8 @@ class VariableSource
   public:
     /// @param info The debug information, which must outlive this object.
     /// @param limits What to read of a unit for its index, and to keep of names.
-    VariableSource(dwarf::DebugInfo const& info, NameLimits const& limits);
+    /// @param formatters The rules to show values by, beside the built-in ones.
+    VariableSource(dwarf::DebugInfo const& info, NameLimits const& limits, Formatters formatters = {});
 
     /// The groups of variables a frame has, without empty ones.
     /// @param frame The frame.
@@ -92,6 +94,7 @@ class VariableSource
     [[nodiscard]] std::optional<FrameView> viewOf(LogicalFrame const& frame) const;
 
     dwarf::DebugInfo const* _info; ///< Never null.
+    Formatters _formatters;
     Names _names;
     LocationLists _lists;
     std::optional<dwarf::Expected<dwarf::AddressIndex>> _addresses; ///< Nothing before the first use.

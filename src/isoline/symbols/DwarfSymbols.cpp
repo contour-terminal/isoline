@@ -123,7 +123,8 @@ DwarfSymbols::DwarfSymbols(debug::CodeMap map, dwarf::DebugInfo info, SymbolOpti
     _variables { std::make_unique<detail::VariableSource>(
         _info,
         detail::NameLimits { .unitBytes = _options.readBudget,
-                             .keptBytes = _options.memoryBudget / DecodedKinds }) }
+                             .keptBytes = _options.memoryBudget / DecodedKinds },
+        _options.formatters) }
 {
 }
 

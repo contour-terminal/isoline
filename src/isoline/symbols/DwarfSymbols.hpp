@@ -18,6 +18,7 @@
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Sections.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/InlinedCalls.hpp>
 #include <isoline/symbols/LineIndex.hpp>
 #include <isoline/symbols/SourceFiles.hpp>
@@ -45,6 +46,8 @@ struct SymbolOptions
     /// How many bytes of the entries one question about a line may decode, to tell the inlined copies of the
     /// line apart. Beyond it each run of the line's code counts as a copy of its own.
     uint64_t readBudget = uint64_t { 256 } << 20U;
+    /// How to show values of library types. The C++ library is covered without any.
+    Formatters formatters {};
 };
 
 /// The source behind a module, read from its DWARF of version 4 or 5.

@@ -11,6 +11,7 @@
 
 #include <isoline/dwarf/AddressIndex.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
@@ -37,8 +38,8 @@ std::optional<FramePlace> placeOf(FrameToken const& token) noexcept
                         .pc = static_cast<uint32_t>(token.second) };
 }
 
-VariableSource::VariableSource(dwarf::DebugInfo const& info, NameLimits const& limits):
-    _info { &info }, _names { limits }, _lists { info.counters() }
+VariableSource::VariableSource(dwarf::DebugInfo const& info, NameLimits const& limits, Formatters formatters):
+    _info { &info }, _formatters { std::move(formatters) }, _names { limits }, _lists { info.counters() }
 {
 }
 
@@ -95,18 +96,19 @@ Children VariableSource::variables(LogicalFrame const& frame,
         .guest = guest,
         .functionName = [this](uint64_t address) { return functionNameAt(address); },
     });
+    auto formats = std::make_shared<FormatContext>(_formatters);
     if (scope.kind == ScopeKind::Statics)
     {
         auto const& unit = view->function.unit();
         auto const index = _names.indexOf(unit);
-        return index != nullptr
-                   ? VariableReader { context, _lists }.page(unit, index->statics(), first, count)
-                   : Children {};
+        return index != nullptr ? VariableReader { context, _lists, {}, std::move(formats) }.page(
+                                      unit, index->statics(), first, count)
+                                : Children {};
     }
     if (scope.kind != ScopeKind::Arguments && scope.kind != ScopeKind::Locals)
         return {};
     auto const found = variablesOf(*view);
-    auto reader = VariableReader { context, _lists, std::move(view) };
+    auto reader = VariableReader { context, _lists, std::move(view), std::move(formats) };
     return reader.page(scope.kind == ScopeKind::Arguments ? found.arguments : found.locals, first, count);
 }
 
