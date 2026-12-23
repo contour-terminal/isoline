@@ -253,7 +253,8 @@ initialization (`tests/fuzz/FuzzRowOptions.hpp`), and so does its replay main, s
 ran it:
 
 - `-isoline_participants=reference,interpreter` compares the reference interpreter with the interpreter under each
-  dispatch alone; `compiled-explicit` is the compiled engine with explicit bounds checks, `compiled-guard` the
+  dispatch alone; `debug-code` is the interpreter's debug code under each dispatch, its states before the
+  instructions compared too; `compiled-explicit` is the compiled engine with explicit bounds checks, `compiled-guard` the
   compiled engine on guard pages (which brings its exact peer, `compiled-explicit`, that it is compared with bit for
   bit), `compiled-typed` the compiled engine called by its typed entries, and `every` every engine of the target, as without the flag. The reference comes first.
 - `-isoline_lane=deterministic|production` runs that lane alone, as `ISOLINE_FUZZ_LANE` does (when both are given,
