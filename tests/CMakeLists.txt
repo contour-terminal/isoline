@@ -23,6 +23,8 @@ add_subdirectory(guests/quickjs)
 # Guests with debug information, and what LLVM says about it.
 add_subdirectory(debug-components)
 add_subdirectory(debug-guests)
+# The state model of the debug server.
+add_subdirectory(dap)
 add_subdirectory(encoding)
 # Compiled code is byte-identical across two processes.
 add_subdirectory(determinism)

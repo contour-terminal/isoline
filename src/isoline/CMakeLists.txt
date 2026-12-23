@@ -709,6 +709,8 @@ add_subdirectory(dwarf)
 add_subdirectory(json)
 # The source behind a module's code (isoline::symbols), on isoline::core and the DWARF reader.
 add_subdirectory(symbols)
+# The debug server (isoline::dap), on the engine's debugger, symbols and JSON.
+add_subdirectory(dap)
 # The WIT reader (isoline::wit), on the text format's positions.
 add_subdirectory(wit)
 # The test support of the code that reaches files through core::fs, before the tool whose tests link it.
@@ -763,7 +765,7 @@ if(ISOLINE_TESTING)
     # Those under a posix/ directory test what only POSIX systems have (signal dispositions), and those under a
     # linux/ directory what only Linux has (glibc's stack query), each added on those alone, so that no test
     # source checks for the platform.
-    set(isolineSeparateTestDirectories text dwarf json symbols wit wasi cli cache meta/reflection)
+    set(isolineSeparateTestDirectories text dwarf json symbols dap wit wasi cli cache meta/reflection)
     file(GLOB_RECURSE isolineTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
     foreach(directory IN LISTS isolineSeparateTestDirectories)
         list(FILTER isolineTestSources EXCLUDE REGEX "/${directory}/([^/]+/)*[^/]*_test\\.cpp$")
@@ -1533,7 +1535,7 @@ if(ISOLINE_TESTING)
                                           PROGRAM isoline_meta_surface_reflection)
     # The C API's private headers include its C headers (wasm.h among them): reached through its static
     # library where the C API is built, and left out where it is not.
-    set(isolineEnumTablesLinks isoline::cli isoline::cache isoline::dwarf isoline::json isoline::symbols)
+    set(isolineEnumTablesLinks isoline::cli isoline::cache isoline::dwarf isoline::json isoline::symbols isoline::dap)
     set(isolineEnumTablesExcludes "/testing/" "^isoline/meta/reflection/" "^isoline/meta/(fallback/)?contracts/")
     if(TARGET isoline::c_static)
         list(APPEND isolineEnumTablesLinks isoline::c_static)
@@ -1569,7 +1571,7 @@ if(ISOLINE_TESTING)
     isoline_add_declaration_contracts_proof(isoline_declaration_contracts_check
         SOURCES meta/reflection/DeclarationContractsCheck.cpp
         LINK_LIBRARIES ${isolineEnumTablesLinks} Catch2::Catch2
-        HEADER_TARGETS isoline_core isoline_text isoline_cli isoline_cache isoline_dwarf isoline_json isoline_symbols
+        HEADER_TARGETS isoline_core isoline_text isoline_cli isoline_cache isoline_dwarf isoline_json isoline_symbols isoline_dap
         EXCLUDE ${isolineDeclarationContractsExcludes})
     # The test helpers it reads include runtime/testing/SmallStackThread.hpp, whose stack size is the build's
     # host-stack row, api/testing/EngineRows.hpp, which reads whether the guard-page rows run, and
@@ -1603,7 +1605,7 @@ if(ISOLINE_TESTING)
     list(JOIN isolineEnumTablesLinks "," isolineCoreEnumTablesLinks)
     list(JOIN isolineEnumTablesExcludes "," isolineCoreEnumTablesExcludes)
     set(isolineEnumTablesChecks
-        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache,isoline_dwarf,isoline_json,isoline_symbols|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/,^isoline/wasi/,^isoline/wit/"
+        "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache,isoline_dwarf,isoline_json,isoline_symbols,isoline_dap|${isolineCoreEnumTablesLinks}|${isolineCoreEnumTablesExcludes},^isoline/component/,^isoline/wasi/,^isoline/wit/"
         "isoline_component_enum_tables_check|isoline/meta/reflection/ComponentEnumTablesScope.hpp|isoline_component,isoline_component_text|isoline::component,isoline::component_text,isoline::component_async_task|/testing/"
         "isoline_wasi_enum_tables_check|isoline/meta/reflection/WasiEnumTablesScope.hpp|isoline_wasi,isoline_wasi_http|isoline::wasi,isoline::wasi_http|/testing/"
         "isoline_wit_enum_tables_check|isoline/meta/reflection/WitEnumTablesScope.hpp|isoline_wit,isoline_wit_component,isoline_wit_generator,isoline_wit_loader|isoline::wit,isoline::wit_component,isoline::wit_generator,isoline::wit_loader|/testing/")

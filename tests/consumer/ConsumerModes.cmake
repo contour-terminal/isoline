@@ -28,6 +28,8 @@ set(ISOLINE_CONSUMER_MODES
         "isoline"
     "include-symbols" "install-include-symbols-consumer" "3.25" "SymbolsConsumer.cpp" "symbols"
         "isoline"
+    "include-dap"    "install-include-dap-consumer"    "3.25" "DapConsumer.cpp"     "dap"
+        "isoline"
     "import"         "install-import-consumer"         "4.3"  "ImportConsumer.cpp"  "isoline"
         "isoline"
     "import-std"     "install-import-std-consumer"     "4.3"  "ImportConsumer.cpp"  "std|isoline"
@@ -49,6 +51,7 @@ set(ISOLINE_CONSUMER_USES
     "dwarf"                  "include" "dwarf"          "isoline::dwarf"
     "json"                   "include" "json"           "isoline::json"
     "symbols"                "include" "symbols"        "isoline::symbols"
+    "dap"                    "include" "dap"            "isoline::dap"
     "isoline"                "import"  "core"           "isoline::core_module"
     "isoline.recipe_fixture" "import"  "recipe_fixture" "isoline::recipe_fixture_module"
     "c"                      "include" "c"              "isoline::c")
