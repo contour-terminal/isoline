@@ -308,7 +308,8 @@ programs that reach each refusal (`tests/fuzz/seeds/wasi_http_fields/`).
 `isoline_expression_fuzzer` (row `expression`; issue #17) reads each input as an expression that a debugger's client
 evaluates (`symbols/Expression.hpp`, `ExpressionFuzzer.cpp`). A refusal's place must be within the text, and its words
 valid UTF-8 without control characters; a tree must keep its order and its depth, and read again with parentheses
-around every operation it must be the same expression. Its seeds are `tests/fuzz/seeds/expression/`.
+around every operation it must be the same expression. The same input is read as one that a brace ends, as in a log
+message. Its seeds are `tests/fuzz/seeds/expression/`.
 
 `isoline_c_api_sequence_fuzzer` (row `c-api-sequence`; P17a Task 18) runs each input as a script of at most 256 calls
 of the C API (`CApiSequenceFuzzer.cpp`), one row of `CApiOperationRows.hpp` per family of entry, its arguments chosen

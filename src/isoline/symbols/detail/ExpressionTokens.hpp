@@ -31,6 +31,13 @@ enum class IntegerSize : uint8_t
     BeyondSigned, ///< It has no suffix and is above the largest int64_t, so a `-` before it needs care.
 };
 
+/// What ends an expression.
+enum class ExpressionEnd : uint8_t
+{
+    Text,  ///< The end of the text.
+    Brace, ///< A `}` where a token may begin.
+};
+
 /// A token of an expression.
 struct Token
 {
@@ -69,7 +76,8 @@ class ExpressionTokens
   public:
     /// Begins at the start of a text.
     /// @param text The text, valid UTF-8 of at most MaxExpressionBytes, which outlives this and the tokens.
-    explicit ExpressionTokens(std::string_view text) noexcept: _text { text } {}
+    /// @param end What gives TokenKind::End, beside the end of the text.
+    ExpressionTokens(std::string_view text, ExpressionEnd end) noexcept: _text { text }, _end { end } {}
 
     /// Reads the next token.
     /// @param previous The token before it, by which some errors say more; an End at the start.
@@ -104,6 +112,7 @@ class ExpressionTokens
     [[nodiscard]] std::expected<char32_t, ExpressionError> readCodePoint(std::size_t begin);
 
     std::string_view _text;
+    ExpressionEnd _end;
     std::size_t _position = 0;
 };
 

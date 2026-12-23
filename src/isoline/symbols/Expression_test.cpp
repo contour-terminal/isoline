@@ -209,6 +209,7 @@ TEST_CASE("Expression.readsWhatPeopleWrite")
         { "f.0 .5", "((f.0).5)" },
         // Only values know that a number has no members.
         { "9 .x", "((9).x)" },
+        { "0.5 . 1", "((0.5).1)" },
         { "a.sizeof", "(a.sizeof)" },
         { "a.Base::x", "(a.Base::x)" },
         { "truex", "truex" },
@@ -500,6 +501,83 @@ TEST_CASE("Expression.isBounded")
     for (auto const text: { "(",  ")",  "]",   "a[", "a(",    "(a", "-",  "- ", "a.", "'",  "\"",
                             "\\", "a<", "a::", "1'", "a&b==", "a&", "::", "0x", "1.", "!(", "(-" })
         CHECK(codeOf(repeated(text, MaxExpressionBytes / std::string_view { text }.size())).has_value());
+}
+
+TEST_CASE("Expression.inBracesEndsAtTheBrace")
+{
+    struct BracedRow
+    {
+        std::string_view text;
+        std::string_view expression;
+    };
+    constexpr auto Read = std::to_array<BracedRow>({
+        { .text = "x}", .expression = "x" },
+        { .text = " x + 1 } of {y}", .expression = " x + 1 " },
+        { .text = "a == \"}\"} b", .expression = "a == \"}\"" },
+        { .text = "c == '}' }}", .expression = "c == '}' " },
+        { .text = R"(c == '\u{41}'})", .expression = R"(c == '\u{41}')" },
+        { .text = "1'000} it's", .expression = "1'000" },
+        { .text = "t.0}", .expression = "t.0" },
+        { .text = "x}\xff\"", .expression = "x" },
+    });
+    for (auto const& row: Read)
+    {
+        INFO("text: " << row.text);
+        auto const expression = Expression::parseBraced(row.text);
+        REQUIRE(expression.has_value());
+        CHECK(expression->text() == row.expression);
+        CHECK(row.text[expression->text().size()] == '}');
+    }
+
+    constexpr auto Refused = std::to_array<RefusalRow>({
+        { "}", Code::Empty, "" },
+        { "", Code::Empty, "" },
+        { "x", Code::MissingBrace, "" },
+        { "x +}", Code::MissingOperand, "", "behind `+`" },
+        { "(x}", Code::UnclosedBracket, "(" },
+        { "x y}", Code::MissingOperator, "y", "before `y`" },
+        { "x:4}", Code::UnsupportedOperator, ":" },
+        { "a == \"}", Code::UnclosedQuote, "\"" },
+        { "x\xff}", Code::InvalidUtf8, "\xff" },
+        { "(x \xff}", Code::InvalidUtf8, "\xff" },
+        { "'\xc3", Code::InvalidUtf8, "\xc3" },
+        { "x y \xff}", Code::MissingOperator, "y", "before `y`" },
+    });
+    for (auto const& row: Refused)
+    {
+        INFO("text: " << row.text);
+        auto const expression = Expression::parseBraced(row.text);
+        REQUIRE_FALSE(expression.has_value());
+        auto const& error = expression.error();
+        INFO("error: " << describe(error));
+        CHECK(error.code == row.code);
+        CHECK(row.text.substr(error.offset, error.length) == row.part);
+        CHECK(error.detail == row.detail);
+    }
+    // Outside of braces, one is no part of an expression.
+    CHECK(Expression::parse("x}").error().code == Code::UnknownCharacter);
+}
+
+TEST_CASE("Expression.inBracesIsBoundedByItself")
+{
+    auto const codeOf = [](std::string const& text) -> std::optional<Code> {
+        auto const expression = Expression::parseBraced(text);
+        return expression ? std::nullopt : std::optional { expression.error().code };
+    };
+    auto const longest = std::string(MaxExpressionBytes, 'a');
+    CHECK(codeOf("a}" + repeated("\u00e9", MaxExpressionBytes)) == std::nullopt);
+    CHECK(codeOf(longest + "}") == std::nullopt);
+    CHECK(codeOf(longest + "} and more") == std::nullopt);
+    CHECK(codeOf(longest) == Code::MissingBrace);
+    CHECK(codeOf(longest + "a}") == Code::TooLong);
+    CHECK(codeOf("(" + longest + ")}") == Code::TooLong);
+    CHECK(codeOf("\"" + longest + "\"}") == Code::TooLong);
+    CHECK(codeOf(longest + "\xff}") == Code::InvalidUtf8);
+    CHECK(codeOf(longest + "a\xff}") == Code::TooLong);
+    // The longest expression may end within a character.
+    for (auto const letters: std::views::iota(std::size_t { 1 }, std::size_t { 5 }))
+        CHECK(codeOf(std::string(MaxExpressionBytes - letters, 'a') + "\U0001f418\U0001f418}")
+              == Code::TooLong);
 }
 
 TEST_CASE("Expression.errorsQuoteLittle")

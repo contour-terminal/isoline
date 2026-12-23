@@ -111,6 +111,21 @@ using Finding = std::expected<void, std::string>;
     return std::unexpected { std::format("{} is refused: {}", text, symbols::describe(again.error())) };
 }
 
+/// Reads an expression that a brace ends.
+[[nodiscard]] Finding checkBraced(std::string_view text)
+{
+    auto const tree = symbols::detail::parseBracedExpression(text);
+    if (!tree.has_value())
+        return checkError(tree.error(), text.size());
+    if (tree->text.size() >= text.size() || text[tree->text.size()] != '}' || !text.starts_with(tree->text))
+        return std::unexpected { std::format("an expression of {} bytes ends at no brace",
+                                             tree->text.size()) };
+    auto const alone = symbols::detail::parseExpression(tree->text);
+    if (!alone.has_value() || symbols::testing::grouped(*alone) != symbols::testing::grouped(*tree))
+        return std::unexpected { std::format("{} is another expression without its brace", tree->text) };
+    return checkTree(*tree);
+}
+
 /// expression: reads @p input as an expression (the file's comment).
 [[nodiscard]] Finding runExpression(std::span<std::byte const> input)
 {
@@ -118,9 +133,15 @@ using Finding = std::expected<void, std::string>;
     text.reserve(input.size());
     for (auto const byte: input)
         text.push_back(static_cast<char>(byte));
+    if (auto const braced = checkBraced(text); !braced)
+        return braced;
     auto const tree = symbols::detail::parseExpression(text);
     if (!tree.has_value())
         return checkError(tree.error(), text.size());
+    // What follows the brace does not matter.
+    auto const braced = symbols::detail::parseBracedExpression(text + "}\"\xff");
+    if (!braced.has_value() || braced->text != text)
+        return std::unexpected { std::format("{} does not end at a brace", text) };
     return checkTree(*tree).and_then([&] { return checkReadAgain(*tree); });
 }
 
