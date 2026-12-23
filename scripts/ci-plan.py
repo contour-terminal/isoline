@@ -189,7 +189,7 @@ class Platform(NamedTuple):
 # (the watchdog, scripts/runner-watchdog.py, turns each off by itself). Never named in a workflow: a job takes its
 # runner from the plan, so that the trust rule and the switches decide for every job.
 # The Linux machines run two images (.github/runner/image): Fedora's, whose compilers are the hosts' own, for the clang
-# lanes and the plan's jobs, and the GCC 14 check's, for the minimum GCC's lane. Each image's compilers are the ones
+# lanes, and the GCC 14 check's, for the minimum GCC's lane. Each image's compilers are the ones
 # the developers' local builds use, so CI and local builds share the Pace fleet's cache.
 # Each image's runners carry a label of their own in place of `isoline`, so that neither ever takes a job meant for the
 # other, nor one a workflow names `isoline` for.
@@ -253,25 +253,33 @@ MATRIX_PLATFORMS = {"asan": "linux", "gcc": "linux-gcc14", "macos": "macos"}
 # `runners` output, which each job's runs-on reads. Left out, and why (docs/ci.md): TSan sets a kernel sysctl, the
 # arm64 cross lane needs binfmt and podman, the hardware proofs (CET, AVX-512 under SDE, arm64 PAC) need the hosted
 # kernels and CPUs, the jobs with a container of their own need nesting; coverage, modules and s390x wait for the
-# capacity, measured, as do the jobs that publish. The verdicts take seconds, but a hosted one waits for a hosted
-# runner like any job: under the organization's cap of concurrent jobs that was 20 minutes and more (2026-12-10).
+# capacity, measured, as do the jobs that publish; and the light jobs of HOSTED_JOBS.
 RUNNER_JOBS = {
     "linux-clang-tidy": "ubuntu-24.04",
-    "clang-format": "ubuntu-24.04",
-    "linux-clang-asan-result": "ubuntu-24.04",
-    "linux-gcc-result": "ubuntu-24.04",
-    "windows-msvc-result": "ubuntu-24.04",  # Not a required check: in the windows group.
-    "macos-clang-result": "ubuntu-24.04",
-    "extension-guests": "ubuntu-24.04",
-    "benchmark-guests": "ubuntu-24.04",
-    "doc-checks": "ubuntu-24.04",
     "docs": "ubuntu-24.04",
 }
 
-# The jobs that need no plan, the plan's own among them, whose runner no plan can choose: their runs-on is the trust
-# rule and the switch as an expression (planRunsOn), derived from TRUST_RULES, so the two cannot drift apart.
-PLANLESS_JOBS = ("plan", "vendor-check")
-PLAN_HOSTED_RUNNER = "ubuntu-24.04"
+# The light jobs: seconds to minutes each, needing neither our compile cache nor our toolchains, so they run on a
+# hosted runner in every run, trusted or not (issue #214). On ours they queued for hours behind the hour-long builds
+# of the one desktop runner, and a whole run waited on its plan (2026-12-11, 2026-12-22/23). Each job's runs-on names
+# LIGHT_RUNNER literally, and a job that needs no plan does not wait for one. The price: a hosted job waits for a
+# hosted runner, under the organization's cap of concurrent jobs, which took 20 minutes and more on 2026-12-10.
+LIGHT_RUNNER = "ubuntu-24.04"
+HOSTED_JOBS = {
+    "plan": "Python over the event and the API, seconds",
+    "vendor-check": "two CMake scripts comparing files with their MANIFESTs, seconds",
+    "clang-format": "apt.llvm.org's clang-format, the release ours runs, over the sources, a minute",
+    "linux-clang-asan-result": "a verdict over its needs' results, seconds",
+    "linux-gcc-result": "a verdict over its needs' results, seconds",
+    "windows-msvc-result": "a verdict over its needs' results, seconds",
+    "macos-clang-result": "a verdict over its needs' results, seconds",
+    "doc-checks": "Python over the documents, seconds",
+    "extension-guests": "the pinned tools, fetched through the Actions cache, rebuild the guests, minutes",
+    "benchmark-guests": "the pinned tools, fetched through the Actions cache, rebuild the guests, minutes",
+}
+
+# The jobs that need no plan, the plan's own among them: each is light (HOSTED_JOBS), and starts with the run.
+PLANLESS_JOBS = ("plan", "vendor-check", "clang-format")
 
 # The condition of a job that only the schedule runs, whose events no pull request and no quick lane are: it needs no
 # plan, skips no draft, and stays on a hosted runner (scripts/nightly-run.py's yield-to-the-night, which looks for the
@@ -280,8 +288,7 @@ SCHEDULE_ONLY = "github.event_name == 'schedule'"
 
 # The kill switches: one repository variable per kind of runner (PLATFORMS), which the plan job reads. Only
 # SELF_HOSTED_ON gives a trusted run that kind; off, or absent, its jobs run hosted, so a dead runner never strands a
-# run. Any other value is warned of, and reads as off. The Linux one also decides for the plan, the verdicts and the
-# other jobs of RUNNER_JOBS.
+# run. Any other value is warned of, and reads as off. The Linux one also decides for the jobs of RUNNER_JOBS.
 SELF_HOSTED_SWITCH = PLATFORMS["linux"].switch
 SELF_HOSTED_ON = "on"
 SELF_HOSTED_VALUES = (SELF_HOSTED_ON, "off", "")
@@ -307,26 +314,6 @@ TRUST_CHECKS = {
 }
 
 
-# Each trust rule as an expression of a workflow, over the event's name and the github context.
-TRUST_EXPRESSIONS = {
-    "always": lambda eventName: f"github.event_name == '{eventName}'",
-    "a trusted ref": lambda eventName: f"github.event_name == '{eventName}' && (" + " || ".join(
-        f"startsWith(github.ref, '{pattern[:-1]}')" if pattern.endswith("*") else f"github.ref == '{pattern}'"
-        for pattern in TRUSTED_PUSH_REFS) + ")",
-    "a head of this repository": lambda eventName: (f"github.event_name == '{eventName}' && "
-                                                    "github.event.pull_request.head.repo.full_name == github.repository"),
-}
-
-
-def planRunsOn():
-    """The plan job's runs-on: our runners in a trusted run while the switch is on, the hosted one otherwise. A
-    trusted ref's pattern ends in `*` or names one ref (TRUSTED_PUSH_REFS)."""
-    trusted = " || ".join(f"({TRUST_EXPRESSIONS[rule](eventName)})" for eventName, rule in TRUST_RULES.items())
-    labels = json.dumps(SELF_HOSTED_RUNNER, separators=(",", ":"))
-    return (f"${{{{ vars.{SELF_HOSTED_SWITCH} == '{SELF_HOSTED_ON}' && ({trusted}) && fromJSON('{labels}') || "
-            f"'{PLAN_HOSTED_RUNNER}' }}}}")
-
-
 def trustedRun(eventName, ref, event, repository):
     """Whether a run of @p eventName on @p ref, its payload @p event, may use our runners (TRUST_RULES)."""
     rule = TRUST_RULES.get(eventName)
@@ -340,7 +327,7 @@ LANES = ("quick", "full", "nightly")
 JOBS_LANE = {"quick": "quick", "full": "full", "nightly": "full"}
 
 # The lanes that leave our runners alone whatever the switches say: the machines stand beside people who sleep when the
-# nightly lane runs (the owner's decision of 2026-12-16). Only the jobs that need no plan, seconds each, may take one.
+# nightly lane runs (the owner's decision of 2026-12-16).
 HOSTED_LANES = ("nightly",)
 
 # The tier of a deferred platform's groups, which no lane enables whole and which have no path rules: they run only
