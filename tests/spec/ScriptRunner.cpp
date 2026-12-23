@@ -640,8 +640,11 @@ namespace
                               .collector = context.options.engine.collector } },
             _steppedStore { context.options.stepping == nullptr
                                 ? nullptr
-                                : std::make_unique<SteppedStore>(
-                                      _config, _limits, *_allocator, context.options.engine) },
+                                : std::make_unique<SteppedStore>(_config,
+                                                                 _limits,
+                                                                 *_allocator,
+                                                                 context.options.engine,
+                                                                 context.options.steppingOptions) },
             _store { _steppedStore ? _steppedStore->runtimeStore() : _plainStore },
             _engine { componentEngineConfig(_config) },
             _loader { _engine },
@@ -705,7 +708,8 @@ namespace
                 ordinal = runCommand(ordinal);
             joinAll();
             if (_steppedStore)
-                _context.options.stepping->add(_steppedStore->handler().stops(),
+                _context.options.stepping->add(_steppedStore->handler().counts(),
+                                               _steppedStore->handler().read(),
                                                _steppedStore->handler().wrong());
             _context.observer.agentFinished(_thread, _store);
         }

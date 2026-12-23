@@ -44,9 +44,13 @@ using isoline::runtime::RefKind;
 using isoline::runtime::Store;
 using isoline::runtime::V128;
 using isoline::runtime::Value;
+using isoline::spectest::ComparedStates;
 using isoline::spectest::compareStates;
 using isoline::spectest::IStopObserver;
+using isoline::spectest::LeadingStops;
 using isoline::spectest::NewestFramesRead;
+using isoline::spectest::optionsFor;
+using isoline::spectest::SparseStops;
 using isoline::spectest::SpecEngine;
 using isoline::spectest::StackReading;
 using isoline::spectest::StackSweep;
@@ -426,13 +430,16 @@ TEST_CASE("StateTrace.reportsTheFirstDifference")
 
 TEST_CASE("StateTrace.countsWhatItCompared")
 {
-    CHECK(compareStates(counting(10'000), counting(10'000), TraceOptions {}) == 10'000);
-    CHECK(compareStates(counting(0), counting(0), TraceOptions {}) == 0);
+    CHECK(compareStates(counting(10'000), counting(10'000), TraceOptions {})
+          == ComparedStates { .stops = 10'000, .read = 10'000 });
+    CHECK(compareStates(counting(0), counting(0), TraceOptions {}) == ComparedStates {});
     // Stops 0, 64, ... 9984.
-    CHECK(compareStates(counting(10'000), counting(10'000), TraceOptions { .sample = 64 }) == 157);
+    CHECK(compareStates(counting(10'000), counting(10'000), TraceOptions { .sample = 64 })
+          == ComparedStates { .stops = 10'000, .read = 157 });
     // The first thousand, then stops 1000, 1064, ... 9960.
     constexpr auto Mixed = TraceOptions { .sample = 64, .whole = 1000 };
-    CHECK(compareStates(counting(10'000), counting(10'000), Mixed) == 1141);
+    CHECK(compareStates(counting(10'000), counting(10'000), Mixed)
+          == ComparedStates { .stops = 10'000, .read = 1141 });
     for (auto const wrong: { uint64_t { 999 }, uint64_t { 1064 }, uint64_t { 9960 } })
     {
         auto const compared = compareStates(counting(10'000),
@@ -443,6 +450,40 @@ TEST_CASE("StateTrace.countsWhatItCompared")
                                             Mixed);
         REQUIRE_FALSE(compared.has_value());
         CHECK(compared.error().stop == wrong);
+    }
+}
+
+TEST_CASE("StateTrace.samplesSoonerWhereAStopHoldsMuch")
+{
+    // Two values a stop: 500 of them at the first 250 stops, then stops 250, 314, ... 9978.
+    constexpr auto ByValues = TraceOptions { .sample = 64, .whole = 1000, .wholeValues = 500 };
+    CHECK(compareStates(counting(10'000), counting(10'000), ByValues)
+          == ComparedStates { .stops = 10'000, .read = 250 + 153 });
+    auto const compared = compareStates(
+        counting(10'000),
+        counting(10'000,
+                 [](uint64_t stop, FakeFrame& frame) { frame.position.instance = stop == 314 ? 1 : 0; }),
+        ByValues);
+    REQUIRE_FALSE(compared.has_value());
+    CHECK(compared.error().stop == 314);
+    static_assert(LeadingStops.whole == 1'000'000 && LeadingStops.sample == 64);
+}
+
+TEST_CASE("StateTrace.samplesOtherStopsOfAnotherScript")
+{
+    constexpr auto Fac = optionsFor(SparseStops, "fac");
+    static_assert(Fac == optionsFor(SparseStops, "fac") && Fac.offset < Fac.sample);
+    CHECK(Fac.offset != optionsFor(SparseStops, "call").offset);
+    // The stop it reads past the first ones is its offset's.
+    for (auto const [stop, isFound]:
+         { std::pair { 4096U + Fac.offset, true }, std::pair { 4097U + Fac.offset, false } })
+    {
+        auto const compared = compareStates(
+            counting(10'000),
+            counting(10'000,
+                     [&](uint64_t at, FakeFrame& frame) { frame.position.instance = at == stop ? 1 : 0; }),
+            Fac);
+        CHECK(compared.has_value() != isFound);
     }
 }
 
@@ -559,7 +600,7 @@ TEST_CASE("StateTrace.debugCodeShowsTheReferencesStates")
         if (!compared)
             FAIL("stop " << compared.error().stop << "\n"
                          << compared.error().expected << compared.error().actual);
-        CHECK(*compared > 100);
+        CHECK(compared->read > 100);
     }
 }
 
@@ -688,7 +729,7 @@ TEST_CASE("StateTrace.debugCodeShowsTheInvocationsBelow")
                 if (!compared)
                     FAIL("stop " << compared.error().stop << "\n"
                                  << compared.error().expected << compared.error().actual);
-                CHECK(*compared > 300);
+                CHECK(compared->read > 300);
                 CHECK(actual == expected);
                 // A failure passes through the host function or is swallowed there.
                 CHECK(std::ranges::contains(expected, "trap") != module.contains("(call $swallow"));
@@ -721,6 +762,6 @@ TEST_CASE("StateTrace.debugCodeShowsEveryFrameOfADeepStack")
         if (!compared)
             FAIL("stop " << compared.error().stop << "\n"
                          << compared.error().expected << compared.error().actual);
-        CHECK(*compared > 3000);
+        CHECK(compared->read > 3000);
     }
 }

@@ -58,11 +58,15 @@ class ReentrantGuest
     /// @param stops Told of every instruction; null for a guest under a debugger that steps through it
     /// instead
     ///        (SteppedStore), which only debug code has.
-    ReentrantGuest(std::string_view wat, SpecEngine const& engine, IStopObserver* stops):
+    /// @param stepping What the debugger's client does, where there is one.
+    ReentrantGuest(std::string_view wat,
+                   SpecEngine const& engine,
+                   IStopObserver* stops,
+                   SteppingOptions const& stepping = {}):
         _config { engineConfigOf(FeatureSet::all(), engine, nullptr) },
         _stepped { stops != nullptr ? nullptr
                                     : std::make_unique<SteppedStore>(
-                                          _config, runtime::StoreLimits {}, _allocator, engine) },
+                                          _config, runtime::StoreLimits {}, _allocator, engine, stepping) },
         _relay { stops != nullptr ? std::make_unique<StopRelay>(*stops, _plain, atStopOf(engine)) : nullptr },
         _plain { runtime::StoreLimits {},
                  runtime::StoreServices {
@@ -119,6 +123,9 @@ class ReentrantGuest
         }
         return outcomes;
     }
+
+    /// How many collections its store completed.
+    [[nodiscard]] uint64_t collections() const noexcept { return _store.completedCollections(); }
 
     /// What the debugger's client saw, of a guest that has one.
     [[nodiscard]] SteppingHandler const& handler() const { return _stepped->handler(); }

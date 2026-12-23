@@ -339,10 +339,9 @@ namespace
         return trace;
     }
 
-    /// The state @p run is in at the @p stop-th stop it reads, or that it had ended.
-    [[nodiscard]] std::string stateAt(TracedRun const& run, TraceOptions const& options, uint64_t stop)
+    /// The state in @p trace, that of its TraceFocus::stop, or that the guest had ended.
+    [[nodiscard]] std::string stateIn(StateTrace const& trace)
     {
-        auto const trace = traceOf(run, options, TraceFocus { .stop = stop });
         return trace.text().empty() ? std::format("the guest had ended, after {} stops\n", trace.stops())
                                     : trace.text();
     }
@@ -356,9 +355,9 @@ void collectAtStop(Store& store)
 }
 
 StateTrace::StateTrace(TraceOptions const& options, TraceFocus const& focus):
-    _options { options }, _focus { focus }
+    _options { options }, _focus { focus }, _sampler { options }
 {
-    Require(options.sample != 0);
+    Require(options.offset < options.sample);
 }
 
 void StateTrace::ended(IDebuggedInvocation const& invocation) noexcept
@@ -372,7 +371,7 @@ void StateTrace::stopped(Store& store, IDebuggedInvocation const& invocation, ui
     // together is for the comparison to tell.
     if (_running.empty() || _running.back() != &invocation)
         _running.push_back(&invocation);
-    if (!isRead(_options, _stops++))
+    if (!_sampler.next(_valuesRead))
         return;
     _sweep.advance(frameCount());
     auto const block = _read / StopsPerBlock;
@@ -381,6 +380,8 @@ void StateTrace::stopped(Store& store, IDebuggedInvocation const& invocation, ui
     auto const digest = digestOf(store, depth);
     _blocks.back() = folded(_blocks.back(), digest);
     _total = folded(_total, digest);
+    if (!_focusStop && (_focus.block == block || _focus.stop == _read))
+        _focusStop = _sampler.stops() - 1;
     if (_focus.block == block)
         _digests.push_back(digest);
     if (_focus.stop == _read)
@@ -430,8 +431,10 @@ uint64_t StateTrace::digestOf(Store& store, uint32_t depth)
             return;
         of.invocation->readLocals(of.frame, _values);
         addValues(digest, store, _values);
+        _valuesRead += _values.size();
         of.invocation->readOperands(of.frame, _values);
         addValues(digest, store, _values);
+        _valuesRead += _values.size();
     });
     return digest.value();
 }
@@ -457,15 +460,15 @@ std::string StateTrace::textOf(Store& store, uint32_t depth)
     return text;
 }
 
-std::expected<uint64_t, TraceDifference> compareStates(TracedRun const& expected,
-                                                       TracedRun const& actual,
-                                                       TraceOptions const& options)
+std::expected<ComparedStates, TraceDifference> compareStates(TracedRun const& expected,
+                                                             TracedRun const& actual,
+                                                             TraceOptions const& options)
 {
     auto const right = traceOf(actual, options, {});
     auto const left = traceOf(expected, options, {});
     auto const block = firstDifference(left.blocks(), right.blocks());
     if (!block && left.stops() == right.stops())
-        return left.read();
+        return ComparedStates { .stops = left.stops(), .read = left.read() };
 
     // Without a block that differs only the count does, by stops the sample left out.
     if (!block)
@@ -474,19 +477,24 @@ std::expected<uint64_t, TraceDifference> compareStates(TracedRun const& expected
             .expected = std::format("the guest ended after {} stops\n", left.stops()),
             .actual = std::format("the guest ended after {} stops\n", right.stops()) } };
     auto const focus = TraceFocus { .block = block };
-    auto const within = firstDifference(traceOf(expected, options, focus).digests(),
-                                        traceOf(actual, options, focus).digests());
+    auto const leftBlock = traceOf(expected, options, focus);
+    auto const rightBlock = traceOf(actual, options, focus);
+    auto const within = firstDifference(leftBlock.digests(), rightBlock.digests());
     if (!within)
     {
         auto const lost =
             std::string { "a state that differed in the block of stops from here, but not again\n" };
         return std::unexpected { TraceDifference {
-            .stop = stopRead(options, *block * StopsPerBlock), .expected = lost, .actual = lost } };
+            .stop = leftBlock.focusStop().value_or(leftBlock.stops()), .expected = lost, .actual = lost } };
     }
-    auto const stop = (*block * StopsPerBlock) + *within;
-    return std::unexpected { TraceDifference { .stop = stopRead(options, stop),
-                                               .expected = stateAt(expected, options, stop),
-                                               .actual = stateAt(actual, options, stop) } };
+    auto const stop = TraceFocus { .stop = (*block * StopsPerBlock) + *within };
+    auto const leftThere = traceOf(expected, options, stop);
+    auto const rightThere = traceOf(actual, options, stop);
+    // Both read the same stops up to here, so whichever came so far says its number.
+    auto const number = leftThere.focusStop() ? leftThere.focusStop() : rightThere.focusStop();
+    return std::unexpected { TraceDifference { .stop = number.value_or(leftThere.stops()),
+                                               .expected = stateIn(leftThere),
+                                               .actual = stateIn(rightThere) } };
 }
 
 } // namespace isoline::spectest

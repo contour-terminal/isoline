@@ -40,11 +40,13 @@ class SteppedStore
     /// @param limits The store's.
     /// @param allocator Allocates its memories; must outlive it.
     /// @param engine The agent's engine, for its collector.
+    /// @param options What the debugger's client does.
     SteppedStore(isoline::api::EngineConfig const& config,
                  runtime::StoreLimits const& limits,
                  runtime::IMemoryAllocator& allocator,
-                 SpecEngine const& engine):
-        _handler { atStopOf(engine) },
+                 SpecEngine const& engine,
+                 SteppingOptions const& options = {}):
+        _handler { atStopOf(engine), options },
         _debugger { _handler, SteppingHandler::Options },
         _engine { config },
         _store { api::testing::RuntimeAccess::storeWithCollector(
