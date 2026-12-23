@@ -529,6 +529,43 @@ int unusual()
     return 0;
 }
 
+/// Each line marked `changes:` changes one container, and a test looks at it at every line of the library on
+/// the way.
+int changing()
+{
+    std::vector<int> row { 1, 2, 3 };                                        // changes: row
+    row.erase(row.begin());                                                  // changes: row
+    row.insert(row.begin(), 4);                                              // changes: row
+    row.push_back(5);                                                        // changes: row
+    std::list<int> chain { 1, 2, 3 };                                        // changes: chain
+    chain.erase(chain.begin());                                              // changes: chain
+    chain.push_front(5);                                                     // changes: chain
+    std::map<int, std::string> names { { 1, "a" }, { 2, "b" }, { 3, "c" } }; // changes: names
+    names.erase(2);                                                          // changes: names
+    names.insert({ 4, "a text too long to lie in the string" });             // changes: names
+    std::unordered_set<int> hashed { 1, 2 };                                 // changes: hashed
+    hashed.insert(3);                                                        // changes: hashed
+    hashed.rehash(20);                                                       // changes: hashed
+    hashed.erase(2);                                                         // changes: hashed
+    std::deque<int> both { 1, 2 };                                           // changes: both
+    both.push_front(0);                                                      // changes: both
+    both.pop_back();                                                         // changes: both
+    std::string text = "short";                                              // changes: text
+    text += ", and then too long to lie in the string";                      // changes: text
+    std::optional<std::string> maybe = "set";                                // changes: maybe
+    maybe.reset();                                                           // changes: maybe
+    std::variant<int, std::string> either = 1;                               // changes: either
+    either = "other";                                                        // changes: either
+    EXPECT(row.size() == 4 && row[0] == 4 && row[3] == 5); // stop: changed
+    EXPECT(chain.size() == 3 && chain.front() == 5);
+    EXPECT(names.size() == 3 && names.rbegin()->first == 4);
+    EXPECT(hashed.size() == 2 && hashed.bucket_count() >= 20);
+    EXPECT(both.size() == 2 && both.back() == 1);
+    EXPECT(text.size() == 45);
+    EXPECT(!maybe && either.index() == 1);
+    return 0;
+} // changes: names
+
 } // namespace
 
 /// Nobody calls it: the linker drops its code, and its debug information stays.
@@ -556,6 +593,8 @@ extern "C" __attribute__((export_name("run"))) int run()
         failure = ofInstances();
     if (failure == 0)
         failure = unusual();
+    if (failure == 0)
+        failure = changing();
     if (failure != 0)
         return failure;
     return 63; // stop: run
