@@ -264,7 +264,7 @@ void ExpressionTokens::skipBlanks() noexcept
 std::expected<Token, ExpressionError> ExpressionTokens::next(Token const& previous)
 {
     skipBlanks();
-    if (_position == _text.size())
+    if (_position == _text.size() || (_end == ExpressionEnd::Brace && _text[_position] == '}'))
         return tokenFrom(TokenKind::End, _position);
     auto const first = _text[_position];
     if (isLetter(first))

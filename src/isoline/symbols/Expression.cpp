@@ -34,6 +34,13 @@ std::expected<Expression, ExpressionError> Expression::parse(std::string_view te
     });
 }
 
+std::expected<Expression, ExpressionError> Expression::parseBraced(std::string_view text)
+{
+    return detail::parseBracedExpression(text).transform([](detail::ExpressionTree tree) {
+        return Expression { std::make_shared<detail::ExpressionTree const>(std::move(tree)) };
+    });
+}
+
 std::string_view Expression::text() const noexcept
 {
     return _tree->text;
