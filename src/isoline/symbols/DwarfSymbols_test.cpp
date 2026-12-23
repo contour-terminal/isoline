@@ -112,6 +112,15 @@ constexpr auto NoStatement = LineFlags::None;
     return symbols.counters()[section];
 }
 
+/// A body of calls of function 0, of two bytes each: the first is at byte 1.
+[[nodiscard]] std::vector<uint8_t> calls(std::size_t count)
+{
+    auto body = std::vector<uint8_t>(2 * count);
+    for (auto const index: std::views::iota(std::size_t { 0 }, count))
+        body[2 * index] = 0x10;
+    return body;
+}
+
 } // namespace
 
 // The debug guests.
@@ -151,12 +160,12 @@ TEST_CASE("DwarfSymbols.givesAPlaceToEachInlinedCopy")
     auto const at = [&](std::string_view text) {
         return addressesOf(*symbols, map, "/guest/inlined.cpp", lineWith("inlined.cpp", text));
     };
-    // The addresses are those of the record. In outer(), the line has three runs in one copy, all of one
-    // column; twoCalls() has two copies, whose runs take turns.
-    CHECK(at("// stop: innermost") == std::vector<uint64_t> { 58, 71, 95, 146, 361, 368, 384 });
+    // The addresses are those of the record. In outer(), the line has three runs in one copy, which do
+    // different work; twoCalls() has two copies, whose runs take turns.
+    CHECK(at("// stop: innermost") == std::vector<uint64_t> { 58, 146, 361, 384 });
     CHECK(at("// stop: scaled") == std::vector<uint64_t> { 312, 336 });
     // The two copies in templates().
-    CHECK(at("T const result = value") == std::vector<uint64_t> { 298, 348, 351 });
+    CHECK(at("T const result = value") == std::vector<uint64_t> { 298, 348 });
     // The optimiser wrote the loop's condition twice, before the loop and at its end, where every turn ends.
     CHECK(at("for (int index = 0;") == std::vector<uint64_t> { 120, 178 });
     // A function that was dropped has no place.
@@ -369,12 +378,13 @@ TEST_CASE("DwarfSymbols.tellsInlinedCopiesApart")
     CHECK(placesOf(*poor, "b.c", 7).value().detail.empty());
 }
 
-TEST_CASE("DwarfSymbols.givesAPlaceToEachRunOfOneColumn")
+TEST_CASE("DwarfSymbols.givesAPlaceToEachRunThatRepeatsWork")
 {
-    auto made = MadeUp { { nops(60) } };
+    auto made = MadeUp { { calls(30) } };
     auto program = LineProgram {};
     program.row(made.at(0, 1), 1, 1, PrologueEnd);
-    // Two statements in a run, and a run of the second one's column; another whose column is its own.
+    // Two statements in a run, and a run that calls at the second one's column; another whose column is its
+    // own.
     program.row(made.at(0, 5), 1, 5, Statement, 7).row(made.at(0, 7), 1, 5, Statement, 9);
     program.row(made.at(0, 9), 1, 6, Statement, 9).row(made.at(0, 11), 1, 5, Statement, 9);
     // Code of no line interrupts no run.
@@ -388,21 +398,27 @@ TEST_CASE("DwarfSymbols.givesAPlaceToEachRunOfOneColumn")
 TEST_CASE("DwarfSymbols.takesNeighbouringCopiesForRunsOfTheirOwn")
 {
     // Line 5 of the function, and again; right before that, of an inlined call.
-    auto made = MadeUp { { nops(60) } };
+    auto made = MadeUp { { calls(30) } };
     auto program = LineProgram {};
     program.row(made.at(0, 1), 1, 1, PrologueEnd).row(made.at(0, 5), 1, 5, Statement, 7);
-    program.row(made.at(0, 7), 1, 6, Statement, 7).row(made.at(0, 10), 1, 5, Statement, 7);
+    program.row(made.at(0, 7), 1, 6, Statement, 7).row(made.at(0, 11), 1, 5, Statement, 7);
     program.row(made.at(0, 15), 1, 5, Statement, 7).end(made.at(0, 62));
     made.unit({ "a.c" }, program);
-    made.inlined(made.at(0, 10), made.at(0, 15));
-    CHECK(made.places(*made.open(), "a.c", 5) == Places { { 0, 5 }, { 0, 10 }, { 0, 15 } });
+    made.inlined(made.at(0, 11), made.at(0, 15));
+    CHECK(made.places(*made.open(), "a.c", 5) == Places { { 0, 5 }, { 0, 11 }, { 0, 15 } });
 }
 
 TEST_CASE("DwarfSymbols.givesAPlaceToACopyWithoutAStatement")
 {
     // As clang writes put(1); put(2); put(3); for a put() of one line: only the first copy begins a
     // statement.
-    auto made = MadeUp { { nops(60), nops(20) } };
+    auto body = nops(60);
+    // Of the third copy both runs do some work.
+    for (auto const byte: { 15U, 20U })
+        body[byte - 1] = 0x10; // A call of function 0, by the zero behind it.
+    body[15] = 0;
+    body[20] = 0;
+    auto made = MadeUp { { body, nops(20) } };
     auto program = LineProgram {};
     program.row(made.at(0, 1), 1, 1, PrologueEnd).row(made.at(0, 5), 1, 5, Statement, 7);
     program.row(made.at(0, 8), 1, 5, NoStatement, 9).row(made.at(0, 10), 1, 5, NoStatement, 7);

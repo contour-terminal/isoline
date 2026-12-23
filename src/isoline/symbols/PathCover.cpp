@@ -2,7 +2,9 @@
 #include <isoline/symbols/PathCover.hpp>
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -10,6 +12,7 @@
 #include <ranges>
 #include <set>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -292,62 +295,256 @@ namespace
         Ways _waiting = 0;                  ///< Keys with code in the prologue, whose place is to come.
     };
 
-    /// Gives each run a place that has none and is a copy of one that has, as placesOnEveryWay() says; and
-    /// each key that has none its first run's.
-    void placeCopies(std::span<CodeToCover const> code,
-                     std::span<Run> runs,
-                     std::vector<CoveringPlace>& places)
+    /// An instruction that is no work, so that finding it again tells nothing.
+    struct IdleInstruction
     {
-        // A key without a place has code that only the validator takes for reachable.
-        auto placed = std::set<uint32_t> {};
-        for (auto const& run: runs)
-            if (run.place != PlaceIn::No)
-                placed.insert(run.key);
-        auto const placeAtBegin = [&places](Run& run) {
-            if (run.place == PlaceIn::AtBegin || !run.first.has_value())
-                return;
-            places.push_back(CoveringPlace { .key = run.key, .offset = *run.first });
-            run.place = PlaceIn::AtBegin;
-        };
-        for (auto& run: runs)
-            if (run.first.has_value() && placed.insert(run.key).second)
-                placeAtBegin(run);
+        binary::Opcode opcode;
+        std::string_view reason;
+    };
 
-        // The runs of each key and column; a run that got a place gives one to those of its columns. Where a
-        // column of a key is not known, it is taken for that of every run, so all of them are copies.
-        auto keysWithUnknown = std::set<uint32_t> {};
-        for (auto const& each: code)
-            if (each.part == StatementPart::Begins && each.column == 0)
-                keysWithUnknown.insert(each.key);
-        auto columnsOf = std::vector<std::vector<uint32_t>>(runs.size());
-        auto runsAt = std::map<std::pair<uint32_t, uint32_t>, std::vector<uint32_t>> {};
-        for (auto const& each: code)
-        {
-            if (each.part != StatementPart::Begins)
-                continue;
-            auto const column = keysWithUnknown.contains(each.key) ? 0 : each.column;
-            columnsOf[each.run].push_back(column);
-            runsAt[{ each.key, column }].push_back(each.run);
-        }
-        auto toFollow = std::vector<uint32_t> {};
-        for (auto const index: std::views::iota(std::size_t { 0 }, runs.size()))
-            if (runs[index].place != PlaceIn::No)
-                toFollow.push_back(static_cast<uint32_t>(index));
-        while (!toFollow.empty())
-        {
-            auto const index = toFollow.back();
-            toFollow.pop_back();
-            for (auto const column: std::exchange(columnsOf[index], {}))
-                for (auto const other: std::exchange(runsAt[{ runs[index].key, column }], {}))
-                {
-                    if (other == index)
-                        continue;
-                    placeAtBegin(runs[index]);
-                    placeAtBegin(runs[other]);
-                    toFollow.push_back(other);
-                }
-        }
+    /// The instructions that a line's code may have again without being a copy: a compiler that does not
+    /// optimise puts them wherever a statement is left or gone on with.
+    constexpr auto IdleInstructions = std::to_array<IdleInstruction>({
+        { .opcode = binary::Opcode::Unreachable, .reason = "marks what is not reached" },
+        { .opcode = binary::Opcode::Nop, .reason = "does nothing" },
+        { .opcode = binary::Opcode::Block, .reason = "structure" },
+        { .opcode = binary::Opcode::Loop, .reason = "structure" },
+        { .opcode = binary::Opcode::If, .reason = "structure, and a branch" },
+        { .opcode = binary::Opcode::Else, .reason = "structure" },
+        { .opcode = binary::Opcode::TryTable, .reason = "structure" },
+        { .opcode = binary::Opcode::End, .reason = "structure" },
+        { .opcode = binary::Opcode::Br, .reason = "a branch: each part of a statement may end in one" },
+        { .opcode = binary::Opcode::BrIf, .reason = "a branch; what it asks for is computed before" },
+        { .opcode = binary::Opcode::BrTable, .reason = "a branch; what it asks for is computed before" },
+        { .opcode = binary::Opcode::BrOnNull, .reason = "a branch" },
+        { .opcode = binary::Opcode::BrOnNonNull, .reason = "a branch" },
+        { .opcode = binary::Opcode::Return, .reason = "a branch out of the function" },
+        { .opcode = binary::Opcode::Drop, .reason = "moves a value" },
+        { .opcode = binary::Opcode::LocalGet, .reason = "moves a value" },
+        { .opcode = binary::Opcode::LocalSet, .reason = "moves a value" },
+        { .opcode = binary::Opcode::LocalTee, .reason = "moves a value" },
+        { .opcode = binary::Opcode::GlobalGet, .reason = "moves a value, mostly the stack pointer" },
+        { .opcode = binary::Opcode::GlobalSet, .reason = "moves a value, mostly the stack pointer" },
+        { .opcode = binary::Opcode::I32Const,
+          .reason = "a value, such as an address or the operand of a branch" },
+        { .opcode = binary::Opcode::I64Const, .reason = "a value" },
+        { .opcode = binary::Opcode::F32Const, .reason = "a value" },
+        { .opcode = binary::Opcode::F64Const, .reason = "a value" },
+        { .opcode = binary::Opcode::V128Const, .reason = "a value" },
+        { .opcode = binary::Opcode::RefNull, .reason = "a value" },
+        { .opcode = binary::Opcode::RefFunc, .reason = "a value" },
+    });
+
+    /// Whether an instruction does work: loads, stores, computes, compares, calls.
+    [[nodiscard]] constexpr bool doesWork(binary::Opcode opcode) noexcept
+    {
+        return !std::ranges::contains(IdleInstructions, opcode, &IdleInstruction::opcode);
     }
+
+    /// What two runs of a key may have in common.
+    struct Trait
+    {
+        uint32_t key = 0;
+        uint32_t column = 0;
+        std::optional<binary::Opcode>
+            work; ///< Work that is done at the column; or nothing: a statement begins there.
+
+        [[nodiscard]] auto operator<=>(Trait const&) const noexcept = default;
+    };
+
+    /// What tells whether a run is a copy.
+    struct RunFacts
+    {
+        std::set<Trait> traits {};
+        /// The inside of the innermost loop around its beginning, which is run again at each turn; empty if
+        /// it is in none.
+        debug::OffsetRange loop {};
+    };
+
+    /// Reads the facts of the runs from the function's body, once over it.
+    /// @param runs The runs, by rising offset.
+    /// @param stepBudget How many instructions may be looked at; afterwards what is left.
+    /// @return The facts of each run; nothing if @p stepBudget did not suffice.
+    [[nodiscard]] std::optional<std::vector<RunFacts>> factsOf(binary::Function const& function,
+                                                               std::span<CodeToCover const> code,
+                                                               std::span<Run const> runs,
+                                                               uint64_t& stepBudget)
+    {
+        if (stepBudget < function.body.size())
+        {
+            stepBudget = 0;
+            return std::nullopt;
+        }
+        stepBudget -= function.body.size();
+
+        auto facts = std::vector<RunFacts>(runs.size());
+        for (auto const& each: code)
+            if (each.part == StatementPart::Begins && each.column != 0)
+                facts[each.run].traits.insert(
+                    { .key = each.key, .column = each.column, .work = std::nullopt });
+
+        auto loops = std::vector<debug::OffsetRange> { {} }; // The first is none.
+        auto around = std::vector<std::size_t> { 0 };        // For each open block, the innermost loop there.
+        auto loopOfRun = std::vector<std::size_t>(runs.size()); // As an index of loops.
+        auto run = std::size_t { 0 };
+        for (auto const index: std::views::iota(std::size_t { 0 }, function.body.size()))
+        {
+            auto const offset = function.instructionOffsets[index];
+            auto const opcode = function.body[index].opcode;
+            if (opcode == binary::Opcode::End && around.size() > 1)
+            {
+                auto const closed = around.back();
+                around.pop_back();
+                if (closed != around.back())
+                    loops[closed].end = offset;
+            }
+            while (run != runs.size() && (!runs[run].first.has_value() || *runs[run].first <= offset))
+                loopOfRun[run++] = around.back();
+            if (opcode == binary::Opcode::Loop)
+            {
+                around.push_back(loops.size());
+                loops.push_back({ .begin = offset + 1, .end = offset + 1 });
+            }
+            else if (opensBlock(opcode) || opcode == binary::Opcode::If)
+                around.push_back(around.back());
+
+            while (!code.empty() && code.front().range.end <= offset)
+                code = code.subspan(1);
+            if (!code.empty() && code.front().range.begin <= offset && code.front().column != 0
+                && doesWork(opcode))
+                facts[code.front().run].traits.insert(
+                    { .key = code.front().key, .column = code.front().column, .work = opcode });
+        }
+        for (auto const index: std::views::iota(std::size_t { 0 }, runs.size()))
+            facts[index].loop = loops[loopOfRun[index]];
+        return facts;
+    }
+
+    /// Gives places to runs that are copies of one that has a place, as placesOnEveryWay() says.
+    class Copies
+    {
+      private:
+        [[nodiscard]] auto indices() const noexcept
+        {
+            return std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(_runs.size()));
+        }
+
+      public:
+        /// Looks at runs.
+        /// @param code Their code.
+        /// @param facts What is known of each.
+        /// @param runs The runs, which must outlive this, as @p places must.
+        /// @param places The places so far, of which each key with a run that can be reached has one.
+        Copies(std::span<CodeToCover const> code,
+               std::vector<RunFacts> facts,
+               std::span<Run> runs,
+               std::vector<CoveringPlace>& places):
+            _facts { std::move(facts) },
+            _runs { runs },
+            _places { &places },
+            _common(runs.size(), Common::Nothing)
+        {
+            for (auto const& each: code)
+                if (each.part == StatementPart::Begins && each.column == 0)
+                    _keysWithUnknown.insert(each.key);
+            for (auto const index: indices())
+                for (auto const& trait: _facts[index].traits)
+                    _holders[trait].runs.push_back(index);
+            for (auto const& place: places)
+                _offsets[place.key].insert(place.offset);
+        }
+
+        /// Adds the places. A place may make copies of further runs, which are looked at by rising offset.
+        void place()
+        {
+            for (auto const index: indices())
+            {
+                // A column that is not known may be that of any run.
+                if (_keysWithUnknown.contains(_runs[index].key))
+                    share(index, Common::Column);
+                if (_runs[index].place != PlaceIn::No)
+                    spread(index);
+            }
+            while (!_candidates.empty())
+            {
+                auto const index = *_candidates.begin();
+                _candidates.erase(_candidates.begin());
+                auto& run = _runs[index];
+                if (run.place == PlaceIn::AtBegin || !run.first.has_value() || !isCopy(index))
+                    continue;
+                _places->push_back(CoveringPlace { .key = run.key, .offset = *run.first });
+                _offsets[run.key].insert(*run.first);
+                run.place = PlaceIn::AtBegin;
+                spread(index);
+            }
+        }
+
+      private:
+        /// The most that a run has in common with another one that has a place.
+        enum class Common : uint8_t
+        {
+            Nothing,
+            Column, ///< Statements of both begin at one column.
+            Work,   ///< Both do the same work at one column.
+        };
+
+        /// The runs with a trait.
+        struct Holders
+        {
+            std::vector<uint32_t> runs {};
+            std::optional<uint32_t> placed {}; ///< The first of them that got a place.
+        };
+
+        [[nodiscard]] bool isCopy(uint32_t index) const
+        {
+            if (_common[index] == Common::Work)
+                return true;
+            // A line that is only come back to within one run begins at a column again too. But where the
+            // loop has no place yet, no turn of it would stop.
+            auto const& loop = _facts[index].loop;
+            if (loop.begin == loop.end)
+                return false;
+            auto const& offsets = _offsets.at(_runs[index].key);
+            auto const inLoop = offsets.lower_bound(loop.begin);
+            return inLoop == offsets.end() || *inLoop >= loop.end;
+        }
+
+        /// Tells the others with a trait of a run that it has a place.
+        void spread(uint32_t index)
+        {
+            for (auto const& trait: _facts[index].traits)
+            {
+                auto const common = trait.work.has_value() ? Common::Work : Common::Column;
+                auto& holders = _holders.at(trait);
+                if (!holders.placed.has_value())
+                {
+                    holders.placed = index;
+                    for (auto const other: holders.runs)
+                        if (other != index)
+                            share(other, common);
+                }
+                else if (*holders.placed != index)
+                    share(*holders.placed, common);
+            }
+        }
+
+        void share(uint32_t index, Common common)
+        {
+            if (common <= _common[index])
+                return;
+            _common[index] = common;
+            _candidates.insert(index);
+        }
+
+        std::vector<RunFacts> _facts;
+        std::span<Run> _runs;
+        std::vector<CoveringPlace>* _places;
+        std::vector<Common> _common; ///< Of each run.
+        std::set<uint32_t> _keysWithUnknown;
+        std::map<Trait, Holders> _holders;
+        std::map<uint32_t, std::set<uint32_t>> _offsets; ///< Those of the places, by key.
+        std::set<uint32_t> _candidates;                  ///< Runs that may have become copies.
+    };
 
 } // namespace
 
@@ -366,7 +563,25 @@ std::optional<std::vector<CoveringPlace>> placesOnEveryWay(binary::Function cons
     for (auto const walk: std::views::iota(0U, (lastKey / KeysPerWalk) + 1))
         if (!Walk { function, code, setUpEnd, walk * KeysPerWalk, runs, places }.run(stepBudget))
             return std::nullopt;
-    placeCopies(code, runs, places);
+    // A key without a place has code that only the validator takes for reachable.
+    auto runsOfKey = std::vector<uint32_t>(std::size_t { lastKey } + 1);
+    auto isPlaced = std::set<uint32_t> {};
+    for (auto const& place: places)
+        isPlaced.insert(place.key);
+    for (auto& run: runs)
+    {
+        ++runsOfKey[run.key];
+        if (!run.first.has_value() || !isPlaced.insert(run.key).second)
+            continue;
+        places.push_back(CoveringPlace { .key = run.key, .offset = *run.first });
+        run.place = PlaceIn::AtBegin;
+    }
+    if (std::ranges::max(runsOfKey) < 2)
+        return places;
+    auto facts = factsOf(function, code, runs, stepBudget);
+    if (!facts.has_value())
+        return std::nullopt;
+    Copies { code, *std::move(facts), runs, places }.place();
     return places;
 }
 

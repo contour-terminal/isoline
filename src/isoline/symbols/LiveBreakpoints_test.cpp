@@ -3,6 +3,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -287,11 +288,27 @@ struct LoopCall
     bool takesTable = true;         ///< Whether the function has that argument.
 };
 
-/// How often copied() calls put().
-[[nodiscard]] constexpr int putsOf(int count) noexcept
+/// How often a line runs in a call, where that is known from the source: an entry is not always a run.
+struct KnownRuns
 {
-    return 3 + (2 * count) + 2;
-}
+    std::string_view marker;             ///< What marks the line in loops.c.
+    int (*runsFor)(int count) = nullptr; ///< By the first argument of the call.
+    /// Whether that holds for optimised code too.
+    enum class Levels : uint8_t
+    {
+        Unoptimised,
+        All,
+    } levels = Levels::Unoptimised;
+};
+
+constexpr auto KnownLines = std::to_array<KnownRuns>({
+    { .marker = "// stop: put",
+      .runsFor = [](int count) { return 3 + (2 * count) + 2; },
+      .levels = KnownRuns::Levels::All },
+    { .marker = "// runs: ternary", .runsFor = [](int) { return 1; } },
+    { .marker = "// runs: chain", .runsFor = [](int) { return 1; } },
+    { .marker = "// runs: turning", .runsFor = [](int count) { return std::max(count, 1); } },
+});
 
 /// Calls that come through every loop, its remainders too.
 [[nodiscard]] std::vector<LoopCall> loopCalls()
@@ -306,6 +323,7 @@ struct LoopCall
         calls.push_back({ .name = "peeled", .arguments = { count } });
         calls.push_back({ .name = "leaving", .arguments = { count } });
         calls.push_back({ .name = "copied", .arguments = { count }, .takesTable = false });
+        calls.push_back({ .name = "parted", .arguments = { count }, .takesTable = false });
         calls.push_back({ .name = "collatz", .arguments = { count + 1 }, .takesTable = false });
     }
     return calls;
@@ -365,15 +383,19 @@ TEST_CASE("LiveBreakpoints.stopAsOftenAsALineRuns")
                 steps, [&places](Step const& step) { return places.contains(step.where.offset); }));
             auto const entries = counted.marked + counted.bare;
             CAPTURE(line, source[line - 1], counted.marked, counted.bare, stops);
-            // The head of a `for` has one place where its parts are told apart.
-            auto const isHead = source[line - 1].contains("for (");
             if (entries > 0)
                 CHECK(stops >= 1);
-            if (guest == "loops-o0-v4" && !isHead)
+            auto const isOptimised = guest != "loops-o0-v4";
+            auto const known = std::ranges::find_if(
+                KnownLines, [&](KnownRuns const& each) { return source[line - 1].contains(each.marker); });
+            if (known != KnownLines.end())
+            {
+                if (!isOptimised || known->levels == KnownRuns::Levels::All)
+                    CHECK(stops == known->runsFor(call.arguments.front()));
+            }
+            // The head of a `for` has one place where its parts are told apart.
+            else if (!isOptimised && !source[line - 1].contains("for ("))
                 CHECK(stops == entries);
-            // An inlined function's one line, in all its copies.
-            if (line == lineWith("loops.c", "// stop: put"))
-                CHECK(stops == putsOf(call.arguments.front()));
         }
     }
 }
