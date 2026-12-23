@@ -13,7 +13,7 @@
 #include <isoline/symbols/detail/LineIndex.hpp>
 #include <isoline/symbols/detail/SourceFiles.hpp>
 
-namespace isoline::symbols
+namespace isoline::symbols::detail
 {
 
 /// What a row of a line table says of the statement it is in.
@@ -130,4 +130,4 @@ struct LinePlace
                                                              debug::CodeMap const& map,
                                                              uint64_t& stepBudget);
 
-} // namespace isoline::symbols
+} // namespace isoline::symbols::detail

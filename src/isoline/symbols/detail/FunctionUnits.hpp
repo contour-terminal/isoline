@@ -9,7 +9,7 @@
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Unit.hpp>
 
-namespace isoline::symbols
+namespace isoline::symbols::detail
 {
 
 /// Which units may describe a function, as the ranges of their roots tell: the one way from a function to its
@@ -76,4 +76,4 @@ class FunctionUnits
     std::vector<Wide> _wide;       ///< In the order of the units.
 };
 
-} // namespace isoline::symbols
+} // namespace isoline::symbols::detail

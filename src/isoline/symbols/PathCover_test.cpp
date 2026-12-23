@@ -26,6 +26,9 @@
 
 using namespace isoline::symbols;
 using namespace isoline::symbols::testing;
+using detail::CodeToCover;
+using detail::placesOnEveryWay;
+using detail::StatementPart;
 
 namespace
 {

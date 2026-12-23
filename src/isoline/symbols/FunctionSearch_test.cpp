@@ -28,6 +28,7 @@
 
 using namespace isoline::symbols;
 using namespace isoline::symbols::testing;
+using detail::InlinedCalls;
 namespace debug = isoline::debug;
 namespace dwarf = isoline::dwarf;
 using dwarf::At;

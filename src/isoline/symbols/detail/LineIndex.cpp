@@ -25,7 +25,7 @@
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/SourceFiles.hpp>
 
-namespace isoline::symbols
+namespace isoline::symbols::detail
 {
 
 namespace
@@ -313,4 +313,4 @@ uint64_t LineIndex::fixedBytes() const noexcept
     return _files.keptBytes() + (_tables.capacity() * sizeof(Table)) + (_numbers.size() * NumberBytes);
 }
 
-} // namespace isoline::symbols
+} // namespace isoline::symbols::detail

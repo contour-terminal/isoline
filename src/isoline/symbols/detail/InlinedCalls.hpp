@@ -12,7 +12,7 @@
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Unit.hpp>
 
-namespace isoline::symbols
+namespace isoline::symbols::detail
 {
 
 /// Which inlined call the code of a unit, or of one function, belongs to.
@@ -70,4 +70,4 @@ class InlinedCalls
     std::vector<Row> _rows; ///< By offset, none overlapping another.
 };
 
-} // namespace isoline::symbols
+} // namespace isoline::symbols::detail

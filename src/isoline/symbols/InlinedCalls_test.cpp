@@ -20,6 +20,7 @@
 
 using namespace isoline::symbols;
 using namespace isoline::symbols::testing;
+using detail::InlinedCalls;
 namespace dwarf = isoline::dwarf;
 
 namespace

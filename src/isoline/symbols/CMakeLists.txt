@@ -21,22 +21,29 @@ target_sources(isoline_symbols
         detail/FunctionSearch.cpp
         detail/FunctionSearch.hpp
         detail/FunctionUnits.cpp
+        detail/FunctionUnits.hpp
         detail/FunctionView.cpp
         detail/FunctionView.hpp
         detail/InlinedCalls.cpp
+        detail/InlinedCalls.hpp
         detail/LineIndex.cpp
+        detail/LineIndex.hpp
         detail/LinePlaces.cpp
+        detail/LinePlaces.hpp
         detail/Names.cpp
         detail/Names.hpp
         detail/PathCover.cpp
+        detail/PathCover.hpp
         detail/Place.cpp
         detail/Place.hpp
         detail/QualifiedName.cpp
         detail/QualifiedName.hpp
         detail/ReadMeter.hpp
+        detail/RecentlyUsed.hpp
         detail/Scalar.cpp
         detail/Scalar.hpp
         detail/SourceFiles.cpp
+        detail/SourceFiles.hpp
         detail/Steps.cpp
         detail/Steps.hpp
         detail/Type.cpp
@@ -58,13 +65,6 @@ target_sources(isoline_symbols
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
-            detail/FunctionUnits.hpp
-            detail/InlinedCalls.hpp
-            detail/LineIndex.hpp
-            detail/LinePlaces.hpp
-            detail/PathCover.hpp
-            detail/RecentlyUsed.hpp
-            detail/SourceFiles.hpp
             DwarfSymbols.hpp
             PausedGuestStack.hpp
             SymbolSource.hpp

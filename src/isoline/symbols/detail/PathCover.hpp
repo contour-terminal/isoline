@@ -9,7 +9,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 
-namespace isoline::symbols
+namespace isoline::symbols::detail
 {
 
 /// Whether a piece of code begins a statement, or goes on with the one before it.
@@ -75,4 +75,4 @@ struct CoveringPlace
                                                                          uint32_t setUpEnd,
                                                                          uint64_t& stepBudget);
 
-} // namespace isoline::symbols
+} // namespace isoline::symbols::detail

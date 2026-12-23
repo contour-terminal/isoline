@@ -31,6 +31,7 @@
 // its rows, functions and inlined calls.
 
 using namespace isoline::symbols;
+using isoline::symbols::detail::normalizedPath;
 namespace json = isoline::json;
 
 namespace

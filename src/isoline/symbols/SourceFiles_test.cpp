@@ -16,11 +16,11 @@
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/SourceFiles.hpp>
 
-using isoline::symbols::normalizedPath;
 using isoline::symbols::PathPrefix;
-using isoline::symbols::SourceFiles;
 using isoline::symbols::SymbolError;
 using isoline::symbols::SymbolErrorCode;
+using isoline::symbols::detail::normalizedPath;
+using isoline::symbols::detail::SourceFiles;
 
 namespace
 {

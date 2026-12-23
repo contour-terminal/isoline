@@ -16,7 +16,7 @@
 
 #include <isoline/symbols/SymbolSource.hpp>
 
-namespace isoline::symbols
+namespace isoline::symbols::detail
 {
 
 namespace
@@ -259,4 +259,4 @@ SourceFiles::File SourceFiles::fileOf(Files::value_type const& file) const
     return File { .path = written(file.first), .uses = file.second };
 }
 
-} // namespace isoline::symbols
+} // namespace isoline::symbols::detail

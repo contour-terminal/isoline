@@ -45,6 +45,17 @@
 namespace isoline::symbols
 {
 
+using detail::CopyCode;
+using detail::FunctionLines;
+using detail::FunctionUnits;
+using detail::InlinedCalls;
+using detail::LineCode;
+using detail::LineIndex;
+using detail::LiveCode;
+using detail::RowMark;
+using detail::SourceFiles;
+using detail::SourceRow;
+
 namespace
 {
 
@@ -93,6 +104,174 @@ namespace
 
 } // namespace
 
+/// All of DwarfSymbols behind its interface, so that its header, which is installed, names none of the parts.
+class DwarfSymbols::Reader
+{
+  public:
+    Reader(debug::CodeMap map, dwarf::DebugInfo info, SymbolOptions options);
+
+    // The questions of ISymbolSource.
+    [[nodiscard]] std::vector<std::string> files();
+    [[nodiscard]] std::vector<std::expected<BreakpointPlaces, SymbolError>> placesOf(
+        std::string_view path, std::span<uint32_t const> lines);
+    [[nodiscard]] std::expected<BreakpointPlaces, SymbolError> placesOfFunction(std::string_view name);
+    [[nodiscard]] std::expected<std::vector<SourcePosition>, SymbolError> linesWithCode(std::string_view path,
+                                                                                        uint32_t firstLine,
+                                                                                        uint32_t lastLine);
+    [[nodiscard]] std::optional<SourcePosition> positionOf(debug::CodeLocation const& where);
+    [[nodiscard]] std::vector<LogicalFrame> stack(IStack& physical);
+    [[nodiscard]] std::optional<debug::OffsetRange> prologueAt(debug::CodeLocation const& where);
+    [[nodiscard]] StepPlan stepPlan(LogicalFrame const& frame,
+                                    debug::CodeLocation const& where,
+                                    debug::ResumeKind kind);
+    [[nodiscard]] std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
+                                                     debug::ResumeKind kind);
+    [[nodiscard]] std::vector<Scope> scopes(LogicalFrame const& frame);
+    [[nodiscard]] Children variables(
+        LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count);
+
+    /// DwarfSymbols::counters().
+    [[nodiscard]] dwarf::ReadCounters const& counters() const noexcept { return _info.counters(); }
+
+    /// DwarfSymbols::keptBytes().
+    [[nodiscard]] uint64_t keptBytes() const noexcept;
+
+  private:
+    /// The line tables, whose files are read by the first call.
+    /// @return The index; NoCode if there are no line tables, or TooLarge.
+    [[nodiscard]] std::expected<std::reference_wrapper<LineIndex>, SymbolError> lines();
+
+    /// A file that was found, and the line tables that name it.
+    struct FileInTables
+    {
+        std::reference_wrapper<LineIndex> lines;                ///< The tables.
+        std::string path;                                       ///< Its path, in the client's form.
+        std::vector<std::span<SourceFiles::Use const>> uses {}; ///< For each table what it calls the file.
+    };
+
+    /// What one question of the client may still do, and what it did not learn.
+    struct Question
+    {
+        uint64_t tableBytes; ///< How many bytes of .debug_line may be decoded.
+        uint64_t entryBytes; ///< How many bytes may be decoded for entries.
+        uint64_t steps;      ///< How many instructions may be looked at.
+        std::string lost;    ///< What could not be read first: BreakpointPlaces::detail.
+        /// The table whose unit callsOf() read whole last, and its calls: they may be too large to be kept
+        /// for the next question.
+        std::optional<uint32_t> callsTable {};
+        std::shared_ptr<InlinedCalls const> calls {};
+        /// The table in whose unit functions were searched for last, and how many.
+        std::optional<uint32_t> searchedTable {};
+        uint64_t searches = 0;
+
+        /// A question that may do @p budget of each.
+        Question(uint64_t budget, std::string lostBefore):
+            tableBytes { budget }, entryBytes { budget }, steps { budget }, lost { std::move(lostBefore) }
+        {
+        }
+
+        /// Notes what could not be read, unless something was noted before.
+        void lose(std::string what)
+        {
+            if (lost.empty())
+                lost = std::move(what);
+        }
+    };
+
+    /// Finds the file a client means.
+    /// @return It; an error that says why not.
+    [[nodiscard]] std::expected<FileInTables, SymbolError> fileOf(std::string_view path);
+
+    /// Gives the rows of every function that the tables of a file describe, table by table, together with
+    /// what the file is called there.
+    /// @param file The file.
+    /// @param question What may be read, which notes tables that cannot be.
+    /// @param visitor Is called with the file's uses in the table and the rows.
+    /// @return Nothing; TooLarge if the question may not read as much.
+    [[nodiscard]] std::expected<void, SymbolError> visitFile(
+        FileInTables const& file,
+        Question& question,
+        std::function<void(std::span<SourceFiles::Use const>, FunctionLines const&)> const& visitor);
+
+    /// The first line with code from each of @p lines on, over all functions.
+    /// @param file The file, afterwards with those tables alone that have code of these lines.
+    /// @return The lines, rising, each once; TooLarge.
+    [[nodiscard]] std::expected<std::vector<uint32_t>, SymbolError> nearestLines(
+        FileInTables& file, std::span<uint32_t const> lines, Question& question);
+
+    /// The places of lines with code.
+    /// @param lines The lines, rising.
+    /// @return For each line its places; TooLarge.
+    [[nodiscard]] std::expected<std::map<uint32_t, std::vector<debug::CodeLocation>>, SymbolError>
+    placesByLine(FileInTables const& file, std::span<uint32_t const> lines, Question& question);
+
+    /// The code in a function where lines begin, with its copies told apart only if a line would have none
+    /// otherwise.
+    /// @param table The function's line table.
+    /// @param function The function.
+    /// @param code The code of the lines.
+    /// @return The code that counts: copiesIn().
+    [[nodiscard]] std::vector<CopyCode> beginningsIn(LineIndex const& lines,
+                                                     uint32_t table,
+                                                     FunctionLines const& function,
+                                                     std::span<LineCode const> code,
+                                                     Question& question);
+
+    /// The inlined calls in a function. Its own entries are read, if they can be found, and not those of its
+    /// unit; but once several functions of a unit were asked for, reading it whole is cheaper.
+    /// @param table The line table of the function's rows.
+    /// @param function The function.
+    /// @return The calls, good for its code; null if they cannot be told, which @p question notes.
+    [[nodiscard]] std::shared_ptr<InlinedCalls const> callsOf(LineIndex const& lines,
+                                                              uint32_t table,
+                                                              FunctionLines const& function,
+                                                              Question& question);
+
+    /// The inlined calls in the function alone.
+    /// @return The calls; nothing if its entry is not found, or not to be searched for.
+    [[nodiscard]] std::optional<dwarf::Expected<InlinedCalls>> searchCalls(dwarf::Unit const& unit,
+                                                                           uint32_t table,
+                                                                           FunctionLines const& function,
+                                                                           Question& question);
+
+    /// Reads the ranges of the units, once.
+    void readUnits();
+
+    /// Lets go of decoded things until each kind takes no more than its share of the memory.
+    void shareOut();
+
+    /// The units that may describe a function, whose ranges are read by the first call.
+    /// @param function The function, which the module defines.
+    /// @return The units, in their order.
+    [[nodiscard]] std::vector<dwarf::Unit const*> unitsOf(uint32_t function);
+
+    /// Gives the rows of a function: those of the first unit whose rows count (LineIndex), so the same that
+    /// places are taken from.
+    /// @param function The function.
+    /// @param visitor Is called with the rows, once, if there are some. They are good until it returns.
+    /// @return The number of their line table; nothing for a function without rows.
+    std::optional<uint32_t> visitFunction(uint32_t function,
+                                          std::function<void(FunctionLines const&)> const& visitor);
+
+    /// What a question about functions may use.
+    [[nodiscard]] detail::Room room();
+
+    /// What is kept that never goes.
+    [[nodiscard]] uint64_t fixedBytes() const noexcept;
+
+    /// What each of the kinds of decoded things may take: rows, inlined calls, and what variables need.
+    [[nodiscard]] uint64_t allowance() const noexcept;
+
+    debug::CodeMap _map;
+    SymbolOptions _options;
+    dwarf::DebugInfo _info;
+    std::optional<std::expected<LineIndex, SymbolError>> _lines; ///< Nothing before the first question.
+    std::optional<FunctionUnits> _units;                         ///< As _lines.
+    detail::RecentlyUsed<InlinedCalls> _calls;                   ///< By the number of the line table.
+    std::unique_ptr<detail::VariableSource> _variables;          ///< Never null.
+    std::unique_ptr<detail::FunctionView> _functions; ///< Functions, the stack and steps; never null.
+};
+
 std::expected<std::unique_ptr<DwarfSymbols>, SymbolError> DwarfSymbols::create(debug::CodeMap map,
                                                                                SymbolOptions options)
 {
@@ -123,10 +302,10 @@ std::expected<std::unique_ptr<DwarfSymbols>, SymbolError> DwarfSymbols::createFr
     if (info->keptBytes() > options.memoryBudget)
         return std::unexpected { SymbolError { .code = SymbolErrorCode::TooLarge } };
     return std::unique_ptr<DwarfSymbols> { new DwarfSymbols {
-        std::move(map), *std::move(info), std::move(options) } };
+        std::make_unique<Reader>(std::move(map), *std::move(info), std::move(options)) } };
 }
 
-DwarfSymbols::DwarfSymbols(debug::CodeMap map, dwarf::DebugInfo info, SymbolOptions options):
+DwarfSymbols::Reader::Reader(debug::CodeMap map, dwarf::DebugInfo info, SymbolOptions options):
     _map { std::move(map) },
     _options { std::move(options) },
     _info { std::move(info) },
@@ -144,9 +323,7 @@ DwarfSymbols::DwarfSymbols(debug::CodeMap map, dwarf::DebugInfo info, SymbolOpti
 {
 }
 
-DwarfSymbols::~DwarfSymbols() = default;
-
-std::expected<std::reference_wrapper<LineIndex>, SymbolError> DwarfSymbols::lines()
+std::expected<std::reference_wrapper<LineIndex>, SymbolError> DwarfSymbols::Reader::lines()
 {
     if (_info.sections()[dwarf::SectionId::Line].empty())
         return std::unexpected { SymbolError {
@@ -162,7 +339,7 @@ std::expected<std::reference_wrapper<LineIndex>, SymbolError> DwarfSymbols::line
     return std::ref(**_lines);
 }
 
-void DwarfSymbols::shareOut()
+void DwarfSymbols::Reader::shareOut()
 {
     auto const allowed = allowance();
     if (_lines.has_value() && _lines->has_value())
@@ -172,7 +349,7 @@ void DwarfSymbols::shareOut()
     _variables->trim(allowed);
 }
 
-uint64_t DwarfSymbols::fixedBytes() const noexcept
+uint64_t DwarfSymbols::Reader::fixedBytes() const noexcept
 {
     auto bytes = _info.keptBytes() + _functions->fixedBytes();
     if (_lines.has_value() && _lines->has_value())
@@ -182,25 +359,26 @@ uint64_t DwarfSymbols::fixedBytes() const noexcept
     return bytes;
 }
 
-uint64_t DwarfSymbols::allowance() const noexcept
+uint64_t DwarfSymbols::Reader::allowance() const noexcept
 {
     auto const fixed = fixedBytes();
     return fixed >= _options.memoryBudget ? 0 : (_options.memoryBudget - fixed) / Kinds;
 }
 
-uint64_t DwarfSymbols::keptBytes() const noexcept
+uint64_t DwarfSymbols::Reader::keptBytes() const noexcept
 {
     auto const rows = _lines.has_value() && _lines->has_value() ? (*_lines)->rowBytes() : 0;
     return fixedBytes() + rows + _calls.keptBytes() + _variables->keptBytes() + _functions->decodedBytes();
 }
 
-std::vector<std::string> DwarfSymbols::files()
+std::vector<std::string> DwarfSymbols::Reader::files()
 {
     auto const index = lines();
     return index.has_value() ? index->get().files().paths() : std::vector<std::string> {};
 }
 
-std::expected<DwarfSymbols::FileInTables, SymbolError> DwarfSymbols::fileOf(std::string_view path)
+std::expected<DwarfSymbols::Reader::FileInTables, SymbolError> DwarfSymbols::Reader::fileOf(
+    std::string_view path)
 {
     auto const index = lines();
     if (!index.has_value())
@@ -227,7 +405,7 @@ std::expected<DwarfSymbols::FileInTables, SymbolError> DwarfSymbols::fileOf(std:
     return result;
 }
 
-std::expected<void, SymbolError> DwarfSymbols::visitFile(
+std::expected<void, SymbolError> DwarfSymbols::Reader::visitFile(
     FileInTables const& file,
     Question& question,
     std::function<void(std::span<SourceFiles::Use const>, FunctionLines const&)> const& visitor)
@@ -247,11 +425,11 @@ std::expected<void, SymbolError> DwarfSymbols::visitFile(
     return {};
 }
 
-std::vector<CopyCode> DwarfSymbols::beginningsIn(LineIndex const& lines,
-                                                 uint32_t table,
-                                                 FunctionLines const& function,
-                                                 std::span<LineCode const> code,
-                                                 Question& question)
+std::vector<CopyCode> DwarfSymbols::Reader::beginningsIn(LineIndex const& lines,
+                                                         uint32_t table,
+                                                         FunctionLines const& function,
+                                                         std::span<LineCode const> code,
+                                                         Question& question)
 {
     auto begun = std::set<uint32_t> {};
     for (auto const& each: code)
@@ -263,10 +441,10 @@ std::vector<CopyCode> DwarfSymbols::beginningsIn(LineIndex const& lines,
     return copiesIn(code, isBare ? callsOf(lines, table, function, question).get() : nullptr);
 }
 
-std::optional<dwarf::Expected<InlinedCalls>> DwarfSymbols::searchCalls(dwarf::Unit const& unit,
-                                                                       uint32_t table,
-                                                                       FunctionLines const& function,
-                                                                       Question& question)
+std::optional<dwarf::Expected<InlinedCalls>> DwarfSymbols::Reader::searchCalls(dwarf::Unit const& unit,
+                                                                               uint32_t table,
+                                                                               FunctionLines const& function,
+                                                                               Question& question)
 {
     if (question.searchedTable != table)
     {
@@ -288,10 +466,10 @@ std::optional<dwarf::Expected<InlinedCalls>> DwarfSymbols::searchCalls(dwarf::Un
     return result;
 }
 
-std::shared_ptr<InlinedCalls const> DwarfSymbols::callsOf(LineIndex const& lines,
-                                                          uint32_t table,
-                                                          FunctionLines const& function,
-                                                          Question& question)
+std::shared_ptr<InlinedCalls const> DwarfSymbols::Reader::callsOf(LineIndex const& lines,
+                                                                  uint32_t table,
+                                                                  FunctionLines const& function,
+                                                                  Question& question)
 {
     if (question.callsTable == table)
         return question.calls;
@@ -327,7 +505,7 @@ std::shared_ptr<InlinedCalls const> DwarfSymbols::callsOf(LineIndex const& lines
     return result;
 }
 
-std::vector<std::expected<BreakpointPlaces, SymbolError>> DwarfSymbols::placesOf(
+std::vector<std::expected<BreakpointPlaces, SymbolError>> DwarfSymbols::Reader::placesOf(
     std::string_view path, std::span<uint32_t const> lines)
 {
     auto answers = std::vector<std::expected<BreakpointPlaces, SymbolError>> {};
@@ -367,9 +545,8 @@ std::vector<std::expected<BreakpointPlaces, SymbolError>> DwarfSymbols::placesOf
     return answers;
 }
 
-std::expected<std::vector<uint32_t>, SymbolError> DwarfSymbols::nearestLines(FileInTables& file,
-                                                                             std::span<uint32_t const> lines,
-                                                                             Question& question)
+std::expected<std::vector<uint32_t>, SymbolError> DwarfSymbols::Reader::nearestLines(
+    FileInTables& file, std::span<uint32_t const> lines, Question& question)
 {
     auto wanted = std::vector<uint32_t> { lines.begin(), lines.end() };
     std::ranges::sort(wanted);
@@ -414,8 +591,8 @@ std::expected<std::vector<uint32_t>, SymbolError> DwarfSymbols::nearestLines(Fil
     return result;
 }
 
-std::expected<std::map<uint32_t, std::vector<debug::CodeLocation>>, SymbolError> DwarfSymbols::placesByLine(
-    FileInTables const& file, std::span<uint32_t const> lines, Question& question)
+std::expected<std::map<uint32_t, std::vector<debug::CodeLocation>>, SymbolError> DwarfSymbols::Reader::
+    placesByLine(FileInTables const& file, std::span<uint32_t const> lines, Question& question)
 {
     auto result = std::map<uint32_t, std::vector<debug::CodeLocation>> {};
     // Code that several units describe, such as an instance of a template that their sources share, is taken
@@ -434,8 +611,7 @@ std::expected<std::map<uint32_t, std::vector<debug::CodeLocation>>, SymbolError>
             // The entries are read only where they are needed.
             auto const calls =
                 needsCalls(code) ? callsOf(file.lines, uses.front().table, function, question) : nullptr;
-            auto const places =
-                symbols::placesOf(function, copiesIn(code, calls.get()), _map, question.steps);
+            auto const places = detail::placesOf(function, copiesIn(code, calls.get()), _map, question.steps);
             if (!places.has_value())
             {
                 question.steps = 0;
@@ -458,9 +634,8 @@ std::expected<std::map<uint32_t, std::vector<debug::CodeLocation>>, SymbolError>
     return result;
 }
 
-std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithCode(std::string_view path,
-                                                                                    uint32_t firstLine,
-                                                                                    uint32_t lastLine)
+std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::Reader::linesWithCode(
+    std::string_view path, uint32_t firstLine, uint32_t lastLine)
 {
     auto const file = fileOf(path);
     if (!file.has_value())
@@ -491,7 +666,7 @@ std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithC
     return positions;
 }
 
-void DwarfSymbols::readUnits()
+void DwarfSymbols::Reader::readUnits()
 {
     if (_units.has_value())
         return;
@@ -504,14 +679,14 @@ void DwarfSymbols::readUnits()
     shareOut();
 }
 
-std::vector<dwarf::Unit const*> DwarfSymbols::unitsOf(uint32_t function)
+std::vector<dwarf::Unit const*> DwarfSymbols::Reader::unitsOf(uint32_t function)
 {
     readUnits();
     return _units.has_value() ? _units->candidates(function) : std::vector<dwarf::Unit const*> {};
 }
 
-std::optional<uint32_t> DwarfSymbols::visitFunction(uint32_t function,
-                                                    std::function<void(FunctionLines const&)> const& visitor)
+std::optional<uint32_t> DwarfSymbols::Reader::visitFunction(
+    uint32_t function, std::function<void(FunctionLines const&)> const& visitor)
 {
     auto const index = lines();
     auto const body = _map.bodyOf(function);
@@ -543,7 +718,7 @@ std::optional<uint32_t> DwarfSymbols::visitFunction(uint32_t function,
     return std::nullopt;
 }
 
-std::optional<SourcePosition> DwarfSymbols::positionOf(debug::CodeLocation const& where)
+std::optional<SourcePosition> DwarfSymbols::Reader::positionOf(debug::CodeLocation const& where)
 {
     auto row = std::optional<SourceRow> {};
     auto const table = visitFunction(where.function, [&](FunctionLines const& lines) {
@@ -558,7 +733,7 @@ std::optional<SourcePosition> DwarfSymbols::positionOf(debug::CodeLocation const
     });
 }
 
-detail::Room DwarfSymbols::room()
+detail::Room DwarfSymbols::Reader::room()
 {
     // Without line tables functions still have names.
     auto const index = lines();
@@ -574,45 +749,46 @@ detail::Room DwarfSymbols::room()
              .unitsOf = [this](uint32_t function) { return unitsOf(function); } };
 }
 
-std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOfFunction(std::string_view name)
+std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::Reader::placesOfFunction(std::string_view name)
 {
     // The names take memory for good, so the rest is shared out after them.
     _functions->readNames(2 * room().allowance);
     return _functions->placesOfFunction(name, room());
 }
 
-std::vector<LogicalFrame> DwarfSymbols::stack(IStack& physical)
+std::vector<LogicalFrame> DwarfSymbols::Reader::stack(IStack& physical)
 {
     // A source is asked for the stack each time the guest stops.
     _variables->beginStop();
     return _functions->stack(physical, room());
 }
 
-std::optional<debug::OffsetRange> DwarfSymbols::prologueAt(debug::CodeLocation const& where)
+std::optional<debug::OffsetRange> DwarfSymbols::Reader::prologueAt(debug::CodeLocation const& where)
 {
     return _functions->prologueAt(where, room());
 }
 
-StepPlan DwarfSymbols::stepPlan(LogicalFrame const& frame,
-                                debug::CodeLocation const& where,
-                                debug::ResumeKind kind)
+StepPlan DwarfSymbols::Reader::stepPlan(LogicalFrame const& frame,
+                                        debug::CodeLocation const& where,
+                                        debug::ResumeKind kind)
 {
     return _functions->stepPlan(frame, where, kind, room());
 }
 
-std::optional<StepPlan> DwarfSymbols::finishStep(debug::CodeLocation const& where, debug::ResumeKind kind)
+std::optional<StepPlan> DwarfSymbols::Reader::finishStep(debug::CodeLocation const& where,
+                                                         debug::ResumeKind kind)
 {
     return _functions->finishStep(where, kind, room());
 }
 
-std::vector<Scope> DwarfSymbols::scopes(LogicalFrame const& frame)
+std::vector<Scope> DwarfSymbols::Reader::scopes(LogicalFrame const& frame)
 {
     auto result = _variables->scopes(frame);
     _variables->trim(allowance());
     return result;
 }
 
-Children DwarfSymbols::variables(
+Children DwarfSymbols::Reader::variables(
     LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count)
 {
     auto const place = detail::placeOf(frame.token);
@@ -643,6 +819,83 @@ Children DwarfSymbols::variables(
                                         count);
     _variables->trim(allowance());
     return result;
+}
+
+DwarfSymbols::DwarfSymbols(std::unique_ptr<Reader> reader) noexcept: _reader { std::move(reader) }
+{
+}
+
+DwarfSymbols::~DwarfSymbols() = default;
+
+std::vector<std::string> DwarfSymbols::files()
+{
+    return _reader->files();
+}
+
+std::vector<std::expected<BreakpointPlaces, SymbolError>> DwarfSymbols::placesOf(
+    std::string_view path, std::span<uint32_t const> lines)
+{
+    return _reader->placesOf(path, lines);
+}
+
+std::expected<BreakpointPlaces, SymbolError> DwarfSymbols::placesOfFunction(std::string_view name)
+{
+    return _reader->placesOfFunction(name);
+}
+
+std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithCode(std::string_view path,
+                                                                                    uint32_t firstLine,
+                                                                                    uint32_t lastLine)
+{
+    return _reader->linesWithCode(path, firstLine, lastLine);
+}
+
+std::optional<SourcePosition> DwarfSymbols::positionOf(debug::CodeLocation const& where)
+{
+    return _reader->positionOf(where);
+}
+
+std::vector<LogicalFrame> DwarfSymbols::stack(IStack& physical)
+{
+    return _reader->stack(physical);
+}
+
+std::optional<debug::OffsetRange> DwarfSymbols::prologueAt(debug::CodeLocation const& where)
+{
+    return _reader->prologueAt(where);
+}
+
+StepPlan DwarfSymbols::stepPlan(LogicalFrame const& frame,
+                                debug::CodeLocation const& where,
+                                debug::ResumeKind kind)
+{
+    return _reader->stepPlan(frame, where, kind);
+}
+
+std::optional<StepPlan> DwarfSymbols::finishStep(debug::CodeLocation const& where, debug::ResumeKind kind)
+{
+    return _reader->finishStep(where, kind);
+}
+
+std::vector<Scope> DwarfSymbols::scopes(LogicalFrame const& frame)
+{
+    return _reader->scopes(frame);
+}
+
+Children DwarfSymbols::variables(
+    LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count)
+{
+    return _reader->variables(frame, scope, guest, first, count);
+}
+
+dwarf::ReadCounters const& DwarfSymbols::counters() const noexcept
+{
+    return _reader->counters();
+}
+
+uint64_t DwarfSymbols::keptBytes() const noexcept
+{
+    return _reader->keptBytes();
 }
 
 } // namespace isoline::symbols

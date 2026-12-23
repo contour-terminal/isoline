@@ -21,7 +21,7 @@
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 
-namespace isoline::symbols
+namespace isoline::symbols::detail
 {
 
 namespace
@@ -59,7 +59,7 @@ FunctionUnits::FunctionUnits(dwarf::DebugInfo const& info,
                              uint64_t readBudget):
     _info { &info }, _map { map }
 {
-    auto const meter = detail::ReadMeter { info.counters(), readBudget };
+    auto const meter = ReadMeter { info.counters(), readBudget };
     auto const section = map.codeSectionOffset();
     // A vector that grew may be as large again, and is copied to its size.
     auto rangesLeft =
@@ -119,4 +119,4 @@ std::vector<dwarf::Unit const*> FunctionUnits::candidates(uint32_t function) con
     return units;
 }
 
-} // namespace isoline::symbols
+} // namespace isoline::symbols::detail

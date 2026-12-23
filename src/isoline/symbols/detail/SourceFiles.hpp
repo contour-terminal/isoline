@@ -10,17 +10,11 @@
 #include <string_view>
 #include <vector>
 
+#include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 
-namespace isoline::symbols
+namespace isoline::symbols::detail
 {
-
-/// Two names of one directory: a program is often compiled elsewhere than its source is read.
-struct PathPrefix
-{
-    std::string debugInformation; ///< As the debug information has it, such as `/guest`.
-    std::string client;           ///< As the client has it, such as `C:\work\guest`.
-};
 
 /// Brings a path into the one form in which paths are compared.
 ///
@@ -124,4 +118,4 @@ class SourceFiles
     uint64_t _keptBytes = 0;
 };
 
-} // namespace isoline::symbols
+} // namespace isoline::symbols::detail

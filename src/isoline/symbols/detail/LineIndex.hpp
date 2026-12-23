@@ -16,11 +16,12 @@
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/LineTable.hpp>
 #include <isoline/dwarf/Unit.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>
 #include <isoline/symbols/detail/SourceFiles.hpp>
 
-namespace isoline::symbols
+namespace isoline::symbols::detail
 {
 
 /// A row of a line table, at a place in the module: the code from its offset up to that of the next row comes
@@ -190,7 +191,7 @@ class LineIndex
     std::vector<Table> _tables;            ///< By number.
     std::map<uint64_t, uint32_t> _numbers; ///< The tables' numbers by their offsets.
     std::optional<dwarf::Error> _firstFailure;
-    detail::RecentlyUsed<Decoded> _decoded;
+    RecentlyUsed<Decoded> _decoded;
 };
 
-} // namespace isoline::symbols
+} // namespace isoline::symbols::detail

@@ -20,7 +20,7 @@
 #include <isoline/binary/Opcode.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 
-namespace isoline::symbols
+namespace isoline::symbols::detail
 {
 
 namespace
@@ -585,4 +585,4 @@ std::optional<std::vector<CoveringPlace>> placesOnEveryWay(binary::Function cons
     return places;
 }
 
-} // namespace isoline::symbols
+} // namespace isoline::symbols::detail

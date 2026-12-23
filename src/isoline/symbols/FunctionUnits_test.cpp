@@ -18,6 +18,7 @@
 
 using namespace isoline::symbols;
 using namespace isoline::symbols::testing;
+using detail::FunctionUnits;
 namespace dwarf = isoline::dwarf;
 
 namespace

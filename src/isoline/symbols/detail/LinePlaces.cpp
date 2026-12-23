@@ -21,7 +21,7 @@
 #include <isoline/symbols/detail/PathCover.hpp>
 #include <isoline/symbols/detail/SourceFiles.hpp>
 
-namespace isoline::symbols
+namespace isoline::symbols::detail
 {
 
 namespace
@@ -193,4 +193,4 @@ std::optional<std::vector<LinePlace>> placesOf(FunctionLines const& lines,
         });
 }
 
-} // namespace isoline::symbols
+} // namespace isoline::symbols::detail

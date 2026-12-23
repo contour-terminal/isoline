@@ -24,6 +24,10 @@
 
 using namespace isoline::symbols;
 using namespace isoline::symbols::testing;
+using detail::FunctionLines;
+using detail::LineIndex;
+using detail::prologueOf;
+using detail::SourceRow;
 namespace dwarf = isoline::dwarf;
 using dwarf::LineFlags;
 using isoline::debug::OffsetRange;

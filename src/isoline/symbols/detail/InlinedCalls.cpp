@@ -25,7 +25,7 @@
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unit.hpp>
 
-namespace isoline::symbols
+namespace isoline::symbols::detail
 {
 
 namespace
@@ -152,4 +152,4 @@ uint32_t InlinedCalls::at(uint32_t offset) const noexcept
     return row != _rows.end() && row->range.begin <= offset ? row->entry : None;
 }
 
-} // namespace isoline::symbols
+} // namespace isoline::symbols::detail

@@ -33,6 +33,7 @@
 
 using namespace isoline::symbols;
 using namespace isoline::symbols::testing;
+using isoline::symbols::detail::normalizedPath;
 using isoline::symbols::detail::withoutArguments;
 namespace debug = isoline::debug;
 namespace dwarf = isoline::dwarf;
