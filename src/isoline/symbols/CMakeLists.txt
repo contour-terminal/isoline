@@ -116,7 +116,8 @@ if(ISOLINE_TESTING)
                    testing/ReadEverything.cpp
                    testing/SourceComments.cpp
                    testing/SourceText.cpp
-                   testing/TestModule.cpp)
+                   testing/TestModule.cpp
+                   testing/Walks.cpp)
     # isoline::json reads the records of the debug guests, isoline::text makes modules.
     target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols isoline::json isoline::text core::platform
                           Catch2::Catch2WithMain core::testing_dialogs)
