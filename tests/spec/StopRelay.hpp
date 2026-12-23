@@ -36,6 +36,8 @@ class StopRelay final: public reference::IInstructionObserver, public runtime::I
         tell(invocation, depth);
     }
 
+    void ended(runtime::IDebuggedInvocation const& invocation) noexcept override { _stops.ended(invocation); }
+
     [[nodiscard]] runtime::InstanceDebugState const* stateOf(runtime::ModuleInstance const& instance,
                                                              uint32_t /*address*/) override
     {
@@ -50,8 +52,9 @@ class StopRelay final: public reference::IInstructionObserver, public runtime::I
 
     void entered(runtime::IDebuggedInvocation& /*invocation*/) noexcept override {}
 
-    [[nodiscard]] runtime::DebugVerdict left(runtime::IDebuggedInvocation& /*invocation*/) noexcept override
+    [[nodiscard]] runtime::DebugVerdict left(runtime::IDebuggedInvocation& invocation) noexcept override
     {
+        _stops.ended(invocation);
         return runtime::DebugVerdict::Continue;
     }
 

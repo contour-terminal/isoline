@@ -254,12 +254,14 @@ namespace
         Machine& operator=(Machine&&) = delete;
 
         /// Gives back the depth and the stack charges of the frames a trap, an uncaught exception or an
-        /// interrupt left behind.
+        /// interrupt left behind, and tells the observer, if any, that it ended.
         ~Machine() override
         {
             _depth -= static_cast<uint32_t>(_frames.size());
             for (auto const& frame: _frames)
                 _store.releaseFrame(frame.cost);
+            if (_instructions != nullptr)
+                _instructions->ended(*this);
         }
 
         /// Visits its operand and locals stacks: every operand and local of its active frames, in place.

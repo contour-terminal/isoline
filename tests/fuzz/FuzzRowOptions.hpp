@@ -33,10 +33,13 @@ enum class ParticipantName : uint8_t
     CompiledExplicit, ///< The compiled engine in the lane's mode, every access checked explicitly.
     CompiledGuard,    ///< The compiled engine on guard pages, on each published layout (spec §7).
     CompiledTyped,    ///< CompiledExplicit, its exports called by their typed entries.
+    /// The interpreter's debug code under every available dispatch, its state before every instruction
+    /// compared with the reference's (differential::debugCodeParticipants()).
+    DebugCode,
 };
 
 /// The last ParticipantName enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastParticipantName = ParticipantName::CompiledTyped;
+inline constexpr auto LastParticipantName = ParticipantName::DebugCode;
 
 /// What a participant needs of the build and the host it runs on.
 enum class ParticipantNeed : uint8_t
@@ -132,6 +135,12 @@ inline constexpr auto ParticipantNames = std::to_array<ParticipantNameRow>({
       .need = ParticipantNeed::CompiledCode,
       .peer = std::nullopt,
       .make = &compiledTypedParticipants,
+      .garbageCollection = GarbageCollectionSupport::Runs },
+    { .name = ParticipantName::DebugCode,
+      .spelling = "debug-code",
+      .need = ParticipantNeed::Nothing,
+      .peer = std::nullopt,
+      .make = &differential::debugCodeParticipants,
       .garbageCollection = GarbageCollectionSupport::Runs },
 });
 

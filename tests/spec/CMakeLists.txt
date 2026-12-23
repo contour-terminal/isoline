@@ -4,15 +4,22 @@
 # per .wast file: the verbatim .wast script with its oracle manifest and the oracle's .wasm files. The
 # import is committed, so running it needs neither the network nor wasm-tools.
 
+# The comparison of two engines' states before every instruction, which the differential harness runs too
+# (tests/differential).
+add_library(isoline_state_trace STATIC StateTrace.cpp)
+target_include_directories(isoline_state_trace PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(isoline_state_trace PUBLIC isoline::core)
+isoline_apply_target_policy(isoline_state_trace)
+
 add_library(isoline_spectest STATIC ComponentSpectest.cpp ComponentValues.cpp Hex.cpp Oracle.cpp ScriptRunner.cpp SpecCheck.cpp
-            OutcomeLog.cpp SpecEngine.cpp StateTrace.cpp SteppingHandler.cpp WastReader.cpp)
+            OutcomeLog.cpp SpecEngine.cpp SteppingHandler.cpp WastReader.cpp)
 # The stress collector, which the reference-stress runs name (SpecEngine's CollectorNames): a test-only collector,
 # compiled into the unit tests too (src/isoline/CMakeLists.txt).
 target_sources(isoline_spectest PRIVATE
                "${PROJECT_SOURCE_DIR}/src/isoline/garbagecollection/testing/StressCollector.cpp")
 target_include_directories(isoline_spectest PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 # The component model's suites run through the same reader and runner (D12), so the harness links it.
-target_link_libraries(isoline_spectest PUBLIC isoline::core isoline::text isoline::component isoline::component_text)
+target_link_libraries(isoline_spectest PUBLIC isoline_state_trace isoline::core isoline::text isoline::component isoline::component_text)
 # A script's threads run on std::threads, each waiting for its agent on a thread of the host-stack row's stack
 # (ScriptRunner).
 find_package(Threads REQUIRED)

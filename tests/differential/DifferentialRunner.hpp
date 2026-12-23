@@ -46,6 +46,15 @@ namespace isoline::differential
 /// @return The participant, named "interpreter.<dispatch>".
 [[nodiscard]] Participant interpreterParticipant(interpreter::Dispatch dispatch);
 
+/// The reference interpreter and the interpreter's debug code under every available dispatch, each traced
+/// (Participant::makeTracedExecutor): what holds the values a debugger shows to the reference's on a module,
+/// in both lanes alike. Their observations agree with referenceParticipant()'s and
+/// interpreterParticipant()'s, but for the polls of an observed run of a module with atomics: debug code has
+/// no Atomic poll (runtime::PollEmission::ObserverOnly), so such a module runs unobserved here.
+/// @param lane The lane.
+/// @return The participants, named "reference.traced" and "interpreter.debug.<dispatch>".
+[[nodiscard]] std::vector<Participant> debugCodeParticipants(Lane lane);
+
 /// The compiled engine in @p mode as a participant: each module compiled once per lane for this host's
 /// target with @p features (within LoweringBudget, Spectre guard on), and run on a thread of
 /// CompiledThreadStackBytes whose executor is granted CompiledNativeStackBytes, so that the static limits of

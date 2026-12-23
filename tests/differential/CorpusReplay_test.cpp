@@ -244,6 +244,23 @@ TEST_CASE("CorpusReplay.everyRegressionAgrees")
     CHECK(tally.modules[std::to_underlying(Applicability::Invalid)] == 0);
 }
 
+TEST_CASE("CorpusReplay.debugCodeAgreesOnEveryRegression")
+{
+    // Every module a divergence was once found in, kept as tests/differential/regressions/<seed>.wasm, each
+    // replayed by its <seed>.policy: a module lane 2 found canonicalized compares exactly.
+    auto const modules = regressionModules(std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests"
+                                           / "differential" / "regressions");
+    if (!modules)
+        UNSCOPED_INFO(modules.error());
+    REQUIRE(modules.has_value());
+    CHECK_FALSE(modules->empty());
+    auto const tally = replayCorpus(*modules, ReplayScope {}, nullptr, &debugCodeParticipants);
+    for (auto const& divergence: tally.divergences)
+        UNSCOPED_INFO(divergence);
+    CHECK(tally.divergences.empty());
+    CHECK(tally.modules[std::to_underlying(Applicability::Invalid)] == 0);
+}
+
 namespace
 {
 

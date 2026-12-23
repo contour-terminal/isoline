@@ -35,6 +35,10 @@ class IStopObserver
     virtual void stopped(runtime::Store& store,
                          runtime::IDebuggedInvocation const& invocation,
                          uint32_t depth) = 0;
+
+    /// @p invocation ended, and is gone after the call; it may be one that never stopped.
+    /// @param invocation The invocation, not to be read any more.
+    virtual void ended(runtime::IDebuggedInvocation const& invocation) noexcept = 0;
 };
 
 /// What whoever is told of a stop does before it reads the guest.
@@ -68,8 +72,21 @@ struct TraceOptions
 {
     StateParts parts = StateParts::Values; ///< What of each state is compared.
     uint32_t sample = 1; ///< Every how many stops one is compared, the first included; not 0.
+    uint64_t whole = 0;  ///< How many of the first stops are all compared, before the sample begins.
     StackReading stack = StackReading::Swept; ///< How much of a deep stack is.
 };
+
+/// Whether @p options compare the state at stop @p stop, counted from 0.
+[[nodiscard]] constexpr bool isRead(TraceOptions const& options, uint64_t stop) noexcept
+{
+    return stop < options.whole || (stop - options.whole) % options.sample == 0;
+}
+
+/// The stop whose state is the @p ordinal-th that @p options compare, both counted from 0.
+[[nodiscard]] constexpr uint64_t stopRead(TraceOptions const& options, uint64_t ordinal) noexcept
+{
+    return ordinal < options.whole ? ordinal : options.whole + ((ordinal - options.whole) * options.sample);
+}
 
 /// A stack no deeper than this is read whole at every stop.
 inline constexpr auto WholeStackFrames = std::size_t { 32 };
@@ -178,6 +195,7 @@ class StateTrace final: public IStopObserver
     void stopped(runtime::Store& store,
                  runtime::IDebuggedInvocation const& invocation,
                  uint32_t depth) override;
+    void ended(runtime::IDebuggedInvocation const& invocation) noexcept override;
 
     /// How many stops it was told of.
     [[nodiscard]] uint64_t stops() const noexcept { return _stops; }
@@ -188,6 +206,9 @@ class StateTrace final: public IStopObserver
     /// Each block's digest, the last one's of the stops it has so far.
     [[nodiscard]] std::span<uint64_t const> blocks() const noexcept { return _blocks; }
 
+    /// The digest of every stop it read so far, in their order.
+    [[nodiscard]] uint64_t total() const noexcept { return _total; }
+
     /// The digests of the stops of TraceFocus::block.
     [[nodiscard]] std::span<uint64_t const> digests() const noexcept { return _digests; }
 
@@ -195,22 +216,12 @@ class StateTrace final: public IStopObserver
     [[nodiscard]] std::string const& text() const noexcept { return _text; }
 
   private:
-    /// An invocation in progress: the frames of those below it are the guest's oldest.
-    struct Running
-    {
-        runtime::IDebuggedInvocation const* invocation = nullptr; ///< The invocation.
-        uint32_t below = 0;                                       ///< The frames below its own.
-    };
-
     /// One frame of one invocation.
     struct FrameOf
     {
         runtime::IDebuggedInvocation const* invocation = nullptr; ///< The invocation.
         uint32_t frame = 0;                                       ///< The frame, counted from its newest.
     };
-
-    /// Notes that @p invocation runs above @p below frames, and that every one noted at or above them ended.
-    void note(runtime::IDebuggedInvocation const& invocation, uint32_t below);
 
     /// How many frames the invocations in progress have.
     [[nodiscard]] std::size_t frameCount() const noexcept;
@@ -229,8 +240,10 @@ class StateTrace final: public IStopObserver
     TraceFocus _focus;
     uint64_t _stops = 0;
     uint64_t _read = 0;
-    StackSweep _sweep;                   ///< Which frames of a deep stack this stop reads.
-    std::vector<Running> _running;       ///< The invocations in progress, the oldest first.
+    StackSweep _sweep; ///< Which frames of a deep stack this stop reads.
+    /// The invocations in progress that stopped yet, the oldest first.
+    std::vector<runtime::IDebuggedInvocation const*> _running;
+    uint64_t _total = 0;                 ///< See total().
     std::vector<uint64_t> _blocks;       ///< See blocks().
     std::vector<uint64_t> _digests;      ///< See digests().
     std::string _text;                   ///< See text().

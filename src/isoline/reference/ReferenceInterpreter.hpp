@@ -86,6 +86,11 @@ class IInstructionObserver
     ///        ends, from here and, while a host function it called runs, from an invocation nested in it.
     /// @param depth The guest's frames, over every invocation in progress.
     virtual void before(runtime::IDebuggedInvocation& invocation, uint32_t depth) = 0;
+
+    /// @p invocation ended, however it did, and is gone after the call: one of which no instruction was told,
+    /// such as a host function's that the embedder called, among them.
+    /// @param invocation The invocation, not to be read any more.
+    virtual void ended(runtime::IDebuggedInvocation const& invocation) noexcept = 0;
 };
 
 /// Executes Wasm by the spec's small-step semantics, for clarity. Never a production engine.
