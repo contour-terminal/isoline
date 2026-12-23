@@ -1051,12 +1051,13 @@ TEST_CASE("LogicalStack.believesWhereACopySaysItBegins")
                 { { .name = dwarf::At::AbstractOrigin, .form = dwarf::Form::RefAddr },
                   { .name = dwarf::At::LowPc, .form = dwarf::Form::Addr },
                   { .name = dwarf::At::HighPc, .form = dwarf::Form::Data4 },
+                  { .name = dwarf::At::CallLine, .form = dwarf::Form::Data1 },
                   { .name = dwarf::At::EntryPc, .form = form } });
             program.source({ "a.cpp" },
                            LineProgram {}.row(program.at(0, 0), 1, 3, PrologueEnd).end(program.at(0, 16)));
             auto const copied = program.declared("copied");
             program.code("f", program.whole(0));
-            auto values = dwarf::testing::Bytes {}.u32(copied).u32(program.at(0, 4)).u32(6);
+            auto values = dwarf::testing::Bytes {}.u32(copied).u32(program.at(0, 4)).u32(6).u8(3);
             if (form == dwarf::Form::Addr)
                 values.u32(program.at(0, start));
             else
@@ -1127,7 +1128,7 @@ TEST_CASE("Steps.areDoneWhereALineBegins")
         // Behind the second one, code of another line that begins no statement.
         auto const behind = finish(2, 7, kind);
         REQUIRE(behind.has_value());
-        CHECK(behind->kind == ResumeKind::StepOver);
+        CHECK(behind->kind == (kind == ResumeKind::StepIn ? kind : ResumeKind::StepOver));
         CHECK(program.bytes(2, behind->within) == Bytes { { 7, 8 } });
     }
     // In a prologue it goes to the end of that; in a function without source a step in goes on.
@@ -1159,6 +1160,38 @@ TEST_CASE("Steps.intoAFunctionWithoutSourceGoOnInTheLine")
     CHECK(plan->kind == ResumeKind::StepIn);
     CHECK(program.bytes(1, plan->within) == Bytes { { 0, 5 } });
     CHECK_FALSE(symbols->finishStep(program.place(1, 3), ResumeKind::StepOver).has_value());
+}
+
+TEST_CASE("Steps.intoGoOnBehindAReturnToTheNextStatementOfACall")
+{
+    // call 0, line 3; code that begins no statement; then a copy with two lines, 20 and 21.
+    auto program = Program { { nops(2), { 0x10, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 } } };
+    program.source({ "a.cpp" },
+                   LineProgram {}
+                       .row(program.at(0, 0), 1, 30, PrologueEnd)
+                       .end(program.at(0, 4))
+                       .row(program.at(1, 0), 1, 3, PrologueEnd)
+                       .row(program.at(1, 3), 1, 9, NoStatement)
+                       .row(program.at(1, 5), 1, 20, Statement)
+                       .row(program.at(1, 9), 1, 21, Statement)
+                       .row(program.at(1, 13), 1, 4, Statement)
+                       .end(program.at(1, 16)));
+    auto const copied = program.declared("copied");
+    program.code("callee", program.whole(0));
+    program.end();
+    program.code("f", program.whole(1));
+    program.inlined(copied, { 1, 5, 13 }, { .file = 1, .line = 9 });
+    program.end();
+    program.end();
+    auto const symbols = program.open();
+    auto const finish = [&](ResumeKind kind) {
+        auto const plan = symbols->finishStep(program.place(1, 3), kind).value();
+        return std::pair { plan.kind, program.bytes(1, plan.within) };
+    };
+    // A step in ends at line 21, too; one over passes the copy, all but its start.
+    CHECK(finish(ResumeKind::StepIn) == std::pair { ResumeKind::StepIn, Bytes { { 3, 5 }, { 6, 9 } } });
+    CHECK(finish(ResumeKind::StepOver) == std::pair { ResumeKind::StepOver, Bytes { { 3, 5 }, { 6, 13 } } });
+    CHECK(finish(ResumeKind::StepOut) == finish(ResumeKind::StepOver));
 }
 
 TEST_CASE("Steps.areDoneAtTheStartOfACallThoughNoStatementBeginsThere")
@@ -1262,6 +1295,32 @@ TEST_CASE("Steps.readTheHeaderOfALineTableOnce")
     CHECK(stepFrom(*symbols, program, 1, ResumeKind::StepOver).second == Bytes { { 0, 2 } });
     // Once for the stack, and once for the step; the program of the table is not read.
     CHECK(read() - before <= 2 * uint64_t { program.builder().section(dwarf::SectionId::Line).size() });
+}
+
+TEST_CASE("Steps.showACallWithoutALineAsBegun")
+{
+    // A compiler that makes one copy of two calls gives it no line. So the caller stands on none at its
+    // start.
+    auto program = Program { { nops(18) } };
+    program.source({ "a.cpp" },
+                   LineProgram {}
+                       .row(program.at(0, 0), 1, 3, PrologueEnd)
+                       .row(program.at(0, 4), 1, 0, Statement)
+                       .row(program.at(0, 6), 1, 20, Statement)
+                       .row(program.at(0, 10), 1, 4, Statement)
+                       .end(program.at(0, 20)));
+    auto const copied = program.declared("copied");
+    program.code("f", program.whole(0));
+    program.inlined(copied, { 0, 4, 10 }, { .file = 1, .line = 0 });
+    program.end();
+    program.end();
+    auto const symbols = program.open();
+    auto const frames = framesOf(*symbols, { program.place(0, 4) });
+    REQUIRE(frames.size() == 2);
+    CHECK(frames.front().entry == FrameEntry::Inside);
+    // Nothing begins at its start: a step over passes it, and one in goes on to its first line.
+    CHECK(stepFrom(*symbols, program, 1, ResumeKind::StepOver).second == Bytes { { 0, 10 } });
+    CHECK(stepFrom(*symbols, program, 1, ResumeKind::StepIn).second == Bytes { { 0, 6 } });
 }
 
 TEST_CASE("Steps.intoACallThatBeginsWithoutALineGoOnToOne")

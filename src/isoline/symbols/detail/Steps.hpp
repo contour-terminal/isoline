@@ -23,7 +23,8 @@ enum class StepWay : uint8_t
 ///
 /// A step ends in two kinds of places. One is where a line begins as a statement, in the code of the frame
 /// itself or of one it is inlined in. The other is the start of an inlined copy (InlinedCopy::start), which
-/// is where the line of its call begins, whether a statement does there or not. So it goes on
+/// is where the line of its call begins, whether a statement does there or not; a call without a line has no
+/// such place. So it goes on
 /// - in code of no line, in rows that begin no statement, and in code that begins in the middle of a row;
 /// - over or out, in all code of copies that the frame is not in, but for the start: optimised copies lie in
 ///   several parts, and coming to a later one is no call. A step in shows what runs, and ends at any

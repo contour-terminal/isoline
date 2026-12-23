@@ -182,7 +182,8 @@ enum class FrameEntry : uint8_t
 {
     Inside, ///< It has, or it is not known.
     /// It is that of an inlined call whose first instruction is the next to run: seen from its caller, the
-    /// guest stands on the line of the call. See LogicalFrame::entry for what a client does with it.
+    /// guest stands on the line of the call. One whose call has no line is Inside from the start, as there
+    /// is nothing to show in its caller. See LogicalFrame::entry for what a client does with it.
     AtEntry,
 };
 

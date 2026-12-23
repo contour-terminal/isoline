@@ -374,7 +374,8 @@ std::vector<LogicalFrame> FunctionView::framesAt(FunctionCode const& code,
         auto const& copy = code.copies[number];
         // It was read before.
         auto const entry = _info->entryAt(copy.entry).value();
-        if (copy.start != offset)
+        // Nor is there a line to show the caller on where the compiler made one copy of several calls.
+        if (copy.start != offset || copy.call.line == 0)
             begun = FrameEntry::Inside;
         frames.push_back(LogicalFrame {
             // A name with what it is in may cost a walk over the unit that declares it.
@@ -543,9 +544,13 @@ std::optional<StepPlan> FunctionView::finishStep(debug::CodeLocation const& wher
     }
     if (row->line != 0 && holds(row->flags, dwarf::LineFlags::IsStatement))
         return std::nullopt;
-    return StepPlan { .kind = debug::ResumeKind::StepOver,
+    // A step in still shows whatever begins a statement, in inlined copies and in functions called from here.
+    auto const isIn = kind == debug::ResumeKind::StepIn;
+    return StepPlan { .kind = isIn ? kind : debug::ResumeKind::StepOver,
                       .within =
-                          codeOfStep(*code, copy, StepWay::Over, [](FileLine const&) { return false; }) };
+                          codeOfStep(*code, copy, isIn ? StepWay::In : StepWay::Over, [](FileLine const&) {
+                              return false;
+                          }) };
 }
 
 } // namespace isoline::symbols::detail

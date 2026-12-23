@@ -62,7 +62,7 @@ namespace
             return frame == FunctionCode::Itself ? Relation::Frame : Relation::Around;
         };
         auto const isStop = [&](InlinedCopy const& copy, Relation own) {
-            auto const isElsewhere = copy.call.line != 0 && !isLine(copy.call);
+            auto const hasLine = copy.call.line != 0;
             if (own == Relation::Around)
                 return false;
             if (own == Relation::Frame)
@@ -74,8 +74,9 @@ namespace
             }
             switch (relationOf(copy.parent))
             {
-                case Relation::Frame: return way == StepWay::In || (way == StepWay::Over && isElsewhere);
-                case Relation::Around: return copy.call.line != 0;
+                case Relation::Frame:
+                    return hasLine && (way == StepWay::In || (way == StepWay::Over && !isLine(copy.call)));
+                case Relation::Around: return hasLine;
                 case Relation::Other: return false;
             }
             return false;
