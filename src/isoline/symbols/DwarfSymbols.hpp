@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -68,12 +69,13 @@ class DwarfSymbols final: public ISymbolSource
         debug::CodeMap map, dwarf::Sections const& sections, SymbolOptions options = {});
 
     [[nodiscard]] std::vector<std::string> files() override;
-    [[nodiscard]] std::expected<BreakpointPlaces, SymbolError> placesOf(std::string_view path,
-                                                                        uint32_t line) override;
+    [[nodiscard]] std::vector<std::expected<BreakpointPlaces, SymbolError>> placesOf(
+        std::string_view path, std::span<uint32_t const> lines) override;
     [[nodiscard]] std::expected<BreakpointPlaces, SymbolError> placesOfFunction(
         std::string_view name) override;
     [[nodiscard]] std::expected<std::vector<SourcePosition>, SymbolError> linesWithCode(
         std::string_view path, uint32_t firstLine, uint32_t lastLine) override;
+    [[nodiscard]] std::optional<SourcePosition> positionOf(debug::CodeLocation const& where) override;
     [[nodiscard]] std::vector<LogicalFrame> stack(IStack& physical) override;
     [[nodiscard]] std::optional<debug::OffsetRange> prologueAt(debug::CodeLocation const& where) override;
     [[nodiscard]] StepPlan stepPlan(LogicalFrame const& frame,
@@ -101,6 +103,10 @@ class DwarfSymbols final: public ISymbolSource
     /// The line tables, whose files are read by the first call.
     /// @return The index; NoCode if there are no line tables, or TooLarge.
     [[nodiscard]] std::expected<std::reference_wrapper<LineIndex>, SymbolError> lines();
+
+    /// The places of one line, as placesOf() gives them.
+    [[nodiscard]] std::expected<BreakpointPlaces, SymbolError> placesOfLine(std::string_view path,
+                                                                            uint32_t line);
 
     /// Gives the rows of every function that a table with the file describes, table by table, together with
     /// what the file is called there.
