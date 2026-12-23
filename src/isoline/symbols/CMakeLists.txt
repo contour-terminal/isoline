@@ -71,7 +71,7 @@ target_sources(isoline_symbols
             PausedGuestStack.hpp
             SymbolSource.hpp
             Target.hpp)
-target_link_libraries(isoline_symbols PUBLIC isoline::core isoline::dwarf isoline::json)
+target_link_libraries(isoline_symbols PUBLIC isoline::core isoline::dwarf PRIVATE isoline::json)
 isoline_apply_target_policy(isoline_symbols)
 # After the policy, as isoline_core: its checks are spelled through the contracts seam too.
 isoline_apply_language_features(isoline_symbols)
@@ -85,8 +85,9 @@ if(ISOLINE_TESTING)
                    testing/SourceClient.cpp
                    testing/SourceComments.cpp
                    testing/TestModule.cpp)
-    target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols isoline::text core::platform Catch2::Catch2WithMain
-                          core::testing_dialogs)
+    # isoline::json reads the records of the debug guests, isoline::text makes modules.
+    target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols isoline::json isoline::text core::platform
+                          Catch2::Catch2WithMain core::testing_dialogs)
     # Where tests/debug-guests/ is.
     target_compile_definitions(isoline_symbols_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     isoline_apply_target_policy(isoline_symbols_test TEST)
