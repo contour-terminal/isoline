@@ -12,11 +12,13 @@
 #include <filesystem>
 #include <format>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -73,6 +75,9 @@ using isoline::binary::testing::ModuleBuilder;
 using isoline::binary::testing::moduleOf;
 using isoline::text::compileText;
 using isoline::text::CoreForms;
+using isoline::text::InstructionPrinter;
+using isoline::text::instructionText;
+using isoline::text::InstructionTextError;
 using isoline::text::ModuleWriter;
 using isoline::text::NameSectionForm;
 using isoline::text::TextLimits;
@@ -274,6 +279,68 @@ void countNormalizations(Module const& module, Normalizations& seen)
         ++seen.emptyLocalRuns;
 }
 
+/// The instruction lines of each function the writer wrote into @p text, in order: each without its
+/// indentation and without a branch hint annotation before it. The last instruction of a body, its end, is
+/// the function's `)` and has no line.
+std::vector<std::vector<std::string>> writtenBodies(std::string_view text)
+{
+    constexpr auto Hint = std::string_view { "(@metadata.code.branch_hint " };
+    auto bodies = std::vector<std::vector<std::string>> {};
+    auto isInFunction = false;
+    for (auto const part: std::views::split(text, '\n'))
+    {
+        auto line = std::string_view { part.begin(), part.end() };
+        line.remove_prefix(std::min(line.find_first_not_of(' '), line.size()));
+        if (line.starts_with("(func"))
+        {
+            bodies.emplace_back();
+            isInFunction = true;
+        }
+        else if (line == ")")
+            isInFunction = false;
+        else if (isInFunction && !line.starts_with("(local"))
+        {
+            if (line.starts_with(Hint))
+                line.remove_prefix(line.find(") ") + 2);
+            bodies.back().emplace_back(line);
+        }
+    }
+    return bodies;
+}
+
+/// Checks that the text of every instruction of every defined function of @p module is the line the writer
+/// writes for it.
+/// @return How many instructions were compared.
+std::size_t checkInstructionTexts(Module const& module)
+{
+    auto const text = written(module);
+    auto const bodies = writtenBodies(text);
+    REQUIRE(bodies.size() == module.code.size());
+    auto const printer = InstructionPrinter { module, WriterOptions {} };
+    auto const imported = static_cast<uint32_t>(module.importedCount(isoline::binary::ExternKind::Func));
+    auto compared = std::size_t { 0 };
+    for (auto const index: std::views::iota(std::size_t { 0 }, module.code.size()))
+    {
+        auto const& body = module.code[index].body;
+        REQUIRE(bodies[index].size() + 1 == body.size());
+        auto const function = imported + static_cast<uint32_t>(index);
+        for (auto const instruction: std::views::iota(std::size_t { 0 }, body.size()))
+        {
+            auto const one = printer.textOf(function, static_cast<uint32_t>(instruction));
+            REQUIRE(one.has_value());
+            auto const expected =
+                instruction + 1 == body.size() ? std::string_view { "end" } : bodies[index][instruction];
+            if (*one != expected)
+            {
+                INFO("function " << function << " instruction " << instruction << '\n' << text);
+                REQUIRE(*one == expected);
+            }
+            ++compared;
+        }
+    }
+    return compared;
+}
+
 } // namespace
 
 TEST_CASE("ModuleWriter.roundTripsSpecCorpus")
@@ -283,6 +350,7 @@ TEST_CASE("ModuleWriter.roundTripsSpecCorpus")
     // means the same module: canonicalize(x) == canonicalize(compileText(write(decode(x)))).
     auto const corpus = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "spec";
     auto checked = std::size_t { 0 };
+    auto instructions = std::size_t { 0 };
     auto seen = Normalizations {};
     auto const check = [&](std::span<std::byte const> bytes) {
         auto const module = decodeModule(bytes, features());
@@ -291,6 +359,7 @@ TEST_CASE("ModuleWriter.roundTripsSpecCorpus")
         ++checked;
         countNormalizations(*module, seen);
         checkCanonicalRoundTrip(bytes);
+        instructions += checkInstructionTexts(*module);
     };
     for (auto const& entry: std::filesystem::recursive_directory_iterator { corpus })
     {
@@ -304,6 +373,7 @@ TEST_CASE("ModuleWriter.roundTripsSpecCorpus")
                 check(bytes);
     }
     CHECK(checked > 4000);
+    CHECK(instructions > 50'000);
     // binary.55's redundant data count and binary.45's zero-count runs are among them: normalize drops
     // what the text cannot say, so the canonical forms agree.
     CHECK(seen.redundantDataCounts > 0);
@@ -316,6 +386,7 @@ TEST_CASE("ModuleWriter.roundTripsEveryOpcodeRow")
     {
         INFO(row.text);
         checkCanonicalRoundTrip(moduleOf(fixtureOf(row)).build());
+        checkInstructionTexts(decoded(moduleOf(fixtureOf(row)).build()));
     }
 }
 
@@ -339,6 +410,7 @@ TEST_CASE("ModuleWriter.roundTripsEveryGcRow")
             continue;
         INFO(row.text);
         roundTrips(decoded(moduleOf(fixtureOf(row)).build()));
+        checkInstructionTexts(decoded(moduleOf(fixtureOf(row)).build()));
     }
     auto const named = compiled(R"((module
         (rec
@@ -718,6 +790,7 @@ TEST_CASE("ModuleWriter.golden")
     auto const canonical = canonicalize(bytes, features());
     REQUIRE(canonical.has_value());
     CHECK(compiled(text) == *canonical);
+    checkInstructionTexts(decoded(bytes));
 }
 
 TEST_CASE("ModuleWriter.pageSizeNotWritable")
@@ -1100,4 +1173,131 @@ TEST_CASE("ModuleWriter.writesGarbageCollectionTypes")
     CHECK(text.contains("(func (type 0)\n"));
     CHECK(text.find("(rec\n") < text.find("(type (array"));
     CHECK(text.find("(type (array") < text.find("(type (sub (func"));
+}
+
+namespace
+{
+
+/// A module with named and unnamed labels, a label name no identifier holds, two equal ones, a br_table,
+/// a typed select, catch clauses, a hinted branch, and an import before its functions.
+constexpr auto LabelledModule = std::string_view { R"((module
+    (import "m" "f" (func $imported))
+    (tag $t)
+    (memory 1)
+    (func $f (param i32) (result i32)
+        block $outer
+            loop $"in ner"
+                (@metadata.code.branch_hint "\01") (br_if 0 (local.get 0))
+                block
+                end
+                if $outer
+                else
+                end
+                local.get 0
+                br_table 0 1 0
+            end
+        end
+        block $handler
+            try_table (catch $t $handler) (catch_all 0)
+            end
+        end
+        i32.const 1
+        i32.const 2
+        local.get 0
+        select (result i32)
+        v128.const i32x4 1 2 3 4
+        drop
+        i32.load offset=8 align=1)
+    (func (result f32) f32.const nan:0x1234)))" };
+
+/// The bytes @p source compiles to, decoded, which they must.
+Module decodedText(std::string_view source)
+{
+    return decoded(compiled(std::string { source }));
+}
+
+} // namespace
+
+// A printer keeps the module it is given, so none is made of a temporary.
+static_assert(std::is_constructible_v<InstructionPrinter, Module const&, WriterOptions>);
+static_assert(std::is_constructible_v<InstructionPrinter, Module&, WriterOptions>);
+static_assert(!std::is_constructible_v<InstructionPrinter, Module, WriterOptions>);
+static_assert(!std::is_constructible_v<InstructionPrinter, Module const, WriterOptions>);
+
+TEST_CASE("InstructionText.isTheLineTheWriterPrints")
+{
+    auto const module = decodedText(LabelledModule);
+    auto const text = written(module);
+    INFO(text);
+    CHECK(text.contains("block $outer"));
+    CHECK(text.contains("loop $\"in ner\""));
+    CHECK(text.contains("if $outer"));
+    CHECK(checkInstructionTexts(module) > 20);
+}
+
+TEST_CASE("InstructionText.freeFunctionAndErrors")
+{
+    auto const module = decodedText(LabelledModule);
+    CHECK(instructionText(module, 1, 0) == "block $outer");
+    CHECK(instructionText(module, 2, 1) == "end");
+    CHECK(instructionText(module, 0, 0) == std::unexpected { InstructionTextError::ImportedFunction });
+    CHECK(instructionText(module, 3, 0) == std::unexpected { InstructionTextError::NoSuchFunction });
+    CHECK(instructionText(module, std::numeric_limits<uint32_t>::max(), 0)
+          == std::unexpected { InstructionTextError::NoSuchFunction });
+    CHECK(instructionText(module, 2, 2) == std::unexpected { InstructionTextError::NoSuchInstruction });
+    CHECK(instructionText(module, 2, std::numeric_limits<uint32_t>::max())
+          == std::unexpected { InstructionTextError::NoSuchInstruction });
+}
+
+TEST_CASE("InstructionText.followsTheWriterOnTheNameSection")
+{
+    auto module = decodedText(R"((module (func block $l end)))");
+    // Kept raw, the section names no label.
+    auto const raw = InstructionPrinter { module, WriterOptions { .nameSection = NameSectionForm::Custom } };
+    CHECK(raw.textOf(0, 0) == "block");
+    CHECK(InstructionPrinter { module, WriterOptions {} }.textOf(0, 0) == "block $l");
+    // A damaged section, here a name that is not UTF-8, names none either.
+    auto const found = std::ranges::find(module.customs, NameSectionName, &CustomSection::name);
+    REQUIRE(found != module.customs.end());
+    found->bytes = bytesOf({ 3, 6, 1, 0, 1, 0, 1, 0xff });
+    CHECK(instructionText(module, 0, 0) == "block");
+    // So does one that names a function that does not exist.
+    module.customs.back() =
+        named(Module {}, functionNames({ NameAssoc { .index = 7, .name = "x" } })).customs.back();
+    CHECK(instructionText(module, 0, 0) == "block");
+    checkInstructionTexts(module);
+}
+
+TEST_CASE("InstructionText.isCappedByTheOutputLimit")
+{
+    // A label name of a megabyte: its text is refused, not produced, once it passes the limit.
+    auto const name = std::string(std::size_t { 1 } << 20U, 'a');
+    auto const module = decodedText(std::format("(module (func block ${} end))", name));
+    auto const printer = InstructionPrinter { module, WriterOptions { .maxTextBytes = 4096 } };
+    CHECK(printer.textOf(0, 0) == std::unexpected { InstructionTextError::TextTooLarge });
+    CHECK(printer.textOf(0, 1) == "end");
+    CHECK(instructionText(module, 0, 0) == std::format("block ${}", name));
+}
+
+TEST_CASE("InstructionText.refusesAHugeTableAtTheOutputLimit")
+{
+    // A br_table, a typed select and catch clauses of many entries each: formatting ends at the limit.
+    constexpr auto Count = std::size_t { 10'000 };
+    auto targets = std::string {};
+    auto types = std::string {};
+    auto clauses = std::string {};
+    for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, Count))
+    {
+        targets += " 0";
+        types += " i32";
+        clauses += " (catch_all 0)";
+    }
+    auto const module = decodedText(
+        std::format("(module (func br_table{} select (result{}) try_table{} end))", targets, types, clauses));
+    auto const printer = InstructionPrinter { module, WriterOptions { .maxTextBytes = 64 } };
+    for (auto const instruction: { 0U, 1U, 2U })
+    {
+        CAPTURE(instruction);
+        CHECK(printer.textOf(0, instruction) == std::unexpected { InstructionTextError::TextTooLarge });
+    }
 }

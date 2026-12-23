@@ -10,6 +10,7 @@
 #include <expected>
 #include <format>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -238,14 +239,17 @@ namespace
         return spaces;
     }
 
+    /// Whether an instruction opens a block, and so binds a label.
+    bool opensBlock(Instruction const& instruction) noexcept
+    {
+        auto const kind = binary::opcodeInfo(instruction.opcode).immediate;
+        return kind == ImmediateKind::BlockType || kind == ImmediateKind::TryTable;
+    }
+
     /// How many labels a body binds: one per block, loop, if and try_table.
     std::size_t labelCountOf(Function const& function)
     {
-        return static_cast<std::size_t>(
-            std::ranges::count_if(function.body, [](Instruction const& instruction) {
-                auto const kind = binary::opcodeInfo(instruction.opcode).immediate;
-                return kind == ImmediateKind::BlockType || kind == ImmediateKind::TryTable;
-            }));
+        return static_cast<std::size_t>(std::ranges::count_if(function.body, opensBlock));
     }
 
     /// The function type at @p typeIndex, or null when the module has no such type or it is a struct or
@@ -501,18 +505,35 @@ namespace
     class Printer
     {
       public:
-        Printer(Module const& module, WriterOptions const& options, uint32_t baseLevel):
+        /// A printer of @p module, whose branch hints and names are written as @p hints and @p names
+        /// say (hintRenderingOf(), namesOf()). All but the options' output limit matters to print() alone.
+        Printer(Module const& module,
+                WriterOptions const& options,
+                uint32_t baseLevel,
+                HintRendering hints,
+                Names const& names):
             _module { module },
             _options { options },
             _baseLevel { baseLevel },
-            _hints { hintRenderingOf(module) },
-            _names { namesOf(module, _hints, options.nameSection) },
-            _importedFunctions { static_cast<uint32_t>(module.importedCount(ExternKind::Func)) }
+            _hints { hints },
+            _names { names }
         {
+        }
+
+        /// The text of one instruction of @p function, a block's one named by @p label.
+        [[nodiscard]] std::expected<std::string, WriteError> printInstruction(Instruction const& instruction,
+                                                                              Function const& function,
+                                                                              std::string_view label)
+        {
+            putInstruction(instruction, &function, label);
+            if (_error)
+                return std::unexpected { *_error };
+            return std::move(_out);
         }
 
         [[nodiscard]] std::expected<std::string, WriteError> print()
         {
+            _importedFunctions = static_cast<uint32_t>(_module.importedCount(ExternKind::Func));
             writeModule();
             if (_error)
                 return std::unexpected { *_error };
@@ -762,6 +783,8 @@ namespace
                 return;
             for (auto const& clause: binary::catchClausesOf(*function, instruction))
             {
+                if (isStopped())
+                    return;
                 auto const row = std::ranges::find(CatchKeywords, clause.kind, &CatchKeyword::kind);
                 put(std::format(" ({}", row->keyword));
                 if (binary::catchesByTag(clause.kind))
@@ -847,7 +870,11 @@ namespace
                         putNumber(0);
                     else
                         for (auto const target: binary::labelsOf(*function, instruction))
+                        {
+                            if (isStopped())
+                                break;
                             putNumber(target);
+                        }
                     return;
                 case ImmediateKind::CallIndirect:
                     putNumber(instruction.b);
@@ -858,6 +885,8 @@ namespace
                     if (function != nullptr)
                         for (auto const& type: binary::selectTypesOf(*function, instruction))
                         {
+                            if (isStopped())
+                                break;
                             put(' ');
                             putValueType(type);
                         }
@@ -943,14 +972,12 @@ namespace
                                     std::to_underlying(hint->likelihood)));
                     ++hint;
                 }
-                auto const kind = binary::opcodeInfo(instruction.opcode).immediate;
-                auto const opensBlock = kind == ImmediateKind::BlockType || kind == ImmediateKind::TryTable;
-                putInstruction(
-                    instruction, &function, opensBlock ? labels.of(labelIndex) : std::string_view {});
+                auto const isBlock = opensBlock(instruction);
+                putInstruction(instruction, &function, isBlock ? labels.of(labelIndex) : std::string_view {});
                 put('\n');
-                if (opensBlock)
+                if (isBlock)
                     ++labelIndex;
-                if (opensBlock || instruction.opcode == Opcode::Else)
+                if (isBlock || instruction.opcode == Opcode::Else)
                     ++depth;
             }
         }
@@ -1354,12 +1381,91 @@ namespace
         WriterOptions const& _options;    ///< The layout and the output limit.
         uint32_t _baseLevel;              ///< The level of the `(module` line.
         HintRendering _hints;             ///< How the branch hint section is written.
-        Names _names;                     ///< How the name section is written, and the names.
-        uint32_t _importedFunctions;      ///< The index of the first defined function.
+        Names const& _names;              ///< How the name section is written, and the names.
+        uint32_t _importedFunctions = 0;  ///< The index of the first defined function, set by print().
         std::string _out;                 ///< The text written so far.
         std::optional<WriteError> _error; ///< Why writing failed, once it has.
     };
 } // namespace
+
+struct InstructionPrinter::Prepared
+{
+    /// The instructions of one function that bind a label, when the name section names any of them.
+    struct Blocks
+    {
+        uint32_t function = 0;         ///< The function's index.
+        std::vector<uint32_t> openers; ///< Their indices in its body, ascending: the label's ordinal each.
+    };
+
+    Module const& module;       ///< The module whose instructions are written.
+    WriterOptions options;      ///< The output limit, per instruction.
+    Names names;                ///< The names, and whether they are written.
+    uint32_t importedFunctions; ///< The index of the first defined function.
+    std::vector<Blocks> blocks; ///< By ascending function: those with named labels, none when Raw.
+};
+
+InstructionPrinter::InstructionPrinter(binary::Module const& module, WriterOptions options)
+{
+    auto prepared = std::make_unique<Prepared>(
+        Prepared { .module = module,
+                   .options = options,
+                   .names = namesOf(module, hintRenderingOf(module), options.nameSection),
+                   .importedFunctions = static_cast<uint32_t>(module.importedCount(ExternKind::Func)),
+                   .blocks = {} });
+    // namesOf() has checked that every entry names a defined function, and gives it names.
+    for (auto const& entry: prepared->names.section.indirect[std::to_underlying(NameKind::Label)])
+    {
+        auto const& body = module.code.at(entry.index - prepared->importedFunctions).body;
+        auto& blocks = prepared->blocks.emplace_back();
+        blocks.function = entry.index;
+        for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(body.size())))
+            if (opensBlock(body[index]))
+                blocks.openers.push_back(index);
+    }
+    _prepared = std::move(prepared);
+}
+
+InstructionPrinter::~InstructionPrinter() = default;
+InstructionPrinter::InstructionPrinter(InstructionPrinter&&) noexcept = default;
+InstructionPrinter& InstructionPrinter::operator=(InstructionPrinter&&) noexcept = default;
+
+std::expected<std::string, InstructionTextError> InstructionPrinter::textOf(uint32_t function,
+                                                                            uint32_t instruction) const
+{
+    auto const& [module, options, names, importedFunctions, blocks] = *_prepared;
+    if (function < importedFunctions)
+        return std::unexpected { InstructionTextError::ImportedFunction };
+    if (function - importedFunctions >= module.code.size())
+        return std::unexpected { InstructionTextError::NoSuchFunction };
+    auto const& code = module.code[function - importedFunctions];
+    if (instruction >= code.body.size())
+        return std::unexpected { InstructionTextError::NoSuchInstruction };
+
+    auto label = std::string_view {};
+    if (auto const found = std::ranges::lower_bound(blocks, function, {}, &Prepared::Blocks::function);
+        found != blocks.end() && found->function == function && opensBlock(code.body[instruction]))
+    {
+        // The labels of this function are the names' entry that made this Blocks.
+        auto const kind = std::to_underlying(NameKind::Label);
+        auto const entry = static_cast<std::size_t>(found - blocks.begin());
+        auto const ordinal = static_cast<uint32_t>(std::ranges::lower_bound(found->openers, instruction)
+                                                   - found->openers.begin());
+        label = InnerNames { .names = names.section.indirect[kind][entry].names,
+                             .decorations = names.indirect[kind][entry] }
+                    .of(ordinal);
+    }
+    return Printer { module, options, 0, HintRendering::Raw, names }
+        .printInstruction(code.body[instruction], code, label)
+        // An instruction has no memory type, so no page size to refuse.
+        .transform_error([](WriteError) { return InstructionTextError::TextTooLarge; });
+}
+
+std::expected<std::string, InstructionTextError> instructionText(binary::Module const& module,
+                                                                 uint32_t function,
+                                                                 uint32_t instruction)
+{
+    return InstructionPrinter { module, WriterOptions {} }.textOf(function, instruction);
+}
 
 std::expected<std::string, WriteError> ModuleWriter::write(binary::Module const& module) const
 {
@@ -1369,7 +1475,9 @@ std::expected<std::string, WriteError> ModuleWriter::write(binary::Module const&
 std::expected<std::string, WriteError> ModuleWriter::write(binary::Module const& module,
                                                            uint32_t indentLevel) const
 {
-    return Printer { module, _options, indentLevel }.print();
+    auto const hints = hintRenderingOf(module);
+    auto const names = namesOf(module, hints, _options.nameSection);
+    return Printer { module, _options, indentLevel, hints, names }.print();
 }
 
 } // namespace isoline::text
