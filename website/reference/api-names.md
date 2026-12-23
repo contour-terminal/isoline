@@ -342,6 +342,8 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::debug::StopOnThrow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::StopOnTrap` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::StopReason` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::ThrowInstruction` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::ThrownException` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1ThrownException.html) |
 | `isoline::featureRow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline.html) |
 | `isoline::version` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline.html) |
 <!-- api-names:end -->

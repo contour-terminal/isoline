@@ -26,8 +26,9 @@ class IDebugHook;
 namespace isoline::debug
 {
 
-/// How a paused guest goes on. A step ends at the latest with the outermost call it began in, and at any stop
-/// reported before its end, for whatever reason, that is not answered by Proceed.
+/// How a paused guest goes on, except at a StopReason::Trap, where every answer is as Proceed. A step ends at
+/// the latest with the outermost call it began in, and at any stop reported before its end, for whatever
+/// reason, that is not answered by Proceed.
 ///
 /// An outermost call is one made while no guest code runs in the store. Where the embedder calls a host
 /// function directly, each call into the guest that function makes is an outermost call of its own.
@@ -77,7 +78,7 @@ class IDebugHandler
   public:
     virtual ~IDebugHandler() = default;
 
-    /// The guest stopped before an instruction, and stays paused until this returns.
+    /// The guest stopped before an instruction, or trapped, and stays paused until this returns.
     ///
     /// It is called on the thread that runs the guest, from within the call into the store that runs it. A
     /// client that talks to its user on another thread waits here for the answer. Meanwhile:
@@ -94,7 +95,7 @@ class IDebugHandler
     /// An interrupt raised meanwhile ends the guest only after this returned, at its next poll. A host whose
     /// watchdog interrupts a guest that runs too long must stop the clock for as long as this runs.
     /// @param guest The paused guest.
-    /// @return How it goes on.
+    /// @return How it goes on; without effect at a StopReason::Trap.
     [[nodiscard]] virtual Resume onStop(PausedGuest& guest) = 0;
 };
 
@@ -111,22 +112,22 @@ enum class StopAtEntry : uint8_t
 enum class StopOnTrap : uint8_t
 {
     No,  ///< It does not.
-    Yes, ///< It does (StopReason::Trap). Without effect yet: no trap is reported.
+    Yes, ///< It does (StopReason::Trap).
 };
 
 /// Whether the guest stops as it throws an exception.
 enum class StopOnThrow : uint8_t
 {
     No,  ///< It does not.
-    Yes, ///< It does (StopReason::Throw). Without effect yet: no throw is reported.
+    Yes, ///< It does (StopReason::Throw), at every throw and throw_ref; no other instruction pays for it.
 };
 
 /// What a debugger does beside what its client asks of it, fixed at its construction.
 struct DebuggerOptions
 {
     StopAtEntry entry = StopAtEntry::No;  ///< Whether outermost calls stop at their first instruction.
-    StopOnTrap traps = StopOnTrap::No;    ///< Whether traps stop. Without effect yet.
-    StopOnThrow throws = StopOnThrow::No; ///< Whether throws stop. Without effect yet.
+    StopOnTrap traps = StopOnTrap::No;    ///< Whether traps stop.
+    StopOnThrow throws = StopOnThrow::No; ///< Whether throws stop.
 };
 
 /// A debugger, attached to a store by api::StoreOptions::debugger for as long as the store lives, and free

@@ -12,6 +12,8 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
+#include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
 #include <isoline/debug/Stepper.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 
@@ -32,16 +34,20 @@ namespace isoline::debug::detail
 /// The breakpoints of a debugger, and the modules and instances it knows, by which it turns an engine's
 /// positions into its client's locations.
 ///
-/// Each module has one bit per instruction ordinal, set while a breakpoint is there, which the debug stops of
-/// every instance of it read. So a stop's cost does not depend on the number of breakpoints, and nothing is
-/// patched into code that stores share.
+/// Each module has one bit per instruction ordinal, set while a breakpoint is there, and always at a throw
+/// where throws stop, which the debug stops of every instance of it read. So a stop's cost does not depend on
+/// the number of breakpoints, and nothing is patched into code that stores share.
 class BreakpointTable
 {
   public:
     /// A table without breakpoints.
     /// @param attention What every instance's stops read beside the bits (runtime::InstanceDebugState); must
     ///                  outlive the table.
-    explicit BreakpointTable(std::atomic<uint32_t> const& attention) noexcept: _attention { &attention } {}
+    /// @param throws Whether every throw and throw_ref stops too, whatever breakpoints are there.
+    BreakpointTable(std::atomic<uint32_t> const& attention, StopOnThrow throws) noexcept:
+        _attention { &attention }, _throws { throws }
+    {
+    }
 
     /// Enters @p module, unless it is, so that its instances can be (addInstance()). It stays until
     /// forgetInstances(), or until its last breakpoint is cleared while it has no instance.
@@ -57,7 +63,8 @@ class BreakpointTable
     [[nodiscard]] std::expected<BreakpointId, BreakpointError> set(api::Module const& module,
                                                                    CodeLocation const& where);
 
-    /// Clears a breakpoint: its instruction stops no longer, unless another is there. A module is forgotten
+    /// Clears a breakpoint: its instruction stops no longer, unless another is there or it throws and throws
+    /// stop. A module is forgotten
     /// with its last one where it has no instance.
     /// @param breakpoint The breakpoint.
     /// @return Nothing; NoSuchBreakpoint where it is not set.
@@ -88,10 +95,16 @@ class BreakpointTable
     /// @return TailCall for a tail call.
     [[nodiscard]] FrameEnd frameEndAt(runtime::DebugPosition const& position) const;
 
-    /// Whether a breakpoint is at an instruction of an instance the table has (checked).
+    /// Whether an instruction of an instance the table has (checked) stops by itself: a breakpoint is there,
+    /// or it throws and throws stop.
     /// @param position The instruction.
-    /// @return Whether one is.
+    /// @return Whether it does.
     [[nodiscard]] bool isSetAt(runtime::DebugPosition const& position) const;
+
+    /// Which instruction that throws stops at a position in an instance the table has (checked).
+    /// @param position The position.
+    /// @return It; nothing at any other instruction, and nowhere where throws do not stop.
+    [[nodiscard]] std::optional<ThrowInstruction> throwAt(runtime::DebugPosition const& position) const;
 
     /// The breakpoint set last, whether it still is or not.
     /// @return It; BreakpointId {} before the first.
@@ -141,10 +154,18 @@ class BreakpointTable
     /// The ordinal of the instruction at @p position, in the module of @p row.
     [[nodiscard]] static uint32_t ordinalAt(ModuleRow const& row, runtime::DebugPosition const& position);
 
+    /// Sets the bit of every throw and throw_ref of the module of @p row, whose first instance is entered.
+    static void setThrowBits(ModuleRow& row);
+
+    /// Whether the instruction @p ordinal of the module of @p row throws, and so has a bit without a
+    /// breakpoint: not before the module's first instance, nor where throws do not stop.
+    [[nodiscard]] bool isThrowStop(ModuleRow const& row, uint32_t ordinal) const noexcept;
+
     /// Forgets the module of @p row where it has neither a breakpoint nor an instance.
     void forgetUnused(ModuleRow const& row) noexcept;
 
     std::atomic<uint32_t> const* _attention;
+    StopOnThrow _throws;
     /// By the module's code, which every copy of a module shares. A map, whose rows stay where they are.
     std::map<runtime::ModuleCode const*, ModuleRow> _modules;
     std::map<uint32_t, ModuleRow*> _instances; ///< The store's instances' modules, by address.
