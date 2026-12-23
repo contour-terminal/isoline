@@ -86,3 +86,25 @@ TEST_CASE("SymbolSource.valuesStandForWhatASourceGives")
     CHECK(plain.name() == "changed");
     CHECK(plain.write("").error().code == SymbolErrorCode::OutOfRange);
 }
+
+TEST_CASE("SymbolSource.framesAreOneAtOneDepthInOneCopy")
+{
+    auto const caller = LogicalFrame { .function = "run", .ranges = { { 0, 90 } } };
+    auto const frame = LogicalFrame {
+        .function = "f", .inlineDepth = 1, .ranges = { { 10, 20 } }, .token = { .first = 1, .second = 10 }
+    };
+    // Where it stands does not matter.
+    auto moved = frame;
+    moved.position = SourcePosition { .path = "a.cpp", .line = 7 };
+    moved.token.second = 12;
+    auto otherCopy = frame;
+    otherCopy.ranges = { { 30, 40 } };
+    auto otherFunction = frame;
+    otherFunction.function = "g";
+    auto const stack = std::vector { frame, caller };
+    CHECK(isSameFrame(stack, std::vector { moved, caller }));
+    CHECK_FALSE(isSameFrame(stack, std::vector { otherCopy, caller }));
+    CHECK_FALSE(isSameFrame(stack, std::vector { otherFunction, caller }));
+    CHECK_FALSE(isSameFrame(stack, std::vector { frame, caller, caller }));
+    CHECK_FALSE(isSameFrame({}, {}));
+}

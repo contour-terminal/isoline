@@ -8,6 +8,7 @@
 #include <expected>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -36,6 +37,7 @@
 #include <isoline/symbols/detail/FunctionNames.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
+#include <isoline/symbols/detail/RecentlyUsed.hpp>
 #include <isoline/symbols/detail/Steps.hpp>
 
 namespace isoline::symbols::detail
@@ -186,19 +188,22 @@ std::optional<FrameEntries> entriesOf(FrameToken const& token) noexcept
                           .pc = static_cast<uint32_t>(token.second) };
 }
 
-/// The paths of files by their numbers. Looking one up reads the header of its table, so they are kept for
-/// as long as a question takes.
+/// The paths of files by their numbers, for as long as a question takes: the header of a line table is read
+/// once for all of its files, and no more once the question's meter is spent.
 class FunctionView::PathsOfFiles
 {
   public:
-    explicit PathsOfFiles(LineIndex const* lines) noexcept: _lines { lines } {}
+    PathsOfFiles(Room const& room, ReadMeter const& meter) noexcept:
+        _lines { room.lines }, _allowance { room.allowance }, _meter { &meter }
+    {
+    }
 
     /// The path of a file; nothing if it is not known.
     [[nodiscard]] std::optional<std::string> const& of(uint32_t table, uint32_t number)
     {
         auto const [path, isNew] = _paths.try_emplace(std::pair { table, number });
-        if (isNew && _lines != nullptr)
-            path->second = _lines->pathOf(table, number);
+        if (isNew)
+            path->second = read(table, number);
         return path->second;
     }
 
@@ -221,13 +226,45 @@ class FunctionView::PathsOfFiles
             return left.line != 0;
         if (left.line != right.line || left.line == 0 || !code.table.has_value())
             return false;
-        auto const& path = of(*code.table, left.file);
-        return path.has_value() && path == of(*code.table, right.file);
+        // A line may be there under very many numbers, whose paths are not kept.
+        auto const [isOne, isNew] = _same.try_emplace(std::tuple { *code.table, left.file, right.file });
+        if (isNew)
+        {
+            auto const& path = of(*code.table, right.file);
+            isOne->second = path.has_value() && path == read(*code.table, left.file);
+        }
+        return isOne->second;
     }
 
   private:
+    [[nodiscard]] std::optional<std::string> read(uint32_t table, uint32_t number)
+    {
+        if (_lines == nullptr)
+            return std::nullopt;
+        auto header = _headers.find(table);
+        if (header == nullptr)
+        {
+            if (_meter->left() == 0)
+                return std::nullopt;
+            auto decoded = _lines->headerOf(table);
+            if (!decoded.has_value())
+                return std::nullopt;
+            header = std::make_shared<dwarf::LineTable const>(*std::move(decoded));
+            _headers.keep(table,
+                          header,
+                          sizeof(dwarf::LineTable) + (header->files().size() * sizeof(dwarf::LineFile)),
+                          _allowance);
+        }
+        return _lines->pathOf(*header, number);
+    }
+
     LineIndex const* _lines;
+    uint64_t _allowance; ///< What the headers may take.
+    ReadMeter const* _meter;
+    RecentlyUsed<dwarf::LineTable> _headers;
     std::map<std::pair<uint32_t, uint32_t>, std::optional<std::string>> _paths;
+    /// Whether two files of a table are one: by the table and their numbers.
+    std::map<std::tuple<uint32_t, uint32_t, uint32_t>, bool> _same;
 };
 
 FunctionView::FunctionView(dwarf::DebugInfo const& info,
@@ -263,7 +300,7 @@ std::expected<BreakpointPlaces, SymbolError> FunctionView::placesOfFunction(std:
     auto failure = _index->firstFailure();
     auto stops = std::set<std::pair<uint32_t, uint32_t>> {};
     auto positions = std::set<std::pair<std::string, uint32_t>> {};
-    auto paths = PathsOfFiles { room.lines };
+    auto paths = PathsOfFiles { room, meter };
     for (auto const place: _index->candidates(wanted))
     {
         if (meter.left() == 0)
@@ -368,7 +405,7 @@ std::vector<LogicalFrame> FunctionView::framesAt(FunctionCode const& code,
 std::vector<LogicalFrame> FunctionView::stack(IStack const& physical, Room const& room)
 {
     auto const meter = ReadMeter { _info->counters(), _limits.readBudget };
-    auto paths = PathsOfFiles { room.lines };
+    auto paths = PathsOfFiles { room, meter };
     // A recursion has the same places again and again.
     auto known = std::map<std::pair<uint32_t, uint32_t>, std::vector<LogicalFrame>> {};
     auto bytesLeft = _limits.answerBytes;
@@ -440,7 +477,7 @@ StepPlan FunctionView::stepPlan(LogicalFrame const& frame,
     if (copy == FunctionCode::Itself && !isFunction)
         copy = innermost;
 
-    auto paths = PathsOfFiles { room.lines };
+    auto paths = PathsOfFiles { room, meter };
     auto const line = lineSeenFrom(*code, copy, where.offset);
     auto const isLine = [&](FileLine const& each) {
         return paths.isSame(*code, each, line);
@@ -482,7 +519,7 @@ std::optional<StepPlan> FunctionView::finishStep(debug::CodeLocation const& wher
     auto const* const row = code->rowAt(where.offset);
     if (!call.has_value() || row == nullptr || isAtStart(*code, copy, where.offset))
         return std::nullopt;
-    auto paths = PathsOfFiles { room.lines };
+    auto paths = PathsOfFiles { room, meter };
     auto const line = lineOf(code->rowAt(call->offset));
     if (paths.isSame(*code, lineOf(row), line))
     {

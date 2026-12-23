@@ -191,13 +191,25 @@ struct LogicalFrame
     /// - at a breakpoint: down to the innermost one that stands on the breakpoint's line
     ///   (BreakpointPlaces::position);
     /// - for a step in at a stop with hidden frames, which runs nothing: one more;
-    /// - behind a step in that ran, but comes to the frame and line it began at: one more.
+    /// - behind a step in that ran, but comes to the line it began at in the frame it began in
+    ///   (isSameFrame()): one more.
+    ///
+    /// Where a step in would show a hidden frame that has no position, there is nothing to show yet: the
+    /// client goes on with stepPlan() of that frame instead.
     FrameEntry entry = FrameEntry::Inside;
     FrameToken token {}; ///< What the source finds it again by.
 
     /// Equal when all are.
     [[nodiscard]] bool operator==(LogicalFrame const&) const = default;
 };
+
+/// Whether two stacks have the same innermost frame, as far as a client can tell: there are as many frames,
+/// and the frame is of the same function or the same inlined copy of one. Tokens do not tell, as they change
+/// with every instruction. A function that returned and was called again from the same depth looks the same.
+/// @param left The frames shown at one stop, the innermost first, without the hidden ones.
+/// @param right Those shown at another.
+/// @return true if they have; two empty stacks have not.
+[[nodiscard]] bool isSameFrame(std::span<LogicalFrame const> left, std::span<LogicalFrame const> right);
 
 /// What the variables of a scope are: a hint for how a client shows it. A source names its scopes as it
 /// likes.

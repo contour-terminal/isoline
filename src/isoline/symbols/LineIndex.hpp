@@ -99,6 +99,17 @@ class LineIndex
     /// @return The path; nothing if it is not known.
     [[nodiscard]] std::optional<std::string> pathOf(uint32_t table, uint32_t number) const;
 
+    /// The header of a line table, for one who asks for many paths: reading it takes as long as it has files.
+    /// @param table The table's number.
+    /// @return It; or why it cannot be read.
+    [[nodiscard]] dwarf::Expected<dwarf::LineTable> headerOf(uint32_t table) const;
+
+    /// The path of a file, as files() has it.
+    /// @param header What headerOf() gave for its table.
+    /// @param number The file's number in it.
+    /// @return The path; nothing if it is not known.
+    [[nodiscard]] std::optional<std::string> pathOf(dwarf::LineTable const& header, uint32_t number) const;
+
     /// Gives the rows of each function that a table describes, in the table's order. A table whose rows are
     /// not kept is decoded, and kept if @p allowance has room.
     /// @param table The table's number.

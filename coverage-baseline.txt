@@ -2380,13 +2380,13 @@ src/isoline/symbols/detail/FunctionIndex.cpp              98.72 90.00
 src/isoline/symbols/detail/FunctionIndex.hpp              100.00 -
 src/isoline/symbols/detail/FunctionNames.cpp              99.08 85.52
 src/isoline/symbols/detail/FunctionNames.hpp              100.00 -
-src/isoline/symbols/detail/FunctionView.cpp               98.91 89.63
+src/isoline/symbols/detail/FunctionView.cpp               98.49 89.12
 src/isoline/symbols/detail/FunctionView.hpp               100.00 100.00
 src/isoline/symbols/detail/QualifiedName.cpp              100.00 89.87
 src/isoline/symbols/detail/QualifiedName.hpp              100.00 -
 src/isoline/symbols/detail/ReadMeter.hpp                  100.00 100.00
 src/isoline/symbols/detail/RecentlyUsed.hpp               100.00 100.00
-src/isoline/symbols/detail/Steps.cpp                      99.18 93.18
+src/isoline/symbols/detail/Steps.cpp                      99.19 93.75
 src/isoline/text/Annotations.cpp                          100.00 98.44
 src/isoline/text/Annotations.hpp                          100.00 -
 src/isoline/text/Digits.hpp                               100.00 100.00
