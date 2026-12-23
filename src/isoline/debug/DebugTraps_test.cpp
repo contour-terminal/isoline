@@ -198,36 +198,95 @@ TEST_CASE("DebugTraps.theTrapEndsTheCallWhateverIsReturned")
     using enum ResumeKind;
     auto const kind = GENERATE(Continue, Proceed, StepIn, StepOver, StepOut, Terminate);
     CAPTURE(static_cast<int>(kind));
+    auto const code = kind == Terminate ? TrapCode::Interrupted : TrapCode::IntegerDivideByZero;
     auto debugged = DebuggedGuest { eachDispatch(), OnTraps };
+    debugged.resumes.push_back(Resume { .kind = kind });
     SECTION("the call from the embedder")
     {
         auto const module = debugged.load("a", DividingGuest);
         auto const instance = debugged.instantiate(module);
-        debugged.resumes.push_back(Resume { .kind = kind });
-        CHECK(trapOf(debugged.call(instance, "main", 0)) == TrapCode::IntegerDivideByZero);
+        CHECK(trapOf(debugged.call(instance, "main", 0)) == code);
         CHECK(debugged.stops == Stops { "Trap a0:2 a1:1" });
-        // Nothing of the answer is left for the next call.
+        // A step and a termination end with it: nothing is left for the next call.
         CHECK(debugged.call(instance, "main", 1) == 6U);
         CHECK(debugged.stops.size() == 1);
     }
-    SECTION("the call from a host function, which goes on")
+    SECTION("the call from a host function, which passes it on")
     {
-        debugged.defineHost({ 1 }, DebuggedGuest::Failures::Swallowed);
+        debugged.defineHost({ 1 });
         auto const module = debugged.load("a", HostCallingGuest);
         auto const instance = debugged.instantiate(module);
-        debugged.resumes.push_back(Resume { .kind = kind });
-        CHECK(debugged.call(instance, "calls", 0) == 0U);
+        CHECK(trapOf(debugged.call(instance, "calls", 0)) == code);
         CHECK(debugged.stops == Stops { "Trap a0:2 host a1:1" });
+        CHECK(debugged.call(instance, "calls", 1) == 6U);
+        CHECK(debugged.stops.size() == 1);
     }
-    SECTION("a step around that host function goes on")
+}
+
+TEST_CASE("DebugTraps.theAnswerSaysHowTheGuestGoesOnAfterASwallowedTrap")
+{
+    using enum ResumeKind;
+    auto const kind = GENERATE(Continue, Proceed, StepIn, StepOver, StepOut, Terminate);
+    CAPTURE(static_cast<int>(kind));
+    auto const isStep = kind == StepIn || kind == StepOver || kind == StepOut;
+    auto debugged = DebuggedGuest { eachDispatch(), OnTraps };
+    auto const module = debugged.load("a", HostCallingGuest);
+    // The offsets of the frame that goes on, which a step does not go on within: it is not the one it began
+    // in.
+    auto const answer = Resume { .kind = kind, .within = { module.range(1, 0, 3) } };
+    auto const check = [&](Stops expected, std::string_view lastStep) {
+        auto const instance = debugged.instantiate(module);
+        auto const outcome = debugged.call(instance, "calls", 0);
+        if (kind == Terminate)
+            CHECK(isInterrupted(outcome));
+        else
+            CHECK(outcome == 0U);
+        if (!lastStep.empty())
+            expected.emplace_back(lastStep);
+        CHECK(debugged.stops == expected);
+    };
+    SECTION("in the guest below")
     {
         debugged.defineHost({ 1 }, DebuggedGuest::Failures::Swallowed);
-        auto const module = debugged.load("a", HostCallingGuest);
-        auto const instance = debugged.instantiate(module);
+        debugged.resumes = { answer };
+        check({ "Trap a0:2 host a1:1" }, isStep ? "Step a1:2" : "");
+    }
+    SECTION("with a step in progress")
+    {
+        debugged.defineHost({ 1 }, DebuggedGuest::Failures::Swallowed);
         std::ignore = debugged.breakAt(module, 1, 1);
-        debugged.resumes = { Resume { StepOver }, Resume { .kind = kind } };
-        CHECK(debugged.call(instance, "calls", 0) == 0U);
-        CHECK(debugged.stops == Stops { "Breakpoint a1:1", "Trap a0:2 host a1:1", "Step a1:2" });
+        debugged.resumes = { Resume { StepOver }, answer };
+        check({ "Breakpoint a1:1", "Trap a0:2 host a1:1" }, isStep || kind == Proceed ? "Step a1:2" : "");
+    }
+    // The host function calls what traps, and has nothing to do where it is called within that.
+    auto calls = uint32_t { 0 };
+    SECTION("where the call that trapped has no frame left")
+    {
+        // It calls $tail, whose tail call of it traps.
+        defineHostAs(debugged, "call", [&calls](auto const& call) -> std::expected<void, runtime::Abrupt> {
+            if (calls++ > 0)
+                return std::unexpected { runtime::Abrupt { Trap { TrapCode::HostTrap } } };
+            CHECK_FALSE(call(4).has_value());
+            return {};
+        });
+        debugged.resumes = { answer };
+        check({ "Trap host a1:1" }, isStep ? "Step a1:2" : "");
+    }
+    SECTION("where the host function calls the guest again")
+    {
+        auto again = std::optional<bool> {};
+        defineHostAs(debugged, "call", [&](auto const& call) -> std::expected<void, runtime::Abrupt> {
+            if (calls++ > 0)
+                return {};
+            CHECK_FALSE(call(1).has_value());
+            again = call(2).has_value();
+            return {};
+        });
+        debugged.resumes = { answer };
+        auto const laterStep = isStep ? std::string_view { "Step a1:2" } : std::string_view {};
+        check({ "Trap a0:2 host a1:1" }, kind == StepIn ? "Step a1:0 host a1:1" : laterStep);
+        // A termination ends what it calls next, too.
+        CHECK(again == (kind != Terminate));
     }
 }
 
