@@ -1450,7 +1450,8 @@ class GuestCallsTest(unittest.TestCase):
             self.assertTrue(rows[f"isoline-guest-typed-{shape}"].blocking)
 
     def test_each_call_benchmark_is_a_command(self):
-        self.assertEqual({table.command for table in benchmark.CALL_BENCHMARKS}, {"host-calls", "guest-calls"})
+        self.assertEqual({table.command for table in benchmark.CALL_BENCHMARKS},
+                         {"host-calls", "guest-calls", "nested-calls"})
         with mock.patch.object(benchmark, "measureHostCalls", return_value={}) as measure, \
                 tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "guest.json"
@@ -1458,6 +1459,59 @@ class GuestCallsTest(unittest.TestCase):
                 self.assertEqual(benchmark.main(["guest-calls", "--rounds", "1", "--json", str(path)]), 0)
             self.assertIs(measure.call_args.args[0], benchmark.GUEST_CALL_ROWS)
             self.assertIn("guest_calls", json.loads(path.read_text()))
+
+
+class NestedCallsTest(unittest.TestCase):
+    """benchmark.py nested-calls: guest to host to guest (#416, milestone 2), each depth held against Wasmtime's
+    hop at that depth, timed as guest-calls' rows are, a row's checksum its hop count."""
+
+    def test_each_depth_is_held_against_wasmtimes_hop_at_that_depth(self):
+        rows = {row.name: row for row in benchmark.NESTED_CALL_ROWS}
+        self.assertEqual(set(rows), {"isoline-nested-typed-1", "isoline-nested-typed-32",
+                                     "isoline-nested-typed-store-1", "isoline-nested-generic-1",
+                                     "isoline-nested-floor-1", "isoline-nested-floor-32",
+                                     "wasmtime-nested-unchecked-1", "wasmtime-nested-unchecked-32"})
+        for row in benchmark.NESTED_CALL_ROWS:
+            depth = row.name.rsplit("-", 1)[1]
+            self.assertEqual(row.against, f"wasmtime-nested-unchecked-{depth}", row.name)
+            self.assertEqual(row.kind, row.name.split("-", 1)[1], row.name)
+            self.assertEqual(row.runner, "wasmtime-calls-runner" if row.name.startswith("wasmtime-")
+                             else "benchmarks/isoline-calls-runner", row.name)
+            # Published, not held, until the nested lane exists.
+            self.assertFalse(row.blocking, row.name)
+
+    def measure(self, checksum):
+        """measureHostCalls() of NESTED_CALL_ROWS, 320 hops a process, every runner printing @p checksum."""
+
+        class Executor:
+            def run(self, command):
+                return f"{command[-2]} 50 {checksum}\n"
+
+        return benchmark.measureHostCalls(benchmark.NESTED_CALL_ROWS, "tree", 320, 1, Executor())
+
+    def test_a_runner_whose_checksum_is_its_hop_count_is_timed(self):
+        table = self.measure(320)
+        self.assertEqual(table["isoline-nested-typed-32"]["per_call"], 50)
+        self.assertEqual(table["isoline-nested-typed-32"]["ratio"], 1.0)
+
+    def test_a_runner_whose_checksum_is_not_its_hop_count_is_refused(self):
+        # 10 calls of run's at depth 32 are 320 hops: a runner that made one hop per call of run's, or a call of
+        # run's fewer, ran something else.
+        for checksum in (10, 288, 321):
+            with self.subTest(checksum=checksum), self.assertRaises(benchmark.Refused):
+                self.measure(checksum)
+
+    def test_calls_that_are_no_whole_number_of_runs_at_every_depth_are_refused(self):
+        with mock.patch.object(benchmark, "measureHostCalls", return_value={}) as measure, \
+                tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "nested.json"
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(benchmark.main(["nested-calls", "--calls", "1000", "--json", str(path)]), 1)
+                measure.assert_not_called()
+                self.assertEqual(benchmark.main(["nested-calls", "--rounds", "1", "--json", str(path)]), 0)
+            self.assertIs(measure.call_args.args[0], benchmark.NESTED_CALL_ROWS)
+            self.assertEqual(measure.call_args.args[2] % (10 * benchmark.NESTED_CALLS_DEEP_DEPTH), 0)
+            self.assertIn("nested_calls", json.loads(path.read_text()))
 
 
 class CellGateTest(unittest.TestCase):
