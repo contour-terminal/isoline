@@ -159,6 +159,18 @@ TEST_CASE("SourceFiles.translatesRoots")
           == std::vector<std::string> { "//other/e.c", "/mnt/c/d.c", R"(\\host\guest\a\b.c)", "f.c" });
 }
 
+TEST_CASE("SourceFiles.writesPathsLikeTheLongestPrefixOfTheClient")
+{
+    // The client's own directories lie in each other, and are written differently.
+    auto const prefixes = std::to_array<PathPrefix>({
+        { .debugInformation = "/a", .client = R"(C:\work)" },
+        { .debugInformation = "/b", .client = "C:/work/sub" },
+    });
+    auto const files = filesOf({ "/a/x.c", "/b/y.c" }, prefixes);
+    CHECK(files.paths() == std::vector<std::string> { "C:/work/sub/y.c", R"(C:\work\x.c)" });
+    CHECK(files.clientPathFor("/a/./z.c") == R"(C:\work\z.c)");
+}
+
 TEST_CASE("SourceFiles.takesTheOnlyFileWithTheLongestCommonEnd")
 {
     auto const files = filesOf(

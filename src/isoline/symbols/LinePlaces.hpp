@@ -2,6 +2,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -14,44 +16,80 @@
 namespace isoline::symbols
 {
 
-/// A range of lines of one file, as one line table names the file.
-struct WantedLines
-{
-    std::span<SourceFiles::Use const> files; ///< The file's numbers, all of one table.
-    uint32_t first = 0;                      ///< The first line, from 1.
-    uint32_t last = 0;                       ///< The last line.
-};
-
-/// A place for a breakpoint, and the row of the line it is for.
-struct LinePlace
+/// Code of a line in one function: that of a row at which the line begins as a statement, or of a row behind
+/// it that goes on with the same line.
+struct StatementCode
 {
     uint32_t line = 0; ///< The line.
-    uint32_t row = 0;  ///< The module offset of the row, which tells the inlined call it belongs to.
-    uint32_t run = 0;  ///< That of the first of the rows of this line that follow each other.
-    uint32_t stop = 0; ///< The module offset of the instruction to stop at.
+    /// The module offset of the row that begins the statement. It tells the inlined call the code belongs to.
+    uint32_t statement = 0;
+    debug::OffsetRange range {}; ///< The code.
+
+    /// Equal when all are.
+    [[nodiscard]] bool operator==(StatementCode const&) const noexcept = default;
 };
 
-/// The places at which the lines wanted begin in a function: for each row that begins a statement of one of
-/// them, the instruction to stop at.
-///
-/// A row in the function's prologue has its place at the prologue's end. Any other row's is the first
-/// instruction the debugger can stop at in its run of the line. If there is none, the code there is dead, and
-/// the row has no place: the next stop would be in another statement, which may run where this one never
-/// does.
+/// The code of lines of a file in a function. Code of no line (line 0) belongs to none, but does not end a
+/// statement either.
 /// @param lines The function's rows.
-/// @param wanted The lines.
-/// @param map The module's code.
-/// @return The places, by rising row.
-[[nodiscard]] std::vector<LinePlace> placesIn(FunctionLines const& lines,
-                                              WantedLines const& wanted,
-                                              debug::CodeMap const& map);
+/// @param files The file's numbers in their table, rising.
+/// @param isWanted Whether a line is wanted; it is asked by rising offset.
+/// @return The code, by rising offset, none overlapping another.
+[[nodiscard]] std::vector<StatementCode> statementsIn(FunctionLines const& lines,
+                                                      std::span<SourceFiles::Use const> files,
+                                                      std::function<bool(uint32_t)> const& isWanted);
 
-/// Picks from the places of one line in one function those a breakpoint goes to: one for each inlined copy of
-/// the line, and one for the function's own code, each time the first. Where the calls are not known it is
-/// each run of the line: a copy that is not told apart is stopped at more often, but none is missed.
-/// @param places The places, by rising row.
+/// Tells whether code of a function can be stopped at. Asked by rising offset, it looks at each instruction
+/// once, however much dead code there is.
+class LiveCode
+{
+  public:
+    /// Asks about a function that the module defines.
+    /// @param lines Its rows.
+    /// @param map The module's code, which must outlive this.
+    LiveCode(FunctionLines const& lines, debug::CodeMap const& map) noexcept;
+
+    /// Whether a breakpoint for some code has a place: an instruction in it that can be reached, or, for code
+    /// in the prologue, one behind that. Else the code is dead, and the next instruction that is not would be
+    /// in another statement, which may run where this one never does.
+    /// @param code The code.
+    /// @return true if it has.
+    [[nodiscard]] bool has(StatementCode const& code);
+
+  private:
+    /// The first stop from @p offset on; nothing if none follows in the function.
+    [[nodiscard]] std::optional<uint32_t> stopFrom(uint32_t offset);
+
+    debug::CodeMap const* _map;
+    uint32_t _function;
+    uint32_t _setUpEnd;            ///< The end of the prologue; 0 without one.
+    std::optional<uint32_t> _from; ///< The offset _stop was looked up for.
+    std::optional<uint32_t> _stop; ///< The first stop from there on.
+};
+
+/// A place for a breakpoint on a line.
+struct LinePlace
+{
+    uint32_t line = 0;   ///< The line.
+    uint32_t offset = 0; ///< The module offset of the instruction to stop at.
+};
+
+/// The places of lines in a function: for each line, and for each inlined copy of it apart, as many as every
+/// way over the line needs to pass one (placesOnEveryWay()).
+///
+/// Where the calls are not known each statement counts as a copy of its own. A client then stops more often
+/// than it needs to, at the places it would have with the calls known, and others.
+/// @param lines The function's rows.
+/// @param code The code of the lines: statementsIn().
 /// @param calls The inlined calls of the unit; null if they are not known.
-/// @return The offsets to stop at, rising, each once.
-[[nodiscard]] std::vector<uint32_t> onePerCopy(std::span<LinePlace const> places, InlinedCalls const* calls);
+/// @param map The module's code.
+/// @param stepBudget How many instructions may be looked at; afterwards what is left.
+/// @return The places, in no order, some perhaps twice; none for a line whose code is dead. Nothing if
+///         @p stepBudget did not suffice.
+[[nodiscard]] std::optional<std::vector<LinePlace>> placesOf(FunctionLines const& lines,
+                                                             std::span<StatementCode const> code,
+                                                             InlinedCalls const* calls,
+                                                             debug::CodeMap const& map,
+                                                             uint64_t& stepBudget);
 
 } // namespace isoline::symbols

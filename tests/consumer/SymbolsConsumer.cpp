@@ -6,9 +6,18 @@
 // should; otherwise it names the check that failed.
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <span>
+#include <utility>
 
+#include <isoline/api/Engine.hpp>
+#include <isoline/api/Module.hpp>
+#include <isoline/debug/CodeMap.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SourceFiles.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
 
 namespace
 {
@@ -39,5 +48,20 @@ int main()
         return fail(R"(file->path == "C:\work\src\a.c")");
     if (files.find("b.c").has_value())
         return fail(R"(!files.find("b.c").has_value())");
+
+    // The smallest module: the magic number and the version.
+    constexpr auto Module = std::to_array<uint8_t>({ 0x00, 'a', 's', 'm', 1, 0, 0, 0 });
+    auto const engine = isoline::api::Engine { isoline::api::EngineConfig {
+        .engine = isoline::api::ExecutionEngine::Interpreter,
+        .debugCode = isoline::api::DebugCode::Emitted } };
+    auto const module = engine.load(std::as_bytes(std::span { Module }));
+    if (!module.has_value())
+        return fail("engine.load(Module).has_value()");
+    auto map = isoline::debug::CodeMap::of(*module);
+    if (!map.has_value())
+        return fail("CodeMap::of(*module).has_value()");
+    auto const symbols = isoline::symbols::DwarfSymbols::create(*std::move(map));
+    if (symbols.has_value() || symbols.error().code != isoline::symbols::SymbolErrorCode::NoDebugInformation)
+        return fail("DwarfSymbols::create(...).error().code == SymbolErrorCode::NoDebugInformation");
     return 0;
 }

@@ -20,6 +20,7 @@
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/LineTable.hpp>
+#include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/SourceFiles.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
@@ -81,9 +82,14 @@ namespace
             auto flags = row.flags;
             if (!_rows.empty() && _rows.back().offset == *offset)
             {
-                // The row before has no code of its own, but a prologue that ends there ends here.
-                if (holds(_rows.back().flags, dwarf::LineFlags::PrologueEnd))
+                // The row before has no code of its own. But a prologue that ends there ends here, and a
+                // statement of the same line begins here.
+                auto const& before = _rows.back();
+                if (holds(before.flags, dwarf::LineFlags::PrologueEnd))
                     flags = flags | dwarf::LineFlags::PrologueEnd;
+                if (holds(before.flags, dwarf::LineFlags::IsStatement) && before.line == row.line
+                    && before.file == row.file)
+                    flags = flags | dwarf::LineFlags::IsStatement;
                 _rows.pop_back();
             }
             _rows.push_back(SourceRow { .offset = *offset,
@@ -144,8 +150,10 @@ std::optional<debug::OffsetRange> prologueOf(FunctionLines const& lines) noexcep
     return debug::OffsetRange { .begin = lines.body.begin, .end = end->offset };
 }
 
-LineIndex::LineIndex(debug::CodeMap const& map, std::span<PathPrefix const> prefixes):
-    _map { &map }, _files { prefixes }
+LineIndex::LineIndex(dwarf::DebugInfo const& info,
+                     debug::CodeMap const& map,
+                     std::span<PathPrefix const> prefixes):
+    _info { &info }, _map { &map }, _files { prefixes }
 {
 }
 
@@ -154,7 +162,7 @@ std::expected<LineIndex, SymbolError> LineIndex::of(dwarf::DebugInfo const& info
                                                     std::span<PathPrefix const> prefixes,
                                                     uint64_t memoryBudget)
 {
-    auto index = LineIndex { map, prefixes };
+    auto index = LineIndex { info, map, prefixes };
     auto untilLook = UnitsBetweenLooks;
     for (auto const& unit: info.units())
     {
@@ -182,7 +190,7 @@ dwarf::Expected<void> LineIndex::add(dwarf::Unit const& unit)
         return {};
     if (auto const known = _numbers.find(**offset); known != _numbers.end())
     {
-        _tables[known->second].unit = nullptr;
+        _tables[known->second].use = TableUse::Shared;
         return {};
     }
     auto const table = dwarf::LineTable::of(unit);
@@ -216,8 +224,19 @@ std::optional<uint32_t> LineIndex::tableOf(dwarf::Unit const& unit) const
     return number == _numbers.end() ? std::nullopt : std::optional { number->second };
 }
 
+std::optional<std::string> LineIndex::pathOf(uint32_t table, uint32_t number) const
+{
+    auto const header = dwarf::LineTable::of(*_tables[table].unit);
+    auto const* const file = header.has_value() ? header->file(number) : nullptr;
+    if (file == nullptr || file->problem.has_value())
+        return std::nullopt;
+    auto const path = header->pathOf(*file);
+    return path.has_value() ? std::optional { _files.clientPathFor(*path) } : std::nullopt;
+}
+
 dwarf::Expected<void> LineIndex::visit(uint32_t table,
                                        uint64_t allowance,
+                                       uint64_t& readBudget,
                                        std::function<void(FunctionLines const&)> const& visitor)
 {
     if (auto const decoded = _decoded.find(table))
@@ -239,9 +258,17 @@ dwarf::Expected<void> LineIndex::visit(uint32_t table,
     auto reader = FunctionReader { *_map };
     auto cursor = _tables[table].rows;
     auto end = dwarf::Expected<void> {};
+    auto const& read = _info->counters()[dwarf::SectionId::Line];
+    auto const begin = read;
     while (true)
     {
         auto const row = cursor.next();
+        if (read - begin > readBudget)
+        {
+            readBudget = 0;
+            return std::unexpected { dwarf::Error { .code = dwarf::ErrorCode::LimitReached,
+                                                    .section = dwarf::SectionId::Line } };
+        }
         if (!row.has_value())
             end = std::unexpected { row.error() };
         if (!row.has_value() || !row->has_value())
@@ -259,6 +286,7 @@ dwarf::Expected<void> LineIndex::visit(uint32_t table,
         if (decoded->keptBytes() > allowance)
             decoded.reset();
     }
+    readBudget -= read - begin;
     if (decoded != nullptr)
     {
         decoded->rows.shrink_to_fit();

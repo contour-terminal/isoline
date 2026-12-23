@@ -24,6 +24,9 @@ namespace isoline::symbols::testing
 /// The code of the debug guest @p name (tests/debug-guests/).
 [[nodiscard]] debug::CodeMap guestMap(std::string_view name);
 
+/// The line of @p file, a source of the guests, that has @p text, counted from 1 (REQUIRE: one has).
+[[nodiscard]] uint32_t lineWith(std::string_view file, std::string_view text);
+
 /// A module of functions without parameters, results and locals.
 /// @param bodies The instructions of each, without the `end`.
 /// @param customs Custom sections to append: their names and bytes.

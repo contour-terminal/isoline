@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -46,6 +47,14 @@ debug::CodeMap guestMap(std::string_view name)
 {
     auto const bytes = dwarf::testing::readGuestFile(std::string { name } + ".wasm");
     return codeMapOf(std::as_bytes(std::span { bytes }));
+}
+
+uint32_t lineWith(std::string_view file, std::string_view text)
+{
+    auto const source = dwarf::testing::readGuestFile(file);
+    auto const at = source.find(text);
+    REQUIRE(at != std::string::npos);
+    return 1 + static_cast<uint32_t>(std::ranges::count(source | std::views::take(at), '\n'));
 }
 
 std::vector<std::byte> moduleOf(

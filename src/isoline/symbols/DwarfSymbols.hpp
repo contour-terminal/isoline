@@ -4,11 +4,13 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <isoline/debug/CodeLocation.hpp>
@@ -18,6 +20,7 @@
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Sections.hpp>
+#include <isoline/symbols/FunctionTables.hpp>
 #include <isoline/symbols/InlinedCalls.hpp>
 #include <isoline/symbols/LineIndex.hpp>
 #include <isoline/symbols/SourceFiles.hpp>
@@ -37,8 +40,9 @@ struct SymbolOptions
     /// How many bytes the source may keep beside the sections. What was decoded goes first; if the names of
     /// the files alone, or the abbreviations, take more, questions are answered by TooLarge.
     uint64_t memoryBudget = uint64_t { 64 } << 20U;
-    /// How many bytes of the entries one question about a line may decode, to tell the inlined copies of the
-    /// line apart. Beyond it each run of the line's code counts as a copy of its own.
+    /// How much one question may read: bytes of line tables, bytes for entries, and instructions, this many
+    /// of each. Where it does not suffice for the tables or the instructions, the answer is TooLarge. Without
+    /// the entries the inlined copies of a line cannot be told apart, and it has more places than it needs.
     uint64_t readBudget = uint64_t { 256 } << 20U;
 };
 
@@ -47,6 +51,8 @@ struct SymbolOptions
 /// Opening it reads the headers of the units alone. The first question about a file reads which files the
 /// line tables name. A question about a line reads the rows of the tables that name its file, and entries of
 /// a unit only where a function has the line more than once, as with a loop or an inlined function.
+///
+/// Functions whose rows do not fit their body have no lines, as LineIndex says.
 ///
 /// The debug information may be damaged or hostile: what cannot be read is left out, nothing else is.
 class DwarfSymbols final: public ISymbolSource
@@ -104,29 +110,80 @@ class DwarfSymbols final: public ISymbolSource
     /// @return The index; NoCode if there are no line tables, or TooLarge.
     [[nodiscard]] std::expected<std::reference_wrapper<LineIndex>, SymbolError> lines();
 
-    /// The places of one line, as placesOf() gives them.
-    [[nodiscard]] std::expected<BreakpointPlaces, SymbolError> placesOfLine(std::string_view path,
-                                                                            uint32_t line);
+    /// A file that was found, and the line tables that name it.
+    struct FileInTables
+    {
+        std::reference_wrapper<LineIndex> lines;                ///< The tables.
+        std::string path;                                       ///< Its path, in the client's form.
+        std::vector<std::span<SourceFiles::Use const>> uses {}; ///< For each table what it calls the file.
+    };
 
-    /// Gives the rows of every function that a table with the file describes, table by table, together with
+    /// What one question of the client may still do, and what it did not learn.
+    struct Question
+    {
+        uint64_t tableBytes; ///< How many bytes of .debug_line may be decoded.
+        uint64_t entryBytes; ///< How many bytes may be decoded for entries.
+        uint64_t steps;      ///< How many instructions may be looked at.
+        std::string lost;    ///< What could not be read first: BreakpointPlaces::detail.
+
+        /// A question that may do @p budget of each.
+        Question(uint64_t budget, std::string lostBefore):
+            tableBytes { budget }, entryBytes { budget }, steps { budget }, lost { std::move(lostBefore) }
+        {
+        }
+
+        /// Notes what could not be read, unless something was noted before.
+        void lose(std::string what)
+        {
+            if (lost.empty())
+                lost = std::move(what);
+        }
+    };
+
+    /// Finds the file a client means.
+    /// @return It; an error that says why not.
+    [[nodiscard]] std::expected<FileInTables, SymbolError> fileOf(std::string_view path);
+
+    /// Gives the rows of every function that the tables of a file describe, table by table, together with
     /// what the file is called there.
     /// @param file The file.
-    /// @param visitor Is called with the table, the file's uses in it and the rows.
-    /// @return The first thing that could not be read, in these tables or in the index; nothing if there is
-    ///         none.
-    [[nodiscard]] std::optional<dwarf::Error> visitFile(
-        LineIndex& lines,
-        SourceFiles::File const& file,
-        std::function<void(uint32_t, std::span<SourceFiles::Use const>, FunctionLines const&)> const&
-            visitor);
+    /// @param question What may be read, which notes tables that cannot be.
+    /// @param visitor Is called with the file's uses in the table and the rows.
+    /// @return Nothing; TooLarge if the question may not read as much.
+    [[nodiscard]] std::expected<void, SymbolError> visitFile(
+        FileInTables const& file,
+        Question& question,
+        std::function<void(std::span<SourceFiles::Use const>, FunctionLines const&)> const& visitor);
+
+    /// The first line with code from each of @p lines on, over all functions.
+    /// @param file The file, afterwards with those tables alone that have code of these lines.
+    /// @return The lines, rising, each once; TooLarge.
+    [[nodiscard]] std::expected<std::vector<uint32_t>, SymbolError> nearestLines(
+        FileInTables& file, std::span<uint32_t const> lines, Question& question);
+
+    /// The places of lines with code.
+    /// @param lines The lines, rising.
+    /// @return For each line its places; TooLarge.
+    [[nodiscard]] std::expected<std::map<uint32_t, std::vector<debug::CodeLocation>>, SymbolError>
+    placesByLine(FileInTables const& file, std::span<uint32_t const> lines, Question& question);
 
     /// The inlined calls of the unit that has a line table.
     /// @param table The table.
-    /// @param readBudget What may be decoded for it; afterwards what is left.
-    /// @return The calls; null if they cannot be told.
+    /// @return The calls; null if they cannot be told, which @p question notes.
     [[nodiscard]] std::shared_ptr<InlinedCalls const> callsOf(LineIndex const& lines,
                                                               uint32_t table,
-                                                              uint64_t& readBudget);
+                                                              Question& question);
+
+    /// Gives the rows of a function: those of the first unit whose rows count (LineIndex), so the same that
+    /// places are taken from.
+    /// @param function The function.
+    /// @param visitor Is called with the rows, once, if there are some. They are good until it returns.
+    /// @return The number of their line table; nothing for a function without rows.
+    std::optional<uint32_t> visitFunction(uint32_t function,
+                                          std::function<void(FunctionLines const&)> const& visitor);
+
+    /// What is kept that never goes.
+    [[nodiscard]] uint64_t fixedBytes() const noexcept;
 
     /// What each of the two kinds of decoded things, rows and inlined calls, may take.
     [[nodiscard]] uint64_t allowance() const noexcept;
@@ -135,7 +192,8 @@ class DwarfSymbols final: public ISymbolSource
     SymbolOptions _options;
     dwarf::DebugInfo _info;
     std::optional<std::expected<LineIndex, SymbolError>> _lines; ///< Nothing before the first question.
-    detail::RecentlyUsed<InlinedCalls> _calls;                   ///< By the number of the line table.
+    std::optional<std::expected<FunctionTables, SymbolError>> _functionTables; ///< As _lines.
+    detail::RecentlyUsed<InlinedCalls> _calls; ///< By the number of the line table.
 };
 
 } // namespace isoline::symbols
