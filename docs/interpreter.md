@@ -102,7 +102,7 @@ RSS of each file compiled alone, on a machine at load 28):
 
 The files of debug code (*Debug bodies*, below), `SwitchDebugDispatch.cpp`, `ThreadedDebugDispatch.cpp` and
 `TailCallDebug.cpp`, are held to the same budget. A rough measurement on a busy machine (2026-12-23) found each below
-15 s and 750 MiB in both builds, no larger than the production file of its dispatch.
+15 s and 750 MiB in both builds, and taking no more memory than the production file of its dispatch.
 
 An optimized GCC or Clang build without sanitizers or coverage also holds every dispatch file's frames to 4 KiB
 (`-Wframe-larger-than=4096`, a policy row of `interpreter/CMakeLists.txt`), since a host's re-entry nests one per
