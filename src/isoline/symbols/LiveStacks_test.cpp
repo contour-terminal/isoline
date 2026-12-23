@@ -24,9 +24,10 @@
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/PausedGuestTarget.hpp>
+#include <isoline/symbols/StepDriver.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/LiveGuest.hpp>
-#include <isoline/symbols/testing/SourceClient.hpp>
+#include <isoline/symbols/testing/SourceText.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -235,13 +236,14 @@ TEST_CASE("LiveStacks.throughAHostFunctionThatCallsBack")
         .heap = { .kind = isoline::binary::AbstractHeapType::Func },
         .address = live.store().instantiate(passing, imports).value().function("call").value().address()
     };
-    auto client = SourceClient { live.symbols(), live.module() };
+    auto driver = StepDriver {};
     auto seen = Texts {};
     live.onStopped = [&](debug::PausedGuest& paused) -> debug::Resume {
-        if (auto resume = client.stopped(paused, {}))
+        auto program = live.program(paused);
+        if (auto resume = driver.stopped(program, paused.reason()))
             return *std::move(resume);
         auto physical = PausedGuestStack { paused, live.module() };
-        auto const frames = client.shown();
+        auto const frames = driver.shown();
         if (paused.reason() == debug::StopReason::Step)
         {
             seen = textsOf(frames);
@@ -267,7 +269,7 @@ TEST_CASE("LiveStacks.throughAHostFunctionThatCallsBack")
         // The caller of the host function goes on where it was, with what a person wrote into its frame.
         auto const before = variableOf(live, physical, frames[2], "before");
         CHECK((before.has_value() && before->write("1000").has_value()));
-        return client.step(debug::ResumeKind::StepOut).value_or(debug::Resume {});
+        return driver.step(debug::ResumeKind::StepOut).value_or(debug::Resume {});
     };
     CHECK(live.call("callsOut", { 9 }) == 1018);
     CHECK(seen == Texts { "callsOut: int result = operation(value);" });
@@ -285,15 +287,16 @@ TEST_CASE("LiveStacks.belowAModuleWithoutDebugInformation")
     auto imports = api::Imports {};
     imports.define("guest", "run", live.instance().function("run").value());
     auto const outer = live.store().instantiate(other, imports).value();
-    auto client = SourceClient { live.symbols(), live.module() };
+    auto driver = StepDriver {};
     auto seen = Texts {};
     auto stops = 0;
     live.onStopped = [&](debug::PausedGuest& paused) -> debug::Resume {
         ++stops;
-        if (auto resume = client.stopped(paused, {}))
+        auto program = live.program(paused);
+        if (auto resume = driver.stopped(program, paused.reason()))
             return *std::move(resume);
         auto physical = PausedGuestStack { paused, live.module() };
-        auto const frames = client.shown();
+        auto const frames = driver.shown();
         if (stops == 1)
         {
             CHECK(textsOf(frames) == Texts { "grows: return *fresh;", "run: if (grows() != 77)", "" });
@@ -301,7 +304,7 @@ TEST_CASE("LiveStacks.belowAModuleWithoutDebugInformation")
         }
         seen.push_back(textsOf(frames).front());
         // Out of the guest, into what called it.
-        return client.step(debug::ResumeKind::StepOut).value_or(debug::Resume {});
+        return driver.step(debug::ResumeKind::StepOut).value_or(debug::Resume {});
     };
     auto results = std::array<api::Value, 1> {};
     CHECK(outer.call(outer.function("main").value(), {}, results).has_value());
@@ -318,15 +321,16 @@ TEST_CASE("LiveStacks.aStepInPassesAModuleWithoutDebugInformation")
     auto imports = api::Imports {};
     imports.define("guest", "run", live.instance().function("run").value());
     auto const outer = live.store().instantiate(other, imports).value();
-    auto client = SourceClient { live.symbols(), live.module() };
+    auto driver = StepDriver {};
     auto seen = Texts {};
     live.onStopped = [&](debug::PausedGuest& paused) -> debug::Resume {
-        if (auto resume = client.stopped(paused, {}))
+        auto program = live.program(paused);
+        if (auto resume = driver.stopped(program, paused.reason()))
             return *std::move(resume);
-        seen.push_back(textsOf(client.shown()).front());
+        seen.push_back(textsOf(driver.shown()).front());
         if (seen.size() == 5)
             return {};
-        return client.step(debug::ResumeKind::StepIn).value_or(debug::Resume {});
+        return driver.step(debug::ResumeKind::StepIn).value_or(debug::Resume {});
     };
     auto results = std::array<api::Value, 1> {};
     CHECK(outer.call(outer.function("main").value(), {}, results).has_value());

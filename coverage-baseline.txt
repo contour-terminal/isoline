@@ -2370,8 +2370,11 @@ src/isoline/symbols/LineIndex.hpp                         100.00 100.00
 src/isoline/symbols/LinePlaces.cpp                        100.00 98.83
 src/isoline/symbols/PathCover.cpp                         100.00 99.57
 src/isoline/symbols/PausedGuestTarget.cpp                 98.33 89.23
+src/isoline/symbols/PausedProgram.cpp                     100.00 89.18
 src/isoline/symbols/SourceFiles.cpp                       100.00 95.90
 src/isoline/symbols/SourceFiles.hpp                       100.00 -
+src/isoline/symbols/StepDriver.cpp                        100.00 94.68
+src/isoline/symbols/StepDriver.hpp                        100.00 -
 src/isoline/symbols/SymbolSource.cpp                      100.00 100.00
 src/isoline/symbols/SymbolSource.hpp                      100.00 -
 src/isoline/symbols/Target.hpp                            100.00 -

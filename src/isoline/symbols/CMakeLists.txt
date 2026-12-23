@@ -51,7 +51,9 @@ target_sources(isoline_symbols
         LinePlaces.cpp
         PathCover.cpp
         PausedGuestTarget.cpp
+        PausedProgram.cpp
         SourceFiles.cpp
+        StepDriver.cpp
         SymbolSource.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
@@ -64,7 +66,9 @@ target_sources(isoline_symbols
             LinePlaces.hpp
             PathCover.hpp
             PausedGuestTarget.hpp
+            PausedProgram.hpp
             SourceFiles.hpp
+            StepDriver.hpp
             SymbolSource.hpp
             Target.hpp)
 target_link_libraries(isoline_symbols PUBLIC isoline::core isoline::dwarf isoline::json)
@@ -78,8 +82,8 @@ if(ISOLINE_TESTING)
     add_executable(isoline_symbols_test ${isolineSymbolsTestSources}
                    "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp"
                    testing/LiveGuest.cpp
-                   testing/SourceClient.cpp
                    testing/SourceComments.cpp
+                   testing/SourceText.cpp
                    testing/TestModule.cpp)
     target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols isoline::text core::platform Catch2::Catch2WithMain
                           core::testing_dialogs)

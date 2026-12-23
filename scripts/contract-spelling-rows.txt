@@ -644,6 +644,7 @@ runtime/Store.cpp | Store::addModuleInstance | 2 | allocates (std::bad_alloc rea
 runtime/Store.cpp | Store::bindForwarder | 1 | calls a function that may throw
 runtime/Store.cpp | Store::exception | 1 | a throwing interface
 symbols/PausedGuestTarget.cpp | PausedGuestStack::guest | 1 | a throwing interface
+symbols/PausedProgram.cpp | PausedProgram::guest | 1 | a throwing interface
 text/Annotations.cpp | bytesOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 text/FieldReader.cpp | FieldReader::lookup | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 text/FieldReader.cpp | FieldReader::readStrings | 1 | allocates (std::bad_alloc reaches the P17 boundary)

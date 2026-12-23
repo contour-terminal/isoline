@@ -23,11 +23,12 @@
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/dwarf/testing/DebugGuest.hpp>
 #include <isoline/symbols/PausedGuestTarget.hpp>
+#include <isoline/symbols/StepDriver.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/LiveGuest.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
-#include <isoline/symbols/testing/SourceClient.hpp>
 #include <isoline/symbols/testing/SourceComments.hpp>
+#include <isoline/symbols/testing/SourceText.hpp>
 
 // Every stop of every debug guest while it runs: the line, the call stack and the variables of each frame,
 // against what the comments in the sources state (guests.txt).
@@ -190,7 +191,7 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
     {
         INFO(guest.name << " dispatch " << static_cast<int>(dispatch));
         auto live = LiveGuest { guest.name, dispatch };
-        auto client = SourceClient { live.symbols(), live.module() };
+        auto driver = StepDriver {};
         auto comments = Comments {};
         auto stops =
             std::map<SourcePosition, std::string, decltype([](auto const& left, auto const& right) {
@@ -216,8 +217,9 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             auto lines = std::vector<SourcePosition> {};
             for (auto const& each: stops)
                 lines.push_back(each.first);
-            CHECK_FALSE(client.stopped(paused, lines).has_value());
-            auto const& front = client.shown().front();
+            auto program = live.program(paused);
+            CHECK_FALSE(driver.stopped(program, paused.reason(), lines).has_value());
+            auto const& front = driver.shown().front();
             auto const where = front.position.value_or(SourcePosition {});
             auto const stop = stops.find(where);
             CAPTURE(front.function, where.path, where.line);
@@ -226,11 +228,11 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             if (stop == stops.end() || !met.insert(stop->second).second)
                 return debug::Resume {};
             CAPTURE(stop->second);
-            checkStack(client.shown());
+            checkStack(driver.shown());
             auto physical = PausedGuestStack { paused, live.module() };
             auto addresses = std::vector<std::pair<std::string, std::string>> {};
             if (hasValues)
-                for (auto const& frame: client.shown())
+                for (auto const& frame: driver.shown())
                     checkVariables(live, physical, frame, comments, stop->second, compared, addresses);
             // One name has one address, and no two have the same.
             auto byName = std::map<std::string, std::string> {};

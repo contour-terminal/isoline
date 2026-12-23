@@ -17,6 +17,7 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SourceFiles.hpp>
+#include <isoline/symbols/StepDriver.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 
 namespace
@@ -63,5 +64,9 @@ int main()
     auto const symbols = isoline::symbols::DwarfSymbols::create(*std::move(map));
     if (symbols.has_value() || symbols.error().code != isoline::symbols::SymbolErrorCode::NoDebugInformation)
         return fail("DwarfSymbols::create(...).error().code == SymbolErrorCode::NoDebugInformation");
+    auto driver = isoline::symbols::StepDriver {};
+    auto const plan = driver.step(isoline::debug::ResumeKind::StepOver);
+    if (!plan.has_value() || plan->kind != isoline::debug::ResumeKind::StepOver || !driver.shown().empty())
+        return fail("StepDriver {}.step(StepOver) is a step");
     return 0;
 }
