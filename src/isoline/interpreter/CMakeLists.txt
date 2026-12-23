@@ -334,6 +334,9 @@ endif()
 # the dispatch, which lies on a line of its own; and the loops' functions start on a line, so that code linked before
 # them moves nothing within its line. scripts/check-dispatch-layout.py holds Clang's x86-64 objects to it. MSVC has
 # no option for either.
+# The trusted header words (ISOLINE_INTERPRETER_TRUSTED_HEADER_WORDS): the switch is told that no other word comes,
+# and drops its range check on every operation: 9 % fewer cycles with the above under Clang, 5 % under GCC 16
+# (geomeans over the shootout guests). MSVC's loop took 3 to 5 % more with it, so it keeps the check.
 set(isolineSwitchLoopSources SwitchDispatch.cpp SwitchDebugDispatch.cpp)
 set(isolineLoopSources ${isolineSwitchLoopSources})
 if(isolineThreadedPassed)
@@ -353,6 +356,8 @@ endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     set_property(SOURCE ${isolineLoopSources} TARGET_DIRECTORY isoline_core
                  APPEND PROPERTY COMPILE_OPTIONS ${isolineLoopLayoutOptions})
+    set_property(SOURCE SwitchDispatch.cpp TARGET_DIRECTORY isoline_core
+                 APPEND PROPERTY COMPILE_DEFINITIONS ISOLINE_INTERPRETER_TRUSTED_HEADER_WORDS)
 endif()
 # The forced-body row: the files whose operation bodies and call steps are always inlined
 # (ISOLINE_INTERPRETER_BODY, DispatchAvailability.hpp): the dispatch files and the call path's

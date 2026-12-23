@@ -44,7 +44,13 @@ Exit runSwitch(State const& entry) noexcept
         {
 #include <isoline/interpreter/Operations.def> // uncovered(debug-stop)
             // Only debug code holds one, which runSwitchDebug() runs.
-            case OperationId::DebugStop: core::unreachable(); // uncovered(debug-stop)
+            case OperationId::DebugStop:
+#ifdef ISOLINE_INTERPRETER_TRUSTED_HEADER_WORDS
+            // No code holds a word that names no operation. LoopOperations' assertion above holds the cases
+            // complete, which this default hides from the compiler's own warning.
+            default:
+#endif
+                core::unreachable(); // uncovered(debug-stop)
         }
         if (flow != Flow::Continue) [[unlikely]]
             return exitWith(*state.context, state.stepsLeft, flow);
