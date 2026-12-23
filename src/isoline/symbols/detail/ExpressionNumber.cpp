@@ -131,17 +131,51 @@ namespace
         }
     }
 
+    /// Whether a sum, a difference or a product that wrapped is beyond its type. An unsigned one never is.
+    template <std::integral Integer>
+    [[nodiscard]] bool isBeyond(Operator op, Integer left, Integer right, Integer wrapped) noexcept
+    {
+        if constexpr (std::signed_integral<Integer>)
+        {
+            constexpr auto Least = std::numeric_limits<Integer>::min();
+            if (op == Operator::Add)
+                return right < 0 ? wrapped > left : wrapped < left;
+            if (op == Operator::Subtract)
+                return right < 0 ? wrapped < left : wrapped > left;
+            // A product: divided by one of its factors it is the other one.
+            if (left == 0 || right == 0)
+                return false;
+            return (right == -1 && left == Least) || wrapped / right != left;
+        }
+        else
+            return false;
+    }
+
+    /// The error for a signed result that @p Integer does not hold.
+    template <std::integral Integer>
+    [[nodiscard]] Computed tooLarge()
+    {
+        constexpr auto Bits = std::numeric_limits<std::make_unsigned_t<Integer>>::digits;
+        return refused(ExpressionErrorCode::Overflow,
+                       Bits < 64 ? std::format("it has {} bits, write `ll` behind a number for 64", Bits)
+                                 : std::format("it has {} bits", Bits));
+    }
+
     template <std::integral Integer>
     [[nodiscard]] Computed computed(Operator op, Integer left, Integer right)
     {
         // In 64 bits without a sign nothing is undefined, and the low bits are those of any narrower type.
         auto const leftBits = static_cast<uint64_t>(left);
         auto const rightBits = static_cast<uint64_t>(right);
+        auto const checked = [&](uint64_t bits) {
+            auto const wrapped = static_cast<Integer>(bits);
+            return isBeyond(op, left, right, wrapped) ? tooLarge<Integer>() : Computed { Number { wrapped } };
+        };
         switch (op)
         {
-            case Operator::Add: return Number { static_cast<Integer>(leftBits + rightBits) };
-            case Operator::Subtract: return Number { static_cast<Integer>(leftBits - rightBits) };
-            case Operator::Multiply: return Number { static_cast<Integer>(leftBits * rightBits) };
+            case Operator::Add: return checked(leftBits + rightBits);
+            case Operator::Subtract: return checked(leftBits - rightBits);
+            case Operator::Multiply: return checked(leftBits * rightBits);
             case Operator::BitAnd: return Number { static_cast<Integer>(leftBits & rightBits) };
             case Operator::BitOr: return Number { static_cast<Integer>(leftBits | rightBits) };
             case Operator::BitXor: return Number { static_cast<Integer>(leftBits ^ rightBits) };
@@ -150,12 +184,11 @@ namespace
         // Operator::Divide or Remainder: compute() has taken the others.
         if (right == 0)
             return refused(ExpressionErrorCode::DivisionByZero);
-        auto const isDivision = op == Operator::Divide;
-        // The least integer divided by -1 is beyond the largest, which the processor does not take.
+        // The least integer divided by -1 is beyond the largest, and its remainder is no more defined.
         if constexpr (std::signed_integral<Integer>)
-            if (right == -1)
-                return Number { static_cast<Integer>(isDivision ? 0 - leftBits : 0) };
-        return Number { static_cast<Integer>(isDivision ? left / right : left % right) };
+            if (right == -1 && left == std::numeric_limits<Integer>::min())
+                return tooLarge<Integer>();
+        return Number { static_cast<Integer>(op == Operator::Divide ? left / right : left % right) };
     }
 
     /// Shifts an integer. The result has its type, whatever that of @p count is.

@@ -43,10 +43,9 @@ struct NumberError
 [[nodiscard]] std::expected<Number, NumberError> compute(Operator op, Number const& operand);
 
 /// Computes an infix operator as C does: in the type that its usual arithmetic conversions give the two,
-/// which the compiler's std::common_type tells, and where it wraps. C has no result for a signed one that is
-/// too large; it wraps here, as compiled programs mostly do.
-///
-/// A division by zero and a shift by as many bits as the type has are errors.
+/// which the compiler's std::common_type tells. An unsigned result wraps. What C has no result for is an
+/// error: a signed one that its type does not hold, a division by zero, and a shift by as many bits as the
+/// type has. A shift to the left loses bits, `1 << 31` is the least `int`, as in C++ and Rust.
 /// @param op Any of OperatorForm::Infix. LogicalOr and LogicalAnd are given both sides here; whoever may
 /// leave
 ///           the right one out does so before.

@@ -77,7 +77,9 @@ TEST_CASE("LiveExpressions.scalars")
                 // Narrower than an `int`, they are one.
                 { "unsignedChar - 201 < 0", "true" },
                 { "unsignedShort + 1 == 65536", "true" },
-                { "lowest - 1 > 0", "true" },
+                { "lowest - 1 < 0",
+                  "column 1: the result is too large for its type: it has 32 bits, write `ll` behind a "
+                  "number for 64" },
                 { "highest == -1", "true" },
                 { "highest == -1u && highest == ~0u", "true" },
                 { "lowest == 1 << 31 && lowest == 0x80000000", "true" },

@@ -165,15 +165,6 @@ TEST_CASE("ExpressionNumber.integersHaveTheTypesOfC")
         { ll(int64_t { 1 } << 62U), Multiply, i(-2), "-9223372036854775808ll" },
         { i(0), Multiply, i(LeastInt), "0" },
         { i(LeastInt), Multiply, i(1), "-2147483648" },
-        // A signed one wraps as well.
-        { i(LargestInt), Add, i(1), "-2147483648" },
-        { i(LeastInt), Subtract, true, "2147483647" },
-        { i(LeastInt), Multiply, i(-1), "-2147483648" },
-        { i(LeastInt), Divide, i(-1), "-2147483648" },
-        { i(LeastInt), Remainder, i(-1), "0" },
-        { ll(Largest), Add, i(1), "-9223372036854775808ll" },
-        { ll(Least), Divide, i(-1), "-9223372036854775808ll" },
-        { ll(Least), Remainder, i(-1), "0ll" },
         // A negative one beside an unsigned one becomes one.
         { i(-6), Divide, u(2), "2147483645u" },
         { u(6), Remainder, i(-2), "6u" },
@@ -191,6 +182,22 @@ TEST_CASE("ExpressionNumber.integersHaveTheTypesOfC")
         { true, ShiftRight, i(1), "0" },
     }));
     checkErrors(std::to_array<ErrorRow>({
+        { i(LargestInt), Add, i(1), Code::Overflow },
+        { i(LargestInt), Add, true, Code::Overflow },
+        { i(LeastInt), Add, i(-1), Code::Overflow },
+        { i(LeastInt), Subtract, i(1), Code::Overflow },
+        { i(0), Subtract, i(LeastInt), Code::Overflow },
+        { i(LeastInt), Multiply, i(-1), Code::Overflow },
+        { i(-1), Multiply, i(LeastInt), Code::Overflow },
+        { i(0x1'0000), Multiply, i(0x1'0000), Code::Overflow },
+        { i(LeastInt), Divide, i(-1), Code::Overflow },
+        { i(LeastInt), Remainder, i(-1), Code::Overflow },
+        { ll(Largest), Add, i(1), Code::Overflow },
+        { ll(Least), Subtract, i(1), Code::Overflow },
+        { ll(Least), Multiply, i(-1), Code::Overflow },
+        { i(-1), Multiply, ll(Least), Code::Overflow },
+        { ll(int64_t { 1 } << 32U), Multiply, ll(int64_t { 1 } << 31U), Code::Overflow },
+        { ll(Least), Divide, i(-1), Code::Overflow },
         { i(1), Divide, i(0), Code::DivisionByZero },
         { u(1), Remainder, u(0), Code::DivisionByZero },
         { i(-1), Divide, u(0), Code::DivisionByZero },
@@ -361,8 +368,6 @@ TEST_CASE("ExpressionNumber.prefixOperators")
              { Not, false, "true" },
              { Negate, i(5), "-5" },
              { Negate, ll(5), "-5ll" },
-             { Negate, i(LeastInt), "-2147483648" },
-             { Negate, ll(Least), "-9223372036854775808ll" },
              { Negate, u(1), "4294967295u" },
              { Negate, ull(1), "18446744073709551615ull" },
              { Negate, true, "-1" },
@@ -380,6 +385,8 @@ TEST_CASE("ExpressionNumber.prefixOperators")
         REQUIRE(result.has_value());
         CHECK(textOf(*result) == row.result);
     }
+    CHECK(compute(Negate, i(LeastInt)).error().code == Code::Overflow);
+    CHECK(compute(Negate, ll(Least)).error().code == Code::Overflow);
     CHECK(compute(Complement, 1.5).error().code == Code::NeedsInteger);
     CHECK(compute(Complement, at(1)).error().code == Code::PointerArithmetic);
     CHECK(compute(Negate, at(1)).error().code == Code::PointerArithmetic);

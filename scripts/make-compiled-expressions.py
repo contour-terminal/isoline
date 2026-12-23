@@ -13,7 +13,7 @@ The table's rows, separated by `|`:
     let|<type>|<bits>|<name>        a variable
     <bits of an address>|<type>|<bits>|<expression>
 The types are bool, i8, u8, i16, u16, i32, u32, i64, u64, f32 and f64; the bits are hexadecimal, of a negative integer
-those of 64 bits. An expression whose result is the same for both widths of an address has the width `*`."""
+those of 64 bits, or `overflow` where a signed result is beyond its type. An expression whose result is the same for both widths of an address has the width `*`."""
 
 import argparse
 import pathlib
@@ -84,8 +84,7 @@ def expressions():
             for right in OPERANDS:
                 if operator in "%&|^" and (left in REAL or right in REAL):
                     continue
-                # Nobody has a result for these.
-                if operator in "/%" and (right == "zero" or (left == "imin" and right in ("neg", "-1"))):
+                if operator in "/%" and right == "zero":
                     continue
                 rows.append(f"{left} {operator} {right}")
     return list(dict.fromkeys(rows + PICKED))
@@ -102,14 +101,20 @@ def results(clang, target, texts):
     with tempfile.TemporaryDirectory() as directory:
         path = pathlib.Path(directory) / "expressions.cpp"
         path.write_text(source, "utf-8")
-        output = subprocess.run([clang, f"--target={target}", "-std=c++20", "-O1", "-fwrapv", "-w", "-S", "-emit-llvm",
+        output = subprocess.run([clang, f"--target={target}", "-std=c++20", "-O1", "-w",
+                                 # An overflow becomes a trap, so that its function returns no constant.
+                                 "-fsanitize=signed-integer-overflow", "-fsanitize-trap=all", "-S", "-emit-llvm",
                                  "-o", "-", path], check=True, capture_output=True, text=True).stdout
     found = {(name, int(index)): int(value) for name, index, value in re.findall(
         r"define [^\n]*@_Z\d+(bits|kind)(\d+)v\([^\n]*\n(?:entry:\n)?\s*ret i(?:32|64) (-?\d+)", output)}
-    missing = [text for index, text in enumerate(texts) if ("bits", index) not in found or ("kind", index) not in found]
+    traps = {int(index) for index in re.findall(
+        r"define [^\n]*@_Z\d+bits(\d+)v\([^\n]*\n(?:entry:\n)?[^}]*call void @llvm.ubsantrap", output)}
+    missing = [text for index, text in enumerate(texts)
+               if ("kind", index) not in found or (("bits", index) in found) == (index in traps)]
     if missing:
         sys.exit(f"make-compiled-expressions: {target}: no constant for {missing[:5]}")
-    return [(KINDS[found["kind", index]], found["bits", index] % 2**64) for index in range(len(texts))]
+    return [(KINDS[found["kind", index]],
+             "overflow" if index in traps else f"{found['bits', index] % 2**64:x}") for index in range(len(texts))]
 
 
 def table(clang):
@@ -120,10 +125,10 @@ def table(clang):
     values = results(clang, "wasm32", [f"+{name}" for name in names])
     lines = ["# SPDX-License-Identifier: Apache-2.0", "# Written by scripts/make-compiled-expressions.py, which says what it holds."]
     for (name, kind, _), (_, value) in zip(VARIABLES, values):
-        lines.append(f"let|{VARIABLE_TYPES[kind]}|{value:x}|{name}")
+        lines.append(f"let|{VARIABLE_TYPES[kind]}|{value}|{name}")
     for text, narrow, wide in zip(texts, results(clang, "wasm32", texts), results(clang, "wasm64", texts)):
         for width, (kind, value) in [("*", narrow)] if narrow == wide else [("32", narrow), ("64", wide)]:
-            lines.append(f"{width}|{kind}|{value:x}|{text}")
+            lines.append(f"{width}|{kind}|{value}|{text}")
     return "\n".join(lines) + "\n"
 
 
