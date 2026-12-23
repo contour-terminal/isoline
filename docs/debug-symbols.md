@@ -393,8 +393,7 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 **Optimised code**
 
 - **Values can be wrong.** At `-O1` and above clang describes some variables by a place that already holds something
-  else, or holds the value of the next turn of a loop. Of the values shown in the loops of our test programs at `-O2`
-  about 2 % were such. No debugger can tell. Trust values at `-O0`.
+  else, and in a loop some by the value of a neighbouring turn. No debugger can tell. Debug at `-O0` to be sure.
 - Variables that the optimiser keeps on WebAssembly's operand stack are `not available`.
 - Steps follow the compiler's line table, which may go back and forth between lines.
 - A breakpoint can stop on a line that did not run: at `-Os` the compiler gives some of the code behind a loop to a line
