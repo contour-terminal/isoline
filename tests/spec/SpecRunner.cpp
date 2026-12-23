@@ -28,7 +28,7 @@
 // collects at every stop too.
 // `--debug-sample leading` reads every stop of the first million and every 64th after (LeadingStops),
 // `sparse` fewer (SparseStops), which of the 64 depending on the script's name; the count line says how many
-// were read.
+// were read, and which bound ended the reading of every stop.
 
 #include <core/Assert.hpp>
 #include <core/Overloaded.hpp>
@@ -808,11 +808,12 @@ namespace
             std::cout << std::format("{}: the state planted at stop {} was not found\n", location, *planted);
             return std::nullopt;
         }
-        std::cout << std::format("debug: {} of {} states compared, {}, none differs\n",
+        std::cout << std::format("debug: {} of {} states compared, {}, none differs{}\n",
                                  compared->read,
                                  compared->stops,
                                  trace.parts == StateParts::Values ? "positions, locals and operands"
-                                                                   : "positions alone");
+                                                                   : "positions alone",
+                                 describe(trace, compared->bound));
         return actual;
     }
 
@@ -887,11 +888,12 @@ namespace
             return std::nullopt;
         }
         std::cout << std::format(
-            "debug: {} of {} stops read, {} of all at a trap, {} outcomes equal without a debugger\n",
+            "debug: {} of {} stops read, {} of all at a trap, {} outcomes equal without a debugger{}\n",
             report.read(),
             report.counts().instructions + report.counts().traps,
             report.counts().traps,
-            alone.size());
+            alone.size(),
+            describe(stepping.stops, report.bound()));
         return actual;
     }
 

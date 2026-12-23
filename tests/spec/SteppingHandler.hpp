@@ -77,14 +77,18 @@ class SteppingReport
     /// Adds what one handler saw, from any thread.
     /// @param counts How often its guest stopped.
     /// @param read At how many of those stops it read the guest.
+    /// @param bound What ended its reading of every stop.
     /// @param wrong The first value or position it was shown wrong; none where all were right.
-    void add(StopCounts const& counts, uint64_t read, std::optional<std::string> wrong);
+    void add(StopCounts const& counts, uint64_t read, ReadingBound bound, std::optional<std::string> wrong);
 
     /// How often the guests stopped, once every agent ended.
     [[nodiscard]] StopCounts const& counts() const noexcept { return _counts; }
 
     /// At how many stops they were read, once every agent ended.
     [[nodiscard]] uint64_t read() const noexcept { return _read; }
+
+    /// What ended the reading of every stop, of an agent for which something did.
+    [[nodiscard]] ReadingBound bound() const noexcept { return _bound; }
 
     /// A value or a position that was shown wrong, once every agent ended; none where all were right.
     [[nodiscard]] std::optional<std::string> const& wrong() const noexcept { return _wrong; }
@@ -93,6 +97,7 @@ class SteppingReport
     std::mutex _mutex;
     StopCounts _counts;
     uint64_t _read = 0;
+    ReadingBound _bound = ReadingBound::None;
     std::optional<std::string> _wrong;
 };
 
@@ -122,6 +127,9 @@ class SteppingHandler final: public debug::IDebugHandler
 
     /// At how many stops, traps among them, it read the guest.
     [[nodiscard]] uint64_t read() const noexcept { return _read; }
+
+    /// What ended the reading of every stop.
+    [[nodiscard]] ReadingBound bound() const noexcept { return _sampler.bound(); }
 
     /// The first value or position shown wrong; none where all were right.
     [[nodiscard]] std::optional<std::string> const& wrong() const noexcept { return _wrong; }
