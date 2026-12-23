@@ -305,6 +305,10 @@ class Shown:
         self.text = text
         self.children = children
 
+    def hasUnavailable(self):
+        """Whether it or a child is stated as `not available`."""
+        return self.text == "not available" or any(child.hasUnavailable() for _, child in self.children)
+
 
 class ValueParser:
     """Reads the value of a `shows:` comment by the grammar of guests.txt."""
@@ -376,6 +380,8 @@ class ShowsComment:
         self.stop = stop
         self.name = name
         self.value = ValueParser(value).parse()
+        if not isCertain and self.value.hasUnavailable():
+            raise GrammarError(f"`may show: {name}` states no value: a debugger may always answer `not available`")
         self.function = function
         self.stops = stops
 
@@ -460,6 +466,16 @@ class Grammar(unittest.TestCase):
         shown = showsOf(["// may show: a = 1", "// shows: b = 2", "// may show at x: c = 3"])
         self.assertEqual([(each.isCertain, each.stop, each.name, each.value.text) for each in shown],
                          [(False, None, "a", "1"), (True, None, "b", "2"), (False, "x", "c", "3")])
+
+    def test_anUncertainValueIsAValue(self):
+        for value in ["not available", "{ a = 1, b = not available }"]:
+            showsOf([f"// shows: x = {value}"])
+            with self.subTest(value), self.assertRaisesRegex(GrammarError, "states no value"):
+                showsOf([f"// may show: x = {value}"])
+
+    def test_theCheckedValuesAreReadFromTheCalls(self):
+        lines = ["    EXPECT(f(0x10U) == -5);", "    EXPECT(!g(-1));", "    EXPECT(h(7));", "    EXPECT(a == 3);"]
+        self.assertEqual(checkedCalls(lines), {"f": ("16", "-5"), "g": ("-1", "false"), "h": ("7", "true")})
 
     def test_proseAfterAValueAndCommentsBehindCodeAreRefused(self):
         for text in ["    // shows: a = 1\n    // Prose.\n", "int a = 1; // shows: a = 1\n", "// shows: a\n"]:
@@ -571,6 +587,19 @@ class CommittedGuests(unittest.TestCase):
         self.assertGreater(checked, 20)
 
 
+    def test_theComputedGuestsValuesAreThoseThatRunChecks(self):
+        """What computed.c states of `argument` and `value` is what run() passes and compares. A reader that answers
+        `not available` would never notice a wrong `may show:`."""
+        guest = next(guest for guest in self.guests if guest.sources == ["computed.c"])
+        lines = dict(self.filesOf(guest))["computed.c"]
+        shown = showsOf(lines)
+        stated = {name: {each.function: each.value.text for each in shown if each.name == name}
+                  for name in ("argument", "value")}
+        calls = checkedCalls(lines)
+        self.assertEqual(len(shown), 2 * len(calls))
+        self.assertEqual(stated["argument"], {function: argument for function, (argument, _) in calls.items()})
+        self.assertEqual(stated["value"], {function: value for function, (_, value) in calls.items()})
+
     def test_theComputedGuestsVariablesAreExpressions(self):
         """In computed.c each `value` has, at its stop, a place that computes it."""
         guests = [guest for guest in self.guests if guest.sources == ["computed.c"]]
@@ -590,6 +619,23 @@ class CommittedGuests(unittest.TestCase):
                     self.assertIsNotNone(place)
                     operators = set(re.findall(r"DW_OP_\w+", place))
                     self.assertTrue(operators - {"DW_OP_WASM_location", "DW_OP_stack_value"})
+
+
+# A line of run() that checks what a function returns for a constant: EXPECT(f(1U) == 2), EXPECT(f(1)), EXPECT(!f(1)).
+CHECKED_CALL = re.compile(r"^\s*EXPECT\((!?)(\w+)\((-?\w+)\)(?: == (-?\w+))?\);$")
+
+
+def checkedCalls(lines):
+    """The argument and the result of each call that @p lines check, by the function's name, as `shows:` writes them."""
+    def decimal(literal):
+        return str(int(literal.rstrip("U"), 0))
+
+    calls = {}
+    for line in lines:
+        if match := CHECKED_CALL.match(line):
+            negated, function, argument, result = match.groups()
+            calls[function] = (decimal(argument), decimal(result) if result else "false" if negated else "true")
+    return calls
 
 
 def placeAt(location, address):
