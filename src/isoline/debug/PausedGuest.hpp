@@ -42,10 +42,12 @@ enum class StopReason : uint8_t
     /// and the newest frame is at the instruction that trapped, or that called the host function that did.
     /// What the instruction did before it trapped is done.
     ///
-    /// The trap ends the call into the guest whatever the handler answers, and every answer, Terminate and
-    /// the steps included, does as ResumeKind::Proceed does: a host function that called the guest and goes
-    /// on after the trap goes on, and so does a step in progress around it. Only what becomes of the requests
-    /// to pause made before depends on the answer (Debugger::requestPause()).
+    /// Whatever the handler answers, the trap ends the call into the guest it arose in. The answer says how
+    /// the guest goes on after it, where a host function made that call and does not pass the trap on: a step
+    /// stops in the nearest guest frame that goes on, or, stepping in, in what that host function calls next,
+    /// and ResumeKind::Continue ends a step in progress, which Proceed keeps. ResumeKind::Terminate ends the
+    /// outermost call with Trap{Interrupted}, also where a host function goes on or the trap was that call's
+    /// own.
     ///
     /// A trap is reported once, in the guest call it arose in, and not again as the host functions between
     /// pass it on. One that arises after the guest that called such a function went on is another.

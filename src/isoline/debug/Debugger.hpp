@@ -26,9 +26,11 @@ class IDebugHook;
 namespace isoline::debug
 {
 
-/// How a paused guest goes on, except at a StopReason::Trap, where every answer is as Proceed. A step ends at
-/// the latest with the outermost call it began in, and at any stop reported before its end, for whatever
-/// reason, that is not answered by Proceed.
+/// How a paused guest goes on. A step ends at the latest with the outermost call it began in, and at any stop
+/// reported before its end, for whatever reason, that is not answered by Proceed.
+///
+/// At a StopReason::Trap the frame the guest is in now ends whatever the answer, and every frame of its call
+/// into the guest with it: what goes on is a host function that made that call and does not pass the trap on.
 ///
 /// An outermost call is one made while no guest code runs in the store. Where the embedder calls a host
 /// function directly, each call into the guest that function makes is an outermost call of its own.
@@ -54,7 +56,8 @@ enum class ResumeKind : uint8_t
     /// It ends the whole outermost call with Trap{Interrupted}, and the store stays usable. A host function
     /// between two calls into the guest sees the inner one trap; should it go on, the guest is ended again at
     /// its next instruction. A host function the embedder called directly is not ended: what it calls next is
-    /// another outermost call.
+    /// another outermost call. At a StopReason::Trap, too, the outermost call ends with Trap{Interrupted},
+    /// not with the trap reported.
     Terminate,
 };
 
@@ -95,7 +98,7 @@ class IDebugHandler
     /// An interrupt raised meanwhile ends the guest only after this returned, at its next poll. A host whose
     /// watchdog interrupts a guest that runs too long must stop the clock for as long as this runs.
     /// @param guest The paused guest.
-    /// @return How it goes on; without effect at a StopReason::Trap.
+    /// @return How it goes on; at a StopReason::Trap, once the trap ended the call it arose in.
     [[nodiscard]] virtual Resume onStop(PausedGuest& guest) = 0;
 };
 
