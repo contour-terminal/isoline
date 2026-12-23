@@ -41,6 +41,9 @@ namespace
     /// The most names of a path.
     constexpr auto LongestPath = std::size_t { 64 };
 
+    /// The most texts and values that a summary is made of.
+    constexpr auto LongestSummary = std::size_t { 64 };
+
     constexpr auto PathHelp =
         std::string_view { "names of members joined by `.`, such as `__layout_.__size_`" };
 
@@ -145,9 +148,66 @@ namespace
         return ArgumentRef { .index = static_cast<uint32_t>(number->bits - 1) };
     }
 
+    /// Checks each `$N` in a type's name.
+    [[nodiscard]] Parsed<ArgumentRef> checkArguments(std::string_view text, Context const& context)
+    {
+        auto at = text.find('$');
+        while (at != std::string_view::npos)
+        {
+            auto const end = std::min(text.find_first_not_of("0123456789", at + 1), text.size());
+            if (auto found = parseArgument(text.substr(at, end - at), context); !found.has_value())
+                return found;
+            at = text.find('$', end);
+        }
+        return ArgumentRef {};
+    }
+
+    /// Reads a pattern, and refuses what is never in the name that it is compared with.
+    [[nodiscard]] Parsed<TypePattern> parseTypePattern(std::string_view text)
+    {
+        constexpr auto Keywords =
+            std::to_array<std::string_view>({ "struct ", "class ", "union ", "enum ", "typename " });
+        constexpr auto Qualifiers = std::to_array<std::string_view>({ "const", "volatile" });
+        for (auto const keyword: Keywords)
+            if (text.starts_with(keyword))
+                return std::unexpected { std::format("a type's name is without `{}`: expected `{}`",
+                                                     trimmed(keyword),
+                                                     trimmed(text.substr(keyword.size()))) };
+        if (text.starts_with("::"))
+            return std::unexpected { std::format("a type's name is without the first `::`: expected `{}`",
+                                                 text.substr(2)) };
+        for (auto const qualifier: Qualifiers)
+        {
+            if (text.ends_with(std::format(" {}", qualifier)))
+                return std::unexpected { std::format(
+                    "a pattern is compared with the type without `{}`: expected `{}`",
+                    qualifier,
+                    trimmed(text.substr(0, text.size() - qualifier.size()))) };
+            if (!text.starts_with(std::format("{} ", qualifier)))
+                continue;
+            auto const rest = trimmed(text.substr(qualifier.size()));
+            auto const bound = rest.ends_with(']') ? rest.rfind('[') : rest.size();
+            return std::unexpected { std::format("`{}` stands behind what it belongs to, and is left out of "
+                                                 "a whole type: expected `{}{}{}`",
+                                                 qualifier,
+                                                 trimmed(rest.substr(0, bound)),
+                                                 bound == rest.size() ? "" : std::format(" {}", qualifier),
+                                                 rest.substr(bound)) };
+        }
+        return TypePattern::parse(text);
+    }
+
     [[nodiscard]] Parsed<Operand> parseOperand(std::string_view whole, Context const& context)
     {
         auto const text = trimmed(whole);
+        // They are no names of members, and a flag is best compared with them.
+        if (text == "true" || text == "false")
+            return Number { .bits = text == "true" ? 1U : 0U };
+        if (text.contains("&&") || text.contains("||"))
+            return std::unexpected { std::format("`{}` is more than one comparison: expected one in each "
+                                                 "text, and an array of texts where all "
+                                                 "must hold",
+                                                 text) };
         auto const toOperand = [](auto part) {
             return Operand { std::move(part) };
         };
@@ -165,13 +225,29 @@ namespace
     [[nodiscard]] Parsed<Condition> parseCondition(std::string_view text, Context const& context)
     {
         constexpr auto IsText = std::string_view { " is " };
-        auto condition = Condition {};
+        constexpr auto ExistsText = std::string_view { "exists " };
+        auto condition = Condition { .text = std::string { trimmed(text) } };
+        if (condition.text.starts_with(ExistsText))
+        {
+            condition.comparison = Comparison::Exists;
+            condition.typeName = trimmed(std::string_view { condition.text }.substr(ExistsText.size()));
+            if (auto const checked = checkArguments(condition.typeName, context); !checked.has_value())
+                return std::unexpected { checked.error() };
+            auto const pattern = parseTypePattern(condition.typeName);
+            if (!pattern.has_value())
+                return std::unexpected { pattern.error() };
+            if (!condition.typeName.ends_with('>'))
+                return std::unexpected { std::format(
+                    "`exists` looks for types with template arguments, such as `A<*>`, not for `{}`",
+                    condition.typeName) };
+            return condition;
+        }
         if (auto const at = text.find(IsText); at != std::string_view::npos)
         {
             auto path = parsePath(text.substr(0, at));
             if (!path.has_value())
                 return std::unexpected { std::move(path.error()) };
-            auto pattern = TypePattern::parse(trimmed(text.substr(at + IsText.size())));
+            auto pattern = parseTypePattern(trimmed(text.substr(at + IsText.size())));
             if (!pattern.has_value())
                 return std::unexpected { std::move(pattern.error()) };
             condition.left = *std::move(path);
@@ -183,7 +259,8 @@ namespace
         auto found = std::string_view::npos;
         auto const* row = &ComparisonTable.front();
         for (auto const& each: ComparisonTable)
-            if (auto const at = text.find(each.text); each.comparison != Comparison::Is && at < found)
+            if (auto const at = text.find(each.text);
+                each.comparison != Comparison::Is && each.comparison != Comparison::Exists && at < found)
             {
                 found = at;
                 row = &each;
@@ -251,6 +328,8 @@ namespace
         }
         if (!literal.empty())
             summary.pieces.emplace_back(std::move(literal));
+        if (summary.pieces.size() > LongestSummary)
+            return std::unexpected { std::format("a summary of more than {} parts", LongestSummary) };
         return summary;
     }
 
@@ -372,14 +451,8 @@ namespace
         return readText(into, value, "a type's name", [&](std::string_view text) -> Parsed<std::string> {
             if (trimmed(text).empty())
                 return std::unexpected { std::string { "a type's name is empty" } };
-            auto at = text.find('$');
-            while (at != std::string_view::npos)
-            {
-                auto const end = std::min(text.find_first_not_of("0123456789", at + 1), text.size());
-                if (auto const found = parseArgument(text.substr(at, end - at), context); !found.has_value())
-                    return std::unexpected { found.error() };
-                at = text.find('$', end);
-            }
+            if (auto const checked = checkArguments(text, context); !checked.has_value())
+                return std::unexpected { checked.error() };
             return std::string { text };
         });
     }
@@ -782,6 +855,14 @@ namespace
           .read = [](VariantRule& variant,
                      Json const& value,
                      Context const& context) { return readValue(variant.summary, value, context); } },
+        { .name = "readOnly",
+          .presence = Presence::Optional,
+          .read = [](VariantRule& variant, Json const& value, Context const& /*context*/) -> Outcome {
+              if (value.asBoolean() == json::Truth::NoBoolean)
+                  return wrongKind(value, "`true` or `false`");
+              variant.children = value.isTrue() ? ChildAccess::ReadOnly : ChildAccess::ReadWrite;
+              return {};
+          } },
         { .name = "items",
           .presence = Presence::OneOf,
           .read =
@@ -802,10 +883,10 @@ namespace
               } },
         { .name = "segments",
           .presence = Presence::OneOf,
-          .read =
-              [](VariantRule& variant, Json const& value, Context const& context) {
-                  return readKind(variant, value, "`segments`", SegmentsKeys, context);
-              } },
+          .read = [](VariantRule& variant,
+                     Json const& value,
+                     Context const&
+                         context) { return readKind(variant, value, "`segments`", SegmentsKeys, context); } },
         { .name = "fields",
           .presence = Presence::OneOf,
           .read =
@@ -828,16 +909,24 @@ namespace
 
     [[nodiscard]] Outcome readTypes(Rule& rule, Json const& value, Context const& /*context*/)
     {
-        auto const outcome = readTexts(rule.types,
-                                       value,
-                                       "a type's name or an array of them",
-                                       [](std::string_view text) -> Parsed<TypePattern> {
-                                           auto pattern = TypePattern::parse(text);
-                                           if (pattern.has_value() && pattern->key().empty())
-                                               return std::unexpected { std::string {
-                                                   "`*` alone describes every type: expected a name" } };
-                                           return pattern;
-                                       });
+        auto const outcome =
+            readTexts(rule.types,
+                      value,
+                      "a type's name or an array of them",
+                      [](std::string_view text) -> Parsed<TypePattern> {
+                          auto pattern = parseTypePattern(trimmed(text));
+                          if (pattern.has_value() && pattern->key().empty())
+                              return std::unexpected { std::string {
+                                  "`*` alone describes every type: expected a name" } };
+                          // What is left of a name with a star in it, or of a pointer.
+                          if (pattern.has_value() && pattern->key().find_first_of("*&") != std::string::npos)
+                              return std::unexpected { std::format(
+                                  "no rule applies to `{}`: pointers and references are "
+                                  "shown as such, and `*` stands for a whole template "
+                                  "argument alone, as in `A<*>`",
+                                  text) };
+                          return pattern;
+                      });
         if (outcome.has_value() && rule.types.empty())
             return failure(value.position(), "expected at least one type's name");
         return outcome;
@@ -849,10 +938,13 @@ namespace
         if (array == nullptr)
             return wrongKind(value, "an array of variants");
         for (auto const& each: *array)
-            if (auto outcome =
-                    readObject(rule.variants.emplace_back(), each, "a variant", VariantKeys, context);
+        {
+            auto& variant = rule.variants.emplace_back();
+            variant.line = each.position().line;
+            if (auto outcome = readObject(variant, each, "a variant", VariantKeys, context);
                 !outcome.has_value())
                 return outcome;
+        }
         return {};
     }
 
@@ -874,6 +966,7 @@ namespace
     [[nodiscard]] Outcome readRule(Rule& rule, Json const& value)
     {
         auto context = Context {};
+        rule.line = value.position().line;
         // The type comes first wherever it stands: the rest may name what its `*` stand for.
         if (auto const* const object = value.asObject(); object != nullptr)
             if (auto const* const type = object->find("type"); type != nullptr)
@@ -924,6 +1017,9 @@ std::expected<std::vector<Rule>, RuleError> readRules(std::string_view json)
         return failure({ .line = error.line, .column = error.column },
                        std::string { json::messageOf(error.code) });
     }
+    // The version comes first wherever it stands: another one may have other keys.
+    if (auto const& version = (*file)["version"]; !version.isNull() && version.asUnsigned() != FormatVersion)
+        return failure(version.position(), std::format("unknown version: expected {}", FormatVersion));
     auto rules = Rules {};
     if (auto outcome = readObject(rules, *file, "the file", FileKeys, {}); !outcome.has_value())
         return std::unexpected { std::move(outcome.error()) };

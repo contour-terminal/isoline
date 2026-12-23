@@ -43,6 +43,9 @@ namespace
     constexpr auto MostTextDepth = uint32_t { 8 };
     constexpr auto MostTextValues = uint32_t { 200 };
 
+    /// How long the text of a summary, and one part of it, may get, in bytes.
+    constexpr auto LongestSummaryText = std::size_t { 1000 };
+
     /// How many nodes are counted for a text, where the container does not say.
     constexpr auto MostCounted = uint32_t { 1000 };
 
@@ -51,9 +54,6 @@ namespace
 
     /// How many blocks SegmentsKind looks at, to see whether they are as long as the rule says.
     constexpr auto MostBlocksChecked = uint64_t { 64 };
-
-    /// The text of a structure that has no better one.
-    constexpr auto OpaqueText = std::string_view { "{\u2026}" };
 
     /// Why a part of a rule gives nothing.
     enum class Miss : uint8_t
@@ -67,6 +67,21 @@ namespace
     using Found = std::expected<T, Miss>;
 
     class TextWriter;
+
+    /// Whether what a value is shown as is the value, so that to change it changes the value.
+    enum class StandInAccess : uint8_t
+    {
+        ReadOnly,
+        ReadWrite,
+    };
+
+    /// A page of children, and what of them must not be changed.
+    struct ShapePage: TypedChildren
+    {
+        /// The addresses of the keys within the children that are a key and what it leads to; for no child
+        /// or for each.
+        std::vector<std::optional<uint64_t>> keys {};
+    };
 
     /// What a variant shows of a value.
     class IShape
@@ -90,10 +105,13 @@ namespace
 
         /// Some children.
         /// @param cursors What the pages before have left.
-        [[nodiscard]] virtual TypedChildren page(uint64_t first, uint32_t count, Cursors& cursors) const = 0;
+        [[nodiscard]] virtual ShapePage page(uint64_t first, uint32_t count, Cursors& cursors) const = 0;
 
         /// What it is shown as, children included; null if that is itself.
         [[nodiscard]] virtual TypedValuePtr standIn() const { return nullptr; }
+
+        /// Whether the value may be changed through standIn().
+        [[nodiscard]] virtual StandInAccess access() const { return StandInAccess::ReadOnly; }
     };
 
     using ShapePtr = std::shared_ptr<IShape const>;
@@ -104,7 +122,8 @@ namespace
         ShapePtr shape {};                ///< Null where the value is shown as the language has it.
         std::string_view refusal {};      ///< Without a shape: the text instead of the language's; or empty.
         Summary const* summary = nullptr; ///< With a shape: the rule's text, if it has one.
-        std::vector<std::string> arguments {}; ///< With a shape: what `$N` are.
+        std::vector<std::string> arguments {};         ///< With a shape: what `$N` are.
+        ChildAccess children = ChildAccess::ReadWrite; ///< With a shape: whether its children may be changed.
     };
 
     /// Follows paths and compares numbers for one value.
@@ -153,8 +172,7 @@ namespace
                 return follow(_value->named(_value->name()), path);
             // The paths of a rule have few beginnings, and to find a member goes through all of the type.
             auto const& name = path.names.front();
-            auto known =
-                std::ranges::find(_members, name, &std::pair<std::string_view, TypedValuePtr>::first);
+            auto known = std::ranges::find(_members, name, &std::pair<std::string, TypedValuePtr>::first);
             if (known == _members.end())
                 known = _members.insert(_members.end(), { name, _value->member(name) });
             if (known->second == nullptr)
@@ -211,6 +229,43 @@ namespace
             return size(*operand).transform([](uint64_t count) { return std::optional { count }; });
         }
 
+        /// Whether a condition holds.
+        [[nodiscard]] Found<bool> holds(Condition const& condition) const
+        {
+            if (condition.comparison == Comparison::Is)
+                return at(std::get<Path>(condition.left)).transform([&](TypedValuePtr const& found) {
+                    return condition.type->match(found->plainTypeName()).has_value();
+                });
+            if (condition.comparison == Comparison::Exists)
+            {
+                auto const pattern = TypePattern::parse(nameWith(condition.typeName));
+                if (!pattern.has_value())
+                    return false;
+                return std::ranges::any_of(_value->instancesOf(pattern->key()), [&](std::string const& name) {
+                    return pattern->match(name).has_value();
+                });
+            }
+            auto const left = number(condition.left);
+            if (!left.has_value())
+                return std::unexpected { left.error() };
+            auto const right = number(condition.right);
+            if (!right.has_value())
+                return std::unexpected { right.error() };
+            switch (condition.comparison)
+            {
+                case Comparison::Equal: return *left == *right;
+                case Comparison::NotEqual: return *left != *right;
+                case Comparison::LessOrEqual: return *left <= *right;
+                case Comparison::Less: return *left < *right;
+                case Comparison::GreaterOrEqual: return *left >= *right;
+                case Comparison::Greater: return *left > *right;
+                case Comparison::AnyBit: return (left->bits & right->bits) != 0;
+                case Comparison::Is:
+                case Comparison::Exists: break;
+            }
+            return false;
+        }
+
         /// Whether all conditions hold.
         [[nodiscard]] Found<bool> hold(std::span<Condition const> conditions) const
         {
@@ -242,7 +297,6 @@ namespace
         /// The value itself.
         [[nodiscard]] ITypedValue& value() const noexcept { return *_value; }
 
-      private:
         /// Why a value that is there does not tell what it is.
         [[nodiscard]] static std::unexpected<Miss> missing(ITypedValue& value)
         {
@@ -253,6 +307,7 @@ namespace
                                                                            : Miss::Damaged };
         }
 
+      private:
         /// What a pointer leads to, if that can be read.
         [[nodiscard]] static Found<TypedValuePtr> targetOf(ITypedValue& pointer)
         {
@@ -280,36 +335,10 @@ namespace
             return number.has_value() ? Found<Number> { *number } : std::unexpected { Miss::Layout };
         }
 
-        [[nodiscard]] Found<bool> holds(Condition const& condition) const
-        {
-            if (condition.comparison == Comparison::Is)
-                return at(std::get<Path>(condition.left)).transform([&](TypedValuePtr const& found) {
-                    return condition.type->match(found->plainTypeName()).has_value();
-                });
-            auto const left = number(condition.left);
-            if (!left.has_value())
-                return std::unexpected { left.error() };
-            auto const right = number(condition.right);
-            if (!right.has_value())
-                return std::unexpected { right.error() };
-            switch (condition.comparison)
-            {
-                case Comparison::Equal: return *left == *right;
-                case Comparison::NotEqual: return *left != *right;
-                case Comparison::LessOrEqual: return *left <= *right;
-                case Comparison::Less: return *left < *right;
-                case Comparison::GreaterOrEqual: return *left >= *right;
-                case Comparison::Greater: return *left > *right;
-                case Comparison::AnyBit: return (left->bits & right->bits) != 0;
-                case Comparison::Is: break;
-            }
-            return false;
-        }
-
         ITypedValue* _value;
         std::vector<std::string> const* _arguments;
-        /// The members looked for so far, by names that the rules have; null where there is none.
-        mutable std::vector<std::pair<std::string_view, TypedValuePtr>> _members;
+        /// The members looked for so far, by their names; null where there is none.
+        mutable std::vector<std::pair<std::string, TypedValuePtr>> _members;
     };
 
     /// Finds what the rules show of a value now.
@@ -334,6 +363,18 @@ namespace
         }
 
       private:
+        /// The beginning of a long text.
+        [[nodiscard]] static std::string cut(std::string const& text)
+        {
+            if (text.size() <= LongestSummaryText)
+                return text;
+            auto end = LongestSummaryText;
+            // Not within a character.
+            while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xc0U) == 0x80U)
+                --end;
+            return std::format("{}{}", std::string_view { text }.substr(0, end), OmittedText);
+        }
+
         [[nodiscard]] std::string write(ITypedValue& value)
         {
             auto const view = viewOf(*_context, value);
@@ -343,11 +384,18 @@ namespace
                 return view.shape->text(*this);
             auto const evaluator = Evaluator { value, view.arguments };
             auto result = std::string {};
+            // It may take a walk.
+            auto count = std::optional<std::string> {};
             for (auto const& piece: view.summary->pieces)
-                result += std::visit(
+            {
+                auto const part = std::visit(
                     core::Overloaded {
                         [](std::string const& text) { return text; },
-                        [&](SizeRef const& /*size*/) { return view.shape->countText(); },
+                        [&](SizeRef const& /*size*/) {
+                            if (!count.has_value())
+                                count = view.shape->countText();
+                            return *count;
+                        },
                         [&](ArgumentRef const& argument) { return view.arguments[argument.index]; },
                         [&](Path const& path) {
                             auto const found = evaluator.at(path);
@@ -356,6 +404,13 @@ namespace
                         },
                     },
                     piece);
+                result += cut(part);
+                if (result.size() > LongestSummaryText)
+                {
+                    result += OmittedText;
+                    break;
+                }
+            }
             return result;
         }
 
@@ -387,9 +442,9 @@ namespace
 
         [[nodiscard]] std::string text(TextWriter& /*writer*/) const override { return _word; }
         [[nodiscard]] ChildCount count() const override { return 0; }
-        [[nodiscard]] TypedChildren page(uint64_t /*first*/,
-                                         uint32_t /*count*/,
-                                         Cursors& /*cursors*/) const override
+        [[nodiscard]] ShapePage page(uint64_t /*first*/,
+                                     uint32_t /*count*/,
+                                     Cursors& /*cursors*/) const override
         {
             return {};
         }
@@ -402,18 +457,23 @@ namespace
     class StandInShape final: public IShape
     {
       public:
-        explicit StandInShape(TypedValuePtr value) noexcept: _value { std::move(value) } {}
+        StandInShape(TypedValuePtr value, StandInAccess access) noexcept:
+            _value { std::move(value) }, _access { access }
+        {
+        }
 
         [[nodiscard]] std::string text(TextWriter& writer) const override { return writer.of(*_value); }
         [[nodiscard]] ChildCount count() const override { return _value->childCount(); }
-        [[nodiscard]] TypedChildren page(uint64_t first, uint32_t count, Cursors& /*cursors*/) const override
+        [[nodiscard]] ShapePage page(uint64_t first, uint32_t count, Cursors& /*cursors*/) const override
         {
-            return _value->typedChildren(first, count);
+            return { _value->typedChildren(first, count) };
         }
         [[nodiscard]] TypedValuePtr standIn() const override { return _value; }
+        [[nodiscard]] StandInAccess access() const override { return _access; }
 
       private:
         TypedValuePtr _value;
+        StandInAccess _access;
     };
 
     /// Values that are known one by one.
@@ -439,13 +499,13 @@ namespace
             return result + ")";
         }
         [[nodiscard]] ChildCount count() const override { return _fields.size(); }
-        [[nodiscard]] TypedChildren page(uint64_t first, uint32_t count, Cursors& /*cursors*/) const override
+        [[nodiscard]] ShapePage page(uint64_t first, uint32_t count, Cursors& /*cursors*/) const override
         {
             auto const range = rangeOf(_fields.size(), first, count);
             auto const begin = _fields.begin();
-            return { .values = { begin + static_cast<std::ptrdiff_t>(range.first),
-                                 begin + static_cast<std::ptrdiff_t>(range.last) },
-                     .end = range.end };
+            return { { .values = { begin + static_cast<std::ptrdiff_t>(range.first),
+                                   begin + static_cast<std::ptrdiff_t>(range.last) },
+                       .end = range.end } };
         }
 
       private:
@@ -468,10 +528,10 @@ namespace
             return sizeText(countText());
         }
         [[nodiscard]] ChildCount count() const override { return _size; }
-        [[nodiscard]] TypedChildren page(uint64_t first, uint32_t count, Cursors& /*cursors*/) const override
+        [[nodiscard]] ShapePage page(uint64_t first, uint32_t count, Cursors& /*cursors*/) const override
         {
             auto const range = rangeOf(_size, first, count);
-            auto result = TypedChildren { .end = range.end };
+            auto result = ShapePage { { .end = range.end } };
             for (auto const index: std::views::iota(range.first, range.last))
             {
                 auto element = _data->element(index);
@@ -512,10 +572,10 @@ namespace
             return sizeText(countText());
         }
         [[nodiscard]] ChildCount count() const override { return _layout.size; }
-        [[nodiscard]] TypedChildren page(uint64_t first, uint32_t count, Cursors& /*cursors*/) const override
+        [[nodiscard]] ShapePage page(uint64_t first, uint32_t count, Cursors& /*cursors*/) const override
         {
             auto const range = rangeOf(_layout.size, first, count);
-            auto result = TypedChildren { .end = range.end };
+            auto result = ShapePage { { .end = range.end } };
             for (auto const index: std::views::iota(range.first, range.last))
             {
                 auto const place = _layout.start + index;
@@ -566,32 +626,43 @@ namespace
             auto const found = pageOf(*_nodes, std::nullopt, 0, MostCounted, cursors);
             return std::format("{}{}", found.nodes.size(), found.end == WalkEnd::Complete ? "" : " or more");
         }
-        [[nodiscard]] TypedChildren page(uint64_t first, uint32_t count, Cursors& cursors) const override
+        [[nodiscard]] ShapePage page(uint64_t first, uint32_t count, Cursors& cursors) const override
         {
             auto const found = pageOf(*_nodes, _size, first, std::min(count, PageSize), cursors);
-            auto result = TypedChildren { .end = found.end };
+            auto result = ShapePage { { .end = found.end } };
             for (auto const& [number, address]: core::views::enumerate(found.nodes))
-                result.values.push_back(childAt(address, first + static_cast<uint64_t>(number)));
+                add(result, address, first + static_cast<uint64_t>(number));
             return result;
         }
 
       private:
-        [[nodiscard]] TypedValuePtr childAt(uint64_t address, uint64_t index) const
+        /// Adds the element of a node to a page.
+        void add(ShapePage& page, uint64_t address, uint64_t index) const
         {
             auto const node = _node->at(address);
             auto const element = Evaluator::follow(node, _kind->value).value_or(node);
-            auto const named = std::format("[{}]", index);
-            if (!_kind->key.has_value() || !_kind->mapped.has_value())
-                return element->named(named);
-            auto const key = Evaluator::follow(element, *_kind->key);
-            auto const mapped = Evaluator::follow(element, *_kind->mapped);
-            if (!key.has_value() || !mapped.has_value())
-                return element->named(named);
-            auto const keyText = TextWriter { *_context }.of(**key);
-            // Behind a key without a text of its own nobody would find it: then both are children.
-            return keyText == OpaqueText ? element->named(named)
-                                         : (*mapped)->named(std::format("[{}]", keyText));
+            auto name = std::format("[{}]", index);
+            auto& keyAddress = page.keys.emplace_back();
+            if (_kind->key.has_value() && _kind->mapped.has_value())
+            {
+                auto const key = Evaluator::follow(element, *_kind->key);
+                auto const mapped = Evaluator::follow(element, *_kind->mapped);
+                if (key.has_value())
+                    keyAddress = (*key)->address();
+                // The text of a key with children need not tell which one it is: then both are children.
+                if (key.has_value() && mapped.has_value() && isToldByText(**key))
+                {
+                    keyAddress.reset();
+                    page.values.push_back(
+                        (*mapped)->named(std::format("[{}]", TextWriter { *_context }.of(**key))));
+                    return;
+                }
+            }
+            page.values.push_back(element->named(std::move(name)));
         }
+
+        /// Whether the text of a value says all of it.
+        [[nodiscard]] bool isToldByText(ITypedValue& value) const;
 
         FormatContext* _context;
         NodeKind const* _kind;
@@ -604,8 +675,8 @@ namespace
     class ShapeMaker
     {
       public:
-        ShapeMaker(FormatContext& context, Evaluator const& evaluator, std::string_view typeName) noexcept:
-            _context { &context }, _evaluator { &evaluator }, _typeName { typeName }
+        ShapeMaker(FormatContext& context, Evaluator const& evaluator) noexcept:
+            _context { &context }, _evaluator { &evaluator }
         {
         }
 
@@ -636,7 +707,6 @@ namespace
 
         FormatContext* _context;
         Evaluator const* _evaluator;
-        std::string_view _typeName;
     };
 
     /// The characters of a text, in quotes.
@@ -662,8 +732,10 @@ namespace
                                                   : data.element(index);
             auto const number = unit != nullptr ? unit->asUnsigned() : std::nullopt;
             auto const negative = unit != nullptr && !number.has_value() ? unit->asSigned() : std::nullopt;
-            if (!number.has_value() && !negative.has_value())
+            if (unit == nullptr)
                 return std::unexpected { Miss::Damaged };
+            if (!number.has_value() && !negative.has_value())
+                return Evaluator::missing(*unit);
             auto const bits = number.has_value() ? *number : static_cast<uint64_t>(*negative);
             if (bits == 0 && kind.textEnd == TextEnd::Zero)
             {
@@ -720,11 +792,16 @@ namespace
             return std::unexpected { Miss::Layout };
         if (kind.array.has_value() && !isArray)
             return std::unexpected { Miss::Layout };
+        // One that cannot be read has no children, but is not empty.
+        if (isArray && !(*data)->probe().has_value())
+            return Evaluator::missing(**data);
         auto const size = sizeOf(kind, **data);
         if (!size.has_value())
             return std::unexpected { size.error() };
         if (*size > 0)
         {
+            if (!isArray && !(*data)->asUnsigned().has_value())
+                return Evaluator::missing(**data);
             // Where the last one is in the memory, the others are.
             auto const last = (*data)->element(*size - 1);
             if (last == nullptr)
@@ -807,7 +884,7 @@ namespace
                 return std::unexpected { end.error() };
             ends.end = *end;
         }
-        auto node = _context->prototype(_evaluator->value(), _typeName, _evaluator->nameWith(kind.node.type));
+        auto node = _context->prototype(_evaluator->value(), _evaluator->nameWith(kind.node.type));
         if (node == nullptr)
             return std::unexpected { Miss::Layout };
         auto const next = linkOf(*node, kind.next);
@@ -830,7 +907,7 @@ namespace
                 return std::unexpected { address.error() };
             header = *address;
         }
-        auto node = _context->prototype(_evaluator->value(), _typeName, _evaluator->nameWith(kind.node.type));
+        auto node = _context->prototype(_evaluator->value(), _evaluator->nameWith(kind.node.type));
         if (node == nullptr)
             return std::unexpected { Miss::Layout };
         auto const left = linkOf(*node, kind.left);
@@ -913,9 +990,14 @@ namespace
             if (!holder.has_value())
                 return std::unexpected { holder.error() };
             for (auto const& base: (*holder)->bases())
-                fields.push_back(Evaluator::follow(base, kind.value)
-                                     .value_or(base)
-                                     ->named(std::format("[{}]", fields.size())));
+            {
+                // An element without anything in it is a base itself, to take no room.
+                auto element = Evaluator::follow(base, kind.value);
+                auto const own = element.has_value() ? std::vector<TypedValuePtr> {} : base->bases();
+                if (!element.has_value())
+                    element = own.empty() ? base : own.front();
+                fields.push_back((*element)->named(std::format("[{}]", fields.size())));
+            }
         }
         return std::make_shared<FieldsShape>(std::move(fields));
     }
@@ -948,7 +1030,7 @@ namespace
         if (kind.value.has_value())
             return (kind.index.has_value() ? alternative(kind, *kind.value) : _evaluator->at(*kind.value))
                 .transform([](TypedValuePtr const& found) -> ShapePtr {
-                    return std::make_shared<StandInShape>(found);
+                    return std::make_shared<StandInShape>(found, StandInAccess::ReadWrite);
                 });
         if (!kind.pointer.has_value())
             return std::make_shared<WordShape>(kind.text);
@@ -961,14 +1043,16 @@ namespace
         // One to `void` or to a function has no target, but says where it leads.
         auto target = pointer->target();
         if (target == nullptr)
-            target = pointer;
-        return std::make_shared<StandInShape>(std::move(target));
+            return std::make_shared<StandInShape>(pointer, StandInAccess::ReadOnly);
+        return std::make_shared<StandInShape>(std::move(target), StandInAccess::ReadWrite);
     }
 
     Found<ShapePtr> ShapeMaker::operator()(AdapterKind const& kind) const
     {
         return _evaluator->at(kind.member).transform([](TypedValuePtr const& found) -> ShapePtr {
-            return std::make_shared<StandInShape>(found);
+            // A pointer that is shown is no content: changing it would lead elsewhere.
+            return std::make_shared<StandInShape>(
+                found, found->isPointer() ? StandInAccess::ReadOnly : StandInAccess::ReadWrite);
         });
     }
 
@@ -996,17 +1080,17 @@ namespace
     {
         if (value.isPointer())
             return {};
-        auto const typeName = value.plainTypeName();
-        auto match = context.ruleFor(typeName);
-        if (!match.has_value())
+        auto choice = context.ruleFor(value.plainTypeName());
+        if (!choice.has_value())
             return {};
+        auto* const match = &choice->match;
         // What cannot be read says why itself. A type without anything in it, such as `std::tuple<>`, needs
         // no reading: compilers give its variables no place.
         auto const& variants = match->rule->variants;
         if (!value.probe().has_value() && (variants.empty() || !readsNothing(variants.front())))
             return {};
         auto const evaluator = Evaluator { value, match->arguments };
-        auto const maker = ShapeMaker { context, evaluator, typeName };
+        auto const maker = ShapeMaker { context, evaluator };
         auto const refused = [](Miss miss) {
             return View { .refusal =
                               miss == Miss::NotAvailable ? textOf(Missing::NotAvailable) : DamagedText };
@@ -1029,10 +1113,284 @@ namespace
                 return refused(!shape.has_value() ? shape.error() : valid.error_or(Miss::Damaged));
             return { .shape = *std::move(shape),
                      .summary = summary,
-                     .arguments = std::move(match->arguments) };
+                     .arguments = std::move(match->arguments),
+                     .children = variant.children };
         }
         return {};
     }
+
+    /// Whose children are shown.
+    struct Shown
+    {
+        TypedValuePtr value;                             ///< Never null.
+        ShapePtr shape {};                               ///< Null where they are those that the language has.
+        ChildAccess children = ChildAccess::ReadWrite;   ///< Whether they may be changed.
+        StandInAccess access = StandInAccess::ReadWrite; ///< Whether changing `value` changes what is shown.
+    };
+
+    /// Goes from values that stand for others to the last one.
+    [[nodiscard]] Shown shownOf(FormatContext& context, TypedValuePtr const& value)
+    {
+        auto result = Shown { .value = value };
+        for ([[maybe_unused]] auto const step: std::views::iota(0, MostStandIns))
+        {
+            auto const view = viewOf(context, *result.value);
+            result.shape = view.shape;
+            if (view.children == ChildAccess::ReadOnly)
+                result.children = ChildAccess::ReadOnly;
+            auto next = result.shape != nullptr ? result.shape->standIn() : nullptr;
+            if (next == nullptr)
+                return result;
+            // A text of the rule's is not the text of the value that would be changed.
+            if (view.summary != nullptr || result.shape->access() == StandInAccess::ReadOnly)
+                result.access = StandInAccess::ReadOnly;
+            result.value = std::move(next);
+        }
+        // They stand for each other in a circle.
+        return { .value = value, .access = StandInAccess::ReadOnly };
+    }
+
+    bool NodesShape::isToldByText(ITypedValue& value) const
+    {
+        auto const shown = shownOf(*_context, value.named(value.name()));
+        return shown.value->isPointer()
+               || (shown.shape != nullptr ? shown.shape->count() : shown.value->childCount())
+                      == uint64_t { 0 };
+    }
+
+    /// Tells a person why a value is shown the way it is.
+    class Explainer
+    {
+      public:
+        Explainer(FormatContext& context, ITypedValue& value) noexcept:
+            _context { &context }, _value { &value }
+        {
+        }
+
+        /// The rule for the value and what became of each variant, a line each.
+        [[nodiscard]] std::string text()
+        {
+            if (_value->isPointer())
+                return "a pointer is shown as such: no rule applies to it";
+            auto const typeName = _value->plainTypeName();
+            auto const choice = _context->ruleFor(typeName);
+            if (!choice.has_value())
+                return std::format("there is no rule for the type `{}`", typeName);
+            auto const& rule = *choice->match.rule;
+            auto result =
+                std::format("the type `{}` has a rule: line {} of {}", typeName, rule.line, choice->origin);
+            if (!_value->probe().has_value())
+                return std::format("{}\nthe value cannot be read", result);
+            if (rule.variants.empty())
+                return std::format("{}\nit has no variants, so that the value is shown as it is", result);
+            auto const evaluator = Evaluator { *_value, choice->match.arguments };
+            for (auto const& variant: rule.variants)
+            {
+                auto const verdict = verdictOn(evaluator, rule, variant);
+                result += std::format("\nvariant in line {}: {}", variant.line, verdict.text);
+                if (verdict.next == Next::Stop)
+                    return result;
+            }
+            return std::format("{}\nno variant fits, so that the value is shown as it is", result);
+        }
+
+      private:
+        /// Whether the variants behind one count.
+        enum class Next : uint8_t
+        {
+            Stop,
+            GoOn,
+        };
+
+        /// What became of a variant.
+        struct Verdict
+        {
+            std::string text {};
+            Next next = Next::GoOn;
+        };
+
+        [[nodiscard]] static std::string describe(Path const& path)
+        {
+            auto result = std::string { path.follow == Follow::Yes ? "*" : "" };
+            for (auto const& name: path.names)
+                result += std::format("{}{}", &name == path.names.data() ? "" : ".", name);
+            return path.names.empty() ? result + "." : result;
+        }
+
+        /// The first thing on a path that leads nowhere; nothing if it leads to a value.
+        [[nodiscard]] static std::optional<std::string> faultOn(Evaluator const& evaluator, Path const& path)
+        {
+            auto way = Path {};
+            for (auto const& name: path.names)
+            {
+                auto const before = describe(way);
+                way.names.push_back(name);
+                auto const found = evaluator.at(way);
+                if (found.has_value())
+                    continue;
+                if (found.error() == Miss::Layout)
+                    return way.names.size() == 1 ? std::format("there is no member `{}`", name)
+                                                 : std::format("`{}` has no member `{}`", before, name);
+                return std::format("`{}` leads to nothing that can be read", before);
+            }
+            if (path.follow == Follow::Yes && !evaluator.at(path).has_value())
+                return std::format("`{}` leads to nothing that can be read", describe(way));
+            return std::nullopt;
+        }
+
+        [[nodiscard]] static std::optional<std::string> faultOn(Evaluator const& evaluator,
+                                                                Operand const& operand)
+        {
+            auto const* const path = std::get_if<Path>(&operand);
+            if (path != nullptr)
+                if (auto fault = faultOn(evaluator, *path))
+                    return fault;
+            if (evaluator.number(operand).has_value())
+                return std::nullopt;
+            return path != nullptr ? std::format("`{}` is no number that can be read", describe(*path))
+                                   : std::string { "the argument of the type is no number" };
+        }
+
+        /// Why conditions do not hold; nothing if they do.
+        [[nodiscard]] static std::optional<std::string> faultOn(Evaluator const& evaluator,
+                                                                std::span<Condition const> conditions)
+        {
+            for (auto const& condition: conditions)
+            {
+                auto const holds = evaluator.holds(condition);
+                if (holds == true)
+                    continue;
+                if (holds == false)
+                    return std::format("`{}` does not hold", condition.text);
+                auto fault = faultOn(evaluator, condition.left);
+                if (!fault.has_value())
+                    fault = faultOn(evaluator, condition.right);
+                return std::format(
+                    "`{}` cannot be told: {}", condition.text, fault.value_or("a part of it cannot be read"));
+            }
+            return std::nullopt;
+        }
+
+        /// The paths of a kind that begin at the value.
+        [[nodiscard]] static std::vector<Path const*> pathsOf(KindRule const& kind)
+        {
+            auto result = std::vector<Path const*> {};
+            auto const add = core::Overloaded {
+                [&](Path const& path) { result.push_back(&path); },
+                [&](std::optional<Path> const& path) {
+                    if (path.has_value())
+                        result.push_back(&*path);
+                },
+                [&](std::optional<Operand> const& operand) {
+                    if (operand.has_value())
+                        if (auto const* const path = std::get_if<Path>(&*operand))
+                            result.push_back(path);
+                },
+            };
+            std::visit(core::Overloaded {
+                           [&](ItemsKind const& items) {
+                               add(items.data);
+                               add(items.array);
+                               add(items.size);
+                               add(items.end);
+                           },
+                           [&](ListKind const& list) {
+                               add(list.first);
+                               add(list.end);
+                               add(list.node.size);
+                           },
+                           [&](TreeKind const& tree) {
+                               add(tree.root);
+                               add(tree.header);
+                               add(tree.node.size);
+                           },
+                           [&](SegmentsKind const& segments) {
+                               add(segments.blocks);
+                               add(segments.end);
+                               add(std::optional { segments.start });
+                               add(std::optional { segments.size });
+                           },
+                           [&](FieldsKind const& fields) {
+                               for (auto const& member: fields.members)
+                                   add(member.path);
+                               add(fields.basesOf);
+                           },
+                           [&](ChoiceKind const& choice) {
+                               if (choice.index.has_value())
+                               {
+                                   add(choice.index);
+                                   add(choice.first);
+                               }
+                               else
+                                   add(choice.value);
+                               add(choice.pointer);
+                           },
+                           [&](AdapterKind const& adapter) { add(adapter.member); },
+                       },
+                       kind);
+            return result;
+        }
+
+        /// The name of the nodes' type of a list or a tree.
+        [[nodiscard]] static std::string const* nodeOf(KindRule const& kind)
+        {
+            if (auto const* const list = std::get_if<ListKind>(&kind))
+                return &list->node.type;
+            auto const* const tree = std::get_if<TreeKind>(&kind);
+            return tree != nullptr ? &tree->node.type : nullptr;
+        }
+
+        [[nodiscard]] Verdict verdictOn(Evaluator const& evaluator,
+                                        Rule const& rule,
+                                        VariantRule const& variant)
+        {
+            auto const when = evaluator.hold(variant.when);
+            if (when != true)
+                return { .text = faultOn(evaluator, variant.when).value_or(""),
+                         .next = when.has_value() || when.error() == Miss::Layout ? Next::GoOn : Next::Stop };
+            for (auto const* const path: pathsOf(variant.kind))
+                if (auto fault = faultOn(evaluator, *path))
+                    return { .text = *std::move(fault),
+                             .next = evaluator.at(*path).error() == Miss::Layout ? Next::GoOn : Next::Stop };
+            if (auto const* const node = nodeOf(variant.kind))
+                if (auto const name = evaluator.nameWith(*node);
+                    _context->prototype(*_value, name) == nullptr)
+                    return { .text = std::format(
+                                 "there is no type `{}`, or it cannot be told which of several is meant",
+                                 name) };
+            auto const& summary = variant.summary.has_value() ? variant.summary : rule.summary;
+            if (summary.has_value())
+                for (auto const& piece: summary->pieces)
+                    if (auto const* const path = std::get_if<Path>(&piece); path != nullptr)
+                        if (evaluator.at(*path).error_or(Miss::Damaged) == Miss::Layout)
+                            return { .text = std::format("the summary: {}",
+                                                         faultOn(evaluator, *path).value_or("")) };
+            auto const shape = std::visit(ShapeMaker { *_context, evaluator }, variant.kind);
+            if (!shape.has_value() && shape.error() == Miss::Layout)
+                return { .text = "a member, or one of the nodes, is not of the type that the rule needs" };
+            auto const valid = evaluator.hold(variant.valid);
+            if (valid != true)
+                return { .text = faultOn(evaluator, variant.valid).value_or(""),
+                         .next =
+                             valid.has_value() || valid.error() != Miss::Layout ? Next::Stop : Next::GoOn };
+            if (!shape.has_value())
+                return { .text = shape.error() == Miss::NotAvailable
+                                     ? "it fits, but the program does not keep all that it needs"
+                                     : "it fits, but the sizes and pointers that are there cannot be right",
+                         .next = Next::Stop };
+            return { .text = "it fits and is shown", .next = Next::Stop };
+        }
+
+        FormatContext* _context;
+        ITypedValue* _value;
+    };
+
+    /// What of a value may be changed.
+    struct WriteGuard
+    {
+        ChildAccess access = ChildAccess::ReadWrite; ///< Of the value and of what is in it.
+        std::optional<uint64_t> key {};              ///< Where a child is that must not be changed.
+    };
 
     /// A value as the rules show it.
     class FormattedValue final: public IValue
@@ -1045,8 +1403,11 @@ namespace
             Formatted,
         };
 
-        FormattedValue(std::shared_ptr<FormatContext> context, TypedValuePtr value, Form form) noexcept:
-            _context { std::move(context) }, _value { std::move(value) }, _form { form }
+        FormattedValue(std::shared_ptr<FormatContext> context,
+                       TypedValuePtr value,
+                       Form form,
+                       WriteGuard const& guard = {}) noexcept:
+            _context { std::move(context) }, _value { std::move(value) }, _form { form }, _guard { guard }
         {
         }
 
@@ -1066,16 +1427,39 @@ namespace
             _value->beginPage();
             auto const shown = this->shown();
             auto page = shown.shape != nullptr ? shown.shape->page(first, count, _cursors)
-                                               : shown.value->typedChildren(first, count);
+                                               : ShapePage { shown.value->typedChildren(first, count) };
+            // What a pointer leads to is no part of the value.
+            auto const access =
+                shown.children == ChildAccess::ReadOnly
+                        || (_guard.access == ChildAccess::ReadOnly && !shown.value->isPointer())
+                    ? ChildAccess::ReadOnly
+                    : ChildAccess::ReadWrite;
             auto result = Children { .end = page.end };
             result.values.reserve(page.values.size());
-            for (auto& child: page.values)
-                result.values.push_back(formatted(_context, std::move(child)));
+            for (auto const& [index, child]: core::views::enumerate(page.values))
+            {
+                auto const place = static_cast<std::size_t>(index);
+                auto const isKey = _guard.key.has_value() && child->address() == _guard.key;
+                auto const guard =
+                    WriteGuard { .access = isKey ? ChildAccess::ReadOnly : access,
+                                 .key = place < page.keys.size() ? page.keys[place] : std::nullopt };
+                result.values.emplace_back(
+                    std::make_shared<FormattedValue>(_context, child, Form::Formatted, guard));
+            }
             return result;
         }
         [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) override
         {
-            return _value->write(text);
+            auto const refusal = [](std::string detail) {
+                return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable,
+                                                       .detail = std::move(detail) } };
+            };
+            if (_guard.access == ChildAccess::ReadOnly)
+                return refusal("to change it would leave its container out of order");
+            auto const shown = this->shown();
+            if (shown.access == StandInAccess::ReadOnly)
+                return refusal("its text is not that of one value");
+            return shown.value->write(text);
         }
         [[nodiscard]] std::optional<Value> raw() override
         {
@@ -1084,63 +1468,54 @@ namespace
             auto const view = viewOf(*_context, *_value);
             if (view.shape == nullptr && view.refusal.empty())
                 return std::nullopt;
-            return Value { std::make_shared<FormattedValue>(_context, _value, Form::Raw) };
+            return Value { std::make_shared<FormattedValue>(_context, _value, Form::Raw, _guard) };
+        }
+        [[nodiscard]] std::string explanation() override
+        {
+            return _form == Form::Raw ? std::string { "this is the value as the language has it" }
+                                      : Explainer { *_context, *_value }.text();
         }
 
       private:
-        /// Whose children are shown.
-        struct Shown
-        {
-            TypedValuePtr value; ///< Never null.
-            ShapePtr shape {};   ///< Null where they are those that the language has.
-        };
-
-        /// Goes from values that stand for others to the last one.
         [[nodiscard]] Shown shown() const
         {
-            auto result = Shown { .value = _value };
-            if (_form == Form::Raw)
-                return result;
-            for ([[maybe_unused]] auto const step: std::views::iota(0, MostStandIns))
-            {
-                result.shape = viewOf(*_context, *result.value).shape;
-                auto next = result.shape != nullptr ? result.shape->standIn() : nullptr;
-                if (next == nullptr)
-                    return result;
-                result.value = std::move(next);
-            }
-            // They stand for each other in a circle.
-            return { .value = _value };
+            return _form == Form::Raw ? Shown { .value = _value } : shownOf(*_context, _value);
         }
 
         std::shared_ptr<FormatContext> _context;
         TypedValuePtr _value;
         Form _form;
+        WriteGuard _guard;
         Cursors _cursors;
     };
 
 } // namespace
 
-std::optional<RuleSet::Match> FormatContext::ruleFor(std::string_view typeName) const
+std::optional<FormatContext::Choice> FormatContext::ruleFor(std::string_view typeName) const
 {
-    auto const findIn = [&](std::vector<FormatterRules> const& files) -> std::optional<RuleSet::Match> {
-        for (auto const& file: files | std::views::reverse)
-            if (auto match = file.rules().find(typeName))
-                return match;
+    auto const findIn = [&](std::vector<FormatterRules> const& files,
+                            std::string_view owner) -> std::optional<Choice> {
+        for (auto const index: std::views::iota(std::size_t { 0 }, files.size()) | std::views::reverse)
+            if (auto match = files[index].rules().find(typeName))
+                return Choice { .match = *std::move(match),
+                                .origin = std::format("file {} of the {}", index + 1, owner) };
         return std::nullopt;
     };
-    if (auto match = findIn(_formatters.user))
-        return match;
-    if (auto match = findIn(_formatters.embedder))
-        return match;
-    return FormatterRules::builtIn().rules().find(typeName);
+    if (auto choice = findIn(_formatters.user, "user"))
+        return choice;
+    if (auto choice = findIn(_formatters.embedder, "embedder"))
+        return choice;
+    return FormatterRules::builtIn().rules().find(typeName).transform([](RuleSet::Match&& match) {
+        return Choice { .match = std::move(match), .origin = "the built-in rules" };
+    });
 }
 
-TypedValuePtr FormatContext::prototype(ITypedValue& holder,
-                                       std::string_view holderType,
-                                       std::string const& name)
+TypedValuePtr FormatContext::prototype(ITypedValue& holder, std::string const& name)
 {
-    auto key = std::format("{}|{}", holderType, name);
+    auto const type = holder.typeKey();
+    if (!type.has_value())
+        return nullptr;
+    auto key = std::pair { *type, name };
     if (auto const known = _prototypes.find(key); known != _prototypes.end())
         return known->second;
     auto found = holder.objectAt(name, 0);
