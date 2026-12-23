@@ -13,8 +13,8 @@ namespace isoline::cli
 {
 
 /// The two handles a client is reached by: core::platform::standardInput() and standardOutput() for the
-/// parent process, never a C or C++ stream, which buffers, and translates line ends on Windows. They may be
-/// the same one (a socket).
+/// parent process, never a C or C++ stream, which buffers, and translates line ends on Windows. On POSIX they
+/// may be the same one, a socket; on Windows not, where a read that waits on a handle holds up a write to it.
 struct StreamHandles
 {
     core::platform::NativeHandle input;  ///< What the client's bytes are read from.
@@ -28,10 +28,14 @@ struct StreamHandles
 /// parent. They are borrowed, never closed. A client that is gone, in the middle of a write too, is Closed.
 ///
 /// On POSIX it waits by poll() for the handle or for close(), and writes at most PIPE_BUF bytes at a time,
-/// which a pipe with room takes without waiting. The process must ignore SIGPIPE, which a write to a client
-/// that is gone raises (ignoreBrokenPipeSignal()). A macOS terminal, which poll() does not take, is Failed.
-/// On Windows close() cancels the ReadFile() and the WriteFile() in progress, and returns once they ended.
-/// The handles are not overlapped ones.
+/// which a pipe or a socket with room takes without waiting. The process must ignore SIGPIPE, which a write
+/// to a client that is gone raises (ignoreBrokenPipeSignal()). On Windows close() cancels the ReadFile() and
+/// the WriteFile() in progress, and returns once they ended, or after some seconds where the system does not
+/// cancel one. The handles are not overlapped ones.
+///
+/// It is for a parent's pipes and sockets. close() may not end a write to a terminal that takes no more
+/// (Ctrl-S): a terminal is ready with less room than a write needs. macOS's poll() takes no terminal at all,
+/// which is Failed there.
 /// @param handles The handles; they outlive the stream.
 /// @return The stream. No read() and no write() may be in progress when it is destroyed.
 /// @throws std::runtime_error Where the system gives no more descriptors.
