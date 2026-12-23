@@ -30,6 +30,12 @@
 namespace isoline::symbols
 {
 
+namespace detail
+{
+    class FunctionView;
+    struct Room;
+} // namespace detail
+
 /// How DwarfSymbols reads, fixed at its construction.
 struct SymbolOptions
 {
@@ -44,13 +50,18 @@ struct SymbolOptions
     /// of each. Where it does not suffice for the tables or the instructions, the answer is TooLarge. Without
     /// the entries the inlined copies of a line cannot be told apart, and it has more places than it needs.
     uint64_t readBudget = uint64_t { 256 } << 20U;
+    /// How many bytes may be decoded, once, to find functions by name: about three times those of the
+    /// entries. Of a larger program the functions behind them are not found, and the answers say so.
+    uint64_t nameBudget = uint64_t { 1 } << 30U;
 };
 
 /// The source behind a module, read from its DWARF of version 4 or 5.
 ///
 /// Opening it reads the headers of the units alone. The first question about a file reads which files the
 /// line tables name. A question about a line reads the rows of the tables that name its file, and entries of
-/// a unit only where a function has the line more than once, as with a loop or an inlined function.
+/// a unit only where a function has the line more than once, as with a loop or an inlined function. A stack
+/// and a step read the units of the functions they are in, and the first question for a function's name reads
+/// all entries.
 ///
 /// Functions whose rows do not fit their body have no lines, as LineIndex says.
 ///
@@ -73,6 +84,12 @@ class DwarfSymbols final: public ISymbolSource
     /// @return The source; NoDebugInformation without .debug_info, Damaged, or TooLarge.
     [[nodiscard]] static std::expected<std::unique_ptr<DwarfSymbols>, SymbolError> createFrom(
         debug::CodeMap map, dwarf::Sections const& sections, SymbolOptions options = {});
+
+    DwarfSymbols(DwarfSymbols const&) = delete;
+    DwarfSymbols& operator=(DwarfSymbols const&) = delete;
+    DwarfSymbols(DwarfSymbols&&) = delete;
+    DwarfSymbols& operator=(DwarfSymbols&&) = delete;
+    ~DwarfSymbols() override;
 
     [[nodiscard]] std::vector<std::string> files() override;
     [[nodiscard]] std::vector<std::expected<BreakpointPlaces, SymbolError>> placesOf(
@@ -182,6 +199,9 @@ class DwarfSymbols final: public ISymbolSource
     std::optional<uint32_t> visitFunction(uint32_t function,
                                           std::function<void(FunctionLines const&)> const& visitor);
 
+    /// What a question about functions may use.
+    [[nodiscard]] detail::Room room();
+
     /// What is kept that never goes.
     [[nodiscard]] uint64_t fixedBytes() const noexcept;
 
@@ -193,7 +213,8 @@ class DwarfSymbols final: public ISymbolSource
     dwarf::DebugInfo _info;
     std::optional<std::expected<LineIndex, SymbolError>> _lines; ///< Nothing before the first question.
     std::optional<std::expected<FunctionTables, SymbolError>> _functionTables; ///< As _lines.
-    detail::RecentlyUsed<InlinedCalls> _calls; ///< By the number of the line table.
+    detail::RecentlyUsed<InlinedCalls> _calls;        ///< By the number of the line table.
+    std::unique_ptr<detail::FunctionView> _functions; ///< Functions, the stack and steps; never null.
 };
 
 } // namespace isoline::symbols

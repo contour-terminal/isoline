@@ -87,13 +87,7 @@ class MadeUp
     }
 
     /// Adds a unit with the line table at @p table.
-    void unitWithTable(uint32_t table)
-    {
-        endUnit();
-        _builder.unit({ .version = 4 });
-        _builder.entry(1, dwarf::testing::Bytes {}.u32(table).string("/work"));
-        _isOpen = true;
-    }
+    void unitWithTable(uint32_t table) { openUnit(1, dwarf::testing::Bytes {}.u32(table).string("/work")); }
 
     /// Adds a unit with a line table, whose root names the code from @p begin to @p end.
     void unitOfCode(std::initializer_list<std::string_view> files,
@@ -153,6 +147,16 @@ class MadeUp
         for (auto const& place: found->places)
             pairs.emplace_back(place.function, place.offset - _map.bodyOf(place.function).value().begin);
         return pairs;
+    }
+
+  protected:
+    /// Begins a unit whose root, of abbreviation @p code, has children.
+    void openUnit(uint32_t code, dwarf::testing::Bytes const& values)
+    {
+        endUnit();
+        _builder.unit({ .version = 4 });
+        _builder.entry(code, values);
+        _isOpen = true;
     }
 
   private:
