@@ -7,7 +7,7 @@
 
 #include <isoline/debug/CodeLocation.hpp>
 
-namespace isoline::debug
+namespace isoline::debug::detail
 {
 
 /// Which frames a step may end in.
@@ -91,4 +91,4 @@ class Stepper
     std::vector<OffsetRange> _within; ///< The offsets the stepping frame goes on in.
 };
 
-} // namespace isoline::debug
+} // namespace isoline::debug::detail
