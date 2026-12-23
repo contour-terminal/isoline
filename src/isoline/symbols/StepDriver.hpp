@@ -18,8 +18,8 @@ namespace isoline::symbols
 /// The frames to show a person at a stop: all but those of inlined calls that are only about to begin
 /// (LogicalFrame::entry). StepDriver shows more of them for a step in.
 /// @param frames The stack, as ISymbolSource::stack() gave it.
-/// @param reason Why the guest stopped. At a debug::StopReason::Trap all are shown, as the instruction that
-///               trapped has run.
+/// @param reason Why the guest stopped. At a debug::StopReason::Trap and a debug::StopReason::Throw all are
+///               shown, as it is the instruction there that traps or throws: the call has begun.
 /// @param breakpoints At a debug::StopReason::Breakpoint, the lines that the breakpoints there were set for
 ///                    (BreakpointPlace::position): the frames down to the innermost on one of them are shown.
 /// @return The frames, the innermost first: the end of @p frames, and empty only if that is.
@@ -49,6 +49,11 @@ class IStoppedProgram
     /// Where the guest stands.
     /// @return The place, and the source of its module.
     [[nodiscard]] virtual InnermostCode innermost() = 0;
+
+    /// Whether this stop answers a request to pause (debug::PausedGuest::answersPauseRequest()). A step ends
+    /// there, or the person who asked would wait for a stop that never comes.
+    /// @return Whether it does.
+    [[nodiscard]] virtual bool answersPauseRequest() = 0;
 
     /// The body of the function the guest stands in, asked for only where innermost() has no source.
     /// @return Its range.
@@ -86,6 +91,10 @@ struct StepLimits
 /// A stop that the client does not show, such as at a breakpoint whose condition does not hold, it answers
 /// with debug::ResumeKind::Proceed and without asking: the step in progress goes on. Any other way to go on,
 /// such as a step of one instruction, the client answers by itself, too.
+///
+/// **Pausing.** A stop that answers a debug::Debugger::requestPause() is always one to show, though its
+/// reason may be the end of a step that would go on: debug::PausedGuest::answersPauseRequest() tells the
+/// client.
 ///
 /// **Modules.** A step ends in whatever module it comes to, by the rules of that module's source. A step in
 /// passes functions of a module without one, and ends in what they call, or behind them on the next line. Any
@@ -125,7 +134,11 @@ class StepDriver
         return std::span { _frames }.subspan(_hidden);
     }
 
-    /// Whether the stop is shown because the step came to no line within StepLimits::turns.
+    /// Whether the stop is shown because the step came to no line within StepLimits::turns: a loop in code
+    /// that has nothing to show, mostly. A person sees the frame as it is there: without a line, and in a
+    /// module without a source without a name, too. What helps is a step out, to the caller: a further step
+    /// in or over is of one instruction in such a module.
+    /// @return Whether it is, until the next stopped() or step().
     [[nodiscard]] bool hasGivenUp() const noexcept { return _hasGivenUp; }
 
   private:

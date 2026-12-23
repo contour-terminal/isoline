@@ -43,7 +43,7 @@ std::span<LogicalFrame const> shownFrames(std::span<LogicalFrame const> frames,
                                           StopReason reason,
                                           std::span<SourcePosition const> breakpoints)
 {
-    if (frames.empty() || reason == StopReason::Trap)
+    if (frames.empty() || reason == StopReason::Trap || reason == StopReason::Throw)
         return frames;
     auto first = std::ranges::find(frames, FrameEntry::Inside, &LogicalFrame::entry);
     if (reason == StopReason::Breakpoint)
@@ -59,9 +59,9 @@ std::optional<StepPlan> StepDriver::stopped(IStoppedProgram& program,
                                             std::span<SourcePosition const> breakpoints)
 {
     auto const code = program.innermost();
-    // Whatever stops the guest beside the step ends it.
+    // Whatever stops the guest beside the step ends it, and so does whoever asked for a pause.
     auto step = std::exchange(_step, std::nullopt);
-    if (reason != StopReason::Step)
+    if (reason != StopReason::Step || program.answersPauseRequest())
         step.reset();
     _hasGivenUp = false;
     if (step.has_value())

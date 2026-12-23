@@ -205,7 +205,8 @@ struct LogicalFrame
     ///
     /// An inlined call has no instruction of its own that calls it, so a stop on its line is already in it.
     /// A client therefore hides the frames that are AtEntry, behind a step, a prologue, and whatever else
-    /// stops the guest but a trap, whose instruction has run. shownFrames() and StepDriver do what follows
+    /// stops the guest but a trap or a throw, which the instruction there makes: that call has begun.
+    /// shownFrames() and StepDriver do what follows
     /// for it. The innermost frame it shows is then the caller, on the line of the call, and that is
     /// the frame it asks stepPlan() with. It shows hidden frames after all, from the outermost of them on,
     /// - at a breakpoint: down to the innermost one that stands on the breakpoint's line

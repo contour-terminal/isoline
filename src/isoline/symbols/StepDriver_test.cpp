@@ -59,11 +59,12 @@ using Lines = std::vector<SourcePosition>;
     return frame;
 }
 
-/// The same frame, but in code of no line.
-[[nodiscard]] LogicalFrame withoutLine(LogicalFrame frame)
+/// A frame in code of no line.
+[[nodiscard]] LogicalFrame withoutLine(std::string function,
+                                       FrameEntry entry = FrameEntry::Inside,
+                                       uint32_t inlineDepth = 0)
 {
-    frame.position.reset();
-    return frame;
+    return { .function = std::move(function), .inlineDepth = inlineDepth, .entry = entry };
 }
 
 /// A source whose answers are written down. Its plans tell which function gave them.
@@ -152,6 +153,7 @@ struct Stop
     Frames frames {};
     Lines breakpoints {};
     Code code = Code::First;
+    bool answersPauseRequest = false;
 };
 
 /// What happens to a driver, and what it makes of it, as text: `in 1003` for a plan by its kind and where its
@@ -175,6 +177,7 @@ class ScriptedProgram final: public IStoppedProgram
     }
 
     [[nodiscard]] InnermostCode innermost() override { return _code; }
+    [[nodiscard]] bool answersPauseRequest() override { return _stop->answersPauseRequest; }
     [[nodiscard]] debug::OffsetRange innermostBody() override
     {
         CHECK(_stop->code == Code::Foreign);
@@ -266,6 +269,18 @@ struct Script
              "shows f:3" };
 }
 
+/// A step that another reason than its end stops, where it would go on: that is shown, and no step is left.
+[[nodiscard]] std::vector<Event> endedBy(StopReason reason)
+{
+    return { begin(),
+             { Over, "over 1003" },
+             { Stop { .reason = reason,
+                      .offset = ScriptedSource::NotDone,
+                      .frames = { inside("g", 20), inside("f", 3) } },
+               "shows g:20 f:3" },
+             { Stop { .offset = ScriptedSource::NotDone, .frames = { inside("g", 21) } }, "shows g:21" } };
+}
+
 [[nodiscard]] std::vector<Script> scripts()
 {
     auto const about = Frames { atEntry("g", 20), inside("f", 3) };
@@ -289,6 +304,23 @@ struct Script
                      .frames = { inside("g", 20), inside("f", 3) } },
               "shows g:20 f:3" },
             { Stop { .offset = ScriptedSource::NotDone, .frames = { inside("g", 21) } }, "shows g:21" } } },
+        { "andSoDoesAPause", endedBy(StopReason::Pause) },
+        { "andATrap", endedBy(StopReason::Trap) },
+        { "andAThrow", endedBy(StopReason::Throw) },
+        { "andTheEntryOfAnotherCall", endedBy(StopReason::Entry) },
+        { "andAPauseThatItsOwnStopAnswers",
+          { begin(),
+            { Over, "over 1003" },
+            { Stop { .offset = ScriptedSource::NotDone,
+                     .frames = { inside("g", 20), inside("f", 3) },
+                     .answersPauseRequest = true },
+              "shows g:20 f:3" },
+            { Stop { .offset = ScriptedSource::NotDone, .frames = { inside("g", 21) } }, "shows g:21" } } },
+        { "alsoInAModuleWithoutSource",
+          { begin(),
+            { In, "in 1003" },
+            { Stop { .frames = { {}, inside("f", 3) }, .code = Code::Foreign, .answersPauseRequest = true },
+              "shows f:3" } } },
         { "whatIsNoStepIsGivenBackAndIsNoneAtTheNextStop",
           { begin(),
             { ResumeKind::Continue, "other" },
@@ -320,11 +352,11 @@ struct Script
         { "aCallThatBeginsWithoutALineIsGoneOnInToOne",
           { begin(),
             { In, "in 1003" },
-            { Stop { .frames = { withoutLine(atEntry("g", 0)), inside("f", 3) } }, "in 1000" },
+            { Stop { .frames = { withoutLine("g", FrameEntry::AtEntry, 1), inside("f", 3) } }, "in 1000" },
             { Stop { .frames = { inside("g", 20, 1), inside("f", 3) } }, "shows g:20 f:3" } } },
         { "andSoIsOneThatAPersonGoesInto",
           { { Stop { .reason = StopReason::Pause,
-                     .frames = { withoutLine(atEntry("g", 0)), inside("f", 3) } },
+                     .frames = { withoutLine("g", FrameEntry::AtEntry, 1), inside("f", 3) } },
               "shows f:3" },
             { In, "in 1000" },
             { Stop { .frames = { inside("g", 20, 1), inside("f", 3) } }, "shows g:20 f:3" } } },
@@ -372,7 +404,7 @@ struct Script
             { In, "in" },
             { Stop { .offset = ScriptedSource::NoSource, .frames = { {} } }, "shows " } } },
         { "codeOfNoLineInAFunctionWithSourceIsNone",
-          { { Stop { .reason = StopReason::Pause, .frames = { withoutLine(inside("f", 0)) } }, "shows f" },
+          { { Stop { .reason = StopReason::Pause, .frames = { withoutLine("f") } }, "shows f" },
             { Over, "over 1000" },
             { Stop { .offset = ScriptedSource::Between }, "over 2000" },
             { Stop { .frames = { inside("f", 4) } }, "shows f:4" } } },
@@ -400,9 +432,9 @@ TEST_CASE("ShownFrames.areThoseThatRunOrThatABreakpointIsFor")
         { StopReason::Step, {}, "f:3 main:9" },
         { StopReason::Pause, {}, "f:3 main:9" },
         { StopReason::Entry, {}, "f:3 main:9" },
-        { StopReason::Throw, {}, "f:3 main:9" },
-        // What trapped has run.
+        // What traps or throws is an instruction of the call.
         { StopReason::Trap, {}, "h:30 g:20 f:3 main:9" },
+        { StopReason::Throw, {}, "h:30 g:20 f:3 main:9" },
         { StopReason::Breakpoint, {}, "f:3 main:9" },
         { StopReason::Breakpoint, { line(30) }, "h:30 g:20 f:3 main:9" },
         { StopReason::Breakpoint, { line(20) }, "g:20 f:3 main:9" },
@@ -458,6 +490,12 @@ TEST_CASE("StepDriver.givesUpAStepThatComesToNoLine")
         CHECK(driver.hasGivenUp());
         CHECK(textOf(driver.shown()) == "g:20");
     }
-    CHECK(driver.step(Over).has_value());
+    // Nor do turns in a module without source begin the count anew.
+    auto const foreign = Stop { .frames = { {} }, .code = Code::Foreign };
+    CHECK(driver.step(In).has_value());
     CHECK_FALSE(driver.hasGivenUp());
+    for (auto const* const stop: { &foreign, &nowhere, &foreign })
+        CHECK_FALSE(isShown(*stop));
+    CHECK(isShown(foreign));
+    CHECK(driver.hasGivenUp());
 }

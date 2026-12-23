@@ -1545,9 +1545,31 @@ TEST_CASE("Debugger.aPauseIsKeptUntilAStopAnswersIt")
     SECTION("answered by a stop for another reason")
     {
         std::ignore = debugged.breakAt(module, 1, 0);
+        std::ignore = debugged.breakAt(module, 1, 1);
         debugged.debugger().requestPause();
+        // The first stop says that it does, and the next one, which nobody asked for, that it does not.
+        auto answers = std::vector<bool> {};
+        debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+            answers.push_back(guest.answersPauseRequest());
+            return std::nullopt;
+        };
         CHECK(debugged.call(instance, "main", 1) == 3U);
-        CHECK(debugged.stops == Stops { "Breakpoint a1:0" });
+        CHECK(debugged.stops == Stops { "Breakpoint a1:0", "Breakpoint a1:1" });
+        CHECK(answers == std::vector { true, false });
+    }
+    SECTION("passed on by a stop that is not shown")
+    {
+        std::ignore = debugged.breakAt(module, 1, 0);
+        debugged.resumes = { Resume { ResumeKind::Proceed } };
+        debugged.debugger().requestPause();
+        auto answers = std::vector<bool> {};
+        debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+            answers.push_back(guest.answersPauseRequest());
+            return std::nullopt;
+        };
+        CHECK(debugged.call(instance, "main", 1) == 3U);
+        CHECK(debugged.stops == Stops { "Breakpoint a1:0", "Pause a1:0" });
+        CHECK(answers == std::vector { true, true });
     }
     SECTION("asked for while the guest is paused")
     {
