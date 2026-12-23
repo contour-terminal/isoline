@@ -91,6 +91,10 @@ class Types
     /// How many entries of each type are looked at in any case.
     static constexpr auto FreeEntries = uint32_t { 1024 };
 
+    /// How many structures one look-up of a member goes through: all of their lists can be kept, so that the
+    /// same look-up reads them once.
+    static constexpr auto MostStructures = std::size_t { 128 };
+
     /// The most members, and the most enumerators, of one type.
     static constexpr auto MostMembers = uint32_t { 65'536 };
 
@@ -124,7 +128,17 @@ class Types
     /// The entries of a Structure's children, in their order. Those of the types asked for last are kept.
     /// @param type The structure.
     /// @return Them; cut short where the page has taken too many entries.
-    [[nodiscard]] std::shared_ptr<MemberList const> membersOf(Type const& type) const;
+    [[nodiscard]] std::shared_ptr<MemberList const> membersOf(Type const& type) const
+    {
+        return membersOf(type, _walks->left);
+    }
+
+    /// membersOf() for a caller that is not a page, such as the look-up of a member by its name.
+    /// @param type The structure.
+    /// @param share How many entries the caller may look at, beside the first FreeEntries of each type, which
+    ///              become fewer; MostEntries to begin with.
+    /// @return Them; cut short where the share is spent.
+    [[nodiscard]] std::shared_ptr<MemberList const> membersOf(Type const& type, uint32_t& share) const;
 
     /// The enumerators of an Enumeration, in their order. Those of the types asked for last are kept.
     /// @param type The enumeration.
@@ -149,9 +163,9 @@ class Types
     /// What walks over the entries of types found, shared by the copies of this object.
     struct Walks
     {
-        uint32_t left = MostEntries;                       ///< What the page may still take.
-        RecentlyUsed<MemberList> members;                  ///< By the place of the type.
-        RecentlyUsed<std::vector<Enumerator>> enumerators; ///< By the place of the type.
+        uint32_t left = MostEntries;                          ///< What the page may still take.
+        RecentlyUsed<MemberList, 2 * MostStructures> members; ///< By the place of the type.
+        RecentlyUsed<std::vector<Enumerator>> enumerators;    ///< By the place of the type.
     };
 
     /// What the lists of either kind may take that are kept, in bytes.

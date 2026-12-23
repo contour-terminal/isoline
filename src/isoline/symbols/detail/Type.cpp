@@ -393,17 +393,18 @@ std::string Types::nameOf(Type const& type) const
                                : _names->arrayName(*type.actual, type.dimension);
 }
 
-std::shared_ptr<MemberList const> Types::membersOf(Type const& type) const
+std::shared_ptr<MemberList const> Types::membersOf(Type const& type, uint32_t& share) const
 {
     if (!type.actual.has_value())
         return std::make_shared<MemberList const>();
     auto const key = static_cast<uint32_t>(type.actual->offset());
     if (auto known = _walks->members.find(key))
         return known;
-    auto walk = Walk { _walks->left };
+    auto const isWholeShare = share == MostEntries;
+    auto walk = Walk { share };
     auto result = std::make_shared<MemberList>(readMembers(*type.actual, walk));
-    // What this page had no room for, another may have.
-    if (!walk.isSpent())
+    // What this share had no room for, another may have, unless it was a whole one.
+    if (!walk.isSpent() || isWholeShare)
         _walks->members.keep(
             key, result, sizeof(MemberList) + (result->places.capacity() * sizeof(uint32_t)), KeptLists);
     return result;

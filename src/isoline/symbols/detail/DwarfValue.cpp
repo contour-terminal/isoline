@@ -81,9 +81,18 @@ namespace
         if (auto const number = constant.asUnsigned())
         {
             auto const bits = Wide { .low = *number };
+            auto const isNumber = type.kind != TypeKind::Float && type.kind != TypeKind::Boolean;
             auto const isWritten = bits.lowest(type.bits) == bits;
             if (type.signedness == Signedness::Unsigned || type.kind == TypeKind::Float)
-                return isWritten ? std::optional { bits } : std::nullopt;
+            {
+                if (isWritten)
+                    return bits;
+                // clang repeats the highest bit of a constant of an optimised variable up to 64 bits. That of
+                // a `bool` or a floating-point number would be no value of the type.
+                auto const isRepeated = isNumber && type.bits < 64 && size == 0
+                                        && bits.extended(type.bits, Signedness::Signed).low == bits.low;
+                return isRepeated ? std::optional { bits.lowest(type.bits) } : std::nullopt;
+            }
             // Of a signed type these are the bits of the number, though clang writes them as one without a
             // sign: in as many bits as the type has, or in 64. Where the type has more than were written, the
             // highest one written may be a sign or not.
@@ -508,17 +517,17 @@ std::string DwarfValue::plainTypeName()
 
 std::shared_ptr<DwarfValue> DwarfValue::memberOf(Subject const& structure,
                                                  std::string_view name,
-                                                 std::unordered_set<uint64_t>& seen) const
+                                                 std::unordered_set<uint64_t>& seen,
+                                                 uint32_t& share) const
 {
     // One met again was searched before; a structure cannot hold itself, whatever its description says.
     if (structure.type.kind != TypeKind::Structure || !seen.insert(structure.type.actual->offset()).second)
         return nullptr;
-    // Structures nested so deeply are none that a compiler wrote.
-    constexpr auto MostStructures = std::size_t { 512 };
-    if (seen.size() > MostStructures)
+    // So many are none that a compiler wrote.
+    if (seen.size() > Types::MostStructures)
         return nullptr;
     auto const& unit = structure.type.actual->unit();
-    auto const list = _context->types.membersOf(structure.type);
+    auto const list = _context->types.membersOf(structure.type, share);
     auto const& places = list->places;
     for (auto const place: places)
         if (auto const entry = unit.entryAt(place);
@@ -530,7 +539,7 @@ std::shared_ptr<DwarfValue> DwarfValue::memberOf(Subject const& structure,
         if (!entry.has_value() || (entry->tag() != Tag::Inheritance && !nameOf(*entry).empty()))
             continue;
         auto const child = childAt(structure, place);
-        if (auto found = memberOf({ .type = child->_type, .place = child->_place }, name, seen))
+        if (auto found = memberOf({ .type = child->_type, .place = child->_place }, name, seen, share))
             return found;
     }
     return nullptr;
@@ -541,8 +550,11 @@ TypedValuePtr DwarfValue::member(std::string_view name)
     auto const found = subject();
     if (!found.has_value() || name.empty())
         return nullptr;
+    // Its own share: formatters ask outside of any page, and a member that is there is not to be missed for
+    // what other values have read.
+    auto share = Types::MostEntries;
     auto seen = std::unordered_set<uint64_t> {};
-    return memberOf(*found, name, seen);
+    return memberOf(*found, name, seen, share);
 }
 
 std::vector<TypedValuePtr> DwarfValue::bases()
@@ -551,7 +563,9 @@ std::vector<TypedValuePtr> DwarfValue::bases()
     auto const found = subject();
     if (!found.has_value() || found->type.kind != TypeKind::Structure)
         return result;
-    for (auto const place: members(found->type).places)
+    auto share = Types::MostEntries;
+    auto const list = _context->types.membersOf(found->type, share);
+    for (auto const place: list->places)
         if (auto const entry = found->type.actual->unit().entryAt(place);
             entry.has_value() && entry->tag() == Tag::Inheritance)
             result.push_back(childAt(*found, place));

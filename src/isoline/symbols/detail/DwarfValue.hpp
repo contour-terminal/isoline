@@ -140,9 +140,11 @@ class DwarfValue final: public ITypedValue
 
     /// Looks a member up in one structure, and in what it holds unnamed.
     /// @param seen The structures looked at so far, by their places: none is looked at twice.
+    /// @param share The entries that the look-up may still read, as for Types::membersOf().
     [[nodiscard]] std::shared_ptr<DwarfValue> memberOf(Subject const& structure,
                                                        std::string_view name,
-                                                       std::unordered_set<uint64_t>& seen) const;
+                                                       std::unordered_set<uint64_t>& seen,
+                                                       uint32_t& share) const;
 
     std::shared_ptr<ValueContext const> _context;
     std::string _name;

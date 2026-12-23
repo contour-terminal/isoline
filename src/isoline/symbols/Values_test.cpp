@@ -830,6 +830,9 @@ TEST_CASE("Value.constants", "[symbols]")
     auto const integer = made.integer();
     auto const natural = made.base("unsigned int", Encoding::Unsigned, 4);
     auto const wideInteger = made.base("long long", Encoding::Signed, 8);
+    auto const wideNatural = made.base("unsigned long long", Encoding::Unsigned, 8);
+    auto const byte = made.base("unsigned char", Encoding::UnsignedChar, 1);
+    auto const truth = made.base("bool", Encoding::Boolean, 1);
     auto const wide = made.base("__int128", Encoding::Signed, 16);
     auto const real = made.base("double", Encoding::Float, 8);
     auto const quad = made.base("long double", Encoding::Float, 16);
@@ -860,6 +863,14 @@ TEST_CASE("Value.constants", "[symbols]")
         { integer, Form::Udata, Bytes {}.uleb(~uint64_t { 0 } << 32U), "not available" },
         { letter, Form::Udata, Bytes {}.uleb(0xfb), "-5 '\\xfb'" },
         { natural, Form::Udata, Bytes {}.uleb(uint64_t { 1 } << 63U), "not available" },
+        // Those of unsigned types may have their highest bit repeated up to 64 bits.
+        { natural, Form::Udata, Bytes {}.uleb(~uint64_t { 0 }), "4294967295" },
+        { natural, Form::Udata, Bytes {}.uleb(~uint64_t { 0 } << 31U), "2147483648" },
+        { natural, Form::Udata, Bytes {}.uleb(~uint64_t { 0 } << 32U), "not available" },
+        { natural, Form::Udata, Bytes {}.uleb(0x1'ffff'ffff), "not available" },
+        { byte, Form::Udata, Bytes {}.uleb(~uint64_t { 0 }), "255 '\\xff'" },
+        { wideNatural, Form::Udata, Bytes {}.uleb(~uint64_t { 0 }), "18446744073709551615" },
+        { truth, Form::Udata, Bytes {}.uleb(~uint64_t { 0 }), "not available" },
         // -1, or 2^64 - 1: 16 bytes have both.
         { wide, Form::Udata, Bytes {}.uleb(~uint64_t { 0 }), "not available" },
         { wide, Form::Udata, Bytes {}.uleb(7), "7" },
@@ -1039,4 +1050,63 @@ TEST_CASE("Value.pagesRenewTheirShare", "[symbols]")
     auto const page = stopped.at(pair, 0x40)->children(0, 1);
     REQUIRE(page.values.size() == 1);
     CHECK(page.values.front().childCount() == 3000U);
+}
+
+TEST_CASE("Value.membersAreFoundWhateverThePageSpent", "[symbols]")
+{
+    // Formatters look members up outside of any page: what others have spent is not theirs to bear.
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const base = made.begin(Tag::StructureType, { named("Base"), number(At::ByteSize, 4) });
+    made.member("inBase", integer, 0);
+    made.end();
+    auto const large = [&](std::string_view last) {
+        auto const entry = made.begin(Tag::StructureType, { named("Large"), number(At::ByteSize, 4) });
+        for ([[maybe_unused]] auto const index: std::views::iota(0U, 3000U))
+            made.member("m", integer, 0);
+        made.member(last, integer, 0);
+        made.add(Tag::Inheritance, { ofType(base), number(At::DataMemberLocation, 0) });
+        made.end();
+        return entry;
+    };
+    auto const first = large("last");
+    auto const second = large("last");
+    auto const third = large("last");
+    auto stopped = Stopped { made };
+    stopped.guest.put(0x40, 7, 4);
+    auto const& types = stopped.context->types;
+    types.beginPage(0);
+    CHECK(stopped.at(first, 0x40)->member("last") != nullptr);
+    CHECK(stopped.at(second, 0x40)->member("inBase") != nullptr);
+    CHECK(stopped.at(third, 0x40)->bases().size() == 1);
+    CHECK(stopped.at(first, 0x40)->member("missing") == nullptr);
+    // And what a look-up reads is kept for the next.
+    auto const before = stopped.info.counters()[dwarf::SectionId::Info];
+    CHECK(types.membersOf(stopped.type(first))->places.size() == 3002);
+    CHECK(stopped.info.counters()[dwarf::SectionId::Info] - before < 100);
+}
+
+TEST_CASE("Value.endlessStructuresAreWalkedOnce", "[symbols]")
+{
+    // One with more entries than a whole share is cut once and for all, and not read again at each step.
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const large = made.begin(Tag::StructureType, { named("Large"), number(At::ByteSize, 4) });
+    made.member("m", integer, 0);
+    auto& section = made.builder().section(dwarf::SectionId::Info);
+    auto const block = made.add(Tag::LexicalBlock, {});
+    auto const code = std::to_integer<uint8_t>(section.view()[block]);
+    REQUIRE(section.size() == block + 1);
+    for ([[maybe_unused]] auto const index: std::views::iota(0U, detail::Types::MostEntries + 2000))
+        section.u8(code);
+    made.member("behind", integer, 0);
+    made.end();
+    auto stopped = Stopped { made };
+    auto const value = stopped.at(large, 0x40);
+    CHECK(value->member("m") != nullptr);
+    CHECK(value->member("behind") == nullptr);
+    auto const before = stopped.info.counters()[dwarf::SectionId::Info];
+    CHECK(value->member("m") != nullptr);
+    CHECK(stopped.info.counters()[dwarf::SectionId::Info] - before < 1000);
+    CHECK(shown(Value { value }) == "{ m = 0, ... = not available }");
 }
