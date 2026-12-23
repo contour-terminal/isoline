@@ -50,6 +50,7 @@ target_sources(isoline_symbols
         LineIndex.cpp
         LinePlaces.cpp
         PathCover.cpp
+        PausedGuestTarget.cpp
         SourceFiles.cpp
         SymbolSource.cpp
     PUBLIC FILE_SET HEADERS
@@ -62,6 +63,7 @@ target_sources(isoline_symbols
             LineIndex.hpp
             LinePlaces.hpp
             PathCover.hpp
+            PausedGuestTarget.hpp
             SourceFiles.hpp
             SymbolSource.hpp
             Target.hpp)
@@ -76,7 +78,7 @@ if(ISOLINE_TESTING)
     add_executable(isoline_symbols_test ${isolineSymbolsTestSources}
                    "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp"
                    testing/TestModule.cpp)
-    target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols core::platform Catch2::Catch2WithMain
+    target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols isoline::text core::platform Catch2::Catch2WithMain
                           core::testing_dialogs)
     # Where tests/debug-guests/ is.
     target_compile_definitions(isoline_symbols_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
