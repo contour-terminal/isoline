@@ -61,7 +61,6 @@ using isoline::debug::BorrowedException;
 using isoline::debug::DebugError;
 using isoline::debug::DebuggerOptions;
 using isoline::debug::DebugValue;
-using isoline::debug::FrameInfo;
 using isoline::debug::PausedGuest;
 using isoline::debug::Resume;
 using isoline::debug::ResumeKind;
@@ -203,10 +202,14 @@ template <typename T>
     return std::get<I32>(*field).bits;
 }
 
-/// The frames of @p guest, to compare later.
-[[nodiscard]] std::vector<FrameInfo> framesOf(PausedGuest const& guest)
+/// Where @p guest stands, as text. PausedGuest::frames() keeps the first list it makes, so a test that means
+/// the engine's own positions after a call asks only after it.
+[[nodiscard]] std::string framesOf(DebuggedGuest const& debugged, PausedGuest const& guest)
 {
-    return guest.frames() | std::ranges::to<std::vector>();
+    auto text = std::string {};
+    for (auto const& frame: guest.frames())
+        text += (text.empty() ? "" : " ") + debugged.textOf(guest, frame);
+    return text;
 }
 
 /// Defines the import "host" @p name of @p debugged, of type (i32) -> (i32), as @p function, which gives back
@@ -509,14 +512,13 @@ TEST_CASE("DebugCalls.returnsATrapAndTheGuestGoesOn")
                     (func (export "main") (type $unary) (i32.const 40) nop (i32.add (local.get 0)))))",
                 2,
                 1,
-                [](PausedGuest& guest) {
-                    auto const frames = framesOf(guest);
+                [&](PausedGuest& guest) {
                     CHECK(trapOf(evaluate(guest, 1, 0)) == TrapCode::IntegerDivideByZero);
                     auto const failed = evaluate(guest, 2, 0);
                     REQUIRE_FALSE(failed.has_value());
                     CHECK(std::get<runtime::HostFailure>(failed.error().detail).code == 17);
                     CHECK(evaluate(guest, 1, 1) == 1U);
-                    CHECK(framesOf(guest) == frames);
+                    CHECK(framesOf(debugged, guest) == "a2:1");
                     CHECK(guest.locals(0).value() == std::vector<DebugValue> { Value { I32 { 2 } } });
                     CHECK(guest.operands(0).value() == std::vector<DebugValue> { Value { I32 { 40 } } });
                 });
@@ -672,6 +674,28 @@ TEST_CASE("DebugCalls.chargesItsOwnBudget")
     CHECK(debugged.store().used(Limit::Steps) == undisturbed);
 }
 
+TEST_CASE("DebugCalls.theBudgetCoversWhatAHostFunctionCalls")
+{
+    // The host function calls function 1, which never ends.
+    auto debugged = DebuggedGuest { eachDispatch() };
+    debugged.defineHost({ 1 });
+    auto const outcome =
+        runMain(debugged,
+                R"((module (type $unary (func (param i32) (result i32)))
+                    (import "host" "call" (func (type $unary)))
+                    (func (type $unary) (loop (br 0)) (unreachable))
+                    (func (type $unary) (call 0 (local.get 0)))
+                    (func (export "main") (type $unary) nop (local.get 0))))",
+                3,
+                1,
+                [](PausedGuest& guest) {
+                    auto const before = guest.store().used(Limit::Steps);
+                    CHECK(trapOf(evaluate(guest, 2, 0, { .steps = 100 })) == TrapCode::StepLimitExceeded);
+                    CHECK(guest.store().used(Limit::Steps) == before);
+                });
+    CHECK(outcome == 3U);
+}
+
 TEST_CASE("DebugCalls.sharesTheDepthLimit")
 {
     // Function 0 is as many frames deep as its argument says, and one more.
@@ -754,45 +778,54 @@ TEST_CASE("DebugCalls.aCallThatCollectsKeepsTheGuestsObjects")
 {
     // At the nop, and before throw_ref, whose exception is an operand then.
     auto const options = GENERATE(DebuggerOptions {}, DebuggerOptions { .throws = StopOnThrow::Yes });
-    auto debugged = DebuggedGuest { eachDispatch(), options, StoreLimits { .maxGcHeapBytes = 4096 } };
-    auto const& store = runtimeOf(debugged.store());
-    auto adds = uint32_t { 0 };
-    auto const outcome = runMain(
-        debugged, KeepingGuest, 1, options.throws == StopOnThrow::Yes ? 3 : 1, [&](PausedGuest& guest) {
-            auto const frames = framesOf(guest);
-            auto const locals = guest.locals(0).value();
-            auto const kept = plain(locals.at(1));
-            auto const collections = store.completedCollections();
-            CHECK(evaluate(guest, 0, 1000) == 0U);
-            CHECK(store.completedCollections() > collections);
-
-            // Positions and handles are good; an exception is read again.
-            CHECK(framesOf(guest) == frames);
-            if (guest.reason() == StopReason::Throw)
-            {
-                auto const thrown = guest.thrownPayload().value();
-                CHECK(boxed(guest, plain(thrown.at(0))) == 100);
-                return;
-            }
-            CHECK(boxed(guest, plain(guest.operands(0).value().at(0))) == 1000);
-            CHECK(boxed(guest, kept) == 1);
-            CHECK(plain(guest.locals(0).value().at(1)) != Value {});
-            CHECK(errorOf(guest.exception(std::get<BorrowedException>(locals.at(2)))) == DebugError::Expired);
-            auto const again = std::get<BorrowedException>(guest.locals(0).value().at(2));
-            CHECK(boxed(guest, plain(guest.exception(again).value().payload.at(0))) == 100);
-
-            // An object goes into a call as its handle, and what the call changes is the guest's.
-            CHECK(evaluate(guest, 1, { kept, Value { I32 { 9 } } }) == Value { I32 { 10 } });
-            CHECK(boxed(guest, kept) == 10);
-            ++adds;
-            auto released = Value {};
-            {
-                auto const scope = RootScope { guest.store() };
-                released = plain(guest.locals(0).value().at(1));
-            }
-            CHECK(mismatchOf(evaluate(guest, 1, { released, Value { I32 { 9 } } })).kind
-                  == MismatchKind::ForeignReference);
+    auto const dispatch = eachDispatch();
+    auto const stops = std::size_t { options.throws == StopOnThrow::Yes ? 3U : 1U };
+    auto undisturbed = std::vector<std::string> {};
+    {
+        auto alone = DebuggedGuest { dispatch, options };
+        auto const outcome = runMain(alone, KeepingGuest, 1, stops, [&](PausedGuest& guest) {
+            undisturbed.push_back(framesOf(alone, guest));
         });
+        CHECK(outcome == 1101U);
+    }
+    auto debugged = DebuggedGuest { dispatch, options, StoreLimits { .maxGcHeapBytes = 4096 } };
+    auto const& store = runtimeOf(debugged.store());
+    auto stop = std::size_t { 0 };
+    auto adds = uint32_t { 0 };
+    auto const outcome = runMain(debugged, KeepingGuest, 1, stops, [&](PausedGuest& guest) {
+        auto const locals = guest.locals(0).value();
+        auto const kept = plain(locals.at(1));
+        auto const collections = store.completedCollections();
+        CHECK(evaluate(guest, 0, 1000) == 0U);
+        CHECK(store.completedCollections() > collections);
+
+        // Positions and handles are good; an exception is read again.
+        CHECK(framesOf(debugged, guest) == undisturbed.at(stop++));
+        if (guest.reason() == StopReason::Throw)
+        {
+            auto const thrown = guest.thrownPayload().value();
+            CHECK(boxed(guest, plain(thrown.at(0))) == 100);
+            return;
+        }
+        CHECK(boxed(guest, plain(guest.operands(0).value().at(0))) == 1000);
+        CHECK(boxed(guest, kept) == 1);
+        CHECK(plain(guest.locals(0).value().at(1)) != Value {});
+        CHECK(errorOf(guest.exception(std::get<BorrowedException>(locals.at(2)))) == DebugError::Expired);
+        auto const again = std::get<BorrowedException>(guest.locals(0).value().at(2));
+        CHECK(boxed(guest, plain(guest.exception(again).value().payload.at(0))) == 100);
+
+        // An object goes into a call as its handle, and what the call changes is the guest's.
+        CHECK(evaluate(guest, 1, { kept, Value { I32 { 9 } } }) == Value { I32 { 10 } });
+        CHECK(boxed(guest, kept) == 10);
+        ++adds;
+        auto released = Value {};
+        {
+            auto const scope = RootScope { guest.store() };
+            released = plain(guest.locals(0).value().at(1));
+        }
+        CHECK(mismatchOf(evaluate(guest, 1, { released, Value { I32 { 9 } } })).kind
+              == MismatchKind::ForeignReference);
+    });
     CHECK(adds == 1);
     CHECK(outcome == 1110U);
 }
@@ -896,20 +929,25 @@ TEST_CASE("DebugCalls.callsAtATrap")
         (func $main (export "main") (type $unary) )" }
                      + std::string { row.main } + "))";
     auto const dispatch = eachDispatch();
-    auto const run = [&](std::function<void(PausedGuest&)> const& handle) {
+    auto const run = [&](std::function<void(DebuggedGuest&, PausedGuest&)> const& handle) {
         auto debugged = DebuggedGuest { dispatch, { .traps = StopOnTrap::Yes }, row.limits };
         defineHost(debugged, "trap", [](auto&) -> std::expected<void, runtime::Abrupt> {
             return std::unexpected { runtime::Abrupt { Trap { TrapCode::HostTrap } } };
         });
-        CHECK(trapOf(runMain(debugged, wat, 3, 1, handle)) == row.trap);
+        auto const at = [&](PausedGuest& guest) {
+            handle(debugged, guest);
+        };
+        CHECK(trapOf(runMain(debugged, wat, 3, 1, at)) == row.trap);
         auto const steps = debugged.store().used(Limit::Steps);
         // The store is as good as ever.
-        CHECK(trapOf(runMain(debugged, wat, 3, 1, handle)) == row.trap);
+        CHECK(trapOf(runMain(debugged, wat, 3, 1, at)) == row.trap);
         return steps;
     };
-    auto const steps = run([&](PausedGuest& guest) {
+    auto undisturbed = std::string {};
+    auto const expected =
+        run([&](DebuggedGuest& debugged, PausedGuest& guest) { undisturbed = framesOf(debugged, guest); });
+    auto const steps = run([&](DebuggedGuest& debugged, PausedGuest& guest) {
         CHECK(guest.trap()->code == row.trap);
-        auto const frames = framesOf(guest);
         for (auto const argument: { 4U, 5U })
         {
             auto const evaluated = evaluate(guest, 1, argument, { .steps = 50 });
@@ -917,10 +955,83 @@ TEST_CASE("DebugCalls.callsAtATrap")
             if (!row.evaluated)
                 CHECK(evaluated == argument);
         }
-        CHECK(framesOf(guest) == frames);
+        CHECK(framesOf(debugged, guest) == undisturbed);
         CHECK(guest.trap()->code == row.trap);
     });
-    CHECK(steps == run([](PausedGuest&) {}));
+    CHECK(steps == expected);
+}
+
+TEST_CASE("DebugCalls.aCallThatCollectsAtATrapKeepsTheLocals")
+{
+    auto debugged = DebuggedGuest { eachDispatch(),
+                                    { .traps = StopOnTrap::Yes },
+                                    StoreLimits { .maxGcHeapBytes = 4096 } };
+    auto const& store = runtimeOf(debugged.store());
+    auto const outcome =
+        runMain(debugged,
+                R"((module (type $box (struct (field i32))) (type $unary (func (param i32) (result i32)))
+                    (func $churn (type $unary)
+                        (loop $again
+                            (drop (struct.new $box (local.get 0)))
+                            (br_if $again (local.tee 0 (i32.sub (local.get 0) (i32.const 1)))))
+                        (local.get 0))
+                    (func $traps (type $unary) (local $kept (ref null $box))
+                        (drop (struct.new $box (i32.const 0)))
+                        (local.set $kept (struct.new $box (i32.add (local.get 0) (i32.const 1))))
+                        (i32.div_u (local.get 0) (i32.const 0)))
+                    (func (export "main") (type $unary) (local $kept (ref null $box))
+                        (local.set $kept (struct.new $box (local.get 0)))
+                        (struct.new $box (i32.const 9))
+                        (drop (call $traps (local.get 0)))
+                        (struct.get $box 0))))",
+                5,
+                1,
+                [&](PausedGuest& guest) {
+                    auto const collections = store.completedCollections();
+                    CHECK(evaluate(guest, 0, 1000) == 0U);
+                    CHECK(store.completedCollections() > collections);
+                    CHECK(framesOf(debugged, guest) == "a1:10 a2:6");
+                    CHECK(boxed(guest, plain(guest.locals(0).value().at(1))) == 6);
+                    CHECK(boxed(guest, plain(guest.locals(1).value().at(1))) == 5);
+                    CHECK(boxed(guest, plain(guest.operands(1).value().at(0))) == 9);
+                });
+    CHECK(trapOf(outcome) == TrapCode::IntegerDivideByZero);
+}
+
+TEST_CASE("DebugCalls.aTrapPassedOnIsReportedOnceThoughTheClientEvaluates")
+{
+    // The host function calls $traps, then $cleansUp, which stops at a breakpoint, and passes the trap on.
+    // Function 1 traps for 0; the client evaluates it, and through a host function too, at each stop.
+    auto debugged = DebuggedGuest { eachDispatch(), { .traps = StopOnTrap::Yes } };
+    debugged.imports.define(
+        "host",
+        "call",
+        binary::FuncType { .params = { binary::I32 }, .results = { binary::I32 } },
+        runtime::makeHostFunction(
+            [](runtime::HostContext& context,
+               std::span<runtime::Value const> args,
+               std::span<runtime::Value> results) noexcept -> std::expected<void, runtime::Abrupt> {
+                // The client calls it too, with no calling instance.
+                auto const& functions = context.store().moduleInstance(0).functions;
+                auto trapped = context.invoke(functions.at(1), args, results);
+                CHECK(context.invoke(functions.at(2), args, results).has_value());
+                return trapped;
+            }));
+    auto const module = debugged.load("a", R"((module (type $unary (func (param i32) (result i32)))
+        (import "host" "call" (func $host (type $unary)))
+        (func $traps (type $unary) (i32.div_u (i32.const 6) (local.get 0)))
+        (func $cleansUp (type $unary) nop (local.get 0))
+        (func (export "main") (type $unary) (call $host (local.get 0)))))");
+    auto const instance = debugged.instantiate(module);
+    breakAtNops(debugged, module);
+    debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        CHECK(trapOf(evaluate(guest, 1, 0)) == TrapCode::IntegerDivideByZero);
+        CHECK(trapOf(evaluate(guest, 0, 0)) == TrapCode::IntegerDivideByZero);
+        CHECK(evaluate(guest, 0, 2) == 2U);
+        return std::nullopt;
+    };
+    CHECK(trapOf(debugged.call(instance, "main", 0)) == TrapCode::IntegerDivideByZero);
+    CHECK(debugged.stops == std::vector<std::string> { "Trap a0:2 host a2:1", "Breakpoint a1:0 host a2:1" });
 }
 
 TEST_CASE("DebugCalls.manyCallsLeaveNothing")
