@@ -1156,6 +1156,53 @@ TEST_CASE("PausedGuest.readsObjectsAndRefusesWhatIsNone")
     CHECK(outcome == 1);
 }
 
+TEST_CASE("PausedGuest.readsObjectsOfEveryStorageType")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const outcome = lookAt(
+        debugged,
+        R"((module (type $all (struct (field i64 f32 f64 v128 funcref anyref externref (ref null $all) i8)))
+            (type $wide (array i64)) (type $vectors (array v128)) (type $functions (array funcref))
+            (func $self (export "main") (param i32) (result i32)
+                (local (ref null $all) (ref null $wide) (ref null $vectors) (ref null $functions))
+                (local.set 1 (struct.new $all (i64.const -2) (f32.const nan:0x200001) (f64.const -0.5)
+                    (v128.const i64x2 3 4) (ref.func $self) (ref.i31 (i32.const 9))
+                    (extern.convert_any (ref.i31 (i32.const 10))) (ref.null $all) (i32.const -1)))
+                (local.set 2 (array.new $wide (i64.const -3) (i32.const 2)))
+                (local.set 3 (array.new $vectors (v128.const i64x2 5 6) (i32.const 2)))
+                (local.set 4 (array.new $functions (ref.func $self) (i32.const 2)))
+                nop (local.get 0))
+            (elem declare func $self)))",
+        1,
+        1,
+        [](PausedGuest& guest) {
+            auto const locals = guest.locals(0).value();
+            auto const field = [&](uint32_t index) {
+                return guest.structField(refOf(locals.at(1)), index).value();
+            };
+            CHECK(field(0) == i64(static_cast<uint64_t>(-2)));
+            CHECK(field(1) == DebugValue { Value { F32 { 0x7FA0'0001 } } });
+            CHECK(field(2) == DebugValue { Value { F64 { 0xBFE0'0000'0000'0000 } } });
+            CHECK(field(3) == DebugValue { Value { V128 { .lanes = { 3, 4 } } } });
+            auto const self = guest.function(guest.frames()[0].instance, 0).value();
+            CHECK(guest.store().function(refOf(field(4))).value().address() == self.address());
+            CHECK(refOf(field(5)).kind == RefKind::I31);
+            CHECK(refOf(field(5)).address == 9);
+            CHECK(refOf(field(6)).heap.kind == AbstractHeapType::Extern);
+            CHECK(refOf(field(6)).address == 10);
+            CHECK(field(7) == null(AbstractHeapType::Any));
+            CHECK(field(8) == i32(0xFF));
+
+            auto const element = [&](std::size_t array) {
+                return guest.arrayElement(refOf(locals.at(array)), 1).value();
+            };
+            CHECK(element(2) == i64(static_cast<uint64_t>(-3)));
+            CHECK(element(3) == DebugValue { Value { V128 { .lanes = { 5, 6 } } } });
+            CHECK(refOf(element(4)) == refOf(field(4)));
+        });
+    CHECK(outcome == 1);
+}
+
 TEST_CASE("PausedGuest.anotherStoresExceptionIsRefused")
 {
     // At the same stop of the same guest: only the store tells the two apart.

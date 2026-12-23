@@ -1576,6 +1576,32 @@ TEST_CASE("Debugger.proceedGoesOnAsIfNotStopped")
         debugged.debugger().requestPause();
         CHECK(run({ proceed, proceed }) == Stops { "Breakpoint a1:0", "Pause a1:0" });
     }
+    SECTION("with a pause asked for during a step")
+    {
+        std::ignore = debugged.breakAt(module, 1, 1);
+        auto const inside = debugged.breakAt(module, 0, 2);
+        debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+            if (guest.breakpoint() == inside)
+            {
+                CHECK(debugged.debugger().clearBreakpoint(inside).has_value());
+                debugged.debugger().requestPause();
+            }
+            return std::nullopt;
+        };
+        CHECK(run({ Resume { ResumeKind::StepOver }, proceed, proceed })
+              == Stops { "Breakpoint a1:1", "Breakpoint a0:2 a1:1", "Pause a0:2 a1:1", "Step a1:2" });
+    }
+    SECTION("with a second breakpoint there, which the handler clears")
+    {
+        auto const first = debugged.breakAt(module, 1, 0);
+        auto const second = debugged.breakAt(module, 1, 0);
+        debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+            CHECK(guest.breakpoint() == first);
+            CHECK(debugged.debugger().clearBreakpoint(second).has_value());
+            return std::nullopt;
+        };
+        CHECK(run({ proceed, proceed }) == Stops { "Breakpoint a1:0" });
+    }
     SECTION("with a second breakpoint there")
     {
         auto const first = debugged.breakAt(module, 1, 0);
