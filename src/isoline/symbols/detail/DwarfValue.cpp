@@ -633,8 +633,21 @@ TypedValuePtr DwarfValue::objectAt(std::string_view typeName, uint64_t address)
     auto const holder = type.actual.has_value() ? type.actual : _type.written;
     if (!holder.has_value())
         return nullptr;
-    auto const entry = _context->types.names().typeNamed(holder->unit(), typeName);
+    auto const entry = _context->types.names().typeNamed(holder->unit(), typeName, holder);
     return entry.has_value() ? make("*", _context->types.of(entry), Place::at(address)) : nullptr;
+}
+
+std::vector<std::string> DwarfValue::instancesOf(std::string_view templateName)
+{
+    auto const type = subjectType();
+    return type.actual.has_value() ? _context->types.names().instancesOf(type.actual->unit(), templateName)
+                                   : std::vector<std::string> {};
+}
+
+std::optional<uint64_t> DwarfValue::typeKey()
+{
+    auto const type = subjectType();
+    return type.actual.has_value() ? std::optional { type.actual->offset() } : std::nullopt;
 }
 
 std::optional<uint64_t> DwarfValue::address()

@@ -50,6 +50,10 @@ class UnitIndex
     /// @return Their places, rising.
     [[nodiscard]] std::span<uint32_t const> types() const noexcept { return _types; }
 
+    /// The types that have a name and are just declared.
+    /// @return Their places, rising.
+    [[nodiscard]] std::span<uint32_t const> declaredTypes() const noexcept { return _declaredTypes; }
+
     /// The inline namespaces with what they are in, such as `std::__2`, the longest first.
     /// @return Their names.
     [[nodiscard]] std::span<std::string const> inlineNamespaces() const noexcept { return _inlineNamespaces; }
@@ -92,6 +96,7 @@ class UnitIndex
     std::vector<Code> _code;        ///< By rising Code::begin.
     std::vector<uint32_t> _statics;
     std::vector<uint32_t> _types;
+    std::vector<uint32_t> _declaredTypes;
     std::vector<std::string> _inlineNamespaces;
 };
 
