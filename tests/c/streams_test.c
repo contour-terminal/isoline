@@ -119,7 +119,8 @@ static isoline_error_t* ISOLINE_CALL c_test_produce(void* context,
     if (error != NULL)
         return error;
     host->written += taken;
-    *outProgress = host->written == C_TEST_MIB ? ISOLINE_STREAM_DROPPED : ISOLINE_STREAM_COMPLETED;
+    *outProgress = (isoline_stream_progress_t) (host->written == C_TEST_MIB ? ISOLINE_STREAM_DROPPED
+                                                                            : ISOLINE_STREAM_COMPLETED);
     return NULL;
 }
 
@@ -197,7 +198,8 @@ static isoline_error_t* ISOLINE_CALL c_test_produce_future(void* context,
     (void) waker;
     *outBytes = c_test_future_value;
     *outLength = sizeof c_test_future_value;
-    *outProgress = finish == ISOLINE_STREAM_FINISH ? ISOLINE_STREAM_CANCELLED : ISOLINE_STREAM_COMPLETED;
+    *outProgress = (isoline_stream_progress_t) (finish == ISOLINE_STREAM_FINISH ? ISOLINE_STREAM_CANCELLED
+                                                                                : ISOLINE_STREAM_COMPLETED);
     return NULL;
 }
 

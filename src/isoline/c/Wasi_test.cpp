@@ -144,7 +144,9 @@ auto callbackOptions(Stdio& stdio) -> isoline_wasi_options_t*
     auto* options = static_cast<isoline_wasi_options_t*>(nullptr);
     REQUIRE(isoline_wasi_options_new(&options) == nullptr);
     for (auto const stream: { ISOLINE_STDIO_INPUT, ISOLINE_STDIO_OUTPUT, ISOLINE_STDIO_ERROR })
-        REQUIRE(isoline_wasi_options_set_stdio_mode(options, stream, ISOLINE_STDIO_CALLBACK) == nullptr);
+        REQUIRE(isoline_wasi_options_set_stdio_mode(
+                    options, static_cast<isoline_stdio_stream_t>(stream), ISOLINE_STDIO_CALLBACK)
+                == nullptr);
     REQUIRE(isoline_wasi_options_set_stdio_callbacks(options, readInput, writeOutput, &stdio, finalizeStdio)
             == nullptr);
     return options;
@@ -425,7 +427,8 @@ TEST_CASE("wasi.everyLimitRowSettable", "[c-api][wasi]")
                   == ISOLINE_ERROR_INVALID_ARGUMENT);
     }
     CHECK(codeOf(isoline_wasi_options_set_limit(options, 0, 1)) == ISOLINE_ERROR_UNKNOWN_OPTION);
-    CHECK(codeOf(isoline_wasi_options_set_limit(options, isoline::c::detail::CWasiLimitRows.size() + 1, 1))
+    CHECK(codeOf(isoline_wasi_options_set_limit(
+              options, static_cast<isoline_wasi_limit_t>(isoline::c::detail::CWasiLimitRows.size() + 1), 1))
           == ISOLINE_ERROR_UNKNOWN_OPTION);
     isoline_wasi_options_delete(options);
 }
@@ -471,8 +474,11 @@ struct Executor
             auto* work = queue.front();
             queue.erase(queue.begin());
             lock.unlock();
-            isoline_blocking_work_run(work);
+            // Counted before it runs: the work's completion may let the store finish, and the test check,
+            // before this thread gets past isoline_blocking_work_run(); work left queued is still never
+            // counted.
             ++runs;
+            isoline_blocking_work_run(work);
             lock.lock();
         }
     } };

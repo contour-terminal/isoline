@@ -287,7 +287,8 @@ auto ISOLINE_CALL produce(void* context,
     if (auto* error = isoline_stream_destination_write(destination, chunk.data(), chunk.size(), &taken))
         return error;
     producer.written += taken;
-    *outProgress = producer.written == producer.length ? ISOLINE_STREAM_DROPPED : ISOLINE_STREAM_COMPLETED;
+    *outProgress = static_cast<isoline_stream_progress_t>(
+        producer.written == producer.length ? ISOLINE_STREAM_DROPPED : ISOLINE_STREAM_COMPLETED);
     return nullptr;
 }
 

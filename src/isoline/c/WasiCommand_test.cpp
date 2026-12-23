@@ -104,7 +104,9 @@ struct CommandRig
         auto* options = static_cast<isoline_wasi_options_t*>(nullptr);
         REQUIRE(isoline_wasi_options_new(&options) == nullptr);
         for (auto const stream: { ISOLINE_STDIO_OUTPUT, ISOLINE_STDIO_ERROR })
-            REQUIRE(isoline_wasi_options_set_stdio_mode(options, stream, ISOLINE_STDIO_CALLBACK) == nullptr);
+            REQUIRE(isoline_wasi_options_set_stdio_mode(
+                        options, static_cast<isoline_stdio_stream_t>(stream), ISOLINE_STDIO_CALLBACK)
+                    == nullptr);
         REQUIRE(isoline_wasi_options_set_stdio_callbacks(options, nullptr, writeOutput, &output, nullptr)
                 == nullptr);
         REQUIRE(isoline_wasi_host_new(options, &host) == nullptr);
