@@ -157,6 +157,7 @@ TEST_CASE("LiveWalks.intoEveryCall")
                 CHECK_FALSE(each.function.starts_with("_Z"));
             }
             CHECK(functionsOf(seen) == functionsEntered(guest));
+            REQUIRE_FALSE(seen.empty());
             // It ends in run(), where it began.
             CHECK(seen.front().depth == 1);
             CHECK(seen.back().depth == 1);
