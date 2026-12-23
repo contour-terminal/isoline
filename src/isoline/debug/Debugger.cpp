@@ -108,12 +108,13 @@ class Debugger::Hook final: public runtime::IDebugHook
     void serve(api::Store& store) noexcept { _store = &store; }
 
     /// Frees the debugger, whose store's instances are gone. A pause nobody answered goes with them: it was
-    /// asked of their guest, not of the next store's.
+    /// asked of their guest, not of the next store's. A store that never had a module, one that could not be
+    /// made among them, leaves it.
     void detach() noexcept
     {
-        _store = nullptr;
+        if (std::exchange(_store, nullptr) != nullptr)
+            _attention.fetch_and(~PauseRequested, std::memory_order_relaxed);
         _table.forgetInstances();
-        _attention.fetch_and(~PauseRequested, std::memory_order_relaxed);
         _attachment.store(Attachment::Free, std::memory_order_release);
     }
 

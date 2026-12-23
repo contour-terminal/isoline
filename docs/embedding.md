@@ -2293,11 +2293,11 @@ next stop.
 before its next instruction, with `StopReason::Pause`. It does not interrupt a host function or an atomic wait the
 guest is in; the stop comes after it. With no guest running, the next call stops at once.
 
-**Breakpoints from another thread.** The debugger locks nothing. Another thread than the store's may set and clear
-breakpoints at two times only: while there is no store or it is idle, and while its thread waits in `onStop()`. Idle
-means that no call into the store runs, that nothing is being instantiated, and that the store is neither being made
-nor destroyed. It is not enough that no guest code runs: `Store::instantiate()` and the end of the store write the
-same tables, and a breakpoint set meanwhile is a data race.
+**Breakpoints from another thread.** The debugger locks nothing, so one thread at a time uses it. Another thread than
+the store's may set and clear breakpoints at two times only: while there is no store or it is idle, and while its
+thread waits in `onStop()`. Idle means that no call into the store runs, that nothing is being instantiated, and that
+the store is neither being made nor destroyed. It is not enough that no guest code runs: `Store::instantiate()` and
+the end of the store write the same tables, and a breakpoint set meanwhile is a data race.
 
 A debug adapter gets this right by its order. Breakpoints usually arrive before the program starts. Load the module,
 set them all, and only then let the guest's thread instantiate it: that catches the start function too. A breakpoint
