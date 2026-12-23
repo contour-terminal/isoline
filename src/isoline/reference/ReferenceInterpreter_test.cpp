@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -31,6 +32,7 @@
 #include <isoline/numerics/testing/RelaxedWitnesses.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
@@ -43,6 +45,8 @@
 #include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/runtime/testing/SmallStackThread.hpp>
 #include <isoline/runtime/testing/TableElements.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -81,6 +85,7 @@ using isoline::runtime::HostFailureKind;
 using isoline::runtime::hostFloatControlLayout;
 using isoline::runtime::I32;
 using isoline::runtime::I64;
+using isoline::runtime::IDebuggedInvocation;
 using isoline::runtime::IPollObserver;
 using isoline::runtime::Limit;
 using isoline::runtime::makeHostFunction;
@@ -821,6 +826,261 @@ TEST_CASE("ReferenceInterpreter.tellsAnObserverOnlyOfAtomicWrites")
     CHECK(entries[0].destination.bytes == 4);
     CHECK(entries[1].destination.offset == 8);
     CHECK(entries[1].destination.bytes == 4);
+}
+
+namespace
+{
+
+/// Hands every instruction an interpreter tells it of to a function.
+class InstructionWatch final: public isoline::reference::IInstructionObserver
+{
+  public:
+    using Watch = std::function<void(IDebuggedInvocation&, uint32_t)>;
+
+    /// @param watch What is told, of the invocation and of the depth.
+    explicit InstructionWatch(Watch watch): _watch { std::move(watch) } {}
+
+    void before(IDebuggedInvocation& invocation, uint32_t depth) override { _watch(invocation, depth); }
+
+  private:
+    Watch _watch;
+};
+
+/// The locals of frame @p frame.
+[[nodiscard]] std::vector<Value> localsOf(IDebuggedInvocation const& invocation, uint32_t frame = 0)
+{
+    auto values = std::vector<Value> { i32(0xBAD) };
+    invocation.readLocals(frame, values);
+    return values;
+}
+
+/// The operands of frame @p frame.
+[[nodiscard]] std::vector<Value> operandsOf(IDebuggedInvocation const& invocation, uint32_t frame = 0)
+{
+    auto values = std::vector<Value> { i32(0xBAD) };
+    REQUIRE(invocation.hasOperands(frame));
+    invocation.readOperands(frame, values);
+    return values;
+}
+
+/// Where each frame of @p invocation stands, the newest first: its instruction alone.
+[[nodiscard]] std::vector<uint32_t> instructionsOf(IDebuggedInvocation const& invocation)
+{
+    auto instructions = std::vector<uint32_t> {};
+    for (auto const frame: std::views::iota(0U, invocation.frameCount()))
+        instructions.push_back(invocation.position(frame).instruction);
+    return instructions;
+}
+
+/// A module of text, run by a reference interpreter that is observed. Its one import, where it has one, is
+/// the function "h" "f" of type () -> ().
+class WatchedGuest
+{
+  public:
+    /// @param wat The module.
+    /// @param watch What is told of every instruction, its start function's included.
+    /// @param host What the import does; empty for a module without one.
+    WatchedGuest(std::string_view wat,
+                 InstructionWatch::Watch watch,
+                 std::function<void(WatchedGuest&)> host = {}):
+        _watch { std::move(watch) }
+    {
+        auto const bytes = isoline::text::compileText(wat, isoline::text::TextLimits {});
+        REQUIRE(bytes.has_value());
+        auto validated = isoline::validate::ValidatedModule::load(
+            *bytes, FeatureSet::all(), isoline::binary::DecodeLimits {});
+        REQUIRE(validated.has_value());
+        auto imports = std::vector<ExternValue> {};
+        if (host)
+            imports.push_back(ExternValue {
+                .kind = ExternKind::Func,
+                .address = addHost(_store,
+                                   signature({}, {}),
+                                   [this, call = std::move(host)](
+                                       HostContext&, std::span<Value const>, std::span<Value>) noexcept
+                                       -> std::expected<void, Abrupt> {
+                                       call(*this);
+                                       return {};
+                                   }) });
+        auto const instance =
+            isoline::runtime::instantiate(_store, _interpreter, std::move(*validated), imports);
+        REQUIRE(instance.has_value());
+        _instance = *instance;
+    }
+
+    /// Calls the function @p index of the module.
+    /// @return Its results, or how it ended abruptly.
+    std::expected<std::vector<Value>, Abrupt> call(uint32_t index, std::vector<Value> const& args = {})
+    {
+        auto const address = _store.moduleInstance(_instance).functions.at(index);
+        auto results = std::vector<Value>(_store.functionType(address).results.size());
+        return isoline::runtime::invokeChecked(_store, _interpreter, address, args, results)
+            .outcome.transform([&] { return results; });
+    }
+
+    /// The instance's address.
+    [[nodiscard]] uint32_t address() const noexcept { return _instance; }
+
+    /// Its store.
+    [[nodiscard]] Store const& store() const noexcept { return _store; }
+
+  private:
+    HeapMemoryAllocator _allocator;
+    Store _store { StoreLimits {}, isoline::runtime::StoreServices { .allocator = _allocator } };
+    InstructionWatch _watch;
+    ReferenceInterpreter _interpreter { _watch };
+    uint32_t _instance = 0;
+};
+
+} // namespace
+
+TEST_CASE("ReferenceInterpreter.tellsAnObserverOfEveryInstruction")
+{
+    // The instruction, the locals and the operands before each: an else and an end where execution comes to
+    // one, neither where a branch or a condition passes over it.
+    struct State
+    {
+        uint32_t instruction;
+        std::vector<Value> locals;
+        std::vector<Value> operands;
+
+        bool operator==(State const&) const = default;
+    };
+    auto states = std::vector<State> {};
+    auto guest = WatchedGuest {
+        R"((module (func (param $n i32) (result i32) (local $s i64)
+            (i32.const 9)
+            (block                                                ;; 1
+              (if (local.get $n)                                  ;; 2, 3
+                (then (local.set $s (i64.const 5)))               ;; 4, 5
+                (else (br 1)))                                    ;; 6, 7
+              (nop))                                              ;; 8 is if's end, 9, 10 block's
+        )))", // 11 the function's
+        [&](IDebuggedInvocation& invocation, uint32_t depth) {
+            CHECK(depth == 1);
+            REQUIRE(invocation.frameCount() == 1);
+            states.push_back(State { .instruction = invocation.position(0).instruction,
+                                     .locals = localsOf(invocation),
+                                     .operands = operandsOf(invocation) });
+        }
+    };
+    auto const nine = i32(9);
+    auto const none = Value { I64 { 0 } };
+    auto const five = Value { I64 { 5 } };
+
+    CHECK(guest.call(0, { i32(1) }) == std::vector<Value> { nine });
+    auto const one = i32(1);
+    CHECK(states
+          == std::vector<State> { { 0, { one, none }, {} },
+                                  { 1, { one, none }, { nine } },
+                                  { 2, { one, none }, { nine } },
+                                  { 3, { one, none }, { nine, one } },
+                                  { 4, { one, none }, { nine } },
+                                  { 5, { one, none }, { nine, five } },
+                                  { 6, { one, five }, { nine } },
+                                  { 8, { one, five }, { nine } },
+                                  { 9, { one, five }, { nine } },
+                                  { 10, { one, five }, { nine } },
+                                  { 11, { one, five }, { nine } } });
+
+    states.clear();
+    CHECK(guest.call(0, { i32(0) }) == std::vector<Value> { nine });
+    auto const zero = i32(0);
+    CHECK(states
+          == std::vector<State> { { 0, { zero, none }, {} },
+                                  { 1, { zero, none }, { nine } },
+                                  { 2, { zero, none }, { nine } },
+                                  { 3, { zero, none }, { nine, zero } },
+                                  { 7, { zero, none }, { nine } },
+                                  { 11, { zero, none }, { nine } } });
+}
+
+TEST_CASE("ReferenceInterpreter.anObserverReadsEveryFrame")
+{
+    // The callee's frame above its caller's, whose operands are what lies below the call's arguments.
+    auto stops = 0;
+    auto guest = WatchedGuest { R"((module
+            (func $callee (param i32 i32) (result i32) (nop) (local.get 1))
+            (func (param i32) (result i32)
+                (i32.add (i32.const 1) (call $callee (i32.const 2) (i32.const 3))))))",
+                                [&](IDebuggedInvocation& invocation, uint32_t depth) {
+                                    CHECK(depth == invocation.frameCount());
+                                    if (invocation.frameCount() != 2)
+                                        return;
+                                    ++stops;
+                                    CHECK(invocation.position(0).codeIndex == 0);
+                                    CHECK(localsOf(invocation) == std::vector<Value> { i32(2), i32(3) });
+                                    CHECK(invocation.position(1).codeIndex == 1);
+                                    CHECK(invocation.position(1).instruction == 3); // The call.
+                                    CHECK(localsOf(invocation, 1) == std::vector<Value> { i32(8) });
+                                    CHECK(operandsOf(invocation, 1) == std::vector<Value> { i32(1) });
+                                } };
+    CHECK(guest.call(1, { i32(8) }) == std::vector<Value> { i32(4) });
+    CHECK(stops == 3);
+}
+
+TEST_CASE("ReferenceInterpreter.anObserverReadsTheInvocationBelow")
+{
+    // The host function calls the guest again, and the invocation that waits for it stands at its call. After
+    // a tail call of the host function, it has no frame left.
+    auto outer = static_cast<IDebuggedInvocation const*>(nullptr);
+    auto nested = 0;
+    auto frames = std::vector<uint32_t> {};
+    auto guest = WatchedGuest { R"((module (import "h" "f" (func $host))
+            (func (nop))
+            (func (param i32) (i32.const 5) (call $host) (drop))
+            (func (return_call $host))))",
+                                [&](IDebuggedInvocation& invocation, uint32_t depth) {
+                                    if (outer == nullptr)
+                                        outer = &invocation;
+                                    if (outer == &invocation)
+                                        return;
+                                    ++nested;
+                                    frames.push_back(outer->frameCount());
+                                    CHECK(depth == outer->frameCount() + 1);
+                                    if (outer->frameCount() == 0)
+                                        return;
+                                    CHECK(instructionsOf(*outer) == std::vector<uint32_t> { 1 });
+                                    CHECK(localsOf(*outer) == std::vector<Value> { i32(6) });
+                                    CHECK(operandsOf(*outer) == std::vector<Value> { i32(5) });
+                                },
+                                [](WatchedGuest& self) { CHECK(self.call(1).has_value()); } };
+    CHECK(guest.call(2, { i32(6) }).has_value());
+    CHECK(nested == 2);
+    outer = nullptr;
+    CHECK(guest.call(3).has_value());
+    CHECK(frames == std::vector<uint32_t> { 1, 1, 0, 0 });
+}
+
+TEST_CASE("ReferenceInterpreter.anObserverChangesALocal")
+{
+    auto guest =
+        WatchedGuest { "(module (func (param i32 i32) (result i32 i32) (local.get 1) (local.get 1)))",
+                       [](IDebuggedInvocation& invocation, uint32_t /*depth*/) {
+                           if (invocation.position(0).instruction == 1)
+                               invocation.writeLocal(0, 1, i32(70));
+                       } };
+    // What was pushed from it before stays as it was.
+    CHECK(guest.call(0, { i32(1), i32(2) }) == std::vector<Value> { i32(2), i32(70) });
+}
+
+TEST_CASE("ReferenceInterpreter.anObserverSeesWhatIsThrown")
+{
+    auto tags = std::vector<uint32_t> {};
+    auto guest = WatchedGuest { R"((module (tag $a) (tag $b (param i32))
+            (func (local exnref)
+                (block $h (result i32 exnref) (try_table (catch_ref $b $h) (throw $b (i32.const 1))) (unreachable))
+                (throw_ref))
+            (func (throw_ref (ref.null exn)))))",
+                                [&](IDebuggedInvocation& invocation, uint32_t /*depth*/) {
+                                    if (auto const tag = invocation.thrownTag())
+                                        tags.push_back(*tag);
+                                } };
+    CHECK_FALSE(guest.call(0).has_value());
+    auto const expected = guest.store().moduleInstance(guest.address()).tags.at(1);
+    CHECK(tags == std::vector<uint32_t> { expected, expected });
+    CHECK_FALSE(guest.call(1).has_value());
+    CHECK(tags.size() == 2); // A null throws nothing.
 }
 
 TEST_CASE("ReferenceInterpreter.byteGranularMemory")
