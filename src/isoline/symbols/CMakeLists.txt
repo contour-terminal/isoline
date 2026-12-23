@@ -30,6 +30,8 @@ target_sources(isoline_symbols
         detail/DwarfValue.hpp
         detail/Entries.cpp
         detail/Entries.hpp
+        detail/Formatter.cpp
+        detail/Formatter.hpp
         detail/FunctionIndex.cpp
         detail/FunctionIndex.hpp
         detail/FunctionSearch.cpp
@@ -44,6 +46,8 @@ target_sources(isoline_symbols
         detail/LineIndex.hpp
         detail/LinePlaces.cpp
         detail/LinePlaces.hpp
+        detail/Links.cpp
+        detail/Links.hpp
         detail/Names.cpp
         detail/Names.hpp
         detail/PathCover.cpp
