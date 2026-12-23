@@ -183,14 +183,16 @@ std::expected<void, DebugError> PausedGuest::setGlobal(uint32_t instance, uint32
 {
     return addressOf(settledStore(), instance, &ModuleInstance::globals, index)
         .and_then([&](uint32_t address) -> std::expected<void, DebugError> {
+            auto const& type = settledStore().global(address).type;
             if (isException(value))
-                return std::unexpected { DebugError::ForeignReference };
+                return std::unexpected { type.mutability == binary::Mutability::Const
+                                             ? DebugError::Immutable
+                                             : refusalOf(value, type.type) };
             auto const handle = _store->entity({}, { .kind = ExternKind::Global, .address = address });
             return _store->setGlobal(std::get<api::Global>(handle), value)
                 .transform_error([&](api::GlobalAccessError error) {
-                    return error == api::GlobalAccessError::Immutable
-                               ? DebugError::Immutable
-                               : refusalOf(value, settledStore().global(address).type.type);
+                    return error == api::GlobalAccessError::Immutable ? DebugError::Immutable
+                                                                      : refusalOf(value, type.type);
                 });
         });
 }
@@ -221,14 +223,15 @@ std::expected<void, DebugError> PausedGuest::setTableElement(uint32_t instance,
 {
     return addressOf(settledStore(), instance, &ModuleInstance::tables, index)
         .and_then([&](uint32_t address) -> std::expected<void, DebugError> {
+            auto const& table = settledStore().table(address);
             if (isException(value))
-                return std::unexpected { DebugError::ForeignReference };
+                return std::unexpected { at >= table.size() ? DebugError::OutOfBounds
+                                                            : refusalOf(value, table.type.element) };
             auto const handle = _store->entity({}, { .kind = ExternKind::Table, .address = address });
             return _store->tableSet(std::get<api::Table>(handle), at, value)
                 .transform_error([&](api::TableAccessError error) {
-                    return error == api::TableAccessError::OutOfBounds
-                               ? DebugError::OutOfBounds
-                               : refusalOf(value, settledStore().table(address).type.element);
+                    return error == api::TableAccessError::OutOfBounds ? DebugError::OutOfBounds
+                                                                       : refusalOf(value, table.type.element);
                 });
         });
 }
@@ -418,8 +421,6 @@ std::expected<runtime::Value, DebugError> PausedGuest::storable(api::Value value
                                                                 binary::ValueType const& type)
 {
     auto const& store = settledStore();
-    if (isException(value))
-        return std::unexpected { DebugError::ForeignReference };
     if (auto* const reference = std::get_if<runtime::Ref>(&value))
     {
         auto const resolved = store.hostRoots().resolve(*reference);
@@ -432,6 +433,8 @@ std::expected<runtime::Value, DebugError> PausedGuest::storable(api::Value value
         return std::unexpected { checked.error().kind == runtime::MismatchKind::ForeignReference
                                      ? DebugError::ForeignReference
                                      : DebugError::TypeMismatch };
+    if (isException(value))
+        return std::unexpected { DebugError::ForeignReference };
     // A null as its hierarchy's bottom, as every engine stores it.
     return runtime::normalizedNull(value, runtime::StoreKinds { &store });
 }
