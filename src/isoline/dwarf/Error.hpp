@@ -64,6 +64,14 @@ static_assert(ErrorTable.size() == static_cast<std::size_t>(std::to_underlying(L
                          == ErrorTable.end(),
               "ErrorTable must hold one row per ErrorCode, at the index of its enumerator");
 
+/// What to tell a person about @p code.
+/// @param code The error.
+/// @return Its row's message, without a place.
+[[nodiscard]] constexpr std::string_view messageOf(ErrorCode code) noexcept
+{
+    return ErrorTable[static_cast<std::size_t>(code)].message;
+}
+
 /// A failure to read debug information: what went wrong, and where.
 struct Error
 {

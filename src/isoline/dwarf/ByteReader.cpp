@@ -6,12 +6,12 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
-#include <ranges>
 #include <span>
 #include <string_view>
 
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Sections.hpp>
+#include <isoline/dwarf/detail/Words.hpp>
 
 namespace isoline::dwarf
 {
@@ -35,15 +35,6 @@ namespace
     constexpr auto FirstReservedLength = uint32_t { 0xffff'fff0 };
     /// The value that a length of 8 bytes follows.
     constexpr auto LongLengthMark = uint32_t { 0xffff'ffff };
-
-    /// The little-endian number in @p bytes, at most 8.
-    [[nodiscard]] uint64_t wordOf(std::span<std::byte const> bytes) noexcept
-    {
-        auto value = uint64_t { 0 };
-        for (auto const byte: bytes | std::views::reverse)
-            value = (value << BitsPerByte) | std::to_integer<uint64_t>(byte);
-        return value;
-    }
 
 } // namespace
 
@@ -84,7 +75,7 @@ Expected<Word> ByteReader::readFixed()
 {
     if (remaining() < sizeof(Word))
         return failure(ErrorCode::Truncated, _position);
-    return static_cast<Word>(wordOf(consume(sizeof(Word))));
+    return static_cast<Word>(detail::wordOf(consume(sizeof(Word))));
 }
 
 Expected<uint8_t> ByteReader::readU8()
@@ -113,7 +104,7 @@ Expected<uint64_t> ByteReader::readWord(uint8_t size)
         return failure(ErrorCode::BadForm, _position);
     if (remaining() < size)
         return failure(ErrorCode::Truncated, _position);
-    return wordOf(consume(size));
+    return detail::wordOf(consume(size));
 }
 
 Expected<uint64_t> ByteReader::readUleb()

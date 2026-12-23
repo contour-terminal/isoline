@@ -218,13 +218,14 @@ Expected<std::span<std::byte const>> Attribute::asBytes() const
     return count.and_then([&values](uint64_t bytes) { return values.readBytes(bytes); });
 }
 
-Expected<bool> Attribute::asFlag() const
+FlagState Attribute::asFlag() const noexcept
 {
     switch (detail::rowOf(_form)->kind)
     {
-        case ValueKind::Flag: return number().transform([](uint64_t value) { return value != 0; });
-        case ValueKind::FlagPresent: return true;
-        default: return otherKind();
+        // Its byte is there: read() stepped over it.
+        case ValueKind::Flag: return number().value_or(0) != 0 ? FlagState::Set : FlagState::Clear;
+        case ValueKind::FlagPresent: return FlagState::Set;
+        default: return FlagState::NoFlag;
     }
 }
 

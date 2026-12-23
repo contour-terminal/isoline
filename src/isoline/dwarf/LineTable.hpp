@@ -218,6 +218,10 @@ class LineTable
     ///         Limits::pathLength.
     [[nodiscard]] Expected<std::string> pathOf(LineFile const& file) const;
 
+    /// How much memory this table keeps on the heap: its list of files.
+    /// @return The bytes.
+    [[nodiscard]] uint64_t keptBytes() const noexcept { return _files.capacity() * sizeof(LineFile); }
+
     /// The rows.
     /// @return A cursor before the first one.
     [[nodiscard]] LineCursor rows() const noexcept { return LineCursor { _encoding, _program }; }

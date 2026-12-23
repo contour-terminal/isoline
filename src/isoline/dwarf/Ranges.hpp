@@ -14,8 +14,8 @@
 namespace isoline::dwarf
 {
 
-/// Addresses of code, never empty when the reader gives them: counted from the start of the code section's
-/// contents, in 64 bits whatever the address size.
+/// Addresses of code, never empty when the reader gives them, in 64 bits whatever the address size. They are
+/// the program's own: in a WebAssembly module they count from the start of the code section's contents.
 struct AddressRange
 {
     uint64_t begin = 0; ///< The first address.

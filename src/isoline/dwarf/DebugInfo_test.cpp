@@ -97,7 +97,8 @@ template <typename T>
     add('r', attribute.asReference());
     add('e', attribute.asExpression());
     add('b', attribute.asBytes());
-    add('f', attribute.asFlag());
+    if (attribute.asFlag() != FlagState::NoFlag)
+        kinds.push_back('f');
     add('o', attribute.asOffset());
     return kinds;
 }
@@ -541,6 +542,47 @@ TEST_CASE("DwarfEntries.childrenAndSiblings", "[dwarf]")
     CHECK(nameOf(info.entryAt((*empty)->offset())->nextSibling()) == "inner");
 }
 
+TEST_CASE("DwarfEntries.nextTakesTheEndOfTheAttributes", "[dwarf]")
+{
+    auto builder = SectionBuilder {};
+    declareCommon(builder);
+    builder.unit();
+    builder.entry(CompileRow, Bytes {}.string("a.c"));
+    auto const number = builder.entry(TypeRow, Bytes {}.string("int").u8(4));
+    auto const character = builder.entry(TypeRow, Bytes {}.string("char").u8(1));
+    builder.endChildren();
+    auto const info = open(builder);
+    auto const root = info.units()[0].root();
+    REQUIRE(root.has_value());
+    auto const offsetOf = [](Expected<std::optional<Entry>> const& entry) {
+        return entry.has_value() && entry->has_value() ? (*entry)->offset() : 0;
+    };
+    auto const entry = root->next();
+    REQUIRE(offsetOf(entry) == number);
+
+    // From any place: before the first attribute, behind one, and behind all.
+    auto cursor = (*entry)->attributes();
+    CHECK(offsetOf((*entry)->next(cursor)) == character);
+    CHECK(cursor.next().has_value());
+    CHECK(offsetOf((*entry)->next(cursor)) == character);
+    CHECK(cursor.next().has_value());
+    // Then it reads no more than the number of the next entry.
+    auto const counted = info.counters();
+    CHECK(offsetOf((*entry)->next(cursor)) == character);
+    CHECK(info.counters()[SectionId::Info] == counted[SectionId::Info] + 1);
+    CHECK(info.counters()[SectionId::Abbrev] <= counted[SectionId::Abbrev] + 2);
+    // That of another entry is not used.
+    CHECK(offsetOf((*entry)->next(root->attributes())) == character);
+    CHECK(offsetOf(root->next(cursor)) == number);
+
+    // What cannot be read is the same failure either way.
+    auto damaged = withValue(Form::Data4, Bytes {}.u16(0));
+    auto const other = open(damaged);
+    auto const cut = other.units()[0].root();
+    REQUIRE(cut.has_value());
+    CHECK(codeOf(cut->next(cut->attributes())) == ErrorCode::Truncated);
+}
+
 TEST_CASE("DwarfEntries.aRootHasNoSibling", "[dwarf]")
 {
     // The unit ends with its only entry: no zero follows that would end a list.
@@ -963,7 +1005,7 @@ TEST_CASE("DwarfAttributes.everyFormHasItsKind", "[dwarf]")
         Form form;
         Bytes value;
         std::string_view kinds;                              // As kindsOf() writes them.
-        std::optional<ErrorCode> other = ErrorCode::BadForm; // What asFlag() says, where it has no value.
+        std::optional<ErrorCode> other = ErrorCode::BadForm; // What asExpression() says, where it has none.
     };
     auto const block = Bytes {}.raw({ 7, 8 });
     auto const rows = std::to_array<Row>({
@@ -1055,9 +1097,9 @@ TEST_CASE("DwarfAttributes.everyFormHasItsKind", "[dwarf]")
             CHECK(attribute.form() == row.form);
             CHECK(&attribute.unit() == info.units().data());
             CHECK(kindsOf(attribute) == row.kinds);
-            // An expression and a block each have one accessor alone, flags have none that others share.
-            if (!attribute.asFlag().has_value())
-                CHECK(codeOf(attribute.asFlag()) == row.other);
+            // No row but Exprloc's has an expression.
+            if (row.form != Form::Exprloc)
+                CHECK(codeOf(attribute.asExpression()) == row.other);
             // What stands behind it is found.
             CHECK(rootAttribute(info, At::ByteSize).asUnsigned() == 42U);
             CHECK(info.units()[0].root()->firstChild()->value().offset() == child);
@@ -1309,13 +1351,15 @@ TEST_CASE("DwarfAttributes.numbers", "[dwarf]")
 TEST_CASE("DwarfAttributes.flags", "[dwarf]")
 {
     // Every number but 0 sets a flag.
-    for (auto const& [byte, isSet]:
-         { std::pair { 0, false }, std::pair { 1, true }, std::pair { 2, true }, std::pair { 0xff, true } })
+    for (auto const& [byte, state]: { std::pair { 0, FlagState::Clear },
+                                      std::pair { 1, FlagState::Set },
+                                      std::pair { 2, FlagState::Set },
+                                      std::pair { 0xff, FlagState::Set } })
     {
         CAPTURE(byte);
         auto builder = withValue(Form::Flag, Bytes {}.u8(static_cast<uint8_t>(byte)));
         auto const info = open(builder);
-        CHECK(rootAttribute(info, At::Name).asFlag() == isSet);
+        CHECK(rootAttribute(info, At::Name).asFlag() == state);
     }
 }
 

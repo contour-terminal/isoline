@@ -188,8 +188,8 @@ Expected<DebugInfo> DebugInfo::of(Sections const& sections, Limits const& limits
         // For a unit with a problem any table does: none of its entries is read.
         auto const table =
             std::ranges::lower_bound(tables, header.abbreviations, {}, &detail::AbbreviationTable::begin);
-        context->units.emplace_back(
-            *context, header, static_cast<uint32_t>(std::ranges::distance(tables.begin(), table)));
+        context->units.push_back(
+            Unit { *context, header, static_cast<uint32_t>(std::ranges::distance(tables.begin(), table)) });
     }
     return DebugInfo { std::move(context) };
 }

@@ -13,6 +13,7 @@
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Error.hpp>
+#include <isoline/dwarf/LineTable.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/dwarf/testing/DebugGuest.hpp>
@@ -78,7 +79,7 @@ struct UnitRecord
     if (attribute.asUnsigned().has_value() || attribute.asString().has_value()
         || attribute.asAddress().has_value() || attribute.asReference().has_value()
         || attribute.asExpression().has_value() || attribute.asBytes().has_value()
-        || attribute.asFlag().has_value() || attribute.asOffset().has_value())
+        || attribute.asFlag() != FlagState::NoFlag || attribute.asOffset().has_value())
         return std::nullopt;
     auto const number = attribute.asSigned();
     return number.has_value() ? std::nullopt : std::optional { number.error() };
@@ -106,7 +107,7 @@ struct UnitRecord
             if (auto const problem = problemOf(**attribute); problem.has_value())
                 FAIL("entry " << entry->offset() << ": " << describe(*problem));
         }
-        auto const next = entry->next();
+        auto const next = entry->next(attributes);
         if (!next.has_value())
             FAIL("behind entry " << entry->offset() << ": " << describe(next.error()));
         entry = *next;
@@ -131,6 +132,27 @@ TEST_CASE("DwarfGuests.everyEntryIsReadAndCounted", "[dwarf]")
                               .addressSize = unit.addressSize(),
                               .entries = walk(unit) });
         CHECK(units == recordedUnits(name));
+    }
+}
+
+TEST_CASE("DwarfGuests.aLineTableSaysWhatItKeeps", "[dwarf]")
+{
+    for (auto const& name: testing::guestNames())
+    {
+        INFO(name);
+        auto const module = testing::readGuestFile(name + ".wasm");
+        auto const info = DebugInfo::of(testing::sectionsOf(module));
+        REQUIRE(info.has_value());
+        for (auto const& unit: info->units())
+        {
+            auto const table = LineTable::of(unit);
+            REQUIRE(table.has_value());
+            auto const files = table->files().size() * sizeof(LineFile);
+            CHECK(files > 0);
+            CHECK(table->keptBytes() >= files);
+            // The list may have grown by doubling.
+            CHECK(table->keptBytes() <= 2 * files);
+        }
     }
 }
 

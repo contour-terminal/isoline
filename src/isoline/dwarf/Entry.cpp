@@ -40,6 +40,7 @@ AttributeCursor Entry::attributes() const noexcept
 {
     return AttributeCursor {
         *_unit,
+        _offset,
         _unit->readerWithin(SectionId::Abbrev, _specifications, _unit->abbreviationsEnd()),
         _unit->readerWithin(SectionId::Info, _values, _unit->endOffset()),
     };
@@ -76,6 +77,18 @@ Expected<std::optional<Attribute>> Entry::attribute(At name) const
     }
 }
 
+Expected<uint32_t> AttributeCursor::finish()
+{
+    while (true)
+    {
+        auto const attribute = next();
+        if (!attribute.has_value())
+            return std::unexpected { attribute.error() };
+        if (!attribute->has_value())
+            return static_cast<uint32_t>(offset());
+    }
+}
+
 Expected<uint32_t> Entry::end() const
 {
     if (_sizes == detail::ValueSizes::Fixed)
@@ -84,15 +97,7 @@ Expected<uint32_t> Entry::end() const
         auto const size = uint64_t { _fixedBytes } + (uint64_t { _addresses } * _unit->addressSize());
         return values.skip(size).transform([&values] { return static_cast<uint32_t>(values.offset()); });
     }
-    auto cursor = attributes();
-    while (true)
-    {
-        auto const attribute = cursor.next();
-        if (!attribute.has_value())
-            return std::unexpected { attribute.error() };
-        if (!attribute->has_value())
-            return static_cast<uint32_t>(cursor.offset());
-    }
+    return attributes().finish();
 }
 
 Expected<std::optional<Entry>> Entry::firstChild() const
@@ -142,10 +147,19 @@ Expected<std::optional<Entry>> Entry::nextSibling() const
 
 Expected<std::optional<Entry>> Entry::next() const
 {
-    auto const behind = end();
-    if (!behind.has_value())
-        return std::unexpected { behind.error() };
-    auto position = *behind;
+    return end().and_then([this](uint32_t behind) { return nextFrom(behind); });
+}
+
+Expected<std::optional<Entry>> Entry::next(AttributeCursor const& attributes) const
+{
+    if (attributes._entry != _offset)
+        return next();
+    auto rest = attributes;
+    return rest.finish().and_then([this](uint32_t behind) { return nextFrom(behind); });
+}
+
+Expected<std::optional<Entry>> Entry::nextFrom(uint32_t position) const
+{
     auto depth = _depth + (_hasChildren == HasChildren::Yes ? 1U : 0U);
     while (depth > 1)
     {

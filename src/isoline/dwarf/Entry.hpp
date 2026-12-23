@@ -89,6 +89,12 @@ class Entry
     /// @return The entry, nothing at the end, or why it cannot be read; TooDeep beyond Limits::entryDepth.
     [[nodiscard]] Expected<std::optional<Entry>> next() const;
 
+    /// next() for a caller that reads the attributes too, which spares reading past them a second time.
+    /// @param attributes A cursor of this entry's attributes(), wherever it stands: best at its end. One of
+    ///                   another entry is not used.
+    /// @return As next().
+    [[nodiscard]] Expected<std::optional<Entry>> next(AttributeCursor const& attributes) const;
+
   private:
     friend class Unit;
 
@@ -100,6 +106,9 @@ class Entry
 
     /// The place behind the entry's attributes, where its first child or next sibling begins.
     [[nodiscard]] Expected<uint32_t> end() const;
+
+    /// next(), from the place behind the entry's attributes.
+    [[nodiscard]] Expected<std::optional<Entry>> nextFrom(uint32_t position) const;
 
     Unit const* _unit;
     uint32_t _offset;         ///< Where the entry begins, in .debug_info.
@@ -130,12 +139,20 @@ class AttributeCursor
   private:
     friend class Entry;
 
-    AttributeCursor(Unit const& unit, ByteReader specifications, ByteReader values) noexcept:
-        _unit { &unit }, _specifications { specifications }, _values { values }
+    AttributeCursor(Unit const& unit,
+                    uint32_t entry,
+                    ByteReader const& specifications,
+                    ByteReader const& values) noexcept:
+        _unit { &unit }, _entry { entry }, _specifications { specifications }, _values { values }
     {
     }
 
+    /// Reads what is left.
+    /// @return The place behind the last value.
+    [[nodiscard]] Expected<uint32_t> finish();
+
     Unit const* _unit;
+    uint32_t _entry;            ///< Where the entry begins, in .debug_info.
     ByteReader _specifications; ///< The names and forms, in .debug_abbrev.
     ByteReader _values;         ///< The values, in .debug_info up to the end of the unit.
 };

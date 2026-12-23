@@ -47,15 +47,6 @@ class Unit
     /// How many offset tables a unit may have its part of: strings, addresses, range lists, location lists.
     static constexpr auto IndexTableCount = std::size_t { 4 };
 
-    /// A unit as DebugInfo::of() makes it.
-    /// @param context What all units share; it must outlive the unit.
-    /// @param header What the unit's header says.
-    /// @param abbreviationTable Which table of the context holds its abbreviations.
-    Unit(detail::Context& context, detail::UnitHeader const& header, uint32_t abbreviationTable) noexcept:
-        _context { &context }, _header { header }, _abbreviationTable { abbreviationTable }
-    {
-    }
-
     Unit(Unit const&) = delete;
     Unit& operator=(Unit const&) = delete;
     Unit(Unit&&) noexcept = default;
@@ -145,7 +136,17 @@ class Unit
 
   private:
     friend class Attribute;
+    friend class DebugInfo;
     friend class Entry;
+
+    /// A unit as DebugInfo::of() makes it.
+    /// @param context What all units share; it must outlive the unit.
+    /// @param header What the unit's header says.
+    /// @param abbreviationTable Which table of the context holds its abbreviations.
+    Unit(detail::Context& context, detail::UnitHeader const& header, uint32_t abbreviationTable) noexcept:
+        _context { &context }, _header { header }, _abbreviationTable { abbreviationTable }
+    {
+    }
 
     /// What lies at a place among the entries.
     struct Step

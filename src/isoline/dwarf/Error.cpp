@@ -13,7 +13,7 @@ namespace isoline::dwarf
 std::string describe(Error const& error)
 {
     return std::format("{} ({}+{:#x})",
-                       ErrorTable[std::to_underlying(error.code)].message,
+                       messageOf(error.code),
                        SectionTable[std::to_underlying(error.section)].name,
                        error.offset);
 }

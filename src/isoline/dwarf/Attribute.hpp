@@ -18,11 +18,21 @@ namespace isoline::dwarf
 class Entry;
 class Unit;
 
+/// What Attribute::asFlag() gives. An `if` does not take it, as it would take an Expected<bool> and ask
+/// whether there is a flag, not whether it is set.
+enum class FlagState : uint8_t
+{
+    NoFlag, ///< The value is no flag.
+    Clear,
+    Set,
+};
+
 /// One value with a name and a form: an attribute of an entry, or a field of a line table's header.
 ///
 /// It says where its value lies and decodes it when asked, through the accessor of the kind the caller
-/// expects. An accessor gives BadForm for a value of another kind, and UnsupportedForm for a form that is
-/// known but not read (type units, supplementary files, and what GNU wrote before DWARF 5).
+/// expects. An accessor gives BadForm for a value of another kind (asFlag() a state of its own), and
+/// UnsupportedForm for a form that is known but not read (type units, supplementary files, and what GNU wrote
+/// before DWARF 5).
 ///
 /// It is a small value that may be copied and kept, as long as the DebugInfo it comes from lives (see there).
 class Attribute
@@ -87,8 +97,8 @@ class Attribute
     [[nodiscard]] Expected<std::span<std::byte const>> asBytes() const;
 
     /// A flag.
-    /// @return Whether it is set.
-    [[nodiscard]] Expected<bool> asFlag() const;
+    /// @return Whether it is set; NoFlag for a value of another kind.
+    [[nodiscard]] FlagState asFlag() const noexcept;
 
     /// The place of a line table, a range list or a location list. Which section it counts in follows from
     /// the attribute's name and, for the lists, the unit's version. An index is looked up in the unit's table

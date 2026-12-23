@@ -23,6 +23,7 @@ target_sources(isoline_dwarf
         detail/Number.hpp
         detail/Operators.cpp
         detail/Operators.hpp
+        detail/Words.hpp
         Entry.cpp
         Error.cpp
         Expression.cpp

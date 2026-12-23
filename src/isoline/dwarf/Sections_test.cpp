@@ -25,3 +25,10 @@ TEST_CASE("DwarfError.isDescribedWithItsPlace", "[dwarf]")
     CHECK(describe(Error { .code = ErrorCode::NoSection, .section = SectionId::StrOffsets, .offset = 0 })
           == "the section is missing (.debug_str_offsets+0x0)");
 }
+
+TEST_CASE("DwarfError.hasWordsForEachCode", "[dwarf]")
+{
+    for (auto const& row: ErrorTable)
+        CHECK(messageOf(row.code) == row.message);
+    CHECK(messageOf(ErrorCode::TooDeep) == "entries nested too deeply");
+}

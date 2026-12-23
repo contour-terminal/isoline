@@ -32,7 +32,8 @@ struct Limits
     uint32_t expressionSteps = 4096;
     /// Values on the stack of an expression.
     uint32_t expressionStack = 256;
-    /// References followed from one entry to the next.
+    /// References followed from one entry to the next. The reader follows none by itself: this is for callers
+    /// who do, by Attribute::asReference() again and again.
     uint32_t referenceChain = 32;
     /// Bytes of one section. Offsets are kept in 32 bits, as Wasm and the 32-bit DWARF format write them.
     uint32_t sectionSize = 0xffff'ffff;
