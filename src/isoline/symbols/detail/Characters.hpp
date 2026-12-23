@@ -48,6 +48,12 @@ struct StringText
 /// @return The text; fewer than @p longest characters mean that all units were used.
 [[nodiscard]] StringText stringText(std::span<std::byte const> units, uint32_t size, uint32_t longest);
 
+/// A name of the debug information as it can be shown: valid UTF-8 without control characters. Only a damaged
+/// one is changed: what is no character to show becomes an escape.
+/// @param name The name, of any bytes.
+/// @return It.
+[[nodiscard]] std::string shownName(std::string_view name);
+
 /// Reads a character in quotes, as characterText() and C++ write one.
 /// @param text The text, `'A'` or `'\n'`.
 /// @param size The bytes a character of its type has: 1, 2 or 4.

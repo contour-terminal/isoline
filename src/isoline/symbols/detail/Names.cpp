@@ -19,6 +19,7 @@
 #include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Unit.hpp>
+#include <isoline/symbols/detail/Characters.hpp>
 #include <isoline/symbols/detail/Entries.hpp>
 #include <isoline/symbols/detail/UnitIndex.hpp>
 
@@ -47,11 +48,11 @@ namespace
                || (static_cast<unsigned char>(character) & 0x80U) != 0;
     }
 
-    /// The end of a character in quotes that begins at @p begin.
+    /// The end of a character or a string in quotes that begins at @p begin.
     [[nodiscard]] std::size_t endOfQuote(std::string_view text, std::size_t begin)
     {
         auto at = begin + 1;
-        while (at < text.size() && text[at] != '\'')
+        while (at < text.size() && text[at] != text[begin])
             at += text[at] == '\\' ? 2 : 1;
         return std::min(at + 1, text.size());
     }
@@ -113,7 +114,7 @@ namespace
                 return { .begin = at, .end = endOfOperator(text, end), .kind = 'q' };
             return { .begin = at, .end = end, .kind = 'w' };
         }
-        if (character == '\'')
+        if (character == '\'' || character == '"')
             return { .begin = at, .end = endOfQuote(text, at), .kind = 'q' };
         if (character == '(')
             if (auto const end = endOfPlace(text, at); end != at)
@@ -435,11 +436,25 @@ class Names::Writer
         auto const self = entry.firstChild();
         if (self.has_value() && self->has_value() && hasFlag(**self, At::Artificial))
             if (auto const pointer = typeOf(**self); pointer.has_value() && pointer->has_value())
-                if (auto const object = typeOf(**pointer); object.has_value() && object->has_value())
+            {
+                auto object = typeOf(**pointer);
+                auto isConst = false;
+                auto isVolatile = false;
+                // One of each at most, in any order.
+                for ([[maybe_unused]] auto const step: std::views::iota(0, 2))
                 {
-                    result += (*object)->tag() == Tag::ConstType ? " const" : "";
-                    result += (*object)->tag() == Tag::VolatileType ? " volatile" : "";
+                    if (!object.has_value() || !object->has_value())
+                        break;
+                    auto const tag = (*object)->tag();
+                    if (tag != Tag::ConstType && tag != Tag::VolatileType)
+                        break;
+                    isConst = isConst || tag == Tag::ConstType;
+                    isVolatile = isVolatile || tag == Tag::VolatileType;
+                    object = typeOf(**object);
                 }
+                result += isConst ? " const" : "";
+                result += isVolatile ? " volatile" : "";
+            }
         result += hasFlag(entry, At::Reference) ? " &" : "";
         result += hasFlag(entry, At::RvalueReference) ? " &&" : "";
         return result;
@@ -466,8 +481,8 @@ class Names::Writer
         auto const canHaveArguments = isClass(entry.tag()) || entry.tag() == Tag::Subprogram;
         if (_defaults == DefaultArguments::Hidden && canHaveArguments && name.ends_with('>'))
             if (auto shorter = withoutDefaults(entry, name))
-                return plainName(*shorter, namespaces);
-        return plainName(name, namespaces);
+                return shownName(plainName(*shorter, namespaces));
+        return shownName(plainName(name, namespaces));
     }
 
     /// A name without the template arguments that equal the default ones; nothing if it has none.
@@ -556,8 +571,7 @@ std::string Names::functionName(dwarf::Entry const& function)
     if (nameOf(declaration).empty())
     {
         auto const linkage = attributeOf(function, At::LinkageName);
-        return linkage.has_value() ? std::string { linkage->asString(LongestName).value_or("") }
-                                   : std::string {};
+        return linkage.has_value() ? shownName(linkage->asString(LongestName).value_or("")) : std::string {};
     }
     return Writer { *this, DefaultArguments::Hidden }.qualified(declaration);
 }

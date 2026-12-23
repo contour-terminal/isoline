@@ -242,6 +242,26 @@ StringText stringText(std::span<std::byte const> units, uint32_t size, uint32_t 
     return result;
 }
 
+std::string shownName(std::string_view name)
+{
+    auto result = std::string {};
+    result.reserve(name.size());
+    auto bytes = std::as_bytes(std::span { name });
+    while (!bytes.empty())
+    {
+        auto const decoded = decodeUtf8(bytes);
+        if (decoded.isValid && isShown(decoded.character))
+            appendUtf8(result, decoded.character);
+        else if (decoded.units == 1)
+            appendNumbered(result, decoded.character, 1);
+        else
+            // A control character beyond ASCII, whose bytes would not be one character each.
+            appendNumbered(result, decoded.character, 4);
+        bytes = bytes.subspan(decoded.units);
+    }
+    return result;
+}
+
 std::optional<uint32_t> parseCharacter(std::string_view text, uint32_t size)
 {
     if (text.size() < 3 || text.front() != '\'' || text.back() != '\'')

@@ -102,6 +102,15 @@ TEST_CASE("Characters.string", "[symbols]")
     CHECK(cut.characters == 2);
 }
 
+TEST_CASE("Characters.names", "[symbols]")
+{
+    CHECK(shownName("std::vector<int const*>") == "std::vector<int const*>");
+    CHECK(shownName("operator\"\"_\u00e9 '\\''") == "operator\"\"_\u00e9 '\\''");
+    CHECK(shownName("A\xff\xc3\n") == "A\\xff\\xc3\\x0a");
+    CHECK(shownName("\u0085") == "\\u0085");
+    CHECK(shownName("").empty());
+}
+
 TEST_CASE("Characters.parse", "[symbols]")
 {
     // What characterText() writes is read back.

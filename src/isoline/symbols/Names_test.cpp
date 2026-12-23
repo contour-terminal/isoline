@@ -110,6 +110,19 @@ TEST_CASE("Names.declarators", "[symbols]")
     made.end();
     auto const toMethod =
         made.add(Tag::PtrToMemberType, { ofType(method), refers(At::ContainingType, point) });
+    auto const selfOfBoth =
+        made.leading(Tag::PointerType, made.leading(Tag::VolatileType, made.leading(Tag::ConstType, point)));
+    auto const bothMethod = made.begin(Tag::SubroutineType, {});
+    made.add(Tag::FormalParameter, { ofType(selfOfBoth), flag(At::Artificial) });
+    made.end();
+    auto const toBothMethod =
+        made.add(Tag::PtrToMemberType, { ofType(bothMethod), refers(At::ContainingType, point) });
+    auto const selfVolatile = made.leading(Tag::PointerType, made.leading(Tag::VolatileType, point));
+    auto const volatileMethod = made.begin(Tag::SubroutineType, { flag(At::RvalueReference) });
+    made.add(Tag::FormalParameter, { ofType(selfVolatile), flag(At::Artificial) });
+    made.end();
+    auto const toVolatileMethod =
+        made.add(Tag::PtrToMemberType, { ofType(volatileMethod), refers(At::ContainingType, point) });
     auto const toMembers = made.array(toMember, { 3 });
     auto const moved = made.leading(Tag::RvalueReferenceType, point);
     auto const nothing = made.add(Tag::UnspecifiedType, { named("decltype(nullptr)") });
@@ -140,6 +153,8 @@ TEST_CASE("Names.declarators", "[symbols]")
         { giving, "int (*(*)())(int, char)" },
         { toMember, "int Point::*" },
         { toMethod, "int (Point::*)(char) const" },
+        { toBothMethod, "void (Point::*)() const volatile" },
+        { toVolatileMethod, "void (Point::*)() volatile &&" },
         { toMembers, "int Point::*[3]" },
         { moved, "Point&&" },
         { nothing, "std::nullptr_t" },
@@ -249,11 +264,14 @@ TEST_CASE("Names.templateArguments", "[symbols]")
                                    "a<(lambda at /x" })
         CHECK(argumentsOf(name) == Texts { "no template" });
 
+    CHECK(argumentsOf("Str<Lit{\"a,>\\\"b\"}, 2>") == Texts { "Lit{\"a,>\\\"b\"}", "2" });
+
     auto const inlined = std::array<std::string, 2> { "std::__2::__cpo", "std::__2" };
     CHECK(plainName("std::__2::pair<const char *, std::__2::__cpo::x &&>", inlined)
           == "std::pair<const char*, std::x&&>");
     CHECK(plainName("my::std::__2::pair<unsigned long, 10UL, -1L, '>', x3U>", inlined)
           == "my::std::__2::pair<unsigned long, 10, -1, '>', x3U>");
+    CHECK(plainName("Str<Lit{\"ab,  std::__2::x \"},3UL>", inlined) == "Str<Lit{\"ab,  std::__2::x \"}, 3>");
     CHECK(plainName("a<b,c<d > >", inlined) == "a<b, c<d>>");
 }
 
@@ -285,7 +303,15 @@ TEST_CASE("Names.hostile", "[symbols]")
     made.add(Tag::TemplateTypeParameter, { flag(At::DefaultValue) });
     made.end();
 
+    // Bytes that are no text.
+    auto const broken = made.add(Tag::StructureType, { named("B\xff<\xc3>\n"), number(At::ByteSize, 1) });
+    auto const brokenFunction = made.add(Tag::Subprogram, { named("f\xff") });
+    auto const brokenLinkage = made.add(Tag::Subprogram, { named("_Z\xff", At::LinkageName) });
+
     auto const info = made.open();
+    CHECK(typeName(info, broken) == "B\\xff<\\xc3>\\x0a");
+    CHECK(functionName(info, brokenFunction) == "f\\xff");
+    CHECK(functionName(info, brokenLinkage) == "_Z\\xff");
     CHECK(typeName(info, pointer).size() < 1000);
     CHECK(typeName(info, alias).size() < 3000);
     CHECK(typeName(info, function).size() < 100'000);
@@ -389,5 +415,5 @@ TEST_CASE("Names.typesAreLookedUpOnce", "[symbols]")
     auto small = Names { { .keptBytes = 20'000 } };
     for (auto const index: std::views::iota(0, 1000))
         CHECK_FALSE(small.typeNamed(second, std::format("Missing{}", index)).has_value());
-    CHECK(small.keptBytes() <= 2 * 20'000);
+    CHECK(small.keptBytes() <= 40'000);
 }
