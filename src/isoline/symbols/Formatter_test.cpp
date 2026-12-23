@@ -590,6 +590,27 @@ TEST_CASE("Formatter.each guard of segments", "[symbols]")
     CHECK(layouts.at(wideQueue, 0x100).text() == Damaged);
 }
 
+TEST_CASE("Formatter.a start and a size whose sum has more than 64 bits", "[symbols]")
+{
+    auto layouts = Layouts {};
+    auto const integer = layouts.made.integer();
+    auto const large = layouts.made.base("unsigned long long", Encoding::Unsigned, 8);
+    auto const table = layouts.pointerTo(layouts.pointerTo(integer));
+    auto const queue = layouts.structure(
+        "Queue",
+        24,
+        { { "map", table, 0 }, { "end", table, 4 }, { "start", large, 8 }, { "size", large, 16 } });
+    layouts.open(R"({ "type": "Queue", "variants": [ { "segments": {
+        "blocks": "map", "end": "end", "start": "start", "size": "size", "blockBytes": 16 } } ] })");
+    layouts.put(0x200, { 0x1000, 0x2000 });
+    layouts.put(0x100, { 0x200, 0x208, 3, 0, 2, 0 });
+    auto const value = layouts.at(queue, 0x100);
+    CHECK(value.text() == "size 2");
+    // The last place would be the first one again.
+    layouts.guest().put(0x110, ~uint64_t { 0 } - 1, 8);
+    CHECK(value.text() == "damaged, or not constructed");
+}
+
 TEST_CASE("Formatter.what a condition asks of the program", "[symbols]")
 {
     auto layouts = Layouts {};
@@ -597,10 +618,19 @@ TEST_CASE("Formatter.what a condition asks of the program", "[symbols]")
     auto const box = layouts.structure("Box<int>", 4, { { "x", integer, 0 } });
     auto const other = layouts.structure("Box<char>", 4, { { "x", integer, 0 } });
     layouts.made.add(Tag::StructureType, { named("Iterator<int, 0>"), flag(At::Declaration) });
-    layouts.made.add(Tag::StructureType, { named("Iterator<char, 1024>"), flag(At::Declaration) });
+    for (auto const index: std::views::iota(1, 300))
+        layouts.made.add(Tag::StructureType,
+                         { named(std::format("Iterator<char, {}>", index)), flag(At::Declaration) });
     layouts.open(R"({ "type": "Box<*>", "variants": [
         { "when": ["exists Iterator<$1, 0>", "true == 1", "false != true"], "choice": { "text": "new" } } ] })");
-    CHECK(layouts.at(box, 0x100).text() == "new");
+    // The names of all instances are looked at once.
+    auto const costOf = [&] {
+        auto const before = layouts.stopped->info.counters()[dwarf::SectionId::Info];
+        CHECK(layouts.at(box, 0x100).text() == "new");
+        return layouts.stopped->info.counters()[dwarf::SectionId::Info] - before;
+    };
+    auto const first = costOf();
+    CHECK(costOf() < first / 10);
     CHECK(layouts.at(other, 0x100).text() == "{\u2026}");
 }
 
@@ -720,8 +750,7 @@ TEST_CASE("Formatter.explanations", "[symbols]")
     CHECK(found[1] == "variant in line 3: `tag == Text` cannot be told: there is no member `Text`");
     CHECK(found[2] == "variant in line 4: `tag == 2` does not hold");
     CHECK(found[3] == "variant in line 5: `in` has no member `y`");
-    CHECK(found[4]
-          == "variant in line 6: a member, or one of the nodes, is not of the type that the rule needs");
+    CHECK(found[4] == "variant in line 6: a member is not of the type that the rule needs");
     CHECK(found[5].contains("there is no type `Node`"));
     CHECK(found[6] == "variant in line 8: the summary: there is no member `absent`");
     CHECK(found[7] == "variant in line 9: it fits and is shown");
@@ -736,6 +765,63 @@ TEST_CASE("Formatter.explanations", "[symbols]")
     CHECK(layouts.at(box, 0x100).raw().explanation().contains("as the language has it"));
     CHECK(layouts.at(box, 0xffff'fff0).explanation().contains("cannot be read"));
     CHECK(Value { layouts.stopped->at(box, 0x100) }.explanation().empty());
+}
+
+TEST_CASE("Formatter.explanations of nodes", "[symbols]")
+{
+    auto layouts = Layouts {};
+    auto const integer = layouts.made.integer();
+    auto const entry = layouts.structure("Entry", 8, { { "key", integer, 0 }, { "mapped", integer, 4 } });
+    auto const node = layouts.made.begin(Tag::StructureType, { named("Node"), number(At::ByteSize, 16) });
+    auto const next = layouts.link("next", 0);
+    auto const back = layouts.link("back", 4);
+    layouts.made.member("entry", entry, 8);
+    layouts.made.end();
+    auto const pointer = layouts.pointerTo(node);
+    layouts.made.retarget(next, pointer);
+    layouts.made.retarget(back, pointer);
+    auto const box = layouts.structure("Box", 4, { { "head", pointer, 0 } });
+    layouts.open("");
+    layouts.put(0x100, { 0x200 });
+    auto const reasonFor = [&](std::string_view kind) {
+        auto const rule = std::format(R"({{ "type": "Box", "variants": [ {{ {} }} ] }})", kind);
+        layouts.formats =
+            std::make_shared<detail::FormatContext>(Formatters { .user = { Layouts::rulesOf(rule) } });
+        return layouts.at(box, 0x100).explanation();
+    };
+    struct Row
+    {
+        std::string_view kind;
+        std::string_view reason;
+    };
+    auto const rows = std::to_array<Row>({
+        { R"("list": { "first": "head", "next": "nxt", "node": "Node", "value": "entry" })",
+          "in the nodes, `Node`: there is no member `nxt`" },
+        { R"("list": { "first": "head", "next": "entry", "node": "Node", "value": "entry" })",
+          "in the nodes, `Node`: `entry` is no pointer" },
+        { R"("list": { "first": "head", "next": "next", "previous": "bak", "node": "Node", "value": "entry" })",
+          "there is no member `bak`" },
+        { R"("list": { "first": "head", "next": "next", "node": "Node", "value": "entry.val" })",
+          "in the nodes, `Node`: `entry` has no member `val`" },
+        { R"("list": { "first": "head", "next": "next", "node": "Node", "value": "entry", "key": "kye",
+             "mapped": "mapped" })",
+          "in the elements, `Entry`: there is no member `kye`" },
+        { R"("tree": { "root": "head", "left": "next", "right": "rigth", "node": "Node", "value": "entry" })",
+          "there is no member `rigth`" },
+        { R"("tree": { "root": "head", "left": "next", "right": "back", "parent": "up", "node": "Node",
+             "value": "entry" })",
+          "there is no member `up`" },
+        { R"("tree": { "root": "head", "left": "next", "right": "back", "node": "Nod", "value": "entry" })",
+          "there is no type `Nod`" },
+        { R"("list": { "first": "head", "next": "next", "node": "Node", "value": "entry", "key": "key",
+             "mapped": "mapped" })",
+          "it fits and is shown" },
+    });
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.kind);
+        CHECK(reasonFor(row.kind).contains(row.reason));
+    }
 }
 
 TEST_CASE("Formatter.the text of a summary is bounded", "[symbols]")
@@ -1020,6 +1106,7 @@ TEST_CASE("Formatter.built-in rules for what the guest does not have", "[symbols
 
     auto const several = inside("std::unique_ptr<int[], D>", "__ptr_", pointer);
     auto const one = inside("std::shared_ptr<int>", "__ptr_", pointer);
+    auto const weak = inside("std::weak_ptr<int>", "__ptr_", pointer);
     layouts.open("");
 
     layouts.put(0x1000, { 1, 2, 3 });
@@ -1049,6 +1136,10 @@ TEST_CASE("Formatter.built-in rules for what the guest does not have", "[symbols
     CHECK(layouts.at(several, 0x100).text() == "0x1000");
     CHECK(pageText(layouts.at(several, 0x100)) == "* = 1");
     CHECK(layouts.at(one, 0x100).text() == "1");
+    // What it leads to may be gone, and its memory another object's.
+    auto const target = layouts.at(weak, 0x100).children(0, 1).values.at(0);
+    CHECK(target.text() == "1");
+    CHECK_FALSE(target.write("2").has_value());
 }
 
 TEST_CASE("Formatter.a rule for another layout shows the value as it is", "[symbols]")
