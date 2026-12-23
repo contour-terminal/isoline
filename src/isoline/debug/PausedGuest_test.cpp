@@ -1404,6 +1404,45 @@ TEST_CASE("PausedGuest.readsPastACollectionPausedByATrap")
     CHECK(store.completedCollections() == 1);
 }
 
+TEST_CASE("PausedGuest.givesTagsByIndex")
+{
+    // An imported tag, which is the exporter's own, and one that is not exported; the first is thrown, then
+    // the other.
+    auto debugged = DebuggedGuest { eachDispatch(), { .throws = StopOnThrow::Yes } };
+    auto const exporter =
+        debugged.instantiate(debugged.load("lib", R"((module (tag (export "e") (param i64))))"));
+    auto const exported = exporter.tag("e").value();
+    debugged.imports.define("lib", "e", exported);
+    auto const instance = debugged.instantiate(debugged.load("a", R"((module
+        (tag $shared (import "lib" "e") (param i64)) (tag $own (param i32))
+        (func (export "main") (param i32) (result i32)
+            (block $caught (try_table (catch_all $caught) (throw $shared (i64.const 1))))
+            (throw $own (local.get 0)))))"));
+    auto thrown = std::vector<runtime::TagAddr> {};
+    debugged.intercept = [&](PausedGuest& guest) -> std::optional<Resume> {
+        auto const number = guest.frames().front().instance;
+        auto const shared = guest.tag(number, 0);
+        auto const own = guest.tag(number, 1);
+        REQUIRE(shared.has_value());
+        REQUIRE(own.has_value());
+        CHECK(shared->address() == exported.address());
+        CHECK(own->address() != exported.address());
+        CHECK(shared->type().params == std::vector { binary::I64 });
+        CHECK(own->type().params == std::vector { binary::I32 });
+        CHECK(guest.thrown().value().tag == (thrown.empty() ? shared : own)->address());
+        thrown.push_back(guest.thrown().value().tag);
+
+        CHECK(errorOf(guest.tag(number, 2)) == DebugError::NoSuchEntity);
+        CHECK(errorOf(guest.tag(1'000, 0)) == DebugError::NoSuchInstance);
+        return Resume {};
+    };
+    auto const outcome = debugged.call(instance, "main", 3);
+    REQUIRE_FALSE(outcome.has_value());
+    REQUIRE(thrown.size() == 2);
+    // The one nothing caught.
+    CHECK(std::get<isoline::api::UncaughtException>(outcome.error().detail).tag == thrown[1]);
+}
+
 TEST_CASE("PausedGuest.showsWhatIsThrown")
 {
     auto debugged = DebuggedGuest { eachDispatch(), { .throws = StopOnThrow::Yes } };
