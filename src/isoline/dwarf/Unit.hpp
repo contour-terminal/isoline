@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -107,8 +108,10 @@ class Unit
 
     /// The unit's string number @p index (.debug_str_offsets).
     /// @param index The number.
+    /// @param longest The most bytes it may have, as for text().
     /// @return A view of it; BadOffset, NoSection, or as text().
-    [[nodiscard]] Expected<std::string_view> stringAt(uint64_t index) const;
+    [[nodiscard]] Expected<std::string_view> stringAt(
+        uint64_t index, uint64_t longest = std::numeric_limits<uint64_t>::max()) const;
 
     /// The unit's range list number @p index.
     /// @param index The number.
@@ -123,9 +126,11 @@ class Unit
     /// The string at a place of a section.
     /// @param section The section, such as SectionId::Str.
     /// @param offset The place.
+    /// @param longest The most bytes it may have; no more are looked at.
     /// @return A view of it, without its end; BadOffset, NoSection, Truncated for one without an end, or
-    ///         LimitReached for one beyond Limits::stringLength.
-    [[nodiscard]] Expected<std::string_view> text(SectionId section, uint64_t offset) const;
+    ///         LimitReached for one beyond @p longest or Limits::stringLength.
+    [[nodiscard]] Expected<std::string_view> text(
+        SectionId section, uint64_t offset, uint64_t longest = std::numeric_limits<uint64_t>::max()) const;
 
     /// A reader of a section, whose bytes count in DebugInfo::counters().
     /// @param section The section.

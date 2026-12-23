@@ -152,12 +152,12 @@ Expected<ByteReader> Unit::reader(SectionId section, uint64_t offset) const
     return readerWithin(section, offset, size);
 }
 
-Expected<std::string_view> Unit::text(SectionId section, uint64_t offset) const
+Expected<std::string_view> Unit::text(SectionId section, uint64_t offset, uint64_t longest) const
 {
     return reader(section, offset).and_then([&](ByteReader bytes) -> Expected<std::string_view> {
         if (bytes.atEnd())
             return lookupFailure(ErrorCode::BadOffset, section, offset);
-        return bytes.readString(limits().stringLength);
+        return bytes.readString(std::min(longest, uint64_t { limits().stringLength }));
     });
 }
 
@@ -257,9 +257,11 @@ Expected<uint64_t> Unit::addressAt(uint64_t index) const
     return indexed(Addresses, index);
 }
 
-Expected<std::string_view> Unit::stringAt(uint64_t index) const
+Expected<std::string_view> Unit::stringAt(uint64_t index, uint64_t longest) const
 {
-    return indexed(Strings, index).and_then([this](uint64_t offset) { return text(SectionId::Str, offset); });
+    return indexed(Strings, index).and_then([this, longest](uint64_t offset) {
+        return text(SectionId::Str, offset, longest);
+    });
 }
 
 Expected<uint64_t> Unit::rangeListAt(uint64_t index) const

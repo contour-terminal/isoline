@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string_view>
 
@@ -61,8 +62,11 @@ class Attribute
     [[nodiscard]] Expected<int64_t> asSigned() const;
 
     /// A string, wherever it is kept.
-    /// @return A view of it in its section, of any bytes; LimitReached for one beyond Limits::stringLength.
-    [[nodiscard]] Expected<std::string_view> asString() const;
+    /// @param longest The most bytes it may have; no more are looked at.
+    /// @return A view of it in its section, of any bytes; LimitReached for one beyond @p longest or
+    ///         Limits::stringLength.
+    [[nodiscard]] Expected<std::string_view> asString(
+        uint64_t longest = std::numeric_limits<uint64_t>::max()) const;
 
     /// An address, written here or in .debug_addr. It may be dead: isDeadAddress().
     /// @return The address.

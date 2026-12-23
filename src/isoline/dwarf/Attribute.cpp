@@ -150,18 +150,21 @@ Expected<int64_t> Attribute::asSigned() const
     }
 }
 
-Expected<std::string_view> Attribute::asString() const
+Expected<std::string_view> Attribute::asString(uint64_t longest) const
 {
     switch (detail::rowOf(_form)->kind)
     {
-        case ValueKind::Text: return _unit->text(_section, _offset);
+        case ValueKind::Text: return _unit->text(_section, _offset, longest);
         case ValueKind::TextOffset:
-            return number().and_then([this](uint64_t offset) { return _unit->text(SectionId::Str, offset); });
-        case ValueKind::LineText:
             return number().and_then(
-                [this](uint64_t offset) { return _unit->text(SectionId::LineStr, offset); });
+                [this, longest](uint64_t offset) { return _unit->text(SectionId::Str, offset, longest); });
+        case ValueKind::LineText:
+            return number().and_then([this, longest](uint64_t offset) {
+                return _unit->text(SectionId::LineStr, offset, longest);
+            });
         case ValueKind::TextIndex:
-            return number().and_then([this](uint64_t index) { return _unit->stringAt(index); });
+            return number().and_then(
+                [this, longest](uint64_t index) { return _unit->stringAt(index, longest); });
         default: return otherKind();
     }
 }
