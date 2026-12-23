@@ -40,6 +40,8 @@ namespace isoline::symbols
 ///   first lane.
 /// - A NaN has its bits behind it, `nan 0x7fc00001`, as they may carry a program's own data. It is also
 ///   written so; `nan` alone is one without data.
+/// - As a number to compute with (Value::number()), a whole one has a sign, as its text has. A vector and a
+///   reference are none.
 /// - A reference is shown by its kind, `function` or `struct`, or as `null`. What it refers to is not opened,
 ///   and it cannot be written; nor can an operand, or a constant global.
 ///
@@ -109,6 +111,13 @@ class WasmSymbols final: public ISymbolSource
                                      uint64_t first,
                                      uint32_t count) override;
 
+    /// A value by its number, `local12`, however many there are before it.
+    /// @return It; Uncertain only for an operand of a frame whose operands cannot be read.
+    [[nodiscard]] Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest) override;
+
+    /// @return 64 for a module whose first memory has addresses of 64 bits.
+    [[nodiscard]] uint32_t addressBits() const noexcept override { return _addressBits; }
+
   private:
     /// The name of a function as it is shown.
     [[nodiscard]] std::string nameOf(uint32_t function) const;
@@ -122,6 +131,7 @@ class WasmSymbols final: public ISymbolSource
 
     debug::CodeMap _map;
     std::vector<binary::GlobalType> _globals; ///< The types of the globals, the imported ones first.
+    uint32_t _addressBits = 32;               ///< The bits of an address of the first memory.
 };
 
 } // namespace isoline::symbols

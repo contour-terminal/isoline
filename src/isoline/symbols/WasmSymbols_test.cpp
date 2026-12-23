@@ -508,6 +508,74 @@ TEST_CASE("WasmSymbols.showsNoOperandsOfAnInstructionThatTrapped")
     CHECK(ends == std::vector { WalkEnd::NotReadable, WalkEnd::Complete });
 }
 
+TEST_CASE("WasmSymbols.findsValuesByTheirNamesAndAsNumbers")
+{
+    // More locals than a walk over them looks at, and a trap, at which the operands cannot be read.
+    auto text =
+        std::string { "(module (memory i64 1) (global i64 (i64.const -9)) (global f32 (f32.const 0.5))"
+                      "(global f64 (f64.const 2.5)) (global v128 (v128.const i64x2 1 2))"
+                      "(global funcref (ref.null func))"
+                      "(func $trap (param i32) (result i32) (local" };
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 12'000))
+        text += " i32";
+    text +=
+        ") (local.set 12000 (i32.const -3)) (i32.div_u (i32.const 1) (i32.const 0)))"
+        "(func (export \"main\") (param i32) (result i32) (i32.const 9) (call $trap (i32.const 0)) i32.add))";
+    auto debugged = DebuggedGuest { api::bestDispatch(), { .traps = debug::StopOnTrap::Yes } };
+    auto const module = debugged.load("a", text);
+    auto symbols = WasmSymbols { debug::CodeMap::of(module.module).value() };
+    CHECK(symbols.addressBits() == 64);
+    auto stops = 0;
+    debugged.intercept = [&](PausedGuest& paused) -> std::optional<debug::Resume> {
+        ++stops;
+        auto stack = PausedGuestStack { paused, module.module };
+        auto const frames = symbols.stack(stack);
+        auto const numberOf = [&](std::string_view name) {
+            CAPTURE(name);
+            auto const found = symbols.lookup(frames[0], name, stack.guest(0));
+            CHECK(found.certainty == Certainty::Certain);
+            REQUIRE(found.value.has_value());
+            CHECK(found.value->name() == name);
+            return found.value->number();
+        };
+        CHECK(numberOf("local0") == AnyNumber { int32_t { 0 } });
+        CHECK(numberOf("local12000") == AnyNumber { int32_t { -3 } });
+        CHECK(numberOf("global0") == AnyNumber { int64_t { -9 } });
+        CHECK(numberOf("global1") == AnyNumber { 0.5F });
+        CHECK(numberOf("global2") == AnyNumber { 2.5 });
+        CHECK_FALSE(numberOf("global3").has_value());
+        CHECK_FALSE(numberOf("global4").has_value());
+        for (auto const* const name: { "local12001",
+                                       "global5",
+                                       "local01",
+                                       "local",
+                                       "local-1",
+                                       "local4294967296",
+                                       "local340282366920938463463374607431768211456",
+                                       "",
+                                       "count" })
+        {
+            CAPTURE(name);
+            auto const found = symbols.lookup(frames[0], name, stack.guest(0));
+            CHECK_FALSE(found.value.has_value());
+            CHECK(found.certainty == Certainty::Certain);
+        }
+        auto const operand = symbols.lookup(frames[0], "operand0", stack.guest(0));
+        CHECK_FALSE(operand.value.has_value());
+        CHECK(operand.certainty == Certainty::Uncertain);
+        CHECK(operand.detail == "the values cannot be read here");
+        auto const below = symbols.lookup(frames[1], "operand0", stack.guest(1));
+        REQUIRE(below.value.has_value());
+        CHECK(below.value->number() == AnyNumber { int32_t { 9 } });
+        return debug::Resume {};
+    };
+    CHECK_FALSE(debugged.call(debugged.instantiate(module), "main", 7).has_value());
+    CHECK(stops == 1);
+    // Without a memory, and with one of 32 bits.
+    CHECK(WasmSymbols { namedFunctions(1, {}) }.addressBits() == 32);
+    CHECK(WasmSymbols { guestMap("loops-o0-v4") }.addressBits() == 32);
+}
+
 TEST_CASE("WasmSymbols.countsImportsFirst")
 {
     // The numbers are those of the module's index spaces, and so are the names.

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -171,6 +172,34 @@ namespace
             });
     }
 
+    /// The number a value is; nothing for a vector and a reference.
+    [[nodiscard]] std::optional<AnyNumber> numberOf(WasmValue const& value)
+    {
+        auto const bits = Wide::of(value.bits.bytes).low;
+        switch (value.kind)
+        {
+            case WasmValueKind::I32: return static_cast<int32_t>(static_cast<uint32_t>(bits));
+            case WasmValueKind::I64: return static_cast<int64_t>(bits);
+            case WasmValueKind::F32: return std::bit_cast<float>(static_cast<uint32_t>(bits));
+            case WasmValueKind::F64: return std::bit_cast<double>(bits);
+            default: return std::nullopt;
+        }
+    }
+
+    /// The number in a name such as `local12`.
+    /// @param prefix What stands before it.
+    /// @return It; nothing for another name, also one that writes the number in another way.
+    [[nodiscard]] std::optional<uint32_t> numberIn(std::string_view name, std::string_view prefix)
+    {
+        if (!name.starts_with(prefix))
+            return std::nullopt;
+        auto const number = Wide::parse(name.substr(prefix.size()), 10);
+        if (!number.has_value() || number->high != 0 || number->low > std::numeric_limits<uint32_t>::max()
+            || name != std::format("{}{}", prefix, number->low))
+            return std::nullopt;
+        return static_cast<uint32_t>(number->low);
+    }
+
     [[nodiscard]] std::string textOf(WasmValue const& value)
     {
         auto const& row = rowOf(value.kind);
@@ -244,6 +273,8 @@ namespace
             return read().transform(textOf).value_or("not available");
         }
 
+        [[nodiscard]] std::optional<AnyNumber> number() override { return read().and_then(numberOf); }
+
         [[nodiscard]] ChildCount childCount() override { return 0; }
         [[nodiscard]] Children children(uint64_t /*first*/, uint32_t /*count*/) override { return {}; }
         [[nodiscard]] std::optional<Value> raw() override { return std::nullopt; }
@@ -304,6 +335,15 @@ WasmSymbols::WasmSymbols(debug::CodeMap map): _map { std::move(map) }
             _globals.push_back(import.global);
     for (auto const& global: module.globals)
         _globals.push_back(global.type);
+    auto const imported =
+        std::ranges::find(module.imports, binary::ExternKind::Memory, &binary::Import::kind);
+    auto memory = std::optional<binary::MemoryType> {};
+    if (imported != module.imports.end())
+        memory = imported->memory;
+    else if (!module.memories.empty())
+        memory = module.memories.front();
+    if (memory.has_value() && memory->limits.addressType == binary::AddressType::I64)
+        _addressBits = 64;
 }
 
 WasmSymbols::~WasmSymbols() = default;
@@ -484,6 +524,23 @@ Children WasmSymbols::variables(
             std::make_shared<MachineValue>(page, number, typeOf(space, *function, number)));
     }
     return result;
+}
+
+Lookup WasmSymbols::lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest)
+{
+    for (auto const& scope: scopes(frame))
+    {
+        auto const number = numberIn(name, SpaceTable.at(static_cast<std::size_t>(scope.token.first)).name);
+        if (!number.has_value())
+            continue;
+        auto const page = variables(frame, scope, guest, *number, 1);
+        if (!page.values.empty())
+            return { .value = page.values.front() };
+        if (page.end == WalkEnd::NotReadable)
+            return { .certainty = Certainty::Uncertain,
+                     .detail = std::string { WalkEndTable[std::to_underlying(page.end)].message } };
+    }
+    return {};
 }
 
 } // namespace isoline::symbols
