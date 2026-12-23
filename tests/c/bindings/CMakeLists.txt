@@ -34,11 +34,37 @@ if(ISOLINE_SANITIZE STREQUAL "address" AND NOT WIN32 AND NOT CMAKE_CROSSCOMPILIN
         set(isolinePreloadVariable DYLD_INSERT_LIBRARIES)
         set(isolineAsanCandidates "${isolineResourceDir}/lib/darwin/libclang_rt.asan_osx_dynamic.dylib")
     else()
+        # The runtime of the compiler that built the library, and no other: a Clang build finding GCC's libasan
+        # (on the same library path) would preload a runtime the library's instrumentation does not match.
         set(isolinePreloadVariable LD_PRELOAD)
         set(isolineAsanCandidates "")
-        foreach(isolineAsanName IN ITEMS libasan.so "libclang_rt.asan-${CMAKE_SYSTEM_PROCESSOR}.so" libclang_rt.asan.so)
+        set(isolineAsanNames "")
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-runtime-dir
+                            OUTPUT_VARIABLE isolineRuntimeDir OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+            set(isolineAsanNames libclang_rt.asan.so "libclang_rt.asan-${CMAKE_SYSTEM_PROCESSOR}.so")
+            foreach(isolineAsanName IN LISTS isolineAsanNames)
+                list(APPEND isolineAsanCandidates "${isolineRuntimeDir}/${isolineAsanName}")
+            endforeach()
+        elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set(isolineAsanNames libasan.so)
+        endif()
+        foreach(isolineAsanName IN LISTS isolineAsanNames)
             execute_process(COMMAND "${CMAKE_CXX_COMPILER}" "-print-file-name=${isolineAsanName}"
                             OUTPUT_VARIABLE isolineAsanPath OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+            # GCC's libasan.so may be a linker script naming the shared object (INPUT ( /usr/lib64/libasan.so.8 )),
+            # which the dynamic loader cannot preload: the object it names is.
+            if(IS_ABSOLUTE "${isolineAsanPath}" AND EXISTS "${isolineAsanPath}")
+                file(READ "${isolineAsanPath}" isolineAsanHead LIMIT 4 HEX)
+                if(NOT isolineAsanHead STREQUAL "7f454c46")
+                    file(STRINGS "${isolineAsanPath}" isolineAsanScript REGEX "(INPUT|GROUP)")
+                    if(isolineAsanScript MATCHES "(/[^ )]+[.]so[^ )]*)")
+                        set(isolineAsanPath "${CMAKE_MATCH_1}")
+                    else()
+                        set(isolineAsanPath "")
+                    endif()
+                endif()
+            endif()
             list(APPEND isolineAsanCandidates "${isolineAsanPath}")
         endforeach()
     endif()

@@ -23,8 +23,9 @@ include_guard(GLOBAL)
 set(ISOLINE_PIC_TWIN_FORMAT_ROWS
     "elf|code is position dependent (PIE, in an executable) unless compiled -fPIC")
 
-# What a twin copies from its original. Usage requirements that name targets (LINK_LIBRARIES,
-# INTERFACE_LINK_LIBRARIES) are copied with each library that has a twin replaced by it.
+# What a twin copies from its original (and COMPILE_DEFINITIONS from its original's directory too, below).
+# Usage requirements that name targets (LINK_LIBRARIES, INTERFACE_LINK_LIBRARIES) are copied with each
+# library that has a twin replaced by it.
 set(_isolinePicTwinProperties
     COMPILE_DEFINITIONS
     COMPILE_FEATURES
@@ -224,6 +225,14 @@ function(isoline_pic_twins)
                 set_property(TARGET ${twin} PROPERTY ${property} "${value}")
             endif()
         endforeach()
+        # A directory's COMPILE_DEFINITIONS (add_definitions(-D...), add_compile_definitions()) reach its
+        # targets when they are compiled, not through their own property, so the twin, made in another
+        # directory, gets those of its original's directory as its own: libunicode's directory defines
+        # _GLIBCXX_DEBUG in a debug build. A definition the two directories share is passed once.
+        get_directory_property(directoryDefinitions DIRECTORY "${sourceDir}" COMPILE_DEFINITIONS)
+        if(directoryDefinitions)
+            set_property(TARGET ${twin} APPEND PROPERTY COMPILE_DEFINITIONS ${directoryDefinitions})
+        endif()
         foreach(property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
             get_target_property(value ${target} ${property})
             if(NOT value STREQUAL "value-NOTFOUND")

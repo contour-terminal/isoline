@@ -309,19 +309,25 @@ TEST_CASE("hostCompletion.resolveFromOtherThread", "[c-api][component][threading
 {
     auto rig = Rig {};
     auto producer = Producer { .value = 7 };
+    auto refused = std::atomic<int> { 0 }; // Catch2 asserts on the test's thread only
     auto worker = Worker {};
     rig.start = [&](uint32_t /*x*/, isoline_host_completion_t* completion) {
         auto* held = isoline_host_completion_copy(completion);
         CHECK(held == completion);
         isoline_host_completion_release(completion);
-        worker.post([&producer, held] {
-            CHECK(resolveWith(held, producer) == nullptr);
+        worker.post([&producer, &refused, held] {
+            if (auto* error = resolveWith(held, producer); error != nullptr)
+            {
+                ++refused;
+                isoline_error_delete(error);
+            }
             isoline_host_completion_release(held);
         });
     };
     auto* call = rig.callSlow(1);
     CHECK(rig.runUntil(call) == ISOLINE_RUN_DONE);
     CHECK(Rig::resultOf(call) == 7);
+    CHECK(refused.load() == 0);
     isoline_call_delete(call);
 }
 
@@ -329,15 +335,21 @@ TEST_CASE("hostCompletion.producerRunsOnStoreThread", "[c-api][component][thread
 {
     auto rig = Rig {};
     auto producer = Producer { .value = 3 };
+    auto refused = std::atomic<int> { 0 }; // Catch2 asserts on the test's thread only
     auto worker = Worker {};
     rig.start = [&](uint32_t /*x*/, isoline_host_completion_t* completion) {
-        worker.post([&producer, completion] {
-            CHECK(resolveWith(completion, producer) == nullptr);
+        worker.post([&producer, &refused, completion] {
+            if (auto* error = resolveWith(completion, producer); error != nullptr)
+            {
+                ++refused;
+                isoline_error_delete(error);
+            }
             isoline_host_completion_release(completion);
         });
     };
     auto* call = rig.callSlow(1);
     CHECK(rig.runUntil(call) == ISOLINE_RUN_DONE);
+    CHECK(refused.load() == 0);
     CHECK(producer.runs == 1);
     CHECK(producer.thread == std::this_thread::get_id());
     CHECK(Rig::resultOf(call) == 3);
@@ -502,28 +514,37 @@ TEST_CASE("hostCompletion.settleAfterStoreDeleteIsNoOp", "[c-api][component][thr
 TEST_CASE("hostCompletion.releaseRacesSettle", "[c-api][component][threading]")
 {
     auto rig = Rig {};
-    auto worker = Worker {};
     constexpr auto Rounds = 10'000;
     auto producers = std::deque<Producer> {};
-    rig.start = [&](uint32_t x, isoline_host_completion_t* completion) {
-        auto& producer = producers.emplace_back();
-        producer.value = x;
-        auto* held = isoline_host_completion_copy(completion);
-        worker.post([&producer, held] {
-            CHECK(resolveWith(held, producer) == nullptr);
-            isoline_host_completion_release(held);
-        });
-        // The store's thread lets go of its own while the worker settles.
-        isoline_host_completion_release(completion);
-    };
+    auto refused = std::atomic<int> { 0 }; // Catch2 asserts on the test's thread only
     auto settledOnce = 0;
-    for (auto const round: std::views::iota(0, Rounds))
     {
-        auto* call = rig.callSlow(static_cast<uint32_t>(round));
-        if (rig.runUntil(call) == ISOLINE_RUN_DONE && Rig::resultOf(call) == static_cast<uint32_t>(round))
-            ++settledOnce;
-        isoline_call_delete(call);
-    }
+        auto worker = Worker {};
+        rig.start = [&](uint32_t x, isoline_host_completion_t* completion) {
+            auto& producer = producers.emplace_back();
+            producer.value = x;
+            auto* held = isoline_host_completion_copy(completion);
+            worker.post([&producer, &refused, held] {
+                if (auto* error = resolveWith(held, producer); error != nullptr)
+                {
+                    ++refused;
+                    isoline_error_delete(error);
+                }
+                isoline_host_completion_release(held);
+            });
+            // The store's thread lets go of its own while the worker settles.
+            isoline_host_completion_release(completion);
+        };
+        for (auto const round: std::views::iota(0, Rounds))
+        {
+            auto* call = rig.callSlow(static_cast<uint32_t>(round));
+            if (rig.runUntil(call) == ISOLINE_RUN_DONE && Rig::resultOf(call) == static_cast<uint32_t>(round))
+                ++settledOnce;
+            isoline_call_delete(call);
+        }
+    } // the worker ran every settlement and let go of every completion
+    rig.start = {};
+    CHECK(refused.load() == 0);
     CHECK(settledOnce == Rounds);
     auto const runs = std::ranges::count_if(
         producers, [](Producer const& producer) { return producer.runs == 1 && producer.finalized == 1; });
