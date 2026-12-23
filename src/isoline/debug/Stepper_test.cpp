@@ -7,7 +7,7 @@
 #include <vector>
 
 #include <isoline/debug/CodeLocation.hpp>
-#include <isoline/debug/Stepper.hpp>
+#include <isoline/debug/detail/Stepper.hpp>
 
 using isoline::debug::OffsetRange;
 using isoline::debug::detail::FrameEnd;
