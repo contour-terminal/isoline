@@ -8,6 +8,9 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
 
 ### Added
 
+- **Bulk access to numeric GC arrays**: `Store::newArrayFromBytes()`, `arrayReadBytes()` and `arrayWriteBytes()`
+  copy the elements of an array of numbers or of a packed type to or from a host buffer in one call, little-endian
+  on every host ([embedding.md](docs/embedding.md#garbage-collection)).
 - **WASI 0.3's network: `wasi:sockets` and `wasi:http`** ([docs/wasi.md](docs/wasi.md)). TCP, UDP and name
   lookup, and an HTTP/1.1 client, service and middleware over core-cpp's `core::http`, all behind one network
   policy per `WasiHost` (`policy::NetworkPolicy`) that denies everything by default and is checked on the address

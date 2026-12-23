@@ -1151,6 +1151,7 @@ if(ISOLINE_TESTING)
         "StackMaps"
         "StagedFeatures"
         "Store"
+        "StoredValues"
         "StoreForwarding"
         "StressCollector"
         "Structure"
