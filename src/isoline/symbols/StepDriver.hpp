@@ -60,7 +60,8 @@ class IStoppedProgram
     /// @return Whether it does.
     [[nodiscard]] virtual bool answersPauseRequest() = 0;
 
-    /// The body of the function the guest stands in, asked for only where innermost() has no source.
+    /// The body of the function the guest stands in, asked for where a step in stops in code that may have
+    /// nothing to show.
     /// @return Its range.
     [[nodiscard]] virtual debug::OffsetRange innermostBody() = 0;
 
@@ -154,7 +155,7 @@ class StepDriver
         InSource,
     };
 
-    /// Whether a step in passed a function of a module without source.
+    /// Whether a step in passed a function that has nothing to show, of a module without source or not.
     enum class Passed : uint8_t
     {
         Nothing,
