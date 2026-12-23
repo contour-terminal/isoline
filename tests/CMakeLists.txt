@@ -780,11 +780,19 @@ if(Python3_Interpreter_FOUND)
         # Objects a disassembler reads but the checker has no ISA for (s390x) are a visible skip, not a pass
         # and not a failure: the script's SKIP_STATUS.
         set_tests_properties(interpreter-spectre-select PROPERTIES LABELS "lint;interpreter" SKIP_RETURN_CODE 77)
-        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-            # An object of another ISA is a visible skip, as above.
+        # Not in a MinSizeRel build: a compiler that optimizes for size need not align a loop, so the dispatch may cross a
+        # line there.
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT CMAKE_BUILD_TYPE STREQUAL "MinSizeRel")
+            # An object of another ISA is a visible skip, as above, and so is a Clang without the option that keeps the
+            # cases' ends apart (src/isoline/interpreter/CMakeLists.txt probes it).
+            set(isolineDispatchLayoutSkip)
+            if(NOT ISOLINE_CLANG_KEEPS_CASE_ENDS)
+                set(isolineDispatchLayoutSkip --skip "this Clang has no -mllvm -enable-tail-merge")
+            endif()
             add_test(NAME interpreter-dispatch-layout
                      COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-dispatch-layout.py"
-                             --objdump "${ISOLINE_OBJDUMP}" --object "$<TARGET_OBJECTS:isoline_core>")
+                             --objdump "${ISOLINE_OBJDUMP}" --object "$<TARGET_OBJECTS:isoline_core>"
+                             ${isolineDispatchLayoutSkip})
             set_tests_properties(interpreter-dispatch-layout PROPERTIES LABELS "lint;interpreter" SKIP_RETURN_CODE 77)
         endif()
     endif()

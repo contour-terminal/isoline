@@ -333,22 +333,35 @@ endif()
 # guest took up to a third more cycles for the same instructions. Unmerged, every case has its own end and jumps to
 # the dispatch, which lies on a line of its own; and the loops' functions start on a line, so that code linked before
 # them moves nothing within its line. scripts/check-dispatch-layout.py holds Clang's x86-64 objects to it. MSVC has
-# no option for either.
+# no option for either. The option that keeps the ends apart is LLVM's own, with no promise to stay, so it is probed:
+# a Clang without it builds without it, and the check is skipped (tests/CMakeLists.txt).
 # The trusted header words (ISOLINE_INTERPRETER_TRUSTED_HEADER_WORDS): the switch is told that no other word comes,
 # and drops its range check on every operation: 9 % fewer cycles with the above under Clang, 5 % under GCC 16
 # (geomeans over the shootout guests). MSVC's loop took 3 to 5 % more with it, so it keeps the check.
+include(CheckCXXSourceCompiles)
 set(isolineSwitchLoopSources SwitchDispatch.cpp SwitchDebugDispatch.cpp)
 set(isolineLoopSources ${isolineSwitchLoopSources})
 if(isolineThreadedPassed)
     list(APPEND isolineLoopSources ${isolineThreadedFiles})
 endif()
 set(isolineLoopLayoutOptions -falign-functions=64)
-set(isolineSwitchLayoutOptions -falign-loops=64 -mllvm -enable-tail-merge=0)
+set(isolineSwitchLayoutOptions -falign-loops=64)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
         # clang-cl takes Clang's own spellings behind /clang:, and -mllvm as it is.
         list(TRANSFORM isolineLoopLayoutOptions PREPEND "/clang:")
-        list(TRANSFORM isolineSwitchLayoutOptions PREPEND "/clang:" REGEX "^-falign")
+        list(TRANSFORM isolineSwitchLayoutOptions PREPEND "/clang:")
+    endif()
+    # LLVM refuses an option it does not know, whatever the source.
+    set(isolineRequiredFlags "${CMAKE_REQUIRED_FLAGS}")
+    string(APPEND CMAKE_REQUIRED_FLAGS " -mllvm -enable-tail-merge=0")
+    check_cxx_source_compiles("int main() { return 0; }" ISOLINE_CLANG_KEEPS_CASE_ENDS)
+    set(CMAKE_REQUIRED_FLAGS "${isolineRequiredFlags}")
+    if(ISOLINE_CLANG_KEEPS_CASE_ENDS)
+        list(APPEND isolineSwitchLayoutOptions -mllvm -enable-tail-merge=0)
+    else()
+        message(STATUS "[isoline] switch dispatch: this Clang has no -mllvm -enable-tail-merge, so the loop's speed "
+                       "depends on where it is linked")
     endif()
     set_property(SOURCE ${isolineSwitchLoopSources} TARGET_DIRECTORY isoline_core
                  APPEND PROPERTY COMPILE_OPTIONS ${isolineSwitchLayoutOptions})

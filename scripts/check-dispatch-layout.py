@@ -15,9 +15,10 @@ holds each loop to what makes it independent of its address (src/isoline/interpr
 Clang ends every case in a dispatch of its own where that is short enough (position-dependent code at -O3): then no
 block is shared (REPLICATED), and only the function's start is checked.
 
-Usage: check-dispatch-layout.py --object OBJECT... [--objdump objdump]
+Usage: check-dispatch-layout.py --object OBJECT... [--objdump objdump] [--skip REASON]
 The objects may be a library's whole list ($<TARGET_OBJECTS:...>). Only x86-64 objects are read; for another ISA the
-run says so and exits with SKIP_STATUS. A loop that is not found is a finding, never a pass.
+run says so and exits with SKIP_STATUS, as it does with --skip, which a build whose compiler lacks the options that
+make the layout gives with its reason. A loop that is not found is a finding, never a pass.
 """
 
 import argparse
@@ -76,7 +77,8 @@ def functionOf(disassembly, symbol):
                 found = (section, int(match.group(1), 16), [])
         elif found and (match := INSTRUCTION.match(line)):
             # One spelling of GNU objdump's and llvm-objdump's: single blanks, none after a comma.
-            found[2].append((int(match.group(1), 16), re.sub(r",\s+", ",", " ".join(match.group(2).split("#")[0].split()))))
+            text = " ".join(match.group(2).split("#")[0].split())
+            found[2].append((int(match.group(1), 16), re.sub(r",\s+", ",", text)))
     return found
 
 
@@ -130,7 +132,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--object", required=True, action="append", help="an object, or a ;-separated list of them")
     parser.add_argument("--objdump", default="objdump")
+    parser.add_argument("--skip", metavar="REASON", default="", help="check nothing, for this reason")
     arguments = parser.parse_args()
+    if arguments.skip:
+        print(f"check-dispatch-layout: {arguments.skip}, nothing checked")
+        return SKIP_STATUS
     objects = [pathlib.Path(path) for group in arguments.object for path in group.split(";") if path]
     problems = []
     for source, symbol in LOOPS:
