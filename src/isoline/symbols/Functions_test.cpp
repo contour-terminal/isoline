@@ -869,6 +869,32 @@ TEST_CASE("FunctionNames.comeFromTheModuleWhereTheDebugInformationHasNone")
     CHECK(stackOf(**without, { program.place(2, 2) }) == Texts { "0  ?" });
 }
 
+TEST_CASE("FunctionNames.ofTheModuleAreShownAsText")
+{
+    // Anybody can write a name section: bytes that are no text become escapes, and a name without end is
+    // none.
+    auto functions = dwarf::testing::Bytes {};
+    functions.uleb(3).uleb(0).uleb(4).raw({ 'a', 0xFF, 'b', '\n' });
+    for (auto const& [function, size]: { std::pair { 1U, 0x4001U }, std::pair { 2U, 0x4000U } })
+    {
+        functions.uleb(function).uleb(size);
+        for ([[maybe_unused]] auto const each: std::views::iota(0U, size))
+            functions.raw({ 'x' });
+    }
+    auto section = dwarf::testing::Bytes {};
+    section.u8(1).uleb(functions.view().size()).append(functions);
+    auto const names = std::vector<std::byte> { section.view().begin(), section.view().end() };
+    auto const bodies = std::vector { nops(4), nops(4), nops(4) };
+    auto program = Program { bodies };
+    program.sourceWithTable(0);
+    program.end();
+    auto const map = codeMapOf(moduleOf(bodies, { { "name", names } }));
+    auto const symbols = DwarfSymbols::createFrom(map, program.sections());
+    REQUIRE(symbols.has_value());
+    CHECK(stackOf(**symbols, { program.place(0, 2), program.place(1, 2), program.place(2, 2) })
+          == Texts { "0 a\\xffb\\x0a ?", "1  ?", std::format("2 {} ?", std::string(0x4000, 'x')) });
+}
+
 TEST_CASE("FunctionNames.ofACopyLeadToItsFirstStatement")
 {
     auto program = Program { { nops(14) } };
