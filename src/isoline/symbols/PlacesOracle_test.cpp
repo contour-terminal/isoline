@@ -173,8 +173,8 @@ struct Row
                 continue;
             // A sequence is a function; one of two units counts once.
             if (described.insert(sequence.front().address).second)
-                for (auto const& [row, address]: beginningsIn(sequence, callAt))
-                    expected[{ paths.at(row.file), row.line }].insert(address);
+                for (auto const& [begun, address]: beginningsIn(sequence, callAt))
+                    expected[{ paths.at(begun.file), begun.line }].insert(address);
             sequence.clear();
         }
     }
