@@ -252,7 +252,7 @@ std::size_t readEverything(PausedGuest& guest, uint32_t instance)
     auto pending = Values {};
     auto const take = [&](std::expected<Values, DebugError> const& read) {
         REQUIRE(read.has_value());
-        pending.append_range(*read);
+        pending.insert(pending.end(), read->begin(), read->end());
     };
     for (auto const frame: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(guest.frames().size())))
     {
