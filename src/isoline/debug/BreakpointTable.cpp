@@ -88,12 +88,17 @@ std::expected<BreakpointId, BreakpointError> BreakpointTable::set(api::Module co
         forgetUnused(row);
         return std::unexpected { ordinal.error() };
     }
-    // What allocates comes first: out of memory, nothing is set.
-    auto& there = row.breakpoints[*ordinal];
-    there.reserve(there.size() + 1);
+    // What allocates comes first: out of memory, nothing is set, and no empty entry is left at the ordinal,
+    // which would keep the module for ever. The merges move nodes, and allocate nothing.
     auto const breakpoint = BreakpointId { .value = _lastBreakpoint + 1 };
-    _places.emplace(breakpoint.value, Place { .row = &row, .ordinal = *ordinal });
-    there.push_back(breakpoint);
+    auto place = decltype(_places) { { breakpoint.value, Place { .row = &row, .ordinal = *ordinal } } };
+    auto first = decltype(row.breakpoints) { { *ordinal, { breakpoint } } };
+    auto const there = row.breakpoints.find(*ordinal);
+    if (there != row.breakpoints.end())
+        there->second.push_back(breakpoint);
+    else
+        row.breakpoints.merge(first);
+    _places.merge(place);
     _lastBreakpoint = breakpoint.value;
     row.bits[*ordinal / WordBits] |= bitOf(*ordinal);
     return breakpoint;
