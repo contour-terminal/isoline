@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/symbols/detail/CodeFunctions.hpp>
 
+#include <core/Utils.hpp>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -9,19 +11,26 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
+#include <queue>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include <isoline/api/Types.hpp>
+#include <isoline/binary/NameSection.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/CodeMap.hpp>
+#include <isoline/dwarf/ByteReader.hpp>
 #include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Ranges.hpp>
+#include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/LineIndex.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
@@ -59,6 +68,159 @@ namespace
         });
     }
 
+    /// A number an entry has; 0 for none, and for one beyond 32 bits.
+    [[nodiscard]] uint32_t numberOf(dwarf::Entry const& entry, At name)
+    {
+        auto const attribute = entry.attribute(name);
+        if (!attribute.has_value() || !attribute->has_value())
+            return 0;
+        auto const number = (*attribute)->asUnsigned();
+        return number.has_value() && *number <= std::numeric_limits<uint32_t>::max()
+                   ? static_cast<uint32_t>(*number)
+                   : 0;
+    }
+
+    /// Where a copy begins to run, as its entry says (DW_AT_entry_pc), else its lowest offset; NoStart for
+    /// one without code.
+    [[nodiscard]] uint32_t startOf(dwarf::Entry const& copy,
+                                   std::vector<debug::OffsetRange> const& ranges,
+                                   debug::CodeMap const& map)
+    {
+        if (ranges.empty())
+            return InlinedCopy::NoStart;
+        auto const lowest = ranges.front().begin;
+        auto const attribute = copy.attribute(At::EntryPc);
+        if (!attribute.has_value() || !attribute->has_value())
+            return lowest;
+        // It is an address, or from version 5 on a number counted from where the copy begins.
+        auto const address = (*attribute)->asAddress().transform([&map](uint64_t each) {
+            return each + map.codeSectionOffset();
+        });
+        auto const start =
+            address.has_value()
+                ? address
+                : (*attribute)->asUnsigned().transform([lowest](uint64_t each) { return each + lowest; });
+        auto const isInCopy = start.has_value() && *start <= std::numeric_limits<uint32_t>::max()
+                              && isWithin(ranges, static_cast<uint32_t>(*start));
+        return isInCopy ? static_cast<uint32_t>(*start) : lowest;
+    }
+
+    /// Moves the start of each copy to an instruction that the debugger can stop at.
+    void moveStartsToStops(FunctionCode& code, debug::CodeMap const& map)
+    {
+        auto const prologue = prologueOf(code.lines());
+        auto const setUpEnd = prologue.has_value() ? prologue->end : 0;
+        auto order = std::vector<uint32_t>(code.copies.size());
+        std::iota(order.begin(), order.end(), uint32_t { 0 });
+        std::ranges::sort(order, {}, [&code](uint32_t copy) { return code.copies[copy].start; });
+        // Asked in this order, dead code is looked through once, however many copies are in it.
+        auto from = uint32_t { 0 };
+        auto stop = uint32_t { 0 };
+        for (auto const number: order)
+        {
+            auto& copy = code.copies[number];
+            if (copy.start == InlinedCopy::NoStart)
+                break;
+            auto const begin =
+                copy.start < setUpEnd && isWithin(copy.ranges, setUpEnd) ? setUpEnd : copy.start;
+            if (begin < from || begin > stop)
+            {
+                from = begin;
+                auto const ordinal = map.ordinalOf({ .function = code.function, .offset = begin });
+                stop = ordinal.has_value()                    ? begin
+                       : ordinal.error().nextStop.has_value() ? ordinal.error().nextStop->offset
+                                                              : InlinedCopy::NoStart;
+            }
+            copy.start = isWithin(copy.ranges, stop) ? stop : InlinedCopy::NoStart;
+        }
+    }
+
+    /// Tells for all code of a function which copy is the innermost.
+    [[nodiscard]] std::vector<FunctionCode::Owner> ownersOf(FunctionCode const& code)
+    {
+        /// Code of one copy, that of the copies in it included.
+        struct Part
+        {
+            debug::OffsetRange range {};
+            uint16_t depth = 0;
+            uint32_t copy = 0;
+        };
+
+        auto parts = std::vector<Part> {};
+        auto bounds = std::vector<uint32_t> { code.body.begin };
+        for (auto const& [number, copy]: core::views::enumerate(code.copies))
+            for (auto const& range: copy.ranges)
+            {
+                // A copy may claim code of another function.
+                if (range.begin < code.body.begin || range.end > code.body.end)
+                    continue;
+                parts.push_back(
+                    { .range = range, .depth = copy.depth, .copy = static_cast<uint32_t>(number) });
+                bounds.push_back(range.begin);
+                bounds.push_back(range.end);
+            }
+        std::ranges::sort(parts, {}, [](Part const& part) { return part.range.begin; });
+        std::ranges::sort(bounds);
+        auto const repeated = std::ranges::unique(bounds);
+        bounds.erase(repeated.begin(), repeated.end());
+
+        // Of two alike the later one, as InlinedCalls has it.
+        auto const isOuter = [](Part const& left, Part const& right) {
+            return std::tuple { left.depth, left.copy } < std::tuple { right.depth, right.copy };
+        };
+        auto open = std::priority_queue<Part, std::vector<Part>, decltype(isOuter)> { isOuter };
+        auto owners = std::vector<FunctionCode::Owner> {};
+        auto next = parts.begin();
+        for (auto const begin: bounds)
+        {
+            while (next != parts.end() && next->range.begin == begin)
+                open.push(*next++);
+            while (!open.empty() && open.top().range.end <= begin)
+                open.pop();
+            auto const copy = open.empty() ? FunctionCode::Itself : open.top().copy;
+            if (owners.empty() || owners.back().copy != copy)
+                owners.push_back({ .begin = begin, .copy = copy });
+        }
+        owners.shrink_to_fit();
+        return owners;
+    }
+
+    /// The name that the module's name section has for a function; empty if it has none.
+    [[nodiscard]] std::string nameInModule(uint32_t function, debug::CodeMap const& map)
+    {
+        constexpr auto Functions = uint8_t { 1 };
+        auto const sections = map.customSections();
+        auto const section = std::ranges::find(sections, binary::NameSectionName, &api::CustomSection::name);
+        if (section == sections.end())
+            return {};
+        // Neither the section an error would name nor the count matters here.
+        auto counters = dwarf::ReadCounters {};
+        auto reader = dwarf::ByteReader { section->bytes, dwarf::SectionId::Info, counters };
+        while (!reader.atEnd())
+        {
+            auto const id = reader.readU8();
+            auto part = reader.readUleb().and_then([&reader](uint64_t size) { return reader.take(size); });
+            if (!id.has_value() || !part.has_value())
+                return {};
+            if (*id != Functions)
+                continue;
+            // The functions rise, and each takes bytes, so whatever the count says, this ends.
+            static_cast<void>(part->readUleb().has_value());
+            while (!part->atEnd())
+            {
+                auto const index = part->readUleb();
+                auto const name =
+                    part->readUleb().and_then([&part](uint64_t size) { return part->readBytes(size); });
+                if (!index.has_value() || !name.has_value() || *index > function)
+                    return {};
+                if (*index == function)
+                    return std::string { reinterpret_cast<char const*>(name->data()),
+                                         std::min<std::size_t>(name->size(), LongestName) };
+            }
+        }
+        return {};
+    }
+
     /// The copies inlined in a function. Where they cannot be read to their end there are none, and all code
     /// counts as the function's own: with some left out, it would count as that of the wrong copy.
     [[nodiscard]] std::vector<InlinedCopy> copiesIn(dwarf::Entry const& function,
@@ -81,6 +243,9 @@ namespace
             if (meter.left() == 0 || rangesLeft == 0)
                 return {};
             auto const& call = **entry;
+            // Whatever the entry is, a block too: what does not lie above it has ended.
+            while (!open.empty() && open.back().depth >= call.depth())
+                open.pop_back();
             if (call.tag() == Tag::InlinedSubroutine)
             {
                 auto ranges = codeOf(call, map);
@@ -88,13 +253,14 @@ namespace
                     return {};
                 // One without code counts too: it takes memory.
                 rangesLeft -= std::min(rangesLeft, std::max(ranges->size(), std::size_t { 1 }));
-                while (!open.empty() && open.back().depth >= call.depth())
-                    open.pop_back();
                 auto const number = static_cast<uint32_t>(copies.size());
                 copies.push_back(InlinedCopy {
                     .entry = static_cast<uint32_t>(call.offset()),
                     .parent = open.empty() ? FunctionCode::Itself : open.back().copy,
                     .depth = static_cast<uint16_t>(open.size() + 1),
+                    .start = startOf(call, *ranges, map),
+                    .call = { .file = numberOf(call, At::CallFile), .line = numberOf(call, At::CallLine) },
+                    .callColumn = numberOf(call, At::CallColumn),
                     .ranges = *std::move(ranges),
                 });
                 open.push_back({ .depth = call.depth(), .copy = number });
@@ -154,26 +320,14 @@ SourceRow const* FunctionCode::rowAt(uint32_t offset) const noexcept
 
 uint32_t FunctionCode::copyAt(uint32_t offset) const noexcept
 {
-    auto innermost = Itself;
-    auto depth = uint16_t { 0 };
-    auto number = uint32_t { 0 };
-    for (auto const& copy: copies)
-    {
-        // Of two alike the later one, as InlinedCalls has it.
-        if (copy.depth >= depth && isWithin(copy.ranges, offset))
-        {
-            innermost = number;
-            depth = copy.depth;
-        }
-        ++number;
-    }
-    return innermost;
+    auto const next = std::ranges::upper_bound(owners, offset, {}, &Owner::begin);
+    return next == owners.begin() || offset >= body.end ? Itself : std::prev(next)->copy;
 }
 
 uint64_t FunctionCode::keptBytes() const noexcept
 {
     auto bytes = sizeof(FunctionCode) + name.capacity() + (rows.capacity() * sizeof(SourceRow))
-                 + (copies.capacity() * sizeof(InlinedCopy));
+                 + (copies.capacity() * sizeof(InlinedCopy)) + (owners.capacity() * sizeof(Owner));
     for (auto const& copy: copies)
         bytes += copy.ranges.capacity() * sizeof(debug::OffsetRange);
     return bytes;
@@ -312,14 +466,19 @@ std::shared_ptr<FunctionCode const> CodeFunctions::find(uint32_t function,
     if (described.has_value())
         if (auto const entry = _info->entryAt(described->entry); entry.has_value())
         {
-            result->name = _names.functionName(*entry);
+            result->name = meter.left() > 0 ? _names.functionName(*entry) : FunctionNames::shortName(*entry);
             // The parts of another compilation lie elsewhere.
             if (described->match == Match::Whole)
             {
                 result->entry = *entry;
                 result->copies = copiesIn(*entry, *_map, meter);
+                moveStartsToStops(*result, *_map);
+                if (!result->copies.empty())
+                    result->owners = ownersOf(*result);
             }
         }
+    if (result->name.empty())
+        result->name = nameInModule(function, *_map);
     if (meter.left() > 0)
         _functions.keep(function, result, result->keptBytes(), room.allowance);
     return result;

@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// A debug guest (guests.txt): what stepping by a line has to get right. Inlined calls beside each other, one
+// of them in a block, in a loop, and as the only thing on their lines; and calls whose return leads the
+// optimiser's code into another line. Tests step through it, LiveSteps_test.cpp says what a person sees.
+
+namespace
+{
+
+int volatile source = 4;
+int volatile sink = 0;
+
+[[gnu::always_inline]] inline int first(int value)
+{
+    sink = value;
+    return value + 1;
+}
+
+[[gnu::always_inline]] inline int second(int value)
+{
+    sink = value * 2;
+    return value + 2;
+}
+
+[[gnu::always_inline]] inline void put(int value)
+{
+    sink = value;
+}
+
+/// The call of `second` is in a block, and that of `first` in front of the block.
+[[gnu::noinline]] int inABlock(int value)
+{
+    int result = first(value);
+    if (result > 0)
+    {
+        int const more = second(result);
+        result += more;
+    }
+    return result;
+}
+
+/// Lines that are nothing but an inlined call: the optimiser marks the first alone as a statement.
+[[gnu::noinline]] int inARow(int value)
+{
+    put(1);
+    put(2);
+    put(value);
+    return value;
+}
+
+[[gnu::noinline]] int inALoop(int count)
+{
+    for (int index = 0; index < count; ++index)
+        put(source);
+    return count;
+}
+
+[[gnu::noinline]] void nothing()
+{
+    sink = 0;
+}
+
+/// Behind the calls the optimiser has code of the loop.
+[[gnu::noinline]] int behindCalls(int count)
+{
+    nothing();
+    do
+    {
+        sink = count;
+        --count;
+    } while (count > source);
+    nothing();
+    return count;
+}
+
+} // namespace
+
+/// returns: 1
+extern "C" __attribute__((export_name("run"))) int run()
+{
+    if (inABlock(source) != 12)
+        return -1;
+    if (inARow(3) != 3)
+        return -2;
+    if (inALoop(2) != 2)
+        return -3;
+    if (behindCalls(6) != 4)
+        return -4;
+    sink = 1; // stop: run
+    return 1;
+}

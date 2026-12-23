@@ -12,11 +12,13 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
+#include <isoline/dwarf/Entry.hpp>
 #include <isoline/symbols/LineIndex.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/CodeFunctions.hpp>
 #include <isoline/symbols/detail/FunctionIndex.hpp>
+#include <isoline/symbols/detail/QualifiedName.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
 
 namespace isoline::symbols::detail
@@ -76,6 +78,11 @@ class FunctionView
                                     debug::ResumeKind kind,
                                     Room const& room);
 
+    /// ISymbolSource::finishStep().
+    [[nodiscard]] std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
+                                                     debug::ResumeKind kind,
+                                                     Room const& room);
+
     /// ISymbolSource::scopes().
     [[nodiscard]] static std::vector<Scope> scopes(LogicalFrame const& frame);
 
@@ -100,7 +107,11 @@ class FunctionView
     /// The frames at a place, the innermost first.
     [[nodiscard]] std::vector<LogicalFrame> framesAt(FunctionCode const& code,
                                                      uint32_t offset,
-                                                     PathsOfFiles& paths);
+                                                     PathsOfFiles& paths,
+                                                     ReadMeter const& meter);
+
+    /// Whether a person who asked for a name means a function.
+    [[nodiscard]] bool isMeant(QualifiedName const& wanted, dwarf::Entry const& function);
 
     dwarf::DebugInfo const* _info;
     debug::CodeMap const* _map;

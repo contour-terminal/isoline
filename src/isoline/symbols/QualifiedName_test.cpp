@@ -3,10 +3,12 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <isoline/symbols/detail/QualifiedName.hpp>
 
+using isoline::symbols::detail::Parameters;
 using isoline::symbols::detail::QualifiedName;
 using isoline::symbols::detail::withoutArguments;
 
@@ -115,4 +117,28 @@ TEST_CASE("QualifiedName.fitsWithoutANamespaceThatHasNoName")
     CHECK(fits("(anonymous namespace)::B::f", Hidden));
     CHECK(fits("::f", "(anonymous namespace)::f"));
     CHECK_FALSE(fits("a::f", Hidden));
+}
+
+TEST_CASE("QualifiedName.takesParametersOff")
+{
+    for (auto const& [text, parts]: { std::pair { "run()", Parts { "run" } },
+                                      { "len(int)", Parts { "len" } },
+                                      { "P::len( std::vector<int> const& ) const", Parts { "P", "len" } },
+                                      { "twice<int>(int)", Parts { "twice<int>" } },
+                                      { "A::operator()(int)", Parts { "A", "operator()" } },
+                                      { "operator<<(std::ostream&, A const&)", Parts { "operator<<" } },
+                                      { "operator<(A, A)", Parts { "operator<" } },
+                                      { "operator<<int>(A)", Parts { "operator<<int>" } },
+                                      { "A::operator bool() const", Parts { "A", "operator bool" } } })
+    {
+        INFO(text);
+        auto const name = QualifiedName { text };
+        CHECK(name.parts() == parts);
+        CHECK(name.parameters() == Parameters::Given);
+    }
+    for (auto const* const text: { "run", "A::operator()", "(anonymous class)::operator()", "f<void (int)>" })
+    {
+        INFO(text);
+        CHECK(QualifiedName { text }.parameters() == Parameters::None);
+    }
 }

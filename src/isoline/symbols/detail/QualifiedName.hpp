@@ -18,17 +18,28 @@ inline constexpr auto AnonymousNamespace = std::string_view { "(anonymous namesp
 /// @return A view into it; all of it if it has none.
 [[nodiscard]] std::string_view withoutArguments(std::string_view part) noexcept;
 
+/// Whether a name was given with the parameters of a function.
+enum class Parameters : uint8_t
+{
+    None,
+    Given,
+};
+
 /// The name of a function as a person asks for it, taken apart.
 class QualifiedName
 {
   public:
-    /// Takes a name apart at each `::` that is not within brackets.
-    /// @param name The name, `Point::length`, `twice<int>` or `::main`.
+    /// Takes a name apart at each `::` that is not within brackets, and its parameters off.
+    /// @param name The name, `Point::length`, `twice<int>`, `::main` or `Point::length(int) const`.
     explicit QualifiedName(std::string_view name);
 
     /// The parts, from the outermost to the function itself, without blanks that mean nothing.
     /// @return Them; none for a text that is no name.
     [[nodiscard]] std::vector<std::string> const& parts() const noexcept { return _parts; }
+
+    /// Whether parameters were taken off, which fits() does not know of.
+    /// @return Given if there were some, if only `()`.
+    [[nodiscard]] Parameters parameters() const noexcept { return _parameters; }
 
     /// Whether a function is meant.
     ///
@@ -49,6 +60,7 @@ class QualifiedName
 
     std::vector<std::string> _parts;
     Root _root = Root::Anywhere;
+    Parameters _parameters = Parameters::None;
 };
 
 } // namespace isoline::symbols::detail
