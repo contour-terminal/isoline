@@ -2394,6 +2394,8 @@ src/isoline/symbols/StepDriver.hpp                        100.00 -
 src/isoline/symbols/SymbolSource.cpp                      100.00 100.00
 src/isoline/symbols/SymbolSource.hpp                      100.00 -
 src/isoline/symbols/Target.hpp                            100.00 -
+src/isoline/symbols/WasmSymbols.cpp                       99.13 90.74
+src/isoline/symbols/WasmSymbols.hpp                       100.00 -
 src/isoline/symbols/detail/Characters.cpp                 100.00 94.69
 src/isoline/symbols/detail/CodeFunctions.cpp              98.59 87.50
 src/isoline/symbols/detail/CodeFunctions.hpp              100.00 -

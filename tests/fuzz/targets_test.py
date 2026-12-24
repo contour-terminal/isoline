@@ -339,6 +339,24 @@ class Workflow(unittest.TestCase):
         self.assertNotRegex(workflow, r"table=\(", "no hand-listed run table in the workflow")
 
 
+class DebugGuests(unittest.TestCase):
+    # libFuzzer cuts a seed to its row's max-len, without a word. This one is cut: it has every container of the
+    # library, and other guests stand in for it.
+    CUT = {"containers-o0-v4.wasm"}
+
+    def test_seeds_are_not_cut(self):
+        for row in ROWS:
+            if row["row"] not in ("dwarf", "symbols", "formatter-rules"):
+                continue
+            seeds = [path for directory in row["seeds"].split("|") for path in (ROOT / directory).iterdir()
+                     if path.suffix in ("", ".wasm")]
+            self.assertTrue(seeds)
+            for seed in seeds:
+                if seed.name not in self.CUT:
+                    with self.subTest(row=row["row"], seed=seed.name):
+                        self.assertLessEqual(seed.stat().st_size, int(row["max-len"]))
+
+
 class Policy(unittest.TestCase):
     def test_policy_keys_are_known(self):
         self.assertEqual(set(POLICY), set(fuzzTables.POLICY_KEYS))

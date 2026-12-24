@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/symbols/PausedGuestStack.hpp>
 
+#include <algorithm>
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -21,6 +24,7 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/runtime/Value.hpp>
 #include <isoline/symbols/Target.hpp>
 
 namespace isoline::symbols
@@ -78,6 +82,43 @@ namespace
                 }
             },
             value);
+    }
+
+    /// What a reference is, one row per api::RefKind enumerator, in enumerator order.
+    constexpr auto ReferenceKinds = std::to_array<WasmValueKind>({
+        WasmValueKind::Null,
+        WasmValueKind::Function,
+        WasmValueKind::Host,
+        WasmValueKind::Exception,
+        WasmValueKind::Struct,
+        WasmValueKind::Array,
+        WasmValueKind::I31,
+    });
+
+    static_assert(ReferenceKinds.size()
+                      == static_cast<std::size_t>(std::to_underlying(runtime::LastRefKind)) + 1,
+                  "ReferenceKinds must hold one kind per RefKind");
+
+    /// The numbers and the vector, one row per alternative of api::Value before the reference, in their
+    /// order.
+    constexpr auto NumberKinds = std::to_array<WasmValueKind>({ WasmValueKind::I32,
+                                                                WasmValueKind::I64,
+                                                                WasmValueKind::F32,
+                                                                WasmValueKind::F64,
+                                                                WasmValueKind::V128 });
+
+    static_assert(std::same_as<std::variant_alternative_t<NumberKinds.size(), api::Value>, api::Ref>,
+                  "NumberKinds must hold one kind per number and vector");
+
+    /// A value as the machine has it.
+    [[nodiscard]] WasmValue machineValue(debug::DebugValue const& value)
+    {
+        auto const* const held = std::get_if<api::Value>(&value);
+        if (held == nullptr)
+            return { .kind = WasmValueKind::Exception };
+        if (auto const* const reference = std::get_if<api::Ref>(held))
+            return { .kind = ReferenceKinds.at(std::to_underlying(reference->kind)) };
+        return { .kind = NumberKinds.at(held->index()), .bits = bitsOf(*held).value() };
     }
 
     /// The value of the type of @p old that has the bytes @p bits.
@@ -172,6 +213,23 @@ class PausedGuestStack::Frame final: public IGuest
         return valueOf(space, index).and_then(bitsOf);
     }
 
+    [[nodiscard]] WasmValues wasmValues(WasmSpace space, uint32_t first, uint32_t count) override
+    {
+        auto const wanted = std::min(count, MostWasmValues);
+        if (space == WasmSpace::Global)
+            return globals(first, wanted);
+        auto const roots = api::RootScope { _guest->store() };
+        auto const all = space == WasmSpace::Local ? _guest->locals(_frame) : _guest->operands(_frame);
+        if (!all.has_value())
+            return {};
+        auto const behind = all->size() - std::min<std::size_t>(all->size(), first);
+        auto result = WasmValues { .values = {},
+                                   .end = behind > wanted ? WasmValuesEnd::More : WasmValuesEnd::Complete };
+        for (auto const& value: *all | std::views::drop(first) | std::views::take(wanted))
+            result.values.push_back(machineValue(value));
+        return result;
+    }
+
     [[nodiscard]] std::expected<void, WriteError> writeMemory(uint64_t address,
                                                               std::span<std::byte const> from) override
     {
@@ -203,6 +261,29 @@ class PausedGuestStack::Frame final: public IGuest
     }
 
   private:
+    /// As wasmValues(), of the instance's globals.
+    [[nodiscard]] WasmValues globals(uint32_t first, uint32_t wanted)
+    {
+        auto result = WasmValues { .values = {}, .end = WasmValuesEnd::More };
+        // One more than is wanted, which tells whether there are more.
+        for (auto const index: std::views::iota(uint64_t { first }, uint64_t { first } + wanted + 1))
+        {
+            auto const roots = api::RootScope { _guest->store() };
+            auto const value = index <= std::numeric_limits<uint32_t>::max()
+                                   ? _guest->global(_instance, static_cast<uint32_t>(index))
+                                   : std::unexpected { DebugError::NoSuchEntity };
+            if (!value.has_value())
+            {
+                result.end = value.error() == DebugError::NoSuchEntity ? WasmValuesEnd::Complete
+                                                                       : WasmValuesEnd::NotReadable;
+                break;
+            }
+            if (result.values.size() < wanted)
+                result.values.push_back(machineValue(*value));
+        }
+        return result;
+    }
+
     /// A local or a global.
     /// @return Its value, whose handle, if it is one, has ended; nothing where there is none, for an operand
     ///         (see PausedGuestStack), and for an exception.

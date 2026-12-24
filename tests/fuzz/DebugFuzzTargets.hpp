@@ -37,7 +37,8 @@ namespace isoline::fuzz::debug
 ///
 /// The first 8 bytes choose. Where the first 4 are those of a Wasm module, the debug information is asked
 /// about the code before it. If they are not, or that is no module, it is asked about the code of a debug
-/// guest, whose number the first byte is. The other 4 are the seed of the questions and of the made-up guest.
+/// guest, whose number the first byte is. The other 4 are the seed of the questions and of the made-up guest;
+/// where they are a module's, the variables are asked with a memory of each kind.
 /// @param input The 8 bytes, and sections as in a module.
 /// @return Nothing, or the oracle it broke.
 [[nodiscard]] std::expected<void, std::string> runSymbols(std::span<std::byte const> input);

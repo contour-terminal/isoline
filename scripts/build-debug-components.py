@@ -88,13 +88,13 @@ def buildAll(guests, clang, scratch):
     return files
 
 
-def differences(files):
-    """What differs between @p files and what is committed, a line each."""
-    committed = {path.name for path in COMPONENTS.glob("*.wasm")}
+def differences(files, directory=COMPONENTS):
+    """What differs between @p files and what @p directory has, a line each."""
+    committed = {path.name for path in directory.glob("*.wasm")}
     lines = [f"{name}: no row of components.txt builds it" for name in sorted(committed - files.keys())]
     lines += [f"{name}: not committed" for name in files if name not in committed]
     lines += [f"{name}: not what its source builds" for name, data in files.items()
-              if name in committed and (COMPONENTS / name).read_bytes() != data]
+              if name in committed and (directory / name).read_bytes() != data]
     return lines
 
 

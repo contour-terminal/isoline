@@ -35,18 +35,19 @@ class MadeUpGuest final: public IGuest
 {
   public:
     /// Makes one up.
-    /// @param seed Which one: each has another memory. In 8 from a multiple of 8 on the same nodes begin at
-    ///             each multiple of 4 bytes once, so that every variable is one of them in some.
+    /// @param seed Which one: each has another memory. Of 5 behind each other each hangs together in another
+    ///             way, and in 8 nodes begin at each multiple of 4 bytes once: every variable is a node of
+    ///             every kind in some of 40.
     /// @param memory What its memory is like.
     MadeUpGuest(uint32_t seed, MadeUpMemory memory):
-        _seed { mixed(seed / Phases, 1) }, _memory { memory }, _phase { (seed % Phases) * WordBytes }
+        _seed { mixed(seed, 1) }, _memory { memory }, _phase { (seed % Phases) * WordBytes }
     {
         constexpr auto EveryLinks =
             std::to_array({ Links::None, Links::Chain, Links::Ring, Links::Tree, Links::Knot });
         constexpr auto EveryNoise = std::to_array<uint32_t>({ 0, 1, 4 });
         if (memory == MadeUpMemory::LongChain)
             return;
-        _links = EveryLinks[_seed % EveryLinks.size()];
+        _links = EveryLinks[seed % EveryLinks.size()];
         _noise = EveryNoise[(_seed >> 4U) % EveryNoise.size()];
     }
 
