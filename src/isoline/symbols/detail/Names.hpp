@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -117,8 +118,23 @@ class Names
     /// what it finds, or that there is none, is kept for the next.
     /// @param unit The unit.
     /// @param name The name, with or without default arguments, inline namespaces and blanks.
-    /// @return The first type of that name that is not just declared; nothing if there is none.
-    [[nodiscard]] std::optional<dwarf::Entry> typeNamed(dwarf::Unit const& unit, std::string_view name);
+    /// @param user A type of the unit that is made with the wanted one, as a container is with its nodes.
+    /// Names
+    ///             are not unique: a type within a function is a template's argument by its bare name. So the
+    ///             template arguments of both, and what the wanted one has as members, must be the same
+    ///             types, and not just types of one name.
+    /// @return The type of that name that is not just declared; nothing if there is none, or if it cannot be
+    ///         told which of several is meant.
+    [[nodiscard]] std::optional<dwarf::Entry> typeNamed(dwarf::Unit const& unit,
+                                                        std::string_view name,
+                                                        std::optional<dwarf::Entry> const& user = {});
+
+    /// The types of a unit that are instances of a template, also those that are just declared.
+    /// @param unit The unit.
+    /// @param templateName The template's name, `std::vector`.
+    /// @return Their names with all template arguments.
+    [[nodiscard]] std::vector<std::string> instancesOf(dwarf::Unit const& unit,
+                                                       std::string_view templateName);
 
     /// How much memory the indexes and names take that are kept.
     /// @return The bytes, about.
@@ -139,10 +155,30 @@ class Names
   private:
     class Writer;
 
+    /// The types that the template arguments of a type are made of, by their names.
+    using ArgumentTypes = std::map<std::string, std::set<uint64_t>, std::less<>>;
+
+    /// What of a type argumentTypesOf() begins with.
+    enum class Beginning : uint8_t
+    {
+        Arguments,           ///< Its template arguments.
+        ArgumentsAndMembers, ///< Its members, too: a compiler may leave out the arguments' own arguments.
+    };
+
+    /// Goes through the template arguments of a type, theirs and so on.
+    /// @return The types; nothing if there are too many.
+    [[nodiscard]] std::optional<ArgumentTypes> argumentTypesOf(dwarf::Entry const& type, Beginning beginning);
+
+    /// Finds places by a key, or looks for them and keeps them.
+    [[nodiscard]] std::vector<uint32_t> foundBy(
+        dwarf::Unit const& unit,
+        std::string const& key,
+        std::function<std::vector<uint32_t>(UnitIndex const&)> const& search);
+
     /// Goes through the types of a unit for typeNamed().
-    [[nodiscard]] std::optional<dwarf::Entry> search(dwarf::Unit const& unit,
-                                                     UnitIndex const& index,
-                                                     std::string_view name);
+    [[nodiscard]] std::vector<uint32_t> search(dwarf::Unit const& unit,
+                                               UnitIndex const& index,
+                                               std::string_view name);
 
     /// Lets go of names and look-ups, which cost less than an index, and then of indexes, until all fits.
     void makeRoom()
@@ -153,7 +189,7 @@ class Names
             forgetFound();
     }
 
-    /// Lets go of what typeNamed() found.
+    /// Lets go of what foundBy() keeps.
     void forgetFound() noexcept
     {
         _found.clear();
@@ -171,8 +207,8 @@ class Names
     RecentlyUsed<Slot> _indexes;      ///< By the place of the unit.
     RecentlyUsed<std::string> _names; ///< Those of types without default arguments, by the place of the type.
 
-    /// Where typeNamed() found each name, by the place of the unit; nothing for one that the unit has not.
-    std::map<uint32_t, std::map<std::string, std::optional<uint32_t>, std::less<>>> _found;
+    /// What foundBy() keeps, by the place of the unit and the key: the places of types.
+    std::map<uint32_t, std::map<std::string, std::vector<uint32_t>, std::less<>>> _found;
     uint64_t _foundBytes = 0; ///< What _found takes, about.
 };
 

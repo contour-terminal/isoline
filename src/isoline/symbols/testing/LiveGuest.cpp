@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -140,6 +141,12 @@ int32_t LiveGuest::run()
     auto const result = call("run");
     REQUIRE(result.has_value());
     return *result;
+}
+
+PausedProgram LiveGuest::program(debug::PausedGuest& paused)
+{
+    auto const modules = std::to_array<ModuleSymbols>({ { .module = _module, .source = *_symbols } });
+    return PausedProgram { paused, modules };
 }
 
 api::Module LiveGuest::load(std::span<std::byte const> bytes) const

@@ -246,6 +246,15 @@ class PausedGuest
     /// @return The reason.
     [[nodiscard]] StopReason reason() const noexcept { return _cause.reason; }
 
+    /// Whether this stop answers a Debugger::requestPause(), as the first behind it: whatever its reason is,
+    /// no StopReason::Pause follows, unless the handler returns ResumeKind::Proceed. So a client that would
+    /// have the guest go on by itself here, as within a step of its own making, shows the stop instead.
+    /// @return Whether it does; always for StopReason::Pause.
+    [[nodiscard]] bool answersPauseRequest() const noexcept
+    {
+        return _cause.pauseRequest == PauseRequest::Answered;
+    }
+
     /// The breakpoint it stopped at.
     /// @return For StopReason::Breakpoint, the one set first of those at the instruction, and the next each
     ///         time the handler answers by ResumeKind::Proceed; none for any other reason.
@@ -280,6 +289,11 @@ class PausedGuest
     /// @param instance The instance.
     /// @return The module, valid as moduleOf() of a frame; null where the store has no such instance.
     [[nodiscard]] api::Module const* moduleOf(uint32_t instance) const noexcept;
+
+    /// Where the body of a frame's function is, without a debug::CodeMap of the whole module.
+    /// @param frame The frame.
+    /// @return Its bytes, as CodeMap::bodyOf(); NoSuchFrame, also for a host frame.
+    [[nodiscard]] std::expected<OffsetRange, DebugError> bodyOf(uint32_t frame) const;
 
     /// The values the exception it is about to throw carries, beside thrown().
     /// @return Them, of the tag's parameters' types; NotOffered for any reason but StopReason::Throw;
@@ -499,13 +513,21 @@ class PausedGuest
         uint32_t frame = 0;                                 ///< Its place there, the newest 0.
     };
 
+    /// Whether a stop answers a request to pause.
+    enum class PauseRequest : uint8_t
+    {
+        None,
+        Answered,
+    };
+
     /// Why it is paused, and what is known of that reason.
     struct Cause
     {
         StopReason reason = StopReason::Breakpoint;
-        std::optional<BreakpointId> breakpoint {}; ///< breakpoint().
-        std::optional<runtime::Trap> trap {};      ///< trap().
-        std::optional<ThrownException> thrown {};  ///< thrown().
+        std::optional<BreakpointId> breakpoint {};      ///< breakpoint().
+        std::optional<runtime::Trap> trap {};           ///< trap().
+        std::optional<ThrownException> thrown {};       ///< thrown().
+        PauseRequest pauseRequest = PauseRequest::None; ///< answersPauseRequest().
     };
 
     /// A stopped guest.

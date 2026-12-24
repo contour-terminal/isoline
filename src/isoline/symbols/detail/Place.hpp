@@ -52,7 +52,7 @@ class Place
     /// The place of a part.
     /// @param bytes How far behind the start of this one it begins.
     /// @param bits How many bits further.
-    /// @return It; nowhere if that is beyond the last address.
+    /// @return It; outside of the memory if that is beyond the last address.
     [[nodiscard]] Place within(uint64_t bytes, uint64_t bits = 0) const;
 
     /// Its address in memory.
@@ -104,6 +104,7 @@ class Place
 
     std::shared_ptr<dwarf::Location const> _location; ///< Null for a place at an address, and for nowhere.
     std::optional<uint64_t> _address;                 ///< Without a location; nothing for nowhere.
+    Missing _reason = Missing::NotAvailable;          ///< For nowhere: why nothing of it can be read.
     uint64_t _bitOffset = 0;                          ///< From the start of the location or the address.
 
     /// Whether it is a part of a value.
