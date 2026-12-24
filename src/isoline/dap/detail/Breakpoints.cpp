@@ -14,6 +14,7 @@
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/dap/detail/Output.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/meta/Check.hpp>
 
@@ -92,7 +93,8 @@ Breakpoints::Breakpoints(debug::Debugger& debugger,
     _modules { modules },
     _files { &files },
     _most { limits.breakpoints },
-    _mostOfRequest { limits.breakpointsOfRequest }
+    _mostOfRequest { limits.breakpointsOfRequest },
+    _mostLogged { limits.outputEventBytes }
 {
 }
 
@@ -142,11 +144,7 @@ std::vector<BreakpointState> Breakpoints::replace(BreakpointGroup const& group,
         id = ++_lastId;
         fresh.push_back(*id);
         lines.push_back(&each);
-        _rows.emplace(*id,
-                      Row { .group = known,
-                            .asked = each,
-                            .hitCondition = HitCondition::read(each.hitCondition),
-                            .state = { .id = id } });
+        _rows.emplace(*id, rowOf(*id, known, each));
     }
     auto found =
         group.kind == BreakpointKind::Line ? placesOfLines(file, lines) : std::vector<Found>(fresh.size());
@@ -183,7 +181,7 @@ std::vector<BreakpointState> Breakpoints::replace(BreakpointGroup const& group,
     return states;
 }
 
-BreakpointHit Breakpoints::hit(CodeAddress const& where)
+BreakpointHit Breakpoints::hit(CodeAddress const& where, IHitFrame& frame)
 {
     auto hit = BreakpointHit {};
     auto const key = Key { where.module - 1, where.offset };
@@ -194,33 +192,84 @@ BreakpointHit Breakpoints::hit(CodeAddress const& where)
     for (auto const id: stop->second.rows)
     {
         auto& row = _rows.at(id);
-        auto const judgement = judge(row);
+        auto const place = std::ranges::find(row.places, key, &Breakpoints::keyOf);
+        auto const line = place != row.places.end() ? place->position : symbols::SourcePosition {};
+        auto judgement = judge(row, line, frame);
+        if (judgement.log.has_value())
+            hit.notes.push_back({ .text = *std::move(judgement.log), .position = line });
         if (judgement.holds == Holds::No)
             continue;
         if (judgement.holds == Holds::NotKnown)
-            hit.notes.push_back(std::format("breakpoint {} stops here: {}", id, judgement.reason));
+        {
+            auto why = std::format("breakpoint {} stops here: {}", id, judgement.reason);
+            hit.description += (hit.description.empty() ? "" : "; ") + why;
+            if (row.told.size() < MostReasons && row.told.insert(std::move(judgement.reason)).second)
+                hit.notes.push_back({ .text = std::move(why) });
+        }
         if (hit.ids.empty())
             hit.kind = row.group.kind;
         hit.ids.push_back(id);
-        for (auto const& place: row.places)
-            if (keyOf(place) == key && place.position.line != 0)
-                hit.lines.push_back(place.position);
+        if (line.line != 0)
+            hit.lines.push_back(line);
     }
     return hit;
 }
 
-Breakpoints::Judgement Breakpoints::judge(Row& row)
+Breakpoints::Judgement Breakpoints::judge(Row& row,
+                                          symbols::SourcePosition const& line,
+                                          IHitFrame& frame) const
 {
+    if (row.condition.has_value())
+    {
+        auto const holds =
+            frame.evaluate(*row.condition, line).and_then([](symbols::ExpressionResult const& result) {
+                return result.holds();
+            });
+        if (!holds.has_value())
+            return { .holds = Holds::NotKnown,
+                     .reason = std::format("whether `{}` holds is not known: {}",
+                                           shownName(row.asked.condition, row.asked.condition.size()),
+                                           holds.error()) };
+        if (!*holds)
+            return { .holds = Holds::No };
+    }
     ++row.hits;
-    if (!row.asked.condition.empty())
-        return { .holds = Holds::NotKnown,
-                 .reason = std::format("whether `{}` holds is not known, as conditions are not evaluated yet",
-                                       row.asked.condition) };
     if (row.hitCondition.has_value() && !row.hitCondition->holds(row.hits))
         return { .holds = Holds::No };
-    if (!row.asked.logMessage.empty())
-        return { .holds = Holds::NotKnown, .reason = "log messages are not written yet" };
+    if (row.logMessage.has_value())
+        return { .holds = Holds::No, .log = row.logMessage->written(frame, line, _mostLogged) };
     return {};
+}
+
+Breakpoints::Row Breakpoints::rowOf(int64_t id, BreakpointGroup const& group, AskedBreakpoint const& asked)
+{
+    auto row = Row { .group = group, .asked = asked, .state = { .id = id } };
+    // What cannot be read is refused now: at a hit nobody could say what was meant.
+    if (!asked.condition.empty())
+    {
+        auto condition = symbols::Expression::parse(asked.condition);
+        if (condition.has_value())
+            row.condition = *std::move(condition);
+        else
+            row.refusal = std::format("the condition cannot be read: {}",
+                                      symbols::describe(condition.error(), asked.condition));
+    }
+    if (!asked.hitCondition.empty())
+    {
+        row.hitCondition = HitCondition::read(asked.hitCondition);
+        if (!row.hitCondition.has_value())
+            row.refusal = std::format(
+                "`{}` is no condition on hits, which is one of {}", asked.hitCondition, HitConditionForms);
+    }
+    if (!asked.logMessage.empty())
+    {
+        auto message = LogMessage::read(asked.logMessage);
+        if (message.has_value())
+            row.logMessage = *std::move(message);
+        else
+            row.refusal = std::format("the log message cannot be read: {}", message.error());
+    }
+    return row;
 }
 
 std::vector<Breakpoints::Found> Breakpoints::placesOfLines(
@@ -366,10 +415,9 @@ Breakpoints::Found Breakpoints::placeOfInstruction(std::optional<CodeAddress> co
 
 void Breakpoints::set(int64_t id, Row& row, Found found)
 {
-    if (!row.asked.hitCondition.empty() && !row.hitCondition.has_value())
+    if (!row.refusal.empty())
     {
-        row.state.message = std::format(
-            "`{}` is no condition on hits, which is one of {}", row.asked.hitCondition, HitConditionForms);
+        row.state.message = row.refusal;
         return;
     }
     auto notes = std::move(found.notes);

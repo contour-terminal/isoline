@@ -25,6 +25,8 @@
 #include <isoline/dap/detail/Breakpoints.hpp>
 #include <isoline/dap/detail/ClientFiles.hpp>
 #include <isoline/dap/detail/HitCondition.hpp>
+#include <isoline/dap/detail/HitFrame.hpp>
+#include <isoline/dap/detail/LogMessage.hpp>
 #include <isoline/dap/detail/ModuleView.hpp>
 #include <isoline/dap/testing/BreakpointsRequest.hpp>
 #include <isoline/dap/testing/Editor.hpp>
@@ -32,6 +34,7 @@
 #include <isoline/json/Value.hpp>
 #include <isoline/json/Writer.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/Expression.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/EmptySource.hpp>
 #include <isoline/symbols/testing/LiveGuest.hpp>
@@ -66,6 +69,24 @@ struct RigModule
     std::string_view directory = "/guest"; ///< Where the client has its sources.
 };
 
+/// A frame of which nothing is known but numbers.
+class UnknownFrame final: public detail::IHitFrame
+{
+  public:
+    [[nodiscard]] std::expected<isoline::symbols::ExpressionResult, std::string> evaluate(
+        isoline::symbols::Expression const& expression,
+        isoline::symbols::SourcePosition const& /*line*/) override
+    {
+        auto const text = expression.text();
+        if (text != "0" && text != "1")
+            return std::unexpected { std::format("no `{}` #{}", text, ++_asked) };
+        return isoline::symbols::ExpressionResult { std::nullopt, std::string { text }, text == "1", "" };
+    }
+
+  private:
+    int _asked = 0; ///< How often there was no answer; each is another reason.
+};
+
 /// The breakpoints of a session over debug guests, which do not run.
 class Rig
 {
@@ -80,6 +101,12 @@ class Rig
         files { _modules },
         breakpoints { _guests.front()->debugger(), _modules, files, limits }
     {
+    }
+
+    /// The guest comes to an instruction.
+    [[nodiscard]] detail::BreakpointHit hit(CodeAddress const& where)
+    {
+        return breakpoints.hit(where, _frame);
     }
 
     /// Sets breakpoints on lines of a file of the guests.
@@ -134,6 +161,7 @@ class Rig
 
     Guests _guests;
     std::vector<detail::ModuleView> _modules;
+    UnknownFrame _frame {};
 
   public:
     detail::ClientFiles files;
@@ -249,6 +277,28 @@ class UnlistedSource final: public isoline::symbols::testing::EmptySource
     }
 }
 
+/// Breakpoints on a line of loops.c.
+[[nodiscard]] BreakpointsRequest onLoopLine(std::string_view text, std::vector<json::Object> all)
+{
+    auto list = json::Array {};
+    for (auto& each: all)
+    {
+        each.set("line", int64_t { lineWith("loops.c", text) });
+        list.emplace_back(std::move(each));
+    }
+    return { .command = "setBreakpoints",
+             .arguments = { { "source", json::Object { { "path", "/guest/loops.c" } } },
+                            { "breakpoints", std::move(list) } } };
+}
+
+/// Launches a program with breakpoints, and lets it run.
+void runWith(Editor& editor, std::string_view program, BreakpointsRequest const& request)
+{
+    editor.launch(program);
+    for (auto const& state: answered(editor, request))
+        CHECK(state.contains(R"("verified":true)"));
+    CHECK(isSuccess(editor.ask("configurationDone")));
+}
 } // namespace
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -375,8 +425,8 @@ TEST_CASE("dap.Breakpoints: one that is asked for again keeps its id and the cou
     REQUIRE(isSet(first[0]));
     CHECK(int64_t { first[0].position.line } == line);
     auto const where = first[0].address.value();
-    CHECK(rig.breakpoints.hit(where).ids.empty());
-    CHECK(rig.breakpoints.hit(where).ids.empty());
+    CHECK(rig.hit(where).ids.empty());
+    CHECK(rig.hit(where).ids.empty());
 
     // Among others, in another order, and twice, of which one is new.
     auto const again = rig.setLines("inlined.cpp", { { .line = line + 1 }, third, third });
@@ -384,22 +434,22 @@ TEST_CASE("dap.Breakpoints: one that is asked for again keeps its id and the cou
     CHECK(again[0].id != first[0].id);
     CHECK(again[2].id != first[0].id);
     CHECK(again[2].id != again[0].id);
-    auto const hit = rig.breakpoints.hit(where);
+    auto const hit = rig.hit(where);
     CHECK(hit.ids == std::vector { first[0].id.value() });
 
     // Another condition is another breakpoint, whose count begins; and one that went is not the same again.
     auto const changed = rig.setLines("inlined.cpp", { { .line = line, .hitCondition = "== 1" } });
     CHECK(changed[0].id != first[0].id);
-    CHECK(rig.breakpoints.hit(where).ids == std::vector { changed[0].id.value() });
+    CHECK(rig.hit(where).ids == std::vector { changed[0].id.value() });
     CHECK(rig.setLines("inlined.cpp", { third })[0].id != first[0].id);
 
     // Another file's are not touched, and none is left where all are cleared.
     CHECK(rig.setLines("other.cpp", {}).empty());
-    CHECK(rig.breakpoints.hit(where).ids.empty());
-    CHECK(rig.breakpoints.hit(where).ids.empty());
-    CHECK(rig.breakpoints.hit(where).ids.size() == 1);
+    CHECK(rig.hit(where).ids.empty());
+    CHECK(rig.hit(where).ids.empty());
+    CHECK(rig.hit(where).ids.size() == 1);
     CHECK(rig.setLines("inlined.cpp", {}).empty());
-    CHECK(rig.breakpoints.hit(where).ids.empty());
+    CHECK(rig.hit(where).ids.empty());
 }
 
 TEST_CASE("dap.Breakpoints: all that are at an instruction are asked, and those that hold are named", "[dap]")
@@ -416,36 +466,133 @@ TEST_CASE("dap.Breakpoints: all that are at an instruction are asked, and those 
     CHECK(instruction[0].address == where);
     CHECK(int64_t { instruction[0].position.line } == line);
 
-    auto const first = rig.breakpoints.hit(where);
+    auto const first = rig.hit(where);
     CHECK(first.ids
           == std::vector { function[0].id.value(), lines[1].id.value(), instruction[0].id.value() });
     CHECK(first.kind == BreakpointKind::Function);
-    CHECK(rig.breakpoints.hit(where).ids.size() == 4);
+    CHECK(rig.hit(where).ids.size() == 4);
 
     // The debugger's own goes with the last of them.
     CHECK(rig.set(BreakpointKind::Function, {}).empty());
     CHECK(rig.set(BreakpointKind::Instruction, {}).empty());
-    auto const rest = rig.breakpoints.hit(where);
+    auto const rest = rig.hit(where);
     CHECK(rest.ids.size() == 2);
     CHECK(rest.kind == BreakpointKind::Line);
     CHECK(rig.setLines("shapes.cpp", {}).empty());
-    CHECK(rig.breakpoints.hit(where).ids.empty());
+    CHECK(rig.hit(where).ids.empty());
 }
 
-TEST_CASE("dap.Breakpoints: what is not known of a breakpoint stops the guest and is told", "[dap]")
+TEST_CASE("dap.Breakpoints: a condition, then the hits, then the log message of each breakpoint are asked",
+          "[dap]")
 {
     auto rig = Rig { "shapes-o0-v4" };
     auto const states = rig.set(BreakpointKind::Function,
-                                { { .name = "sumOf", .condition = "factor > 1" },
-                                  { .name = "sumOf", .logMessage = "here" },
-                                  { .name = "sumOf", .hitCondition = "2", .logMessage = "here" } });
-    auto const hit = rig.breakpoints.hit(states[0].address.value());
-    CHECK(hit.ids == std::vector { states[0].id.value(), states[1].id.value() });
-    REQUIRE(hit.notes.size() == 2);
-    CHECK(hit.notes[0]
-          == "breakpoint 1 stops here: whether `factor > 1` holds is not known, as conditions are not "
-             "evaluated yet");
-    CHECK(hit.notes[1] == "breakpoint 2 stops here: log messages are not written yet");
+                                { { .name = "sumOf", .condition = "0", .logMessage = "never" },
+                                  { .name = "sumOf", .condition = "1" },
+                                  { .name = "sumOf", .hitCondition = "2", .logMessage = "x is {1}" },
+                                  { .name = "sumOf", .condition = "0", .hitCondition = "1" } });
+    auto const where = states[0].address.value();
+    auto const first = rig.hit(where);
+    CHECK(first.ids == std::vector { states[1].id.value() });
+    CHECK(first.notes.empty());
+    CHECK(first.description.empty());
+    auto const second = rig.hit(where);
+    CHECK(second.ids == first.ids);
+    REQUIRE(second.notes.size() == 1);
+    CHECK(second.notes[0].text == "x is 1");
+    CHECK(second.notes[0].position.line == states[2].position.line);
+}
+
+TEST_CASE("dap.Breakpoints: a condition that is not known to hold stops the guest, and is told once", "[dap]")
+{
+    auto rig = Rig { "shapes-o0-v4" };
+    auto const states =
+        rig.set(BreakpointKind::Function,
+                { { .name = "sumOf", .condition = "x", .hitCondition = "> 9", .logMessage = "y" },
+                  { .name = "sumOf", .condition = "1" } });
+    auto const where = states[0].address.value();
+    auto told = std::size_t { 0 };
+    for (auto const count: std::views::iota(1, 21))
+    {
+        auto const hit = rig.hit(where);
+        CHECK(hit.ids == std::vector { states[0].id.value(), states[1].id.value() });
+        auto const why =
+            std::format("breakpoint 1 stops here: whether `x` holds is not known: no `x` #{}", count);
+        CHECK(hit.description == why);
+        if (!hit.notes.empty())
+            CHECK(hit.notes.front().text == why);
+        told += hit.notes.size();
+    }
+    // Each time there was another reason, and the console is not flooded with them.
+    CHECK(told == 16);
+}
+
+TEST_CASE("dap.Breakpoints: what cannot be read is refused when it is set", "[dap]")
+{
+    auto rig = Rig { "shapes-o0-v4" };
+    struct Row
+    {
+        AskedBreakpoint asked;
+        std::string_view message;
+    };
+    for (auto const& row:
+         std::vector<Row> { { { .name = "sumOf", .condition = "factor = 1" },
+                              "the condition cannot be read: column 8: assignments are not supported" },
+                            { { .name = "sumOf", .condition = " " },
+                              "the condition cannot be read: column 2: there is no expression" },
+                            { { .name = "sumOf", .logMessage = "f is {factor} or {f(1)}" },
+                              "the log message cannot be read: column 19: calls are not supported" },
+                            { { .name = "sumOf", .logMessage = "f is {factor" },
+                              "the log message cannot be read: column 13: the closing `}` is missing" } })
+    {
+        auto const state = rig.set(BreakpointKind::Function, { row.asked })[0];
+        CHECK(!isSet(state));
+        CAPTURE(state.message);
+        CHECK(state.message.starts_with(row.message));
+    }
+}
+
+TEST_CASE("dap.LogMessage: values stand where the braces were, cleaned and cut", "[dap]")
+{
+    /// Has a value for each expression: its text behind a control character.
+    class Echo final: public detail::IHitFrame
+    {
+      public:
+        [[nodiscard]] std::expected<isoline::symbols::ExpressionResult, std::string> evaluate(
+            isoline::symbols::Expression const& expression,
+            isoline::symbols::SourcePosition const& /*line*/) override
+        {
+            auto const text = std::string { expression.text() };
+            if (text == "none")
+                return std::unexpected { std::string { "no such name" } };
+            return isoline::symbols::ExpressionResult {
+                std::nullopt, "\n" + text, true, text == "two" ? "there are two" : ""
+            };
+        }
+    };
+    struct Row
+    {
+        std::string_view text;
+        std::string_view written;
+    };
+    for (auto const& row:
+         std::vector<Row> { { "plain", "plain" },
+                            { "{a}", "?a" },
+                            { "a={a}, b={b}.", "a=?a, b=?b." },
+                            { R"(\{a} } \x {m["}"]})", R"({a} } \x ?m["}"])" },
+                            { "{none}!", "{no such name}!" },
+                            { "{two}!", "?two {there are two}!" },
+                            { "123456789012345678901234", "123456789012345678901234" },
+                            { "1234567890123456789012345", "123456789012345678901234..." },
+                            { "12345678901234567890123\u00fc", "12345678901234567890123..." },
+                            { "{long_long_long_long_long_long}", "?long_long_long_long_lon..." } })
+    {
+        INFO(row.text);
+        auto const message = detail::LogMessage::read(row.text);
+        REQUIRE(message.has_value());
+        auto frame = Echo {};
+        CHECK(message->written(frame, {}, 24) == row.written);
+    }
 }
 
 TEST_CASE("dap.Breakpoints: an address between instructions moves to the next one", "[dap]")
@@ -457,7 +604,7 @@ TEST_CASE("dap.Breakpoints: an address between instructions moves to the next on
                 { { .address = CodeAddress { .module = where.module, .offset = where.offset + 1 } } });
     REQUIRE(isSet(moved[0]));
     CHECK(moved[0].address->offset > where.offset);
-    CHECK(rig.breakpoints.hit(*moved[0].address).ids.size() == 1);
+    CHECK(rig.hit(*moved[0].address).ids.size() == 1);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -485,8 +632,8 @@ TEST_CASE("dap.Breakpoints: of several modules those count whose file has the pa
         auto const theirs =
             elsewhere.setLinesOf("/home/me/dep/loops.c", { { .line = 17 } })[0].address.value();
         CHECK(theirs.module == numberOf(modules, "loops-o0-v4"));
-        CHECK(rig.breakpoints.hit(theirs).ids.empty());
-        CHECK(elsewhere.breakpoints.hit(theirs).ids.size() == 1);
+        CHECK(rig.hit(theirs).ids.empty());
+        CHECK(elsewhere.hit(theirs).ids.size() == 1);
     }
 }
 
@@ -531,7 +678,7 @@ TEST_CASE("dap.Breakpoints: a path that fits two files alike is refused, but a m
         {
             auto single = Rig { modules };
             auto const where = single.setLinesOf(path, { { .line = 17 } })[0].address.value();
-            CHECK(rig.breakpoints.hit(where).ids == std::vector { state.id.value() });
+            CHECK(rig.hit(where).ids == std::vector { state.id.value() });
         }
         // Neither file is called by a name that opens nothing.
         CHECK(rig.files.shown("/home/me/app/loops.c") == "/home/me/app/loops.c");
@@ -555,7 +702,7 @@ TEST_CASE("dap.Breakpoints: of the modules that share a file those with the near
             auto single = Rig { each.guest };
             auto where = single.setLines("loops.c", { { .line = 17 } })[0].address.value();
             where.module = numberOf(modules, each.guest);
-            CHECK(rig.breakpoints.hit(where).ids == std::vector { states[1].id.value() });
+            CHECK(rig.hit(where).ids == std::vector { states[1].id.value() });
         }
     }
 }
@@ -568,7 +715,7 @@ TEST_CASE("dap.Breakpoints: every spelling of a client's path is of one group", 
     CHECK(again.id == first.id);
     CHECK(again.position.path == "/home/me/./dep//../app/loops.c");
     CHECK(rig.setLinesOf("/home/me/app/./loops.c", {}).empty());
-    CHECK(rig.breakpoints.hit(first.address.value()).ids.empty());
+    CHECK(rig.hit(first.address.value()).ids.empty());
 
     // The letters of a path count, but not on Windows.
     auto const key = [](std::string_view path) {
@@ -605,11 +752,11 @@ TEST_CASE("dap.Breakpoints: two files of the client that lead to one of the prog
         CHECK(isSet(other));
         auto const where = one.address.value();
         CHECK(other.address == where);
-        CHECK(rig.breakpoints.hit(where).ids == std::vector { one.id.value(), other.id.value() });
+        CHECK(rig.hit(where).ids == std::vector { one.id.value(), other.id.value() });
         CHECK(rig.files.shown(std::string { Program }) == row.shown);
         // Each is cleared by its own requests.
         CHECK(rig.setLinesOf(row.other, {}).empty());
-        CHECK(rig.breakpoints.hit(where).ids == std::vector { one.id.value() });
+        CHECK(rig.hit(where).ids == std::vector { one.id.value() });
         CHECK(rig.files.shown(std::string { Program }) == row.shown);
     }
 }
@@ -692,8 +839,9 @@ TEST_CASE("dap.Breakpoints: a module that is listed twice stops as one", "[dap]"
         breakpoints.replace({ .kind = BreakpointKind::Instruction }, std::span { &instruction, 1 })[0];
     CHECK(isSet(second));
     CHECK(second.address == where);
-    CHECK(breakpoints.hit(where).ids == std::vector { second.id.value() });
-    CHECK(breakpoints.hit(where).ids.size() == 2);
+    auto frame = UnknownFrame {};
+    CHECK(breakpoints.hit(where, frame).ids == std::vector { second.id.value() });
+    CHECK(breakpoints.hit(where, frame).ids.size() == 2);
 }
 
 TEST_CASE("dap.Breakpoints: an instruction that begins an inlined call is of the call's line", "[dap]")
@@ -703,7 +851,7 @@ TEST_CASE("dap.Breakpoints: an instruction that begins an inlined call is of the
     CHECK(rig.set(BreakpointKind::Function, {}).empty());
     auto const state = rig.set(BreakpointKind::Instruction, { { .address = where } })[0];
     CHECK(state.position.line == 30);
-    auto const hit = rig.breakpoints.hit(where);
+    auto const hit = rig.hit(where);
     REQUIRE(hit.lines.size() == 1);
     CHECK(hit.lines.front().line == 30);
 }
@@ -928,19 +1076,109 @@ TEST_CASE("dap.Session: the lines that can have a breakpoint", "[dap]")
     CHECK(locations("/guest/nowhere.cpp", 1, 100) == R"({"breakpoints":[]})");
 }
 
-TEST_CASE("dap.Session: a condition that is not evaluated stops the program and says so", "[dap]")
+TEST_CASE("dap.Session: conditions, hit conditions and log messages of one line, in a loop", "[dap]")
+{
+    // In the component a second thread runs the loop once more. It stops at no breakpoint, which the person
+    // is told.
+    for (auto const program: { "loops-o0-v4.wasm", "loops beside a thread" })
+    {
+        INFO(program);
+        auto editor = Editor {};
+        runWith(editor,
+                program,
+                onLoopLine("// stop: unrolled",
+                           { { { "condition", "index == 2 && count == 3" } },
+                             { { "condition", "count == 3" }, { "logMessage", "{index} of {count}" } },
+                             { { "condition", "index % 2 == 1" }, { "hitCondition", "== 3" } } }));
+        for (auto const index: std::views::iota(0, 3))
+        {
+            auto output = editor.event("output");
+            // Before them comes what the console has to say of the program.
+            while (output["source"].isNull())
+                output = editor.event("output");
+            CHECK(textAt(output, { "output" }) == std::format("{} of 3\n", index));
+            CHECK(textAt(output, { "source", "path" }) == "/guest/loops.c");
+            CHECK(output["line"].asInteger() == int64_t { lineWith("loops.c", "// stop: unrolled") });
+        }
+        auto const first = editor.event("stopped");
+        CHECK(json::write(first["hitBreakpointIds"]) == "[1]");
+        CHECK(first["description"].isNull());
+        auto const stack = editor.ask("stackTrace", threadOne());
+        CHECK(json::write(stack["body"]).contains("unrolled"));
+        CHECK(isSuccess(editor.ask("continue", threadOne())));
+        // At 1 of 3, 1 of 9 and 3 of 9.
+        auto const second = editor.event("stopped");
+        CHECK(json::write(second["hitBreakpointIds"]) == "[3]");
+        CHECK(isSuccess(
+            editor.ask("setBreakpoints",
+                       onLoopLine("// stop: unrolled",
+                                  { { { "condition", "index != 4" }, { "logMessage", "at {index}" } } })
+                           .arguments)));
+        CHECK(isSuccess(editor.ask("continue", threadOne())));
+        editor.awaitOutput("console", "at 5\n");
+        static_cast<void>(editor.event("terminated"));
+        while (editor.hasEvent("output"))
+            CHECK(textAt(editor.event("output"), { "output" }) != "at 0\n");
+        CHECK(!editor.hasEvent("stopped"));
+    }
+}
+
+TEST_CASE("dap.Session: a condition with an unknown name stops the program each time and is told once",
+          "[dap]")
 {
     auto editor = Editor {};
-    editor.launch("shapes-o0-v4.wasm");
-    CHECK(answered(editor,
-                   { .command = "setFunctionBreakpoints",
-                     .arguments =
-                         listOf({ json::Object { { "name", "sumOf" }, { "condition", "factor == 0" } } }) })
-              .size()
-          == 1);
+    runWith(
+        editor, "loops-o0-v4.wasm", onLoopLine("// stop: unrolled", { { { "condition", "nothing == 1" } } }));
+    auto const why = std::string_view { "breakpoint 1 stops here: whether `nothing == 1` holds is not known: "
+                                        "column 1: no such name was found" };
+    CHECK(textAt(editor.event("output"), { "output" }).starts_with(why));
+    for ([[maybe_unused]] auto const turn: std::views::iota(0, 3))
+    {
+        CHECK(textAt(editor.event("stopped"), { "description" }).starts_with(why));
+        CHECK(isSuccess(editor.ask("continue", threadOne())));
+    }
+    static_cast<void>(editor.event("stopped"));
+    CHECK(!editor.hasEvent("output"));
+}
+
+TEST_CASE("dap.Session: a log message sees the function of its line, be it inlined there or not", "[dap]")
+{
+    struct Row
+    {
+        std::string_view line;
+        std::string_view message;
+        std::string_view written;
+    };
+    // The inlined call begins at the instruction where the guest stops, so that one of the two is hidden.
+    for (auto const& row: std::vector<Row> { { "// calls: middle", "{argument}", "5\n" },
+                                             { "// stop: innermost", "{value}", "105\n" } })
+    {
+        INFO(row.line);
+        auto editor = Editor {};
+        auto request = atLine("inlined.cpp", row.line);
+        auto each = json::Object { { "line", int64_t { lineWith("inlined.cpp", row.line) } },
+                                   { "logMessage", row.message } };
+        request.arguments.set("breakpoints", json::Array { std::move(each) });
+        runWith(editor, "inlined-o2-v5.wasm", request);
+        CHECK(textAt(editor.event("output"), { "output" }) == row.written);
+    }
+}
+
+TEST_CASE("dap.Session: without debug information a condition is not known to hold", "[dap]")
+{
+    auto editor = Editor {};
+    editor.launch("traps.wat");
+    CHECK(
+        answered(editor,
+                 { .command = "setFunctionBreakpoints",
+                   .arguments = listOf({ json::Object { { "name", "inner" }, { "condition", "x == 0" } } }) })
+            .size()
+        == 1);
     CHECK(isSuccess(editor.ask("configurationDone")));
-    editor.awaitOutput("console", "whether `factor == 0` holds is not known");
-    CHECK(textAt(editor.event("stopped"), { "reason" }) == "function breakpoint");
+    CHECK(textAt(editor.event("stopped"), { "description" })
+          == "breakpoint 1 stops here: whether `x == 0` holds is not known: the module has no debug "
+             "information "
+             "that can be read");
 }
 
 TEST_CASE("dap.Session: what an exception is, at a trap and at a throw", "[dap]")

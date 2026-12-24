@@ -23,6 +23,7 @@
 #include <isoline/dap/detail/Breakpoints.hpp>
 #include <isoline/dap/detail/ClientPositions.hpp>
 #include <isoline/dap/detail/Disassembly.hpp>
+#include <isoline/dap/detail/HitFrame.hpp>
 #include <isoline/dap/detail/Memories.hpp>
 #include <isoline/dap/detail/ModuleView.hpp>
 #include <isoline/dap/detail/Output.hpp>
@@ -128,11 +129,6 @@ namespace
                      RequestError { .code = RequestErrorCode::BadValue, .detail = std::move(detail) } } };
     }
 
-    constexpr bool isControl(char character) noexcept
-    {
-        return static_cast<unsigned char>(character) < 0x20 || character == 0x7F;
-    }
-
     /// A count or position the client gave, of which a negative one is 0.
     std::size_t countIn(json::Value const& value, std::size_t absent)
     {
@@ -140,15 +136,6 @@ namespace
         return number.has_value() ? static_cast<std::size_t>(std::max(*number, int64_t { 0 })) : absent;
     }
 } // namespace
-
-std::string shownName(std::string_view name, std::size_t most)
-{
-    auto shown = std::string { name.substr(0, endOfCharacters(name.substr(0, most))) };
-    std::ranges::replace_if(shown, isControl, '?');
-    if (shown.size() < name.size())
-        shown += "...";
-    return shown;
-}
 
 EngineHandlers::EngineHandlers(IDebuggee& program,
                                debug::Debugger& debugger,
@@ -294,12 +281,16 @@ Decision EngineHandlers::decideBreakpoint()
 {
     auto const& frame = _guest->pausedGuest()->frames().front();
     auto const module = placeOf(*_guest->pausedGuest()->moduleOf(frame));
-    auto hit = module.has_value() ? _breakpoints.hit({ .module = static_cast<uint32_t>(*module) + 1,
-                                                       .offset = frame.location.offset })
-                                  : BreakpointHit {};
+    auto hit = BreakpointHit {};
+    if (module.has_value())
+    {
+        auto hitFrame = HitFrame { *_guest->pausedGuest(), _modules[*module].module, symbolsOf(*module) };
+        hit = _breakpoints.hit(
+            { .module = static_cast<uint32_t>(*module) + 1, .offset = frame.location.offset }, hitFrame);
+    }
     auto events = std::vector<json::Object> {};
     for (auto const& note: hit.notes)
-        events.push_back(outputEvent(OutputCategory::Console, note + "\n"));
+        events.push_back(noteEvent(note));
     // The driver is not asked: a step in progress goes on, and what else is true of the instruction comes
     // next.
     if (hit.ids.empty())
@@ -309,7 +300,20 @@ Decision EngineHandlers::decideBreakpoint()
     static_cast<void>(look(debug::StopReason::Breakpoint, hit.lines));
     auto stop = shownStop(kindOf(hit.kind));
     stop.hitBreakpoints = std::move(hit.ids);
+    if (!hit.description.empty())
+        stop.description = std::move(hit.description);
     return { .verdict = std::move(stop), .events = std::move(events) };
+}
+
+json::Object EngineHandlers::noteEvent(BreakpointNote const& note) const
+{
+    auto body = json::Object { { "category", "console" }, { "output", note.text + "\n" } };
+    if (note.position.line != 0)
+    {
+        body.set("source", sourceOf(note.position.path));
+        body.set("line", _positions.lineTo(note.position.line));
+    }
+    return event("output", std::move(body));
 }
 
 Answer EngineHandlers::replaceBreakpoints(Request const& request, BreakpointKind kind)

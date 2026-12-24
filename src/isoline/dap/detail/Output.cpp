@@ -34,6 +34,11 @@ namespace
     {
         return (static_cast<uint8_t>(byte) & 0b1100'0000) == 0b1000'0000;
     }
+
+    constexpr bool isControl(char character) noexcept
+    {
+        return static_cast<unsigned char>(character) < 0x20 || character == 0x7F;
+    }
 } // namespace
 
 std::size_t endOfCharacters(std::string_view text) noexcept
@@ -127,6 +132,15 @@ bool OutputQueue::takeOwedCall() noexcept
         return false;
     _owed = Owed::Nothing;
     return true;
+}
+
+std::string shownName(std::string_view name, std::size_t most)
+{
+    auto shown = std::string { name.substr(0, endOfCharacters(name.substr(0, most))) };
+    std::ranges::replace_if(shown, isControl, '?');
+    if (shown.size() < name.size())
+        shown += "...";
+    return shown;
 }
 
 } // namespace isoline::dap::detail

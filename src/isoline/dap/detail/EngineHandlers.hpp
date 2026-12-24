@@ -160,6 +160,9 @@ class EngineHandlers final: public IRequestHandlers
     /// Decides a stop at a breakpoint.
     [[nodiscard]] Decision decideBreakpoint();
 
+    /// What a person is told of a breakpoint, as an event.
+    [[nodiscard]] json::Object noteEvent(BreakpointNote const& note) const;
+
     /// Has the step driver look at the stop.
     /// @param reason Why the guest stopped.
     /// @param lines The lines of the breakpoints that hold there.
@@ -212,9 +215,5 @@ class EngineHandlers final: public IRequestHandlers
     int64_t _firstFrame = 1;
     std::size_t _framesGiven = 0; ///< How many ids the stop took.
 };
-
-/// @p name as a person is shown it: without control characters, and cut to @p most bytes. A module may name a
-/// function anything.
-[[nodiscard]] std::string shownName(std::string_view name, std::size_t most);
 
 } // namespace isoline::dap::detail
