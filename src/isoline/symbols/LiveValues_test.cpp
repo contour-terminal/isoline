@@ -65,7 +65,7 @@ struct GuestRow
                     words.emplace_back(std::string_view { word });
         }
         rows.push_back({ .name = fields.at(0).at(0), .sources = fields.at(1) });
-        if (std::ranges::contains(rows.back().sources, "linked.cpp"))
+        if (std::ranges::contains(rows.back().sources, std::string_view { "linked.cpp" }))
             rows.back().sources.emplace_back("linked.hpp");
     }
     return rows;
