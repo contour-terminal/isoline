@@ -697,6 +697,31 @@ std::optional<int64_t> DwarfValue::asSigned()
     return static_cast<int64_t>(value->low);
 }
 
+namespace
+{
+    /// A number of a type of up to 32 bits. A bit field that no type is as wide as is an `int` in C.
+    [[nodiscard]] AnyNumber narrow(int64_t number, uint64_t bits) noexcept
+    {
+        switch (bits)
+        {
+            case 8: return static_cast<int8_t>(number);
+            case 16: return static_cast<int16_t>(number);
+            default: return static_cast<int32_t>(number);
+        }
+    }
+
+    [[nodiscard]] AnyNumber narrow(uint64_t number, uint64_t bits) noexcept
+    {
+        switch (bits)
+        {
+            case 8: return static_cast<uint8_t>(number);
+            case 16: return static_cast<uint16_t>(number);
+            case 32: return static_cast<uint32_t>(number);
+            default: return static_cast<int32_t>(number);
+        }
+    }
+} // namespace
+
 std::optional<AnyNumber> DwarfValue::number()
 {
     auto const found = subject();
@@ -714,14 +739,10 @@ std::optional<AnyNumber> DwarfValue::number()
             .transform([&](Wide const& value) { return realNumber(found->bits, value); })
             .value_or(std::nullopt);
     auto const isSigned = type.signedness == Signedness::Signed;
-    // C computes with an int where that holds every value of the type.
-    constexpr auto IntBits = 32U;
-    if (found->bits < IntBits || (found->bits == IntBits && isSigned))
-        return asSigned().transform(
-            [](int64_t number) { return AnyNumber { static_cast<int32_t>(number) }; });
-    if (found->bits == IntBits)
-        return asUnsigned().transform(
-            [](uint64_t number) { return AnyNumber { static_cast<uint32_t>(number) }; });
+    if (found->bits <= 32)
+        return isSigned
+                   ? asSigned().transform([&](int64_t number) { return narrow(number, found->bits); })
+                   : asUnsigned().transform([&](uint64_t number) { return narrow(number, found->bits); });
     // Of more than 64 bits, what int64_t does not hold may fit without a sign.
     if (isSigned)
         if (auto const number = asSigned())

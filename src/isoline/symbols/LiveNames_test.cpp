@@ -149,7 +149,7 @@ TEST_CASE("LiveNames.aUsingBringsATypeWithItsEnumerators")
         CHECK(shown(find("Color::Blue")) == "Blue");
         CHECK(shown(find("geometry::Color::Blue")) == "Blue");
         CHECK(shown(find("color")) == "Green");
-        CHECK(numberOf(find("color")) == AnyNumber { 1 });
+        CHECK(numberOf(find("color")) == AnyNumber { uint8_t { 1 } });
         // A member of a type is not found without it.
         CHECK(shown(find("count")) == "-");
     });

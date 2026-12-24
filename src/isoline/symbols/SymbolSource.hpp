@@ -314,11 +314,30 @@ struct Address
     [[nodiscard]] bool operator==(Address const&) const = default;
 };
 
-/// The number a value is, of the kind that a language computes with.
+/// The number a value is, of the type that its language gives it.
 ///
-/// An integer, a character or an enumerator is of 32 or 64 bits, with a sign or without, as its type is. One
-/// of fewer than 32 bits, a bit field by its own width, has 32 and a sign, as C makes an `int` of it.
-using AnyNumber = std::variant<bool, int32_t, uint32_t, int64_t, uint64_t, float, double, Address>;
+/// An integer, a character or an enumerator is of 8, 16, 32 or 64 bits, with a sign or without, as its type
+/// is. A bit field of another width has 32 and a sign, as C makes an `int` of it, or 64.
+using AnyNumber = std::variant<bool,
+                               int8_t,
+                               uint8_t,
+                               int16_t,
+                               uint16_t,
+                               int32_t,
+                               uint32_t,
+                               int64_t,
+                               uint64_t,
+                               float,
+                               double,
+                               Address>;
+
+/// The language that code was written in, as far as its numbers behave by it.
+enum class SourceLanguage : uint8_t
+{
+    Unknown,
+    C, ///< C, C++ or Objective-C.
+    Rust,
+};
 
 /// Whether a text is all there is.
 enum class TextExtent : uint8_t
@@ -660,6 +679,14 @@ class ISymbolSource
     ///         it is Uncertain where another one may be meant, and where one of that name may exist that was
     ///         not found.
     [[nodiscard]] virtual Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest);
+
+    /// The language of the function that a frame is in.
+    /// @param frame The frame, as stack() gave it.
+    /// @return It; Unknown for any that is not among SourceLanguage, and where the source cannot tell.
+    [[nodiscard]] virtual SourceLanguage languageOf(LogicalFrame const& /*frame*/)
+    {
+        return SourceLanguage::Unknown;
+    }
 
     /// How many bits an address of the module has: also those of C's `long` and Rust's `usize`.
     /// @return 32 or 64.

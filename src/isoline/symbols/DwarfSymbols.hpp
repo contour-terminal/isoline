@@ -117,6 +117,8 @@ class DwarfSymbols final: public ISymbolSource
     /// was compiled together with the function, one source file with what that includes.
     [[nodiscard]] Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest) override;
 
+    /// ISymbolSource::languageOf(), as the unit of the function has it.
+    [[nodiscard]] SourceLanguage languageOf(LogicalFrame const& frame) override;
     /// ISymbolSource::addressBits(), as the units have it.
     [[nodiscard]] uint32_t addressBits() const noexcept override;
 

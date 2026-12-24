@@ -10,9 +10,11 @@
 #include <string_view>
 
 #include <isoline/symbols/detail/Characters.hpp>
+#include <isoline/symbols/detail/Scalar.hpp>
 #include <isoline/symbols/detail/Wide.hpp>
 
 using namespace isoline::symbols::detail;
+using isoline::symbols::SourceLanguage;
 
 namespace
 {
@@ -125,4 +127,14 @@ TEST_CASE("Characters.parse", "[symbols]")
     for (auto const* const text:
          { "", "'", "''", "'''", "'ab'", "'a", "a'", "'\\'", "'\\q'", "'\\x'", "'\\x123'", "'\xff'" })
         CHECK_FALSE(parseCharacter(text, 1).has_value());
+}
+
+TEST_CASE("Scalars.languageOf", "[symbols]")
+{
+    for (auto const code: { 0x01U, 0x02U, 0x04U, 0x0cU, 0x1aU, 0x1dU, 0x21U, 0x2bU, 0x2cU, 0x3aU, 0x3eU })
+        CHECK(languageOf(code) == SourceLanguage::C);
+    CHECK(languageOf(0x1c) == SourceLanguage::Rust);
+    // Swift, Go, assembler, and numbers that are none.
+    for (auto const code: { 0x1eU, 0x16U, 0x8001U, 0U, 0xffff'ffffU })
+        CHECK(languageOf(code) == SourceLanguage::Unknown);
 }
