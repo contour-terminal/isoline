@@ -95,7 +95,8 @@ Continue. At the next stop `word` is `"two"`, `counts` is `size 1`, and opening 
 some, and the editor shows where. A line past the end of the code is refused: `there is no code at this line or below it`.
 
 **On a function,** by its name: `tally`, `Point::length`, `geometry::weighted`. A name that is not there is refused:
-``there is no function `nope` ``.
+``there is no function `nope` ``. A function that the compiler inlined everywhere has no code of its own: set a
+breakpoint on a line in it instead. (The answer is meant to say so; not run yet.)
 
 **At traps and throws.** Two filters, "Traps" (on by default) and "Thrown exceptions" (off). A trap stops the program
 with its frames still there. A throw stops where it happens, whether it is caught later or not.
@@ -108,11 +109,12 @@ A program that runs `__builtin_trap()` stops with the reason `unreachable`, at t
 
 | Setting | What it does | Example |
 | --- | --- | --- |
-| Condition | Stops only where the [expression](#expressions) is true. If it cannot be evaluated, the program stops and says why. | `item.count > 3` |
-| Hit count | Stops by the number of hits: `N`, `>= N`, `> N`, `== N`, `< N`, `<= N` or `% N`. Only hits where the condition holds are counted. | `% 10` |
-| Log message | Writes text to the console instead of stopping. An expression stands in braces; `\{` is a brace. | `{item.name}: {item.count}` |
+| Condition | Stops only where the [expression](#expressions) is true. If it cannot be decided, the program stops and says why. | `word == "two"` |
+| Hit count | Stops by the number of hits: `N`, `>= N`, `> N`, `== N`, `< N`, `<= N` or `% N`. Only hits where the condition holds are counted, for each breakpoint over all threads together, as in gdb and LLDB. | `% 10` |
+| Log message | Writes text to the console and never stops. An expression stands in braces; `\{` is a brace. With more than one thread it names the thread. | `word is {word}` |
 
-A condition that cannot be read is refused when you set the breakpoint.
+A condition that cannot be read is refused when you set the breakpoint. A log point whose condition cannot be decided
+writes nothing and counts no hit; the console says why, once.
 
 ## Steps
 
@@ -126,6 +128,9 @@ of their own. In the disassembly view a step is one instruction.
 
 The scopes are those of the source (arguments, locals, statics) and three `WebAssembly` scopes (locals, operands,
 globals), which show the machine. They help where optimised code has lost a variable.
+
+In watches and in conditions you can also use the machine's names, such as `local0` and `global0`. Where the source has
+debug information they answer only if it surely has no variable of that name; in a program without it they always do.
 
 You can change a number, `true`, `'x'`, an enumerator or a pointer's `null` in the variables view. A structure as a
 whole cannot be changed: the editor shows
@@ -206,7 +211,8 @@ A `wasm32-wasip3` program is a component. The editor's module list shows its own
 adds, named `component glue`.
 
 A program of the wasi-sdk has one thread. A component may start more. Every thread stops at breakpoints, and the editor
-lists them all; one that is waiting says what it waits for. Only the thread that stopped can step.
+lists them all; one that is waiting says what it waits for. You can read the variables of a waiting thread, but not
+change them. Only the thread that stopped can step.
 
 > Not run: no program of the wasi-sdk starts a second thread.
 
@@ -358,7 +364,8 @@ with `invoke` and `invokeArgs`; its result is printed to the console.
 
 **The server never calls your program.** No expression runs a function, so no getter and no `size()`.
 
-**Exit codes.** An exit code other than 0 from `main` arrives as 1. A trap arrives as 134.
+**Exit codes.** A code other than 0 that `main` returns arrives as 1; `exit()` arrives with its own code. A trap arrives
+as 134.
 
 **What an editor shows late.** While the program waits (in `sleep`, for input, for a network answer), a pause shows the
 wait and not the source line it is in. A pause during a wait inside an atomic operation takes effect only when the program
