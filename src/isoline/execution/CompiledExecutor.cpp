@@ -293,8 +293,8 @@ TypedTarget* CompiledExecutor::typedTarget(runtime::Store& store, runtime::FuncA
                                                    _config.nativeStackBytes,
                                                    _config.mode);
     if (binding.reentry == nullptr)
-        binding.reentry = std::make_unique<ReentryLane>(
-            store, *binding.state, binding.record, binding.invocations, binding.codeIndex);
+        binding.reentry =
+            std::make_unique<ReentryLane>(store, *binding.state, binding.record, binding.codeIndex);
     auto const [made, isNew] = binding.typedTargets.emplace(
         function,
         TypedTarget { .lane = binding.lane.get(),

@@ -320,7 +320,9 @@ class CompiledExecutor final: public runtime::ICodeExecutor
         LineAlignedState state;
         /// Per instance address, its binding; null for an instance it did not prepare.
         std::vector<std::unique_ptr<InstanceBinding>> instances;
-        uint32_t invocations = 0; ///< Its invocations of module functions in progress, nested ones too.
+        /// Its invocations of module functions in progress, nested ones too, but for calls back through the
+        /// re-entry lane, which run inside one counted (ReentryLane()): only ever compared with zero.
+        uint32_t invocations = 0;
         /// The thread's stack bounds, kept across its outermost entries: a store runs on one thread at a
         /// time.
         KnownStackBounds stack;

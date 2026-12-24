@@ -311,7 +311,7 @@ class TypedCall<R(Args...)>
             auto cells = std::array<runtime::RawValue, ResultCount> {};
             auto record = _target->record;
             record.results = cells.data();
-            auto entry = execution::ReentryEntry { lane, context, slot };
+            auto entry = execution::ReentryEntry { context, slot };
             entryAs<void>()(&record, detail::TypedValue<Args>::toHost(args)...);
             if (!lane.end(entry)) [[unlikely]]
                 return abandonBack(context, lane, entry);
@@ -321,7 +321,7 @@ class TypedCall<R(Args...)>
         }
         else if constexpr (std::is_void_v<R>)
         {
-            auto entry = execution::ReentryEntry { lane, context, slot };
+            auto entry = execution::ReentryEntry { context, slot };
             entryAs<void>()(&_target->record, detail::TypedValue<Args>::toHost(args)...);
             if (!lane.end(entry)) [[unlikely]]
                 return abandonBack(context, lane, entry);
@@ -341,7 +341,7 @@ class TypedCall<R(Args...)>
         Args const&... args) const noexcept
     {
         using OnlyResult = detail::TypedValue<Only>;
-        auto entry = execution::ReentryEntry { lane, context, slot };
+        auto entry = execution::ReentryEntry { context, slot };
         auto const returned =
             entryAs<typename OnlyResult::Host>()(&_target->record, detail::TypedValue<Args>::toHost(args)...);
         if (!lane.end(entry)) [[unlikely]]

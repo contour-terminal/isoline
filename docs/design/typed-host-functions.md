@@ -242,7 +242,10 @@ calls back from the stack it was called on, whose context is the store's current
 **State** (D5, D6, D12). The call saves the outer invocation's entry stack pointer, fault resume, exit frame and growth
 record on the calling C++ frame (`execution::ReentryEntry`), parks the exit frame on the stack, starts the growth record
 afresh, counts the invocation at the stack's next depth, and restores all of it on every way out; an abrupt end gives
-back the depth and stack values the trap exit dropped, net of what other stacks gained (`leftAfterOthers()`). No
+back the depth and stack values the trap exit dropped, net of what other stacks gained (`leftAfterOthers()`). The
+executor's count of invocations in progress is left alone: every reader compares it with zero, and a call back runs
+inside the invocation that called the callable, which counts (an increment and a decrement in memory, some 3 cycles a
+hop on Zen 5). No
 second generated entry. A walk in the nested invocation ends at its own entry; the outer frames are walked from the
 parked exit frame.
 

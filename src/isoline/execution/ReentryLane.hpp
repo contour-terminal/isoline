@@ -214,21 +214,18 @@ class ReentryContext
 class ReentryLane
 {
   public:
+    /// The executor's count of invocations in progress (CompiledExecutor's), which every reader compares with
+    /// zero, is left alone: a call back runs inside the invocation that called the callable, so the count is
+    /// at least 1 throughout, as counted or not.
     /// @param store The store.
     /// @param state Its execution state.
     /// @param record The executor's record.
-    /// @param invocations The executor's count of invocations in progress.
     /// @param index The code the executor runs, which each call's roots walk its frames by.
     ReentryLane(runtime::Store& store,
                 compiler::ExecutionState& state,
                 ExecutorRecord& record,
-                uint32_t& invocations,
                 CompiledCodeIndex const& index) noexcept:
-        _store { &store },
-        _state { &state },
-        _record { &record },
-        _invocations { &invocations },
-        _index { &index }
+        _store { &store }, _state { &state }, _record { &record }, _index { &index }
     {
     }
 
@@ -329,7 +326,7 @@ class ReentryLane
     static constexpr auto LentAndIdle = std::bit_cast<uint16_t>(runtime::FrameAdmission {
         .budget = runtime::BudgetState::Lent, .observation = runtime::PollObservation::Idle });
 
-    /// Restores what the entry saved, and uncounts it.
+    /// Restores what the entry saved, and uncounts it on its stack.
     ISOLINE_ALWAYS_INLINE void leave(ReentryEntry const& entry) noexcept;
 
     /// rootSlot()'s slow path: the current stack's slots made, or grown to @p index.
@@ -341,7 +338,6 @@ class ReentryLane
     runtime::Store* _store;           ///< The store.
     compiler::ExecutionState* _state; ///< Its execution state.
     ExecutorRecord* _record;          ///< The executor's record.
-    uint32_t* _invocations;           ///< The executor's count of invocations in progress.
     CompiledCodeIndex const* _index;  ///< The code its calls' roots walk by.
     uint64_t _generation = 0;         ///< The store's callable generation when last prepared; 0 for none.
     uint64_t _checkedCallsBack = 0;   ///< callsBackChecked().
@@ -355,16 +351,13 @@ class ReentryLane
 class ReentryEntry
 {
   public:
-    /// Begins a call through @p lane: the exit frame parked for the invocation around it (what its roots and
-    /// exceptions are walked from meanwhile), the growth record started afresh (D12), the invocation counted
-    /// at the stack's next depth and its roots linked (D11) from @p slot. Nothing of the budget: it stays
-    /// lent (D8 C).
-    /// @param lane The lane, which admitted the call.
+    /// Begins a call through a lane that admitted it: the exit frame parked for the invocation around it
+    /// (what its roots and exceptions are walked from meanwhile), the growth record started afresh (D12), the
+    /// invocation counted at the stack's next depth and its roots linked (D11) from @p slot. Nothing of the
+    /// budget: it stays lent (D8 C); nor of the executor's count of invocations (ReentryLane()).
     /// @param reentry The context of the callable's call, from compiled code of the lane's (serves()).
     /// @param slot The call's root slot (ReentryLane::rootSlot()), which nothing registers from now.
-    ISOLINE_ALWAYS_INLINE ReentryEntry(ReentryLane& lane,
-                                       ReentryContext const& reentry,
-                                       LaneRootSlot& slot) noexcept:
+    ISOLINE_ALWAYS_INLINE ReentryEntry(ReentryContext const& reentry, LaneRootSlot& slot) noexcept:
         _context { reentry._stack },
         _entryStackPointer { reentry._state->entryStackPointer },
         _faultResume { reentry._state->faultResume },
@@ -389,7 +382,6 @@ class ReentryEntry
         state.exitReturnAddress = 0;
         ++context._invocationDepth;
         ++native.entries;
-        ++*lane._invocations;
     }
 
     ReentryEntry(ReentryEntry const&) = delete;
@@ -425,7 +417,6 @@ ISOLINE_ALWAYS_INLINE inline void ReentryLane::leave(ReentryEntry const& entry) 
     auto& state = *_state;
     auto& context = *entry._context;
     auto& native = context._native;
-    --*_invocations;
     --native.entries;
     --context._invocationDepth;
     native.parked = entry._parked.outer;
