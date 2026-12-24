@@ -1041,6 +1041,7 @@ void ComponentStore::keepPending() noexcept
 {
     _ends.keepCopies();
     _waitables.keepAll();
+    _hostCalls.keepAll();
 }
 
 isoline::api::DebuggerCallEnd ComponentStore::callEnded(isoline::api::DebuggerCallOutcome outcome) noexcept
@@ -1057,6 +1058,7 @@ isoline::api::DebuggerCallEnd ComponentStore::callEnded(isoline::api::DebuggerCa
         // Once the threads that waited are gone. What the host completes from now on finds nobody.
         _ends.abandonNewCopies();
         _waitables.abandonNew();
+        _hostCalls.abandonNew();
         std::ignore = _pendingTrap.take();
     }
     keepPending();

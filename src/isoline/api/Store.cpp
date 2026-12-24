@@ -1086,8 +1086,12 @@ std::expected<void, CallError> Store::callForDebugger([[maybe_unused]] DebuggerK
             .detail = ValueMismatch { .kind = MismatchKind::ForeignReference,
                                       .index = static_cast<uint32_t>(exception - args.begin()) },
             .refusedGrowth = {} } };
+    auto const around = std::exchange(_debuggerCall, DebuggerCall::InProgress);
     auto called = callWithObjects(function, args, results, GivenExceptions::Lent);
-    if (_debuggerStops == nullptr)
+    _debuggerCall = around;
+    // Within another, what it leaves is that call's: ended now, it would go under the host that made this
+    // one, which may be serving a copy of the other's.
+    if (_debuggerStops == nullptr || around == DebuggerCall::InProgress)
         return called;
     auto const end =
         _debuggerStops->callEnded(called ? DebuggerCallOutcome::Returned : DebuggerCallOutcome::Failed);

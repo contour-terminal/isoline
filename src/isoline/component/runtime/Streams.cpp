@@ -544,6 +544,10 @@ void End::abandonCopy() noexcept
 {
     if (!copyingOrCancelling())
         return;
+    // The buffer goes, so no host may be reading or writing it: a serve is a frame of the call that began the
+    // copy, or of a thread it made, and both are gone.
+    ISOLINE_INVARIANT(_other == nullptr || _other->_host == nullptr
+                      || _other->_host->serve() == HostServe::Idle);
     if (_state == EndState::Copying)
         // A host that fails to finish is not heard: the call that asked is gone.
         std::ignore = cancel(binary::Asyncness::Async);

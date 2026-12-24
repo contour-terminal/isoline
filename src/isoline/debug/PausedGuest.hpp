@@ -461,7 +461,9 @@ class PausedGuest
     /// reads and writes of streams and futures, and its interest in the calls of the host and of other
     /// instances it made, which may themselves go on. So nothing of it changes the guest later. What it had
     /// changed by then stays: memory, bytes it took from a stream, handles it holds, and that a stream it
-    /// read from is in no waitable set any more, where it had put it into one of its own.
+    /// read from is in no waitable set any more, where it had put it into one of its own. A call that a host
+    /// function makes within another is a part of that one: it ends with it, and the outer one alone says
+    /// CallRefusal::WouldWait.
     ///
     /// An object among the results or in an uncaught exception's payload is a handle in the innermost
     /// api::RootScope, as DebugValue says: a client that evaluates much at one stop opens a scope around each
