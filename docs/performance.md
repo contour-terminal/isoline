@@ -472,6 +472,53 @@ interleaved rounds after two warm-ups): compile time unchanged, a median of 1'01
 object 0.78 % larger, 4'880'991 bytes against 4'843'292: one adapter per signature a host-call path reaches, and at
 each such path the record's load, its branch and the adapter's call.
 
+### Nested typed calls (issue #416, milestone 2, 2026-12-24): the re-entry rows beat Wasmtime on x86-64
+
+One hop, guest to host to guest (`NestedCallsModule`, `benchmarks/CallGuest.hpp`), at depth 1 (each call of the
+host's back one hop deep) and depth 32 (32 hops nested), against Wasmtime 50.0.3's `wasmtime_func_new_unchecked()`
+host function calling back through `wasmtime_func_call_unchecked()` on its caller's context, epoch interruption on.
+`reentry` is a re-entry callable calling back through `TypedCall::call(ReentryContext&, …)`, the re-entry lane
+([embedding.md](embedding.md), "Calling back from a host function"), blocking; `typed` a context callable calling back
+through `TypedCall::call(HostContext&, …)`, `typed-store` one through `TypedCall::call(Store&, …)`, `generic` a
+`makeHostFunction()` through `HostContext::invoke()`, all published; `floor` two C++ functions calling each other
+through function pointers.
+
+By instructions per hop, callgrind 3.27.1 on the Release benchmark tree, the main thread alone
+(`--separate-threads=yes`: Wasmtime's pool threads add a nondeterministic ±100k to a whole-process count), the count at
+96'000 hops less the count at 19'200, over 1.2 × 76'800:
+
+| row | x86-64 Isoline | x86-64 Wasmtime | ratio |
+|---|---:|---:|---:|
+| reentry-1 | 333.1 | 352.0 | 0.946 |
+| reentry-32 | 322.3 | 338.4 | 0.952 |
+| typed-1 | 1859.1 | 352.0 | 5.28 |
+| typed-32 | 1851.3 | 338.4 | 5.47 |
+| typed-store-1 | 1915.4 | 352.0 | 5.44 |
+| generic-1 | 2207.1 | 352.0 | 6.27 |
+| floor-1 / floor-32 | 32.0 / 20.4 | | |
+
+By time, `benchmark.py nested-calls` on the desktop (Ryzen 9 9950X3D) at `1da5e223`, 15 rounds of each series, 3M hops a
+process, run once pinned to core 0 and once to core 21. The machine was shared: load average 47 to 53, every core at
+least 87 % busy, so read each ratio against its A/A spread. By `perf stat cycles:u` on core 0, (3.2M − 320k hops) / 1.2,
+three interleaved runs: 99.1, 101.9, 101.8 against Wasmtime's 104.0, 108.9, 106.6 at depth 1, and 200.6, 199.6, 180.6
+against 282.9, 278.1, 285.7 at depth 32.
+
+| row | core 0: ns (A/A) | ratio | core 21: ns (A/A) | ratio |
+|---|---:|---:|---:|---:|
+| reentry-1 | 20.69 (1.4 %) | 0.960 | 21.27 (0.8 %) | 0.970 |
+| reentry-32 | 39.63 (1.2 %) | 0.705 | 40.29 (1.3 %) | 0.705 |
+| typed-1 | 136.02 (1.7 %) | 6.315 | 140.71 (0.5 %) | 6.416 |
+| typed-32 | 221.41 (1.3 %) | 3.941 | 226.80 (0.0 %) | 3.966 |
+| typed-store-1 | 137.54 (3.0 %) | 6.386 | 140.75 (2.8 %) | 6.418 |
+| generic-1 | 147.46 (0.5 %) | 6.846 | 147.02 (2.4 %) | 6.704 |
+| floor-1 / floor-32 | 3.02 / 1.82 | | 2.55 / 1.85 | |
+| Wasmtime, depth 1 / 32 | 21.54 (1.5 %) / 56.18 (0.8 %) | | 21.93 (2.5 %) / 57.19 (1.3 %) | |
+
+Both blocking rows meet the bar on both cores: ratio plus the larger A/A spread is 0.975 and 0.717 on core 0, 0.995 and
+0.718 on core 21. The depth-1 row is the narrow one.
+
+arm64 waits on the M1 Max.
+
 ### Guard pages (2026-12-02, counts 2026-12-03): both blocking bars met by instructions; no timed verdict yet
 
 Measured at P7's head `4d00882c` plus the harness commit, 2026-12-02 12:14-13:16, on a loaded machine (other
