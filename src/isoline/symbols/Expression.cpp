@@ -34,9 +34,12 @@ std::string describe(ExpressionError const& error, std::string_view text)
 
 ExpressionResult::ExpressionResult(std::optional<Value> value,
                                    std::string text,
-                                   std::optional<bool> truth,
+                                   std::expected<bool, std::string> truth,
                                    std::string doubt):
-    _value { std::move(value) }, _text { std::move(text) }, _truth { truth }, _doubt { std::move(doubt) }
+    _value { std::move(value) },
+    _text { std::move(text) },
+    _truth { std::move(truth) },
+    _doubt { std::move(doubt) }
 {
 }
 
@@ -44,9 +47,9 @@ std::expected<bool, std::string> ExpressionResult::holds() const
 {
     if (!_doubt.empty())
         return std::unexpected { _doubt };
-    if (!_truth.has_value())
+    if (!_truth.has_value() && _truth.error().empty())
         return std::unexpected { std::format("the condition is no number: {}", text()) };
-    return *_truth;
+    return _truth;
 }
 
 Expression::Expression(std::shared_ptr<detail::ExpressionTree const> tree) noexcept: _tree { std::move(tree) }
@@ -74,7 +77,7 @@ std::expected<ExpressionResult, ExpressionError> Expression::evaluate(ISymbolSou
     return detail::evaluateExpression(
         *_tree,
         [&](std::string_view name) { return source.lookup(frame, name, guest); },
-        source.addressBits());
+        { .language = source.languageOf(frame), .addressBits = source.addressBits() });
 }
 
 std::string_view Expression::text() const noexcept

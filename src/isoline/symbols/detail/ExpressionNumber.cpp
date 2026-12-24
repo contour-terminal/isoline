@@ -2,7 +2,7 @@
 #include <isoline/symbols/detail/ExpressionNumber.hpp>
 
 #include <algorithm>
-#include <array>
+#include <bit>
 #include <cmath>
 #include <compare>
 #include <concepts>
@@ -14,6 +14,8 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+
+#include <isoline/symbols/detail/ExpressionArithmetic.hpp>
 
 namespace isoline::symbols::detail
 {
@@ -38,7 +40,8 @@ namespace
         return refused(ExpressionErrorCode::PointerArithmetic, "an element is written `p[1]`");
     }
 
-    /// Calls @p function with the number as C's operators take it: a bool is an `int`. An Address is given as
+    /// Calls @p function with the number as C's operators take it: one that is narrower than an
+    /// `int` is one. An Address is given as
     /// its bits; whoever may have one looks for it before.
     template <typename Function>
     [[nodiscard]] Computed withPromoted(Number const& number, Function const& function)
@@ -47,35 +50,12 @@ namespace
             [&function]<typename Type>(Type value) -> Computed {
                 if constexpr (std::is_same_v<Type, Address>)
                     return function(value.value);
-                else if constexpr (std::is_same_v<Type, bool>)
-                    return function(static_cast<int32_t>(value));
                 else
-                    return function(value);
+                    // The unary `+` of C++ is C's promotion.
+                    return function(+value);
             },
             number);
     }
-
-    /// What a comparison says of how its operands are ordered. Those of a NaN are not.
-    struct ComparisonRow
-    {
-        Operator op;
-        bool (*holds)(std::partial_ordering) noexcept;
-    };
-
-    constexpr auto Comparisons = std::to_array<ComparisonRow>({
-        { .op = Operator::Equal,
-          .holds = [](std::partial_ordering order) noexcept { return std::is_eq(order); } },
-        { .op = Operator::NotEqual,
-          .holds = [](std::partial_ordering order) noexcept { return std::is_neq(order); } },
-        { .op = Operator::Less,
-          .holds = [](std::partial_ordering order) noexcept { return std::is_lt(order); } },
-        { .op = Operator::LessEqual,
-          .holds = [](std::partial_ordering order) noexcept { return std::is_lteq(order); } },
-        { .op = Operator::Greater,
-          .holds = [](std::partial_ordering order) noexcept { return std::is_gt(order); } },
-        { .op = Operator::GreaterEqual,
-          .holds = [](std::partial_ordering order) noexcept { return std::is_gteq(order); } },
-    });
 
     /// An address, or an integer that is not negative, for a comparison of the two.
     [[nodiscard]] uint64_t bitsOf(Number const& number)
@@ -131,26 +111,6 @@ namespace
         }
     }
 
-    /// Whether a sum, a difference or a product that wrapped is beyond its type. An unsigned one never is.
-    template <std::integral Integer>
-    [[nodiscard]] bool isBeyond(Operator op, Integer left, Integer right, Integer wrapped) noexcept
-    {
-        if constexpr (std::signed_integral<Integer>)
-        {
-            constexpr auto Least = std::numeric_limits<Integer>::min();
-            if (op == Operator::Add)
-                return right < 0 ? wrapped > left : wrapped < left;
-            if (op == Operator::Subtract)
-                return right < 0 ? wrapped < left : wrapped > left;
-            // A product: divided by one of its factors it is the other one.
-            if (left == 0 || right == 0)
-                return false;
-            return (right == -1 && left == Least) || wrapped / right != left;
-        }
-        else
-            return false;
-    }
-
     /// The error for a signed result that @p Integer does not hold.
     template <std::integral Integer>
     [[nodiscard]] Computed tooLarge()
@@ -164,30 +124,25 @@ namespace
     template <std::integral Integer>
     [[nodiscard]] Computed computed(Operator op, Integer left, Integer right)
     {
-        // In 64 bits without a sign nothing is undefined, and the low bits are those of any narrower type.
-        auto const leftBits = static_cast<uint64_t>(left);
-        auto const rightBits = static_cast<uint64_t>(right);
-        auto const checked = [&](uint64_t bits) {
-            auto const wrapped = static_cast<Integer>(bits);
-            return isBeyond(op, left, right, wrapped) ? tooLarge<Integer>() : Computed { Number { wrapped } };
-        };
         switch (op)
         {
-            case Operator::Add: return checked(leftBits + rightBits);
-            case Operator::Subtract: return checked(leftBits - rightBits);
-            case Operator::Multiply: return checked(leftBits * rightBits);
-            case Operator::BitAnd: return Number { static_cast<Integer>(leftBits & rightBits) };
-            case Operator::BitOr: return Number { static_cast<Integer>(leftBits | rightBits) };
-            case Operator::BitXor: return Number { static_cast<Integer>(leftBits ^ rightBits) };
+            case Operator::Add:
+            case Operator::Subtract:
+            case Operator::Multiply:
+                // C defines that an unsigned one wraps.
+                if (std::signed_integral<Integer> && isBeyond(op, left, right))
+                    return tooLarge<Integer>();
+                return Number { wrapped(op, left, right) };
+            case Operator::BitAnd: return Number { static_cast<Integer>(left & right) };
+            case Operator::BitOr: return Number { static_cast<Integer>(left | right) };
+            case Operator::BitXor: return Number { static_cast<Integer>(left ^ right) };
             default: break;
         }
         // Operator::Divide or Remainder: compute() has taken the others.
         if (right == 0)
             return refused(ExpressionErrorCode::DivisionByZero);
-        // The least integer divided by -1 is beyond the largest, and its remainder is no more defined.
-        if constexpr (std::signed_integral<Integer>)
-            if (right == -1 && left == std::numeric_limits<Integer>::min())
-                return tooLarge<Integer>();
+        if (isQuotientBeyond(left, right))
+            return tooLarge<Integer>();
         return Number { static_cast<Integer>(op == Operator::Divide ? left / right : left % right) };
     }
 
@@ -209,9 +164,12 @@ namespace
     }
 
     /// Computes an operator of two promoted numbers in their common type.
-    /// @param comparison Its row, if it is a comparison; else null.
+    /// @param comparison comparisonOf() @p op.
     template <typename Left, typename Right>
-    [[nodiscard]] Computed computedAlike(Operator op, ComparisonRow const* comparison, Left left, Right right)
+    [[nodiscard]] Computed computedAlike(Operator op,
+                                         std::optional<ComparisonRow> const& comparison,
+                                         Left left,
+                                         Right right)
     {
         using Common = std::common_type_t<Left, Right>;
         // A shift alone has the type of its left side.
@@ -220,8 +178,8 @@ namespace
                 return shifted(op, left, right);
         auto const commonLeft = static_cast<Common>(left);
         auto const commonRight = static_cast<Common>(right);
-        return comparison != nullptr ? Computed { comparison->holds(commonLeft <=> commonRight) }
-                                     : computed(op, commonLeft, commonRight);
+        return comparison.has_value() ? Computed { comparison->holds(commonLeft <=> commonRight) }
+                                      : computed(op, commonLeft, commonRight);
     }
 
 } // namespace
@@ -235,6 +193,34 @@ float nearestFloat(double value) noexcept
     if (std::abs(value) >= Bound)
         return std::copysign(std::numeric_limits<float>::infinity(), value < 0 ? -1.0F : 1.0F);
     return static_cast<float>(std::clamp(value, -Largest, Largest));
+}
+
+Number numberOf(IntegerNode const& node, uint32_t addressBits)
+{
+    switch (node.suffix)
+    {
+        case IntegerSuffix::Signed8: return static_cast<int8_t>(node.bits);
+        case IntegerSuffix::Unsigned8: return static_cast<uint8_t>(node.bits);
+        case IntegerSuffix::Signed16: return static_cast<int16_t>(node.bits);
+        case IntegerSuffix::Unsigned16: return static_cast<uint16_t>(node.bits);
+        case IntegerSuffix::None:
+        case IntegerSuffix::Wide: break;
+    }
+    switch (addressBits > 32 ? node.wideType : node.type)
+    {
+        case IntegerType::Signed32: return static_cast<int32_t>(node.bits);
+        case IntegerType::Unsigned32: return static_cast<uint32_t>(node.bits);
+        case IntegerType::Signed64: return std::bit_cast<int64_t>(node.bits);
+        case IntegerType::Unsigned64: break;
+    }
+    return node.bits;
+}
+
+Number numberOf(RealNode const& node)
+{
+    if (node.precision == RealPrecision::Single)
+        return nearestFloat(node.value);
+    return node.value;
 }
 
 bool isTrue(Number const& number)
@@ -271,10 +257,9 @@ std::expected<Number, NumberError> compute(Operator op, Number const& left, Numb
         return Number { isTrue(left) || isTrue(right) };
     if (op == Operator::LogicalAnd)
         return Number { isTrue(left) && isTrue(right) };
-    auto const row = std::ranges::find(Comparisons, op, &ComparisonRow::op);
-    auto const* const comparison = row != Comparisons.end() ? &*row : nullptr;
+    auto const comparison = comparisonOf(op);
     if (isAddress(left) || isAddress(right))
-        return comparison != nullptr ? comparedAddress(*comparison, left, right) : refusedPointer();
+        return comparison.has_value() ? comparedAddress(*comparison, left, right) : refusedPointer();
     return withPromoted(left, [&](auto leftValue) {
         return withPromoted(
             right, [&](auto rightValue) { return computedAlike(op, comparison, leftValue, rightValue); });

@@ -13,14 +13,21 @@
 namespace isoline::symbols::detail
 {
 
+/// What an expression's numbers behave by.
+struct NumberRules
+{
+    SourceLanguage language = SourceLanguage::Unknown; ///< ISymbolSource::languageOf() the frame.
+    uint32_t addressBits = 32; ///< ISymbolSource::addressBits(), the width of C's `long` and Rust's `usize`.
+};
+
 /// Evaluates an expression.
 /// @param tree The expression.
 /// @param lookup What a name means, as ISymbolSource::lookup() of the frame has it.
-/// @param addressBits ISymbolSource::addressBits(), the width of C's `long`.
+/// @param rules What its numbers behave by.
 /// @return The result, or the first thing that has none.
 [[nodiscard]] std::expected<ExpressionResult, ExpressionError> evaluateExpression(
     ExpressionTree const& tree,
     std::function<Lookup(std::string_view name)> const& lookup,
-    uint32_t addressBits);
+    NumberRules const& rules);
 
 } // namespace isoline::symbols::detail

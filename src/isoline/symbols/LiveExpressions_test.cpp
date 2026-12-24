@@ -43,6 +43,8 @@ void checkAt(std::string_view guest,
             return debug::Resume {};
         auto physical = PausedGuestStack { paused, live.module() };
         auto const frame = live.symbols().stack(physical).front();
+        CHECK(live.symbols().languageOf(frame) == SourceLanguage::C);
+        CHECK(live.symbols().languageOf({}) == SourceLanguage::Unknown);
         for (auto const& row: rows)
         {
             INFO("expression: " << row.text);
@@ -84,7 +86,7 @@ TEST_CASE("LiveExpressions.scalars")
                 { "highest == -1u && highest == ~0u", "true" },
                 { "lowest == 1 << 31 && lowest == 0x80000000", "true" },
                 { "level == \"Level::LevelHigh\"", "true" },
-                { "level == \"LevelHih\"", "column 1: its type has no such enumerator: in `Level`" },
+                { "level == \"LevelHih\"", "column 1: no such enumerator of its type was found: in `Level`" },
                 { "level == LevelHigh", "true" },
                 { "level == \"LevelHigh\"", "true" },
                 { "negative < 0", "true" },
@@ -101,9 +103,9 @@ TEST_CASE("LiveExpressions.scalars")
             {
                 { "single * 2 == 3", "true" },
                 { "inexact == 0.1f", "true" },
-                { "inexact == 0.1",
-                  "column 12: C counts this as a double and Rust as a float, and they do not agree: write "
-                  "`0.1f`" },
+                // In C, 0.1 is a double.
+                { "inexact == 0.1", "false" },
+                { "inexact > 0.1", "true" },
                 { "infinite > large", "true" },
             });
 }
@@ -129,6 +131,21 @@ TEST_CASE("LiveExpressions.pointers")
                 { "text[0] == 'a'", "true" },
                 { "pointer + 1",
                   "column 1: arithmetic on pointers is not supported: an element is written `p[1]`" },
+            });
+}
+
+TEST_CASE("LiveExpressions.bitFields")
+{
+    checkAt("shapes-o0-v4",
+            "shapes.cpp",
+            "// stop: fields",
+            {
+                { "flags.low == 5", "true" },
+                // `unsigned low : 3` is an `int` to C++, and `unsigned across : 30` as well.
+                { "flags.low - 6 < 0", "true" },
+                { "flags.across - 715827883 < 0", "true" },
+                { "~flags.low < 0", "true" },
+                { "flags.middle < 0", "true" },
             });
 }
 

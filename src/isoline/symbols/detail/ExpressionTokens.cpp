@@ -95,13 +95,14 @@ namespace
         SuffixCase letters;
         uint32_t rank;
         SuffixSign sign;
+        IntegerSuffix suffix = IntegerSuffix::Wide;
         uint64_t largest = LargestUnsigned; ///< The largest number it may stand behind.
     };
 
     // Rust's integers that are narrower than an `int` are one, as those of the guest are.
     constexpr auto IntegerSuffixes = std::to_array<IntegerSuffixRow>({
         // clang-format off
-        { .text = "",      .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Unstated },
+        { .text = "",      .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Unstated, .suffix = IntegerSuffix::None },
         { .text = "u",     .letters = SuffixCase::Any,   .rank = 0, .sign = SuffixSign::Unsigned },
         { .text = "l",     .letters = SuffixCase::Any,   .rank = 1, .sign = SuffixSign::Unstated },
         { .text = "ul",    .letters = SuffixCase::Any,   .rank = 1, .sign = SuffixSign::Unsigned },
@@ -109,10 +110,10 @@ namespace
         { .text = "ll",    .letters = SuffixCase::Any,   .rank = 2, .sign = SuffixSign::Unstated },
         { .text = "ull",   .letters = SuffixCase::Any,   .rank = 2, .sign = SuffixSign::Unsigned },
         { .text = "llu",   .letters = SuffixCase::Any,   .rank = 2, .sign = SuffixSign::Unsigned },
-        { .text = "i8",    .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed,   .largest = 0x7f },
-        { .text = "u8",    .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed,   .largest = 0xff },
-        { .text = "i16",   .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed,   .largest = 0x7fff },
-        { .text = "u16",   .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed,   .largest = 0xffff },
+        { .text = "i8",    .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed, .suffix = IntegerSuffix::Signed8,   .largest = 0x7f },
+        { .text = "u8",    .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed, .suffix = IntegerSuffix::Unsigned8,   .largest = 0xff },
+        { .text = "i16",   .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed, .suffix = IntegerSuffix::Signed16,   .largest = 0x7fff },
+        { .text = "u16",   .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed, .suffix = IntegerSuffix::Unsigned16,   .largest = 0xffff },
         { .text = "i32",   .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Signed,   .largest = 0x7fff'ffff },
         { .text = "u32",   .letters = SuffixCase::Exact, .rank = 0, .sign = SuffixSign::Unsigned, .largest = 0xffff'ffff },
         { .text = "isize", .letters = SuffixCase::Exact, .rank = 1, .sign = SuffixSign::Signed,   .largest = LargestSigned },
@@ -555,7 +556,8 @@ ExpressionTokens::Result ExpressionTokens::readInteger(std::size_t begin, std::s
     auto result = tokenFrom(TokenKind::Literal, begin);
     result.value = IntegerNode { .bits = *bits,
                                  .type = typeOf(*bits, base, *row, &IntegerTypeRow::type),
-                                 .wideType = typeOf(*bits, base, *row, &IntegerTypeRow::wideType) };
+                                 .wideType = typeOf(*bits, base, *row, &IntegerTypeRow::wideType),
+                                 .suffix = row->suffix };
     result.size = ending.empty() && *bits > LargestSigned ? IntegerSize::BeyondSigned : IntegerSize::Usual;
     return result;
 }
