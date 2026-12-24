@@ -186,7 +186,8 @@ class Toolchain:
             driver, language = LANGUAGES[pathlib.PurePath(source).suffix]
             compiled.append(self.scratch / f"{guest.name}-{source}.o")
             # In the sources' directory and by its bare name, so that no path depends on where the tree lies.
-            run([self.tool(driver), *flags, *language, *WARNINGS, f"-ffile-prefix-map={self.sdk}=/wasi-sdk",
+            # The guest's own flags come behind the language's: one of them may turn exceptions on.
+            run([self.tool(driver), *language, *flags, *WARNINGS, f"-ffile-prefix-map={self.sdk}=/wasi-sdk",
                  f"-ffile-prefix-map={self.guests}=/guest", "-c", source, "-o", compiled[-1]], cwd=self.guests)
         link = [self.tool("clang"), *flags, "--no-wasm-opt"]
         if guest.isFreestanding:
