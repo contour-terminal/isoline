@@ -117,6 +117,7 @@ class Debugger::Hook final: public runtime::IDebugHook, public detail::ISuspende
     {
         if (std::exchange(_store, nullptr) != nullptr)
             _attention.fetch_and(~PauseRequested, std::memory_order_relaxed);
+        _rest.reset();
         _table.forgetInstances();
         _attachment.store(Attachment::Free, std::memory_order_release);
     }
@@ -137,6 +138,7 @@ class Debugger::Hook final: public runtime::IDebugHook, public detail::ISuspende
     void entered(runtime::IDebuggedInvocation& invocation) noexcept override
     {
         ++_period;
+        guestGoesOn();
         auto const& context = currentContext();
         if (_running.empty() && _options.entry == StopAtEntry::Yes)
             pursue(EntryStop {}, context);
@@ -263,14 +265,24 @@ class Debugger::Hook final: public runtime::IDebugHook, public detail::ISuspende
         std::optional<api::StackId> stopped) const override
     {
         auto stacks = std::vector<SuspendedStack> {};
+        if (!_rest)
+            _rest = std::make_shared<Rest>();
         for (auto const& running: _running)
         {
             auto const id = api::StackId { *running.context };
             if (id != stopped && !std::ranges::contains(stacks, id, &SuspendedStack::id))
                 stacks.push_back(
-                    SuspendedStack { id, invocationsOn(*running.context), _table, *_store, _period });
+                    SuspendedStack { id, _rest, invocationsOn(*running.context), _table, *_store, _period });
         }
         return stacks;
+    }
+
+    /// Guest code goes on, on whichever stack: what was given of the threads that waited is no longer good.
+    /// Not where the handler calls the guest, as those threads wait on.
+    void guestGoesOn() noexcept
+    {
+        if (_handling == Handling::No)
+            _rest.reset();
     }
 
     /// Debugger::suspended().
@@ -327,6 +339,11 @@ class Debugger::Hook final: public runtime::IDebugHook, public detail::ISuspende
 
       private:
         api::Store* _store;
+    };
+
+    /// A time in which no thread of the guest goes on, but for the handler's calls.
+    struct Rest
+    {
     };
 
     /// Where the guest stopped, while its reasons are reported.
@@ -493,6 +510,7 @@ class Debugger::Hook final: public runtime::IDebugHook, public detail::ISuspende
         _handling = Handling::InProgress;
         auto const resume = _handler->onStop(guest);
         _handling = Handling::No;
+        guestGoesOn();
         if (resume.kind == ResumeKind::Proceed)
             return std::nullopt;
         pursue(goalOf(resume, stop.point), currentContext());
@@ -525,6 +543,8 @@ class Debugger::Hook final: public runtime::IDebugHook, public detail::ISuspende
     std::vector<runtime::IDebuggedInvocation*> _stack; ///< stackFrom()'s, kept for its capacity.
     api::Store* _store = nullptr; ///< The store that has the debugger, once it told of a module.
     uint64_t _period = 0; ///< The stops reported and the calls into the guest so far (BorrowedException).
+    /// Lives while the guest rests, once a SuspendedStack was made meanwhile, for that to know.
+    mutable std::shared_ptr<Rest> _rest;
     Goal _goal;
     /// The stack the goal is for, which has an invocation in progress; null without a goal. The stops of the
     /// others neither reach the goal nor end it, unless one is reported and answered.
@@ -580,6 +600,11 @@ void Debugger::prepare(api::Store& store, api::Module const& module)
     auto const added = _hook->table().addModule(module);
     // The store attaches a debugger only with debug code, and instantiates only its own engine's modules.
     Require(added.has_value());
+}
+
+void Debugger::guestGoesOn() noexcept
+{
+    _hook->guestGoesOn();
 }
 
 void Debugger::detach() noexcept

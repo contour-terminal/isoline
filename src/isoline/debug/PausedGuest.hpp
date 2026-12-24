@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <span>
 #include <thread>
@@ -212,7 +213,9 @@ enum class DebugError : uint8_t
     /// The table or the array has no such element, the struct no such field, or the memory not all of the
     /// bytes.
     OutOfBounds,
-    Expired, ///< The handle was released, or the exception's loan ended: read it again.
+    /// The handle was released, or the exception's loan ended: read it again. Or the guest went on since the
+    /// SuspendedStack was given.
+    Expired,
     /// What was read holds more objects than StoreLimits::maxHostRoots leaves handles for. An api::RootScope
     /// around some of the reading releases its handles before the stop ends.
     HostRootLimit,
@@ -328,7 +331,10 @@ namespace detail
 /// and not written; memories, globals, tables and objects are a PausedGuest's to read, as they are no
 /// thread's own.
 ///
-/// It is valid, and used, as the PausedGuest it is of, or until the store's next turn.
+/// It is used as the PausedGuest it is of, and good as long: until IDebugHandler::onStop() returns; between
+/// two turns until any guest code goes on. It may be kept longer: then id() and frames() are as they were,
+/// and every read is refused (DebugError::Expired), also once the store is gone. A call of the guest at a
+/// stop (PausedGuest::call()) ends none.
 class SuspendedStack
 {
   public:
@@ -344,63 +350,58 @@ class SuspendedStack
 
     /// Its frames, as PausedGuest::frames(), but that the newest is a host frame, of the function the thread
     /// waits in. Only where it waits in `memory.atomic.wait` the newest is the guest's, at that instruction.
-    /// @return The frames, the newest first, valid as long as this is.
+    /// @return The frames, the newest first, valid as long as this lives.
     [[nodiscard]] std::span<FrameInfo const> frames() const noexcept { return _frames; }
 
     /// The module a frame's instance is of.
     /// @param frame One of frames().
-    /// @return As PausedGuest::moduleOf().
+    /// @return As PausedGuest::moduleOf(); null, too, once this is no longer good.
     [[nodiscard]] api::Module const* moduleOf(FrameInfo const& frame) const noexcept;
 
     /// The guest's store, for an api::RootScope around some of the reading, which releases its handles.
     /// Between two turns nothing else does before the store ends.
-    /// @return The store, not to be called.
-    [[nodiscard]] api::Store& store() const noexcept { return *_store; }
+    /// @return The store, not to be called; null once this is no longer good.
+    [[nodiscard]] api::Store* store() const noexcept;
 
     /// Where the body of a frame's function is.
     /// @param frame The frame, by its place in frames(), as everywhere here.
-    /// @return As PausedGuest::bodyOf().
-    [[nodiscard]] std::expected<OffsetRange, DebugError> bodyOf(uint32_t frame) const
-    {
-        return reader().bodyOf(frame);
-    }
+    /// @return As PausedGuest::bodyOf(); Expired.
+    [[nodiscard]] std::expected<OffsetRange, DebugError> bodyOf(uint32_t frame) const;
 
     /// A frame's locals.
     /// @param frame The frame.
-    /// @return As PausedGuest::locals().
-    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> locals(uint32_t frame) const
-    {
-        return reader().locals(frame);
-    }
+    /// @return As PausedGuest::locals(); Expired.
+    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> locals(uint32_t frame) const;
 
     /// A frame's operand stack, below what the call or the wait it is in took.
     /// @param frame The frame.
-    /// @return As PausedGuest::operands().
-    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> operands(uint32_t frame) const
-    {
-        return reader().operands(frame);
-    }
+    /// @return As PausedGuest::operands(); Expired.
+    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> operands(uint32_t frame) const;
 
   private:
     friend class Debugger;
 
     /// @param id The stack.
+    /// @param rest Lives as long as the guest rests, and with it all that follows.
     /// @param invocations Those in progress on it, the newest first.
-    /// @param table What names their positions; must outlive this, as what follows.
+    /// @param table What names their positions.
     /// @param store The guest's store.
     /// @param period As detail::StackReader's.
     SuspendedStack(api::StackId id,
+                   std::weak_ptr<void> rest,
                    std::vector<runtime::IDebuggedInvocation*> invocations,
                    detail::BreakpointTable const& table,
                    api::Store& store,
                    uint64_t const& period);
 
+    /// Its frames' reader. Precondition: the guest rests still.
     [[nodiscard]] detail::StackReader reader() const noexcept
     {
         return detail::StackReader { _invocations, *_table, *_store, *_period, _top };
     }
 
     api::StackId _id;
+    std::weak_ptr<void> _rest; ///< Expired once the guest went on: the pointers below may dangle then.
     std::vector<runtime::IDebuggedInvocation*> _invocations;
     detail::BreakpointTable const* _table;
     api::Store* _store;

@@ -43,10 +43,11 @@ enum class GuestWait : uint8_t
     Nothing,    ///< It runs.
     Turn,       ///< Its turn: it is ready.
     Resumption, ///< Another thread, to resume it.
-    Entry,      ///< Another call into its component instance, which has to end or to wait first.
+    Entry,      ///< To enter its component instance: until another call there ends or waits, or the instance
+                ///< holds no calls back (backpressure).
     Event,      ///< An event: of a call it made, or of a stream or a future.
     Call,       ///< The end of a call it made.
-    Notify,     ///< A notification at a shared memory's address, by `memory.atomic.wait`.
+    Notify,     ///< A notification at a shared memory's address, or its deadline, by `memory.atomic.wait`.
 };
 
 /// The last of them.
@@ -64,7 +65,7 @@ inline constexpr auto GuestWaitTable = std::to_array<GuestWaitRow>({
     { .wait = GuestWait::Nothing, .text = "" },
     { .wait = GuestWait::Turn, .text = "its turn" },
     { .wait = GuestWait::Resumption, .text = "another thread to resume it" },
-    { .wait = GuestWait::Entry, .text = "another call into its component" },
+    { .wait = GuestWait::Entry, .text = "its component to let it in" },
     { .wait = GuestWait::Event, .text = "an event" },
     { .wait = GuestWait::Call, .text = "the end of a call" },
     { .wait = GuestWait::Notify, .text = "a notification" },

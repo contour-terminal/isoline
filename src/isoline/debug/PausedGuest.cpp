@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -226,11 +227,13 @@ namespace detail
 } // namespace detail
 
 SuspendedStack::SuspendedStack(api::StackId id,
+                               std::weak_ptr<void> rest,
                                std::vector<runtime::IDebuggedInvocation*> invocations,
                                detail::BreakpointTable const& table,
                                api::Store& store,
                                uint64_t const& period):
     _id { id },
+    _rest { std::move(rest) },
     _invocations { std::move(invocations) },
     _table { &table },
     _store { &store },
@@ -245,7 +248,33 @@ SuspendedStack::SuspendedStack(api::StackId id,
 
 api::Module const* SuspendedStack::moduleOf(FrameInfo const& frame) const noexcept
 {
-    return frame.kind == FrameKind::Host ? nullptr : _table->moduleOf(frame.instance);
+    return frame.kind == FrameKind::Host || _rest.expired() ? nullptr : _table->moduleOf(frame.instance);
+}
+
+api::Store* SuspendedStack::store() const noexcept
+{
+    return _rest.expired() ? nullptr : _store;
+}
+
+std::expected<OffsetRange, DebugError> SuspendedStack::bodyOf(uint32_t frame) const
+{
+    if (_rest.expired())
+        return std::unexpected { DebugError::Expired };
+    return reader().bodyOf(frame);
+}
+
+std::expected<std::vector<DebugValue>, DebugError> SuspendedStack::locals(uint32_t frame) const
+{
+    if (_rest.expired())
+        return std::unexpected { DebugError::Expired };
+    return reader().locals(frame);
+}
+
+std::expected<std::vector<DebugValue>, DebugError> SuspendedStack::operands(uint32_t frame) const
+{
+    if (_rest.expired())
+        return std::unexpected { DebugError::Expired };
+    return reader().operands(frame);
 }
 
 std::span<FrameInfo const> PausedGuest::frames() const noexcept

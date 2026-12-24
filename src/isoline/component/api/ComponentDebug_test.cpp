@@ -244,6 +244,9 @@ namespace
     /// to read 4 bytes of the guest's stream to address 128, and waits in the same way.
     /// - `hears` writes 7 to address 64, calls callee, yields, and returns what is at address 64.
     /// - `waits` is `asks`, exported.
+    /// - `asks-sync` calls `later` and waits in the call, `reads-sync` reads the stream and waits in the
+    /// read,
+    ///   and `waits-back` waits for `later` between two calls of its callback.
     /// - `streams` makes the stream and calls callee. Then it reads 4 bytes to address 192, cancels that,
     ///   which traps where the end copies already or is in a set, reads again, writes the byte 42 and three
     ///   zeros, and returns what it read, plus 1000 times what is at address 128.
@@ -286,6 +289,9 @@ namespace
       (core func $future-read (canon future.read $f async (memory $mem)))
       (core func $future-write (canon future.write $f async (memory $mem)))
       (core func $later (canon lower (func $later-host) async (memory $mem)))
+      (core func $later-sync (canon lower (func $later-host) (memory $mem)))
+      (core func $read-sync (canon stream.read $s (memory $mem)))
+      (core func $return (canon task.return (result u32)))
       (core func $yield (canon thread.yield))
       (core func $set-new (canon waitable-set.new))
       (core func $join (canon waitable.join))
@@ -312,6 +318,9 @@ namespace
         (import "" "make" (func $make (result i32)))
         (import "" "keep" (func $keep (param i32) (result i32)))
         (import "" "drop" (func $drop (param i32)))
+        (import "" "later-sync" (func $later-sync (result i32)))
+        (import "" "read-sync" (func $read-sync (param i32 i32 i32) (result i32)))
+        (import "" "return" (func $return (param i32)))
         (global $resource (mut i32) (i32.const 0))
         (global $readable (mut i32) (i32.const 0))
         (global $writable (mut i32) (i32.const 0))
@@ -321,6 +330,16 @@ namespace
           (call $join (local.get $waitable) (local.get $set))
           (call $wait (local.get $set) (i32.const 80)))
         (func $asks (export "waits") (result i32) (call $waits-for (i32.shr_u (call $later (i32.const 64)) (i32.const 4))))
+        (func $asks-sync (export "asks-sync") (result i32) (call $later-sync))
+        (func $reads-sync (export "reads-sync") (result i32)
+          (call $keep-ends (call $stream-new))
+          (call $read-sync (global.get $readable) (i32.const 128) (i32.const 4)))
+        (func $waits-back (export "waits-back") (result i32) (local $set i32)
+          (local.set $set (call $set-new))
+          (call $join (i32.shr_u (call $later (i32.const 64)) (i32.const 4)) (local.get $set))
+          (i32.or (i32.shl (local.get $set) (i32.const 4)) (i32.const 2)))
+        (func $back (export "back") (param i32 i32 i32) (result i32)
+          (call $return (i32.const 0)) (i32.const 0))
         (func $reads (result i32)
           (drop (call $read (global.get $readable) (i32.const 128) (i32.const 4)))
           (call $waits-for (global.get $readable)))
@@ -388,7 +407,14 @@ namespace
         (export "future-write" (func $future-write))
         (export "make" (func $make))
         (export "keep" (func $keep))
-        (export "drop" (func $drop))))))
+        (export "drop" (func $drop))
+        (export "later-sync" (func $later-sync))
+        (export "read-sync" (func $read-sync))
+        (export "return" (func $return))))))
+      (func (export "asks-sync") async (result u32) (canon lift (core func $i "asks-sync")))
+      (func (export "reads-sync") async (result u32) (canon lift (core func $i "reads-sync")))
+      (func (export "waits-back") async (result u32)
+        (canon lift (core func $i "waits-back") async (callback (core func $i "back"))))
       (func (export "waits") async (result u32) (canon lift (core func $i "waits")))
       (func (export "hears") async (result u32) (canon lift (core func $i "hears")))
       (func (export "streams") async (result u32) (canon lift (core func $i "streams")))
@@ -491,6 +517,7 @@ namespace
     ///   21 and 2.5, and yields.
     /// - `tails` has 4 there and calls `tail`, whose place the yield takes by a tail call.
     /// - `gone` has a yield take its own place.
+    /// - `indirect` and `by-ref` have 6 and 7 there and yield by call_indirect and call_ref.
     /// - `atomic` has 5 there and waits in memory.atomic.wait32, until `beside` notifies it.
     constexpr auto WaitingGuest = std::string_view { R"((component
       (core type $start (func (param i32)))
@@ -505,6 +532,9 @@ namespace
         (import "" "new" (func $new (param i32 i32) (result i32)))
         (import "" "resume-later" (func $resume-later (param i32)))
         (import "" "yield" (func $yield (result i32)))
+        (type $get (func (result i32)))
+        (table $own 1 funcref)
+        (elem (table $own) (i32.const 0) func $yield)
         (memory 1 1 shared)
         (elem (i32.const 0) func $beside)
         (func $beside (param i32) (drop (memory.atomic.notify (i32.const 0) (i32.const 1))))
@@ -518,6 +548,10 @@ namespace
         (func $tails (export "tails") (result i32)
           (call $begin) (i32.add (i32.const 4) (call $tail (i32.const 12))))
         (func $gone (export "gone") (result i32) (call $begin) (return_call $yield))
+        (func $indirect (export "indirect") (result i32)
+          (call $begin) (i32.add (i32.const 6) (call_indirect $own (type $get) (i32.const 0))))
+        (func $by-ref (export "by-ref") (result i32)
+          (call $begin) (i32.add (i32.const 7) (call_ref $get (ref.func $yield))))
         (func $atomic (export "atomic") (result i32)
           (call $begin)
           (i32.add (i32.const 5) (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1)))))
@@ -529,6 +563,8 @@ namespace
       (func (export "nests") async (result u32) (canon lift (core func $i "nests")))
       (func (export "tails") async (result u32) (canon lift (core func $i "tails")))
       (func (export "gone") async (result u32) (canon lift (core func $i "gone")))
+      (func (export "indirect") async (result u32) (canon lift (core func $i "indirect")))
+      (func (export "by-ref") async (result u32) (canon lift (core func $i "by-ref")))
       (func (export "atomic") async (result u32) (canon lift (core func $i "atomic")))
     ))" };
 
@@ -1279,6 +1315,12 @@ TEST_CASE("ComponentDebug.aThreadIsListedWithItsFunctionAndWhatItWaitsFor", "[de
         Row { .text = Guest, .name = "called-back", .threads = { "called-back: its turn, no stack" } },
         // Not `yields`, as the instance within has it.
         Row { .text = NestingGuest, .name = "above-yields", .threads = { "above-yields: its turn" } },
+        Row { .text = WaitingGuest,
+              .name = "atomic",
+              .threads = { "atomic: a notification", "atomic: its turn" } },
+        Row { .text = PendingGuest, .name = "asks-sync", .threads = { "asks-sync: the end of a call" } },
+        Row { .text = PendingGuest, .name = "reads-sync", .threads = { "reads-sync: an event" } },
+        Row { .text = PendingGuest, .name = "waits-back", .threads = { "waits-back: an event, no stack" } },
         Row { .text = PendingGuest, .name = "waits", .threads = { "waits: an event" } });
     auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
     auto program = Program { dispatch, {}, row.text };
@@ -1298,6 +1340,107 @@ TEST_CASE("ComponentDebug.aThreadIsListedWithItsFunctionAndWhatItWaitsFor", "[de
     // Each of its own.
     for (auto const& thread: threads)
         CHECK((!thread.stack || std::ranges::count(threads, thread.stack, &GuestThread::stack) == 1));
+}
+
+TEST_CASE("ComponentDebug.aThreadThatMayNotEnterItsComponentSaysSo", "[debug]")
+{
+    // `sleeps` keeps the instance for itself: from a call that has not begun, and from a callback's next one.
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto const first = GENERATE("sleeps", "called-back");
+    auto const second = std::string_view { first } == "sleeps" ? "yields" : "sleeps";
+    auto program = Program { dispatch };
+    auto const pending = program.call(first);
+    REQUIRE(pending.has_value());
+    auto const other = program.call(second);
+    REQUIRE(other.has_value());
+    auto const threads = program.store->threads();
+    REQUIRE(threads.size() == 2);
+    auto const kept =
+        std::ranges::find_if(threads, [](GuestThread const& thread) { return thread.function != "sleeps"; });
+    REQUIRE(kept != threads.end());
+    CHECK(kept->state == GuestThreadState::Waiting);
+    CHECK(kept->waitsFor == GuestWait::Entry);
+    CHECK_FALSE(kept->stack.has_value());
+    CHECK(program.guest.debugger.suspended().size() == 1);
+}
+
+TEST_CASE("ComponentDebug.aSuspendedStackEndsAsTheGuestGoesOn", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, {}, WaitingGuest };
+    auto kept = std::vector<debug::SuspendedStack> {};
+    auto const checkGood = [&] {
+        REQUIRE(kept.size() == 1);
+        CHECK(kept[0].store() != nullptr);
+        CHECK(kept[0].locals(1).has_value());
+    };
+    /// Nothing is read through it any more, and what it knew itself stays.
+    auto const checkEnded = [&] {
+        using debug::DebugError;
+        REQUIRE(kept.size() == 1);
+        REQUIRE(kept[0].frames().size() == 3);
+        CHECK(kept[0].locals(1).error_or(DebugError::NotOffered) == DebugError::Expired);
+        CHECK(kept[0].operands(1).error_or(DebugError::NotOffered) == DebugError::Expired);
+        CHECK(kept[0].bodyOf(1).error_or(DebugError::NotOffered) == DebugError::Expired);
+        // Before a frame is looked for.
+        CHECK(kept[0].locals(9).error_or(DebugError::NotOffered) == DebugError::Expired);
+        CHECK(kept[0].store() == nullptr);
+        CHECK(kept[0].moduleOf(kept[0].frames()[1]) == nullptr);
+    };
+
+    SECTION("one of a stop, which the handler's own calls leave good")
+    {
+        program.guest.breakAt(program.component, "beside");
+        program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+            kept = paused.suspended();
+            auto const& module = *paused.moduleOf(paused.frames().front());
+            auto const index = DebuggedComponent::functionNamed(module, "begin");
+            auto const function = paused.function(paused.frames().front().instance, index);
+            REQUIRE(function.has_value());
+            CHECK(paused.call(*function, {}, {}, { .steps = 100 }).has_value());
+            checkGood();
+            return std::nullopt;
+        };
+        auto const pending = program.call("nests");
+        REQUIRE(pending.has_value());
+        REQUIRE(program.store->tick().has_value());
+        REQUIRE_FALSE(kept.empty());
+        checkEnded();
+    }
+    SECTION("one between two turns")
+    {
+        auto const pending = program.call("nests");
+        REQUIRE(pending.has_value());
+        kept = program.guest.debugger.suspended();
+        checkGood();
+        // The other thread's, and the debugger hears of nothing else in it.
+        REQUIRE(program.store->tick().has_value());
+        CHECK(pending->state() == PendingState::Running);
+        checkEnded();
+    }
+    // Nor once all that it was read from is gone.
+    program.instance.reset();
+    program.store.reset();
+    checkEnded();
+}
+
+TEST_CASE("ComponentDebug.aStackOfAnEarlierWaitIsNotTakenForOneOfALater", "[debug]")
+{
+    // The thread waits at the same instruction at each turn, with other values, and no invocation begins.
+    auto program = Program { isoline::api::availableDispatches().front(), {}, HandingGuest };
+    auto const pending = program.call("hands");
+    REQUIRE(pending.has_value());
+    REQUIRE(program.store->tick().has_value());
+    auto const earlier = program.guest.debugger.suspended();
+    REQUIRE(earlier.size() == 2);
+    REQUIRE(program.store->tick().has_value());
+    REQUIRE(program.store->tick().has_value());
+    auto const later = program.guest.debugger.suspended();
+    REQUIRE(later.size() == 2);
+    CHECK(std::ranges::equal(earlier[0].frames(), later[0].frames()));
+    CHECK(earlier[0].locals(1).error_or(debug::DebugError::NotOffered) == debug::DebugError::Expired);
+    auto const scope = isoline::api::RootScope { *later[0].store() };
+    CHECK(later[0].locals(1).has_value());
 }
 
 TEST_CASE("ComponentDebug.aThreadThatWaitsForAnotherIsListedAsWaiting", "[debug]")
@@ -1385,6 +1528,14 @@ TEST_CASE("ComponentDebug.theStackOfAWaitingThreadIsRead", "[debug]")
               .frames = { { .function = "host" },
                           { .function = "tails", .instruction = 3, .operands = { I32 { 4 } } } },
               .result = 4 },
+        Row { .name = "indirect",
+              .frames = { { .function = "host" },
+                          { .function = "indirect", .instruction = 3, .operands = { I32 { 6 } } } },
+              .result = 6 },
+        Row { .name = "by-ref",
+              .frames = { { .function = "host" },
+                          { .function = "by-ref", .instruction = 3, .operands = { I32 { 7 } } } },
+              .result = 7 },
         Row { .name = "gone", .frames = { { .function = "host" } }, .result = 0 },
         // It waits in no host function, and stands at the wait itself, which took its three operands.
         Row { .name = "atomic",
@@ -1498,7 +1649,7 @@ TEST_CASE("ComponentDebug.objectsAndExceptionsOfAWaitingThreadAreRead", "[debug]
         {
             auto const stacks = program.guest.debugger.suspended();
             REQUIRE(stacks.size() == 1);
-            auto const scope = isoline::api::RootScope { stacks[0].store() };
+            auto const scope = isoline::api::RootScope { *stacks[0].store() };
             earlier = std::get<debug::BorrowedException>(stacks[0].locals(Keeps).value().at(1));
         }
         auto const failure = program.drive();
@@ -1515,7 +1666,7 @@ TEST_CASE("ComponentDebug.objectsAndExceptionsOfAWaitingThreadAreRead", "[debug]
         REQUIRE(pending.has_value());
         auto const stacks = program.guest.debugger.suspended();
         REQUIRE(stacks.size() == 1);
-        auto& core = stacks[0].store();
+        auto& core = *stacks[0].store();
         auto const boxIn = [&] {
             auto const scope = isoline::api::RootScope { core };
             auto const box = std::get<isoline::api::Ref>(
@@ -1561,7 +1712,7 @@ TEST_CASE("ComponentDebug.stoppingAtEveryInstructionOfTwoThreadsChangesNothing",
         for (auto const& stack: stacks)
         {
             ++reads;
-            auto const scope = isoline::api::RootScope { stack.store() };
+            auto const scope = isoline::api::RootScope { *stack.store() };
             auto const count = static_cast<uint32_t>(stack.frames().size());
             for (auto const index: std::views::iota(uint32_t { 1 }, count))
             {

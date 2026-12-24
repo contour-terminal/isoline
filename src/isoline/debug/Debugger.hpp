@@ -226,8 +226,8 @@ class Debugger
     /// PausedGuest::suspended() is (checked): no guest code runs then. An object read is a handle in the
     /// innermost api::RootScope of SuspendedStack::store(), which the client opens; an exception cannot be
     /// looked into until the next stop. Running out of memory terminates.
-    /// @return Them, in the order their code began, valid until the store's next turn; none for a core
-    ///         module's store, and without one.
+    /// @return Them, in the order their code began, good until guest code goes on; none for a core module's
+    ///         store, and without one.
     [[nodiscard]] std::vector<SuspendedStack> suspended() const noexcept;
 
   private:
@@ -248,6 +248,10 @@ class Debugger
     /// @param store The store.
     /// @param module The module.
     void prepare(api::Store& store, api::Module const& module);
+
+    /// Tells it that its store resumes a suspended stack, on which guest code goes on without another word of
+    /// the engine (SuspendedStack).
+    void guestGoesOn() noexcept;
 
     /// Detaches it from its store, whose instances are gone.
     void detach() noexcept;
