@@ -661,6 +661,14 @@ class ISymbolSource
     /// @return The position; nothing for code without source.
     [[nodiscard]] virtual std::optional<SourcePosition> positionOf(debug::CodeLocation const& where) = 0;
 
+    /// The source of many code locations, such as those of a listing. A source that has to walk its lines for
+    /// each answer overrides this to walk them once.
+    /// @param where The locations, in any order.
+    /// @return For each what positionOf() gives, but where reading for all together takes too long, nothing
+    /// for some.
+    [[nodiscard]] virtual std::vector<std::optional<SourcePosition>> positionsOf(
+        std::span<debug::CodeLocation const> where);
+
     /// The call stack as the source has it, in which a client hides the frames that are only about to begin
     /// (LogicalFrame::entry). A physical frame may stand for several, one for each call inlined
     /// where it stands; a source for an interpreted language makes them of the interpreter's data.

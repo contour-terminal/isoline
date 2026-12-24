@@ -99,6 +99,8 @@ class DwarfSymbols final: public ISymbolSource
     [[nodiscard]] std::expected<std::vector<SourcePosition>, SymbolError> linesWithCode(
         std::string_view path, uint32_t firstLine, uint32_t lastLine) override;
     [[nodiscard]] std::optional<SourcePosition> positionOf(debug::CodeLocation const& where) override;
+    [[nodiscard]] std::vector<std::optional<SourcePosition>> positionsOf(
+        std::span<debug::CodeLocation const> where) override;
     [[nodiscard]] std::vector<LogicalFrame> stack(IStack& physical) override;
     [[nodiscard]] std::optional<debug::OffsetRange> prologueAt(debug::CodeLocation const& where) override;
     [[nodiscard]] StepPlan stepPlan(LogicalFrame const& frame,

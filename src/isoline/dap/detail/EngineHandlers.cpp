@@ -235,7 +235,9 @@ ModuleView EngineHandlers::opened(ModuleEntry const& module, symbols::SymbolOpti
                  .map = *std::move(map),
                  .symbols = *std::move(symbols) };
     auto why = shownName(symbols::describe(symbols.error()), _limits.nameBytes);
-    // What a component's glue lacks is no news.
+    // A component's glue has no source by its making, and nobody misses it.
+    if (module.role == ModuleRole::Glue)
+        why = "component glue";
     if (module.role != ModuleRole::Glue)
         tell(module.name, std::format("{}, so its code is shown without its source", why));
     return {
@@ -453,6 +455,17 @@ json::Array EngineHandlers::rowsOf(std::size_t module, std::vector<ListedInstruc
 {
     auto rows = json::Array {};
     rows.reserve(listed.size());
+    // The lines are asked for all at once: a source may have to walk all it has for an answer.
+    auto locations = std::vector<debug::CodeLocation> {};
+    for (auto const& each: listed)
+        if (each.location.has_value())
+            locations.push_back(*each.location);
+    auto* const symbols = symbolsOf(module);
+    auto positions = symbols != nullptr ? symbols->positionsOf(locations)
+                                        : std::vector<std::optional<symbols::SourcePosition>> {};
+    // A source may be anybody's, and answer for fewer.
+    positions.resize(locations.size());
+    auto next = positions.begin();
     // A function and a line are told where they begin, and at the first row.
     auto function = std::optional<uint32_t> {};
     auto last = symbols::SourcePosition {};
@@ -472,8 +485,7 @@ json::Array EngineHandlers::rowsOf(std::size_t module, std::vector<ListedInstruc
             function = each.location->function;
             row.set("symbol", nameOf(module, *function));
         }
-        auto* const symbols = symbolsOf(module);
-        auto const position = symbols != nullptr ? symbols->positionOf(*each.location) : std::nullopt;
+        auto const position = *next++;
         if (position.has_value() && (position->path != last.path || position->line != last.line))
         {
             last = *position;

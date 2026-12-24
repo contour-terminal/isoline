@@ -767,6 +767,15 @@ TEST_CASE("DwarfSymbols.givesThePositionOfALocation")
     CHECK_FALSE(symbols->positionOf({ .function = 3, .offset = 0 }).has_value());
     CHECK(symbols->keptBytes() < 100'000);
 
+    // All at once, from the last to the first, it is the same.
+    auto all = std::vector<isoline::debug::CodeLocation> { { .function = 3, .offset = 0 } };
+    for (auto const function: { 2U, 1U, 0U })
+        for (auto const byte: std::views::iota(0U, 23U))
+            all.push_back(
+                { .function = function, .offset = made.map().bodyOf(function).value().begin + 22 - byte });
+    CHECK(symbols->positionsOf(all) == symbols->ISymbolSource::positionsOf(all));
+    CHECK(symbols->positionsOf({}).empty());
+
     // Without the memory or the reading for it there is no answer. The files alone fit here.
     auto const filesAlone = [&made] {
         auto const source = made.open();
@@ -783,6 +792,28 @@ TEST_CASE("DwarfSymbols.givesThePositionOfALocation")
     CHECK_FALSE(made.open({ .readBudget = 1 })
                     ->positionOf({ .function = 0, .offset = made.map().bodyOf(0).value().begin + 1 })
                     .has_value());
+}
+
+TEST_CASE("DwarfSymbols.takesTheRowsOfAFunctionFromItsOwnUnitAlsoAmongOthers")
+{
+    auto made = MadeUp { { nops(20), nops(20) } };
+    // The first unit has rows of both functions and names the second alone, which is asked for too.
+    auto both = LineProgram {};
+    both.row(made.at(0, 1), 1, 100, Statement).end(made.at(0, 22));
+    both.row(made.at(1, 1), 1, 200, Statement).end(made.at(1, 22));
+    auto own = LineProgram {};
+    own.row(made.at(0, 1), 1, 1, Statement).end(made.at(0, 22));
+    made.unitOfCode({ "other.c" }, both, made.at(1, 0), made.at(1, 22));
+    made.unitOfCode({ "own.c" }, own, made.at(0, 0), made.at(0, 22));
+    auto const symbols = made.open();
+    auto const where = std::vector<isoline::debug::CodeLocation> {
+        { .function = 0, .offset = made.map().bodyOf(0).value().begin + 2 },
+        { .function = 1, .offset = made.map().bodyOf(1).value().begin + 2 },
+    };
+    auto const positions = symbols->positionsOf(where);
+    CHECK(positions[0] == SourcePosition { .path = "/work/own.c", .line = 1 });
+    CHECK(positions[1] == SourcePosition { .path = "/work/other.c", .line = 200 });
+    CHECK(positions == symbols->ISymbolSource::positionsOf(where));
 }
 
 TEST_CASE("DwarfSymbols.boundsTheWorkOfAQuestionOverHostileTables")

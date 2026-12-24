@@ -213,14 +213,20 @@ TEST_CASE("dap.Disassembly: beyond the code are rows without an instruction, who
     CHECK(listing.list(first - 2, 0, 4)[2].address == Base + first);
     CHECK(listing.list(last + 3, -3, 1).front().address == Base + last);
 
-    // Far out, whatever the client says, no address is below 0.
-    for (auto const far: { std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max() })
+    // Whatever the client says, no row has an address of another module, and each address leads back to one.
+    auto const second = detail::Disassembly { 2, map, 1'000 };
+    for (auto const skipped:
+         { std::numeric_limits<int64_t>::min(), -int64_t { first } - 2, std::numeric_limits<int64_t>::max() })
     {
-        auto const rows = listing.list(first, far, 2);
-        CHECK(rows[1].address == rows[0].address + 1);
-        CHECK(rows[0].address < uint64_t { 1 } << 53U);
-        CHECK(!rows[0].location.has_value());
+        auto const rows = second.list(first, skipped, 4);
+        for (auto const& row: rows)
+        {
+            CHECK(row.address >> 32U == 2);
+            CHECK(!row.location.has_value());
+            CHECK(second.list(static_cast<uint32_t>(row.address), 0, 1).front().address == row.address);
+        }
     }
+    CHECK(second.list(first, -int64_t { first } - 2, 4)[3].address == (2 * Base) + 1);
 }
 
 TEST_CASE("dap.Disassembly: an instruction whose text is too long says so", "[dap]")
@@ -398,6 +404,73 @@ TEST_CASE("dap.Session: a client that knows no invalidated event is sent none", 
     CHECK(!editor.hasEvent("invalidated"));
 }
 
+TEST_CASE("dap.Session: a memory that grew is read up to its new end", "[dap]")
+{
+    auto editor = Editor {};
+    stopAtEntry(editor, "grows.wat");
+    auto const arguments =
+        json::Object { { "memoryReference", Memory }, { "offset", 65'536 }, { "count", 2 } };
+    CHECK(outcome(editor, "readMemory", arguments)
+          == R"({"address":"0x10000000010000","unreadableBytes":2})");
+    // Over the constant and the growth.
+    for ([[maybe_unused]] auto const step: std::views::iota(0, 2))
+    {
+        CHECK(isSuccess(editor.ask("next", threadOne())));
+        static_cast<void>(editor.event("stopped"));
+    }
+    CHECK(outcome(editor, "readMemory", arguments) == R"({"address":"0x10000000010000","data":"AAA="})");
+}
+
+TEST_CASE("dap.Session: a shared memory is read and written", "[dap]")
+{
+    auto editor = Editor {};
+    stopAtEntry(editor, "waits.wat");
+    CHECK(outcome(editor,
+                  "writeMemory",
+                  { { "memoryReference", Memory }, { "offset", 8 }, { "data", "aGVsbG8=" } })
+          == "null");
+    CHECK(outcome(editor, "readMemory", { { "memoryReference", Memory }, { "offset", 7 }, { "count", 6 } })
+          == R"({"address":"0x10000000000007","data":"AGhlbGxv"})");
+}
+
+TEST_CASE("dap.Session: each instance has a memory of its own, and each module a listing", "[dap]")
+{
+    auto editor = Editor {};
+    stopAt(editor, "loops-o2-v5+loops-o0-v4.wasm", atFunctions({ "run" }));
+    constexpr auto Second = std::string_view { "0x10100000000000" };
+    auto const read = [&](std::string_view memory) {
+        return outcome(editor, "readMemory", { { "memoryReference", memory }, { "count", 2 } });
+    };
+    // The second is not known before its code was stopped in.
+    CHECK(read(Second).ends_with("is no address of the program's memory"));
+    CHECK(outcome(editor, "writeMemory", { { "memoryReference", Memory }, { "data", "aGU=" } }) == "null");
+    CHECK(isSuccess(editor.ask("continue", threadOne())));
+    static_cast<void>(editor.event("stopped"));
+    auto const here = addressIn(editor);
+    CHECK(here.starts_with("0x2"));
+    CHECK(read(Memory) == R"({"address":"0x10000000000000","data":"aGU="})");
+    CHECK(read(Second) == R"({"address":"0x10100000000000","data":"AAA="})");
+    auto const rows = listed(editor, listing(here, 0, 1));
+    REQUIRE(rows.size() == 1);
+    CHECK(rows.front().starts_with(std::format(R"({{"address":"{}",)", here)));
+    CHECK(rows.front().contains(R"("symbol":"run")"));
+}
+
+TEST_CASE("dap.Session: while the program runs its code is listed, but its memory is left alone", "[dap]")
+{
+    auto editor = Editor {};
+    stopAtEntry(editor, "works.wat");
+    auto const here = addressIn(editor);
+    CHECK(isSuccess(editor.ask("continue", threadOne())));
+    CHECK(listed(editor, listing(here, 0, 2)).size() == 2);
+    CHECK(outcome(editor, "modules", {}).contains(R"("totalModules":1)"));
+    CHECK(outcome(editor, "loadedSources", {}) == R"({"sources":[]})");
+    CHECK(outcome(editor, "readMemory", { { "memoryReference", Memory }, { "count", 1 } }) == "notStopped");
+    CHECK(outcome(editor, "writeMemory", { { "memoryReference", Memory }, { "data", "ag==" } })
+          == "notStopped");
+    CHECK(!editor.hasEvent("stopped"));
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Modules and files.
 
@@ -413,14 +486,14 @@ TEST_CASE("dap.Session: the modules, with what is known of their source", "[dap]
 
     auto component = Editor {};
     component.launch("command");
-    CHECK(
-        outcome(component, "modules", {})
-        == R"({"modules":[{"id":1,"name":"module 1","symbolStatus":"DWARF 4"},)"
-           R"({"id":2,"name":"module 2","symbolStatus":"the module has no debug information"},)"
-           R"({"id":3,"name":"module 3","symbolStatus":"the module has no debug information"}],"totalModules":3})");
-    CHECK(
-        outcome(component, "modules", { { "startModule", 1 }, { "moduleCount", 1 } })
-        == R"({"modules":[{"id":2,"name":"module 2","symbolStatus":"the module has no debug information"}],"totalModules":3})");
+    // Nothing is missing: the glue is made without a source.
+    CHECK(!component.hasEvent("output"));
+    CHECK(outcome(component, "modules", {})
+          == R"({"modules":[{"id":1,"name":"module 1","symbolStatus":"DWARF 4"},)"
+             R"({"id":2,"name":"module 2","symbolStatus":"component glue"},)"
+             R"({"id":3,"name":"module 3","symbolStatus":"component glue"}],"totalModules":3})");
+    CHECK(outcome(component, "modules", { { "startModule", 1 }, { "moduleCount", 1 } })
+          == R"({"modules":[{"id":2,"name":"module 2","symbolStatus":"component glue"}],"totalModules":3})");
     CHECK(outcome(component, "modules", { { "startModule", 9 } }) == R"({"modules":[],"totalModules":3})");
 }
 

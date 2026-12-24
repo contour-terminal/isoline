@@ -123,7 +123,8 @@ class DwarfSymbols::Reader
     [[nodiscard]] std::expected<std::vector<SourcePosition>, SymbolError> linesWithCode(std::string_view path,
                                                                                         uint32_t firstLine,
                                                                                         uint32_t lastLine);
-    [[nodiscard]] std::optional<SourcePosition> positionOf(debug::CodeLocation const& where);
+    [[nodiscard]] std::vector<std::optional<SourcePosition>> positionsOf(
+        std::span<debug::CodeLocation const> where);
     [[nodiscard]] std::vector<LogicalFrame> stack(IStack& physical);
     [[nodiscard]] std::optional<debug::OffsetRange> prologueAt(debug::CodeLocation const& where);
     [[nodiscard]] StepPlan stepPlan(LogicalFrame const& frame,
@@ -198,6 +199,47 @@ class DwarfSymbols::Reader
     /// Finds the file a client means.
     /// @return It; an error that says why not.
     [[nodiscard]] std::expected<FileInTables, SymbolError> fileOf(std::string_view path);
+
+    /// A function that positionsOf() is asked about.
+    struct AskedFunction
+    {
+        /// Whether its rows were found.
+        enum class Rows : uint8_t
+        {
+            Sought,
+            Found,
+        };
+
+        std::vector<std::size_t> places {}; ///< Which of the locations are in it.
+        std::vector<uint32_t> tables {};    ///< The line tables that may have its rows, the likeliest first.
+        Rows rows = Rows::Sought;
+
+        /// Whether its rows are looked for in a table.
+        /// @param round How many tables were tried before.
+        [[nodiscard]] bool isSoughtIn(uint32_t table, std::size_t round) const
+        {
+            return rows == Rows::Sought && round < tables.size() && tables[round] == table;
+        }
+    };
+    using AskedFunctions = std::map<uint32_t, AskedFunction>;
+
+    /// The functions that locations are in.
+    [[nodiscard]] AskedFunctions functionsOf(std::span<debug::CodeLocation const> where,
+                                             LineIndex const& tables);
+
+    /// The rows of locations, as one table has them.
+    /// @param table The table, which is walked once.
+    /// @param round How many tables were tried before.
+    /// @param functions The functions, of which those found are marked.
+    /// @param where The locations.
+    /// @param readBudget As for LineIndex::visit().
+    /// @return Each with its place among the locations.
+    [[nodiscard]] std::vector<std::pair<std::size_t, SourceRow>> rowsIn(
+        uint32_t table,
+        std::size_t round,
+        AskedFunctions& functions,
+        std::span<debug::CodeLocation const> where,
+        uint64_t& readBudget);
 
     /// Gives the rows of every function that the tables of a file describe, table by table, together with
     /// what the file is called there.
@@ -751,19 +793,92 @@ std::optional<uint32_t> DwarfSymbols::Reader::visitFunction(
     return std::nullopt;
 }
 
-std::optional<SourcePosition> DwarfSymbols::Reader::positionOf(debug::CodeLocation const& where)
+DwarfSymbols::Reader::AskedFunctions DwarfSymbols::Reader::functionsOf(
+    std::span<debug::CodeLocation const> where, LineIndex const& tables)
 {
-    auto row = std::optional<SourceRow> {};
-    auto const table = visitFunction(where.function, [&](FunctionLines const& lines) {
-        auto const behind = std::ranges::upper_bound(lines.rows, where.offset, {}, &SourceRow::offset);
-        if (where.offset < lines.body.end && behind != lines.rows.begin())
-            row = *std::ranges::prev(behind);
-    });
-    if (!table.has_value() || !row.has_value() || row->line == 0)
-        return std::nullopt;
-    return (*_lines)->pathOf(*table, row->file).transform([&row](std::string path) {
-        return SourcePosition { .path = std::move(path), .line = row->line, .column = row->column };
-    });
+    auto functions = AskedFunctions {};
+    for (auto const place: std::views::iota(std::size_t { 0 }, where.size()))
+        functions[where[place].function].places.push_back(place);
+    for (auto& [function, asked]: functions)
+    {
+        if (!_map.bodyOf(function).has_value())
+            continue;
+        // Units may share a table.
+        for (auto const* const unit: unitsOf(function))
+            if (auto const table = tables.tableOf(*unit);
+                table.has_value() && !std::ranges::contains(asked.tables, *table))
+                asked.tables.push_back(*table);
+    }
+    return functions;
+}
+
+std::vector<std::pair<std::size_t, SourceRow>> DwarfSymbols::Reader::rowsIn(
+    uint32_t table,
+    std::size_t round,
+    AskedFunctions& functions,
+    std::span<debug::CodeLocation const> where,
+    uint64_t& readBudget)
+{
+    auto rows = std::vector<std::pair<std::size_t, SourceRow>> {};
+    // A table that breaks off has told what comes before.
+    [[maybe_unused]] auto const read =
+        (*_lines)->visit(table, allowance(), readBudget, [&](FunctionLines const& lines) {
+            auto const found = functions.find(lines.function);
+            if (found == functions.end() || !found->second.isSoughtIn(table, round))
+                return;
+            found->second.rows = AskedFunction::Rows::Found;
+            for (auto const place: found->second.places)
+            {
+                auto const offset = where[place].offset;
+                auto const behind = std::ranges::upper_bound(lines.rows, offset, {}, &SourceRow::offset);
+                if (offset < lines.body.end && behind != lines.rows.begin())
+                    rows.emplace_back(place, *std::ranges::prev(behind));
+            }
+        });
+    return rows;
+}
+
+std::vector<std::optional<SourcePosition>> DwarfSymbols::Reader::positionsOf(
+    std::span<debug::CodeLocation const> where)
+{
+    auto positions = std::vector<std::optional<SourcePosition>>(where.size());
+    auto const index = lines();
+    if (!index.has_value())
+        return positions;
+    auto const& tables = index->get();
+    auto functions = functionsOf(where, tables);
+    auto rounds = std::size_t { 0 };
+    for (auto const& [function, asked]: functions)
+        rounds = std::max(rounds, asked.tables.size());
+
+    // A table is walked once for all functions that are looked for in it next, mostly in the first round.
+    auto readBudget = _options.readBudget;
+    for (auto const round: std::views::iota(std::size_t { 0 }, rounds))
+    {
+        auto sought = std::set<uint32_t> {};
+        for (auto const& [function, asked]: functions)
+            if (asked.rows == AskedFunction::Rows::Sought && round < asked.tables.size())
+                sought.insert(asked.tables[round]);
+        for (auto const table: sought)
+        {
+            auto const rows = rowsIn(table, round, functions, where, readBudget);
+            // The header is read once too: it takes as long as it has files.
+            auto const header = tables.headerOf(table);
+            auto paths = std::map<uint32_t, std::optional<std::string>> {};
+            for (auto const& [place, row]: rows)
+            {
+                if (row.line == 0 || !header.has_value())
+                    continue;
+                auto const [path, isNew] = paths.try_emplace(row.file);
+                if (isNew)
+                    path->second = tables.pathOf(*header, row.file);
+                positions[place] = path->second.transform([&row](std::string const& file) {
+                    return SourcePosition { .path = file, .line = row.line, .column = row.column };
+                });
+            }
+        }
+    }
+    return positions;
 }
 
 detail::Room DwarfSymbols::Reader::room()
@@ -921,7 +1036,13 @@ std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithC
 
 std::optional<SourcePosition> DwarfSymbols::positionOf(debug::CodeLocation const& where)
 {
-    return _reader->positionOf(where);
+    return _reader->positionsOf(std::span { &where, 1 }).front();
+}
+
+std::vector<std::optional<SourcePosition>> DwarfSymbols::positionsOf(
+    std::span<debug::CodeLocation const> where)
+{
+    return _reader->positionsOf(where);
 }
 
 std::vector<LogicalFrame> DwarfSymbols::stack(IStack& physical)
