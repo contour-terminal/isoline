@@ -256,7 +256,9 @@ Some rules a client keeps:
   (`IStoppedProgram::answersPauseRequest()`), or a step ends early.
 - A step that comes to no line for 10,000 turns is given up (`StepLimits::turns`), and `hasGivenUp()` says so. A step out
   helps from there.
-- One source, and one `StepDriver` for each thread of the guest, are used by one thread at a time.
+- One source, and one `StepDriver` for each thread of the guest, are used by one thread at a time. A `Value` uses its
+  source: where two threads of the guest are stopped at once, their values are not shown side by side, but one after the
+  other.
 
 ## What a value says
 
@@ -343,7 +345,8 @@ constexpr auto Segments = std::string_view { R"({ "version": 1, "rules": [
                                   "blockBytes": 4096, "blockLeast": 1 } } ] } ] })" };
 ```
 
-**`fields`**: some members, with other names or without the unimportant ones. `summary` is the text of the value.
+**`fields`**: some members, with other names or without the unimportant ones. `summary` is the text of the value; it may
+stand in the rule, too, for all variants without one.
 
 <!-- example: examples/website/formatter_rules.cpp#fields -->
 ```cpp

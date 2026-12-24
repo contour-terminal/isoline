@@ -1096,6 +1096,12 @@ TEST_CASE("Formatter.built-in rules for what the guest does not have", "[symbols
                "__impl_",
                layouts.structure("Impl", 8, { { "__data", data, 0 }, { "__index", index, 4 } }));
 
+    auto const wideIndex = layouts.made.base("unsigned short", Encoding::Unsigned, 2);
+    auto const manifold =
+        inside("std::variant<int, char>",
+               "__impl_",
+               layouts.structure("WideImpl", 8, { { "__data", data, 0 }, { "__index", wideIndex, 4 } }));
+
     auto const either = inside("Union", "__v", inside("Members", "__unex_", integer));
     auto const expected = inside(
         "std::expected<void, int>",
@@ -1124,6 +1130,11 @@ TEST_CASE("Formatter.built-in rules for what the guest does not have", "[symbols
     CHECK(layouts.at(variant, 0x100).text() == "7");
     layouts.put(0x100, { 7, 0xff });
     CHECK(layouts.at(variant, 0x100).text() == "valueless");
+    // More than 254 alternatives take an index of 16 bits.
+    layouts.put(0x100, { 7, 0xffff });
+    CHECK(layouts.at(manifold, 0x100).text() == "valueless");
+    layouts.put(0x100, { 7, 0 });
+    CHECK(layouts.at(manifold, 0x100).text() == "7");
 
     layouts.put(0x100, { 7, 1 });
     CHECK(layouts.at(expected, 0x100).text() == "void");
@@ -1148,6 +1159,33 @@ TEST_CASE("Formatter.built-in rules for what the guest does not have", "[symbols
     auto const target = layouts.at(weak, 0x100).children(0, 1).values.at(0);
     CHECK(target.text() == "1");
     CHECK_FALSE(target.write("2").has_value());
+}
+
+TEST_CASE("Formatter.sizesBeyondTheLastAddressOf64Bits", "[symbols]")
+{
+    auto layouts = Layouts {};
+    layouts.made = Description { { .addressSize = 8 } };
+    auto const letter = layouts.made.base("char", Encoding::SignedChar, 1);
+    auto const count = layouts.made.base("unsigned long long", Encoding::Unsigned, 8);
+    auto const letters = layouts.pointerTo(letter);
+    auto const view = layouts.structure("std::basic_string_view<char, std::char_traits<char>>",
+                                        16,
+                                        { { "__data_", letters, 0 }, { "__size_", count, 8 } });
+    auto const vector = layouts.structure("Letters", 16, { { "data", letters, 0 }, { "size", count, 8 } });
+    layouts.open(R"({ "type": "Letters", "variants": [ { "items": { "data": "data", "size": "size" } } ] })");
+    layouts.guest().put(0x1000, 0x6968, 8);
+    layouts.guest().put(0x100, 0x1000, 8);
+
+    layouts.guest().put(0x108, 2, 8);
+    CHECK(layouts.at(view, 0x100).text() == "\"hi\"");
+    CHECK(layouts.at(vector, 0x100).text() == "size 2");
+    // The last element's address has more than 64 bits, with npos as the size and with a little less.
+    for (auto const size: { ~uint64_t { 0 }, ~uint64_t { 0 } - 0xf00 })
+    {
+        layouts.guest().put(0x108, size, 8);
+        CHECK(layouts.at(view, 0x100).text() == "damaged, or not constructed");
+        CHECK(layouts.at(vector, 0x100).text() == "damaged, or not constructed");
+    }
 }
 
 TEST_CASE("Formatter.a rule for another layout shows the value as it is", "[symbols]")

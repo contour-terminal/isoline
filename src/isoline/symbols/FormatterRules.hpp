@@ -64,7 +64,8 @@ struct RuleError
 /// finished making: where it is not, the value says that it is damaged and has its plain members as children.
 /// So what may be true of another library belongs into `when`.
 ///
-/// **Summaries** are the text of the value: `{PATH}` is the text of a member, `{$N}` an argument, and
+/// **Summaries** (`summary`, of a variant or, for all of its variants without one, of the rule) are the text
+/// of the value: `{PATH}` is the text of a member, `{$N}` an argument, and
 /// `{size}` the number of children; `{{` and `}}` are braces.
 ///
 /// **Kinds**, one a variant:
