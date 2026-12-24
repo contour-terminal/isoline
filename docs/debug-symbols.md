@@ -12,8 +12,8 @@ With `isoline::symbols` a debugger shows a paused guest as the program its autho
 It reads the debug information (DWARF 4 or 5) that a compiler such as clang puts into the module; of a module that has
 none it shows [functions, locals and operands](#code-without-debug-information). The guest itself runs
 under the debugger of `isoline::debug`, which [embedding.md](embedding.md#debugging-a-guest) describes: engine, stops,
-threads. This page is about the source on top of it. It is a library for the authors of debuggers: Isoline has no
-debugger for users yet, and no Debug Adapter Protocol.
+threads. This page is about the source on top of it. It is a library for the authors of debuggers. To debug a program in
+your editor, you need none of it: see [debugging.md](debugging.md), which describes `isoline debug`.
 
 ## A guest to debug
 

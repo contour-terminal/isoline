@@ -61,6 +61,8 @@ DOCUMENTS = {
 ## GitHub (siteTarget()). Every document is a row of DOCUMENTS or of this (scripts/check-site-pages.py).
 OFF_SITE = {
     "docs/agent-protocol.md": "how agent sessions coordinate through GitHub: the project's process, not Isoline",
+    "docs/debugging.md": "its code is editor configuration (Lua, TOML, Elisp, launch.json), which no CTest checks as "
+                         "a site page's code must be; the debugging pages link it",
     "docs/building.md": "every build option and preset, for contributors; Get started builds as a reader does, and "
                         "links it",
     "docs/ci.md": "the CI lanes and how to dispatch them: for contributors",

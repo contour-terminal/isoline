@@ -392,11 +392,21 @@ namespace
         return {};
     }
 
+    /// What the documentation says of a key, beside its name.
+    struct KeyWords
+    {
+        std::string_view type;     ///< What its value is.
+        std::string_view fallback; ///< What holds without it.
+        std::string_view does;     ///< What it means.
+        std::string_view example;  ///< A value of it.
+    };
+
     /// One key of a launch that is no option of `run`.
     struct LaunchKeyRow
     {
         std::string_view key; ///< The key.
         KeyReader read;       ///< What reads it.
+        KeyWords words;       ///< What the documentation says of it.
     };
 
     /// The key the program is named by, which is `run`'s operand.
@@ -405,22 +415,169 @@ namespace
     /// The key relative paths are taken from.
     constexpr auto DirectoryKey = std::string_view { "cwd" };
 
-    /// The keys that are no options of `run`, but for ProgramKey. The session reads `noDebug` and
-    /// `stopOnEntry` itself.
+    /// The keys that are no options of `run`, but for ProgramKey. The session reads SessionKeyRows itself.
     constexpr auto LaunchKeyRows = std::to_array<LaunchKeyRow>({
-        { .key = DirectoryKey, .read = &readNothing },
-        { .key = "args", .read = &readArguments },
-        { .key = "invokeArgs", .read = &readStrings<&LaunchPlan::invokeArguments> },
-        { .key = "stdin", .read = &readPath<&LaunchPlan::input> },
-        { .key = "stdout", .read = &readPath<&LaunchPlan::output> },
-        { .key = "stderr", .read = &readPath<&LaunchPlan::error> },
-        { .key = "formatters", .read = &readPaths<&LaunchPlan::formatters> },
-        { .key = "symbolFiles", .read = &readPaths<&LaunchPlan::symbolFiles> },
-        { .key = "sourceMap", .read = &readSourceMap },
-        { .key = "dispatch", .read = &readDispatch },
-        { .key = "maxSteps", .read = &readNumber<&LaunchPlan::maxSteps> },
-        { .key = "maxCompileBytes", .read = &readNumber<&LaunchPlan::maxCompileBytes> },
+        { .key = DirectoryKey,
+          .read = &readNothing,
+          .words = { .type = "string",
+                     .fallback = "the server's directory",
+                     .does = "A directory of the host: the launch's relative paths are taken from it.",
+                     .example = R"("/home/me/shop")" } },
+        { .key = "args",
+          .read = &readArguments,
+          .words = { .type = "array of strings",
+                     .fallback = "none",
+                     .does = "A component's arguments.",
+                     .example = R"(["--verbose", "apples"])" } },
+        { .key = "invokeArgs",
+          .read = &readStrings<&LaunchPlan::invokeArguments>,
+          .words = { .type = "array of strings",
+                     .fallback = "none",
+                     .does = "The arguments of the export a core module is run by.",
+                     .example = R"(["2", "3"])" } },
+        { .key = "stdin",
+          .read = &readPath<&LaunchPlan::input>,
+          .words = { .type = "string",
+                     .fallback = "empty: the input is at its end",
+                     .does = "The file a component reads as its standard input.",
+                     .example = R"("input.txt")" } },
+        { .key = "stdout",
+          .read = &readPath<&LaunchPlan::output>,
+          .words = { .type = "string",
+                     .fallback = "the editor's console",
+                     .does = "The file the standard output is written to.",
+                     .example = R"("output.txt")" } },
+        { .key = "stderr",
+          .read = &readPath<&LaunchPlan::error>,
+          .words = { .type = "string",
+                     .fallback = "the editor's console",
+                     .does = "The file a component's standard error is written to.",
+                     .example = R"("errors.txt")" } },
+        { .key = "formatters",
+          .read = &readPaths<&LaunchPlan::formatters>,
+          .words = { .type = "array of strings",
+                     .fallback = "none",
+                     .does = "Files of rules that say how values of your types are shown.",
+                     .example = R"(["rules.json"])" } },
+        { .key = "symbolFiles",
+          .read = &readPaths<&LaunchPlan::symbolFiles>,
+          .words = { .type = "array of strings",
+                     .fallback = "none",
+                     .does = "Files with the debug information that a module names but does not hold.",
+                     .example = R"(["shop.debug.wasm"])" } },
+        { .key = "sourceMap",
+          .read = &readSourceMap,
+          .words = { .type = "object, or array of pairs",
+                     .fallback = "none",
+                     .does = "Where a directory that the debug information names is on your machine.",
+                     .example = R"({ "/build": "/home/me/shop" })" } },
+        { .key = "dispatch",
+          .read = &readDispatch,
+          .words = { .type = "string",
+                     .fallback = "the build's default",
+                     .does = "How the interpreter runs the code. It changes only the speed.",
+                     .example = R"("switch")" } },
+        { .key = "maxSteps",
+          .read = &readNumber<&LaunchPlan::maxSteps>,
+          .words = { .type = "number",
+                     .fallback = "no limit",
+                     .does = "The most steps the program may run before it is stopped.",
+                     .example = "1000000000" } },
+        { .key = "maxCompileBytes",
+          .read = &readNumber<&LaunchPlan::maxCompileBytes>,
+          .words = { .type = "number",
+                     .fallback = "`268435456`",
+                     .does = "The most memory that loading one module may take. Raise it for a very large "
+                             "program.",
+                     .example = "536870912" } },
     });
+
+    /// A key that is no LaunchKeyRow: the program, and those the session reads.
+    struct SessionKeyRow
+    {
+        std::string_view key; ///< The key.
+        KeyWords words;       ///< What the documentation says of it.
+    };
+
+    /// They, the program first.
+    constexpr auto SessionKeyRows = std::to_array<SessionKeyRow>({
+        { .key = ProgramKey,
+          .words = { .type = "string",
+                     .fallback = "required",
+                     .does = "The module (`.wasm`, `.wat`) or component to debug.",
+                     .example = R"("shop.wasm")" } },
+        { .key = "stopOnEntry",
+          .words = { .type = "true or false",
+                     .fallback = "`false`",
+                     .does =
+                         "Stops at the first instruction. To stop in `main`, set a breakpoint on it instead.",
+                     .example = "true" } },
+        { .key = "noDebug",
+          .words = { .type = "true or false",
+                     .fallback = "`false`",
+                     .does = "Runs the program without stopping it anywhere.",
+                     .example = "true" } },
+        { .key = "builtInFormatters",
+          .words = { .type = "true or false",
+                     .fallback = "`true`",
+                     .does = "Whether the built-in rules for the types of the C++ library are used.",
+                     .example = "false" } },
+    });
+
+    /// What an option of `run` that a launch takes is in the documentation, where its row does not say it.
+    struct OptionWordsRow
+    {
+        VerbOption option;        ///< The option.
+        std::string_view type;    ///< What the key's value is.
+        std::string_view does;    ///< What it means; empty: what the option's row says.
+        std::string_view example; ///< A value of it.
+    };
+
+    constexpr auto OptionWordsRows = std::to_array<OptionWordsRow>({
+        { .option = VerbOption::Features, .type = "string", .does = {}, .example = R"("wasm3")" },
+        { .option = VerbOption::Invoke, .type = "string", .does = {}, .example = R"("add")" },
+        { .option = VerbOption::Directory,
+          .type = "array of strings or objects",
+          .does = "Grants a component a directory, read and write. A string is HOST[::GUEST]; an object "
+                  "has `host` and `guest`, and can say any path.",
+          .example = R"(["data::/data", { "host": "out", "guest": "/out" }])" },
+        { .option = VerbOption::ReadOnlyDirectory,
+          .type = "array of strings or objects",
+          .does = "As `dir`, but the component may only read.",
+          .example = R"([{ "host": "assets", "guest": "/assets" }])" },
+        { .option = VerbOption::Environment,
+          .type = "object",
+          .does = "A component's environment variables. A value of `null` passes the server's own value.",
+          .example = R"({ "LANG": null, "MODE": "test" })" },
+        { .option = VerbOption::WorkingDirectory, .type = "string", .does = {}, .example = R"("/data")" },
+        { .option = VerbOption::WasiCallLog, .type = "string", .does = {}, .example = R"("calls.log")" },
+        { .option = VerbOption::AllowConnect,
+          .type = "array of strings",
+          .does = {},
+          .example = R"(["127.0.0.1:5432"])" },
+        { .option = VerbOption::AllowBind,
+          .type = "array of strings",
+          .does = {},
+          .example = R"(["127.0.0.1:8080"])" },
+        { .option = VerbOption::AllowListen,
+          .type = "array of strings",
+          .does = {},
+          .example = R"(["127.0.0.1:8080"])" },
+        { .option = VerbOption::AllowLookup,
+          .type = "array of strings",
+          .does = {},
+          .example = R"(["*.example.com"])" },
+        { .option = VerbOption::InheritNetwork, .type = "true or false", .does = {}, .example = "true" },
+        { .option = VerbOption::TlsTrust, .type = "string", .does = {}, .example = R"("system")" },
+    });
+
+    static_assert(std::ranges::all_of(RunOptions,
+                                      [](VerbOption option) {
+                                          return std::ranges::contains(OptionsNoLaunchTakes, option)
+                                                 != std::ranges::contains(
+                                                     OptionWordsRows, option, &OptionWordsRow::option);
+                                      }),
+                  "OptionWordsRows must hold a row for every option of `run` that a launch takes");
 
     /// The options that a core module has no use for, as it reaches nothing of the host.
     constexpr auto ComponentOptions = std::to_array<VerbOption>({ VerbOption::Directory,
@@ -465,6 +622,36 @@ std::string launchKeyOf(VerbOption option)
         isAfterDash = character == '-';
     }
     return key;
+}
+
+std::vector<LaunchKeyDescription> describeLaunchKeys()
+{
+    auto all = std::vector<LaunchKeyDescription> {};
+    auto const add = [&](std::string_view key, KeyWords const& words) {
+        all.push_back({ .key = std::string { key },
+                        .type = words.type,
+                        .fallback = std::string { words.fallback },
+                        .does = words.does,
+                        .example = words.example });
+    };
+    for (auto const& row: SessionKeyRows)
+        add(row.key, row.words);
+    for (auto const& row: LaunchKeyRows)
+        add(row.key, row.words);
+    for (auto const& row: OptionWordsRows)
+    {
+        auto const& option = rowOf(row.option);
+        // A flag is off unless the launch says true.
+        auto fallback = std::string { option.kind == OptionKind::Flag ? "`false`" : "none" };
+        if (!option.defaultValue.empty())
+            fallback = std::format("`{}`", option.defaultValue);
+        add(launchKeyOf(row.option),
+            { .type = row.type,
+              .fallback = fallback,
+              .does = row.does.empty() ? option.help : row.does,
+              .example = row.example });
+    }
+    return all;
 }
 
 std::vector<std::string> launchKeys()

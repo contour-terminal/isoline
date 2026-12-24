@@ -20,6 +20,7 @@ component-recorded-skips  docs/conformance.md             conformance-doc-curren
 component-divergences     docs/conformance.md             conformance-doc-current  -
 cli-verbs                 docs/cli.md                     generated-blocks-current {bin}/src/isoline/cli/isoline_cli_reference cli-verbs
 cli-options               docs/cli.md                     generated-blocks-current {bin}/src/isoline/cli/isoline_cli_reference cli-options
+launch-keys               docs/debugging.md               generated-blocks-current {bin}/src/isoline/cli/isoline_cli_reference launch-keys
 cli-exit-codes            docs/cli.md                     cache-doc-current        -
 envelope                  docs/cache.md                   cache-doc-current        -
 payload-sections          docs/cache.md                   cache-doc-current        -

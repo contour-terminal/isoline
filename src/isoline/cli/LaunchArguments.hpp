@@ -77,6 +77,19 @@ enum class ProgramKind : uint8_t
     Component, ///< A component.
 };
 
+/// What the documentation says of one key of a launch.
+struct LaunchKeyDescription
+{
+    std::string key;          ///< The key.
+    std::string_view type;    ///< What its value is.
+    std::string fallback;     ///< What holds without it.
+    std::string_view does;    ///< What it means.
+    std::string_view example; ///< A value of it, as launch.json writes it.
+};
+
+/// @return A description of every key of a launch that a person writes, those the session reads included.
+[[nodiscard]] std::vector<LaunchKeyDescription> describeLaunchKeys();
+
 /// @return Every key a launch may have but those the session reads itself.
 [[nodiscard]] std::vector<std::string> launchKeys();
 
