@@ -1,0 +1,12 @@
+{
+    // VS Code: as .vscode/launch.json, with the extension of editors/vscode installed.
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "isoline",
+            "request": "launch",
+            "name": "isoline",
+            "program": "${workspaceFolder}/program.wasm"
+        }
+    ]
+}
