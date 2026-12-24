@@ -37,6 +37,7 @@
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/testing/ClientChannel.hpp>
 #include <isoline/cli/testing/DebugClient.hpp>
+#include <isoline/cli/testing/ThreadedComponents.hpp>
 #include <isoline/cli/testing/ToolWorld.hpp>
 #include <isoline/dap/ByteStream.hpp>
 #include <isoline/dap/testing/MemoryStream.hpp>
@@ -1161,6 +1162,29 @@ TEST_CASE("Debug.aCxxReactorHasItsGlobalsConstructed")
     CHECK(client.asks("continue", json::Object { { "threadId", 1 } }));
     CHECK(client.exitCode() == 0);
     CHECK(client.outputOf("stdout") == "63\n");
+    static_cast<void>(client.ask("disconnect"));
+    CHECK(server.join() == ExitCode::Success);
+}
+
+TEST_CASE("Debug.aComponentWithThreadsStopsInItsSecondThread")
+{
+    auto world = ToolWorld {};
+    world.files.add("t.wat", isoline::cli::testing::threadedCommand(isoline::cli::testing::RecordingThread));
+    auto stream = MemoryStream {};
+    auto server = Server { world, stream };
+    auto client = clientOf(stream);
+    static_cast<void>(client.launch(json::Object { { "program", "t.wat" } }));
+    CHECK(client.asks(
+        "setFunctionBreakpoints",
+        json::Object {
+            { "breakpoints", json::Array { json::Value { json::Object { { "name", "record" } } } } } }));
+    static_cast<void>(client.ask("configurationDone"));
+    auto const stopped = client.event("stopped");
+    CHECK(stopped["reason"].asString() == "function breakpoint");
+    auto const stack = client.ask("stackTrace", json::Object { { "threadId", stopped["threadId"] } });
+    CHECK_THAT(json::write(stack), ContainsSubstring("record"));
+    CHECK(client.asks("continue", json::Object { { "threadId", stopped["threadId"] } }));
+    CHECK(client.exitCode() == 0);
     static_cast<void>(client.ask("disconnect"));
     CHECK(server.join() == ExitCode::Success);
 }
