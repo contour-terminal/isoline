@@ -562,9 +562,13 @@ class CommittedGuests(unittest.TestCase):
                         if shown.stop is not None:
                             self.assertIn(shown.stop, {stop for stop, _ in self.stopsOf(guest)})
 
+    # The variables of inlined.cpp whose place has another value at a stop, which the record does not tell.
+    OVERWRITTEN = {("pieces-changed", "left"), ("pieces-changed", "right")}
+
     def test_theOptimisedGuestSaysWhatHasNoPlace(self):
-        """In inlined.cpp a value is `not available` exactly where the record has no place for it, a member too."""
-        guest = next(guest for guest in self.guests if guest.sources == ["inlined.cpp"])
+        """In inlined.cpp a value is `not available` exactly where the record has no place for it, a member too,
+        or where that has another value by then."""
+        guest = next(guest for guest in self.guests if guest.name == "inlined-o2-v5")
         record = self.records[guest.name]
         scopes = self.scopesOf(record)
         first = {name: min(addresses) for name, addresses in self.stopsOf(guest)}
@@ -580,7 +584,8 @@ class CommittedGuests(unittest.TestCase):
                 with self.subTest(stop, variable=shown.name):
                     # One copy of the function is at the address, so there is one such variable.
                     self.assertEqual(len(places), 1)
-                    self.assertEqual(shown.value.text == "not available", places[0] is None)
+                    hasNone = places[0] is None or (stop, shown.name) in self.OVERWRITTEN
+                    self.assertEqual(shown.value.text == "not available", hasNone)
                     if places[0] is not None and "DW_OP_piece" in places[0]:
                         available = [name for name, value in shown.value.children if value.text != "not available"]
                         self.assertEqual(places[0].count("DW_OP_piece"), len(available))
