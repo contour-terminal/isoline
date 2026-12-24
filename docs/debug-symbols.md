@@ -9,7 +9,8 @@ With `isoline::symbols` a debugger shows a paused guest as the program its autho
   and the containers of the C++ library by their elements;
 - change a value, and let the guest go on with it.
 
-It reads the debug information (DWARF 4 or 5) that a compiler such as clang puts into the module. The guest itself runs
+It reads the debug information (DWARF 4 or 5) that a compiler such as clang puts into the module; of a module that has
+none it shows [functions, locals and operands](#code-without-debug-information). The guest itself runs
 under the debugger of `isoline::debug`, which [embedding.md](embedding.md#debugging-a-guest) describes: engine, stops,
 threads. This page is about the source on top of it. It is a library for the authors of debuggers: Isoline has no
 debugger for users yet, and no Debug Adapter Protocol.
@@ -277,7 +278,7 @@ end of the page that `children()` gives tells it:
 |---|---|
 | `Complete` | There are no more children. |
 | `PageFull` | There may be more: ask for the children behind these. |
-| `SizeReached`, `StepLimit`, `Cycle`, `OutsideMemory`, `Damaged` | The children end here for a reason that a person should see. `WalkEndTable` has a text for each, to show behind the last child. |
+| `SizeReached`, `StepLimit`, `Cycle`, `OutsideMemory`, `Damaged`, `NotReadable` | The children end here for a reason that a person should see. `WalkEndTable` has a text for each, to show behind the last child. |
 
 An answer that is not sure is not given: `not available` is better than a wrong value. What the compiler itself says
 wrongly nobody can know; see [the limits](#limits).
@@ -285,6 +286,36 @@ wrongly nobody can know; see [the limits](#limits).
 `Value::write()` takes a text as `text()` gives it: a number, `true`, `'x'`, an enumerator or `null`. It refuses what the
 type does not hold (`OutOfRange`) and what has no single place, such as a structure or the key of a map (`NotWritable`).
 Nothing is changed then.
+
+## Code without debug information
+
+`WasmSymbols` (`isoline/symbols/WasmSymbols.hpp`) is a source for a module that has no DWARF. It is made of the module's
+`debug::CodeMap` alone, `WasmSymbols { map }`, and shows the machine instead of a program's source:
+
+| | What it gives |
+|---|---|
+| Functions | By the names of the module's name section, and `function12` for one without a name there. A breakpoint on a function takes such a name. |
+| Files and lines | None: `placesOf()` answers `NoDebugInformation`. |
+| Steps | Of one instruction, or out of the function. |
+| Variables | `local0`, `operand0`, `global0` and so on, in the scopes `Locals`, `Operands` and `Globals`. |
+
+A whole number is shown with a sign, a vector as one number of 128 bits, `0x…`, and a NaN with its bits behind it. A
+reference is shown by its kind, `function` or `struct`, or as `null`; what it refers to is not opened. Locals and
+globals that are numbers or vectors can be changed.
+
+`PausedProgram` takes it like any other source, so a program may have modules with DWARF and without. A step in at a line
+of C then passes the functions of a module without lines, and ends where they call code that has some, or on the next
+line.
+
+**Beside `DwarfSymbols`** it shows what optimised code has lost. Ask each source for its own `stack()`, and take the
+frames of the same `LogicalFrame::physicalFrame`: a frame of one source means nothing to the other.
+
+The operands of an instruction that trapped cannot be read. Their page is empty then and ends with `NotReadable`.
+
+To show the instructions themselves, `text::InstructionPrinter` of `isoline::text` gives the text of each, and
+`CodeMap::instructionAt()` the instruction at an offset. Give the printer `WriterOptions::maxTextBytes`, the most text of
+one instruction, such as 4096: a `br_table` has as many labels as its module likes, and the default allows 1 GiB. Beyond
+it the answer is `TextTooLarge`.
 
 ## Rules for your own types
 
@@ -492,7 +523,7 @@ At most 1 MiB was used on the way. A program that is not debugged pays nothing: 
 
 | CMake target | Headers | What it is |
 |---|---|---|
-| `isoline::symbols` | `isoline/symbols/` | this page. `ISymbolSource` is the interface a client uses, and `DwarfSymbols` implements it. |
+| `isoline::symbols` | `isoline/symbols/` | this page. `ISymbolSource` is the interface a client uses, and `DwarfSymbols` implements it; `WasmSymbols` does for code without debug information. |
 | `isoline::dwarf` | `isoline/dwarf/` | a reader of DWARF without any knowledge of a debugger: units, entries, line tables, ranges, location expressions. It links nothing of Isoline. To read on several threads, open one `DebugInfo` for each. |
 | `isoline::json` | `isoline/json/` | JSON values, in which the rules are read. |
 
