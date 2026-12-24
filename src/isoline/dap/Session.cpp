@@ -86,7 +86,8 @@ namespace
 class Session::Parts final:
     public debug::IDebugHandler,
     public detail::IGuestSignals,
-    public detail::IGuestAccess
+    public detail::IGuestAccess,
+    public detail::IProgramOpener
 {
   public:
     Parts(IByteStream& client, ILauncher& launcher, IWaitClock& clock, SessionOptions const& options):
@@ -96,8 +97,7 @@ class Session::Parts final:
         _limits { options.limits },
         _events { _limits, clock },
         _gate { _events, *this },
-        _handlers { *this, _limits },
-        _logic { _handlers, _limits },
+        _logic { *this, _limits },
         _writer { client }
     {
     }
@@ -146,30 +146,42 @@ class Session::Parts final:
         // thread makes of them, which is before the session's end.
         auto debugger = std::optional<debug::Debugger> {};
         auto loaded = Loaded {};
-        if (auto const order = _gate.awaitLaunch(); order.has_value())
+        try
         {
-            _filter.emplace(order->entry, order->debugging);
-            debugger.emplace(*this,
-                             debug::DebuggerOptions { .entry = order->entry == Stops::Yes
-                                                                   ? debug::StopAtEntry::Yes
-                                                                   : debug::StopAtEntry::No,
-                                                      .traps = debug::StopOnTrap::Yes,
-                                                      .throws = debug::StopOnThrow::Yes });
-            _debugger = &*debugger;
-            auto result = load(*order, *debugger);
-            if (result.has_value())
+            if (auto const order = _gate.awaitLaunch(); order.has_value())
             {
-                loaded = *std::move(result);
-                _debuggee = loaded.debuggee.get();
-                auto const program = order->arguments["program"].asString();
-                _events.programLoaded(detail::LoadedProgram { .name = std::string { program.value_or("") },
-                                                              .usedKeys = std::move(loaded.usedKeys),
-                                                              .sourceMap = std::move(loaded.sourceMap) });
+                debugger.emplace(*this,
+                                 debug::DebuggerOptions { .entry = order->entry == Stops::Yes
+                                                                       ? debug::StopAtEntry::Yes
+                                                                       : debug::StopAtEntry::No,
+                                                          .traps = debug::StopOnTrap::Yes,
+                                                          .throws = debug::StopOnThrow::Yes });
+                _debugger = &*debugger;
+                auto result = load(*order, *debugger);
+                if (result.has_value())
+                {
+                    loaded = *std::move(result);
+                    _debuggee = loaded.debuggee.get();
+                    auto const program = order->arguments["program"].asString();
+                    _events.programLoaded(
+                        detail::LoadedProgram { .name = std::string { program.value_or("") },
+                                                .usedKeys = std::move(loaded.usedKeys),
+                                                .sourceMap = std::move(loaded.sourceMap) });
+                }
+                else
+                    _events.programLoaded(std::unexpected { std::move(result).error().message });
+                if (_gate.awaitStart() == Turn::GoOn)
+                    _gate.guestEnded(runGuest(*loaded.debuggee));
             }
-            else
-                _events.programLoaded(std::unexpected { std::move(result).error().message });
-            if (_gate.awaitStart() == Turn::GoOn)
-                _gate.guestEnded(runGuest(*loaded.debuggee));
+        }
+        catch (...)
+        {
+            // The session is told, ends, and is waited for: until then it may use the debugger and the
+            // program.
+            _events.streamEnded(StreamError::Failed);
+            _gate.endGuest();
+            static_cast<void>(_ending.wait());
+            throw;
         }
         return _ending.wait();
     }
@@ -213,8 +225,18 @@ class Session::Parts final:
 
     // detail::IGuestAccess.
 
-    [[nodiscard]] IDebuggee* debuggee() noexcept override { return _debuggee.load(); }
     [[nodiscard]] debug::PausedGuest* pausedGuest() override { return _gate.pausedGuest(); }
+
+    // detail::IProgramOpener, on the session's thread.
+
+    [[nodiscard]] detail::OpenedProgram open(ClientFeatures const& client,
+                                             std::vector<symbols::PathPrefix> const& sourceMap) override
+    {
+        // The logic was told of a loaded program, so there is one, and run() keeps it until the session's
+        // end.
+        auto& handlers = _handlers.emplace(*_debuggee.load(), *this, _limits, client, sourceMap);
+        return { .handlers = handlers, .events = handlers.introduction() };
+    }
 
   private:
     [[nodiscard]] std::expected<Loaded, LaunchError> load(detail::LaunchOrder const& order,
@@ -222,7 +244,10 @@ class Session::Parts final:
     {
         try
         {
-            return _launcher->load(order.arguments, debugger, _events);
+            auto loaded = _launcher->load(order.arguments, debugger, _events);
+            if (loaded.has_value() && loaded->debuggee == nullptr)
+                return std::unexpected { LaunchError { .message = "the launcher gave no program" } };
+            return loaded;
         }
         catch (std::exception const& failure)
         {
@@ -264,8 +289,10 @@ class Session::Parts final:
     }
     void perform(detail::LoadProgram& load)
     {
-        _gate.launch(
-            { .arguments = std::move(load.arguments), .entry = load.entry, .debugging = load.debugging });
+        // Before the guest's thread sees the launch, and so before anything stops: the gate's lock is
+        // between.
+        _filter.emplace(load.entry, load.debugging);
+        _gate.launch({ .arguments = std::move(load.arguments), .entry = load.entry });
     }
     void perform(detail::SetFilter const& set) { _filter->set(set.filter, set.stops); }
     void perform(detail::StartGuest const& /*start*/) { _gate.start(); }
@@ -282,13 +309,12 @@ class Session::Parts final:
     detail::Events _events; ///< What the session's thread waits for.
     detail::Gate _gate;     ///< Between it and the guest's.
 
-    /// Made by the guest's thread before it loads the program; the session's uses it once it was told of
-    /// that.
+    /// Made by the session's thread with the launch, before it hands that to the guest's.
     std::optional<detail::StopFilter> _filter {};
     std::atomic<debug::Debugger*> _debugger { nullptr }; ///< On the stack of run(), once there is one.
     std::atomic<IDebuggee*> _debuggee { nullptr };       ///< Likewise.
 
-    detail::EngineHandlers _handlers; ///< The session's thread's alone, as what follows.
+    std::optional<detail::EngineHandlers> _handlers {}; ///< The session's thread's alone, as what follows.
     detail::SessionLogic _logic;
     MessageWriter _writer;
 

@@ -116,9 +116,6 @@ TEST_CASE("dap.SessionLogic: a session from initialize to disconnect", "[dap]")
                              { "supportsVariableType", true },
                              { "supportsVariablePaging", nullptr } })
           == Summary { "response:initialize" });
-    CHECK(
-        handlers.client
-        == ClientFeatures { Support::No, Support::Yes, Support::No, Support::Yes, Support::No, Support::No });
     CHECK(world.logic().phase() == Phase::BeforeLaunch);
 
     // The launch is answered after the configuration.
@@ -133,6 +130,9 @@ TEST_CASE("dap.SessionLogic: a session from initialize to disconnect", "[dap]")
     world.load(detail::LoadedProgram { .name = "a.wasm", .usedKeys = { "program" } });
     world.serveAll();
     CHECK(world.takeSummary() == Summary { "event:module", "event:initialized" });
+    CHECK(
+        handlers.client
+        == ClientFeatures { Support::No, Support::Yes, Support::No, Support::Yes, Support::No, Support::No });
 
     // The debugger is free: breakpoints are set at once.
     CHECK(ask(world, "setBreakpoints") == Summary { "response:setBreakpoints" });
@@ -221,6 +221,13 @@ TEST_CASE("dap.SessionLogic: a program's last output and its trap come before it
     CHECK(json::write(sent[0]["body"]) == R"({"category":"stdout","output":"bye"})");
     CHECK(json::write(sent[1]["body"]) == R"({"category":"stderr","output":"unreachable\n"})");
     CHECK(json::write(sent[2]["body"]) == R"({"exitCode":134})");
+
+    // That the session itself ended it is no failure of the program.
+    auto terminated = running(handlers);
+    CHECK(ask(terminated, "terminate") == Summary { "response:terminate" });
+    terminated.end({ .exitCode = 134, .error = "interrupted" });
+    terminated.serveAll();
+    CHECK(terminated.takeSummary() == endOfProgram());
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -257,6 +264,38 @@ TEST_CASE("dap.SessionLogic: a request outside its phases is refused, and the se
     static_cast<void>(world.takeSent());
     refuseAll(Phase::Ended);
     CHECK(handlers.served.empty());
+
+    // A program that was not loaded, or was given up while it was, has no phase in which it is asked about.
+    for (auto const how: { "the load fails", "terminate" })
+    {
+        INFO(how);
+        auto unloaded = World { handlers };
+        static_cast<void>(ask(unloaded, "initialize"));
+        static_cast<void>(ask(unloaded, "launch"));
+        if (how == std::string_view { "terminate" })
+            static_cast<void>(unloaded.request("terminate"));
+        else
+            unloaded.load(std::unexpected { "no such file" });
+        unloaded.serveAll();
+        static_cast<void>(unloaded.takeSent());
+        REQUIRE(unloaded.logic().phase() == Phase::NoProgram);
+        for (auto const& row: CommandTable)
+        {
+            INFO(row.name);
+            auto const isTaken = row.command == Command::Terminate || row.command == Command::Cancel
+                                 || row.command == Command::Disconnect;
+            CHECK(row.phases.contains(Phase::NoProgram) == isTaken);
+            // It comes last, as it ends the session.
+            if (row.command == Command::Disconnect)
+                continue;
+            CHECK(ask(unloaded, row.name)
+                  == Summary { isTaken ? std::format("response:{}", row.name)
+                                       : std::format("error:{}:wrongPhase", row.name) });
+        }
+        CHECK(ask(unloaded, "disconnect") == Summary { "response:disconnect" });
+        CHECK(unloaded.logic().ended() == SessionEnd::Disconnected);
+        CHECK(handlers.served.empty());
+    }
 
     // The words name the phase.
     static_cast<void>(world.request("launch"));

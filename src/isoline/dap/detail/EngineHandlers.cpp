@@ -108,39 +108,37 @@ std::string shownName(std::string_view name, std::size_t most)
     return shown;
 }
 
-EngineHandlers::EngineHandlers(IGuestAccess& guest, Limits const& limits):
-    _guest { &guest }, _limits { limits }, _driver { symbols::StepLimits { .turns = limits.stepTurns } }
+EngineHandlers::EngineHandlers(IDebuggee& program,
+                               IGuestAccess& guest,
+                               Limits const& limits,
+                               ClientFeatures const& client,
+                               std::vector<symbols::PathPrefix> const& sourceMap):
+    _program { &program },
+    _guest { &guest },
+    _limits { limits },
+    _client { client },
+    _driver { symbols::StepLimits { .turns = limits.stepTurns } }
 {
-}
-
-void EngineHandlers::clientIs(ClientFeatures const& features)
-{
-    _client = features;
-}
-
-std::vector<json::Object> EngineHandlers::programLoaded(std::vector<symbols::PathPrefix> const& sourceMap)
-{
-    auto events = std::vector<json::Object> {};
-    for (auto const& [index, module]: core::views::enumerate(_guest->debuggee()->modules()))
+    for (auto const& [index, module]: core::views::enumerate(program.modules()))
     {
-        _modules.push_back(opened(module, sourceMap, events));
+        _modules.push_back(opened(module, sourceMap));
         if (auto const& symbols = _modules.back().symbols; symbols != nullptr)
             _sources.push_back({ .module = module.module, .source = *symbols });
-        events.push_back(event("module",
-                               json::Object { { "reason", "new" },
-                                              { "module",
-                                                json::Object { { "id", static_cast<int64_t>(index) + 1 },
-                                                               { "name", module.name } } } }));
+        _introduction.push_back(event(
+            "module",
+            json::Object {
+                { "reason", "new" },
+                { "module",
+                  json::Object { { "id", static_cast<int64_t>(index) + 1 }, { "name", module.name } } } }));
     }
-    return events;
 }
 
 EngineHandlers::ModuleView EngineHandlers::opened(ModuleEntry const& module,
-                                                  std::vector<symbols::PathPrefix> const& sourceMap,
-                                                  std::vector<json::Object>& events) const
+                                                  std::vector<symbols::PathPrefix> const& sourceMap)
 {
     auto const tell = [&](std::string_view what) {
-        events.push_back(outputEvent(OutputCategory::Console, std::format("{}: {}\n", module.name, what)));
+        _introduction.push_back(
+            outputEvent(OutputCategory::Console, std::format("{}: {}\n", module.name, what)));
     };
     auto map = debug::CodeMap::of(module.module);
     if (!map.has_value())
@@ -185,7 +183,7 @@ Answer EngineHandlers::answer(Command command, Request const& request)
 
 std::vector<ThreadEntry> EngineHandlers::threads()
 {
-    auto threads = _guest->debuggee()->threads();
+    auto threads = _program->threads();
     // A program between its last thread's end and its own has none.
     if (threads.empty())
         threads.push_back({ .id = 1, .name = "main", .state = ThreadState::Ready });
@@ -204,7 +202,7 @@ StopVerdict EngineHandlers::decide(debug::StopReason reason)
     if (auto const trap = guest->trap(); trap.has_value())
     {
         // A component's trap is a host function's to the core code; the component says which it is.
-        auto const text = _guest->debuggee()->trapText();
+        auto const text = _program->trapText();
         stop.text = text.empty() ? std::string { runtime::specMessage(*trap) } : text;
     }
     else if (guest->thrown().has_value())
@@ -339,7 +337,7 @@ void EngineHandlers::addPosition(json::Object& shown, symbols::SourcePosition co
 std::optional<std::size_t> EngineHandlers::placeOf(api::Module const& module) const
 {
     // Copies of a module share their code.
-    auto const modules = _guest->debuggee()->modules();
+    auto const modules = _program->modules();
     auto const found = std::ranges::find_if(
         modules, [&](ModuleEntry const& entry) { return entry.module.code() == module.code(); });
     if (found == modules.end())

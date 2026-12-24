@@ -146,13 +146,9 @@ class ParkedEverywhere final: public detail::IGuestAccess, private IDebuggee
         _walk { &walk },
         _guest { walk.guest },
         _modules { ModuleEntry { .name = "guest", .module = _guest.module() } },
-        _handlers { *this, Limits {} }
+        _handlers { *this, *this, Limits {}, countingFrom1(), {} }
     {
-        // It counts lines and columns from 1.
-        auto features = ClientFeatures {};
-        features.fill(Support::Yes);
-        _handlers.clientIs(features);
-        CHECK(_handlers.programLoaded({}).size() == 1);
+        CHECK(_handlers.introduction().size() == 1);
         _guest.onStopped = [this](isoline::debug::PausedGuest& guest) {
             return onStop(guest);
         };
@@ -175,10 +171,17 @@ class ParkedEverywhere final: public detail::IGuestAccess, private IDebuggee
     }
 
     // detail::IGuestAccess.
-    [[nodiscard]] IDebuggee* debuggee() noexcept override { return this; }
     [[nodiscard]] isoline::debug::PausedGuest* pausedGuest() override { return _paused; }
 
   private:
+    /// A client that has every feature, and so counts lines and columns from 1.
+    [[nodiscard]] static ClientFeatures countingFrom1() noexcept
+    {
+        auto features = ClientFeatures {};
+        features.fill(Support::Yes);
+        return features;
+    }
+
     [[nodiscard]] std::span<ModuleEntry const> modules() const noexcept override { return _modules; }
     [[nodiscard]] GuestEnd run(IGuestGate& /*gate*/) override { return {}; }
     void wake() noexcept override {}

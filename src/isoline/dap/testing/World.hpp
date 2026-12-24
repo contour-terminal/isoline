@@ -23,25 +23,25 @@ namespace isoline::dap::testing
 {
 
 /// Handlers that answer every request with nothing, and decide stops as the test says.
-class ScriptedHandlers final: public detail::IRequestHandlers
+class ScriptedHandlers final: public detail::IRequestHandlers, public detail::IProgramOpener
 {
   public:
     /// What a stop for another reason than a pause comes to.
     detail::StopVerdict verdict { detail::ShownStop { .kind = StopKind::Breakpoint } };
     std::vector<ThreadEntry> threadList { { .id = 1, .name = "main" } }; ///< What threads() gives.
     detail::Answer reply { .body = json::Value {} };                     ///< What answer() gives.
-    std::vector<json::Object> atLoad {};                                 ///< What programLoaded() gives.
+    std::vector<json::Object> atLoad {};                                 ///< The events open() gives.
     std::vector<std::string> served {};                                  ///< The commands answer() was given.
     std::size_t resumes = 0;                                             ///< How often resumed() was called.
     std::size_t continues = 0;                                           ///< How often continued() was.
     std::size_t decisions = 0;                                           ///< How often decide() was.
-    ClientFeatures client {};                                            ///< What clientIs() was told.
+    ClientFeatures client {};                                            ///< What open() was told.
 
-    void clientIs(ClientFeatures const& features) override { client = features; }
-    [[nodiscard]] std::vector<json::Object> programLoaded(
-        std::vector<symbols::PathPrefix> const& /*sourceMap*/) override
+    [[nodiscard]] detail::OpenedProgram open(ClientFeatures const& features,
+                                             std::vector<symbols::PathPrefix> const& /*sourceMap*/) override
     {
-        return atLoad;
+        client = features;
+        return { .handlers = *this, .events = atLoad };
     }
     [[nodiscard]] detail::Answer answer(Command command, detail::Request const& /*request*/) override
     {

@@ -26,16 +26,13 @@
 namespace isoline::dap::detail
 {
 
-/// Where the handlers find the program. Both are asked on the session's thread.
+/// Where the handlers find the guest.
 class IGuestAccess
 {
   public:
     virtual ~IGuestAccess() = default;
 
-    /// The program; null before it is loaded.
-    [[nodiscard]] virtual IDebuggee* debuggee() noexcept = 0;
-
-    /// The guest, while its thread is parked at a stop; else null.
+    /// The guest, while its thread is parked at a stop; else null. Asked on the session's thread.
     [[nodiscard]] virtual debug::PausedGuest* pausedGuest() = 0;
 };
 
@@ -44,13 +41,21 @@ class IGuestAccess
 class EngineHandlers final: public IRequestHandlers
 {
   public:
-    /// @param guest The program; must outlive it.
+    /// Opens the program's symbols.
+    /// @param program The loaded program; must outlive it, as @p guest must.
+    /// @param guest The guest, once the program runs.
     /// @param limits What an answer may cost.
-    EngineHandlers(IGuestAccess& guest, Limits const& limits);
+    /// @param client What the client can do.
+    /// @param sourceMap Directories the client has under another name than the debug information.
+    EngineHandlers(IDebuggee& program,
+                   IGuestAccess& guest,
+                   Limits const& limits,
+                   ClientFeatures const& client,
+                   std::vector<symbols::PathPrefix> const& sourceMap);
 
-    void clientIs(ClientFeatures const& features) override;
-    [[nodiscard]] std::vector<json::Object> programLoaded(
-        std::vector<symbols::PathPrefix> const& sourceMap) override;
+    /// What the client is told of the program before it configures it: its modules, and what is missing.
+    [[nodiscard]] std::vector<json::Object> const& introduction() const noexcept { return _introduction; }
+
     [[nodiscard]] Answer answer(Command command, Request const& request) override;
     [[nodiscard]] std::vector<ThreadEntry> threads() override;
     [[nodiscard]] StopVerdict decide(debug::StopReason reason) override;
@@ -93,11 +98,9 @@ class EngineHandlers final: public IRequestHandlers
 
     /// Opens what is known of a module.
     /// @param module It.
-    /// @param sourceMap As for programLoaded().
-    /// @param events Takes what a person should be told.
+    /// @param sourceMap As for the constructor.
     [[nodiscard]] ModuleView opened(ModuleEntry const& module,
-                                    std::vector<symbols::PathPrefix> const& sourceMap,
-                                    std::vector<json::Object>& events) const;
+                                    std::vector<symbols::PathPrefix> const& sourceMap);
 
     /// Has the step driver look at the stop.
     /// @return How to go on, for a step that is not over; else nothing, and the driver has the frames to
@@ -125,9 +128,11 @@ class EngineHandlers final: public IRequestHandlers
     /// What a function is called: by its name, or `func[7]`.
     [[nodiscard]] std::string nameOf(std::size_t module, uint32_t function) const;
 
-    IGuestAccess* _guest;                            ///< The program.
+    IDebuggee* _program;                             ///< The program.
+    IGuestAccess* _guest;                            ///< Its guest.
     Limits _limits;                                  ///< What an answer may cost.
-    ClientFeatures _client {};                       ///< What the client can do.
+    ClientFeatures _client;                          ///< What the client can do.
+    std::vector<json::Object> _introduction {};      ///< introduction().
     std::vector<ModuleView> _modules {};             ///< One for each of the program's.
     std::vector<symbols::ModuleSymbols> _sources {}; ///< Those of them that have a source.
     symbols::StepDriver _driver;                     ///< The steps, and the frames of the stop shown.

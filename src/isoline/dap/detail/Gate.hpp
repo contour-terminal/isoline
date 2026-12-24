@@ -33,9 +33,8 @@ enum class GateState : uint8_t
 /// What the guest's thread is to load.
 struct LaunchOrder
 {
-    json::Value arguments {};            ///< The launch request's.
-    Stops entry = Stops::No;             ///< Whether the program's first instruction is a stop.
-    Debugging debugging = Debugging::On; ///< Whether anything but a pause is.
+    json::Value arguments {}; ///< The launch request's.
+    Stops entry = Stops::No;  ///< Whether the program's first instruction is a stop.
 };
 
 /// Whether a park was asked for.

@@ -32,7 +32,9 @@ Editor::Editor(Options options):
     _launcher.whileLoading = std::move(options.whileLoading);
     _threads.emplace_back([this] { _session.read(); });
     _threads.emplace_back([this] { _session.serve(); });
-    _threads.emplace_back([this] {
+    _threads.emplace_back([this, beforeRun = std::move(options.beforeRun)] {
+        if (beforeRun)
+            beforeRun();
         _end = _session.run();
         _isRunOver = true;
     });

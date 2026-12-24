@@ -13,6 +13,8 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/meta/Check.hpp>
+
 namespace isoline::dap::detail
 {
 
@@ -61,8 +63,8 @@ namespace
     }
 } // namespace
 
-SessionLogic::SessionLogic(IRequestHandlers& handlers, Limits const& limits):
-    _handlers { &handlers },
+SessionLogic::SessionLogic(IProgramOpener& opener, Limits const& limits):
+    _opener { &opener },
     _mostWaiting { limits.waitingForPark },
     _pauseNotice { limits.pauseNotice },
     // Before the first park nobody has looked.
@@ -95,8 +97,9 @@ void SessionLogic::take(StreamEnded const& event)
 
 void SessionLogic::take(GuestEnded& event)
 {
-    auto const hadProgram = _phase >= Phase::Loading;
-    _phase = Phase::Ended;
+    auto const wasLaunched = _phase >= Phase::Loading;
+    // Without handlers no program was loaded, or it was given up while it was.
+    _phase = _handlers != nullptr ? Phase::Ended : Phase::NoProgram;
     _shown = Shown::Nothing;
     if (_launch.has_value())
         fail(*std::exchange(_launch, std::nullopt), { .code = RequestErrorCode::Ending });
@@ -106,11 +109,12 @@ void SessionLogic::take(GuestEnded& event)
     send(event.output);
     if (event.how.has_value())
     {
-        if (!event.how->error.empty())
+        // Of an end that was asked for, how it came about says nothing.
+        if (!event.how->error.empty() && !isEnding())
             send(outputEvent(OutputCategory::Stderr, event.how->error + "\n"));
         send(detail::event("exited", json::Object { { "exitCode", event.how->exitCode } }));
     }
-    if (hadProgram)
+    if (wasLaunched)
         send(detail::event("terminated"));
     endSession();
 }
@@ -128,7 +132,9 @@ void SessionLogic::take(ProgramLoaded& event)
         return;
     }
     _program = event.result->name;
-    for (auto& message: _handlers->programLoaded(event.result->sourceMap))
+    auto opened = _opener->open(_client, event.result->sourceMap);
+    _handlers = &opened.handlers.get();
+    for (auto& message: opened.events)
         send(std::move(message));
     if (auto const* const keys = _launch->arguments.asObject(); keys != nullptr)
         for (auto const& key: *keys)
@@ -144,7 +150,7 @@ void SessionLogic::take(GuestParked& event)
     // The guest was released to its end, whatever it stopped for.
     if (isEnding())
         return;
-    _threads = _handlers->threads();
+    _threads = handlers().threads();
     serveWaiting();
     if (event.reason.has_value())
         decideStop(*event.reason);
@@ -191,6 +197,12 @@ void SessionLogic::take(OutputPart const& event)
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
+IRequestHandlers& SessionLogic::handlers() const
+{
+    ISOLINE_PRECONDITION(_handlers != nullptr);
+    return *_handlers;
+}
+
 std::expected<CommandRow const*, RequestError> SessionLogic::admit(Request const& request) const
 {
     auto const* const row = findCommand(request.command);
@@ -206,7 +218,7 @@ std::expected<CommandRow const*, RequestError> SessionLogic::admit(Request const
     if (row->need == GuestNeed::None)
         return row;
     // The guest may still run, and nothing parks it any more: neither it nor the debugger is to be touched.
-    if (isEnding() && _phase != Phase::Ended)
+    if (isEnding() && !isOver())
         return refuse(RequestErrorCode::Ending);
     if (row->need == GuestNeed::Stopped)
     {
@@ -262,7 +274,7 @@ SessionLogic::Outcome SessionLogic::serveByRow(Command command, Request const& r
 
 SessionLogic::Outcome SessionLogic::serveByHandlers(Command command, Request const& request)
 {
-    auto answer = _handlers->answer(command, request);
+    auto answer = handlers().answer(command, request);
     if (!answer.body.has_value())
         return std::unexpected { std::move(answer.body).error() };
     send(success(request, *std::move(answer.body)));
@@ -271,7 +283,7 @@ SessionLogic::Outcome SessionLogic::serveByHandlers(Command command, Request con
     if (auto const* const stop = std::get_if<ShownStop>(&*answer.next); stop != nullptr)
     {
         // The guest stays where it is, but what the client knows of it is of the stop before.
-        _handlers->resumed();
+        handlers().resumed();
         show(Shown::Stop, *stop);
         return {};
     }
@@ -284,16 +296,14 @@ SessionLogic::Outcome SessionLogic::initialize(Request const& request)
     if (request.arguments["pathFormat"].asString().value_or("path") != "path")
         return std::unexpected { RequestError { .code = RequestErrorCode::BadValue,
                                                 .detail = "paths are taken as `path` alone" } };
-    auto features = ClientFeatures {};
     for (auto const& row: ClientFeatureTable)
     {
         auto const said = request.arguments[row.name].asBoolean();
-        auto& feature = features[static_cast<std::size_t>(row.feature)];
+        auto& feature = _client[static_cast<std::size_t>(row.feature)];
         feature = row.unsaid;
         if (said != json::Truth::NoBoolean)
             feature = said == json::Truth::True ? Support::Yes : Support::No;
     }
-    _handlers->clientIs(features);
     _phase = Phase::BeforeLaunch;
     send(success(request, capabilities()));
     return {};
@@ -374,7 +384,7 @@ SessionLogic::Outcome SessionLogic::stackTrace(Request const& request)
 SessionLogic::Outcome SessionLogic::resume(Request const& request)
 {
     send(success(request, json::Object { { "allThreadsContinued", true } }));
-    _handlers->continued();
+    handlers().continued();
     goOn({ .kind = debug::ResumeKind::Continue });
     return {};
 }
@@ -443,7 +453,7 @@ void SessionLogic::decideStop(debug::StopReason reason)
         reason == debug::StopReason::Pause || (reason == debug::StopReason::Step && isPauseWanted());
     if (!isPause)
     {
-        auto verdict = _handlers->decide(reason);
+        auto verdict = handlers().decide(reason);
         if (auto const* const stop = std::get_if<ShownStop>(&verdict); stop != nullptr)
         {
             show(Shown::Stop, *stop);
@@ -452,7 +462,7 @@ void SessionLogic::decideStop(debug::StopReason reason)
         how = std::get<debug::Resume>(std::move(verdict));
     }
     if (isPauseWanted())
-        show(Shown::Stop, _handlers->shownPause());
+        show(Shown::Stop, handlers().shownPause());
     else
         _actions.emplace_back(ReleaseGuest { std::move(how) });
 }
@@ -487,16 +497,16 @@ void SessionLogic::show(Shown what, ShownStop const& stop)
 void SessionLogic::goOn(debug::Resume how)
 {
     _shown = Shown::Nothing;
-    _handlers->resumed();
+    handlers().resumed();
     _actions.emplace_back(ReleaseGuest { std::move(how) });
 }
 
 void SessionLogic::beginEnding()
 {
-    if (isEnding() || _phase == Phase::Ended)
+    if (isEnding() || isOver())
         return;
     if (isStopShown())
-        _handlers->resumed();
+        handlers().resumed();
     _ending = Ending::Yes;
     _pause = PauseAsked::No;
     _shown = Shown::Nothing;
@@ -505,7 +515,7 @@ void SessionLogic::beginEnding()
 
 void SessionLogic::endSession()
 {
-    if (!_endAsked.has_value() || _ended.has_value() || _phase != Phase::Ended)
+    if (!_endAsked.has_value() || _ended.has_value() || !isOver())
         return;
     _ended = _endAsked;
     _actions.emplace_back(CloseStream {});

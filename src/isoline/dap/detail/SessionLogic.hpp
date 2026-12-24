@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -23,6 +24,7 @@
 #include <isoline/dap/detail/StopFilter.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/json/Value.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
 
 namespace isoline::dap::detail
 {
@@ -128,21 +130,12 @@ enum class PauseAsked : uint8_t
     ByPerson, ///< A `pause` came: the next stop is shown, whatever the handlers say.
 };
 
-/// What answers the requests the logic does not answer itself. Every function is called on the session's
-/// thread, and none waits.
+/// What answers, for a loaded program, the requests the logic does not answer itself. There is none before a
+/// program is loaded (IProgramOpener). Every function is called on the session's thread, and none waits.
 class IRequestHandlers
 {
   public:
     virtual ~IRequestHandlers() = default;
-
-    /// What the client said of itself, before anything else.
-    virtual void clientIs(ClientFeatures const& features) = 0;
-
-    /// The program was loaded: opens its symbols.
-    /// @param sourceMap Directories the client has under another name than the debug information.
-    /// @return The events to send before `initialized`: its modules, and what is missing.
-    [[nodiscard]] virtual std::vector<json::Object> programLoaded(
-        std::vector<symbols::PathPrefix> const& sourceMap) = 0;
 
     /// Answers a request, whose phase, arguments and need of the guest hold: where CommandRow::need is
     /// Parked, the debugger is free, and where it is Stopped, there is a paused guest.
@@ -168,6 +161,26 @@ class IRequestHandlers
     virtual void resumed() = 0;
 };
 
+/// A program that was opened.
+struct OpenedProgram
+{
+    std::reference_wrapper<IRequestHandlers> handlers; ///< Its handlers, which outlive the logic's last call.
+    std::vector<json::Object> events {}; ///< To send before `initialized`: its modules, and what is missing.
+};
+
+/// Makes the handlers of a program, which is there from then on: nothing asks about one that is not.
+class IProgramOpener
+{
+  public:
+    virtual ~IProgramOpener() = default;
+
+    /// Opens the program that was loaded, with its symbols. Called on the session's thread, once at most.
+    /// @param client What the client said of itself.
+    /// @param sourceMap Directories the client has under another name than the debug information.
+    [[nodiscard]] virtual OpenedProgram open(ClientFeatures const& client,
+                                             std::vector<symbols::PathPrefix> const& sourceMap) = 0;
+};
+
 // ---------------------------------------------------------------------------------------------------------------
 
 /// The rules of a session: one event in, what is to be done out. It has no thread and no lock, never waits,
@@ -175,9 +188,9 @@ class IRequestHandlers
 class SessionLogic
 {
   public:
-    /// @param handlers What answers the other requests; must outlive it.
+    /// @param opener What makes the handlers of the other requests; must outlive it.
     /// @param limits How much may wait.
-    SessionLogic(IRequestHandlers& handlers, Limits const& limits);
+    SessionLogic(IProgramOpener& opener, Limits const& limits);
 
     /// Takes one event.
     /// @param event It.
@@ -261,6 +274,17 @@ class SessionLogic
     [[nodiscard]] Outcome disconnect(Request const& request);
     [[nodiscard]] Outcome cancel(Request const& request);
 
+    /// The program's handlers.
+    ///
+    /// Precondition (checked): a program was loaded, as it was in every phase of OnceLoaded.
+    [[nodiscard]] IRequestHandlers& handlers() const;
+
+    /// Whether the guest has ended, or there will be none.
+    [[nodiscard]] bool isOver() const noexcept
+    {
+        return _phase == Phase::Ended || _phase == Phase::NoProgram;
+    }
+
     /// Holds a request to its row.
     /// @return Its row, where it may be served now or once the guest is parked.
     [[nodiscard]] std::expected<CommandRow const*, RequestError> admit(Request const& request) const;
@@ -303,7 +327,9 @@ class SessionLogic
     void fail(Request const& request, RequestError const& error);
     void note(std::string_view text);
 
-    IRequestHandlers* _handlers;            ///< What answers the other requests.
+    IProgramOpener* _opener;                ///< What makes the handlers.
+    IRequestHandlers* _handlers = nullptr;  ///< The program's: null until it is loaded; see handlers().
+    ClientFeatures _client {};              ///< What the client said of itself.
     std::size_t _mostWaiting;               ///< How many requests may wait for a park.
     std::chrono::milliseconds _pauseNotice; ///< How long a pause may take before the person is told why.
     Phase _phase = Phase::BeforeInitialize; ///< How far it has come.

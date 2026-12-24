@@ -31,11 +31,12 @@ enum class Phase : uint8_t
     Loading,     ///< `launch` came, and the guest's thread loads the program.
     Configuring, ///< `initialized` was sent: breakpoints are set, and no guest code has run.
     Running,     ///< The guest runs, or is stopped.
-    Ended,       ///< The guest has ended, or never ran and never will.
+    Ended,       ///< The loaded program has ended, or never runs. It is still there, with its debugger.
+    NoProgram,   ///< No program was loaded, and none will be: there is nothing to ask about.
 };
 
 /// The last Phase enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastPhase = Phase::Ended;
+inline constexpr auto LastPhase = Phase::NoProgram;
 
 /// One row of PhaseTable: a phase and its words.
 struct PhaseRow
@@ -52,6 +53,7 @@ inline constexpr auto PhaseTable = std::to_array<PhaseRow>({
     { .phase = Phase::Configuring, .words = "before the loaded program runs" },
     { .phase = Phase::Running, .words = "while the program runs" },
     { .phase = Phase::Ended, .words = "after the program ended" },
+    { .phase = Phase::NoProgram, .words = "without a program" },
 });
 
 static_assert(meta::rowsAtEnumeratorIndex<LastPhase>(PhaseTable, &PhaseRow::phase),
@@ -282,7 +284,8 @@ namespace members
     // clang-format on
 } // namespace members
 
-/// The phases in which the program is loaded, from its breakpoints to its end.
+/// The phases in which there is a loaded program, from its breakpoints to its end. What the program's
+/// handlers answer is taken in these alone.
 inline constexpr auto OnceLoaded = PhaseSet { Phase::Configuring, Phase::Running, Phase::Ended };
 
 /// Every request, one row per Command enumerator, in enumerator order. A request without a row is refused by
@@ -398,7 +401,7 @@ inline constexpr auto CommandTable = std::to_array<CommandRow>({
     { .command = Command::Pause, .name = "pause", .phases = { Phase::Running }, .members = members::Thread },
     { .command = Command::Terminate,
       .name = "terminate",
-      .phases = { Phase::Loading, Phase::Configuring, Phase::Running, Phase::Ended },
+      .phases = { Phase::Loading, Phase::Configuring, Phase::Running, Phase::Ended, Phase::NoProgram },
       .capability = "supportsTerminateRequest" },
     { .command = Command::Disconnect,
       .name = "disconnect",
@@ -407,7 +410,8 @@ inline constexpr auto CommandTable = std::to_array<CommandRow>({
                   Phase::Loading,
                   Phase::Configuring,
                   Phase::Running,
-                  Phase::Ended } },
+                  Phase::Ended,
+                  Phase::NoProgram } },
     { .command = Command::ExceptionInfo,
       .name = "exceptionInfo",
       .phases = { Phase::Running },
@@ -424,7 +428,12 @@ inline constexpr auto CommandTable = std::to_array<CommandRow>({
       .capability = "supportsModulesRequest" },
     { .command = Command::Cancel,
       .name = "cancel",
-      .phases = { Phase::BeforeLaunch, Phase::Loading, Phase::Configuring, Phase::Running, Phase::Ended },
+      .phases = { Phase::BeforeLaunch,
+                  Phase::Loading,
+                  Phase::Configuring,
+                  Phase::Running,
+                  Phase::Ended,
+                  Phase::NoProgram },
       .members = members::Cancel,
       .capability = "supportsCancelRequest" },
 });

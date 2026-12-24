@@ -578,6 +578,8 @@ std::expected<Loaded, LaunchError> ProgramLauncher::load(json::Value const& argu
         throw std::runtime_error { "the launcher threw" };
     if (name == "throws a number in load")
         throw 7;
+    if (name == "gives nothing")
+        return Loaded {};
     if (name.ends_with(".wasm"))
         return loadedGuest(name, arguments, debugger, output, isAtWork);
     auto const row = std::ranges::find(Programs, name, &ProgramRow::name);

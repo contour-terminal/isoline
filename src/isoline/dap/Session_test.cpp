@@ -456,6 +456,34 @@ TEST_CASE("dap.Session: a client that leaves while the program is loaded ends th
     CHECK(editor.join() == SessionEnd::Disconnected);
 }
 
+TEST_CASE("dap.Session: a launch that is given up before its thread runs leaves nothing to ask about",
+          "[dap]")
+{
+    auto mayRun = std::binary_semaphore { 0 };
+    auto editor = Editor { { .beforeRun = [&] { mayRun.acquire(); } } };
+    static_cast<void>(editor.ask("initialize", json::Object { { "adapterID", "isoline" } }));
+    auto const launch = editor.send("launch", json::Object { { "program", "returns.wat" } });
+    CHECK(isSuccess(editor.ask("terminate")));
+    CHECK(textAt(editor.response(launch), { "message" }) == "the program is being ended");
+    static_cast<void>(editor.event("terminated"));
+    for (auto const command: { "setExceptionBreakpoints", "setBreakpoints", "threads" })
+        CHECK(textAt(editor.ask(command, json::Object { { "filters", json::Array {} } }), { "message" })
+                  .ends_with("without a program"));
+    mayRun.release();
+    CHECK(isSuccess(editor.ask("disconnect")));
+    CHECK(editor.join() == SessionEnd::Disconnected);
+}
+
+TEST_CASE("dap.Session: a launcher that gives no program fails the launch", "[dap]")
+{
+    auto editor = Editor {};
+    static_cast<void>(editor.ask("initialize", json::Object { { "adapterID", "isoline" } }));
+    CHECK(textAt(editor.ask("launch", json::Object { { "program", "gives nothing" } }), { "message" })
+          == "the launcher gave no program");
+    CHECK(isSuccess(editor.ask("disconnect")));
+    CHECK(editor.join() == SessionEnd::Disconnected);
+}
+
 TEST_CASE("dap.Session: a client that disconnects and hangs up at once still reads the answer", "[dap]")
 {
     auto editor = Editor {};

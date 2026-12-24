@@ -34,6 +34,8 @@ class Editor
         std::size_t capacity = std::numeric_limits<std::size_t>::max(); ///< MemoryStream's.
         Limits limits {};                                               ///< The session's.
         std::function<void()> whileLoading {};                          ///< ProgramLauncher's.
+        std::function<void()>
+            beforeRun {}; ///< Called on the guest's thread before Session::run(), where set.
     };
 
     Editor(): Editor { Options {} } {}

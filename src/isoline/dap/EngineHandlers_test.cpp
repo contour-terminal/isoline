@@ -75,25 +75,20 @@ isoline::api::Module emptyModule(isoline::api::DebugCode debugCode)
     return *module;
 }
 
-/// Gives the handlers a program without a guest.
-class IdleAccess final: public detail::IGuestAccess
+/// There is no guest.
+class NoGuest final: public detail::IGuestAccess
 {
   public:
-    explicit IdleAccess(IDebuggee& program) noexcept: _program { &program } {}
-    [[nodiscard]] IDebuggee* debuggee() noexcept override { return _program; }
     [[nodiscard]] isoline::debug::PausedGuest* pausedGuest() override { return nullptr; }
-
-  private:
-    IDebuggee* _program;
 };
 
 /// What the console says of @p program once it is loaded; nothing where it says nothing.
 std::string toldOf(IdleProgram& program)
 {
-    auto access = IdleAccess { program };
-    auto handlers = detail::EngineHandlers { access, Limits {} };
+    auto guest = NoGuest {};
+    auto handlers = detail::EngineHandlers { program, guest, Limits {}, {}, {} };
     auto told = std::string {};
-    for (auto const& each: handlers.programLoaded({}))
+    for (auto const& each: handlers.introduction())
         if (auto const event = isoline::json::Value { each }; event["event"].asString() == "output")
             told += event["body"]["output"].asString().value_or("");
     return told;
@@ -110,9 +105,9 @@ TEST_CASE("dap.EngineHandlers: a function's name is shown without what a termina
 TEST_CASE("dap.EngineHandlers: a module without debug code is named, since nothing in it stops", "[dap]")
 {
     auto program = IdleProgram { emptyModule(isoline::api::DebugCode::Omitted) };
-    auto access = IdleAccess { program };
-    auto handlers = detail::EngineHandlers { access, Limits {} };
-    auto const events = handlers.programLoaded({});
+    auto guest = NoGuest {};
+    auto handlers = detail::EngineHandlers { program, guest, Limits {}, {}, {} };
+    auto const events = handlers.introduction();
     // Without a thread there is still one to show.
     REQUIRE(handlers.threads().size() == 1);
     CHECK(handlers.threads().front().state == ThreadState::Ready);
@@ -125,8 +120,8 @@ TEST_CASE("dap.EngineHandlers: a module without debug code is named, since nothi
 TEST_CASE("dap.EngineHandlers: a step that the person has continued from stops nothing", "[dap]")
 {
     auto program = IdleProgram { emptyModule(isoline::api::DebugCode::Emitted) };
-    auto access = IdleAccess { program };
-    auto handlers = detail::EngineHandlers { access, Limits {} };
+    auto guest = NoGuest {};
+    auto handlers = detail::EngineHandlers { program, guest, Limits {}, {}, {} };
     // A guest that waited for the host in the middle of a step was continued, and the engine keeps the step.
     handlers.continued();
     auto const verdict = handlers.decide(isoline::debug::StopReason::Step);
