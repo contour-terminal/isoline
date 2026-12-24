@@ -36,15 +36,15 @@ struct InnermostCode
 
 /// A stopped program, of one module or several, as a StepDriver reads it. PausedProgram is that of a paused
 /// guest.
-class IStoppedProgram
+class IPausedProgram
 {
   public:
-    IStoppedProgram() = default;
-    IStoppedProgram(IStoppedProgram const&) = delete;
-    IStoppedProgram& operator=(IStoppedProgram const&) = delete;
-    IStoppedProgram(IStoppedProgram&&) = delete;
-    IStoppedProgram& operator=(IStoppedProgram&&) = delete;
-    virtual ~IStoppedProgram() = default;
+    IPausedProgram() = default;
+    IPausedProgram(IPausedProgram const&) = delete;
+    IPausedProgram& operator=(IPausedProgram const&) = delete;
+    IPausedProgram(IPausedProgram&&) = delete;
+    IPausedProgram& operator=(IPausedProgram&&) = delete;
+    virtual ~IPausedProgram() = default;
 
     /// Where the guest stands.
     /// @return The place, and the source of its module.
@@ -56,7 +56,7 @@ class IStoppedProgram
     /// A client that also calls debug::Debugger::requestPause() for reasons of its own, such as a server that
     /// parks the guest to set a breakpoint, answers here for a person's pause alone, or a step ends early.
     /// PausedProgram knows of no reasons and answers for each: such a client gives the driver an
-    /// IStoppedProgram of its own, which passes the other questions on to a PausedProgram.
+    /// IPausedProgram of its own, which passes the other questions on to a PausedProgram.
     /// @return Whether it does.
     [[nodiscard]] virtual bool answersPauseRequest() = 0;
 
@@ -121,7 +121,7 @@ class StepDriver
     /// @param breakpoints As for shownFrames().
     /// @return How to go on, as the step in progress is not done; else nothing: the stop is one to show, with
     ///         shown(), and no step is in progress any more.
-    [[nodiscard]] std::optional<StepPlan> stopped(IStoppedProgram& program,
+    [[nodiscard]] std::optional<StepPlan> stopped(IPausedProgram& program,
                                                   debug::StopReason reason,
                                                   std::span<SourcePosition const> breakpoints = {});
 
@@ -173,7 +173,7 @@ class StepDriver
     /// How a step goes on from where it stopped, before the stack is looked at.
     /// @param step The step, which is told what it passed.
     [[nodiscard]] static std::optional<StepPlan> planBehind(Step& step,
-                                                            IStoppedProgram& program,
+                                                            IPausedProgram& program,
                                                             InnermostCode const& code);
 
     /// Goes on with a step by itself, unless it did so too often.

@@ -52,7 +52,7 @@ TEST_CASE("FormatterRules.builtIn", "[symbols]")
     CHECK(FormatterRules {}.size() == 0);
 }
 
-TEST_CASE("FormatterRules.every kind is read", "[symbols]")
+TEST_CASE("FormatterRules.everyKindIsRead", "[symbols]")
 {
     auto const variants = std::to_array<std::string_view>({
         R"({ "when": "a & 0x10", "items": { "data": "a.b", "size": 3 } })",
@@ -80,7 +80,7 @@ TEST_CASE("FormatterRules.every kind is read", "[symbols]")
     }
 }
 
-TEST_CASE("FormatterRules.errors of a file", "[symbols]")
+TEST_CASE("FormatterRules.errorsOfAFile", "[symbols]")
 {
     CHECK(errorIn("{") == RuleError { .line = 1, .column = 2, .message = "the text ends too early" });
     CHECK(errorIn("[]") == RuleError { 1, 1, "expected an object for the file, not an array" });
@@ -103,7 +103,7 @@ TEST_CASE("FormatterRules.errors of a file", "[symbols]")
           == RuleError { 1, 38, "`**` must be the last argument in `A<**, int>`" });
 }
 
-TEST_CASE("FormatterRules.errors of a variant", "[symbols]")
+TEST_CASE("FormatterRules.errorsOfAVariant", "[symbols]")
 {
     struct Row
     {
@@ -190,7 +190,7 @@ TEST_CASE("FormatterRules.errors of a variant", "[symbols]")
     }
 }
 
-TEST_CASE("FormatterRules.patterns that describe nothing", "[symbols]")
+TEST_CASE("FormatterRules.patternsThatDescribeNothing", "[symbols]")
 {
     struct Row
     {
@@ -251,14 +251,14 @@ TEST_CASE("FormatterRules.limits", "[symbols]")
     CHECK_FALSE(detail::parseNumber("-9223372036854775809").has_value());
 }
 
-TEST_CASE("FormatterRules.each pattern must have the arguments", "[symbols]")
+TEST_CASE("FormatterRules.eachPatternMustHaveTheArguments", "[symbols]")
 {
     auto const error = errorIn(R"({ "version": 1, "rules": [ { "type": ["A<*, *>", "B<*>"],
 "variants": [{ "items": { "data": "a", "size": "$2" } }] } ] })");
     CHECK(error == RuleError { 2, 48, "there is no `$2`: the type's pattern has 1 `*`" });
 }
 
-TEST_CASE("FormatterRules.the most exact pattern wins, then the later one", "[symbols]")
+TEST_CASE("FormatterRules.theMostExactPatternWinsThenTheLaterOne", "[symbols]")
 {
     auto read = detail::readRules(R"({ "version": 1, "rules": [
         { "type": "A<int>", "variants": [{ "choice": { "text": "int" } }] },

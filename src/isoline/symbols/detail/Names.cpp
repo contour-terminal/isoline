@@ -52,23 +52,30 @@ namespace
         return colons == std::string_view::npos ? name : name.substr(colons + 2);
     }
 
+    /// How far a reading of entries came.
+    enum class Reading : uint8_t
+    {
+        CutShort, ///< The debug information is damaged, or as many entries were read as may be.
+        Complete, ///< All were read.
+    };
+
     /// Goes through the children of an entry.
     /// @param left How many entries may still be read, of which it takes some.
-    /// @return Whether all were read.
-    [[nodiscard]] bool forEachChild(dwarf::Entry const& entry,
-                                    uint32_t& left,
-                                    std::function<void(dwarf::Entry const&)> const& visitor)
+    /// @return How far it came.
+    [[nodiscard]] Reading forEachChild(dwarf::Entry const& entry,
+                                       uint32_t& left,
+                                       std::function<void(dwarf::Entry const&)> const& visitor)
     {
         auto child = entry.firstChild();
         while (child.has_value() && child->has_value())
         {
             if (left == 0)
-                return false;
+                return Reading::CutShort;
             --left;
             visitor(**child);
             child = (*child)->nextSibling();
         }
-        return child.has_value();
+        return child.has_value() ? Reading::Complete : Reading::CutShort;
     }
 
     /// What a typedef stands for, or the type itself.
@@ -780,16 +787,17 @@ std::optional<Names::ArgumentTypes> Names::argumentTypesOf(dwarf::Entry const& t
         auto const hasMembers = beginning == Beginning::ArgumentsAndMembers
                                 && (entry.offset() == type.offset() || nameOf(entry).empty());
         auto packs = std::vector<dwarf::Entry> {};
-        auto const isRead = forEachChild(entry, left, [&](dwarf::Entry const& part) {
+        auto const arguments = forEachChild(entry, left, [&](dwarf::Entry const& part) {
             if (std::ranges::contains(ArgumentTags, part.tag()) || (hasMembers && part.tag() == Tag::Member))
                 add(part);
             // The arguments of a pack are children of its own.
             if (part.tag() == Tag::GNUTemplateParameterPack)
                 packs.push_back(part);
         });
-        auto const arePacksRead = std::ranges::all_of(
-            packs, [&](dwarf::Entry const& pack) { return forEachChild(pack, left, add); });
-        if (!isRead || !arePacksRead || !isWhole)
+        auto const arePacksRead = std::ranges::all_of(packs, [&](dwarf::Entry const& pack) {
+            return forEachChild(pack, left, add) == Reading::Complete;
+        });
+        if (arguments == Reading::CutShort || !arePacksRead || !isWhole)
             return std::nullopt;
     }
     return result;

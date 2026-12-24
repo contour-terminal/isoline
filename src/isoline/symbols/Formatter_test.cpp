@@ -371,7 +371,7 @@ TEST_CASE("Formatter.list", "[symbols]")
     }
 }
 
-TEST_CASE("Formatter.pages go on where the last one ended", "[symbols]")
+TEST_CASE("Formatter.pagesGoOnWhereTheLastOneEnded", "[symbols]")
 {
     auto lists = Lists { R"(, "size": "size")" };
     constexpr auto Count = uint64_t { 3000 };
@@ -403,7 +403,7 @@ TEST_CASE("Formatter.pages go on where the last one ended", "[symbols]")
     CHECK(pageText(value, 5, 1) == "[5] = 15 (PageFull)");
 }
 
-TEST_CASE("Formatter.a walk that takes too many steps goes on with the next call", "[symbols]")
+TEST_CASE("Formatter.aWalkThatTakesTooManyStepsGoesOnWithTheNextCall", "[symbols]")
 {
     auto lists = Lists { "" };
     lists.fill(100);
@@ -551,7 +551,7 @@ TEST_CASE("Formatter.segments", "[symbols]")
     CHECK(value.text() == "damaged, or not constructed");
 }
 
-TEST_CASE("Formatter.each guard of segments", "[symbols]")
+TEST_CASE("Formatter.eachGuardOfSegments", "[symbols]")
 {
     auto layouts = Layouts {};
     auto const integer = layouts.made.integer();
@@ -590,7 +590,7 @@ TEST_CASE("Formatter.each guard of segments", "[symbols]")
     CHECK(layouts.at(wideQueue, 0x100).text() == Damaged);
 }
 
-TEST_CASE("Formatter.a start and a size whose sum has more than 64 bits", "[symbols]")
+TEST_CASE("Formatter.aStartAndASizeWhoseSumHasMoreThan64Bits", "[symbols]")
 {
     auto layouts = Layouts {};
     auto const integer = layouts.made.integer();
@@ -611,7 +611,7 @@ TEST_CASE("Formatter.a start and a size whose sum has more than 64 bits", "[symb
     CHECK(value.text() == "damaged, or not constructed");
 }
 
-TEST_CASE("Formatter.what a condition asks of the program", "[symbols]")
+TEST_CASE("Formatter.whatAConditionAsksOfTheProgram", "[symbols]")
 {
     auto layouts = Layouts {};
     auto const integer = layouts.made.integer();
@@ -634,7 +634,7 @@ TEST_CASE("Formatter.what a condition asks of the program", "[symbols]")
     CHECK(layouts.at(other, 0x100).text() == "{\u2026}");
 }
 
-TEST_CASE("Formatter.containers of one name", "[symbols]")
+TEST_CASE("Formatter.containersOfOneName", "[symbols]")
 {
     // Two functions have a type `Local` each, and a list of theirs.
     auto layouts = Layouts {};
@@ -671,7 +671,7 @@ TEST_CASE("Formatter.containers of one name", "[symbols]")
     CHECK(elementOf(second) == "{ x = 65 'A' }");
 }
 
-TEST_CASE("Formatter.changing values", "[symbols]")
+TEST_CASE("Formatter.changingValues", "[symbols]")
 {
     auto layouts = Layouts {};
     auto& made = layouts.made;
@@ -767,7 +767,7 @@ TEST_CASE("Formatter.explanations", "[symbols]")
     CHECK(Value { layouts.stopped->at(box, 0x100) }.explanation().empty());
 }
 
-TEST_CASE("Formatter.explanations of nodes", "[symbols]")
+TEST_CASE("Formatter.explanationsOfNodes", "[symbols]")
 {
     auto layouts = Layouts {};
     auto const integer = layouts.made.integer();
@@ -824,7 +824,7 @@ TEST_CASE("Formatter.explanations of nodes", "[symbols]")
     }
 }
 
-TEST_CASE("Formatter.the text of a summary is bounded", "[symbols]")
+TEST_CASE("Formatter.theTextOfASummaryIsBounded", "[symbols]")
 {
     auto lists = Lists { "" };
     lists.fill(1000);
@@ -852,7 +852,7 @@ TEST_CASE("Formatter.the text of a summary is bounded", "[symbols]")
     CHECK(text.ends_with("\u2026"));
 }
 
-TEST_CASE("Formatter.a long summary and deep values are cut", "[symbols]")
+TEST_CASE("Formatter.aLongSummaryAndDeepValuesAreCut", "[symbols]")
 {
     auto layouts = Layouts {};
     auto& made = layouts.made;
@@ -877,7 +877,7 @@ TEST_CASE("Formatter.a long summary and deep values are cut", "[symbols]")
     CHECK(text.ends_with("\u2026"));
 }
 
-TEST_CASE("Formatter.positions of pages are given up when the container changes", "[symbols]")
+TEST_CASE("Formatter.positionsOfPagesAreGivenUpWhenTheContainerChanges", "[symbols]")
 {
     // An insertion at the front moves all: every kept position is still linked, but has another number.
     auto lists = Lists { R"(, "size": "size")" };
@@ -891,7 +891,7 @@ TEST_CASE("Formatter.positions of pages are given up when the container changes"
     CHECK(pageText(value, 0, 1) == "[0] = 999 (PageFull)");
 }
 
-TEST_CASE("Formatter.a tree that is too deep", "[symbols]")
+TEST_CASE("Formatter.aTreeThatIsTooDeep", "[symbols]")
 {
     auto layouts = Layouts {};
     auto const integer = layouts.made.integer();
@@ -917,7 +917,7 @@ TEST_CASE("Formatter.a tree that is too deep", "[symbols]")
     CHECK(page.end == WalkEnd::Cycle);
 }
 
-TEST_CASE("Formatter.fields and adapters", "[symbols]")
+TEST_CASE("Formatter.fieldsAndAdapters", "[symbols]")
 {
     auto layouts = Layouts {};
     auto& made = layouts.made;
@@ -1018,7 +1018,7 @@ TEST_CASE("Formatter.choice", "[symbols]")
     }
 }
 
-TEST_CASE("Formatter.which rule and which variant", "[symbols]")
+TEST_CASE("Formatter.whichRuleAndWhichVariant", "[symbols]")
 {
     auto layouts = Layouts {};
     auto const integer = layouts.made.integer();
@@ -1068,7 +1068,7 @@ TEST_CASE("Formatter.which rule and which variant", "[symbols]")
     CHECK(with({ .embedder = { exact } }) == "embedder");
 }
 
-TEST_CASE("Formatter.built-in rules for what the guest does not have", "[symbols]")
+TEST_CASE("Formatter.builtInRulesForWhatTheGuestDoesNotHave", "[symbols]")
 {
     // Layouts as the headers of libc++ have them. The containers of the guest are tested with it.
     auto layouts = Layouts {};
@@ -1191,7 +1191,7 @@ TEST_CASE("Formatter.sizesBeyondTheLastAddressOf64Bits", "[symbols]")
     }
 }
 
-TEST_CASE("Formatter.a rule for another layout shows the value as it is", "[symbols]")
+TEST_CASE("Formatter.aRuleForAnotherLayoutShowsTheValueAsItIs", "[symbols]")
 {
     auto layouts = Layouts {};
     auto const integer = layouts.made.integer();
@@ -1334,7 +1334,7 @@ TEST_CASE("Formatter.a rule for another layout shows the value as it is", "[symb
     }
 }
 
-TEST_CASE("Formatter.each page may read of the types anew", "[symbols]")
+TEST_CASE("Formatter.eachPageMayReadOfTheTypesAnew", "[symbols]")
 {
     // The elements have more members than are read of a type when its page has used up what it may read.
     auto layouts = Layouts {};
@@ -1352,7 +1352,7 @@ TEST_CASE("Formatter.each page may read of the types anew", "[symbols]")
     CHECK(page.values.front().childCount() == 1100);
 }
 
-TEST_CASE("Formatter.a long list of values is cut", "[symbols]")
+TEST_CASE("Formatter.aLongListOfValuesIsCut", "[symbols]")
 {
     auto layouts = Layouts {};
     auto const integer = layouts.made.integer();
@@ -1371,7 +1371,7 @@ TEST_CASE("Formatter.a long list of values is cut", "[symbols]")
     CHECK(page.values.front().name() == "100");
 }
 
-TEST_CASE("Formatter.the example of FormatterRules", "[symbols]")
+TEST_CASE("Formatter.theExampleOfFormatterRules", "[symbols]")
 {
     auto layouts = Layouts {};
     auto const integer = layouts.made.integer();
@@ -1414,7 +1414,7 @@ TEST_CASE("Formatter.raw", "[symbols]")
     CHECK(inner.raw().children(0, 1).values.at(0).raw().text() == "0");
 }
 
-TEST_CASE("Formatter.values that show each other end", "[symbols]")
+TEST_CASE("Formatter.valuesThatShowEachOtherEnd", "[symbols]")
 {
     auto layouts = Layouts {};
     auto& made = layouts.made;
@@ -1440,7 +1440,7 @@ TEST_CASE("Formatter.values that show each other end", "[symbols]")
     CHECK(layouts.at(node, 0x100).text().size() < 1000);
 }
 
-TEST_CASE("Formatter.keys without a text of their own", "[symbols]")
+TEST_CASE("Formatter.keysWithoutATextOfTheirOwn", "[symbols]")
 {
     auto layouts = Layouts {};
     auto const integer = layouts.made.integer();
@@ -1496,7 +1496,7 @@ uint32_t visit(Value const& value, uint32_t depth)
 
 } // namespace
 
-TEST_CASE("Formatter.containers of the real library in memory that holds none", "[symbols]")
+TEST_CASE("Formatter.containersOfTheRealLibraryInMemoryThatHoldsNone", "[symbols]")
 {
     auto const file = dwarf::testing::readGuestFile("containers-o0-v4.wasm");
     auto const info = dwarf::DebugInfo::of(dwarf::testing::sectionsOf(file));

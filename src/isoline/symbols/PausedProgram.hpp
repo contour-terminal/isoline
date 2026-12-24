@@ -32,7 +32,7 @@ struct ModuleSymbols
 ///
 /// Its lifetime and threads are those of PausedGuestStack: it refers to the PausedGuest and ends before
 /// onStop() returns.
-class PausedProgram final: public IStoppedProgram
+class PausedProgram final: public IPausedProgram
 {
   public:
     /// @param guest The paused guest, which must outlive this.

@@ -253,7 +253,7 @@ Some rules a client keeps:
 - The driver always shows a stop that answers a `Debugger::requestPause()`, whatever its reason is.
   `PausedGuest::answersPauseRequest()` tells the client that it was one. A client that also pauses the guest for reasons
   of its own, such as to set a breakpoint, tells the driver of a person's pauses alone
-  (`IStoppedProgram::answersPauseRequest()`), or a step ends early.
+  (`IPausedProgram::answersPauseRequest()`), or a step ends early.
 - A step that comes to no line for 10,000 turns is given up (`StepLimits::turns`), and `hasGivenUp()` says so. A step out
   helps from there.
 - One source, and one `StepDriver` for each thread of the guest, are used by one thread at a time. A `Value` uses its

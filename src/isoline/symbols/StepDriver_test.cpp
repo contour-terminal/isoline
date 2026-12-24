@@ -165,7 +165,7 @@ struct Event
 };
 
 /// The program at one stop.
-class ScriptedProgram final: public IStoppedProgram
+class ScriptedProgram final: public IPausedProgram
 {
   public:
     ScriptedProgram(Stop const& stop, ISymbolSource& first, ISymbolSource& second): _stop { &stop }
