@@ -109,11 +109,8 @@ struct CodeRegion
     [[nodiscard]] bool operator==(CodeRegion const&) const = default;
 };
 
-/// The function names @p module's name section gives, by ascending function index: none when it has no
-/// name section, or one that does not decode (names are advisory, so a malformed section names nothing).
-/// @param module The module.
-/// @return The names.
-[[nodiscard]] std::vector<binary::NameAssoc> functionNamesOf(binary::Module const& module);
+/// The names a code map is given (codeMapOf()).
+using binary::functionNamesOf;
 
 /// The map of @p code, in code order: its regions are adjacent and cover the code exactly.
 /// @param code The compiled code.

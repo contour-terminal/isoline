@@ -857,6 +857,7 @@ StoreState::StoreState(isoline::api::Engine const& engine,
               allocator,
               runtime::ComponentStoreConfig { .limits = config.limits,
                                               .observer = observer,
+                                              .debugger = config.debugger,
                                               .hostOwns = this,
                                               .fiberStacks = nullptr,
                                               .concurrency = config.concurrency,
@@ -942,6 +943,20 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
     _state->embedderState = std::move(embedding.embedderState);
 }
 
+std::expected<ComponentStore, isoline::api::StoreError> ComponentStore::create(
+    isoline::api::Engine const& engine,
+    isoline::api::IMemoryAllocator& allocator,
+    ComponentConfig const& config,
+    std::unique_ptr<IEmbedderState> embedderState,
+    isoline::api::IPollObserver* observer)
+{
+    auto const options =
+        isoline::api::StoreOptions { .limits = {}, .observer = observer, .debugger = config.debugger };
+    return isoline::api::Store::checkDebugger(engine, options).transform([&] {
+        return ComponentStore { engine, allocator, config, std::move(embedderState), observer };
+    });
+}
+
 bool detail::isBusyState(StoreState const& state) noexcept
 {
     // A call on one of its fibers counts in no activeCalls(): the thread running is what tells it.
@@ -1013,6 +1028,17 @@ std::expected<ResourceValue, canonical::Trap> ComponentStore::hostResource(HostR
 bool ComponentStore::isBusy() const noexcept
 {
     return _state != nullptr && isBusyState(*_state);
+}
+
+std::vector<GuestThread> ComponentStore::threads() const
+{
+    return _state == nullptr ? std::vector<GuestThread> {} : _state->runtime.guestThreads();
+}
+
+std::string ComponentStore::trapMessage() const
+{
+    auto const* const trap = _state == nullptr ? nullptr : _state->runtime.stoppedTrap();
+    return trap == nullptr ? std::string {} : trap->message();
 }
 
 bool ComponentStore::isLockedDown() const noexcept
