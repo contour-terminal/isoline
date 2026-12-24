@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <tuple>
 
 #include <isoline/text/ModuleWriter.hpp>
 
@@ -23,7 +24,7 @@ struct InstructionPrinterAccess
                                                    uint32_t instruction)
     {
         auto pieces = std::size_t { 0 };
-        (void) printer.textOf(function, instruction, pieces);
+        std::ignore = printer.textOf(function, instruction, pieces);
         return pieces;
     }
 };

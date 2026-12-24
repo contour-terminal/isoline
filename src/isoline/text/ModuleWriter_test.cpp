@@ -1270,6 +1270,20 @@ TEST_CASE("InstructionText.followsTheWriterOnTheNameSection")
     checkInstructionTexts(module);
 }
 
+TEST_CASE("InstructionText.aPrinterCanBeMoved")
+{
+    // As a client that keeps one for each module does.
+    auto const first = decodedText("(module (func i32.const 1 drop))");
+    auto const second = decodedText("(module (func block $l end))");
+    auto printers = std::vector<InstructionPrinter> {};
+    printers.emplace_back(first, WriterOptions {});
+    printers.emplace_back(second, WriterOptions {});
+    CHECK(printers.front().textOf(0, 0) == "i32.const 1");
+    printers.front() = std::move(printers.back());
+    printers.pop_back();
+    CHECK(printers.front().textOf(0, 0) == "block $l");
+}
+
 TEST_CASE("InstructionText.isCappedByTheOutputLimit")
 {
     // A label name of a megabyte: its text is refused, not produced, once it passes the limit.

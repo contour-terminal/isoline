@@ -2324,17 +2324,22 @@ then, and besides:
 
 - **A guest that waits for the host is not stopped.** `requestPause()` stops it once it goes on. An embedder that drives
   the store with `tick()` may set and clear breakpoints between two turns, on the store's thread or while that waits.
-  `ComponentStore::threads()` says there whether the guest waits for the host or only for its turn.
+  `ComponentStore::threads()` says there whether the guest waits for the host or only for its turn, and
+  `Debugger::suspended()` gives the stacks of its threads to read, as `PausedGuest::suspended()` does at a stop.
 - **A trap of the component model** is `TrapCode::HostTrap` to `PausedGuest::trap()`. `ComponentStore::trapMessage()`
   says at that stop what it is; it is empty where the core code itself trapped.
 - **Every trap ends the store,** as it does without a debugger, and so does `ResumeKind::Terminate`. The threads that
   still wait are taken off their stacks then, which is no stop.
-- **One thread is debugged,** which is all a program of the wasi-sdk has. A component may start more, or have several
-  calls in progress. The thread whose guest code is in progress the longest is debugged, until its outermost call ended;
-  the next one follows. The others stop only for a trap and for `requestPause()`, which whichever thread runs next
-  answers. `PausedGuest::thread()` is `StoppedThread::Another` then, and `frames()` is that thread's stack. They pass
-  breakpoints, and a step asked for there is a `Continue`. `IDebugHandler::onUndebuggedContext()` tells the client once
-  that such code runs.
+- **Every thread stops,** though a program of the wasi-sdk has but one. A component may start more, or have several
+  calls in progress. `PausedGuest::frames()` is the stack of the thread that stopped, which is the one that
+  `ComponentStore::threads()` lists as `GuestThreadState::Running`. The list has every thread, with an id that stays the
+  same as long as the thread lives, the export whose call it belongs to, and what it waits for (`GuestWaitTable`).
+  `PausedGuest::suspended()` has the stacks of the threads that wait, with frames, locals and operands to read. An
+  entry's `stack` tells which is whose, as `PausedGuest::stack()` does for the one that stopped.
+  A step belongs to its thread: what other threads run meanwhile does not end it, but a breakpoint there does, unless it
+  is answered with `Proceed`. `requestPause()` is answered by whichever thread runs next. `Continue` lets all of them go
+  on, in their turns; one cannot go on alone, as it would soon wait for another. A function lifted with a callback runs
+  on a new stack at each call of it, so a step ends with the call, and does not stop in the next one.
 - **`PausedGuest::call()` may not wait.** A guest function that sleeps, reads or writes is refused where it would wait,
   with `CallRefusal::WouldWait`: the thread it would suspend is the one that is stopped. What it changed until
   then stays changed, but nothing it began reaches the guest later: a call of the host may go on, its result is dropped.

@@ -81,7 +81,7 @@ std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createThread(Task
         _stacks->release(std::move(*stack));
         throw;
     }
-    place->_place = place;
+    admit(place);
     // From here on the stack is the fiber's: seat() gives it back to the pool on any failure.
     auto seated = std::expected<void, Trap> {};
     try
@@ -107,7 +107,7 @@ std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createWorkerThrea
         return std::unexpected { trapOf(TrapCode::Threads, _config.maxThreads) };
     auto const place = _threads.emplace(
         _threads.end(), *this, task, ThreadBody { std::in_place_type<ThreadStep>, std::move(step) });
-    place->_place = place;
+    admit(place);
     return std::ref(*place);
 }
 
@@ -119,7 +119,7 @@ std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createStagedThrea
         return std::unexpected { trapOf(TrapCode::Threads, _config.maxThreads) };
     auto const place = _threads.emplace(
         _threads.end(), *this, task, ThreadBody { std::in_place_type<ThreadEntry>, std::move(entry) });
-    place->_place = place;
+    admit(place);
     place->startWaiting(ready);
     return std::ref(*place);
 }
@@ -353,7 +353,7 @@ void Scheduler::letGo() noexcept
 
 Trap Scheduler::refuseWait()
 {
-    ISOLINE_PRECONDITION(_mode == Mode::Held);
+    Require(_mode == Mode::Held);
     _hold.refusal = WaitRefusal::Refused;
     return trapOf(TrapCode::BlockSync);
 }
@@ -394,11 +394,14 @@ bool Scheduler::isMadeSinceHold(Thread const& thread) const noexcept
 
 Thread* Scheduler::firstReadySinceHold(uint32_t instance) const noexcept
 {
-    for (auto* thread = _waitFirst; thread != nullptr; thread = thread->_waitNext)
-        if (thread->task().instance() == instance && thread->index().has_value() && isReady(thread->_ready)
-            && isMadeSinceHold(*thread))
-            return thread;
-    return nullptr;
+    auto const isOne = [&](Thread const& thread) {
+        return thread.task().instance() == instance && thread.index().has_value() && isReady(thread._ready)
+               && isMadeSinceHold(thread);
+    };
+    auto* thread = _waitFirst;
+    while (thread != nullptr && !isOne(*thread))
+        thread = thread->_waitNext;
+    return thread;
 }
 
 std::optional<std::expected<WaitOutcome, Trap>> Scheduler::endBlockAtOnce(Thread const& thread,
@@ -418,13 +421,20 @@ std::optional<std::expected<WaitOutcome, Trap>> Scheduler::endBlockAtOnce(Thread
     return Ended { std::unexpect, refuseWait() };
 }
 
-std::optional<GuestThreadState> Scheduler::idleThreads() const noexcept
+GuestThreadState Scheduler::stateOf(Thread const& thread) const noexcept
 {
-    ISOLINE_PRECONDITION(innermostThread() == nullptr);
-    if (_threads.empty())
-        return std::nullopt;
-    return std::ranges::any_of(_threads, &Thread::ready) ? GuestThreadState::Ready
-                                                         : GuestThreadState::Waiting;
+    if (&thread == _current)
+        return GuestThreadState::Running;
+    if (thread.ready())
+        return GuestThreadState::Ready;
+    // One that runs without being the current one resumed that, and waits for it.
+    return thread.state() == ThreadState::Suspended ? GuestThreadState::Suspended : GuestThreadState::Waiting;
+}
+
+void Scheduler::admit(std::list<Thread>::iterator place) noexcept
+{
+    place->_place = place;
+    place->_id = GuestThreadId { .value = ++_lastId };
 }
 
 Thread* Scheduler::firstReady(std::optional<uint32_t> instance) const noexcept

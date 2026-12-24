@@ -47,14 +47,6 @@ enum class WaitsForTurn : uint8_t
     Yes, ///< It is.
 };
 
-/// What a thread of the guest does, as a debugger's client shows it.
-enum class GuestThreadState : uint8_t
-{
-    Waiting, ///< It waits for the host, or for another thread.
-    Ready,   ///< It waits for its turn alone: the store's loop resumes it.
-    Running, ///< Its code runs, or is stopped at.
-};
-
 /// Whether a tick found a thread to run.
 enum class TickOutcome : uint8_t
 {
@@ -383,10 +375,14 @@ class Scheduler
     /// @return Whether one was.
     [[nodiscard]] WaitRefusal takeRefusal() noexcept;
 
-    /// What the live threads do, taken together. Precondition (checked): no thread runs, on a fiber or on the
-    /// host's stack. O(threads).
-    /// @return Ready where any is; Waiting where all wait; nothing where none lives.
-    [[nodiscard]] std::optional<GuestThreadState> idleThreads() const noexcept;
+    /// Calls @p visit with each live thread and what it does, in the order they were made. A call on its
+    /// caller's stack is not one of them: it is that stack's thread's.
+    template <typename Visit>
+    void forEachThread(Visit const& visit) const
+    {
+        for (auto const& thread: _threads)
+            visit(thread, stateOf(thread));
+    }
 
     /// @return The live threads.
     [[nodiscard]] std::size_t liveThreads() const noexcept { return _threads.size(); }
@@ -448,6 +444,12 @@ class Scheduler
     /// resume() with @p signal for the first thread of the chain.
     [[nodiscard]] std::expected<void, CallError> resumeWith(Thread& thread, fiber::ResumeSignal signal);
 
+    /// What @p thread, a live one, does.
+    [[nodiscard]] GuestThreadState stateOf(Thread const& thread) const noexcept;
+
+    /// Tells the thread at @p place, just made, where it is kept, and names it.
+    void admit(std::list<Thread>::iterator place) noexcept;
+
     /// Appends @p thread to the waiting list.
     void startWaiting(Thread& thread) noexcept;
 
@@ -495,8 +497,9 @@ class Scheduler
     Thread* _waitFirst = nullptr;  ///< The thread that began to wait first.
     Thread* _waitLast = nullptr;   ///< The thread that began to wait last.
     Mode _mode = Mode::Running;
-    Hold _hold {};    ///< What hold() keeps, while Held.
-    uint64_t _random; ///< The seeded generator's state.
+    Hold _hold {};                            ///< What hold() keeps, while Held.
+    uint64_t _random;                         ///< The seeded generator's state.
+    uint64_t _lastId = HostStackThread.value; ///< The number of the thread made last.
 };
 
 /// A call on its caller's stack in progress while it lives (an inline call, a guest destructor, a `realloc`,

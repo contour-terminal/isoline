@@ -6,6 +6,7 @@
 #include <expected>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -17,9 +18,12 @@
 #include <isoline/dap/Protocol.hpp>
 #include <isoline/dap/detail/ClientFiles.hpp>
 #include <isoline/dap/detail/HitCondition.hpp>
+#include <isoline/dap/detail/HitFrame.hpp>
+#include <isoline/dap/detail/LogMessage.hpp>
 #include <isoline/dap/detail/ModuleView.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/Debugger.hpp>
+#include <isoline/symbols/Expression.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 
 namespace isoline::dap::detail
@@ -37,7 +41,8 @@ enum class BreakpointKind : uint8_t
 struct BreakpointGroup
 {
     BreakpointKind kind = BreakpointKind::Line; ///< Their kind.
-    /// For lines, their file. A client may call one file by several paths: they are of one group.
+    /// For lines, the client's file. Its spellings are of one group, and another file of the client's is of
+    /// another.
     std::string file {};
 
     /// Equal when both are.
@@ -77,13 +82,30 @@ struct BreakpointState
     std::optional<CodeAddress> address {}; ///< Its first instruction.
 };
 
+/// What a note on a breakpoint is.
+enum class NoteKind : uint8_t
+{
+    Notice, ///< Of the breakpoint itself: what is not known of it.
+    Log,    ///< A log message, which one thread wrote.
+};
+
+/// What a person is told of a breakpoint.
+struct BreakpointNote
+{
+    NoteKind kind = NoteKind::Notice;    ///< What it is.
+    std::string text {};                 ///< It.
+    symbols::SourcePosition position {}; ///< For a log message, its line, if that is known.
+};
+
 /// What the breakpoints at an instruction say of a stop there.
 struct BreakpointHit
 {
     std::vector<int64_t> ids {};                   ///< Those for which it stops; none: the guest goes on.
     BreakpointKind kind = BreakpointKind::Line;    ///< The first one's.
     std::vector<symbols::SourcePosition> lines {}; ///< Theirs, as symbols::shownFrames() wants them.
-    std::vector<std::string> notes {};             ///< What a person should be told of it, a line each.
+    std::string description {}; ///< Why it stops where that is not plain; empty for breakpoints that hold.
+    /// What a person should be told of it: log messages, and once for each breakpoint what is not known.
+    std::vector<BreakpointNote> notes {};
 };
 
 /// The breakpoints of a session. The debugger's own are set one for each instruction, however many of a
@@ -93,6 +115,10 @@ struct BreakpointHit
 ///
 /// One that is set at the instruction before which the guest is parked for that very change is for the next
 /// time the guest comes there: this time it was there already.
+///
+/// The hits of one are counted over all threads together, as gdb and LLDB do: `== 3` is the third hit of any
+/// thread. Nothing of a hit is kept but that count, so a condition and a log message are of the thread that
+/// came there, whichever stopped before.
 ///
 /// Used while the debugger may be (debug::Debugger).
 class Breakpoints
@@ -115,12 +141,17 @@ class Breakpoints
     [[nodiscard]] std::vector<BreakpointState> replace(BreakpointGroup const& group,
                                                        std::span<AskedBreakpoint const> asked);
 
-    /// The guest came to an instruction with a breakpoint: counts the hit of each that is there.
+    /// The guest came to an instruction with a breakpoint: asks each that is there. One whose condition
+    /// holds, or that has none, counts the hit.
     /// @param where The instruction.
+    /// @param frame What the conditions and log messages are evaluated in.
     /// @return Whether to stop.
-    [[nodiscard]] BreakpointHit hit(CodeAddress const& where);
+    [[nodiscard]] BreakpointHit hit(CodeAddress const& where, IHitFrame& frame);
 
   private:
+    /// Of a breakpoint whose reasons are ever new, the console tells no more than these. The stop has each.
+    static constexpr auto MostReasons = std::size_t { 16 };
+
     /// An instruction by module and offset, in the order of the code.
     using Key = std::pair<uint32_t, uint32_t>;
 
@@ -145,10 +176,14 @@ class Breakpoints
     {
         BreakpointGroup group;
         AskedBreakpoint asked;
+        std::optional<symbols::Expression> condition {}; ///< Read once, and evaluated at every hit.
         std::optional<HitCondition> hitCondition {};
+        std::optional<LogMessage> logMessage {};
+        std::string refusal {}; ///< What is wrong with one of these; it is not set then.
         BreakpointState state {};
-        std::vector<Place> places {}; ///< Those that are set.
-        uint64_t hits = 0;            ///< How often the guest came to one of them.
+        std::vector<Place> places {};  ///< Those that are set.
+        uint64_t hits = 0;             ///< How often any thread came to one of them, and the condition held.
+        std::set<std::string> told {}; ///< The reasons that a person was told; MostReasons at most.
     };
 
     /// An instruction with a breakpoint of the debugger.
@@ -163,19 +198,23 @@ class Breakpoints
     {
         No,
         Yes,
-        NotKnown, ///< The guest stops, and the person is told why.
+        NotKnown, ///< The guest stops, unless there is a log message, and the person is told why.
     };
 
     /// What a breakpoint says of a hit.
     struct Judgement
     {
         Holds holds = Holds::Yes;
-        std::string reason {}; ///< For Holds::NotKnown, why.
+        std::string reason {};             ///< For Holds::NotKnown, why.
+        std::optional<std::string> log {}; ///< What to write; Holds::No then.
     };
 
     /// Whether a breakpoint that the guest came to stops it. The one place that knows of conditions, counts
     /// and log messages.
-    [[nodiscard]] static Judgement judge(Row& row);
+    [[nodiscard]] Judgement judge(Row& row, symbols::SourcePosition const& line, IHitFrame& frame) const;
+
+    /// A new row, whose texts are read.
+    [[nodiscard]] static Row rowOf(int64_t id, BreakpointGroup const& group, AskedBreakpoint const& asked);
 
     /// The places of breakpoints on lines of a file, one answer for each.
     [[nodiscard]] std::vector<Found> placesOfLines(FileChoice const& file,
@@ -214,6 +253,7 @@ class Breakpoints
     ClientFiles* _files;
     std::size_t _most;               ///< The most rows.
     std::size_t _mostOfRequest;      ///< The most of one replace().
+    std::size_t _mostLogged;         ///< The most bytes of a log message.
     std::map<int64_t, Row> _rows {}; ///< By id, which is the order they were asked for in.
     std::map<Key, Stop> _stops {};
     int64_t _lastId = 0; ///< Ids are never used again.

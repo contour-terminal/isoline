@@ -2,10 +2,13 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <map>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <isoline/dap/detail/ModuleView.hpp>
@@ -27,8 +30,10 @@ struct FileChoice
     /// why.
     std::vector<ChosenFile> files {};
     std::string problem {}; ///< Why there is no file; else empty.
-    std::string
-        remark {}; ///< What a person should know of the choice; empty where the path was the file's own.
+    /// How well they fit (symbols::FileFit::sharedParts); 0 where that is not known.
+    std::size_t sharedParts = 0;
+    /// What a person should know of the choice; empty where the path was the file's own.
+    std::string remark {};
 };
 
 /// The files of a program by the paths of a client: which one a path means, over all modules, and how the
@@ -42,20 +47,52 @@ class ClientFiles
     /// Finds what a path means. Of all modules' files those count that fit it best: one with the path itself
     /// before any other, else one that shares more of its end (symbols::FileFit). Where files that fit alike
     /// differ, none is taken, unless the client gave a mere name.
-    ///
-    /// The file is called by this path from then on, if the path has a directory.
     /// @param path The path.
     /// @return What it means.
-    [[nodiscard]] FileChoice choose(std::string_view path);
+    [[nodiscard]] FileChoice choose(std::string_view path) const;
+
+    /// Whether a file of the client's has breakpoints.
+    enum class Breakpoints : uint8_t
+    {
+        None,
+        Some,
+    };
+
+    /// The client set the breakpoints in the file of a path.
+    /// @param path The path.
+    /// @param choice What choose() gave for it.
+    /// @param breakpoints Whether there are any now. A file without them names nothing.
+    void named(std::string_view path, FileChoice const& choice, Breakpoints breakpoints);
+
+    /// What a person is to be told: which files are called otherwise since the last call.
+    /// @return A line for each change.
+    [[nodiscard]] std::vector<std::string> takeChanges() { return std::exchange(_changes, {}); }
+
+    /// What tells a client's files apart: a path without its spelling. The letters' case is one where the
+    /// path is of Windows, with a drive or a share.
+    /// @param path The path.
+    /// @return It.
+    [[nodiscard]] static std::string keyOf(std::string_view path);
 
     /// How the client calls a file.
     /// @param file A path of a symbol source.
-    /// @return The client's path, once one was taken for it; else the same.
-    [[nodiscard]] std::string const& shown(std::string const& file) const;
+    /// @return The path of the client's file with breakpoints that fits it best, by more than a like name: an
+    ///         editor that cannot open a source is better off than one that opens another program's. The same
+    ///         path where there is none, or several fit alike.
+    [[nodiscard]] std::string shown(std::string const& file) const;
 
   private:
     std::span<ModuleView const> _modules;
-    std::map<std::string, std::string, std::less<>> _shown {}; ///< The client's path by a source's.
+    /// A file of the client's that leads to one of the program.
+    struct Claim
+    {
+        std::string path {};         ///< As the client wrote it last.
+        std::size_t sharedParts = 0; ///< How well it fits: symbols::FileFit::sharedParts, more than 1.
+    };
+
+    /// By the path of a source, and then by keyOf() of the client's.
+    std::map<std::string, std::map<std::string, Claim, std::less<>>, std::less<>> _claims {};
+    std::vector<std::string> _changes {}; ///< takeChanges().
 };
 
 } // namespace isoline::dap::detail

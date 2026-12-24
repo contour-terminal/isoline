@@ -617,35 +617,188 @@ TEST_CASE("dap.LiveVariables: what a rule file's mistake quotes is cut, and has 
     CHECK(!told.contains('\x1b'));
 }
 
+namespace
+{
+/// A client that writes to variables by their names, and is not told when others change by that.
+class Writer
+{
+  public:
+    /// @param limits The session's.
+    /// @param stop Where the guest is stopped.
+    explicit Writer(std::string_view stop, isoline::dap::Limits const& limits = {}):
+        _editor { { .limits = limits } }
+    {
+        runTo(_editor, Containers, stop);
+    }
+
+    /// The reference of what an expression leads to, whose children the client is shown.
+    [[nodiscard]] json::Value listed(std::string_view expression)
+    {
+        auto const answer = evaluate(expression);
+        INFO(json::write(answer));
+        auto const reference = answer["body"]["variablesReference"];
+        REQUIRE(reference.asInteger().value_or(0) != 0);
+        CHECK(!allIn(_editor, reference).empty());
+        return reference;
+    }
+
+    /// The names and the texts of what is in a container now.
+    [[nodiscard]] std::map<std::string, std::string> contentOf(json::Value const& reference)
+    {
+        auto all = std::map<std::string, std::string> {};
+        for (auto const& each: allIn(_editor, reference))
+            all.emplace(textAt(each, { "name" }), textAt(each, { "value" }));
+        return all;
+    }
+
+    [[nodiscard]] std::string textOf(std::string_view expression)
+    {
+        return textAt(evaluate(expression), { "body", "result" });
+    }
+
+    /// Writes, and gives the new text, or why it was refused.
+    [[nodiscard]] std::string write(json::Value const& reference,
+                                    std::string_view name,
+                                    std::string_view value)
+    {
+        auto const answer = _editor.ask(
+            "setVariable",
+            json::Object { { "variablesReference", reference }, { "name", name }, { "value", value } });
+        return isSuccess(answer) ? textAt(answer, { "body", "value" })
+                                 : "refused: " + textAt(answer, { "message" });
+    }
+
+    /// The one that has a member of a name, of what an expression leads to and the bases in it.
+    [[nodiscard]] json::Value baseWith(std::string_view expression, std::string_view member)
+    {
+        auto waiting = std::vector<json::Value> { listed(expression) };
+        while (!waiting.empty())
+        {
+            auto const reference = waiting.back();
+            waiting.pop_back();
+            for (auto const& each: allIn(_editor, reference))
+            {
+                if (textAt(each, { "name" }) == member)
+                    return reference;
+                if (each["variablesReference"].asInteger().value_or(0) != 0)
+                    waiting.push_back(each["variablesReference"]);
+            }
+        }
+        FAIL("no base has it");
+        return {};
+    }
+
+    /// The scope the client is shown the arguments or locals in.
+    [[nodiscard]] json::Value scope(std::string_view name)
+    {
+        auto const reference = Opened { _editor }.at({ name });
+        CHECK(!allIn(_editor, reference).empty());
+        return reference;
+    }
+
+  private:
+    [[nodiscard]] json::Value evaluate(std::string_view expression)
+    {
+        return _editor.ask("evaluate", json::Object { { "expression", expression } });
+    }
+
+    Editor _editor;
+};
+
+/// The address in a pointer's text.
+[[nodiscard]] uint64_t addressIn(std::string const& text)
+{
+    CAPTURE(text);
+    auto const begin = text.find("0x");
+    REQUIRE(begin != std::string::npos);
+    return std::stoull(text.substr(begin), nullptr, 16);
+}
+
+} // namespace
+
 TEST_CASE("dap.LiveVariables: an element that moved is not taken for the one that was shown", "[dap]")
 {
-    auto editor = Editor {};
-    runTo(editor, Containers, "nested");
-    auto opened = Opened { editor };
-    auto const odd = opened.at({ "Locals", "groups", R"(["odd"])" });
-    CHECK(allIn(editor, odd).size() == 2);
+    auto writer = Writer { "nested" };
+    auto const odd = writer.listed(R"(groups["odd"])");
     // The vector is made to begin at its second element.
-    auto const layout =
-        editor.ask("evaluate", json::Object { { "expression", R"(groups["odd"].__layout_)" } });
-    INFO(json::write(layout));
-    auto const members = allIn(editor, layout["body"]["variablesReference"]);
-    auto const begin = std::ranges::find_if(
-        members, [](json::Value const& each) { return each["name"].asString() == "__begin_"; });
-    REQUIRE(begin != members.end());
-    auto const text = textAt(*begin, { "value" });
-    CAPTURE(text);
-    auto const address = std::stoull(text.substr(text.find("0x")), nullptr, 16);
-    auto const written =
-        editor.ask("setVariable",
-                   json::Object { { "variablesReference", layout["body"]["variablesReference"] },
-                                  { "name", "__begin_" },
-                                  { "value", std::format("{}", address + 4) } });
-    INFO(json::write(written));
-    REQUIRE(isSuccess(written));
-    auto const refused = editor.ask(
-        "setVariable", json::Object { { "variablesReference", odd }, { "name", "[0]" }, { "value", "99" } });
-    CHECK(textAt(refused, { "message" }) == "`[0]` is another element now; open the list again");
-    CHECK(opened.textOf({ "Locals", "groups", R"(["odd"])" }, "[0]") == "3");
+    auto const layout = writer.listed(R"(groups["odd"].__layout_)");
+    auto const begin = addressIn(writer.contentOf(layout)["__begin_"]);
+    CHECK(addressIn(writer.write(layout, "__begin_", std::format("{}", begin + 4))) == begin + 4);
+    CHECK(writer.write(odd, "[0]", "99") == "refused: `[0]` is another element now; open the list again");
+    CHECK(writer.textOf(R"(groups["odd"][0])") == "3");
+    // Once the client has seen it, it is the one that is meant.
+    CHECK(writer.contentOf(odd)["[0]"] == "3");
+    CHECK(writer.write(odd, "[0]", "99") == "99");
+    CHECK(writer.textOf(R"(groups["odd"][0])") == "99");
+}
+
+TEST_CASE("dap.LiveVariables: an element that a list has no more is not written", "[dap]")
+{
+    auto writer = Writer { "nested" };
+    auto const odd = writer.listed(R"(groups["odd"])");
+    auto const layout = writer.listed(R"(groups["odd"].__layout_)");
+    // It ends behind its first element, by a pointer or by a size.
+    auto const members = writer.contentOf(layout);
+    auto const begin = addressIn(members.at("__begin_"));
+    auto const changed = members.contains("__size_")
+                             ? writer.write(layout, "__size_", "1")
+                             : writer.write(layout, "__end_", std::format("{}", begin + 4));
+    INFO(changed);
+    CHECK(!changed.starts_with("refused"));
+    CHECK(writer.textOf(R"(groups["odd"])") == "size 1");
+    CHECK(writer.write(odd, "[1]", "99") == "refused: `[1]` is no longer there");
+    CHECK(writer.write(odd, "[0]", "7") == "7");
+    CHECK(writer.contentOf(odd) == std::map<std::string, std::string> { { "[0]", "7" } });
+    // What was behind it has its value still.
+    auto const again = members.contains("__size_")
+                           ? writer.write(layout, "__size_", "2")
+                           : writer.write(layout, "__end_", std::format("{}", begin + 8));
+    CHECK(!again.starts_with("refused"));
+    CHECK(writer.contentOf(odd) == std::map<std::string, std::string> { { "[0]", "7" }, { "[1]", "3" } });
+}
+
+TEST_CASE("dap.LiveVariables: a variant that holds another alternative now is not written as the one shown",
+          "[dap]")
+{
+    auto writer = Writer { "locals" };
+    auto const locals = writer.scope("Locals");
+    CHECK(writer.contentOf(locals)["localFirstVariant"] == "13");
+    CHECK(writer.write(locals, "localFirstVariant", "14") == "14");
+    auto const implementation = writer.baseWith("localFirstVariant.__impl_", "__index");
+    auto const other = writer.write(implementation, "__index", "1");
+    CAPTURE(other);
+    CHECK(!other.starts_with("refused"));
+    // The string that is there now begins where the number did.
+    CHECK(writer.write(locals, "localFirstVariant", "15")
+          == "refused: `localFirstVariant` is another element now; open the list again");
+    CHECK(!writer.write(implementation, "__index", "0").starts_with("refused"));
+    CHECK(writer.textOf("localFirstVariant") == "14");
+}
+
+TEST_CASE("dap.LiveVariables: a variable is written by the name it was shown by, cut or numbered", "[dap]")
+{
+    auto writer = Writer { "locals", { .nameBytes = 5 } };
+    auto const locals = writer.scope("Local...");
+    auto const texts = writer.contentOf(locals);
+    // Many begin alike: the one that is 13 is found by its text.
+    auto const variant = std::ranges::find(texts, "13", &std::pair<std::string const, std::string>::second);
+    REQUIRE(variant != texts.end());
+    CAPTURE(variant->first);
+    CHECK(variant->first.starts_with("local... ("));
+    CHECK(writer.write(locals, variant->first, "15") == "15");
+    CHECK(writer.textOf("localFirstVariant") == "15");
+    // No other has changed.
+    auto expected = texts;
+    expected[variant->first] = "15";
+    CHECK(writer.contentOf(locals) == expected);
+
+    // Two pairs of one key.
+    auto const map = writer.listed("localMultiMap");
+    CHECK(writer.contentOf(map)
+          == std::map<std::string, std::string> { { "[4]", "40" }, { "[4] (2)", "41" } });
+    CHECK(writer.write(map, "[4] (2)", "99") == "99");
+    CHECK(writer.contentOf(map)
+          == std::map<std::string, std::string> { { "[4]", "40" }, { "[4] (2)", "99" } });
 }
 
 TEST_CASE("dap.LiveVariables: without the built-in rules values are as the language has them", "[dap]")

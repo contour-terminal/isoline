@@ -116,7 +116,7 @@ enum class ThreadState : uint8_t
 {
     Runs,      ///< It is the one that runs guest code, or that stopped.
     Ready,     ///< It goes on when it is its turn.
-    Waits,     ///< It waits for the host.
+    Waits,     ///< It waits, for the host or for what another thread may bring.
     Suspended, ///< It waits for another thread of the guest to resume it.
 };
 
@@ -126,7 +126,8 @@ struct ThreadEntry
     int64_t id = 0;                        ///< Never used again for another thread.
     std::string name {};                   ///< For people.
     ThreadState state = ThreadState::Runs; ///< What it does.
-    std::string waitsFor {}; ///< What it waits for; empty where that is not known, or it does not wait.
+    /// What it waits for, as said after "waits for"; empty for the host, and where it does not wait.
+    std::string waitsFor {};
 };
 
 /// What a core module of the program is.

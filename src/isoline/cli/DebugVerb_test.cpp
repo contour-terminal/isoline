@@ -905,9 +905,10 @@ TEST_CASE("Debug.aModuleTakesTheSymbolFileItNames")
         static_cast<void>(client.launch(json::Object {
             { "program", "loops.wasm" }, { "invoke", "run" }, { "symbolFiles", std::move(files) } }));
         auto const loaded = client.event("module");
-        stream.finish();
+        // To its end: what is said of the launch comes before that, but may come after the module's event.
+        auto const end = client.runToEnd();
         CHECK(server.join() == ExitCode::Success);
-        return std::pair { json::write(loaded), client.outputOf("console") };
+        return std::pair { json::write(loaded), end.console };
     };
     auto const [with, nothing] = launched({ json::Value { "symbols/loops.debug.wasm" } });
     CHECK_THAT(with, ContainsSubstring("DWARF 4"));

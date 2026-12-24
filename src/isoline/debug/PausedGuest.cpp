@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -110,23 +111,176 @@ namespace
     }
 } // namespace
 
+namespace detail
+{
+
+    std::vector<FrameInfo> StackReader::frames() const
+    {
+        auto frames = std::vector<FrameInfo> {};
+        for (auto const* const invocation: _invocations)
+        {
+            // Above it is the host function that made the newer one, or that it waits in.
+            if (invocation != _invocations.front() || _top == FrameKind::Host)
+                frames.push_back(FrameInfo { .kind = FrameKind::Host });
+            for (auto const frame: std::views::iota(uint32_t { 0 }, invocation->frameCount()))
+            {
+                auto const position = invocation->position(frame);
+                frames.push_back(FrameInfo { .kind = FrameKind::Wasm,
+                                             .instance = position.instance,
+                                             .location = _table->locationOf(position) });
+            }
+        }
+        return frames;
+    }
+
+    std::expected<StackReader::WasmFrame, DebugError> StackReader::wasmFrame(uint32_t frame) const
+    {
+        // As frames() lists them.
+        auto left = frame;
+        for (auto* const invocation: _invocations)
+        {
+            if (invocation != _invocations.front() || _top == FrameKind::Host)
+            {
+                if (left == 0)
+                    break; // a host frame
+                --left;
+            }
+            if (left < invocation->frameCount())
+                return WasmFrame { .invocation = invocation, .frame = left };
+            left -= invocation->frameCount();
+        }
+        return std::unexpected { DebugError::NoSuchFrame };
+    }
+
+    std::expected<OffsetRange, DebugError> StackReader::bodyOf(uint32_t frame) const
+    {
+        return wasmFrame(frame).transform([this](WasmFrame const& found) {
+            return _table->bodyAt(found.invocation->position(found.frame));
+        });
+    }
+
+    std::expected<std::vector<DebugValue>, DebugError> StackReader::locals(uint32_t frame) const
+    {
+        return wasmFrame(frame).and_then([&](WasmFrame const& found) {
+            std::ignore = settledStore();
+            auto values = std::vector<runtime::Value> {};
+            found.invocation->readLocals(found.frame, values);
+            return present(values);
+        });
+    }
+
+    std::expected<std::vector<DebugValue>, DebugError> StackReader::operands(uint32_t frame) const
+    {
+        return wasmFrame(frame).and_then(
+            [&](WasmFrame const& found) -> std::expected<std::vector<DebugValue>, DebugError> {
+                if (!found.invocation->hasOperands(found.frame))
+                    return std::unexpected { DebugError::NotOffered };
+                std::ignore = settledStore();
+                auto values = std::vector<runtime::Value> {};
+                found.invocation->readOperands(found.frame, values);
+                return present(values);
+            });
+    }
+
+    runtime::Store& StackReader::settledStore() const
+    {
+        auto& store = _store->runtimeStore({});
+        // Unpolled, it always completes.
+        Require(store.completePausedCollection(garbagecollection::PollMode::None).has_value());
+        return store;
+    }
+
+    std::expected<std::vector<DebugValue>, DebugError> StackReader::present(
+        std::span<runtime::Value const> values) const
+    {
+        auto& store = _store->runtimeStore({});
+        auto& roots = store.hostRoots();
+        auto held = std::vector(values.begin(), values.end());
+        // Refused as a whole where they do not fit, so that a refusal takes no handle.
+        auto const objects = static_cast<uint64_t>(std::ranges::count_if(held, runtime::holdsObject));
+        if (objects > store.limits().maxHostRoots - roots.used()
+            || !runtime::rootForHost(roots, store.innermostRootScope(), held))
+            return std::unexpected { DebugError::HostRootLimit };
+        // A loop, not views::transform | ranges::to: Clang rejects that pipe over libstdc++ 14's adaptor
+        // closure.
+        auto presented = std::vector<DebugValue> {};
+        presented.reserve(held.size());
+        for (auto const& value: held)
+            presented.push_back(lent(value));
+        return presented;
+    }
+
+    DebugValue StackReader::lent(api::Value const& value) const
+    {
+        if (isException(value))
+            return BorrowedException { currentLoan(), std::get<runtime::Ref>(value).address };
+        return value;
+    }
+
+    BorrowedException::Loan StackReader::currentLoan() const
+    {
+        return BorrowedException::Loan { .store = _store->id().serial(),
+                                         .period = *_period,
+                                         .collections = _store->runtimeStore({}).completedCollections() };
+    }
+
+} // namespace detail
+
+SuspendedStack::SuspendedStack(api::StackId id,
+                               std::weak_ptr<void> rest,
+                               std::vector<runtime::IDebuggedInvocation*> invocations,
+                               detail::BreakpointTable const& table,
+                               api::Store& store,
+                               uint64_t const& period):
+    _id { id },
+    _rest { std::move(rest) },
+    _invocations { std::move(invocations) },
+    _table { &table },
+    _store { &store },
+    _period { &period },
+    // Where its newest invocation has no frame left, a host function took the last one's place.
+    _top { _invocations.front()->frameCount() != 0 && table.waitsAt(_invocations.front()->position(0))
+               ? FrameKind::Wasm
+               : FrameKind::Host },
+    _frames { reader().frames() }
+{
+}
+
+api::Module const* SuspendedStack::moduleOf(FrameInfo const& frame) const noexcept
+{
+    return frame.kind == FrameKind::Host || _rest.expired() ? nullptr : _table->moduleOf(frame.instance);
+}
+
+api::Store* SuspendedStack::store() const noexcept
+{
+    return _rest.expired() ? nullptr : _store;
+}
+
+std::expected<OffsetRange, DebugError> SuspendedStack::bodyOf(uint32_t frame) const
+{
+    if (_rest.expired())
+        return std::unexpected { DebugError::Expired };
+    return reader().bodyOf(frame);
+}
+
+std::expected<std::vector<DebugValue>, DebugError> SuspendedStack::locals(uint32_t frame) const
+{
+    if (_rest.expired())
+        return std::unexpected { DebugError::Expired };
+    return reader().locals(frame);
+}
+
+std::expected<std::vector<DebugValue>, DebugError> SuspendedStack::operands(uint32_t frame) const
+{
+    if (_rest.expired())
+        return std::unexpected { DebugError::Expired };
+    return reader().operands(frame);
+}
+
 std::span<FrameInfo const> PausedGuest::frames() const noexcept
 {
-    if (!_frames.empty())
-        return _frames;
-    for (auto const* const invocation: _invocations)
-    {
-        // Between two invocations is the host function that made the newer one.
-        if (invocation != _invocations.front())
-            _frames.push_back(FrameInfo { .kind = FrameKind::Host });
-        for (auto const frame: std::views::iota(uint32_t { 0 }, invocation->frameCount()))
-        {
-            auto const position = invocation->position(frame);
-            _frames.push_back(FrameInfo { .kind = FrameKind::Wasm,
-                                          .instance = position.instance,
-                                          .location = _table->locationOf(position) });
-        }
-    }
+    if (_frames.empty())
+        _frames = _reader.frames();
     return _frames;
 }
 
@@ -140,51 +294,22 @@ api::Module const* PausedGuest::moduleOf(uint32_t instance) const noexcept
     return _table->moduleOf(instance);
 }
 
-std::expected<OffsetRange, DebugError> PausedGuest::bodyOf(uint32_t frame) const
-{
-    return wasmFrame(frame).transform(
-        [this](WasmFrame const& found) { return _table->bodyAt(found.invocation->position(found.frame)); });
-}
-
 std::expected<std::vector<DebugValue>, DebugError> PausedGuest::thrownPayload()
 {
     if (!_cause.thrown)
         return std::unexpected { DebugError::NotOffered };
     auto& store = settledStore();
     auto operands = std::vector<runtime::Value> {};
-    _invocations.front()->readOperands(0, operands);
+    _reader.invocations().front()->readOperands(0, operands);
     if (_cause.thrown->instruction == ThrowInstruction::ThrowRef)
         return present(store.exception(std::get<runtime::Ref>(operands.back()).address).payload);
     auto const count = store.type(store.tag(_cause.thrown->tag).typeId).params.size();
     return present(std::span { operands }.last(count));
 }
 
-std::expected<std::vector<DebugValue>, DebugError> PausedGuest::locals(uint32_t frame)
-{
-    return wasmFrame(frame).and_then([&](WasmFrame const& found) {
-        std::ignore = settledStore();
-        auto values = std::vector<runtime::Value> {};
-        found.invocation->readLocals(found.frame, values);
-        return present(values);
-    });
-}
-
-std::expected<std::vector<DebugValue>, DebugError> PausedGuest::operands(uint32_t frame)
-{
-    return wasmFrame(frame).and_then(
-        [&](WasmFrame const& found) -> std::expected<std::vector<DebugValue>, DebugError> {
-            if (!found.invocation->hasOperands(found.frame))
-                return std::unexpected { DebugError::NotOffered };
-            std::ignore = settledStore();
-            auto values = std::vector<runtime::Value> {};
-            found.invocation->readOperands(found.frame, values);
-            return present(values);
-        });
-}
-
 std::expected<void, DebugError> PausedGuest::setLocal(uint32_t frame, uint32_t local, api::Value value)
 {
-    return wasmFrame(frame).and_then([&](WasmFrame const& found) {
+    return _reader.wasmFrame(frame).and_then([&](detail::StackReader::WasmFrame const& found) {
         auto const position = found.invocation->position(found.frame);
         return typeOfLocal(settledStore().moduleInstance(position.instance), position.codeIndex, local)
             .and_then([&](binary::ValueType const& type) { return storable(value, type); })
@@ -415,59 +540,6 @@ std::expected<BorrowedException, DebugError> PausedGuest::borrow(api::Ref const&
     return asked;
 }
 
-runtime::Store& PausedGuest::settledStore()
-{
-    auto& store = _store->runtimeStore({});
-    // Unpolled, it always completes.
-    Require(store.completePausedCollection(garbagecollection::PollMode::None).has_value());
-    return store;
-}
-
-std::expected<PausedGuest::WasmFrame, DebugError> PausedGuest::wasmFrame(uint32_t frame) const
-{
-    // As frames() lists them.
-    auto left = frame;
-    for (auto* const invocation: _invocations)
-    {
-        if (invocation != _invocations.front())
-        {
-            if (left == 0)
-                break; // a host frame
-            --left;
-        }
-        if (left < invocation->frameCount())
-            return WasmFrame { .invocation = invocation, .frame = left };
-        left -= invocation->frameCount();
-    }
-    return std::unexpected { DebugError::NoSuchFrame };
-}
-
-std::expected<std::vector<DebugValue>, DebugError> PausedGuest::present(
-    std::span<runtime::Value const> values)
-{
-    auto& store = _store->runtimeStore({});
-    auto& roots = store.hostRoots();
-    auto held = std::vector(values.begin(), values.end());
-    // Refused as a whole where they do not fit, so that a refusal takes no handle.
-    auto const objects = static_cast<uint64_t>(std::ranges::count_if(held, runtime::holdsObject));
-    if (objects > store.limits().maxHostRoots - roots.used()
-        || !runtime::rootForHost(roots, store.innermostRootScope(), held))
-        return std::unexpected { DebugError::HostRootLimit };
-    // A loop, not views::transform | ranges::to: Clang rejects that pipe over libstdc++ 14's adaptor closure.
-    auto presented = std::vector<DebugValue> {};
-    presented.reserve(held.size());
-    for (auto const& value: held)
-        presented.push_back(lent(value));
-    return presented;
-}
-
-DebugValue PausedGuest::lent(api::Value const& value) const
-{
-    if (isException(value))
-        return BorrowedException { currentLoan(), std::get<runtime::Ref>(value).address };
-    return value;
-}
-
 std::expected<DebugValue, DebugError> PausedGuest::present(runtime::Value const& value)
 {
     return present(std::span { &value, 1 }).transform([](std::vector<DebugValue> const& values) {
@@ -500,13 +572,6 @@ std::expected<runtime::Value, DebugError> PausedGuest::storable(api::Value value
 DebugError PausedGuest::refusalOf(api::Value const& value, binary::ValueType const& type)
 {
     return storable(value, type).error_or(DebugError::TypeMismatch);
-}
-
-BorrowedException::Loan PausedGuest::currentLoan() const
-{
-    return BorrowedException::Loan { .store = _store->id().serial(),
-                                     .period = *_period,
-                                     .collections = _store->runtimeStore({}).completedCollections() };
 }
 
 } // namespace isoline::debug

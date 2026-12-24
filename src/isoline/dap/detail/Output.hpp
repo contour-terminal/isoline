@@ -89,4 +89,8 @@ class OutputQueue
 /// @return Its size, or up to three bytes less where it ends within a character.
 [[nodiscard]] std::size_t endOfCharacters(std::string_view text) noexcept;
 
+/// @p name as a person is shown it: without control characters, and cut to @p most bytes. A module may name a
+/// function anything.
+[[nodiscard]] std::string shownName(std::string_view name, std::size_t most);
+
 } // namespace isoline::dap::detail

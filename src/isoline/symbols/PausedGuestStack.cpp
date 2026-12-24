@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -190,13 +189,20 @@ class PausedGuestStack::Frame final: public IGuest
 {
   public:
     /// @param guest The guest.
+    /// @param waiting The stack the frame is of; null for the guest's own.
     /// @param functions What finds functions; must outlive this.
     /// @param frame The number of the frame, which is one of the guest's code.
-    Frame(debug::PausedGuest& guest, Functions& functions, uint32_t frame):
+    /// @param instance Its instance.
+    Frame(debug::PausedGuest& guest,
+          debug::SuspendedStack const* waiting,
+          Functions& functions,
+          uint32_t frame,
+          uint32_t instance):
         _guest { &guest },
+        _waiting { waiting },
         _functions { &functions },
         _frame { frame },
-        _instance { guest.frames()[frame].instance }
+        _instance { instance }
     {
     }
 
@@ -219,7 +225,7 @@ class PausedGuestStack::Frame final: public IGuest
         if (space == WasmSpace::Global)
             return globals(first, wanted);
         auto const roots = api::RootScope { _guest->store() };
-        auto const all = space == WasmSpace::Local ? _guest->locals(_frame) : _guest->operands(_frame);
+        auto const all = space == WasmSpace::Local ? locals() : operands();
         if (!all.has_value())
             return {};
         auto const behind = all->size() - std::min<std::size_t>(all->size(), first);
@@ -233,6 +239,8 @@ class PausedGuestStack::Frame final: public IGuest
     [[nodiscard]] std::expected<void, WriteError> writeMemory(uint64_t address,
                                                               std::span<std::byte const> from) override
     {
+        if (_waiting != nullptr)
+            return std::unexpected { WriteError::NotWritable };
         return _guest->writeMemory(_instance, Memory, address, from).transform_error([](DebugError error) {
             return error == DebugError::OutOfBounds ? WriteError::OutsideMemory : WriteError::NoMemory;
         });
@@ -242,7 +250,7 @@ class PausedGuestStack::Frame final: public IGuest
                                                             uint32_t index,
                                                             WasmBits const& value) override
     {
-        if (space == WasmSpace::Operand)
+        if (space == WasmSpace::Operand || _waiting != nullptr)
             return std::unexpected { WriteError::NotWritable };
         auto const old = valueOf(space, index);
         if (!old.has_value())
@@ -261,17 +269,28 @@ class PausedGuestStack::Frame final: public IGuest
     }
 
   private:
+    using Values = std::expected<std::vector<debug::DebugValue>, DebugError>;
+
+    [[nodiscard]] Values locals()
+    {
+        return _waiting != nullptr ? _waiting->locals(_frame) : _guest->locals(_frame);
+    }
+
+    [[nodiscard]] Values operands()
+    {
+        return _waiting != nullptr ? _waiting->operands(_frame) : _guest->operands(_frame);
+    }
+
     /// As wasmValues(), of the instance's globals.
     [[nodiscard]] WasmValues globals(uint32_t first, uint32_t wanted)
     {
         auto result = WasmValues { .values = {}, .end = WasmValuesEnd::More };
-        // One more than is wanted, which tells whether there are more.
+        // One more than is wanted, which tells whether there are more. No module has 2^32 globals: the first
+        // that it has not ends the loop before the number overflows.
         for (auto const index: std::views::iota(uint64_t { first }, uint64_t { first } + wanted + 1))
         {
             auto const roots = api::RootScope { _guest->store() };
-            auto const value = index <= std::numeric_limits<uint32_t>::max()
-                                   ? _guest->global(_instance, static_cast<uint32_t>(index))
-                                   : std::unexpected { DebugError::NoSuchEntity };
+            auto const value = _guest->global(_instance, static_cast<uint32_t>(index));
             if (!value.has_value())
             {
                 result.end = value.error() == DebugError::NoSuchEntity ? WasmValuesEnd::Complete
@@ -298,8 +317,8 @@ class PausedGuestStack::Frame final: public IGuest
         switch (space)
         {
             case WasmSpace::Local: {
-                auto const locals = _guest->locals(_frame);
-                return locals.has_value() && index < locals->size() ? plain((*locals)[index]) : std::nullopt;
+                auto const all = locals();
+                return all.has_value() && index < all->size() ? plain((*all)[index]) : std::nullopt;
             }
             case WasmSpace::Global: {
                 auto const global = _guest->global(_instance, index);
@@ -311,6 +330,7 @@ class PausedGuestStack::Frame final: public IGuest
     }
 
     debug::PausedGuest* _guest;
+    debug::SuspendedStack const* _waiting;
     Functions* _functions;
     uint32_t _frame;
     uint32_t _instance;
@@ -321,18 +341,30 @@ PausedGuestStack::PausedGuestStack(debug::PausedGuest& guest, api::Module const&
 {
 }
 
+PausedGuestStack::PausedGuestStack(debug::PausedGuest& guest,
+                                   debug::SuspendedStack const& waiting,
+                                   api::Module const& module):
+    _guest { &guest }, _waiting { &waiting }, _functions { std::make_unique<Functions>(guest, module) }
+{
+}
+
 PausedGuestStack::~PausedGuestStack() = default;
+
+std::span<debug::FrameInfo const> PausedGuestStack::frames() const noexcept
+{
+    return _waiting != nullptr ? _waiting->frames() : _guest->frames();
+}
 
 uint32_t PausedGuestStack::count() const
 {
-    return static_cast<uint32_t>(_guest->frames().size());
+    return static_cast<uint32_t>(frames().size());
 }
 
 std::optional<debug::CodeLocation> PausedGuestStack::locationOf(uint32_t frame) const
 {
     if (frame >= count())
         return std::nullopt;
-    auto const& info = _guest->frames()[frame];
+    auto const& info = frames()[frame];
     if (info.kind == debug::FrameKind::Host || !_functions->isOfModule(info.instance))
         return std::nullopt;
     return info.location;
@@ -343,7 +375,7 @@ IGuest& PausedGuestStack::guest(uint32_t frame)
     Require(locationOf(frame).has_value());
     auto& found = _frames[frame];
     if (found == nullptr)
-        found = std::make_unique<Frame>(*_guest, *_functions, frame);
+        found = std::make_unique<Frame>(*_guest, _waiting, *_functions, frame, frames()[frame].instance);
     return *found;
 }
 

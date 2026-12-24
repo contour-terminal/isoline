@@ -194,6 +194,13 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     /// Decides a stop at a breakpoint.
     [[nodiscard]] Decision decideBreakpoint();
 
+    /// What stands before a log message that is written now: which thread writes it, as the thread list names
+    /// it. Empty where the program has one thread.
+    [[nodiscard]] std::string nameOfWriter();
+
+    /// What a person is told of a breakpoint, as an event.
+    [[nodiscard]] json::Object noteEvent(BreakpointNote const& note) const;
+
     /// Has the step driver look at the stop.
     /// @param reason Why the guest stopped.
     /// @param lines The lines of the breakpoints that hold there.

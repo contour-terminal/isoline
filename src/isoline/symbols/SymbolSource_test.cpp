@@ -21,6 +21,7 @@
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
+#include <isoline/symbols/testing/EmptySource.hpp>
 #include <isoline/symbols/testing/FakeGuest.hpp>
 #include <isoline/symbols/testing/LiveGuest.hpp>
 
@@ -61,6 +62,17 @@ class Named: public IValue
   private:
     std::string _name;
     std::optional<Value> _raw;
+};
+
+/// A source that lists files, and knows no more.
+class Listed final: public testing::EmptySource
+{
+  public:
+    explicit Listed(std::vector<std::string> files): _files { std::move(files) } {}
+    [[nodiscard]] std::vector<std::string> files() override { return _files; }
+
+  private:
+    std::vector<std::string> _files;
 };
 
 } // namespace
@@ -322,7 +334,11 @@ TEST_CASE("SymbolSource.aSourceNeedNotAnswerForManyByItself")
         CAPTURE(path);
         auto const fit = symbols.fitOf(path);
         REQUIRE(fit.has_value());
-        CHECK(symbols.ISymbolSource::fitOf(path) == fit);
+        // A list of files alone cannot say that a file is not there.
+        auto listed = *fit;
+        if (listed.sharedParts == 0)
+            listed.sharedParts.reset();
+        CHECK(symbols.ISymbolSource::fitOf(path) == listed);
     }
     // Nor of many places where each is, which a source that can walks its lines for once.
     auto places = std::vector<isoline::debug::CodeLocation> {};
@@ -338,4 +354,27 @@ TEST_CASE("SymbolSource.aSourceNeedNotAnswerForManyByItself")
 
     CHECK(symbols.fitOf("/x/guest/linked.cpp")
           == FileFit { .sharedParts = 2, .files = { "/guest/linked.cpp" } });
+}
+
+TEST_CASE("SymbolSource.theFitAmongFilesKeepsTheirNamesAndSaysWhatItCannotTell")
+{
+    auto source = Listed { { R"(C:\work\x.c)", "/a/./b/x.c", "/a/c/x.c", "/a/c/y.c" } };
+    struct Row
+    {
+        std::string_view path;
+        FileFit fit;
+    };
+    for (auto const& row:
+         std::vector<Row> { { "c:/work/x.c", { FileFit::SamePath, { R"(C:\work\x.c)" } } },
+                            { "/a/b/x.c", { FileFit::SamePath, { "/a/./b/x.c" } } },
+                            { "/z/c/x.c", { 2, { "/a/c/x.c" } } },
+                            { "/z/x.c", { 1, { "/a/./b/x.c", "/a/c/x.c", R"(C:\work\x.c)" } } },
+                            // Among files that were left out there may be one.
+                            { "/a/z.c", {} },
+                            { "", {} } })
+    {
+        CAPTURE(row.path);
+        CHECK(source.ISymbolSource::fitOf(row.path) == row.fit);
+    }
+    CHECK(normalizedPath(R"(c:\work\.\a\..\x.c)") == "C:/work/x.c");
 }

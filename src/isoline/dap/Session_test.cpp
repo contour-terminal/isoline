@@ -53,6 +53,19 @@ std::vector<std::string> frameNames(Editor& editor)
     return names;
 }
 
+/// The threads there are, each as its number and its name.
+std::vector<std::string> threadNames(Editor& editor)
+{
+    auto const answer = editor.ask("threads");
+    auto names = std::vector<std::string> {};
+    auto const* const threads = answer["body"]["threads"].asArray();
+    REQUIRE(threads != nullptr);
+    for (auto const& thread: *threads)
+        names.push_back(
+            std::format("{} {}", thread["id"].asInteger().value_or(0), textAt(thread, { "name" })));
+    return names;
+}
+
 /// Why the guest stopped, once it has.
 std::string stopReason(Editor& editor)
 {
@@ -546,13 +559,15 @@ TEST_CASE("dap.Session: what is no message ends the session", "[dap]")
 
 TEST_CASE("dap.Session: a pause in a wait shows a thread that waits, which only continue lets go on", "[dap]")
 {
-    for (auto const program: { "sleeps", "command sleep" })
+    for (auto const& [program, name]:
+         { std::pair { "sleeps", "main (waits for another thread to resume it)" },
+           std::pair { "command sleep", "main (waits for an event)" } })
     {
         INFO(program);
         auto editor = Editor {};
         editor.run(program);
         pauseIn(editor, "[waits for the host]");
-        CHECK(json::write(editor.ask("threads")).contains("main (waits for the host)"));
+        CHECK(json::write(editor.ask("threads")).contains(name));
         CHECK(textAt(editor.ask("next", threadOne()), { "message" })
               == "the program waits for the host and can only be continued");
         CHECK(isSuccess(editor.ask("continue", threadOne())));
@@ -608,6 +623,49 @@ TEST_CASE("dap.Session: a pause that cannot come is explained, and the program c
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Several threads.
+
+TEST_CASE("dap.Session: a stop names the thread it is in, beside the others that there are", "[dap]")
+{
+    // Two instances of the program run beside each other. Each comes to `twice` two times and sleeps.
+    auto editor = Editor {};
+    editor.launch("two commands sleep");
+    CHECK(isSuccess(editor.ask(
+        "setFunctionBreakpoints",
+        json::Object { { "breakpoints", json::Array { json::Object { { "name", "twice" } } } } })));
+    CHECK(isSuccess(editor.ask("configurationDone")));
+    for (auto const thread: { 1, 1, 3, 3 })
+    {
+        auto const stopped = editor.event("stopped");
+        CHECK(stopped["reason"].asString() == "function breakpoint");
+        CHECK(stopped["threadId"].asInteger() == thread);
+        CHECK(threadNames(editor)
+              == (thread == 1
+                      ? std::vector<std::string> { "1 main" }
+                      : std::vector<std::string> { "1 main (waits for an event)", "3 run, thread 3" }));
+        CHECK_FALSE(isSuccess(editor.ask("exceptionInfo", json::Object { { "threadId", thread } })));
+        CHECK(isSuccess(editor.ask("continue", json::Object { { "threadId", thread } })));
+    }
+    // Both wait soon. A pause shows the one that was shown last, as none stopped.
+    auto const waiting =
+        std::vector<std::string> { "1 main (waits for an event)", "3 run, thread 3 (waits for an event)" };
+    while (true)
+    {
+        CHECK(isSuccess(editor.ask("pause", threadOne())));
+        auto const paused = editor.event("stopped");
+        CHECK(paused["threadId"].asInteger() == 3);
+        if (threadNames(editor) == waiting)
+            break;
+        CHECK(isSuccess(editor.ask("continue", threadOne())));
+    }
+    CHECK(textAt(editor.ask("stackTrace", json::Object { { "threadId", 2 } }), { "body", "error", "format" })
+              .contains("there is no thread 2"));
+    editor.endSleep();
+    CHECK(isSuccess(editor.ask("continue", json::Object { { "threadId", 3 } })));
+    CHECK(exitCode(editor) == 0);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // Components.
 
 TEST_CASE("dap.Session: a program of the SDK prints and exits", "[dap]")
@@ -644,12 +702,10 @@ TEST_CASE("dap.Session: a program of the SDK that traps stops once, with its fra
     CHECK(!editor.hasEvent("stopped"));
 }
 
-TEST_CASE("dap.Session: a trap beside a thread that waits is one stop, and the second thread is named",
-          "[dap]")
+TEST_CASE("dap.Session: a trap beside a thread that waits is one stop", "[dap]")
 {
     auto editor = Editor {};
     editor.run("traps");
-    editor.awaitOutput("console", "a second thread of the program runs");
     CHECK(stopReason(editor) == "exception");
     CHECK(frameNames(editor) == std::vector<std::string> { "traps" });
     CHECK(isSuccess(editor.ask("continue", threadOne())));
@@ -699,7 +755,7 @@ TEST_CASE("dap.Session: requests that cross the program's own end are each answe
         std::to_array<std::string_view>({ "returns.wat", "traps.wat", "command", "command exit" });
     constexpr auto ExitCodes = std::to_array<int64_t>({ 0, 134, 0, 5 });
     constexpr auto Commands =
-        std::to_array<std::string_view>({ "setBreakpoints", "pause", "threads", "setBreakpoints" });
+        std::to_array<std::string_view>({ "setFunctionBreakpoints", "pause", "threads", "setBreakpoints" });
     for (auto const round: std::views::iota(std::size_t { 0 }, std::size_t { 120 }))
     {
         auto const program = round % Programs.size();
@@ -714,7 +770,11 @@ TEST_CASE("dap.Session: requests that cross the program's own end are each answe
         for (auto const index: std::views::iota(std::size_t { 0 }, (round / Programs.size()) % 6))
             due.push_back(editor.send(
                 Commands[index % Commands.size()],
-                json::Object { { "threadId", 1 }, { "source", json::Object { { "path", "/a.c" } } } }));
+                json::Object {
+                    { "threadId", 1 },
+                    { "source", json::Object { { "path", "/a.c" } } },
+                    // Set, be it while the store lives or once it is gone.
+                    { "breakpoints", json::Array { json::Object { { "name", "run" }, { "line", 1 } } } } }));
         for (auto const seq: due)
             static_cast<void>(editor.response(seq));
         // A pause may have won: then the program is let go on until it has ended.

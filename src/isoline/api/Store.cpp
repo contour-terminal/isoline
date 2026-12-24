@@ -1087,6 +1087,8 @@ std::expected<void, CallError> Store::callForDebugger([[maybe_unused]] DebuggerK
                                       .index = static_cast<uint32_t>(exception - args.begin()) },
             .refusedGrowth = {} } };
     auto const around = std::exchange(_debuggerCall, DebuggerCall::InProgress);
+    if (_debuggerStops != nullptr && around != DebuggerCall::InProgress)
+        _debuggerStops->callBegins();
     auto called = callWithObjects(function, args, results, GivenExceptions::Lent);
     _debuggerCall = around;
     // Within another, what it leaves is that call's: ended now, it would go under the host that made this
@@ -1100,10 +1102,10 @@ std::expected<void, CallError> Store::callForDebugger([[maybe_unused]] DebuggerK
     return called;
 }
 
-void Store::beginDebuggerStop([[maybe_unused]] DebuggerKey key) noexcept
+void Store::beginDebuggerStop([[maybe_unused]] DebuggerKey key, std::optional<StackId> hostStack) noexcept
 {
     if (_debuggerStops != nullptr)
-        _debuggerStops->stopBegan();
+        _debuggerStops->stopBegan(hostStack);
 }
 
 void Store::endDebuggerStop([[maybe_unused]] DebuggerKey key) noexcept
@@ -1422,6 +1424,8 @@ ISOLINE_FIBER_SWITCH_SITE fiber::FiberState Store::resumeFiber([[maybe_unused]] 
     // An unwound fiber's frames run no guest code (P12 D13): its host functions return without a poll.
     if (signal == fiber::ResumeSignal::Unwind)
         context.markUnwinding();
+    if (_debugger != nullptr)
+        _debugger->stackResumed(signal);
     auto const on = runtime::ExecutionContextSwitch { _runtime, context };
     return fiber.resume(signal);
 }

@@ -125,6 +125,19 @@ struct SourcePosition
     [[nodiscard]] bool operator==(SourcePosition const&) const = default;
 };
 
+/// Brings a path into the one form in which paths are compared.
+///
+/// Separators become `/`, whichever of the two were used, as the compiler may have run on Windows and the
+/// client not, or the reverse. `.` and empty parts go, `..` takes the part before it with it, and nothing
+/// goes above the root. A drive letter becomes upper case; other letters stay as they are. The file system is
+/// not asked, so links are not followed.
+///
+/// A byte that is part of no character becomes U+FFFD. So two files of a directory whose names differ in such
+/// bytes alone are taken for one, and a breakpoint in it is one in both.
+/// @param path The path, absolute or not.
+/// @return Its form; empty for a path that names no file.
+[[nodiscard]] std::string normalizedPath(std::string_view path);
+
 /// How the files of a source fit a path that a client names. A path is often not the one of the debug
 /// information, as the program was compiled elsewhere: then the file that shares most of its end is meant.
 struct FileFit
@@ -132,12 +145,16 @@ struct FileFit
     /// `sharedParts` of a file that has the path itself.
     static constexpr auto SamePath = std::numeric_limits<std::size_t>::max();
 
-    /// How many parts of the path the best files share with it, counted from the file's name backwards; 0
-    /// where none shares even the name.
-    std::size_t sharedParts = 0;
+    /// The most files that are listed.
+    static constexpr auto MostFiles = std::size_t { 100 };
 
-    /// Those files, in the client's form and sorted, 100 at most: more than one is what placesOf() calls
-    /// AmbiguousFile.
+    /// How many parts of the path the best files share with it, counted from the file's name backwards; 0
+    /// where none shares even the name; nothing where the source cannot tell, as it does not know all its
+    /// files: placesOf() may find one all the same.
+    std::optional<std::size_t> sharedParts {};
+
+    /// Those files, as the source names them and sorted, MostFiles at most: more than one is what placesOf()
+    /// calls AmbiguousFile.
     std::vector<std::string> files {};
 
     /// Equal when both are.
@@ -643,7 +660,8 @@ class ISymbolSource
     /// @param path The path, as the client has it.
     /// @return The files that fit best; an error that placesOf() would answer with too, but neither
     /// NoSuchFile nor
-    ///         AmbiguousFile. Unless overridden, it is found among files().
+    ///         AmbiguousFile. Unless overridden, they are looked for among files(), and where none of those
+    ///         fits, it is not known: files() leaves out without a word what cannot be read.
     [[nodiscard]] virtual std::expected<FileFit, SymbolError> fitOf(std::string_view path);
 
     /// Where to stop for lines of a file. All lines of a file are best asked for together, as a client sets

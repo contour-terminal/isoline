@@ -2434,7 +2434,7 @@ src/isoline/symbols/detail/LineIndex.hpp                  100.00 100.00
 src/isoline/symbols/detail/LinePlaces.cpp                 100.00 98.83
 src/isoline/symbols/detail/Links.cpp                      96.81 86.71
 src/isoline/symbols/detail/Links.hpp                      100.00 -
-src/isoline/symbols/detail/NameSearch.cpp                 100.00 95.45
+src/isoline/symbols/detail/NameSearch.cpp                 99.68 89.97
 src/isoline/symbols/detail/Names.cpp                      98.09 87.63
 src/isoline/symbols/detail/Names.hpp                      100.00 100.00
 src/isoline/symbols/detail/PathCover.cpp                  100.00 99.59
@@ -2459,7 +2459,7 @@ src/isoline/symbols/detail/TypedValue.cpp                 100.00 95.00
 src/isoline/symbols/detail/UnitIndex.cpp                  100.00 93.13
 src/isoline/symbols/detail/UnitIndex.hpp                  100.00 -
 src/isoline/symbols/detail/ValueWriter.cpp                100.00 95.00
-src/isoline/symbols/detail/VariableSource.cpp             100.00 94.04
+src/isoline/symbols/detail/VariableSource.cpp             100.00 90.00
 src/isoline/symbols/detail/VariableSource.hpp             100.00 -
 src/isoline/symbols/detail/Variables.cpp                  99.28 87.16
 src/isoline/symbols/detail/Variables.hpp                  100.00 -

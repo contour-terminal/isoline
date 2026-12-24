@@ -489,8 +489,8 @@ class WaitableStore
     /// @param set One this store made and has not destroyed (checked).
     void destroy(WaitableSet& set) noexcept;
 
-    /// Counts everything it holds as WaitableAge::Kept: at a debugger's stop, and once a call made there
-    /// returned. O(its waitables and sets).
+    /// Counts everything it holds as WaitableAge::Kept: as a call begins that a debugger's client makes
+    /// at a stop. O(its waitables and sets).
     void keepAll() noexcept;
 
     /// Abandons what was made since keepAll(), by a call that failed at a debugger's stop: each new waitable

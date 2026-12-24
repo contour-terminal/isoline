@@ -12,7 +12,6 @@
 
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/Module.hpp>
-#include <isoline/binary/NameSection.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 
 namespace isoline::api

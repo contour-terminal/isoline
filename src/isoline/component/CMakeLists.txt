@@ -85,6 +85,7 @@ target_sources(isoline_component
             runtime/Growth.hpp
             runtime/CallSides.hpp
             runtime/PassedValues.hpp
+            runtime/GuestThreads.hpp
             runtime/Threads.hpp
             runtime/Scheduler.hpp
             runtime/FiberWaiting.hpp
@@ -147,9 +148,11 @@ if(ISOLINE_TESTING)
     # store's core store under (FiberRoots_test.cpp).
     target_sources(isoline_component_test PRIVATE
                    "${PROJECT_SOURCE_DIR}/src/isoline/garbagecollection/testing/StressCollector.cpp")
-    # The store and call tests write their core modules in the text format.
+    # The store and call tests write their core modules in the text format; isoline::symbols shows a stopped
+    # component's (api/ComponentSymbols_test.cpp).
     target_link_libraries(isoline_component_test PRIVATE isoline::component isoline::component_text
-                          isoline::component_async_task isoline::text core::platform Catch2::Catch2WithMain)
+                          isoline::component_async_task isoline::symbols isoline::text core::platform
+                          Catch2::Catch2WithMain)
     isoline_apply_target_policy(isoline_component_test TEST)
     # Typed_test.cpp instantiates every TypeOf row's direct route for many types: more sections than an MSVC
     # object file holds by default.

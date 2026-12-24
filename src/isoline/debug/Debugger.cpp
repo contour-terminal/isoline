@@ -20,6 +20,7 @@
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/debug/detail/BreakpointTable.hpp>
 #include <isoline/debug/detail/Stepper.hpp>
+#include <isoline/fiber/Fiber.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
@@ -83,7 +84,7 @@ namespace
 } // namespace
 
 /// What the engine of a debugger's store tells it, and what it answers.
-class Debugger::Hook final: public runtime::IDebugHook
+class Debugger::Hook final: public runtime::IDebugHook, public detail::ISuspendedStacks
 {
   public:
     /// @param handler The client; must outlive it.
@@ -117,7 +118,7 @@ class Debugger::Hook final: public runtime::IDebugHook
     {
         if (std::exchange(_store, nullptr) != nullptr)
             _attention.fetch_and(~PauseRequested, std::memory_order_relaxed);
-        _undebugged = UndebuggedThread::Unreported;
+        _rest.reset();
         _table.forgetInstances();
         _attachment.store(Attachment::Free, std::memory_order_release);
     }
@@ -138,18 +139,13 @@ class Debugger::Hook final: public runtime::IDebugHook
     void entered(runtime::IDebuggedInvocation& invocation) noexcept override
     {
         ++_period;
+        guestGoesOn();
         auto const& context = currentContext();
         if (_running.empty() && _options.entry == StopAtEntry::Yes)
-            pursue(EntryStop {});
-        auto below = uint32_t { 0 };
-        for (auto const& running: _running)
-            if (running.context == &context)
-                below += running.invocation->frameCount();
+            pursue(EntryStop {}, context);
+        auto const below = depthOf(context);
         _running.push_back(
             Running { .invocation = &invocation, .context = &context, .firstDepth = below + 1 });
-        if (!isDebugged(context)
-            && std::exchange(_undebugged, UndebuggedThread::Reported) == UndebuggedThread::Unreported)
-            _handler->onUndebuggedContext();
     }
 
     [[nodiscard]] runtime::DebugVerdict left(runtime::IDebuggedInvocation& invocation) noexcept override
@@ -158,18 +154,17 @@ class Debugger::Hook final: public runtime::IDebugHook
         ISOLINE_PRECONDITION(ended != _running.cend());
         auto const firstDepth = ended->firstDepth;
         auto const* const context = ended->context;
-        auto const wasDebugged = isDebugged(*context);
+        auto const isWatched = _watched == context;
         auto const isEnding = isTerminating(*context);
         _running.erase(ended);
         if ((_attention.load(std::memory_order_relaxed) & TrapReported) != 0)
             noteReportedTraps();
-        // The step is the debugged stack's.
-        if (auto* const step = std::get_if<Stepper>(&_goal); step != nullptr && wasDebugged)
+        if (auto* const step = std::get_if<Stepper>(&_goal); step != nullptr && isWatched)
             step->invocationEnded(firstDepth);
         // A step ends with the outermost call; so does a termination, whose record that call's is.
         auto const isOutermost = !std::ranges::contains(_running, context, &Running::context);
-        if (wasDebugged && isOutermost)
-            pursue(std::monostate {});
+        if (isWatched && isOutermost)
+            pursue(std::monostate {}, *context);
         if (!isEnding)
             return runtime::DebugVerdict::Continue;
         // An invocation may end without another stop after its host function swallowed the termination: where
@@ -182,7 +177,7 @@ class Debugger::Hook final: public runtime::IDebugHook
     }
 
     [[nodiscard]] runtime::DebugVerdict onStop(runtime::IDebuggedInvocation& invocation,
-                                               uint32_t depth) noexcept override
+                                               uint32_t /*depth*/) noexcept override
     {
         // The handler calls the guest.
         if (_handling == Handling::InProgress)
@@ -198,23 +193,24 @@ class Debugger::Hook final: public runtime::IDebugHook
             running.reportedTrap = ReportedTrap::None;
             noteReportedTraps();
         }
-        if (!isDebugged(*running.context))
-            return stopAnother(running, attention);
-        // The engine counts the frames of every stack.
-        depth -= framesOfOthers(*running.context);
         auto const position = invocation.position(0);
+        auto const isOther = (attention & PauseRequested) != 0 || _table.isSetAt(position);
+        // During a step every instruction of the other threads comes here as well.
+        auto const isWatched = _watched == running.context;
+        if (!isWatched && !isOther)
+            return runtime::DebugVerdict::Continue;
+        auto const depth = depthOf(*running.context);
         // A step over a call comes here at every instruction of the callee: told by the depth, before the
         // instruction's location is looked up.
-        if (auto const* const step = std::get_if<Stepper>(&_goal); step != nullptr && step->passesOver(depth)
-                                                                   && (attention & PauseRequested) == 0
-                                                                   && !_table.isSetAt(position))
+        if (auto const* const step = std::get_if<Stepper>(&_goal);
+            step != nullptr && isWatched && step->passesOver(depth) && !isOther)
             return runtime::DebugVerdict::Continue;
         auto stop = Stop { .invocation = &invocation,
                            .point = { .depth = depth,
                                       .offset = _table.locationOf(position).offset,
                                       .frameEnd = _table.frameEndAt(position) } };
         // The goal is told of the stop once, at a breakpoint too, after which it may go on.
-        auto const reached = reachedGoal(stop.point);
+        auto const reached = isWatched ? reachedGoal(stop.point) : std::nullopt;
 
         // Each reason is reported in turn, until one is answered by anything but ResumeKind::Proceed. A
         // breakpoint the handler sets here meanwhile is for the next time the guest comes here.
@@ -266,6 +262,53 @@ class Debugger::Hook final: public runtime::IDebugHook
         noteReportedTraps();
     }
 
+    [[nodiscard]] std::vector<SuspendedStack> suspendedBeside(
+        std::optional<api::StackId> stopped) const override
+    {
+        auto stacks = std::vector<SuspendedStack> {};
+        if (!_rest)
+            _rest = std::make_shared<Rest>();
+        for (auto const& running: _running)
+        {
+            auto const id = api::StackId { *running.context };
+            if (id != stopped && !std::ranges::contains(stacks, id, &SuspendedStack::id))
+                stacks.push_back(
+                    SuspendedStack { id, _rest, invocationsOn(*running.context), _table, *_store, _period });
+        }
+        return stacks;
+    }
+
+    /// Guest code goes on, on whichever stack: what was given of the threads that waited is no longer good.
+    /// Not where the handler calls the guest, as those threads wait on.
+    void guestGoesOn() noexcept
+    {
+        if (_handling == Handling::No)
+            _rest.reset();
+    }
+
+    /// Debugger::stackResumed().
+    void stackResumed(fiber::ResumeSignal signal) noexcept
+    {
+        // A call of the handler's that fails takes the threads it made with it, which a list made meanwhile,
+        // by a host function it called, may name.
+        if (signal == fiber::ResumeSignal::Unwind)
+            _rest.reset();
+        else
+            guestGoesOn();
+    }
+
+    /// Debugger::suspended().
+    [[nodiscard]] std::vector<SuspendedStack> suspended() const noexcept
+    {
+        // Every stack's guest code waits in a host function then, or in an atomic wait.
+        ISOLINE_PRECONDITION(
+            _handling == Handling::No
+            && (_running.empty()
+                || (!hostStack()
+                    && &currentContext() == &_store->runtimeStore({}).threadExecutionContext())));
+        return suspendedBeside(std::nullopt);
+    }
+
   private:
     /// Whether a trap that was reported in a guest call an invocation's host function made may yet end the
     /// invocation too, passed on by that function.
@@ -296,7 +339,10 @@ class Debugger::Hook final: public runtime::IDebugHook
     class HeldStore
     {
       public:
-        explicit HeldStore(api::Store& store) noexcept: _store { &store } { store.beginDebuggerStop({}); }
+        HeldStore(api::Store& store, std::optional<api::StackId> hostStack) noexcept: _store { &store }
+        {
+            store.beginDebuggerStop({}, hostStack);
+        }
         HeldStore(HeldStore const&) = delete;
         HeldStore(HeldStore&&) = delete;
         HeldStore& operator=(HeldStore const&) = delete;
@@ -307,6 +353,11 @@ class Debugger::Hook final: public runtime::IDebugHook
         api::Store* _store;
     };
 
+    /// A time in which no thread of the guest goes on, but for the handler's calls.
+    struct Rest
+    {
+    };
+
     /// Where the guest stopped, while its reasons are reported.
     struct Stop
     {
@@ -315,25 +366,19 @@ class Debugger::Hook final: public runtime::IDebugHook
         uint32_t requests = 0; ///< PauseRequested where a request was taken from the attention word.
     };
 
-    /// Whether the handler was told that a thread of guest code runs that is not debugged.
-    enum class UndebuggedThread : uint8_t
-    {
-        Unreported, ///< It was not.
-        Reported,   ///< It was, in this store.
-    };
-
     /// The stack the store runs on now.
     [[nodiscard]] runtime::ExecutionContext const& currentContext() const noexcept
     {
         return _store->runtimeStore({}).executionContext();
     }
 
-    /// Whether the guest code of the stack @p context is debugged: that of the oldest invocation in progress
-    /// (checked: there is one). So once the last invocation of a stack ended, the next oldest one's is.
-    [[nodiscard]] bool isDebugged(runtime::ExecutionContext const& context) const noexcept
+    /// The stack of the thread that uses the store, where an invocation is in progress on it.
+    [[nodiscard]] std::optional<api::StackId> hostStack() const noexcept
     {
-        ISOLINE_PRECONDITION(!_running.empty());
-        return _running.front().context == &context;
+        auto const& own = _store->runtimeStore({}).threadExecutionContext();
+        if (!std::ranges::contains(_running, &own, &Running::context))
+            return std::nullopt;
+        return api::StackId { own };
     }
 
     /// The first invocation of the stack @p context (checked: it has one).
@@ -350,21 +395,15 @@ class Debugger::Hook final: public runtime::IDebugHook
         return outermostOf(context).termination == Termination::Asked;
     }
 
-    /// Which thread of the guest the stack @p context is of.
-    [[nodiscard]] StoppedThread threadOf(runtime::ExecutionContext const& context) const noexcept
+    /// The invocations in progress on the stack @p context, the newest first.
+    [[nodiscard]] std::vector<runtime::IDebuggedInvocation*> invocationsOn(
+        runtime::ExecutionContext const& context) const
     {
-        return isDebugged(context) ? StoppedThread::First : StoppedThread::Another;
-    }
-
-    /// A stop of @p running, whose stack is not debugged: only a pause asked for is reported there, so that
-    /// whichever thread runs answers it.
-    [[nodiscard]] runtime::DebugVerdict stopAnother(Running const& running, uint32_t attention)
-    {
-        if ((attention & PauseRequested) == 0)
-            return runtime::DebugVerdict::Continue;
-        auto stop = Stop { .invocation = running.invocation };
-        return report(stop, { .reason = StopReason::Pause, .thread = StoppedThread::Another })
-            .value_or(runtime::DebugVerdict::Continue);
+        auto invocations = std::vector<runtime::IDebuggedInvocation*> {};
+        for (auto const& running: _running | std::views::reverse)
+            if (running.context == &context)
+                invocations.push_back(running.invocation);
+        return invocations;
     }
 
     /// The record of @p invocation, which is in progress (checked). The one that runs is the newest, or was
@@ -381,22 +420,19 @@ class Debugger::Hook final: public runtime::IDebugHook
     [[nodiscard]] Running* belowOf(Running const& running) noexcept
     {
         auto* below = static_cast<Running*>(nullptr);
-        for (auto& other: _running)
-        {
-            if (&other == &running)
-                break;
+        for (auto& other:
+             _running | std::views::take_while([&running](Running const& each) { return &each != &running; }))
             if (other.context == running.context)
                 below = &other;
-        }
         return below;
     }
 
-    /// The frames on every stack but @p context.
-    [[nodiscard]] uint32_t framesOfOthers(runtime::ExecutionContext const& context) const noexcept
+    /// The frames of the stack @p context, those between its invocations left out, which are the host's.
+    [[nodiscard]] uint32_t depthOf(runtime::ExecutionContext const& context) const noexcept
     {
         auto frames = uint32_t { 0 };
         for (auto const& running: _running)
-            if (running.context != &context)
+            if (running.context == &context)
                 frames += running.invocation->frameCount();
         return frames;
     }
@@ -408,8 +444,7 @@ class Debugger::Hook final: public runtime::IDebugHook
         // and carries out a termination. So a step begins at the invocation's first frame, whichever of its
         // frames are left, if any.
         auto stop = Stop { .invocation = running.invocation, .point = { .depth = running.firstDepth } };
-        auto const verdict =
-            report(stop, { .reason = StopReason::Trap, .thread = threadOf(*running.context), .trap = trap });
+        auto const verdict = report(stop, { .reason = StopReason::Trap, .trap = trap });
         // Answered by Proceed, the stop leaves the requests it took to the next.
         if (!verdict)
             _attention.fetch_or(stop.requests, std::memory_order_relaxed);
@@ -426,7 +461,7 @@ class Debugger::Hook final: public runtime::IDebugHook
                  step != nullptr && step->at(point) == StepDecision::Stop)
             reached = StopReason::Step;
         if (reached)
-            pursue(std::monostate {});
+            pursue(std::monostate {}, *_watched);
         return reached;
     }
 
@@ -469,7 +504,7 @@ class Debugger::Hook final: public runtime::IDebugHook
     [[nodiscard]] std::optional<runtime::DebugVerdict> report(Stop& stop, PausedGuest::Cause const& cause)
     {
         // Taken before the handler is asked: a request made while it runs is for after it.
-        auto const held = HeldStore { *_store };
+        auto const held = HeldStore { *_store, hostStack() };
         stop.requests |= _attention.fetch_and(~PauseRequested, std::memory_order_acquire) & PauseRequested;
         ++_period;
         // The handles the client takes end with the stop.
@@ -477,14 +512,17 @@ class Debugger::Hook final: public runtime::IDebugHook
         auto told = cause;
         if (stop.requests != 0)
             told.pauseRequest = PausedGuest::PauseRequest::Answered;
-        auto guest = PausedGuest { told, stackFrom(*stop.invocation), _table, *_store, _period };
+        auto guest = PausedGuest { told,   api::StackId { currentContext() },
+                                   *this,  stackFrom(*stop.invocation),
+                                   _table, *_store,
+                                   _period };
         _handling = Handling::InProgress;
         auto const resume = _handler->onStop(guest);
         _handling = Handling::No;
+        guestGoesOn();
         if (resume.kind == ResumeKind::Proceed)
             return std::nullopt;
-        // A step belongs to the debugged stack.
-        pursue(cause.thread == StoppedThread::First ? goalOf(resume, stop.point) : Goal {});
+        pursue(goalOf(resume, stop.point), currentContext());
         if (resume.kind != ResumeKind::Terminate)
             return runtime::DebugVerdict::Continue;
         outermostOf(currentContext()).termination = Termination::Asked;
@@ -492,10 +530,11 @@ class Debugger::Hook final: public runtime::IDebugHook
         return runtime::DebugVerdict::Terminate;
     }
 
-    /// Watches the guest's stops for @p goal from now on.
-    void pursue(Goal goal) noexcept
+    /// Watches the stops of the stack @p context for @p goal from now on, in place of any other goal.
+    void pursue(Goal goal, runtime::ExecutionContext const& context) noexcept
     {
         _goal = std::move(goal);
+        _watched = std::holds_alternative<std::monostate>(_goal) ? nullptr : &context;
         if (std::holds_alternative<std::monostate>(_goal))
             _attention.fetch_and(~Stepping, std::memory_order_relaxed);
         else
@@ -508,14 +547,17 @@ class Debugger::Hook final: public runtime::IDebugHook
     std::atomic<uint32_t> _attention { NoAttention }; ///< What every instance's stops read.
     detail::BreakpointTable _table;
     /// The invocations in progress, in the order they were entered, those of a component store's threads
-    /// among them, which run on stacks of their own and are suspended where they wait. One stack is debugged
-    /// (isDebugged()), and the goal is its alone.
+    /// among them, which run on stacks of their own and are suspended where they wait.
     std::vector<Running> _running;
-    UndebuggedThread _undebugged = UndebuggedThread::Unreported;
     std::vector<runtime::IDebuggedInvocation*> _stack; ///< stackFrom()'s, kept for its capacity.
     api::Store* _store = nullptr; ///< The store that has the debugger, once it told of a module.
     uint64_t _period = 0; ///< The stops reported and the calls into the guest so far (BorrowedException).
+    /// Lives while the guest rests, once a SuspendedStack was made meanwhile, for that to know.
+    mutable std::shared_ptr<Rest> _rest;
     Goal _goal;
+    /// The stack the goal is for, which has an invocation in progress; null without a goal. The stops of the
+    /// others neither reach the goal nor end it, unless one is reported and answered.
+    runtime::ExecutionContext const* _watched = nullptr;
     Handling _handling = Handling::No;
 };
 
@@ -541,6 +583,11 @@ std::expected<void, BreakpointError> Debugger::clearBreakpoint(BreakpointId brea
     return _hook->table().clear(breakpoint);
 }
 
+std::vector<SuspendedStack> Debugger::suspended() const noexcept
+{
+    return _hook->suspended();
+}
+
 void Debugger::requestPause() noexcept
 {
     _hook->requestPause();
@@ -562,6 +609,11 @@ void Debugger::prepare(api::Store& store, api::Module const& module)
     auto const added = _hook->table().addModule(module);
     // The store attaches a debugger only with debug code, and instantiates only its own engine's modules.
     Require(added.has_value());
+}
+
+void Debugger::stackResumed(fiber::ResumeSignal signal) noexcept
+{
+    _hook->stackResumed(signal);
 }
 
 void Debugger::detach() noexcept

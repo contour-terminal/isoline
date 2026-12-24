@@ -131,10 +131,22 @@ bool isSameFrame(std::span<LogicalFrame const> left, std::span<LogicalFrame cons
 
 std::expected<FileFit, SymbolError> ISymbolSource::fitOf(std::string_view path)
 {
-    auto known = detail::SourceFiles { {} };
-    for (auto const& file: files())
-        known.add(file, {});
-    return known.fitOf(path);
+    auto const asked = normalizedPath(path);
+    auto fit = FileFit {};
+    // The source's own names are kept as they are: it is asked by them.
+    for (auto& file: files())
+    {
+        auto const shared = detail::sharedParts(asked, normalizedPath(file));
+        if (shared == 0 || shared < fit.sharedParts.value_or(0))
+            continue;
+        if (shared > fit.sharedParts.value_or(0))
+            fit.files.clear();
+        fit.sharedParts = shared;
+        if (fit.files.size() < FileFit::MostFiles)
+            fit.files.push_back(std::move(file));
+    }
+    std::ranges::sort(fit.files);
+    return fit;
 }
 
 std::vector<std::optional<SourcePosition>> ISymbolSource::positionsOf(

@@ -260,6 +260,8 @@ Some rules a client keeps:
 - One source, and one `StepDriver` for each thread of the guest, are used by one thread at a time. A `Value` uses its
   source: where two threads of the guest are stopped at once, their values are not shown side by side, but one after the
   other.
+- Of a component's threads one stops, and the others wait. `PausedProgram` made with one of `PausedGuest::suspended()`
+  shows such a thread's frames and variables, memory being as it is at the stop. They are read, and not written.
 
 ## What a value says
 
@@ -313,7 +315,9 @@ frames of the same `LogicalFrame::physicalFrame`: a frame of one source means no
 The operands of an instruction that trapped cannot be read. Their page is empty then and ends with `NotReadable`.
 
 To show the instructions themselves, `text::InstructionPrinter` of `isoline::text` gives the text of each, and
-`CodeMap::instructionAt()` the instruction at an offset.
+`CodeMap::instructionAt()` the instruction at an offset. Give the printer `WriterOptions::maxTextBytes`, the most text of
+one instruction, such as 4096: a `br_table` has as many labels as its module likes, and the default allows 1 GiB. Beyond
+it the answer is `TextTooLarge`.
 
 ## Rules for your own types
 
