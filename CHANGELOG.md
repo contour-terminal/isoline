@@ -21,7 +21,8 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
   its own, reads the module's DWARF: breakpoints on lines and functions, the call stack with its inlined calls, steps by a
   line, and variables that can be read and changed. Containers of the C++ library are shown by their elements, and types
   of a program by rules in JSON. `StepDriver` and `PausedProgram` leave a client little more to write than what it
-  shows.
+  shows. In optimised code a variable whose place may hold another value by now is `not available`, with the reason, and
+  not shown with that other value.
 - **WASI 0.3's network: `wasi:sockets` and `wasi:http`** ([docs/wasi.md](docs/wasi.md)). TCP, UDP and name
   lookup, and an HTTP/1.1 client, service and middleware over core-cpp's `core::http`, all behind one network
   policy per `WasiHost` (`policy::NetworkPolicy`) that denies everything by default and is checked on the address
