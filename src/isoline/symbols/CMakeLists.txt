@@ -5,10 +5,23 @@
 # guest never links it; isoline_core never links it back.
 add_library(isoline_symbols STATIC)
 
+# The built-in rules of the formatters go into the library as an array of numbers: MSVC ends a string literal at
+# 16,380 bytes. The file is ASCII (FormatterRules_test.cpp), so each byte is a `char`.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/BuiltInRules.json")
+file(READ BuiltInRules.json isolineBuiltInRules HEX)
+string(LENGTH "${isolineBuiltInRules}" isolineBuiltInRulesBytes)
+math(EXPR isolineBuiltInRulesBytes "${isolineBuiltInRulesBytes} / 2")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," isolineBuiltInRules "${isolineBuiltInRules}")
+configure_file(detail/BuiltInRules.cpp.in "${CMAKE_CURRENT_BINARY_DIR}/BuiltInRules.cpp" @ONLY)
+
 add_library(isoline::symbols ALIAS isoline_symbols)
 target_sources(isoline_symbols
     PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}/BuiltInRules.cpp"
+        BuiltInRules.json
         # The headers here are not installed: no public one includes them.
+        detail/BuiltInRules.cpp.in
+        detail/BuiltInRules.hpp
         detail/Characters.cpp
         detail/Characters.hpp
         detail/CodeFunctions.cpp
@@ -19,6 +32,8 @@ target_sources(isoline_symbols
         detail/DwarfValue.hpp
         detail/Entries.cpp
         detail/Entries.hpp
+        detail/Formatter.cpp
+        detail/Formatter.hpp
         detail/FunctionIndex.cpp
         detail/FunctionIndex.hpp
         detail/FunctionSearch.cpp
@@ -33,6 +48,8 @@ target_sources(isoline_symbols
         detail/LineIndex.hpp
         detail/LinePlaces.cpp
         detail/LinePlaces.hpp
+        detail/Links.cpp
+        detail/Links.hpp
         detail/Names.cpp
         detail/Names.hpp
         detail/PathCover.cpp
@@ -43,6 +60,10 @@ target_sources(isoline_symbols
         detail/QualifiedName.hpp
         detail/ReadMeter.hpp
         detail/RecentlyUsed.hpp
+        detail/RuleReader.cpp
+        detail/RuleReader.hpp
+        detail/Rules.cpp
+        detail/Rules.hpp
         detail/Scalar.cpp
         detail/Scalar.hpp
         detail/SourceFiles.cpp
@@ -51,6 +72,8 @@ target_sources(isoline_symbols
         detail/Steps.hpp
         detail/Type.cpp
         detail/Type.hpp
+        detail/TypePattern.cpp
+        detail/TypePattern.hpp
         detail/TypedValue.hpp
         detail/UnitIndex.cpp
         detail/UnitIndex.hpp
@@ -63,6 +86,7 @@ target_sources(isoline_symbols
         detail/Wide.cpp
         detail/Wide.hpp
         DwarfSymbols.cpp
+        FormatterRules.cpp
         PausedGuestStack.cpp
         PausedProgram.cpp
         StepDriver.cpp
@@ -71,6 +95,7 @@ target_sources(isoline_symbols
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             DwarfSymbols.hpp
+            FormatterRules.hpp
             PausedGuestStack.hpp
             PausedProgram.hpp
             StepDriver.hpp

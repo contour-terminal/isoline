@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/Characters.hpp>
 
 namespace isoline::symbols::detail
 {
@@ -128,7 +129,9 @@ namespace
 
 std::string normalizedPath(std::string_view path)
 {
-    auto slashed = std::string { path };
+    // What a client gets is text, whatever bytes the name of a file has. As its own paths come here too, both
+    // fit.
+    auto slashed = validUtf8(path);
     std::ranges::replace(slashed, '\\', '/');
     auto rest = std::string_view { slashed };
     auto result = takeRoot(rest, path);

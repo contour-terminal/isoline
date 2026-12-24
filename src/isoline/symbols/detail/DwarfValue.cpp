@@ -364,8 +364,18 @@ ChildCount DwarfValue::childCount()
 
 Children DwarfValue::children(uint64_t first, uint32_t count)
 {
-    auto result = Children {};
-    _context->types.beginPage();
+    auto page = typedChildren(first, count);
+    auto result = Children { .end = page.end };
+    result.values.reserve(page.values.size());
+    for (auto& child: page.values)
+        result.values.emplace_back(std::move(child));
+    return result;
+}
+
+TypedChildren DwarfValue::typedChildren(uint64_t first, uint32_t count)
+{
+    auto result = TypedChildren {};
+    beginPage();
     auto const total = childCount().value_or(0);
     if (first >= total)
         return result;
@@ -380,15 +390,19 @@ Children DwarfValue::children(uint64_t first, uint32_t count)
     for (auto const index: std::views::iota(first, end))
     {
         if (type.kind == TypeKind::Array)
-            result.values.emplace_back(make(std::format("[{}]", index),
-                                            targetType,
-                                            found->place.within(index * targetType.bytes.value_or(0))));
+            result.values.push_back(make(std::format("[{}]", index),
+                                         targetType,
+                                         found->place.within(index * targetType.bytes.value_or(0))));
         else if (type.kind == TypeKind::Pointer)
-            result.values.emplace_back(target());
+        {
+            // The guest may have changed since the children were counted.
+            if (auto pointee = target())
+                result.values.push_back(std::move(pointee));
+        }
         else if (auto const& places = members(type).places; index < places.size())
-            result.values.emplace_back(childAt(*found, places[static_cast<std::size_t>(index)]));
+            result.values.push_back(childAt(*found, places[static_cast<std::size_t>(index)]));
         else
-            result.values.emplace_back(make(std::string { RestName }, Type {}, Place {}));
+            result.values.push_back(make(std::string { RestName }, Type {}, Place {}));
     }
     return result;
 }
@@ -622,8 +636,21 @@ TypedValuePtr DwarfValue::objectAt(std::string_view typeName, uint64_t address)
     auto const holder = type.actual.has_value() ? type.actual : _type.written;
     if (!holder.has_value())
         return nullptr;
-    auto const entry = _context->types.names().typeNamed(holder->unit(), typeName);
+    auto const entry = _context->types.names().typeNamed(holder->unit(), typeName, holder);
     return entry.has_value() ? make("*", _context->types.of(entry), Place::at(address)) : nullptr;
+}
+
+std::vector<std::string> DwarfValue::instancesOf(std::string_view templateName)
+{
+    auto const type = subjectType();
+    return type.actual.has_value() ? _context->types.names().instancesOf(type.actual->unit(), templateName)
+                                   : std::vector<std::string> {};
+}
+
+std::optional<uint64_t> DwarfValue::typeKey()
+{
+    auto const type = subjectType();
+    return type.actual.has_value() ? std::optional { type.actual->offset() } : std::nullopt;
 }
 
 std::optional<uint64_t> DwarfValue::address()
@@ -664,6 +691,19 @@ std::optional<int64_t> DwarfValue::asSigned()
     if (!value.has_value() || value->extended(64, Signedness::Signed) != *value)
         return std::nullopt;
     return static_cast<int64_t>(value->low);
+}
+
+std::expected<void, Missing> DwarfValue::probe()
+{
+    auto const found = subject();
+    if (!found.has_value())
+        return std::unexpected { Missing::NotAvailable };
+    return found->place.probe(_context->guest, found->type.bytes.value_or(1));
+}
+
+TypedValuePtr DwarfValue::at(uint64_t address)
+{
+    return make(_name, _type, Place::at(address), _bits);
 }
 
 TypedValuePtr DwarfValue::named(std::string name)

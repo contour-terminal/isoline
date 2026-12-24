@@ -126,6 +126,11 @@ struct Unstated
 };
 
 constexpr auto UnstatedVariables = std::to_array<Unstated>({
+    // No rule shows a std::vector<bool>. What changing() has is held step by step by LiveContainers_test.cpp.
+    { "containers",
+      "Tracked.other Tracked.this cached.value changing.both changing.chain changing.either changing.hashed "
+      "changing.maybe changing.names changing.row changing.text growing.last growing.names growing.numbers "
+      "growing.tracked locals.emptyLocalBits locals.localBits ofInstances.failure run.failure" },
     { "catching", "run.returned run.thrown" },
     { "inlined",
       "looped.index middle.shifted middle.value pieces.left pieces.right templates.narrow twoCalls.both" },
@@ -237,9 +242,8 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
 {
     auto const guest = GENERATE(from_range(guestRows()));
     // What a guest shows is no matter of the dispatch, as is what stops it: one is enough for the largest.
-    // containers.cpp states what formatters show.
-    auto const hasValues = guest.name != "containers-o0-v4";
-    auto const dispatches = hasValues ? api::availableDispatches() : api::availableDispatches().last(1);
+    auto const isLargest = guest.name == "containers-o0-v4";
+    auto const dispatches = isLargest ? api::availableDispatches().last(1) : api::availableDispatches();
     for (auto const dispatch: dispatches)
     {
         INFO(guest.name << " dispatch " << static_cast<int>(dispatch));
@@ -287,8 +291,6 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             auto withStatics = std::set<std::string> {};
             for (auto const& frame: driver.shown())
             {
-                if (!hasValues)
-                    break;
                 auto const kinds = withStatics.insert(frame.position.value_or(SourcePosition {}).path).second
                                        ? Statics::Compared
                                        : Statics::PassedOver;
@@ -317,7 +319,7 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             for (auto const& stated: own.variables())
             {
                 CAPTURE(path, stated.line, stated.name);
-                CHECK((!hasValues || run.compared.contains({ path, stated.line })));
+                CHECK(run.compared.contains({ path, stated.line }));
             }
     }
 }
