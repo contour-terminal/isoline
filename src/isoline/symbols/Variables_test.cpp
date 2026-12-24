@@ -414,9 +414,10 @@ TEST_CASE("Variables.inAnOverwrittenLocal", "[symbols]")
                      "behindIt = not available",
                      "computed = not available",
                      "inTwo = { first = not available, second = 5 }" });
-    CHECK(behind.values.at(1).explanation().contains("another value"));
-    CHECK_FALSE(behind.values.at(2).explanation().contains("another value"));
-    CHECK(behind.values.at(6).children(0, 1).values.at(0).explanation().contains("another value"));
+    CHECK(behind.values.at(1).explanation().contains("may have been overwritten"));
+    CHECK_FALSE(behind.values.at(2).explanation().contains("may have been overwritten"));
+    CHECK(
+        behind.values.at(6).children(0, 1).values.at(0).explanation().contains("may have been overwritten"));
     // It is not the variable's any more.
     CHECK(behind.values.at(1).write("1").error().code == SymbolErrorCode::NotWritable);
     // Where the writes are too many to look at, nobody can tell, and it says so.
@@ -458,18 +459,38 @@ TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
         std::string_view what;
         std::vector<Description::ListRow> list;
         std::string_view shown;
+        std::string_view why {}; ///< What is said of the one that is hidden.
         uint64_t pc = 0x130;
     };
+    constexpr auto Overwritten = std::string_view { "it was overwritten" };
+    constexpr auto Maybe = std::string_view { "it may have been overwritten" };
     auto const rows = std::vector<Row> {
         { "the entry before the write has the piece, too",
           { { 0x100, 0x130, in(2, 1) }, { 0x130, 0x180, in(3, 1) } },
-          "{ first = 13, second = not available }" },
+          "{ first = 13, second = not available }",
+          Maybe },
         { "over several entries",
           { { 0x100, 0x110, in(2, 1) }, { 0x110, 0x130, in(4, 1) }, { 0x130, 0x180, in(3, 1) } },
-          "{ first = 13, second = not available }" },
+          "{ first = 13, second = not available }",
+          Maybe },
         { "over an entry behind the write",
           { { 0x100, 0x128, in(2, 1) }, { 0x128, 0x130, in(4, 1) }, { 0x130, 0x180, in(3, 1) } },
-          "{ first = 13, second = not available }" },
+          "{ first = 13, second = not available }",
+          Maybe },
+        // The entry begins right behind the write, which is of the first piece's new value.
+        { "for the write",
+          { { 0x100, 0x122, in(2, 1) }, { 0x122, 0x180, in(1, 1) } },
+          "{ first = 11, second = not available }",
+          Overwritten },
+        { "two entries behind the write",
+          { { 0x100, 0x122, in(2, 1) }, { 0x122, 0x128, in(1, 1) }, { 0x128, 0x180, in(3, 1) } },
+          "{ first = 13, second = not available }",
+          Maybe },
+        // As a hash permutes its state: the write is of the piece's own next value, and right.
+        { "permuted in place, with an entry for another piece",
+          { { 0x100, 0x118, in(2, 1) }, { 0x118, 0x180, in(3, 1) } },
+          "{ first = 13, second = not available }",
+          Maybe },
         { "with a gap",
           { { 0x100, 0x120, in(2, 1) }, { 0x130, 0x180, in(3, 1) } },
           "{ first = 13, second = 11 }" },
@@ -484,10 +505,12 @@ TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
           "{ first = 12, second = 11 }" },
         { "the entry begins at the write",
           { { 0x100, 0x120, in(2, 4) }, { 0x120, 0x180, in(2, 1) } },
-          "{ first = 12, second = not available }" },
+          "{ first = 12, second = not available }",
+          Maybe },
         { "at the write, which has not run",
           { { 0x100, 0x120, in(2, 1) }, { 0x120, 0x180, in(3, 1) } },
           "{ first = 13, second = 11 }",
+          {},
           0x120 },
         { "the same local for another piece",
           { { 0x100, 0x130, in(1, 2) }, { 0x130, 0x180, in(2, 1) } },
@@ -499,7 +522,8 @@ TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
         { "with a jump",
           { { 0x100, 0x130, Bytes {}.u8(std::to_underlying(Op::Skip)).u16(0).append(in(2, 1)) },
             { 0x130, 0x180, Bytes {}.u8(std::to_underlying(Op::Skip)).u16(0).append(in(2, 1)) } },
-          "{ first = 12, second = not available }" },
+          "{ first = 12, second = not available }",
+          Maybe },
     };
     for (auto const& row: rows)
     {
@@ -525,11 +549,74 @@ TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
         auto reader = VariableReader { stopped.context, lists, view };
         CHECK(shownAll(reader.page(variablesOf(view).locals, 0, 1))
               == Texts { std::format("pair = {}", row.shown) });
+        auto const formats = std::make_shared<FormatContext>(Formatters {});
+        // Both pieces are asked: the reason is that of the one which is hidden.
+        auto const pairs =
+            VariableReader { stopped.context, lists, view, formats }.page(variablesOf(view).locals, 0, 1);
+        for (auto const& member: pairs.values.at(0).children(0, 2).values)
+        {
+            auto const explanation = member.explanation();
+            if (member.text() == "not available" && !row.why.empty())
+                CHECK(explanation.starts_with(row.why));
+            else
+                CHECK_FALSE(explanation.contains("overwritten"));
+        }
         // Without a budget for the lists nothing is shown, and nothing is wrong.
         auto none = LocationLists { stopped.info.counters(), 1 };
         CHECK(shownAll(VariableReader { stopped.context, none, view }.page(variablesOf(view).locals, 0, 1))
               == Texts { "pair = not available" });
     }
+}
+
+TEST_CASE("Variables.limbsOfOneOverwrittenLocal", "[symbols]")
+{
+    // As clang has the limbs of an ed25519 field element: three pieces of one entry are masked from local 1,
+    // the first of them new, the others from before.
+    using enum isoline::binary::Opcode;
+    auto code = isoline::binary::Function {};
+    code.body = { { .opcode = Nop }, { .opcode = LocalSet, .a = 1 }, { .opcode = Nop }, { .opcode = End } };
+    code.instructionOffsets = { 0x100, 0x110, 0x112, 0x140 };
+    auto const masked = [](uint8_t mask) {
+        return Bytes {}
+            .u8(std::to_underlying(Op::WASMLocation))
+            .u8(0)
+            .uleb(1)
+            .u8(std::to_underlying(Op::Const1u))
+            .u8(mask)
+            .u8(std::to_underlying(Op::And))
+            .u8(std::to_underlying(Op::StackValue))
+            .u8(std::to_underlying(Op::Piece))
+            .uleb(4);
+    };
+    auto const nothing = Bytes {}.u8(std::to_underlying(Op::Piece)).uleb(4);
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    auto const limbs = made.array(integer, { 3 });
+    auto const function = made.begin(Tag::Subprogram, { named("f"), from(0x100), length(0x40) });
+    made.add(
+        Tag::Variable,
+        { named("t"),
+          ofType(limbs),
+          made.listed({ { 0x100, 0x112, Bytes {}.append(nothing).append(masked(0x0f)).append(masked(0x3f)) },
+                        { 0x112,
+                          0x140,
+                          Bytes {}.append(masked(0x7f)).append(masked(0x0f)).append(masked(0x3f)) } }) });
+    made.end();
+    auto stopped = Stopped { made };
+    stopped.guest.setLocal(1, 0x55, 4);
+    auto const entry = stopped.info.entryAt(function).value();
+    auto const view =
+        FrameView { .scope = entry, .function = entry, .pc = 0x112, .writes = [&] {
+                       return std::make_shared<LocalWrites const>(LocalWrites::of(code, 0, 1000));
+                   } };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
+    auto const page =
+        VariableReader { stopped.context, lists, view, std::make_shared<FormatContext>(Formatters {}) }.page(
+            variablesOf(view).locals, 0, 1);
+    auto const limb = page.values.at(0).children(0, 3);
+    CHECK(shownAll(limb) == Texts { "[0] = 85", "[1] = not available", "[2] = not available" });
+    CHECK(limb.values.at(1).explanation().starts_with("it was overwritten"));
+    CHECK(limb.values.at(2).explanation().starts_with("it was overwritten"));
 }
 
 TEST_CASE("Variables.statics", "[symbols]")

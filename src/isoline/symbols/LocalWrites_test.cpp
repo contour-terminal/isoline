@@ -58,7 +58,7 @@ constexpr auto Plenty = uint64_t { 1 } << 30U;
     auto const writes =
         std::make_shared<LocalWrites const>(LocalWrites::of(function, CodeSection, mostBytes));
     CHECK(writes->keptBytes() <= std::max<uint64_t>(mostBytes, sizeof(LocalWrites)));
-    return LocalStates { writes, pc }.of(local, code);
+    return LocalStates { writes, pc }.of(local, { .code = code, .entry = code.begin });
 }
 
 [[nodiscard]] Instruction local(isoline::binary::Opcode opcode, uint32_t index)
@@ -141,7 +141,7 @@ TEST_CASE("LocalWrites.isOverwritten", "[symbols]")
         CAPTURE(row.what);
         auto const state =
             stateIn(functionOf(row.body), Mine, { .begin = at(row.begin), .end = at(row.end) }, at(row.pc));
-        CHECK(state == (row.isOverwritten ? LocalState::Overwritten : LocalState::Unchanged));
+        CHECK(state == (row.isOverwritten ? LocalState::MaybeOverwritten : LocalState::Unchanged));
     }
 }
 
@@ -151,7 +151,7 @@ TEST_CASE("LocalWrites.withoutARange", "[symbols]")
     auto const none = functionOf({ Instruction { .opcode = End } });
     CHECK(stateIn(none, 0, everything, at(0)) == LocalState::Unchanged);
     auto const one = functionOf({ local(LocalSet, 0), Instruction { .opcode = End } });
-    CHECK(stateIn(one, 0, everything, at(1)) == LocalState::Overwritten);
+    CHECK(stateIn(one, 0, everything, at(1)) == LocalState::MaybeOverwritten);
     CHECK(stateIn(one, 1, everything, at(1)) == LocalState::Unchanged);
 }
 
@@ -166,7 +166,85 @@ TEST_CASE("LocalWrites.aLoopWhoseTypeHasANumber", "[symbols]")
     function.instructionOffsets = { 1010, 1013, 1014, 1016, 1017 };
     // Each turn comes by the beginning of this one, but not by that of one that holds the loop.
     CHECK(stateIn(function, 0, { .begin = 13, .end = 17 }, 13) == LocalState::Unchanged);
-    CHECK(stateIn(function, 0, { .begin = 10, .end = 17 }, 13) == LocalState::Overwritten);
+    CHECK(stateIn(function, 0, { .begin = 10, .end = 17 }, 13) == LocalState::MaybeOverwritten);
+}
+
+TEST_CASE("LocalWrites.anEntryForTheWrite", "[symbols]")
+{
+    // A write of local 1 at 10, and one of local 200 at 14, whose number takes two bytes.
+    auto function = functionOf({ local(LocalSet, 1),
+                                 Instruction { .opcode = Nop },
+                                 local(LocalSet, 200),
+                                 Instruction { .opcode = Nop },
+                                 Instruction { .opcode = End } });
+    function.instructionOffsets = { 1010, 1012, 1014, 1017, 1018 };
+    auto const states =
+        LocalStates { std::make_shared<LocalWrites const>(LocalWrites::of(function, CodeSection, Plenty)),
+                      17 };
+    auto const code = AddressRange { .begin = 10, .end = 18 };
+    CHECK(states.of(1, { .code = code, .entry = 10 }) == LocalState::MaybeOverwritten);
+    CHECK(states.of(1, { .code = code, .entry = 12 }) == LocalState::Overwritten);
+    CHECK(states.of(1, { .code = code, .entry = 13 }) == LocalState::MaybeOverwritten);
+    CHECK(states.of(1, { .code = code, .entry = 17 }) == LocalState::MaybeOverwritten);
+    CHECK(states.of(200, { .code = code, .entry = 17 }) == LocalState::Overwritten);
+    CHECK(states.of(200, { .code = code, .entry = 16 }) == LocalState::MaybeOverwritten);
+    // What was said from there on only is of the value written.
+    CHECK(states.of(1, { .code = { .begin = 12, .end = 18 }, .entry = 12 }) == LocalState::Unchanged);
+}
+
+TEST_CASE("LocalWrites.loopsAreFoundByThoseAroundThem", "[symbols]")
+{
+    // Three loops in a row in a fourth, the second with one of its own; each writes the local of its number.
+    auto const loop = Instruction { .opcode = Loop };
+    auto const nop = Instruction { .opcode = Nop };
+    auto const end = Instruction { .opcode = End };
+    auto const function = functionOf({ loop,
+                                       nop, // 0: writes 0
+                                       loop,
+                                       nop,
+                                       local(LocalSet, 1),
+                                       end, // 2
+                                       loop,
+                                       nop,
+                                       loop,
+                                       nop,
+                                       local(LocalSet, 3), // 6 and 8
+                                       end,
+                                       nop,
+                                       local(LocalSet, 2),
+                                       end, // 11
+                                       loop,
+                                       nop,
+                                       local(LocalSet, 4),
+                                       end, // 15
+                                       nop,
+                                       local(LocalSet, 0),
+                                       end,
+                                       nop,
+                                       end }); // 19
+    auto const all = AddressRange { .begin = at(0), .end = at(24) };
+    /// Which locals may be another where a function stands.
+    auto const writtenAt = [&](uint32_t pc) {
+        auto result = std::vector<uint32_t> {};
+        for (auto const index: std::views::iota(0U, 5U))
+            if (stateIn(function, index, { .begin = at(pc == 0 ? 0 : 1), .end = all.end }, at(pc))
+                != LocalState::Unchanged)
+                result.push_back(index);
+        return result;
+    };
+    using Locals = std::vector<uint32_t>;
+    CHECK(writtenAt(0) == Locals {});
+    CHECK(writtenAt(1) == Locals {});          // The outer loop began before the claim.
+    CHECK(writtenAt(3) == Locals { 1 });       // in the first one
+    CHECK(writtenAt(7) == Locals { 1, 2, 3 }); // in the second one, whose inner one comes
+    CHECK(writtenAt(9) == Locals { 1, 2, 3 });
+    CHECK(writtenAt(12) == Locals { 1, 2, 3 });
+    CHECK(writtenAt(16) == Locals { 1, 2, 3, 4 });
+    CHECK(writtenAt(19) == Locals { 1, 2, 3, 4 });
+    CHECK(writtenAt(22) == Locals { 0, 1, 2, 3, 4 });
+    // From the outer one's beginning on all of it counts.
+    CHECK(stateIn(function, 4, all, at(3)) == LocalState::MaybeOverwritten);
+    CHECK(stateIn(function, 0, all, at(7)) == LocalState::MaybeOverwritten);
 }
 
 TEST_CASE("LocalWrites.withinABudget", "[symbols]")
@@ -178,7 +256,7 @@ TEST_CASE("LocalWrites.withinABudget", "[symbols]")
     body.push_back({ .opcode = End });
     auto const function = functionOf(std::move(body));
     auto const all = AddressRange { .begin = at(0), .end = at(3001) };
-    CHECK(stateIn(function, 1, all, at(3000)) == LocalState::Overwritten);
+    CHECK(stateIn(function, 1, all, at(3000)) == LocalState::MaybeOverwritten);
     CHECK(stateIn(function, 0, all, at(3000)) == LocalState::Unchanged);
     // Of one that takes too much nothing is known, whatever is asked, and next to nothing is kept.
     CHECK(stateIn(function, 1, all, at(3000), 4000) == LocalState::Unjudged);

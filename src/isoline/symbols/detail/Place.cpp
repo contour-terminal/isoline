@@ -38,6 +38,7 @@ namespace
 
     constexpr auto MissingTable = std::to_array<MissingRow>({
         { .reason = Missing::NotAvailable, .text = "not available" },
+        { .reason = Missing::MaybeOverwritten, .text = "not available" },
         { .reason = Missing::Overwritten, .text = "not available" },
         { .reason = Missing::Unjudged, .text = "not available" },
         { .reason = Missing::OutsideMemory, .text = "outside of the memory" },
@@ -93,14 +94,15 @@ Place Place::at(uint64_t address) noexcept
     return place;
 }
 
-Place Place::of(dwarf::Location location, Missing unread)
+Place Place::of(dwarf::Location location, std::vector<UnreadPiece> unread)
 {
     auto place = Place {};
     if (location.pieces.size() == 1 && location.pieces.front().bitSize == 0
         && location.pieces.front().bitOffset == 0)
         if (auto const* const memory = std::get_if<dwarf::InMemory>(&location.pieces.front().where))
             return at(memory->address);
-    place._reason = unread;
+    if (!unread.empty())
+        place._unread = std::make_shared<std::vector<UnreadPiece> const>(std::move(unread));
     place._location = std::make_shared<dwarf::Location const>(std::move(location));
     return place;
 }
@@ -146,6 +148,7 @@ std::expected<std::vector<Place::Segment>, Missing> Place::segments(uint32_t cou
     if (_address.has_value())
     {
         result.push_back({ .piece = { .where = dwarf::InMemory { .address = *_address } },
+                           .bit = 0,
                            .from = _bitOffset,
                            .to = 0,
                            .count = count });
@@ -165,8 +168,11 @@ std::expected<std::vector<Place::Segment>, Missing> Place::segments(uint32_t cou
         if (wanted < end)
         {
             auto const taken = static_cast<uint32_t>(std::min(uint64_t { count - done }, end - wanted));
-            result.push_back(
-                { .piece = piece, .from = piece.bitOffset + (wanted - begin), .to = done, .count = taken });
+            result.push_back({ .piece = piece,
+                               .bit = begin,
+                               .from = piece.bitOffset + (wanted - begin),
+                               .to = done,
+                               .count = taken });
             done += taken;
         }
         begin = end;
@@ -176,11 +182,14 @@ std::expected<std::vector<Place::Segment>, Missing> Place::segments(uint32_t cou
     return result;
 }
 
-Missing Place::reasonOf(dwarf::Unavailable const& unavailable) const noexcept
+Missing Place::reasonOf(dwarf::Unavailable const& unavailable, uint64_t bit) const noexcept
 {
     if (unavailable.error.has_value())
         return *unavailable.error == dwarf::ReadError::NoMemory ? Missing::NoMemory : Missing::OutsideMemory;
-    return unavailable.why == dwarf::Reason::NotReadable ? _reason : Missing::NotAvailable;
+    if (unavailable.why != dwarf::Reason::NotReadable || _unread == nullptr)
+        return Missing::NotAvailable;
+    auto const found = std::ranges::lower_bound(*_unread, bit, {}, &UnreadPiece::bit);
+    return found != _unread->end() && found->bit == bit ? found->why : Missing::NotAvailable;
 }
 
 std::expected<Wide, Missing> Place::read(IGuest& guest, uint32_t count) const
@@ -201,7 +210,7 @@ std::expected<Wide, Missing> Place::read(IGuest& guest, uint32_t count) const
         // What the value was computed from could not be read.
         if (auto const* const unavailable = std::get_if<dwarf::Unavailable>(&part.piece.where);
             unavailable != nullptr)
-            return std::unexpected { reasonOf(*unavailable) };
+            return std::unexpected { reasonOf(*unavailable, part.bit) };
         if (auto const* const memory = std::get_if<dwarf::InMemory>(&part.piece.where))
         {
             auto buffer = Buffer {};
@@ -257,7 +266,7 @@ std::expected<void, Missing> Place::probe(IGuest& guest, uint64_t bytes) const
                 return {};
             // Which memory is not there is for read() to tell.
             if (reason == Missing::NotAvailable && !unavailable->error.has_value())
-                reason = reasonOf(*unavailable);
+                reason = reasonOf(*unavailable, begin);
         }
         begin = end;
     }

@@ -1169,6 +1169,8 @@ namespace
         [[nodiscard]] std::string text()
         {
             auto const missing = _value->probe().error_or(Missing::NotAvailable);
+            if (missing == Missing::MaybeOverwritten)
+                return std::string { MaybeOverwrittenText };
             if (missing == Missing::Overwritten)
                 return std::string { OverwrittenText };
             if (missing == Missing::Unjudged)

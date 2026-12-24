@@ -73,6 +73,19 @@ namespace
         std::string _text;
     };
 
+    /// Why what a local had is missing.
+    [[nodiscard]] Missing missingOf(LocalState state) noexcept
+    {
+        switch (state)
+        {
+            case LocalState::Unchanged: break;
+            case LocalState::MaybeOverwritten: return Missing::MaybeOverwritten;
+            case LocalState::Overwritten: return Missing::Overwritten;
+            case LocalState::Unjudged: return Missing::Unjudged;
+        }
+        return Missing::NotAvailable;
+    }
+
     /// A paused function as the expressions of its variables read it: without the locals that have another
     /// value by now.
     class FrameTarget final: public dwarf::ITarget
@@ -97,20 +110,22 @@ namespace
                 space == dwarf::WasmSpace::Local ? _stateOf(index, _bit) : LocalState::Unchanged;
             if (state == LocalState::Unchanged)
                 return _guest.readWasm(space, index);
-            _reason = state == LocalState::Overwritten ? Missing::Overwritten : Missing::Unjudged;
+            // The first of a piece ends it.
+            if (_unread.empty() || _unread.back().bit != _bit)
+                _unread.push_back({ .bit = _bit, .why = missingOf(state) });
             return std::nullopt;
         }
 
         void beginPiece(uint64_t bit) override { _bit = bit; }
 
-        /// Why what was not read is missing.
-        [[nodiscard]] Missing reason() const noexcept { return _reason; }
+        /// The pieces with a local that was not read.
+        [[nodiscard]] std::vector<UnreadPiece> const& unread() const noexcept { return _unread; }
 
       private:
         DwarfTarget _guest;
         std::function<LocalState(uint32_t, uint64_t)> _stateOf;
         uint64_t _bit = 0; ///< Where the piece begins that is read.
-        Missing _reason = Missing::NotAvailable;
+        std::vector<UnreadPiece> _unread {};
     };
 
     /// Whether the source has a variable: it has a name, and is not the compiler's own, but for `this`.
@@ -205,11 +220,13 @@ dwarf::Expected<std::vector<LocationLists::Claim>> LocationLists::claimsAt(dwarf
             auto const same = std::ranges::lower_bound(
                 older, piece.bit, {}, [](Claim const& claim) { return claim.piece.bit; });
             auto const goesOn = same != older.end() && same->piece.bit == piece.bit
-                                && same->code.end == entry.range->begin
+                                && same->local.code.end == entry.range->begin
                                 && std::ranges::equal(same->piece.bytes, piece.bytes);
-            claims.push_back({ .piece = piece,
-                               .code = { .begin = goesOn ? same->code.begin : entry.range->begin,
-                                         .end = entry.range->end } });
+            claims.push_back(
+                { .piece = piece,
+                  .local = { .code = { .begin = goesOn ? same->local.code.begin : entry.range->begin,
+                                       .end = entry.range->end },
+                             .entry = entry.range->begin } });
         }
         isFound = entry.range->contains(pc);
         return isFound ? dwarf::Walk::Stop : dwarf::Walk::GoOn;
@@ -385,7 +402,7 @@ Place VariableReader::placeOf(dwarf::Entry const& variable, Type const& type)
                                      target,
                                      std::nullopt,
                                      { .bytes = type.bytes.value_or(0) });
-    return Place::of(std::move(whereItIs), target.reason());
+    return Place::of(std::move(whereItIs), target.unread());
 }
 
 LocalState VariableReader::stateOf(dwarf::Entry const& variable,
@@ -411,11 +428,14 @@ LocalState VariableReader::stateOf(dwarf::Entry const& variable,
     }
     // One place for all of a block, or a list's default.
     if (claims->empty())
-        return (*_locals)->of(local, codeOf(variable));
+    {
+        auto const code = codeOf(variable);
+        return (*_locals)->of(local, { .code = code, .entry = code.begin });
+    }
     // The pieces are in their order, and the first begins at 0.
     auto const behind = std::ranges::upper_bound(
         *claims, bit, {}, [](LocationLists::Claim const& claim) { return claim.piece.bit; });
-    return (*_locals)->of(local, std::prev(behind)->code);
+    return (*_locals)->of(local, std::prev(behind)->local);
 }
 
 dwarf::AddressRange VariableReader::codeOf(dwarf::Entry const& variable)

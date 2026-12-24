@@ -4,11 +4,14 @@
 #include <core/Utils.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -68,6 +71,15 @@ LocalWrites LocalWrites::of(binary::Function const& function, uint32_t codeSecti
     }
     std::ranges::sort(result._writes);
     std::ranges::sort(result._loops, {}, &Loop::begin);
+    // Each of them against the one before, and those around that.
+    for (auto const index: std::views::iota(std::size_t { 0 }, result._loops.size()) | std::views::drop(1))
+    {
+        auto& loop = result._loops[index];
+        auto around = static_cast<uint32_t>(index - 1);
+        while (result._loops[around].end < loop.begin && result._loops[around].around != around)
+            around = result._loops[around].around;
+        loop.around = result._loops[around].end < loop.begin ? static_cast<uint32_t>(index) : around;
+    }
     return result;
 }
 
@@ -79,22 +91,45 @@ uint64_t LocalWrites::keptBytes() const noexcept
 LocalStates::LocalStates(std::shared_ptr<LocalWrites const> writes, uint64_t pc):
     _writes { std::move(writes) }, _pc { pc }
 {
-    std::ranges::copy_if(_writes->_loops, std::back_inserter(_around), [pc](LocalWrites::Loop const& loop) {
-        return loop.begin <= pc && pc < loop.end;
-    });
+    auto const& loops = _writes->_loops;
+    auto const behind = std::ranges::upper_bound(loops, pc, {}, &LocalWrites::Loop::begin);
+    if (behind == loops.begin())
+        return;
+    // The last one that began before the place, and all that are around it; some have ended before.
+    auto index = static_cast<std::size_t>(std::distance(loops.begin(), behind)) - 1;
+    while (true)
+    {
+        auto const& loop = loops[index];
+        if (pc < loop.end)
+            _around.push_back(loop);
+        if (loop.around == index)
+            return;
+        index = loop.around;
+    }
 }
 
-LocalState LocalStates::of(uint32_t local, dwarf::AddressRange const& code) const
+LocalState LocalStates::of(uint32_t local, LocalClaim const& claim) const
 {
     if (!_writes->_isWhole)
         return LocalState::Unjudged;
+    auto const& code = claim.code;
     if (isWrittenIn(local, code.begin, _pc))
-        return LocalState::Overwritten;
+    {
+        // An instruction is its opcode and the local's number, seven bits in a byte.
+        auto const size = uint64_t { 1 } + (std::max(std::bit_width(local), 1) + 6) / 7;
+        auto const isForTheWrite = claim.entry >= code.begin + size
+                                   && isWrittenIn(local, claim.entry - size, claim.entry - size + 1);
+        return isForTheWrite ? LocalState::Overwritten : LocalState::MaybeOverwritten;
+    }
     // Of the loops around the place that began within the code, the outermost holds the others.
-    auto const loop = std::ranges::lower_bound(_around, code.begin, {}, &LocalWrites::Loop::begin);
-    auto const isWritten =
-        loop != _around.end() && isWrittenIn(local, loop->begin, std::min<uint64_t>(loop->end, code.end));
-    return isWritten ? LocalState::Overwritten : LocalState::Unchanged;
+    auto const outside = std::ranges::lower_bound(
+        _around, code.begin, std::ranges::greater_equal {}, &LocalWrites::Loop::begin);
+    if (outside == _around.begin())
+        return LocalState::Unchanged;
+    auto const& loop = *std::prev(outside);
+    return isWrittenIn(local, loop.begin, std::min<uint64_t>(loop.end, code.end))
+               ? LocalState::MaybeOverwritten
+               : LocalState::Unchanged;
 }
 
 bool LocalStates::isWrittenIn(uint32_t local, uint64_t begin, uint64_t end) const

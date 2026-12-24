@@ -16,7 +16,9 @@ namespace isoline::symbols::detail
 enum class LocalState : uint8_t
 {
     Unchanged,
-    Overwritten, ///< It may have another value by now.
+    MaybeOverwritten, ///< It was written since, or may have been. Whether the value is another one nobody can
+                      ///< tell.
+    Overwritten, ///< It has the value of something else, for whose sake the debug information goes on anew.
     Unjudged,    ///< Nobody looked: the function has more writes than the memory budget lets keep.
 };
 
@@ -61,8 +63,9 @@ class LocalWrites
     /// What a branch back can run again: from behind a `loop` up to its end.
     struct Loop
     {
-        uint32_t begin = 0; ///< Behind the first byte of the `loop`.
-        uint32_t end = 0;   ///< Where its `end` is.
+        uint32_t begin = 0;  ///< Behind the first byte of the `loop`.
+        uint32_t end = 0;    ///< Where its `end` is.
+        uint32_t around = 0; ///< The number of the loop it is directly in; its own if it is in none.
     };
 
     LocalWrites() = default;
@@ -70,6 +73,15 @@ class LocalWrites
     std::vector<Write> _writes; ///< By their locals, then by their places.
     std::vector<Loop> _loops;   ///< Those that write a local, by their beginnings: one in another behind it.
     bool _isWhole = true;       ///< Whether all are here; else none is.
+};
+
+/// The code for which the debug information says that a value is in a local.
+struct LocalClaim
+{
+    dwarf::AddressRange code {}; ///< From where on it says so without a break, and up to where.
+    /// Where the entry of a list begins that says it here. Behind the beginning of `code`, the entries before
+    /// say the same, and this one begins for the sake of something else.
+    uint64_t entry = 0;
 };
 
 /// What has become of a function's locals where it stands.
@@ -81,18 +93,22 @@ class LocalStates
     /// @param pc Where the function stands: the instruction there has not run.
     LocalStates(std::shared_ptr<LocalWrites const> writes, uint64_t pc);
 
-    /// Whether a local may have another value than it had where some code begins.
+    /// Whether a local may have another value than it had where a claim begins.
     ///
     /// It may where a write lies between that place and the one the function stands at, whichever way the
     /// program took; and where one lies in the code and in a loop that began within it, around that place: it
     /// ran in the turn before. A write of a local's own value to it is none.
     ///
-    /// This takes every write for one of another value. A compiler that assigns a new value to a variable in
-    /// the local that it keeps it in, with one place for both, would have it hidden from there on.
+    /// It is certain where the entry begins right behind a write of the local, and the claim before: LLVM
+    /// begins it for the value that was written, and repeats what it said of the others.
+    ///
+    /// Else the write may be of the variable's own next value, for which there is no entry: a compiler that
+    /// assigns to a variable in the local that it keeps it in, with one place for both, has it hidden from
+    /// there on, though its debug information is right.
     /// @param local The local.
-    /// @param code The code for which the debug information says that the value is there; it holds the place.
+    /// @param claim The claim; the place lies in its code.
     /// @return What is known of it.
-    [[nodiscard]] LocalState of(uint32_t local, dwarf::AddressRange const& code) const;
+    [[nodiscard]] LocalState of(uint32_t local, LocalClaim const& claim) const;
 
   private:
     /// Whether a write of a local lies in the code from one address up to another.
@@ -100,7 +116,7 @@ class LocalStates
 
     std::shared_ptr<LocalWrites const> _writes;
     uint64_t _pc;
-    std::vector<LocalWrites::Loop> _around; ///< The loops around the place, the outermost first.
+    std::vector<LocalWrites::Loop> _around {}; ///< The loops around the place, the innermost first.
 };
 
 } // namespace isoline::symbols::detail

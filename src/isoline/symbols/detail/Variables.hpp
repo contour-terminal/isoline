@@ -51,7 +51,7 @@ class LocationLists
     struct Claim
     {
         dwarf::ExpressionPiece piece {}; ///< The piece, as the entry around the address has it.
-        dwarf::AddressRange code {};     ///< Up to the end of that entry.
+        LocalClaim local {};             ///< What it says of a local, up to the end of that entry.
     };
 
     /// Follows the pieces of a variable back through its list. A compiler begins a new entry wherever one of

@@ -332,16 +332,17 @@ TEST_CASE("LiveValues.aVariableWhoseLocalHasAnotherValueByNow")
         std::vector<std::string> values; ///< All arguments and locals there.
     };
     auto const rows = std::vector<Row> {
-        { "// stop: partial", { "left = 3", "unused = 21", "half = {\u2026}", "first = 8", "second = 21" } },
+        { "// stop: partial",
+          { "left = 3", "unused = 21", "half = {\u2026}", "first = not available", "second = 21" } },
         { "return half.first;",
-          { "left = not available",
-            "unused = not available",
+          { "left = not available, maybe overwritten",
+            "unused = not available, maybe overwritten",
             "half = {\u2026}",
             "first = 8",
             // Its entry in the list begins behind the write, but says of it what the one before said.
-            "second = not available" } },
+            "second = not available, overwritten" } },
         { "// stop: two-calls", { "value = 2" } },
-        { "return both;", { "value = not available" } },
+        { "return both;", { "value = not available, maybe overwritten" } },
     };
     for (auto const* const name: { "inlined-o1-v5", "inlined-o2-v5" })
         for (auto const& row: rows)
@@ -355,8 +356,14 @@ TEST_CASE("LiveValues.aVariableWhoseLocalHasAnotherValueByNow")
                 auto const frames = program.frames();
                 auto const& frame = shownFrames(frames, paused.reason()).front();
                 auto const add = [&](Value const& value) {
-                    seen.push_back(value.name() + " = " + value.text());
-                    CHECK(value.explanation().contains("another value") == (value.text() == "not available"));
+                    auto const why = value.explanation();
+                    seen.push_back(std::format("{} = {}{}",
+                                               value.name(),
+                                               value.text(),
+                                               why.starts_with("it was overwritten") ? ", overwritten"
+                                               : why.starts_with("it may have been overwritten")
+                                                   ? ", maybe overwritten"
+                                                   : ""));
                 };
                 for (auto const& scope: live.symbols().scopes(frame))
                     if (scope.kind != ScopeKind::Statics)
@@ -373,6 +380,7 @@ TEST_CASE("LiveValues.aVariableWhoseLocalHasAnotherValueByNow")
             };
             CHECK(live.run() > 0);
             CHECK(seen.size() >= row.values.size());
-            CHECK(std::ranges::equal(seen | std::views::take(row.values.size()), row.values));
+            seen.resize(std::min(seen.size(), row.values.size()));
+            CHECK(seen == row.values);
         }
 }

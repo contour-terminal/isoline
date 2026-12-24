@@ -22,10 +22,11 @@ namespace isoline::symbols::detail
 enum class Missing : uint8_t
 {
     NotAvailable, ///< Nobody can tell: the program does not keep them, or the debug information does not say.
-    Overwritten,  ///< The Wasm value they were in may have another content by now (LocalWrites).
-    Unjudged,     ///< As Overwritten, but the code was too much to look at within the memory budget.
-    OutsideMemory, ///< They would lie outside of the memory.
-    NoMemory,      ///< The module has no memory.
+    MaybeOverwritten, ///< The Wasm local they were in may have another value by now (LocalStates).
+    Overwritten,      ///< It has one.
+    Unjudged,         ///< It may have one: the code was too much to look at within the memory budget.
+    OutsideMemory,    ///< They would lie outside of the memory.
+    NoMemory,         ///< The module has no memory.
 };
 
 /// What a value's text says instead.
@@ -38,8 +39,16 @@ enum class Missing : uint8_t
 /// @return true where the debug information, or what the optimiser made, does not let anybody know them.
 [[nodiscard]] constexpr bool isUnknown(Missing reason) noexcept
 {
-    return reason == Missing::NotAvailable || reason == Missing::Overwritten || reason == Missing::Unjudged;
+    return reason == Missing::NotAvailable || reason == Missing::MaybeOverwritten
+           || reason == Missing::Overwritten || reason == Missing::Unjudged;
 }
+
+/// A piece of a variable that the guest was asked for in vain.
+struct UnreadPiece
+{
+    uint64_t bit = 0;                    ///< Where it begins in the variable.
+    Missing why = Missing::NotAvailable; ///< Why it is missing.
+};
 
 /// Where a value is, or a part of one: at an address, or within what the parts of a variable's location hold.
 /// A small value; copies share the location.
@@ -56,9 +65,9 @@ class Place
 
     /// Where a location expression leads.
     /// @param location What dwarf::evaluate() gave for the variable.
-    /// @param unread Why those of its parts are missing that the guest was asked for in vain.
+    /// @param unread Why pieces are missing that the guest was asked for in vain, by where they begin.
     /// @return The place of the whole variable.
-    [[nodiscard]] static Place of(dwarf::Location location, Missing unread = Missing::NotAvailable);
+    [[nodiscard]] static Place of(dwarf::Location location, std::vector<UnreadPiece> unread = {});
 
     /// The place of a part.
     /// @param bytes How far behind the start of this one it begins.
@@ -105,21 +114,23 @@ class Place
     struct Segment
     {
         dwarf::Piece piece {}; ///< The part.
+        uint64_t bit = 0;      ///< Where the part begins in the variable.
         uint64_t from = 0;     ///< The first of them there, from its first byte on.
         uint32_t to = 0;       ///< The first of them in the value.
         uint32_t count = 0;    ///< How many.
     };
 
-    /// Why what an expression says is unavailable is so.
-    [[nodiscard]] Missing reasonOf(dwarf::Unavailable const& unavailable) const noexcept;
+    /// Why a piece is unavailable that begins at @p bit of the variable.
+    [[nodiscard]] Missing reasonOf(dwarf::Unavailable const& unavailable, uint64_t bit) const noexcept;
 
     /// Where each bit is.
     [[nodiscard]] std::expected<std::vector<Segment>, Missing> segments(uint32_t count) const;
 
     std::shared_ptr<dwarf::Location const> _location; ///< Null for a place at an address, and for nowhere.
-    std::optional<uint64_t> _address;                 ///< Without a location; nothing for nowhere.
-    Missing _reason = Missing::NotAvailable; ///< Why what is nowhere, or was asked for in vain, is missing.
-    uint64_t _bitOffset = 0;                 ///< From the start of the location or the address.
+    std::shared_ptr<std::vector<UnreadPiece> const> _unread; ///< Null if there is none.
+    std::optional<uint64_t> _address;                        ///< Without a location; nothing for nowhere.
+    Missing _reason = Missing::NotAvailable;                 ///< For nowhere: why nothing of it can be read.
+    uint64_t _bitOffset = 0; ///< From the start of the location or the address.
 
     /// Whether it is a part of a value.
     enum class Extent : uint8_t
