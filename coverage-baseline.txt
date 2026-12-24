@@ -1520,6 +1520,12 @@ exclude src/isoline/runtime/WaitingLinux.cpp bad-alloc std::bad_alloc from make_
 exclude src/isoline/runtime/WaitingLinux.cpp host-refusal eventfd() refusing a descriptor: Linux refuses only when the process or the system is out of file descriptors (EMFILE, ENFILE) or the kernel out of memory, which no test makes it without exhausting them for the whole test process
 exclude src/isoline/runtime/WaitingPosix.cpp bad-alloc std::bad_alloc from make_shared of a pipe waiter's few bytes: the standard allocator, which no test can make fail without exhausting the host
 exclude src/isoline/runtime/WaitingPosix.cpp host-refusal pipe() refusing a pair of descriptors (out of descriptors, EMFILE or ENFILE, which no test makes the process without exhausting them for every other test), or fcntl() refusing F_GETFL, F_SETFL, F_GETFD or F_SETFD on a descriptor pipe() has just made, which it does only for a bad descriptor
+exclude src/isoline/symbols/detail/Formatter.cpp element-of-array no element of a text's characters: only an array that has no address is asked for each one, and it has all below its count (what lies behind a pointer has an address and is read through its first element); it guards against another ITypedValue
+exclude src/isoline/symbols/detail/Formatter.cpp exhaustive-switch the fall-through after a switch whose every case returns; -Wswitch makes a new enumerator without a case a build error
+exclude src/isoline/symbols/detail/FunctionIndex.cpp read-before Unit::entryAt() failing at a place where a walk of the same unit read an entry before: it depends on the sections, the limits and the abbreviations read once, none of which changes while the debug information lives, and on no budget; the row is left out
+exclude src/isoline/symbols/detail/FunctionView.cpp read-before a second read of an entry that the index of functions was made from, or of a line table's header that LineIndex::add() read whole: both depend on the sections, the limits and the abbreviations read once, none of which changes while the debug information lives, and on no budget; the place is passed over, the path is not known
+exclude src/isoline/symbols/detail/Names.cpp read-before Unit::entryAt() failing at a place where a walk of the same unit read an entry before: it depends on the sections, the limits and the abbreviations read once, none of which changes while the debug information lives, and on no budget; the type is not found
+exclude src/isoline/symbols/detail/Steps.cpp exhaustive-switch the fall-through after a switch whose every case returns; -Wswitch makes a new enumerator without a case a build error
 exclude src/isoline/text/ModuleWriter.cpp non-indirect-kind innerLimitOf() of a name kind whose NameSubsections row is not Indirect: every kind has a case and the direct ones end in core::unreachable(), as namesAreInRange() asks it of the Indirect rows only
 exclude src/isoline/validate/Validator.cpp special-default a Special opcode without a case: every one has a case or a MemoryAccessTable row
 exclude src/isoline/validate/Validator.cpp aggregate-default a GC instruction special() hands to aggregate() without a case there: every one has one
@@ -2064,9 +2070,9 @@ src/isoline/dwarf/Entry.cpp                                100.00 100.00
 src/isoline/dwarf/Entry.hpp                                100.00 -
 src/isoline/dwarf/Error.cpp                                100.00 -
 src/isoline/dwarf/Error.hpp                                100.00 -
-src/isoline/dwarf/Expression.cpp                           99.82 95.35
+src/isoline/dwarf/Expression.cpp                           100.00 95.66
 src/isoline/dwarf/Expression.hpp                           100.00 -
-src/isoline/dwarf/LineTable.cpp                            100.00 99.14
+src/isoline/dwarf/LineTable.cpp                            100.00 99.57
 src/isoline/dwarf/LineTable.hpp                            100.00 -
 src/isoline/dwarf/Ranges.cpp                               100.00 100.00
 src/isoline/dwarf/Ranges.hpp                               100.00 100.00
@@ -2081,7 +2087,7 @@ src/isoline/dwarf/detail/AddressList.cpp                   100.00 97.01
 src/isoline/dwarf/detail/AddressList.hpp                   100.00 -
 src/isoline/dwarf/detail/Forms.cpp                         100.00 100.00
 src/isoline/dwarf/detail/Number.cpp                        100.00 98.12
-src/isoline/dwarf/detail/Operators.cpp                     98.46 95.45
+src/isoline/dwarf/detail/Operators.cpp                     100.00 97.72
 src/isoline/dwarf/detail/Words.hpp                         100.00 100.00
 src/isoline/execution/CompiledExecutor.cpp                99.50 78.43
 src/isoline/execution/AlternateSignalStack.cpp            100.00 81.69
@@ -2359,10 +2365,10 @@ src/isoline/runtime/Waiting.cpp                           99.28 93.47
 src/isoline/runtime/Waiting.hpp                           100.00 100.00
 src/isoline/runtime/WaitingLinux.cpp                      89.83 83.33
 src/isoline/runtime/WaitingPosix.cpp                      85.71 68.18
-src/isoline/symbols/DwarfSymbols.cpp                      100.00 96.61
+src/isoline/symbols/DwarfSymbols.cpp                      100.00 98.72
 src/isoline/symbols/FormatterRules.cpp                    100.00 -
 src/isoline/symbols/FormatterRules.hpp                    100.00 -
-src/isoline/symbols/PausedGuestStack.cpp                  98.37 92.06
+src/isoline/symbols/PausedGuestStack.cpp                  99.45 93.22
 src/isoline/symbols/PausedProgram.cpp                     100.00 90.32
 src/isoline/symbols/PausedProgram.hpp                     100.00 -
 src/isoline/symbols/StepDriver.cpp                        100.00 94.89
@@ -2370,56 +2376,56 @@ src/isoline/symbols/StepDriver.hpp                        100.00 -
 src/isoline/symbols/SymbolSource.cpp                      100.00 100.00
 src/isoline/symbols/SymbolSource.hpp                      100.00 -
 src/isoline/symbols/Target.hpp                            100.00 -
-src/isoline/symbols/detail/Characters.cpp                 100.00 94.69
-src/isoline/symbols/detail/CodeFunctions.cpp              98.59 87.50
+src/isoline/symbols/detail/Characters.cpp                 100.00 95.58
+src/isoline/symbols/detail/CodeFunctions.cpp              100.00 91.51
 src/isoline/symbols/detail/CodeFunctions.hpp              100.00 -
 src/isoline/symbols/detail/DwarfTarget.cpp                100.00 90.00
 src/isoline/symbols/detail/DwarfTarget.hpp                100.00 -
-src/isoline/symbols/detail/DwarfValue.cpp                 98.31 89.16
+src/isoline/symbols/detail/DwarfValue.cpp                 100.00 92.32
 src/isoline/symbols/detail/DwarfValue.hpp                 100.00 -
-src/isoline/symbols/detail/Entries.cpp                    97.46 78.33
-src/isoline/symbols/detail/Formatter.cpp                  97.31 89.04
+src/isoline/symbols/detail/Entries.cpp                    100.00 91.66
+src/isoline/symbols/detail/Formatter.cpp                  99.83 93.72
 src/isoline/symbols/detail/Formatter.hpp                  100.00 -
-src/isoline/symbols/detail/FunctionIndex.cpp              98.72 90.00
+src/isoline/symbols/detail/FunctionIndex.cpp              99.36 95.00
 src/isoline/symbols/detail/FunctionIndex.hpp              100.00 -
-src/isoline/symbols/detail/FunctionSearch.cpp             100.00 95.83
-src/isoline/symbols/detail/FunctionUnits.cpp              100.00 94.73
+src/isoline/symbols/detail/FunctionSearch.cpp             100.00 97.91
+src/isoline/symbols/detail/FunctionUnits.cpp              100.00 97.36
 src/isoline/symbols/detail/FunctionUnits.hpp              100.00 -
-src/isoline/symbols/detail/FunctionView.cpp               98.32 89.16
+src/isoline/symbols/detail/FunctionView.cpp               99.51 92.91
 src/isoline/symbols/detail/FunctionView.hpp               100.00 100.00
 src/isoline/symbols/detail/InlinedCalls.cpp               100.00 98.14
 src/isoline/symbols/detail/InlinedCalls.hpp               100.00 -
-src/isoline/symbols/detail/LineIndex.cpp                  100.00 96.58
+src/isoline/symbols/detail/LineIndex.cpp                  100.00 97.43
 src/isoline/symbols/detail/LineIndex.hpp                  100.00 100.00
 src/isoline/symbols/detail/LinePlaces.cpp                 100.00 98.83
-src/isoline/symbols/detail/Links.cpp                      96.81 86.71
+src/isoline/symbols/detail/Links.cpp                      100.00 93.00
 src/isoline/symbols/detail/Links.hpp                      100.00 -
-src/isoline/symbols/detail/Names.cpp                      97.93 87.63
+src/isoline/symbols/detail/Names.cpp                      99.68 90.99
 src/isoline/symbols/detail/Names.hpp                      100.00 100.00
 src/isoline/symbols/detail/PathCover.cpp                  100.00 99.59
-src/isoline/symbols/detail/Place.cpp                      97.01 86.98
+src/isoline/symbols/detail/Place.cpp                      100.00 94.59
 src/isoline/symbols/detail/Place.hpp                      100.00 -
 src/isoline/symbols/detail/QualifiedName.cpp              100.00 89.87
 src/isoline/symbols/detail/QualifiedName.hpp              100.00 -
 src/isoline/symbols/detail/ReadMeter.hpp                  100.00 100.00
 src/isoline/symbols/detail/RecentlyUsed.hpp               100.00 100.00
-src/isoline/symbols/detail/RuleReader.cpp                 98.09 94.96
+src/isoline/symbols/detail/RuleReader.cpp                 99.36 95.74
 src/isoline/symbols/detail/Rules.cpp                      100.00 94.44
 src/isoline/symbols/detail/Rules.hpp                      100.00 75.00
-src/isoline/symbols/detail/Scalar.cpp                     98.88 92.91
+src/isoline/symbols/detail/Scalar.cpp                     100.00 96.18
 src/isoline/symbols/detail/SourceFiles.cpp                100.00 95.90
 src/isoline/symbols/detail/SourceFiles.hpp                100.00 -
 src/isoline/symbols/detail/Steps.cpp                      99.21 94.68
-src/isoline/symbols/detail/Type.cpp                       94.69 84.25
+src/isoline/symbols/detail/Type.cpp                       100.00 92.24
 src/isoline/symbols/detail/Type.hpp                       100.00 -
-src/isoline/symbols/detail/TypePattern.cpp                99.12 91.46
+src/isoline/symbols/detail/TypePattern.cpp                100.00 94.54
 src/isoline/symbols/detail/TypePattern.hpp                100.00 -
-src/isoline/symbols/detail/UnitIndex.cpp                  100.00 92.85
+src/isoline/symbols/detail/UnitIndex.cpp                  100.00 94.89
 src/isoline/symbols/detail/UnitIndex.hpp                  100.00 -
 src/isoline/symbols/detail/ValueWriter.cpp                100.00 95.00
-src/isoline/symbols/detail/VariableSource.cpp             100.00 88.23
+src/isoline/symbols/detail/VariableSource.cpp             100.00 94.11
 src/isoline/symbols/detail/VariableSource.hpp             100.00 -
-src/isoline/symbols/detail/Variables.cpp                  99.25 86.98
+src/isoline/symbols/detail/Variables.cpp                  100.00 93.15
 src/isoline/symbols/detail/Variables.hpp                  100.00 -
 src/isoline/symbols/detail/Wide.cpp                       100.00 98.07
 src/isoline/symbols/detail/Wide.hpp                       100.00 100.00

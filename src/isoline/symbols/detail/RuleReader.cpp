@@ -650,7 +650,7 @@ namespace
 
     /// One table behind the other.
     template <typename T, std::size_t First, std::size_t Second>
-    [[nodiscard]] constexpr std::array<KeyRow<T>, First + Second> joined(
+    [[nodiscard]] consteval std::array<KeyRow<T>, First + Second> joined(
         std::array<KeyRow<T>, First> const& first, std::array<KeyRow<T>, Second> const& second)
     {
         auto result = std::array<KeyRow<T>, First + Second> {};
