@@ -51,6 +51,7 @@
 #include <isoline/api/testing/SettledStack.hpp>
 #include <isoline/execution/ReentryLane.hpp>
 #include <isoline/fiber/testing/SystemFiberStacks.hpp>
+#include <isoline/garbagecollection/CollectionPoll.hpp>
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/runtime/testing/FiberDriver.hpp>
@@ -1501,9 +1502,13 @@ namespace
 {
 
 /// A guest whose outer function holds a struct in a local across h, a re-entry callable that calls back
-/// churn, which allocates until collections run; the outer reads the struct after.
+/// churn, which allocates until collections run; the outer reads the struct after. Each churn allocates 64
+/// structs and 64 arrays of 40 KiB, some 2.6 MiB: past the copying collector's trigger
+/// (GcTriggerMinimumBytes, 1 MiB) twice, so that it copies inside every call back, and the zeroed arrays fill
+/// the space it copied from.
 constexpr auto ObjectGuest = std::string_view { R"((module
   (type $box (struct (field i32)))
+  (type $bytes (array (mut i8)))
   (import "host" "h" (func $h (param i32) (result i32)))
   (func (export "outer") (param $n i32) (result i32) (local $held (ref null $box))
     (local.set $held (struct.new $box (i32.add (local.get $n) (i32.const 1000))))
@@ -1513,31 +1518,52 @@ constexpr auto ObjectGuest = std::string_view { R"((module
     (block $done (loop $next
       (br_if $done (i32.ge_u (local.get $i) (i32.const 64)))
       (drop (struct.new $box (local.get $i)))
+      (drop (array.new_default $bytes (i32.const 40960)))
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
       (br $next)))
     (struct.get $box 0 (local.get $kept))))
 )" };
 
+static_assert(uint64_t { 64 } * 40960 > 2 * isoline::garbagecollection::GcTriggerMinimumBytes,
+              "a churn allocates past the copying collector's trigger twice");
+
+/// The collectors a call back collects under.
+enum class CollectorUnderTest : uint8_t
+{
+    Null,    ///< Reclaims nothing: the heap's bytes are every allocation's.
+    Copying, ///< Every engine's default, copying the live objects when its trigger is due.
+    Stress,  ///< Collects at every safepoint, a freed object poisoned.
+};
+
 } // namespace
 
 TEST_CASE("NestedTypedCall.aCollectionInsideACallBackWalksTheOuterAndNestedFrames", "[typed-host]")
 {
-    // Under the stress collector (a collection at every safepoint, a freed object poisoned): collections
+    // Under the stress collector (a collection at every safepoint, a freed object poisoned) and the copying
+    // one (which copies the live objects once its trigger is due, inside every call back here): collections
     // inside a call back through the lane walk the nested frames from their own exit and the outer ones from
-    // the exit the lane parked, so that the object each holds in a local survives, by content. Under the null
-    // collector, which reclaims nothing, the heap holds exactly the checked path's bytes once the outermost
-    // call is back: what the call back allocated inline was adopted (finding B of
-    // tests/fuzz/campaigns/p20b.json). The oracle is a generic host calling back through
+    // the exit the lane parked, so that the object each holds in a local survives, by content, where the
+    // collector moved it. Under the null collector, which reclaims nothing, the heap holds exactly the
+    // checked path's bytes once the outermost call is back: what the call back allocated inline was adopted
+    // (finding B of tests/fuzz/campaigns/p20b.json). The oracle is a generic host calling back through
     // HostContext::invoke().
     using CollectorFactory = std::unique_ptr<isoline::garbagecollection::ICollector> (*)();
-    auto const stress = GENERATE(true, false);
-    CAPTURE(stress);
-    auto const collector =
-        stress
-            ? CollectorFactory { isoline::garbagecollection::testing::makeStressCollector }
-            : isoline::garbagecollection::CollectorTable[std::to_underlying(
-                                                             isoline::garbagecollection::CollectorKind::None)]
-                  .factory;
+    auto const under =
+        GENERATE(CollectorUnderTest::Null, CollectorUnderTest::Copying, CollectorUnderTest::Stress);
+    CAPTURE(static_cast<int>(under));
+    auto const collector = [under]() -> CollectorFactory {
+        using isoline::garbagecollection::CollectorKind;
+        using isoline::garbagecollection::CollectorTable;
+        switch (under)
+        {
+            case CollectorUnderTest::Null:
+                return CollectorTable[std::to_underlying(CollectorKind::None)].factory;
+            case CollectorUnderTest::Copying:
+                return CollectorTable[std::to_underlying(CollectorKind::Copying)].factory;
+            case CollectorUnderTest::Stress: return isoline::garbagecollection::testing::makeStressCollector;
+        }
+        return nullptr;
+    }();
     auto const row = compiledRow();
     isoline::api::testing::skipUnlessWithin(
         row, isoline::FeatureSet::none().with(isoline::Feature::GarbageCollection));
@@ -1611,14 +1637,21 @@ TEST_CASE("NestedTypedCall.aCollectionInsideACallBackWalksTheOuterAndNestedFrame
     auto const lane = run(HostKind::Reentry);
     CHECK(oracle.value == std::optional { 3U + 1003U });
     CHECK(lane.value == oracle.value);
-    if (stress)
+    switch (under)
     {
-        // Not vacuous: collections ran, the call backs' among them.
-        CHECK(oracle.collections > 0);
-        CHECK(lane.collections > 0);
+        case CollectorUnderTest::Stress:
+            // Not vacuous: collections ran, the call backs' among them.
+            CHECK(oracle.collections > 0);
+            CHECK(lane.collections > 0);
+            break;
+        case CollectorUnderTest::Copying:
+            // Not vacuous: the trigger was due in every call back, at the same allocations either way.
+            CHECK(oracle.collections >= 3);
+            CHECK(lane.collections == oracle.collections);
+            CHECK(lane.usedBytes == oracle.usedBytes);
+            break;
+        case CollectorUnderTest::Null: CHECK(lane.usedBytes == oracle.usedBytes); break;
     }
-    else
-        CHECK(lane.usedBytes == oracle.usedBytes);
 }
 
 TEST_CASE("NestedTypedCall.aCallBackRunsUnderTheHostsRoundingMode", "[typed-host]")
@@ -1680,4 +1713,402 @@ TEST_CASE("NestedTypedCall.aCallBackRunsUnderTheHostsRoundingMode", "[typed-host
         }
         CHECK(target->reentry->callsBackChecked() == checked);
     });
+}
+
+TEST_CASE("NestedTypedCall.anUnwindingStackRefusesACallBack", "[typed-host]")
+{
+    // P12 D13, a row of the lane's admission: inside drive's host call, a fiber runs down(3), its calls back
+    // three deep, until down(0) suspends it. Its stack is then marked unwinding, as that of a component
+    // thread's fiber resumed to end its frames is (Store::resumeFiber()), and resumed on the same thread,
+    // within the same guest call: pause returns a trap, which every host passes on, but only after calling
+    // id(1) back on the unwinding stack. The lane refuses each of those calls back, and the checked path
+    // takes them: the fiber ends as with a context callable calling back through its HostContext, the oracle.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const row = compiledRow();
+    struct Ended
+    {
+        std::optional<std::expected<uint32_t, CallError>> onFiber; ///< How the fiber's down(3) ended.
+        std::vector<uint32_t> notes;          ///< Each host's call back of id(1), as noteOf() records it.
+        uint64_t checked = 0;                 ///< The calls back the lane refused while the fiber ran.
+        uint64_t nestedInvocations = 0;       ///< Store::used(Limit::NestedInvocations) after the call.
+        uint64_t stackValues = 0;             ///< Store::used(Limit::StackValues) after the call.
+        std::vector<std::string_view> failed; ///< What went wrong in the hosts.
+    };
+    auto const run = [&](HostKind kind) {
+        auto engine = Engine { isoline::api::testing::contract::configOf(StoreLimits {}, row) };
+        auto const bytes = isoline::text::compileText(FiberGuest, isoline::text::TextLimits {});
+        REQUIRE(bytes.has_value());
+        auto const module = engine.load(*bytes);
+        REQUIRE(module.has_value());
+        auto const allocator = engine.defaultMemoryAllocator();
+        auto store = Store { engine, *allocator };
+        auto stacks = isoline::fiber::testing::SystemFiberStacks {};
+        auto driver =
+            isoline::runtime::testing::FiberDriver { isoline::api::testing::runtimeOf(store), stacks };
+        auto down = std::optional<TypedCall<uint32_t(uint32_t)>> {};
+        auto id = std::optional<TypedCall<uint32_t(uint32_t)>> {};
+        auto paused = false;
+        auto ended = Ended {};
+        auto const sum = [&](auto& context, uint32_t k) -> std::expected<uint32_t, Abrupt> {
+            auto const nested = down->call(context, k - 1);
+            auto const one = id->call(context, 1);
+            if (driver.runsTheStore() && driver.context().isUnwinding())
+                ended.notes.push_back(noteOf(one));
+            if (!nested)
+                return std::unexpected { nested.error() };
+            return *nested + (one ? *one : 0);
+        };
+        auto imports = Imports {};
+        auto const hType =
+            FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } };
+        if (kind == HostKind::Reentry)
+            imports.define(
+                "host",
+                "h",
+                hType,
+                isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                    [&](ReentryContext& context, uint32_t k) noexcept { return sum(context, k); }));
+        else
+            imports.define("host",
+                           "h",
+                           hType,
+                           isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                               [&](HostContext& context, uint32_t k) noexcept { return sum(context, k); }));
+        imports.define(
+            "host",
+            "pause",
+            FuncType {},
+            isoline::api::makeHostFunction([&](HostContext&,
+                                               std::span<Value const>,
+                                               std::span<Value>) noexcept -> std::expected<void, Abrupt> {
+                if (!driver.runsTheStore())
+                    return {};
+                if (!paused)
+                {
+                    paused = true;
+                    driver.suspend();
+                }
+                // An unwound fiber's host functions end its frames.
+                if (driver.context().isUnwinding())
+                    return std::unexpected { Abrupt { Trap { TrapCode::HostTrap, 1 } } };
+                return {};
+            }));
+        auto const* target = static_cast<isoline::execution::TypedTarget const*>(nullptr);
+        imports.define(
+            "host",
+            "drive",
+            FuncType {},
+            isoline::api::makeHostFunction([&](HostContext&,
+                                               std::span<Value const>,
+                                               std::span<Value>) noexcept -> std::expected<void, Abrupt> {
+                if (driver.start([&] { ended.onFiber = down->call(store, 3); })
+                    != isoline::fiber::FiberState::Suspended)
+                    ended.failed.emplace_back("the fiber did not suspend");
+                auto const before = target->reentry->callsBackChecked();
+                driver.context().markUnwinding();
+                if (driver.resume() != isoline::fiber::FiberState::Finished)
+                    ended.failed.emplace_back("the fiber did not finish");
+                ended.checked = target->reentry->callsBackChecked() - before;
+                return {};
+            }));
+        onSettledStack([&] {
+            auto const instance = store.instantiate(*module, imports);
+            REQUIRE(instance.has_value());
+            down.emplace(*instance->typed<uint32_t(uint32_t)>("down"));
+            id.emplace(*instance->typed<uint32_t(uint32_t)>("id"));
+            auto const drive = instance->typed<uint32_t(uint32_t)>("drive");
+            REQUIRE(drive.has_value());
+            target = isoline::api::testing::RuntimeAccess::typedTargetOf(store, *instance->function("down"));
+            REQUIRE(target != nullptr);
+            // The lane readied by the store's first call back, on the thread's own stack.
+            REQUIRE(down->call(store, 1) == std::expected<uint32_t, CallError> { 1U });
+            CHECK(drive->call(store, 7) == std::expected<uint32_t, CallError> { 7U });
+            CHECK(paused);
+            ended.nestedInvocations = store.used(Limit::NestedInvocations);
+            ended.stackValues = store.used(Limit::StackValues);
+            // The store goes on, on the thread's own stack, through the lane.
+            auto const checked = target->reentry->callsBackChecked();
+            CHECK(down->call(store, 4) == std::expected<uint32_t, CallError> { 4U });
+            if (kind == HostKind::Reentry)
+                CHECK(target->reentry->callsBackChecked() == checked);
+        });
+        return ended;
+    };
+    auto const oracle = run(HostKind::Typed);
+    auto const lane = run(HostKind::Reentry);
+    CHECK(oracle.failed.empty());
+    CHECK(lane.failed.empty());
+    REQUIRE(oracle.onFiber.has_value());
+    REQUIRE(lane.onFiber.has_value());
+    CHECK(*oracle.onFiber
+          == std::expected<uint32_t, CallError> { std::unexpected {
+              CallError { .detail = Trap { TrapCode::HostTrap, 1 }, .refusedGrowth = {} } } });
+    CHECK(*lane.onFiber == *oracle.onFiber);
+    CHECK(oracle.notes == std::vector<uint32_t> { 1, 1, 1 });
+    CHECK(lane.notes == oracle.notes);
+    // Every call back on the unwinding stack, refused by the lane.
+    CHECK(lane.checked == 3);
+    CHECK(lane.nestedInvocations == 0);
+    CHECK(lane.stackValues == 0);
+    CHECK(oracle.nestedInvocations == 0);
+    CHECK(oracle.stackValues == 0);
+}
+
+namespace
+{
+
+/// The table slots of PausingGuest: enough for a collection to poll twice in their walk, and to finish after
+/// that.
+constexpr auto PausingSlots = (2 * isoline::garbagecollection::CollectionPollItems) + 64;
+
+/// A guest whose roots hold a table of PausingSlots slots, each naming one box (fill), and whose import h is
+/// called by outer; collect calls pause, which interrupts the store and collects, and id returns its
+/// argument.
+[[nodiscard]] std::string pausingGuest()
+{
+    return std::format(R"((module
+  (type $box (struct (field i32)))
+  (import "host" "h" (func $h (param i32) (result i32)))
+  (import "host" "pause" (func $pause))
+  (table $roots {} anyref)
+  (func (export "fill") (param i32) (result i32)
+    (table.fill $roots (i32.const 0) (struct.new $box (local.get 0)) (i32.const {}))
+    (local.get 0))
+  (func (export "outer") (param i32) (result i32) (call $h (local.get 0)))
+  (func (export "collect") (param i32) (result i32) (call $pause) (local.get 0))
+  (func (export "id") (param i32) (result i32) (local.get 0)))
+)",
+                       PausingSlots,
+                       PausingSlots);
+}
+
+} // namespace
+
+TEST_CASE("NestedTypedCall.aCollectionPausedInACallBackCompletesThroughTheCheckedPath", "[typed-host]")
+{
+    // D11, D4's paused-collection row: h calls collect back, whose nested host function raises the interrupt
+    // and collects. The collection pauses within the table's walk, the nested host's return polls it on and
+    // pauses it again, and the call back traps Interrupted. h then calls id back: with the collection paused,
+    // the lane refuses that call back, and the checked path completes the collection before any guest code
+    // runs, polling (the interrupt, sticky, then ends the call back before id runs). Everything ends as with
+    // a context callable calling back through its HostContext, the oracle.
+    auto const row = compiledRow();
+    isoline::api::testing::skipUnlessWithin(
+        row, isoline::FeatureSet::none().with(isoline::Feature::GarbageCollection));
+    auto engine = Engine { isoline::api::testing::contract::configOf(StoreLimits {}, row) };
+    auto const bytes = isoline::text::compileText(pausingGuest(), isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const module = engine.load(*bytes);
+    REQUIRE(module.has_value());
+    struct Ended
+    {
+        std::optional<CallError> error; ///< How outer(7) ended, if it failed.
+        std::vector<uint32_t> notes;    ///< Each call back of outer(7), as noteOf() records it.
+        std::vector<bool> paused;       ///< Whether a collection was paused after each.
+        uint64_t checked = 0;           ///< The calls back of outer(7) the lane refused.
+        uint64_t collections = 0;       ///< The collections the store completed by its end.
+    };
+    auto const run = [&](HostKind kind) {
+        auto const allocator = engine.defaultMemoryAllocator();
+        auto store = Store { engine, *allocator };
+        auto& runtime = isoline::api::testing::runtimeOf(store);
+        auto collect = std::optional<TypedCall<uint32_t(uint32_t)>> {};
+        auto id = std::optional<TypedCall<uint32_t(uint32_t)>> {};
+        auto ended = Ended {};
+        // h(0) calls id back alone; h(k) collects in a call back, then calls id back.
+        auto const script = [&](auto& context, uint32_t k) -> uint32_t {
+            if (k == 0)
+                return id->call(context, 0).value_or(1);
+            auto const collected = collect->call(context, k);
+            ended.notes.push_back(noteOf(collected));
+            ended.paused.push_back(runtime.isCollectionPaused());
+            auto const identity = id->call(context, k);
+            ended.notes.push_back(noteOf(identity));
+            ended.paused.push_back(runtime.isCollectionPaused());
+            return k;
+        };
+        auto imports = Imports {};
+        auto const type =
+            FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } };
+        if (kind == HostKind::Reentry)
+            imports.define(
+                "host",
+                "h",
+                type,
+                isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                    [&](ReentryContext& context, uint32_t k) noexcept { return script(context, k); }));
+        else
+            imports.define(
+                "host",
+                "h",
+                type,
+                isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                    [&](HostContext& context, uint32_t k) noexcept { return script(context, k); }));
+        imports.define(
+            "host",
+            "pause",
+            FuncType {},
+            isoline::api::makeHostFunction([&](HostContext&,
+                                               std::span<Value const>,
+                                               std::span<Value>) noexcept -> std::expected<void, Abrupt> {
+                store.interrupter()->interrupt();
+                std::ignore = store.collect();
+                return {};
+            }));
+        onSettledStack([&] {
+            auto const instance = store.instantiate(*module, imports);
+            REQUIRE(instance.has_value());
+            collect.emplace(*instance->typed<uint32_t(uint32_t)>("collect"));
+            id.emplace(*instance->typed<uint32_t(uint32_t)>("id"));
+            auto const outer = instance->typed<uint32_t(uint32_t)>("outer");
+            REQUIRE(outer.has_value());
+            auto const fill = instance->typed<uint32_t(uint32_t)>("fill");
+            REQUIRE(fill.has_value());
+            REQUIRE(fill->call(store, 3) == std::expected<uint32_t, CallError> { 3U });
+            // The lane readied by the store's first call back.
+            REQUIRE(outer->call(store, 0) == std::expected<uint32_t, CallError> { 0U });
+            auto const* const target =
+                isoline::api::testing::RuntimeAccess::typedTargetOf(store, *instance->function("id"));
+            REQUIRE(target != nullptr);
+            auto const before = target->reentry->callsBackChecked();
+            auto const result = outer->call(store, 7);
+            if (!result)
+                ended.error = result.error();
+            ended.checked = target->reentry->callsBackChecked() - before;
+            ended.collections = runtime.completedCollections();
+        });
+        return ended;
+    };
+    auto const oracle = run(HostKind::Typed);
+    auto const lane = run(HostKind::Reentry);
+    auto const interrupted = 1000 + static_cast<uint32_t>(TrapCode::Interrupted);
+    // Not vacuous: the first call back left the collection paused, and the second completed it.
+    CHECK(oracle.notes == std::vector { interrupted, interrupted });
+    CHECK(oracle.paused == std::vector { true, false });
+    REQUIRE(oracle.error.has_value());
+    CHECK(trapOf(oracle.error) == TrapCode::Interrupted);
+    CHECK(lane.notes == oracle.notes);
+    CHECK(lane.paused == oracle.paused);
+    CHECK(lane.error == oracle.error);
+    CHECK(lane.collections == oracle.collections);
+    // The call back made with the collection paused, refused by the lane.
+    CHECK(lane.checked == 1);
+}
+
+namespace
+{
+
+/// A guest with object types whose import f a host calls back through: make returns a new struct, raise
+/// throws, so that the host takes a handle of the struct, or holds the exception pinned, for its call.
+constexpr auto RootScopeGuest = std::string_view { R"((module
+  (type $s (struct (field i32)))
+  (import "host" "f" (func $f (param i32) (result i32)))
+  (tag $e)
+  (func (export "make") (param i32) (result (ref null $s)) (struct.new $s (local.get 0)))
+  (func (export "raise") (param i32) (result i32) (throw $e))
+  (func (export "once") (param i32) (result i32) (call $f (local.get 0))))
+)" };
+
+/// What a calling-back host call of RootScopeGuest left behind.
+struct HandlesLeft
+{
+    std::optional<uint32_t> value; ///< What once returned.
+    uint64_t heldHostRoots = 0;    ///< The host's root slots still held after it (HostRootTable::used()).
+    uint64_t collections = 0;      ///< The collections the store completed.
+};
+
+/// Calls RootScopeGuest's once(5) on the compiled engine under @p collector, its import made @p kind's way (a
+/// context callable or a re-entry one), which calls the guest's @p target (make or raise) back through its
+/// context and swallows how that ended.
+HandlesLeft callBackObjectGuest(EngineRow const& row,
+                                HostKind kind,
+                                std::string_view target,
+                                std::unique_ptr<isoline::garbagecollection::ICollector> (*collector)())
+{
+    auto const engine = Engine { isoline::api::testing::contract::configOf(StoreLimits {}, row) };
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto const store =
+        isoline::api::testing::RuntimeAccess::storeWithCollector(engine, *allocator, collector);
+    auto make = std::optional<TypedCall<isoline::api::Ref(uint32_t)>> {};
+    auto raise = std::optional<TypedCall<uint32_t(uint32_t)>> {};
+    auto const body = [&](auto& context, uint32_t value) {
+        if (target == "make")
+            std::ignore = make->call(context, value);
+        else
+            std::ignore = raise->call(context, value);
+        return value;
+    };
+    auto imports = Imports {};
+    auto const type = FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } };
+    if (kind == HostKind::Reentry)
+        imports.define(
+            "host",
+            "f",
+            type,
+            isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                [&](ReentryContext& context, uint32_t value) noexcept { return body(context, value); }));
+    else
+        imports.define(
+            "host",
+            "f",
+            type,
+            isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                [&](HostContext& context, uint32_t value) noexcept { return body(context, value); }));
+    auto called = HandlesLeft {};
+    onSettledStack([&] {
+        auto const bytes = isoline::text::compileText(RootScopeGuest, isoline::text::TextLimits {});
+        REQUIRE(bytes.has_value());
+        auto const module = engine.load(*bytes);
+        REQUIRE(module.has_value());
+        auto const instance = store->instantiate(*module, imports);
+        REQUIRE(instance.has_value());
+        make.emplace(*instance->typed<isoline::api::Ref(uint32_t)>("make"));
+        raise.emplace(*instance->typed<uint32_t(uint32_t)>("raise"));
+        auto const once = instance->typed<uint32_t(uint32_t)>("once");
+        REQUIRE(once.has_value());
+        // Twice: the second call back of raise takes the lane, readied by the first.
+        for ([[maybe_unused]] auto const round: { 1, 2 })
+        {
+            auto const result = once->call(*store, 5);
+            called.value = result ? std::optional { *result } : std::nullopt;
+        }
+        auto const& runtime = isoline::api::testing::runtimeOf(*store);
+        called.heldHostRoots = runtime.hostRoots().used();
+        called.collections = runtime.completedCollections();
+    });
+    return called;
+}
+
+} // namespace
+
+TEST_CASE("NestedTypedCall.aCallBacksHandlesEndWithTheCall", "[typed-host]")
+{
+    // Findings D and E of tests/fuzz/campaigns/p20b.json, repeated through a re-entry callable's call back:
+    // the handle of the struct make returns (a reference result, so the checked path's call back), and the
+    // exception raise throws (pinned for the callable's call), are released when the call returns, not kept
+    // for the store's life, under the copying collector and the stress one, as a context callable's
+    // (TypedHostContext.reentryHandlesEndWithTheCall).
+    using CollectorFactory = std::unique_ptr<isoline::garbagecollection::ICollector> (*)();
+    auto const row = compiledRow();
+    isoline::api::testing::skipUnlessWithin(
+        row, isoline::FeatureSet::none().with(isoline::Feature::GarbageCollection));
+    auto const target = GENERATE(std::string_view { "make" }, std::string_view { "raise" });
+    auto const stress = GENERATE(true, false);
+    CAPTURE(target, stress);
+    auto const collector = stress
+                               ? CollectorFactory { isoline::garbagecollection::testing::makeStressCollector }
+                               : isoline::garbagecollection::CollectorTable
+                                     [std::to_underlying(isoline::garbagecollection::CollectorKind::Copying)]
+                                         .factory;
+    auto const oracle = callBackObjectGuest(row, HostKind::Typed, target, collector);
+    auto const lane = callBackObjectGuest(row, HostKind::Reentry, target, collector);
+    CHECK(oracle.value == 5U);
+    CHECK(oracle.heldHostRoots == 0);
+    CHECK(lane.value == 5U);
+    CHECK(lane.heldHostRoots == 0);
+    if (stress)
+    {
+        CHECK(oracle.collections != 0);
+        CHECK(lane.collections != 0);
+    }
 }
