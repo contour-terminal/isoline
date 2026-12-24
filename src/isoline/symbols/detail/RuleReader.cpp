@@ -179,13 +179,19 @@ namespace
         for (auto const qualifier: Qualifiers)
         {
             if (text.ends_with(std::format(" {}", qualifier)))
+            {
+                auto const rest = trimmed(text.substr(0, text.size() - qualifier.size()));
+                // What is proposed must be right.
+                if (auto pattern = TypePattern::parse(rest); !pattern.has_value())
+                    return pattern;
                 return std::unexpected { std::format(
-                    "a pattern is compared with the type without `{}`: expected `{}`",
-                    qualifier,
-                    trimmed(text.substr(0, text.size() - qualifier.size()))) };
+                    "a pattern is compared with the type without `{}`: expected `{}`", qualifier, rest) };
+            }
             if (!text.starts_with(std::format("{} ", qualifier)))
                 continue;
             auto const rest = trimmed(text.substr(qualifier.size()));
+            if (auto pattern = TypePattern::parse(rest); !pattern.has_value())
+                return pattern;
             // Without a `[` there is no bound: nothing is found then, which is beyond the end.
             auto const bound = rest.ends_with(']') ? std::min(rest.rfind('['), rest.size()) : rest.size();
             return std::unexpected { std::format("`{}` stands behind what it belongs to, and is left out of "

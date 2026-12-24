@@ -135,6 +135,8 @@ TEST_CASE("TypePattern.faults", "[symbols]")
     CHECK(faultOf("  ") == "a type's name is empty");
     CHECK(faultOf("**").contains("expected a type's name"));
     CHECK(faultOf("A<**, *>") == "`**` must be the last argument in `A<**, *>`");
+    for (auto const* const name: { "A]", "]", "A[", "A<int]>" })
+        CHECK(faultOf(name).contains("`[` and `]` are not in pairs"));
     CHECK(faultOf("A<*") == "`<` and `>` are not in pairs in `A<*`");
     CHECK(faultOf("*[*][*]").contains("only the first bound"));
     CHECK(faultOf("A<*[2][*][3]>").contains("only the first bound"));

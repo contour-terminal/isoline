@@ -87,11 +87,15 @@ namespace
         return false;
     }
 
-    /// Whether a name's angle brackets are not in pairs. An operator's name may have a single one.
-    [[nodiscard]] bool isUnbalanced(std::string_view text)
+    /// The kind of brackets of which a name has not as many that open as that close, as text; empty if there
+    /// is none. An operator's name may have a single one.
+    [[nodiscard]] std::string_view unpairedIn(std::string_view text)
     {
-        return !text.contains("operator") && !text.contains('\'')
-               && std::ranges::count(text, '<') != std::ranges::count(text, '>');
+        if (text.contains("operator") || text.contains('\''))
+            return {};
+        if (std::ranges::count(text, '<') != std::ranges::count(text, '>'))
+            return "`<` and `>`";
+        return std::ranges::count(text, '[') != std::ranges::count(text, ']') ? "`[` and `]`" : "";
     }
 
 } // namespace
@@ -130,8 +134,8 @@ std::expected<TypePattern::Node, std::string> TypePattern::parse(std::string_vie
     auto const parts = split(text, element);
     if (!parts.has_value())
     {
-        if (isUnbalanced(text))
-            return std::unexpected { std::format("`<` and `>` are not in pairs in `{}`", text) };
+        if (auto const brackets = unpairedIn(text); !brackets.empty())
+            return std::unexpected { std::format("{} are not in pairs in `{}`", brackets, text) };
         if (hasStrayAny(text))
             return std::unexpected { std::format(
                 "`*` stands for a whole template argument at the end of a type's name, not as in `{}`",

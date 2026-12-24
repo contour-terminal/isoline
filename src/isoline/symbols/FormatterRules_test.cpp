@@ -207,8 +207,10 @@ TEST_CASE("FormatterRules.patternsThatDescribeNothing", "[symbols]")
         { "app::Json const", "expected `app::Json`" },
         { "const char[4]", "expected `char const[4]`" },
         // A bracket that opens nowhere.
-        { "const ]", "expected `]`" },
-        { "const app::Json]", "expected `app::Json]`" },
+        { "const ]", "not in pairs in `]`" },
+        { "const app::Json]", "not in pairs in `app::Json]`" },
+        { "app::Json] const", "not in pairs in `app::Json]`" },
+        { "app::Json]", "not in pairs in `app::Json]`" },
         { "app::Json volatile", "expected `app::Json`" },
         { "struct app::Json", "without `struct`: expected `app::Json`" },
         { "::app::Json", "expected `app::Json`" },
