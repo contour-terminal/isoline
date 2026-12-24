@@ -1431,7 +1431,7 @@ TEST_CASE("Value.atTheEndOfTheAddressesIsNoValue", "[symbols]")
     // No element is behind the last address, nor so far away that its place wraps around.
     auto const pointer = stopped.at(toWide, 0x40);
     CHECK(pointer->element(Last) == nullptr);
-    CHECK(pointer->element(Last / 8)->text() == "not available");
+    CHECK(pointer->element(Last / 8)->text() == "outside of the memory");
     CHECK(stopped.at(unbound, 0x40)->element(Last) == nullptr);
     // A reference that refers to nothing, and one whose own place nobody knows.
     stopped.guest.put(0x40, 0, 8);
