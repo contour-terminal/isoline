@@ -332,7 +332,8 @@ namespace
         }
 
         /// Checks that a value which was changed is shown in a form it can be changed to. The text of a
-        /// pointer may be that of what it leads to instead.
+        /// pointer may be that of what it leads to instead, and that of an enumerator may stand for several,
+        /// which the refusal says.
         void write(Value const& value)
         {
             if (!value.write("1").has_value())
@@ -340,7 +341,8 @@ namespace
             ++told.answers;
             auto const text = value.text();
             auto const isOfTarget = text.starts_with('"') || text.starts_with('&');
-            if (!isOfTarget && !value.write(text).has_value())
+            auto const written = isOfTarget ? std::expected<void, SymbolError> {} : value.write(text);
+            if (!written.has_value() && written.error().detail.empty())
                 fail(std::format("`{}` was written to a `{}`, but is refused", text, value.typeName()));
             else if (value.text() != text)
                 fail(std::format("`{}` was written, and `{}` is there", text, value.text()));
