@@ -355,6 +355,7 @@ class SessionLogic
     std::optional<Request> _launch {};      ///< The launch, until it is answered.
     std::string _program {};                ///< The program's name.
     std::vector<ThreadEntry> _threads;      ///< Those of the last park.
+    int64_t _threadShown = 1;               ///< The thread the last `stopped` named.
     std::vector<Request> _waiting {};       ///< The requests kept aside until the guest is parked.
     std::optional<SessionEnd> _endAsked {}; ///< Why the session is to end, once the guest has.
     std::optional<SessionEnd> _ended {};    ///< Why it ended.

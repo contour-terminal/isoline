@@ -56,6 +56,8 @@ target_sources(isoline_dap
         FILES
             Address.hpp
             ByteStream.hpp
+            # For launchers that run components, which link isoline::component.
+            ComponentThreads.hpp
             Debuggee.hpp
             Framing.hpp
             Limits.hpp

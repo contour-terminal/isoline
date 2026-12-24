@@ -28,10 +28,14 @@ namespace
             case ThreadState::Runs:
             case ThreadState::Ready: break;
             case ThreadState::Waits:
+                return std::format("{} (waits for {})",
+                                   thread.name,
+                                   thread.waitsFor.empty() ? std::string_view { "the host" }
+                                                           : thread.waitsFor);
+            case ThreadState::Suspended:
                 return thread.waitsFor.empty()
-                           ? std::format("{} (waits for the host)", thread.name)
-                           : std::format("{} (waits for the host: {})", thread.name, thread.waitsFor);
-            case ThreadState::Suspended: return std::format("{} (suspended)", thread.name);
+                           ? std::format("{} (suspended)", thread.name)
+                           : std::format("{} (waits for {})", thread.name, thread.waitsFor);
         }
         return thread.name;
     }
@@ -494,9 +498,11 @@ void SessionLogic::decideTurn()
     };
     if (isPauseWanted() && std::ranges::all_of(_threads, waits))
     {
+        // None of them stopped: the one a person looked at last, where it is there still.
+        auto const last = std::ranges::contains(_threads, _threadShown, &ThreadEntry::id);
         show(Shown::Wait,
              { .kind = StopKind::Pause,
-               .threadId = _threads.front().id,
+               .threadId = last ? _threadShown : _threads.front().id,
                .description = "Paused while the program waits for the host" });
         return;
     }
@@ -510,6 +516,7 @@ void SessionLogic::decideTurn()
 void SessionLogic::show(Shown what, ShownStop const& stop)
 {
     _shown = what;
+    _threadShown = stop.threadId;
     _pause = PauseAsked::No;
     if (what == Shown::Stop)
         _actions.emplace_back(UseUpEntry {});

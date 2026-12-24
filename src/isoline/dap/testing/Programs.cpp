@@ -13,6 +13,7 @@
 #include <format>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -31,6 +32,7 @@
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/dap/ComponentThreads.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/json/Value.hpp>
 #include <isoline/runtime/HostFunction.hpp>
@@ -66,6 +68,7 @@ namespace
         std::string_view name; ///< The launch's `program`.
         ProgramKind kind;      ///< What it is made of.
         std::string_view text; ///< Its text, export or argument.
+        std::size_t runs = 1;  ///< Of a command: how many instances run beside each other, each a thread.
     };
 
     constexpr auto ComponentText = std::string_view { R"((component
@@ -162,6 +165,7 @@ namespace
         { .name = "traps", .kind = ProgramKind::Component, .text = "traps" },
         { .name = "command", .kind = ProgramKind::Command, .text = "none" },
         { .name = "command sleep", .kind = ProgramKind::Command, .text = "sleep" },
+        { .name = "two commands sleep", .kind = ProgramKind::Command, .text = "sleep", .runs = 2 },
         { .name = "command exit", .kind = ProgramKind::Command, .text = "exit" },
         { .name = "command trap", .kind = ProgramKind::Command, .text = "trap" },
     });
@@ -428,30 +432,12 @@ namespace
 
         [[nodiscard]] std::vector<ThreadEntry> threads() const override
         {
-            auto entry = ThreadEntry { .id = 1, .name = "main", .state = ThreadState::Ready };
-            if (_store.has_value())
-                for (auto const& thread: _store->threads())
-                    entry.state = stateOf(thread.state);
-            return { entry };
+            return _store.has_value() ? threadsOf(*_store) : std::vector<ThreadEntry> {};
         }
 
         [[nodiscard]] std::string trapText() const override { return _store->trapMessage(); }
 
       private:
-        /// The session's word for a state of the engine's. Without a default, so that the compiler names a
-        /// state that is new.
-        [[nodiscard]] static ThreadState stateOf(component::GuestThreadState state) noexcept
-        {
-            switch (state)
-            {
-                case component::GuestThreadState::Waiting:
-                case component::GuestThreadState::Suspended: return ThreadState::Waits;
-                case component::GuestThreadState::Ready: return ThreadState::Ready;
-                case component::GuestThreadState::Running: return ThreadState::Runs;
-            }
-            return ThreadState::Ready;
-        }
-
         [[nodiscard]] component::Component loaded(ProgramRow const& row) const
         {
             auto const bytes = row.kind == ProgramKind::Command
@@ -492,25 +478,33 @@ namespace
                 if (_isToEnd)
                     _interrupter->interrupt();
             }
-            auto instance = valueOf(_store->instantiate(_component, linker), "no instance");
-            auto const function = instance.function(isCommand ? "wasi:cli/run@0.3.2#run" : _row->text);
-            if (!function.has_value() || !function->has_value())
-                throw std::runtime_error { "there is no such export" };
-            auto arguments = instance.argumentsFor(**function);
-            if (!arguments.has_value())
-                throw std::runtime_error { "no arguments" };
-            auto const call = _store->callAsync(**function, valueOf(arguments->finish(), "no arguments"));
-            if (!call.has_value())
-                return failed(call.error(), context);
-            return drive(gate, *call, context);
+            auto instances = std::vector<component::ComponentInstance> {};
+            auto calls = std::vector<component::PendingCall> {};
+            for ([[maybe_unused]] auto const run: std::views::iota(std::size_t { 0 }, _row->runs))
+            {
+                auto& instance =
+                    instances.emplace_back(valueOf(_store->instantiate(_component, linker), "no instance"));
+                auto const function = instance.function(isCommand ? "wasi:cli/run@0.3.2#run" : _row->text);
+                if (!function.has_value() || !function->has_value())
+                    throw std::runtime_error { "there is no such export" };
+                auto arguments = instance.argumentsFor(**function);
+                if (!arguments.has_value())
+                    throw std::runtime_error { "no arguments" };
+                auto call = _store->callAsync(**function, valueOf(arguments->finish(), "no arguments"));
+                if (!call.has_value())
+                    return failed(call.error(), context);
+                calls.push_back(*std::move(call));
+            }
+            return drive(gate, calls, context);
         }
 
-        /// Turns the store's loop and the event loop until the call is over.
+        /// Turns the store's loop and the event loop until every call is over.
         [[nodiscard]] GuestEnd drive(IGuestGate& gate,
-                                     component::PendingCall const& call,
+                                     std::span<component::PendingCall const> calls,
                                      wasi::WasiContext const* context)
         {
-            while (call.state() == component::PendingState::Running)
+            while (std::ranges::contains(
+                calls, component::PendingState::Running, &component::PendingCall::state))
             {
                 if (gate.betweenTurns() == Turn::End)
                     return { .exitCode = 1 };

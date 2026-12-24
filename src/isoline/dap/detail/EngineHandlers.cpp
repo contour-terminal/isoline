@@ -409,7 +409,8 @@ ShownStop EngineHandlers::shownStop(StopKind kind)
             static_cast<void>(_memories.referenceTo(frame.instance, 0, 0));
     auto const threads = this->threads();
     auto const running = std::ranges::find(threads, ThreadState::Runs, &ThreadEntry::state);
-    _stoppedThread = running != threads.end() ? running->id : threads.front().id;
+    // The guest stopped in one of them, or in the program's own, which a launcher without a list has alone.
+    _stoppedThread = running != threads.end() ? running->id : 1;
     _stepping = Stepping::No;
     return { .kind = kind,
              .threadId = _stoppedThread,
