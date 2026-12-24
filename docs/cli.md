@@ -65,7 +65,9 @@ created on first use, only once a module has compiled.
 ## `run <input> [options] [-- arguments]`
 
 Runs a module (`.wasm` or `.wat`) or an object (`.isoline`), calling `_start` (taking and returning nothing)
-unless `--invoke <export>` names another. The options `--engine`, `--bounds`, `--mode`, `--cpu-features` and
+unless `--invoke <export>` names another. A module that exports `_initialize`, without parameters and results, and
+no `_start` is a WASI reactor: `_initialize` is called once before the invoked export, and its trap ends the run as
+the export's does. The options `--engine`, `--bounds`, `--mode`, `--cpu-features` and
 `--features` are `aot`'s, with `--engine`'s default the compiled engine where the host has a code generator and
 the interpreter elsewhere. `reference` is the specification's semantics, and the slowest.
 
