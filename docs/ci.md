@@ -304,7 +304,7 @@ Clang. That makes three shards each. The full lane's counts are unchanged.
 ## Draft pull requests
 
 Build, CI full and the arm64 benchmark run nothing on a draft. The plan job is skipped there, and with it every
-job that needs it; the few jobs that need no plan (clang-format, the vendor and guest checks) carry the same
+job that needs it; the few jobs that need no plan (clang-format and the vendor check) carry the same
 condition, `github.event.pull_request.draft != true` (`DRAFT_SKIP`). A draft's checks report as skipped: it cannot
 be merged or queued anyway. Marking it ready for review (`ready_for_review`) starts the run that counts, in the
 lane and groups its labels give.
@@ -321,8 +321,7 @@ Three workflows test master every night: Build's nightly lane, the whole differe
   units on one machine that is on at night: `scripts/nightly-run.py install` puts them there, `uninstall` removes them,
   and `systemctl --user list-timers 'isoline-nightly-*'` shows them. The machine only sends the request.
 - **They leave our machines alone.** The nightly lane's jobs run on hosted runners whatever the switches say
-  (`HOSTED_LANES` in `scripts/ci-plan.py`): the machines stand beside people who sleep then. Only the plan and the
-  vendor check, seconds each, may take one.
+  (`HOSTED_LANES` in `scripts/ci-plan.py`): the machines stand beside people who sleep then.
 - **The schedules stay, as the fallback.** A scheduled run looks for the night's run first (the job
   `yield-to-the-night`), and cancels itself when there is one. A night without one, the machine off or its login
   expired, gets the late scheduled run in full. So does one whose check fails. A cancelled run was no run.
@@ -490,15 +489,20 @@ else, and every run that is not trusted, stays on GitHub's hosted runners.
   one job, eight tests at a time (`ctest --parallel`). A shard job would download the tree the build uploads, 2.7 GB
   for ASan, and our uplink carries about 6 MB/s. The shard matrix leaves those rows out, and the plan's `sharded`
   output tells the verdict jobs that no shard job ran for a configuration whose every build tested itself.
-- `linux-clang-tidy` and `clang-format`, which wait for the plan, seconds, for their runner.
-- The guests' checks (`extension-guests`, `benchmark-guests`), the documentation checks and the vendor check, so
-  that a trusted quick run needs no hosted Linux runner at all: GitHub's hosted runners stopped starting the
-  organization's jobs for hours at a time twice on 2026-12-10. Only Windows and macOS wait for hosted runners.
-- The plan itself and the four verdict jobs. They take seconds, but a hosted job of seconds waits for a hosted
-  runner like any other: under the organization's cap of concurrent jobs, the plan of a quick run waited more than
-  20 minutes on 2026-12-10. No plan can choose the runner of the plan, or of the vendor check, which needs none:
-  their `runs-on` is the trust rule and the switch written as an expression. `planRunsOn()` derives it from
-  `TRUST_RULES`, and `ci-plan_test.py` holds the workflow to it.
+- `linux-clang-tidy` and the documentation site (`docs`), which wait for the plan, seconds, for their runner.
+
+**The light jobs stay hosted** (`HOSTED_JOBS` in `scripts/ci-plan.py`, issue #214), in every run, trusted or not:
+the plan itself, the vendor check, clang-format, the four verdict jobs, the documentation checks and the guests'
+checks (`extension-guests`, `benchmark-guests`). Each takes seconds to minutes and needs neither our compile cache
+nor our toolchains: the guests' checks fetch their pinned tools through the Actions cache, and clang-format is
+apt.llvm.org's build of the release our image runs. On our runners they queued behind the hour-long ASan builds of
+the one desktop runner, and with the plan every job of the run waited, for hours on 2026-12-22 and 23. Their
+`runs-on` names `ubuntu-24.04` itself, and the plan's `runners` output leaves them out; the jobs that need no plan
+(`PLANLESS_JOBS`: the plan, the vendor check and clang-format) start with the run. The price is the hosted queue: a
+hosted job waits for a hosted runner like any other, which under the organization's cap of concurrent jobs took more
+than 20 minutes on 2026-12-10, the day GitHub's hosted runners twice stopped starting jobs for hours. A trusted quick
+run's builds still need no hosted Linux runner; should the hosted queue prove the worse wait, a light slot of our own
+with a label of its own is the other way out the issue names. `ci-plan_test.py` holds the workflow to the table.
 
 Not routed, and why: TSan lowers a kernel sysctl, which no container may; the arm64 cross lane needs binfmt and
 podman; the hardware proofs (CET shadow stacks, AVX-512 under SDE, arm64 PAC) need the hosted kernels and CPUs; the
@@ -541,8 +545,7 @@ repository's copy, run by hand, exits. Besides the hook:
 
 **The kill switches.** Each kind of runner of ours has a repository variable of its own (`PLATFORMS` in
 `scripts/ci-plan.py`), `on` or `off`; absent means off.
-- **`ISOLINE_SELF_HOSTED`, the Linux machines.** Their jobs, and the plan, the verdicts and the other jobs of
-  `RUNNER_JOBS`.
+- **`ISOLINE_SELF_HOSTED`, the Linux machines.** Their jobs, and those of `RUNNER_JOBS`.
 - **`ISOLINE_SELF_HOSTED_MACOS`, the Mac.** The macOS build and its tests.
 
 Off, that kind's jobs run hosted and nothing else changes, so a dead machine never strands a run:
@@ -578,7 +581,7 @@ its memory for its owner's work; the laptop a Fedora slot and a GCC 14 slot):
 **The images: the developers' own compilers** (`.github/runner/image`). CI and local builds share one compile cache
 (below), and a cache entry is keyed by the compiler's fingerprint, which matches byte-identical toolchains alone. So
 our runners run the compilers the developers' machines run:
-- **`Containerfile.fedora`: the clang lanes** (ASan, clang-tidy, clang-format) and the plan's jobs. It is Fedora 44,
+- **`Containerfile.fedora`: the clang lanes** (ASan, clang-tidy) and the documentation site. It is Fedora 44,
   with the host's exact clang 22.1.8, LLVM, GCC 16 and CMake builds. `install.sh` passes their Koji URLs
   (`TOOLCHAIN_PACKAGES`), and the image checks each RPM against Fedora's signing keys. Runners carry the label
   `isoline-fedora`.
@@ -593,9 +596,9 @@ our runners run the compilers the developers' machines run:
 The workspace is `/home/runner/work`, the hosted path, so a tree built on one kind of runner tests on the other.
 
 **What differs from the hosted lanes** (a fork's pull request, the switch off, master's store-saving runs):
-- **The same versions, other builds.** Hosted runners install clang 22.1.8 from apt.llvm.org onto Ubuntu, ours
-  run Fedora's 22.1.8 (clang-format and clang-tidy alike). GCC 14 is 14.2.0 from noble on both. A finding that one
-  build of 22.1.8 reports and the other does not is a finding, not noise.
+- **The same versions, other builds.** Hosted runners install clang 22.1.8 from apt.llvm.org onto Ubuntu, ours run
+  Fedora's 22.1.8 (clang-tidy; clang-format runs hosted in every run). GCC 14 is 14.2.0 from noble on both. A finding
+  that one build of 22.1.8 reports and the other does not is a finding, not noise.
 - **CMake.** Ours is Fedora's 4.3, the hosted lanes' 3.31.6.
 - **The kernel and the CPU.**
 

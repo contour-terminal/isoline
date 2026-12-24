@@ -1,0 +1,5 @@
+# The debug guests' sources are line-pinned to their prebuilt .wasm files (guests.txt): each DWARF line table
+# names lines of these files, so a reformat would move the lines the tests stop at. clang-format leaves them as
+# they are, locally and in CI's "Check formatting" step.
+DisableFormat: true
+SortIncludes: Never
