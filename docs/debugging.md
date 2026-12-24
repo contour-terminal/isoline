@@ -94,9 +94,13 @@ Continue. At the next stop `word` is `"two"`, `counts` is `size 1`, and opening 
 **On a line.** Set it in the editor. Where a line has no code of its own, the breakpoint moves to the next line that has
 some, and the editor shows where. A line past the end of the code is refused: `there is no code at this line or below it`.
 
-**On a function,** by its name: `tally`, `Point::length`, `geometry::weighted`. A name that is not there is refused:
-``there is no function `nope` ``. A function that the compiler inlined everywhere has no code of its own; the answer says to set
-a breakpoint on a line in it instead. (Not run yet.)
+**On a function,** by its name: `tally`, `Point::length`, `geometry::weighted`. A name that no code has is refused:
+
+```text
+no function `nope` has code: there is none of that name, or the compiler left nothing of it; set a breakpoint on a line that calls it instead
+```
+
+The second case is a function that the compiler inlined everywhere.
 
 **At traps and throws.** Two filters, "Traps" (on by default) and "Thrown exceptions" (off). A trap stops the program
 with its frames still there. A throw stops where it happens, whether it is caught later or not.
@@ -105,16 +109,38 @@ A program that runs `__builtin_trap()` stops with the reason `unreachable`, at t
 
 **With a condition, a hit count or a log message.**
 
-> Not run yet: these are being added, and the text below is from their source code.
-
 | Setting | What it does | Example |
 | --- | --- | --- |
 | Condition | Stops only where the [expression](#expressions) is true. If it cannot be decided, the program stops and says why. | `word == "two"` |
 | Hit count | Stops by the number of hits: `N`, `>= N`, `> N`, `== N`, `< N`, `<= N` or `% N`. Only hits where the condition holds are counted, for each breakpoint over all threads together, as in gdb and LLDB. | `% 10` |
 | Log message | Writes text to the console and never stops. An expression stands in braces; `\{` is a brace. With more than one thread it names the thread. | `word is {word}` |
 
-A condition that cannot be read is refused when you set the breakpoint. A log point whose condition cannot be decided
-writes nothing and counts no hit; the console says why, once.
+A condition that cannot be read is refused when you set the breakpoint:
+
+```text
+the condition cannot be read: column 8: a value is missing here: behind `==`
+```
+
+A condition that cannot be decided stops the program, so that you do not miss what you were looking for. With the
+condition `total > 1` on line 19, where there is no `total`, every hit stops with this text, and the console says it once:
+
+```text
+breakpoint 1 stops here: whether `total > 1` holds is not known: column 1: no such name was found
+```
+
+A log point never stops. The log message `word is {word}, {end} long` on that line writes to the console:
+
+```text
+word is "one", 3 long
+word is "two", 3 long
+word is "three", 5 long
+```
+
+A log point whose condition cannot be decided writes nothing and counts no hit; the console says why, once:
+
+```text
+breakpoint 1 logs nothing here: whether `total > 1` holds is not known: column 1: no such name was found
+```
 
 ## Steps
 
@@ -129,8 +155,9 @@ of their own. In the disassembly view a step is one instruction.
 The scopes are those of the source (arguments, locals, statics) and three `WebAssembly` scopes (locals, operands,
 globals), which show the machine. They help where optimised code has lost a variable.
 
-In watches and in conditions you can also use the machine's names, such as `local0` and `global0`. Where the source has
-debug information they answer only if it surely has no variable of that name; in a program without it they always do.
+In a watch or in the console you can also type the machine's names, such as `local0` and `global0`, to see their
+values. Where the source has debug information they answer only if it surely has no variable of that name; in a program
+without it they always do.
 
 You can change a number, `true`, `'x'`, an enumerator or a pointer's `null` in the variables view. A structure as a
 whole cannot be changed: the editor shows
@@ -357,7 +384,8 @@ with `invoke` and `invokeArgs`; its result is printed to the console. A module w
 - A variable whose place was overwritten is `not available`: the compiler keeps several variables in one place, one
   after the other. `:explain` then says "it was overwritten" or "it may have been overwritten". Some values are hidden
   this way although they are right, as nobody can tell.
-- A function that was inlined everywhere cannot take a function breakpoint: set one on a line in it. A line breakpoint
+- A function that was inlined everywhere cannot take a function breakpoint: set a breakpoint on a line instead. A line
+  breakpoint
   may move further on than you expect, also into the function that the code was inlined into.
 - On the line that declares it, a variable shows what its memory held before.
 
