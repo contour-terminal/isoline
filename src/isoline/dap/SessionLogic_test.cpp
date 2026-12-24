@@ -985,7 +985,7 @@ TEST_CASE("dap.SessionLogic: a pause in a wait shows a thread that waits, and on
     static_cast<void>(world.request("threads"));
     world.serveAll();
     CHECK(bodyOf(world)
-          == R"json({"threads":[{"id":1,"name":"main (waits for the host: sleep)"},)json"
+          == R"json({"threads":[{"id":1,"name":"main (waits for sleep)"},)json"
              R"json({"id":2,"name":"b (waits for the host)"},{"id":3,"name":"c (suspended)"}]})json");
     static_cast<void>(world.request("stackTrace"));
     world.serveAll();

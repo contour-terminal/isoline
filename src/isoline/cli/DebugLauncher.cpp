@@ -39,6 +39,7 @@
 #include <isoline/cli/VerbSupport.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/dap/ComponentThreads.hpp>
 #include <isoline/dap/Debuggee.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
@@ -133,14 +134,10 @@ namespace
 
         [[nodiscard]] std::vector<dap::ThreadEntry> threads() const final
         {
-            auto entry = dap::ThreadEntry { .id = 1, .name = "main" };
-            if (auto const* const store = _component.load(); store != nullptr)
-            {
-                entry.state = dap::ThreadState::Ready;
-                for (auto const& thread: store->threads())
-                    entry.state = stateOf(thread.state);
-            }
-            return { std::move(entry) };
+            auto const* const store = _component.load();
+            if (store == nullptr)
+                return { dap::ThreadEntry { .id = 1, .name = "main" } };
+            return dap::threadsOf(*store);
         }
 
         [[nodiscard]] std::string trapText() const final
@@ -161,18 +158,6 @@ namespace
         /// Drives it to its end.
         /// @param turns The hook to drive it with.
         [[nodiscard]] virtual GuestOutcome drive(cli::ITurnHook& turns) = 0;
-
-        [[nodiscard]] static dap::ThreadState stateOf(component::api::GuestThreadState state) noexcept
-        {
-            switch (state)
-            {
-                case component::api::GuestThreadState::Waiting:
-                case component::api::GuestThreadState::Suspended: return dap::ThreadState::Waits;
-                case component::api::GuestThreadState::Ready: return dap::ThreadState::Ready;
-                case component::api::GuestThreadState::Running: break;
-            }
-            return dap::ThreadState::Runs;
-        }
 
         [[nodiscard]] bool isToEnd()
         {
