@@ -2,11 +2,13 @@
 #include <isoline/symbols/SymbolSource.hpp>
 
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include <isoline/symbols/detail/SourceFiles.hpp>
 
@@ -43,6 +45,16 @@ std::expected<FileFit, SymbolError> ISymbolSource::fitOf(std::string_view path)
     for (auto const& file: files())
         known.add(file, {});
     return known.fitOf(path);
+}
+
+std::vector<std::optional<SourcePosition>> ISymbolSource::positionsOf(
+    std::span<debug::CodeLocation const> where)
+{
+    auto positions = std::vector<std::optional<SourcePosition>> {};
+    positions.reserve(where.size());
+    for (auto const& each: where)
+        positions.push_back(positionOf(each));
+    return positions;
 }
 
 } // namespace isoline::symbols

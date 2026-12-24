@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -11,6 +13,10 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Module.hpp>
+#include <isoline/binary/Types.hpp>
+#include <isoline/debug/CodeLocation.hpp>
+#include <isoline/debug/CodeMap.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/LiveGuest.hpp>
 
@@ -110,7 +116,7 @@ TEST_CASE("SymbolSource.framesAreOneAtOneDepthInOneCopy")
     CHECK_FALSE(isSameFrame({}, {}));
 }
 
-TEST_CASE("SymbolSource.aSourceNeedNotSayItselfHowAPathFits")
+TEST_CASE("SymbolSource.aSourceNeedNotAnswerForManyByItself")
 {
     auto guest = testing::LiveGuest { "linked-o0-v5" };
     auto& symbols = guest.symbols();
@@ -126,6 +132,18 @@ TEST_CASE("SymbolSource.aSourceNeedNotSayItselfHowAPathFits")
         REQUIRE(fit.has_value());
         CHECK(symbols.ISymbolSource::fitOf(path) == fit);
     }
+    // Nor of many places where each is, which a source that can walks its lines for once.
+    auto places = std::vector<isoline::debug::CodeLocation> {};
+    auto const map = isoline::debug::CodeMap::of(guest.module()).value();
+    auto const imported =
+        static_cast<uint32_t>(map.module().importedCount(isoline::binary::ExternKind::Func));
+    for (auto const index: std::views::iota(std::size_t { 0 }, map.module().code.size()))
+        for (auto const offset: map.module().code[index].instructionOffsets)
+            places.push_back({ .function = imported + static_cast<uint32_t>(index), .offset = offset });
+    auto const positions = symbols.positionsOf(places);
+    CHECK(positions == symbols.ISymbolSource::positionsOf(places));
+    CHECK(std::ranges::any_of(positions, [](auto const& each) { return each.has_value(); }));
+
     CHECK(symbols.fitOf("/x/guest/linked.cpp")
           == FileFit { .sharedParts = 2, .files = { "/guest/linked.cpp" } });
 }
