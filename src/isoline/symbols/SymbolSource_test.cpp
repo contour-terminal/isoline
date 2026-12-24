@@ -124,6 +124,24 @@ class Counted final: public Named
     uint32_t _atOnce;
 };
 
+/// One whose children have the names given.
+class Keyed final: public Named
+{
+  public:
+    explicit Keyed(std::vector<std::string> names): Named { "keyed" }, _names { std::move(names) } {}
+
+    [[nodiscard]] Children children(uint64_t first, uint32_t /*count*/) override
+    {
+        auto result = Children {};
+        for (auto const& name: _names | std::views::drop(first))
+            result.values.emplace_back(std::make_shared<Named>(name));
+        return result;
+    }
+
+  private:
+    std::vector<std::string> _names;
+};
+
 /// A source that has scopes and their variables, and else nothing.
 class Plain final: public ISymbolSource
 {
@@ -260,4 +278,16 @@ TEST_CASE("SymbolSource.framesAreOneAtOneDepthInOneCopy")
     CHECK_FALSE(isSameFrame(stack, std::vector { otherFunction, caller }));
     CHECK_FALSE(isSameFrame(stack, std::vector { frame, caller, caller }));
     CHECK_FALSE(isSameFrame({}, {}));
+}
+
+TEST_CASE("SymbolSource.aKeyWhoseNameIsCutMayBeTheOneMeant")
+{
+    auto const map = Value { std::make_shared<Keyed>(
+        std::vector<std::string> { R"(["short"])", R"(["a long"...])", "size" }) };
+    CHECK(map.child(R"(["short"])").certainty == Certainty::Certain);
+    CHECK_FALSE(map.child(R"(["a long key"])").value.has_value());
+    CHECK(map.child(R"(["a long key"])").certainty == Certainty::Uncertain);
+    CHECK(map.child(R"(["a long key"])").detail == "it may be one whose name is cut");
+    // What is no key is not cut.
+    CHECK(map.child("other").certainty == Certainty::Certain);
 }
