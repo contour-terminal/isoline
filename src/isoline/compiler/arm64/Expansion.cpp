@@ -722,6 +722,23 @@ void expandMove(IAssembler& assembler, machine::Move const& move)
     assembler.emit(Mnemonic::OrrX, operands);
 }
 
+void expandConstantMove(IAssembler& assembler,
+                        uint64_t bits,
+                        machine::Location const& to,
+                        std::pmr::memory_resource& memory)
+{
+    auto const width = bits <= std::numeric_limits<uint32_t>::max() ? OperandWidth::W32 : OperandWidth::X64;
+    if (to.kind == LocationKind::Slot)
+    {
+        // The word travels through x17, as a slot-to-slot move's does; the address may need x16.
+        expandConstant(assembler, ValueScratch, bits, width, memory);
+        store(assembler, reg(ValueScratch), RegisterClass::General, to.index);
+        return;
+    }
+    Require(to.kind == LocationKind::Register && to.registerClass == RegisterClass::General);
+    expandConstant(assembler, static_cast<GeneralRegister>(to.index), bits, width, memory);
+}
+
 void allocateStack(IAssembler& assembler,
                    uint64_t bytes,
                    std::pmr::memory_resource& memory,
@@ -919,15 +936,28 @@ namespace
     }
 
     /// Emits @p move, unless it moves a general register into one that holds its value already (@p copies),
-    /// and notes what it does to them: a register's move copies, a load from a slot gives its register a
-    /// value of its own, and a slot-to-slot move through x17 (no allocatable register) changes nothing they
-    /// track.
-    void expandTrackedMove(IAssembler& assembler, machine::Move const& move, RegisterCopies& copies)
+    /// and notes what it does to them: a register's move copies, a load from a slot or a constant's move
+    /// (one of @p constants, MachineFunction::registerConstants(), by expandConstantMove()) gives its
+    /// register a value of its own, and a slot-to-slot move through x17 (no allocatable register) changes
+    /// nothing they track.
+    void expandTrackedMove(IAssembler& assembler,
+                           machine::Move const& move,
+                           RegisterCopies& copies,
+                           std::span<uint64_t const> constants,
+                           std::pmr::memory_resource& memory)
     {
         auto const isGeneralRegister = [](machine::Location const& location) {
             return location.kind == LocationKind::Register
                    && location.registerClass == RegisterClass::General;
         };
+        if (move.from.kind == LocationKind::Constant)
+        {
+            Require(move.from.index < constants.size());
+            expandConstantMove(assembler, constants[move.from.index], move.to, memory);
+            if (isGeneralRegister(move.to))
+                copies.wrote(move.to.index);
+            return;
+        }
         if (isGeneralRegister(move.from) && isGeneralRegister(move.to))
         {
             if (copies.holds(move.to.index, move.from.index))
@@ -944,10 +974,12 @@ namespace
     /// Emits @p moves, each as expandTrackedMove() does.
     void expandTrackedMoves(IAssembler& assembler,
                             std::span<machine::Move const> moves,
-                            RegisterCopies& copies)
+                            RegisterCopies& copies,
+                            std::span<uint64_t const> constants,
+                            std::pmr::memory_resource& memory)
     {
         for (auto const& move: moves)
-            expandTrackedMove(assembler, move, copies);
+            expandTrackedMove(assembler, move, copies, constants, memory);
     }
 
     /// The most blocks a branch falls through past (FallThrough::reaches()): a bound that keeps each
@@ -1062,7 +1094,8 @@ void emitBody(machine::MachineFunction const& function,
                 continue;
             }
             emitHeld();
-            expandTrackedMoves(assembler, function.movesBefore(index), copies);
+            expandTrackedMoves(
+                assembler, function.movesBefore(index), copies, function.registerConstants(), memory);
             if (auto const pseudo = pseudoOf(opcode))
             {
                 expandPseudo(assembler, index, *pseudo, operands, memory, lowering);

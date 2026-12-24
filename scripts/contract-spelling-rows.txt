@@ -279,6 +279,8 @@ compiler/arm64/Expansion.cpp | expandBranch | 1 | allocates (std::bad_alloc reac
 compiler/arm64/Expansion.cpp | expandMove | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | expandVectorMove | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | expandMoveConstant | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | expandConstantMove | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/arm64/Expansion.cpp | expandTrackedMove | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | expandPseudo | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/arm64/Expansion.cpp | generalOf | 1 | a throwing interface
 compiler/arm64/Expansion.cpp | immediateOf | 1 | a throwing interface
@@ -401,6 +403,7 @@ compiler/machine/MachineFunction.cpp | MachineFunction::addCallSite | 1 | alloca
 compiler/machine/MachineFunction.cpp | MachineFunction::setMovesBefore | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineFunction.cpp | MachineFunction::addSafepoint | 3 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineFunction.cpp | MachineFunction::setRootCell | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+compiler/machine/MachineFunction.cpp | MachineFunction::noteRegisterConstant | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/machine/MachineVerifier.cpp | operandsKeepTheirRows | 1 | a throwing interface
 compiler/optimization/ConstantFolding.cpp | Folding::foldBranch | 1 | a throwing interface
 compiler/optimization/ConstantFolding.cpp | Folding::foldCheckAlignment | 1 | calls a function that may throw
@@ -496,7 +499,8 @@ compiler/x86_64/Selector.cpp | FunctionSelection::recordDiscardedSite | 1 | allo
 compiler/x86_64/Target.cpp | X64Target::conventionRow | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::constraints | 1 | a throwing interface
 compiler/x86_64/Target.cpp | X64Target::select | 1 | a throwing interface
-compiler/x86_64/Target.cpp | emitMove | 2 | a throwing interface
+compiler/x86_64/Target.cpp | emitMove | 3 | a throwing interface
+compiler/x86_64/Target.cpp | emitConstantMove | 1 | a throwing interface
 compiler/x86_64/Target.cpp | encodeFunction | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Target.cpp | recordLandingPads | 2 | allocates (std::bad_alloc reaches the P17 boundary)
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 4 | allocates (std::bad_alloc reaches the P17 boundary)
