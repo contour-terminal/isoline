@@ -42,6 +42,11 @@ namespace isoline::symbols::detail
 /// @return It; Unknown for one whose numbers this library does not know.
 [[nodiscard]] SourceLanguage languageOf(uint64_t code) noexcept;
 
+/// What a pointer is to its language, by the name that the debug information has for its type.
+/// @param name The type's own DW_AT_name: Rust's compiler gives one to every pointer, C's to none.
+/// @return RawPointer, Reference or Box; Plain for any other name.
+[[nodiscard]] NumberRole pointerRoleOf(std::string_view name) noexcept;
+
 /// Reads what a person wrote for a value: what scalarText() gives for one, or another way to write it.
 /// @param types What looks through types.
 /// @param type Its type.

@@ -92,9 +92,8 @@ TEST_CASE("LiveExpressions.scalars")
                 { "negative < 0", "true" },
                 { "yes == !no", "true" },
                 { "size / 1000", "4" },
-                { "!level == 0",
-                  "column 1: C and Rust read `!` of a number differently: write `~level` for its bits, or "
-                  "`(level == 0)`" },
+                { "!level == 0", "true" },
+                { "size & !size", "0" },
                 { "nothing == 1", "column 1: no such name was found" },
             });
     checkAt("scalars-o0-v4",

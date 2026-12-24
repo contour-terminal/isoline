@@ -44,6 +44,7 @@ struct Made
     std::string type = "Made";
     std::string text {};
     std::optional<AnyNumber> number {};
+    NumberRole role = NumberRole::Plain;
     std::optional<std::string> string {};     ///< What quoted() gives, all of it.
     std::optional<std::string> quotedText {}; ///< What quoted() gives, as it is.
     bool isEndless = false;                   ///< Whether nobody can tell where the string ends.
@@ -88,6 +89,7 @@ class MadeValue final: public IValue
         }
         return now;
     }
+    [[nodiscard]] NumberRole numberRole() override { return _made.role; }
     [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) override
     {
         if (_made.quotedText.has_value())
@@ -140,9 +142,11 @@ class MadeValue final: public IValue
     return made;
 }
 
-[[nodiscard]] Made pointer(uint64_t address, std::vector<Made> target)
+[[nodiscard]] Made pointer(uint64_t address,
+                           std::vector<Made> target,
+                           NumberRole role = NumberRole::RawPointer)
 {
-    auto made = Made { .text = std::format("0x{:x}", address), .number = Address { address } };
+    auto made = Made { .text = std::format("0x{:x}", address), .number = Address { address }, .role = role };
     if (!target.empty())
         made.children.push_back(named("*", target.front()));
     made.elements = std::move(target);
@@ -222,8 +226,34 @@ class MadeValue final: public IValue
             .children = { named("*", { .text = "{}", .children = { named("y", i(2)) } }) },
             .unfound = "a base cannot be read" } },
         // As `&Box<Point>` and `&(i32, (i32, i32))` of Rust.
-        { "boxed", pointer(0x3000, { pointer(0x3010, { point }) }) },
-        { "lent", pointer(0x3100, { pointer(0x3110, { pair }) }) },
+        { "boxed", pointer(0x3000, { pointer(0x3010, { point }, NumberRole::Box) }, NumberRole::Reference) },
+        { "lent",
+          pointer(0x3100, { pointer(0x3110, { pair }, NumberRole::Reference) }, NumberRole::Reference) },
+        // References of Rust, of which some lead nowhere.
+        { "ref", pointer(0x3200, { i(3) }, NumberRole::Reference) },
+        { "refs",
+          pointer(0x3210, { pointer(0x3200, { i(3) }, NumberRole::Reference) }, NumberRole::Reference) },
+        { "owned", pointer(0x3220, { i(3) }, NumberRole::Box) },
+        { "truthful", pointer(0x3230, { { .text = "true", .number = true } }, NumberRole::Reference) },
+        { "lost", { .text = "not available", .role = NumberRole::Reference } },
+        { "refToLost", pointer(0x3240, { { .text = "not available" } }, NumberRole::Reference) },
+        { "refDoubted",
+          { .text = "0x10",
+            .number = Address { 16 },
+            .role = NumberRole::Reference,
+            .children = { named("*", i(3)) },
+            .doubted = "there are two" } },
+        { "unstated", pointer(0x3250, { i(3) }, NumberRole::Plain) },
+        { "raw", pointer(0x3200, { i(3) }) },
+        { "cutToo", { .text = "shown", .string = "abc", .isEndless = true } },
+        { "abd", { .text = "shown", .string = "abd" } },
+        // Of 128 bits, that 64 hold.
+        { "wideOne", { .text = "1", .number = uint64_t { 1 }, .role = NumberRole::Wide } },
+        { "wideNegative", { .text = "-1", .number = int64_t { -1 }, .role = NumberRole::Wide } },
+        { "wideMost",
+          { .text = "18446744073709551615",
+            .number = std::numeric_limits<uint64_t>::max(),
+            .role = NumberRole::Wide } },
         // What it points to has a member of the name as well.
         { "shadowing",
           { .text = "0x10",
@@ -234,7 +264,11 @@ class MadeValue final: public IValue
             .number = Address { 16 },
             .children = { named("*", pointer(0x3010, { point })) },
             .unfound = "a base cannot be read" } },
-        { "endless", { .text = "0x10", .number = Address { 16 }, .isItsOwnTarget = true } },
+        { "endless",
+          { .text = "0x10",
+            .number = Address { 16 },
+            .role = NumberRole::Reference,
+            .isItsOwnTarget = true } },
         { "tupleOfTwo",
           { .text = "(1)", .children = { named("__0", i(1)) }, .unfound = "a base cannot be read" } },
         { "keyed",
@@ -297,9 +331,10 @@ struct ResultRow
     std::string_view result;
 };
 
-void checkResults(std::span<ResultRow const> rows)
+void checkResults(std::span<ResultRow const> rows, SourceLanguage language = SourceLanguage::Unknown)
 {
     auto frame = Frame {};
+    frame.rules.language = language;
     for (auto const& row: rows)
     {
         INFO("expression: " << row.text);
@@ -329,6 +364,59 @@ void checkErrors(std::span<ErrorRow const> rows)
         CHECK(row.text.substr(error.offset, error.length) == row.part);
         CHECK(error.detail == row.detail);
     }
+}
+
+/// A value of a type of Rust, as `Box<&i32>`: @p value is what is at the end of it.
+[[nodiscard]] Made rustValue(std::string_view type, std::string_view value)
+{
+    struct PointerRow
+    {
+        std::string_view prefix;
+        std::string_view suffix;
+        NumberRole role;
+    };
+    constexpr auto Pointers = std::to_array<PointerRow>({
+        { .prefix = "&mut ", .suffix = "", .role = NumberRole::Reference },
+        { .prefix = "&", .suffix = "", .role = NumberRole::Reference },
+        { .prefix = "Box<", .suffix = ">", .role = NumberRole::Box },
+    });
+    auto roles = std::vector<NumberRole> {};
+    // A reference to a `str` is no pointer: it has a length beside.
+    while (type != "&str" && type != "Box<str>")
+    {
+        auto const row = std::ranges::find_if(
+            Pointers, [&](PointerRow const& each) { return type.starts_with(each.prefix); });
+        if (row == Pointers.end())
+            break;
+        roles.push_back(row->role);
+        type.remove_prefix(row->prefix.size());
+        type.remove_suffix(row->suffix.size());
+    }
+    auto const text = std::string { value };
+    auto made = Made { .text = text };
+    if (type == "i32")
+        made.number = std::stoi(text);
+    else if (type == "f32")
+        made.number = std::stof(text);
+    else if (type == "bool")
+        made.number = text == "true";
+    else if (type.starts_with('*'))
+        made = pointer(std::stoull(text), { i(0) });
+    else
+        made.string = text;
+    auto address = uint64_t { 0x1000 };
+    for (auto const role: roles | std::views::reverse)
+        made = pointer(address += 16, { made }, role);
+    return made;
+}
+
+/// A type of Rust without a word on whether what it leads to can be changed.
+[[nodiscard]] std::string withoutMut(std::string type)
+{
+    for (auto const& [word, instead]: { std::pair { "&mut ", "&" }, std::pair { "*mut ", "*const " } })
+        if (type.starts_with(word))
+            type.replace(0, std::string_view { word }.size(), instead);
+    return type;
 }
 
 /// A number of the compiler's table, whose type is `u32` or alike.
@@ -401,25 +489,26 @@ TEST_CASE("ExpressionEvaluator.computesWithNumbersAndValues")
 TEST_CASE("ExpressionEvaluator.countsInTheBitsThatCCountsIn")
 {
     checkResults(std::to_array<ResultRow>({
-        { "full + 1 == 0", "true" },
-        { "none - 1 == 4294967295", "true" },
-        { "none - 1 == 0xffffffff", "true" },
-        { "~none == 0xffffffff", "true" },
-        { "~full == 0", "true" },
-        { "full * 31 == 4294967265", "true" },
-        { "full + 1ll", "4294967296" },
-        { "wide + 1", "4294967296" },
-        { "full << 4 == 0xfffffff0", "true" },
-        { "top + 1u", "2147483648" },
-        { "numbers[none + 1]", "11" },
-        { "none == -1", "false" },
-        { "full == -1", "true" },
-        { "0 - i < size", "false" },
-        { "1 << 31 < 0", "true" },
-        { "top == 0x7fffffff", "true" },
-        { "p[no].x", "3" },
-        { "numbers[yes]", "11" },
-    }));
+                     { "full + 1 == 0", "true" },
+                     { "none - 1 == 4294967295", "true" },
+                     { "none - 1 == 0xffffffff", "true" },
+                     { "~none == 0xffffffff", "true" },
+                     { "~full == 0", "true" },
+                     { "full * 31 == 4294967265", "true" },
+                     { "full + 1ll", "4294967296" },
+                     { "wide + 1", "4294967296" },
+                     { "full << 4 == 0xfffffff0", "true" },
+                     { "top + 1u", "2147483648" },
+                     { "numbers[none + 1]", "11" },
+                     { "none == -1", "false" },
+                     { "full == -1", "true" },
+                     { "0 - i < size", "false" },
+                     { "1 << 31 < 0", "true" },
+                     { "top == 0x7fffffff", "true" },
+                     { "p[no].x", "3" },
+                     { "numbers[yes]", "11" },
+                 }),
+                 SourceLanguage::C);
     checkErrors(std::to_array<ErrorRow>({
         { "top + 1 < 0", Code::Overflow, "top + 1", "it has 32 bits, write `ll` behind a number for 64" },
         { "1 << 40", Code::ShiftOutOfRange, "1 << 40", "it has 32, write `ll` behind a number for 64" },
@@ -687,12 +776,12 @@ TEST_CASE("ExpressionEvaluator.numbersFollowTheLanguageOfTheFrame")
         std::string_view inRust;
         std::string_view inEither;
     };
-    constexpr auto Differ = std::string_view { "C and Rust do not agree" };
+    constexpr auto Differ = std::string_view { "languages do not agree on this" };
     constexpr auto NoFit = std::string_view { "the types do not fit in Rust" };
     constexpr auto NotAsC = std::string_view { "read `!` of a number differently" };
     // byte is a u8 of 200, brim one of 255, and bit31 a u64 of 1 << 31.
     for (auto const& row: std::to_array<LanguageRow>({
-             { "!byte == 55", NotAsC, "true", NotAsC },
+             { "!byte == 55", "false", "true", NotAsC },
              { "~byte == 55", "false", "true", Differ },
              { "(~byte & 0xff) == 55", "true", "true", "true" },
              { "brim << 4 == 0xf0", "false", "true", Differ },
@@ -701,10 +790,25 @@ TEST_CASE("ExpressionEvaluator.numbersFollowTheLanguageOfTheFrame")
              { "brim + 1", "256", "too large for its type", "256" },
              { "bit31 == 1 << 31", "false", "true", Differ },
              { "bit31 == 1ull << 31", "true", "true", "true" },
-             { "full == -1", "true", NoFit, "true" },
+             { "full == -1", "true", NoFit, "it is true in C and false by the values" },
+             { "point.y < size", "false", NoFit, "it is false in C and true by the values" },
+             { "!i == no", "true", NoFit, NotAsC },
+             { "!!i + 1", "2", "4", NotAsC },
+             { "~!i", "-1", "3", NotAsC },
+             { "numbers[!i]", "10", "no such element", NotAsC },
+             { "wideOne == 1", "true", "true", "true" },
+             { "wideNegative < size", "true", "true", "true" },
+             { "wideNegative < wideMost", "one side is negative", "one side is negative", "one side" },
+             { "wideOne > -1", "one side is negative", NoFit, "one side is negative" },
+             { "wideOne < wideMost", "true", "true", "true" },
+             { "wideOne == 1.0", "true", NoFit, "true" },
+             { "wideOne << 40 > 0", "128 bits can only", "128 bits can only", "128 bits can only" },
+             { "1 + wideOne", "128 bits can only", "128 bits can only", "128 bits can only" },
+             { "-wideOne", "128 bits can only", "128 bits can only", "128 bits can only" },
+             { "!wideOne", "false", "128 bits can only", "false" },
              { "i - 5 < 0", "true", "true", "true" },
              { "i < size", "false", NoFit, "false" },
-             { "flags & !4", NotAsC, "2", NotAsC },
+             { "flags & !4", "0", "2", NotAsC },
              { "progress * 100.0 >= 70.0", "false", "true", Differ },
              { "ratio == 0.1", "false", "true", Differ },
              { "progress * 100 >= 70", "true", NoFit, "true" },
@@ -739,6 +843,134 @@ TEST_CASE("ExpressionEvaluator.numbersFollowTheLanguageOfTheFrame")
     CHECK(number->text() == "3");
     CHECK(number->holds().error() == "column 1: only a `bool` is true or false in Rust: write `(i != 0)`");
     CHECK(frame.evaluate("i != 0")->holds() == true);
+}
+
+TEST_CASE("ExpressionEvaluator.referencesOfRustAreComparedByWhatTheyLeadTo")
+{
+    auto frame = Frame {};
+    frame.rules.language = SourceLanguage::Rust;
+    for (auto const& row: std::to_array<ResultRow>({
+             { "ref == ref && refs == refs && owned >= owned", "true" },
+             { "*ref == 3 && **refs == i", "true" },
+             { "ref == 3", "column 1: in Rust a reference is not what it leads to: write `*ref`" },
+             { "3 == refs", "column 6: in Rust a reference is not what it leads to: write `**refs`" },
+             { "refs == ref", "column 1: in Rust a reference is not what it leads to: write `*refs`" },
+             { "ref + 1", "column 1: in Rust a reference is not what it leads to: write `*ref`" },
+             { "yes && truthful",
+               "column 8: in Rust a reference is not what it leads to: write `*truthful`" },
+             { "ref == owned", "column 1: the types do not fit in Rust: a `Box` and a reference" },
+             // A structure, and what cannot be read.
+             { "boxed == boxed", "column 1: this is no number: `{ x = 3, y = -4 }`" },
+             { "lost == ref", "column 1: this is no number: `not available`" },
+             { "ref == refToLost", "column 8: this is no number: `not available`" },
+             { "endless == endless", "column 1: this is no number: `0x10`" },
+             { "unstated == unstated",
+               "column 1: the debug information does not tell whether this is a reference" },
+             { "raw == raw && raw != p", "true" },
+             { "raw == ref", "true" },
+             { "ref == raw", "column 1: the types do not fit in Rust: one side alone is a raw pointer" },
+             // Strings.
+             { "name == name", "true" },
+             { "name != quote", "true" },
+             { "cut == cutToo", "column 1: the string is too long to compare" },
+             { "cut == abd", "false" },
+             { "name < quote",
+               "column 1: a string can only be compared by `==` and `!=`, or be a key in `[]`" },
+         }))
+    {
+        INFO("expression: " << row.text);
+        CHECK(frame.textOf(row.text) == row.result);
+    }
+    CHECK(frame.evaluate("refDoubted == ref")->doubt() == "`refDoubted` may be another one: there are two");
+    CHECK(frame.evaluate("ref")->holds().error()
+          == "column 1: in Rust a reference is not what it leads to: write `*ref`");
+    // An address is one in C, also where the debug information says more.
+    frame.rules.language = SourceLanguage::C;
+    CHECK(frame.textOf("ref == 0x3200 && ref != refs && unstated") == "true");
+}
+
+TEST_CASE("ExpressionEvaluator.agreesWithRustOnReferences")
+{
+    auto file = std::ifstream { ISOLINE_SOURCE_DIR "/src/isoline/symbols/testing/RustReferences.txt" };
+    REQUIRE(file.is_open());
+    auto known = std::map<std::string, std::pair<std::string, Made>, std::less<>> {};
+    auto compared = 0;
+    for (auto line = std::string {}; std::getline(file, line);)
+    {
+        if (line.starts_with('#'))
+            continue;
+        auto stream = std::istringstream { line };
+        auto expected = std::string {};
+        std::getline(stream, expected, '|');
+        if (expected == "let")
+        {
+            auto type = std::string {};
+            auto value = std::string {};
+            auto name = std::string {};
+            std::getline(stream, type, '|');
+            std::getline(stream, value, '|');
+            std::getline(stream, name);
+            known.emplace(name, std::pair { type, rustValue(type, value) });
+            continue;
+        }
+        auto text = std::string {};
+        std::getline(stream, text);
+        INFO(line);
+        auto const tree = parseExpression(text);
+        REQUIRE(tree.has_value());
+        auto const result =
+            evaluateExpression(*tree,
+                               [&known](std::string_view name) {
+                                   auto const found = known.find(name);
+                                   // An enumerator of the name of a string is asked for, too.
+                                   if (found == known.end())
+                                       return Lookup {};
+                                   return Lookup { .value = Value { std::make_shared<MadeValue>(
+                                                       std::string { name }, found->second.second) } };
+                               },
+                               { .language = SourceLanguage::Rust });
+        INFO((result ? result->text() : describe(result.error(), text)));
+        ++compared;
+        auto const space = text.find(' ');
+        auto const typeOf = [&](std::string const& side) {
+            auto const found = known.find(side);
+            return found != known.end() ? found->second.first : std::string {};
+        };
+        auto const left = typeOf(text.substr(0, space));
+        auto const right = typeOf(text.substr(text.rfind(' ') + 1));
+        auto const isString = [](std::string_view type) {
+            return type.empty() || type.contains("str") || type.contains("String");
+        };
+        if (expected != "refused")
+        {
+            // Strings have no order here.
+            auto const isOrder = text.contains('<') || text.contains('>');
+            if (isOrder && isString(left) && isString(right))
+                CHECK_FALSE(result.has_value());
+            // Beside `<`, though not beside `==`, rustc follows what stands on the right by itself. Here the
+            // hint says how to write it for all.
+            else if (isOrder && !result.has_value())
+            {
+                CHECK((result.error().code == Code::Reference || result.error().code == Code::MixedTypes));
+                CHECK(withoutMut(left) != withoutMut(right));
+            }
+            else
+            {
+                REQUIRE(result.has_value());
+                CHECK(result->text() == expected);
+            }
+        }
+        else if (result.has_value())
+        {
+            // What rustc refuses and yet can mean one thing only: strings through any references, one side
+            // that can be changed, and an address beside a number or a reference.
+            auto const isOneThing = (isString(left) && isString(right))
+                                    || withoutMut(left) == withoutMut(right) || left.starts_with('*')
+                                    || right.starts_with('*');
+            CHECK(isOneThing);
+        }
+    }
+    CHECK(compared > 3000);
 }
 
 TEST_CASE("ExpressionEvaluator.readsAValueOnce")

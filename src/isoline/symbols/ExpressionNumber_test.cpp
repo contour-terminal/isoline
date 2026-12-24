@@ -337,6 +337,16 @@ TEST_CASE("ExpressionNumber.areComparedInTheirCommonType")
     CHECK(isHeld(0.1F, Equal, static_cast<double>(0.1F)));
 }
 
+TEST_CASE("ExpressionNumber.integersAreOrderedByTheirValues")
+{
+    using Order = std::strong_ordering;
+    CHECK(orderByValue(int32_t { -1 }, uint32_t { 5 }) == Order::less);
+    CHECK(orderByValue(std::numeric_limits<uint64_t>::max(), int64_t { -1 }) == Order::greater);
+    CHECK(orderByValue(int8_t { 1 }, true) == Order::equal);
+    CHECK_FALSE(orderByValue(1.0, int32_t { 1 }).has_value());
+    CHECK_FALSE(orderByValue(int32_t { 1 }, Address { 1 }).has_value());
+}
+
 TEST_CASE("ExpressionNumber.addressesAreOnlyCompared")
 {
     for (auto const& row: OperatorTable)

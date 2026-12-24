@@ -235,6 +235,26 @@ bool isTrue(Number const& number)
         number);
 }
 
+std::optional<std::strong_ordering> orderByValue(Number const& left, Number const& right)
+{
+    return std::visit(
+        []<typename Left, typename Right>(Left leftValue,
+                                          Right rightValue) -> std::optional<std::strong_ordering> {
+            if constexpr (std::integral<Left> && std::integral<Right>)
+            {
+                // Promoted, as std::cmp_less takes no `bool`.
+                if (std::cmp_less(+leftValue, +rightValue))
+                    return std::strong_ordering::less;
+                return std::cmp_equal(+leftValue, +rightValue) ? std::strong_ordering::equal
+                                                               : std::strong_ordering::greater;
+            }
+            else
+                return std::nullopt;
+        },
+        left,
+        right);
+}
+
 std::expected<Number, NumberError> compute(Operator op, Number const& operand)
 {
     if (op == Operator::Not)

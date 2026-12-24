@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Expressions and what rustc 1.99.1 makes of them: a type and its bits, `panic`, or `refused` where it does not compile.
 # The bits are hexadecimal, of a negative integer those of 64 bits. `let` rows are the variables.
+# Made with edition 2021 and overflow checks: each row was compiled as a function of its own, and what compiled was run.
 let|u8|c8|byte
 let|u8|ff|top
 let|i8|ffffffffffffff80|least

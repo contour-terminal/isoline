@@ -750,6 +750,14 @@ std::optional<AnyNumber> DwarfValue::number()
     return asUnsigned().transform([](uint64_t number) { return AnyNumber { number }; });
 }
 
+NumberRole DwarfValue::numberRole()
+{
+    auto const type = subjectType();
+    if (type.kind == TypeKind::Pointer && type.actual.has_value())
+        return pointerRoleOf(detail::nameOf(*type.actual));
+    return type.kind == TypeKind::Integer && type.bits > 64 ? NumberRole::Wide : NumberRole::Plain;
+}
+
 std::optional<QuotedString> DwarfValue::quoted(uint32_t longest)
 {
     auto const found = subject();
