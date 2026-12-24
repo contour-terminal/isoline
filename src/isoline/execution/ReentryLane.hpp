@@ -99,7 +99,7 @@ class LaneRootSlots
     [[nodiscard]] ISOLINE_ALWAYS_INLINE LaneRootSlot* at(std::size_t index) noexcept
     {
         if (index < InlineSlots) [[likely]]
-            return &_inline[index];
+            return &_inlineSlots[index];
         auto const chunk = (index - InlineSlots) / ChunkSlots;
         if (chunk >= _chunks.size())
             return nullptr;
@@ -119,7 +119,7 @@ class LaneRootSlots
     CompiledCodeIndex const* _index;         ///< The code the roots walk by.
     compiler::ExecutionState const* _state;  ///< The state whose exit frame a running call's walk starts at.
     runtime::NativeStackState const* _stack; ///< The stack's entries and parked exits.
-    std::array<LaneRootSlot, InlineSlots> _inline {};                              ///< The first slots.
+    std::array<LaneRootSlot, InlineSlots> _inlineSlots {};                         ///< The first slots.
     std::vector<std::unique_ptr<std::array<LaneRootSlot, ChunkSlots>>> _chunks {}; ///< Those past them.
 };
 

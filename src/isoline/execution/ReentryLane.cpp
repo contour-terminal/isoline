@@ -116,7 +116,7 @@ LaneRootSlots::LaneRootSlots(CompiledCodeIndex const& index,
                              runtime::NativeStackState const& stack) noexcept:
     _index { &index }, _state { &state }, _stack { &stack }
 {
-    for (auto const [position, slot]: core::views::enumerate(_inline))
+    for (auto const [position, slot]: core::views::enumerate(_inlineSlots))
         make(slot, static_cast<std::size_t>(position));
 }
 
@@ -125,7 +125,7 @@ LaneRootSlots::~LaneRootSlots()
     auto const registered = [](LaneRootSlot const& slot) {
         return slot.link->state() == garbagecollection::RootSourceLinkState::Linked;
     };
-    Require(std::ranges::none_of(_inline, registered));
+    Require(std::ranges::none_of(_inlineSlots, registered));
     for (auto const& chunk: _chunks)
         Require(std::ranges::none_of(*chunk, registered));
 }
