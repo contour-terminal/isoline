@@ -29,7 +29,9 @@ namespace
 Editor::Editor(Options options):
     stream { options.capacity },
     _client { std::move(options.client) },
-    _session { stream, _launcher, clock, { .limits = options.limits } }
+    _session {
+        stream, _launcher, clock, { .limits = options.limits, .embedderRules = options.embedderRules }
+    }
 {
     _launcher.whileLoading = std::move(options.whileLoading);
     _threads.emplace_back([this] { _session.read(); });

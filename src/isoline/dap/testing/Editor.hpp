@@ -18,6 +18,7 @@
 #include <isoline/dap/testing/MemoryStream.hpp>
 #include <isoline/dap/testing/Programs.hpp>
 #include <isoline/json/Value.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/testing/JoiningThread.hpp>
 
 namespace isoline::dap::testing
@@ -35,6 +36,7 @@ class Editor
         Limits limits {};                                               ///< The session's.
         std::function<void()> whileLoading {};                          ///< ProgramLauncher's.
         json::Object client {}; ///< More for `initialize`: what the client can do.
+        std::vector<symbols::FormatterRules> embedderRules {}; ///< SessionOptions::embedderRules.
         std::function<void()>
             beforeRun {}; ///< Called on the guest's thread before Session::run(), where set.
     };

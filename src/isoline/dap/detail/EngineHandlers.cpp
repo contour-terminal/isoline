@@ -184,8 +184,12 @@ symbols::SymbolOptions EngineHandlers::optionsOf(SourceSettings const& settings,
         if (rules.has_value())
             options.formatters.user.push_back(*std::move(rules));
         else
-            tell(std::format("{}:{}:{}", file.path, rules.error().line, rules.error().column),
-                 std::format("{}. No rule of this file is used", rules.error().message));
+            tell(std::format("{}:{}:{}",
+                             shownName(file.path, _limits.nameBytes),
+                             rules.error().line,
+                             rules.error().column),
+                 std::format("{}. No rule of this file is used",
+                             shownName(rules.error().message, _limits.nameBytes)));
     }
     return options;
 }

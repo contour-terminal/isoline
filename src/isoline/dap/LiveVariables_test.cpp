@@ -25,6 +25,7 @@
 #include <isoline/dap/testing/Editor.hpp>
 #include <isoline/json/Value.hpp>
 #include <isoline/json/Writer.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/SourceComments.hpp>
 #include <isoline/symbols/testing/SourceText.hpp>
@@ -567,6 +568,84 @@ TEST_CASE("dap.LiveVariables: the user's rules show values, and a file with a mi
     CHECK(opened.textOf({ "Arguments", "items" }, "[1]") == "item 2");
     // The built-in ones are used beside them.
     CHECK(opened.textOf({ "Locals" }, "groups") == "size 2");
+}
+
+TEST_CASE("dap.LiveVariables: the embedder's rules come behind the user's and before the built-in ones",
+          "[dap]")
+{
+    auto const rulesOf = [](std::string_view summary) {
+        return std::format(
+            R"({{ "version": 1, "rules": [ {{ "type": "std::vector<*, **>", "summary": "{}", "variants": [ {{ "fields": {{ "members": [] }} }} ] }} ] }})",
+            summary);
+    };
+    struct Row
+    {
+        std::vector<std::string_view> embedder;
+        json::Object user;
+        std::string_view shown;
+    };
+    for (auto const& row: std::vector<Row> {
+             { {}, {}, "size 2" },
+             { { "embedder" }, {}, "embedder" },
+             { { "embedder" }, { { "/user.json", rulesOf("user") } }, "user" },
+         })
+    {
+        CAPTURE(row.shown);
+        auto rules = std::vector<isoline::symbols::FormatterRules> {};
+        for (auto const summary: row.embedder)
+            rules.push_back(isoline::symbols::FormatterRules::read(rulesOf(summary)).value());
+        auto editor = Editor { { .embedderRules = std::move(rules) } };
+        editor.launch("containers-o0-v4.wasm", { { "formatters", row.user } });
+        auto const stops = atLine(Containers.source, "// stop: nested");
+        CHECK(isSuccess(editor.ask(stops.command, stops.arguments)));
+        CHECK(isSuccess(editor.ask("configurationDone")));
+        static_cast<void>(editor.event("stopped"));
+        CHECK(Opened { editor }.textOf({ "Arguments" }, "items") == row.shown);
+    }
+}
+
+TEST_CASE("dap.LiveVariables: what a rule file's mistake quotes is cut, and has nothing a terminal obeys",
+          "[dap]")
+{
+    auto editor = Editor { { .limits = { .nameBytes = 60 } } };
+    auto const bad = std::format(R"({{ "version": 1, "\u001b[2J{}": 1 }})", std::string(100'000, 'x'));
+    editor.launch("containers-o0-v4.wasm", { { "formatters", json::Object { { "/bad\x1b.json", bad } } } });
+    auto const told = textAt(editor.event("output"), { "output" });
+    CAPTURE(told.substr(0, 300));
+    CHECK(told.starts_with("/bad?.json:"));
+    CHECK(told.size() < 200);
+    CHECK(!told.contains('\x1b'));
+}
+
+TEST_CASE("dap.LiveVariables: an element that moved is not taken for the one that was shown", "[dap]")
+{
+    auto editor = Editor {};
+    runTo(editor, Containers, "nested");
+    auto opened = Opened { editor };
+    auto const odd = opened.at({ "Locals", "groups", R"(["odd"])" });
+    CHECK(allIn(editor, odd).size() == 2);
+    // The vector is made to begin at its second element.
+    auto const layout =
+        editor.ask("evaluate", json::Object { { "expression", R"(groups["odd"].__layout_)" } });
+    INFO(json::write(layout));
+    auto const members = allIn(editor, layout["body"]["variablesReference"]);
+    auto const begin = std::ranges::find_if(
+        members, [](json::Value const& each) { return each["name"].asString() == "__begin_"; });
+    REQUIRE(begin != members.end());
+    auto const text = textAt(*begin, { "value" });
+    CAPTURE(text);
+    auto const address = std::stoull(text.substr(text.find("0x")), nullptr, 16);
+    auto const written =
+        editor.ask("setVariable",
+                   json::Object { { "variablesReference", layout["body"]["variablesReference"] },
+                                  { "name", "__begin_" },
+                                  { "value", std::format("{}", address + 4) } });
+    INFO(json::write(written));
+    REQUIRE(isSuccess(written));
+    auto const refused = editor.ask(
+        "setVariable", json::Object { { "variablesReference", odd }, { "name", "[0]" }, { "value", "99" } });
+    CHECK(textAt(refused, { "message" }) == "`[0]` is another element now; open the list again");
+    CHECK(opened.textOf({ "Locals", "groups", R"(["odd"])" }, "[0]") == "3");
 }
 
 TEST_CASE("dap.LiveVariables: without the built-in rules values are as the language has them", "[dap]")

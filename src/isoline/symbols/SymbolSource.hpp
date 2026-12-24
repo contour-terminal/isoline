@@ -407,6 +407,28 @@ enum class Certainty : uint8_t
 /// source has no better way.
 inline constexpr auto MostSearchedForName = uint64_t { 10'000 };
 
+/// Where a value is. Two values of one frame whose places are equal are the same variable, though they were
+/// read apart.
+struct ValuePlace
+{
+    /// What a value is kept in.
+    enum class Space : uint8_t
+    {
+        Memory,  ///< The guest's memory.
+        Local,   ///< A Wasm local of the frame.
+        Global,  ///< A Wasm global.
+        Operand, ///< An operand of the frame.
+    };
+
+    Space space = Space::Memory; ///< What it is kept in: for one in several parts, its first.
+    uint64_t at = 0;             ///< The address or the number there.
+    uint64_t bit = 0;            ///< Its first bit from there on.
+    uint64_t type = 0;           ///< Which type it has: a number that means nothing but itself.
+
+    /// Equal when all are.
+    [[nodiscard]] bool operator==(ValuePlace const&) const noexcept = default;
+};
+
 /// What stands behind a Value: a source's own kind of value, or a formatter's view of one.
 class IValue
 {
@@ -447,6 +469,8 @@ class IValue
     [[nodiscard]] virtual Lookup child(std::string_view name);
     /// Value::element(): nothing.
     [[nodiscard]] virtual std::optional<Value> elementAt(int64_t index);
+    /// Value::place(): nothing.
+    [[nodiscard]] virtual std::optional<ValuePlace> place() { return std::nullopt; }
     /// Value::address(): nothing.
     [[nodiscard]] virtual std::optional<uint64_t> address() { return std::nullopt; }
 };
@@ -560,6 +584,11 @@ class Value
     /// @return Its first byte, for a reference that of what it refers to; nothing for what is not in memory,
     ///         such as a variable in a local, and for a bit field.
     [[nodiscard]] std::optional<uint64_t> address() const { return _value->address(); }
+
+    /// Where write() would write. A client that wrote elsewhere since it read this can tell by it whether
+    /// what it finds under the same name and number is still the same variable.
+    /// @return The place; nothing for what is kept nowhere, or where the source does not tell it.
+    [[nodiscard]] std::optional<ValuePlace> place() const { return _value->place(); }
 
   private:
     std::shared_ptr<IValue> _value; ///< Never null.

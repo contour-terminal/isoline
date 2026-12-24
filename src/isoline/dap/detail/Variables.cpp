@@ -423,6 +423,10 @@ Variables::Expected<symbols::Value> Variables::childAgain(Container const& conta
     // The program did not run since, but a write may have changed what a container has.
     if (page.values.empty() || !sent.isNamed(page.values.front().name()))
         return std::unexpected { badValue(std::format("`{}` is no longer there", sent.own)) };
+    // Elements are called by their numbers, and what a pointer leads to is `*`, wherever that is.
+    if (page.values.front().place() != sent.place)
+        return std::unexpected { badValue(
+            std::format("`{}` is another element now; open the list again", sent.own)) };
     return page.values.front();
 }
 
@@ -450,7 +454,7 @@ Answer Variables::setVariable(Request const& request)
     // From here on nothing that was read counts, the container of the variable included.
     for (auto& event: changed())
         _notes.push_back(std::move(event));
-    return answered([&]() -> Expected<json::Object> {
+    auto shown = [&]() -> Expected<json::Object> {
         auto const container = containerOf(reference);
         if (!container.has_value())
             return std::unexpected { container.error() };
@@ -462,7 +466,14 @@ Answer Variables::setVariable(Request const& request)
             { .kind = Origin::Kind::Child, .parent = container->reference, .index = written->index },
             container->frame,
             *value);
-    }());
+    }();
+    // The program has the new value: that it cannot be shown is no failure of the request.
+    if (!shown.has_value())
+        shown =
+            json::Object { { "value",
+                             std::format("changed, and cannot be shown now: {}", describe(shown.error())) },
+                           { "variablesReference", 0 } };
+    return answered(std::move(shown));
 }
 
 std::vector<json::Object> Variables::changed()
@@ -626,7 +637,7 @@ Variables::Expected<json::Object> Variables::shown(Container const& container,
         if (auto const taken = _references.nameOf(container.reference, nobody, own); !taken.has_value())
             return std::unexpected { errorOf(taken.error(), 0) };
     }
-    auto name = _references.nameOf(container.reference, index, own);
+    auto name = _references.nameOf(container.reference, index, own, value.place());
     if (!name.has_value())
         return std::unexpected { errorOf(name.error(), 0) };
     auto each = described({ { "name", *std::move(name) } },

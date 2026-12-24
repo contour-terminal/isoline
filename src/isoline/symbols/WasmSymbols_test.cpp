@@ -455,7 +455,9 @@ TEST_CASE("WasmSymbols.showsWhatTheMachineHas")
             auto const written = value.write(text);
             return written.has_value() ? value.text() : std::string { describe(written.error()) };
         };
-        auto const notWritable = describe({ .code = SymbolErrorCode::NotWritable });
+        auto const notWritable = [](std::string_view why) {
+            return describe({ .code = SymbolErrorCode::NotWritable, .detail = std::string { why } });
+        };
         auto const outOfRange = describe({ .code = SymbolErrorCode::OutOfRange });
         CHECK(write(0, 0, "0xffffffff") == "-1");
         CHECK(write(0, 0, "4294967296") == outOfRange);
@@ -470,11 +472,12 @@ TEST_CASE("WasmSymbols.showsWhatTheMachineHas")
         for (auto const* const text: { "nan 0x3f800000", "nan 0x1ffc00001", "nan 0x7f800000", "nan x" })
             CHECK(write(0, 2, text) == outOfRange);
         CHECK(write(0, 4, "0x10000000000000002") == "0x00000000000000010000000000000002");
-        CHECK(write(0, 5, "null") == notWritable);
-        CHECK(write(1, 0, "1") == notWritable);
+        CHECK(write(0, 5, "null") == notWritable("a reference is made by the program alone"));
+        CHECK(write(1, 0, "1")
+              == notWritable("operands cannot be changed, but the locals that they came from"));
         CHECK(write(2, 0, "8") == "8");
-        CHECK(write(2, 1, "8") == notWritable);
-        CHECK(write(2, 2, "null") == notWritable);
+        CHECK(write(2, 1, "8") == notWritable("the global is a constant"));
+        CHECK(write(2, 2, "null") == notWritable("a reference is made by the program alone"));
         return debug::Resume {};
     };
     CHECK(debugged.call(debugged.instantiate(module), "main", 7) == 58U);

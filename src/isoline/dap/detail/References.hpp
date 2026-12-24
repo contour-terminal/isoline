@@ -57,7 +57,8 @@ struct SentChild
     uint64_t index = 0; ///< Its number in its container.
     /// The name its source gave it, as a person is shown it. Another child may have the same.
     std::string own {};
-    std::size_t whole = 0; ///< A hash of the name before it was cut.
+    std::size_t whole = 0;                       ///< A hash of the name before it was cut.
+    std::optional<symbols::ValuePlace> place {}; ///< Where it was when the client was shown it last.
 
     /// Whether a child that is there now can be it.
     /// @param name The name the source gives that one.
@@ -115,10 +116,13 @@ class References
     /// @param container The scope or value the child is in.
     /// @param index The child's number there.
     /// @param own Its own name.
+    /// @param place Where it is now, which childNamed() gives until it is shown again.
     /// @return The name; StopIsFull.
-    [[nodiscard]] std::expected<std::string, ReferenceError> nameOf(int64_t container,
-                                                                    uint64_t index,
-                                                                    std::string_view own);
+    [[nodiscard]] std::expected<std::string, ReferenceError> nameOf(
+        int64_t container,
+        uint64_t index,
+        std::string_view own,
+        std::optional<symbols::ValuePlace> const& place = std::nullopt);
 
     /// The child that a client was shown by a name.
     /// @param container The scope or value it is in.
@@ -143,10 +147,11 @@ class References
     /// A child as a client was shown it, beside the name it was shown by.
     struct Child
     {
-        uint64_t index = 0;          ///< SentChild::index.
-        std::size_t ownSize = 0;     ///< How much of the name shown is SentChild::own.
-        std::size_t whole = 0;       ///< SentChild::whole.
-        uint64_t lastRepetition = 1; ///< The last number given to another child of this name.
+        uint64_t index = 0;                          ///< SentChild::index.
+        std::size_t ownSize = 0;                     ///< How much of the name shown is SentChild::own.
+        std::size_t whole = 0;                       ///< SentChild::whole.
+        std::optional<symbols::ValuePlace> place {}; ///< SentChild::place.
+        uint64_t lastRepetition = 1;                 ///< The last number given to another child of this name.
     };
 
     /// The children by the names shown.
