@@ -39,33 +39,32 @@ namespace isoline::dap::detail
 
 namespace
 {
-    /// How a stop of the engine is shown, but one at a breakpoint.
-    struct StopRow
+    /// How a stop of the engine is shown. Without a default, as the next: the compiler names what is new.
+    constexpr StopKind kindOf(debug::StopReason reason) noexcept
     {
-        debug::StopReason reason; ///< The engine's reason.
-        StopKind kind;            ///< The protocol's.
-    };
+        switch (reason)
+        {
+            case debug::StopReason::Breakpoint: return StopKind::Breakpoint;
+            case debug::StopReason::Step: return StopKind::Step;
+            case debug::StopReason::Pause: return StopKind::Pause;
+            case debug::StopReason::Entry: return StopKind::Entry;
+            case debug::StopReason::Trap:
+            case debug::StopReason::Throw: break;
+        }
+        return StopKind::Exception;
+    }
 
-    constexpr auto StopRows = std::to_array<StopRow>({
-        { .reason = debug::StopReason::Step, .kind = StopKind::Step },
-        { .reason = debug::StopReason::Pause, .kind = StopKind::Pause },
-        { .reason = debug::StopReason::Entry, .kind = StopKind::Entry },
-        { .reason = debug::StopReason::Trap, .kind = StopKind::Exception },
-        { .reason = debug::StopReason::Throw, .kind = StopKind::Exception },
-    });
-
-    /// How a stop at a breakpoint is shown.
-    struct BreakpointStop
+    /// How a stop at a breakpoint is shown, by what the first that holds was set for.
+    constexpr StopKind kindOf(BreakpointKind kind) noexcept
     {
-        BreakpointKind breakpoint; ///< What the first breakpoint that holds was set for.
-        StopKind stop;             ///< The protocol's.
-    };
-
-    constexpr auto BreakpointStops = std::to_array<BreakpointStop>({
-        { .breakpoint = BreakpointKind::Line, .stop = StopKind::Breakpoint },
-        { .breakpoint = BreakpointKind::Function, .stop = StopKind::FunctionBreakpoint },
-        { .breakpoint = BreakpointKind::Instruction, .stop = StopKind::InstructionBreakpoint },
-    });
+        switch (kind)
+        {
+            case BreakpointKind::Line: break;
+            case BreakpointKind::Function: return StopKind::FunctionBreakpoint;
+            case BreakpointKind::Instruction: return StopKind::InstructionBreakpoint;
+        }
+        return StopKind::Breakpoint;
+    }
 
     /// How far a step goes.
     enum class StepUnit : uint8_t
@@ -163,7 +162,8 @@ EngineHandlers::EngineHandlers(IDebuggee& program,
     _client { client },
     _positions { client },
     _modules { openedModules(sourceMap) },
-    _breakpoints { debugger, _modules, limits },
+    _files { _modules },
+    _breakpoints { debugger, _modules, _files, limits },
     _memories { limits.memoryBytesOfAnswer },
     _driver { symbols::StepLimits { .turns = limits.stepTurns } }
 {
@@ -177,7 +177,19 @@ std::vector<ModuleView> EngineHandlers::openedModules(std::vector<symbols::PathP
     auto views = std::vector<ModuleView> {};
     for (auto const& [index, module]: core::views::enumerate(_program->modules()))
     {
-        views.push_back(opened(module, sourceMap));
+        // One whose code is there already is known by the first: its symbols are read once.
+        auto const again = std::ranges::find_if(
+            views, [&](ModuleView const& each) { return each.module.code() == module.module.code(); });
+        if (again != views.end())
+        {
+            auto view = ModuleView { .name = module.name,
+                                     .symbolStatus = again->symbolStatus,
+                                     .module = module.module,
+                                     .map = again->map };
+            views.push_back(std::move(view));
+        }
+        else
+            views.push_back(opened(module, sourceMap));
         _introduction.push_back(
             event("module",
                   json::Object { { "reason", "new" },
@@ -269,7 +281,7 @@ Decision EngineHandlers::decide(debug::StopReason reason)
         return { .verdict = debug::Resume { .kind = debug::ResumeKind::Continue } };
     if (auto plan = look(reason); plan.has_value())
         return { .verdict = *std::move(plan) };
-    auto stop = shownStop(std::ranges::find(StopRows, reason, &StopRow::reason)->kind);
+    auto stop = shownStop(kindOf(reason));
     if (auto exception = describeException(*_guest->pausedGuest(), *_program, _limits.nameBytes);
         exception.has_value())
         stop.text = std::move(exception->description);
@@ -293,7 +305,7 @@ Decision EngineHandlers::decideBreakpoint()
                  .events = std::move(events) };
     // A stop that is not a step's is shown whatever the driver has in progress.
     static_cast<void>(look(debug::StopReason::Breakpoint, hit.lines));
-    auto stop = shownStop(std::ranges::find(BreakpointStops, hit.kind, &BreakpointStop::breakpoint)->stop);
+    auto stop = shownStop(kindOf(hit.kind));
     stop.hitBreakpoints = std::move(hit.ids);
     return { .verdict = std::move(stop), .events = std::move(events) };
 }
@@ -317,19 +329,16 @@ Answer EngineHandlers::breakpointLocations(Request const& request)
     auto const last =
         std::min(_positions.lineFrom(request.arguments["endLine"].asInteger().value_or(asked)), MostLine);
     auto lines = std::set<uint32_t> {};
+    // What is wrong with the file is told of a breakpoint in it, not each time an editor asks where one may
+    // go.
     if (first <= last)
-        for (auto const& each: _sources)
-        {
-            auto const found = each.source.get().linesWithCode(
-                *path, static_cast<uint32_t>(first), static_cast<uint32_t>(last));
-            // A module that does not know the file has no line of it.
-            if (found.has_value())
-                for (auto const& position: *found)
-                    lines.insert(position.line);
-            else if (found.error().code != symbols::SymbolErrorCode::NoSuchFile
-                     && found.error().code != symbols::SymbolErrorCode::NoCode)
-                return refused(symbols::describe(found.error()));
-        }
+        for (auto const& file: _files.choose(*path).files)
+            for (auto const module: file.modules)
+                if (auto const found = _modules[module].symbols->linesWithCode(
+                        file.path, static_cast<uint32_t>(first), static_cast<uint32_t>(last));
+                    found.has_value())
+                    for (auto const& position: *found)
+                        lines.insert(position.line);
     auto locations = json::Array {};
     for (auto const line: lines)
         locations.emplace_back(json::Object { { "line", _positions.lineTo(line) } });
@@ -447,12 +456,12 @@ json::Array EngineHandlers::rowsOf(std::size_t module, std::vector<ListedInstruc
             function = each.location->function;
             row.set("symbol", nameOf(module, *function));
         }
-        auto const& symbols = _modules[module].symbols;
+        auto* const symbols = symbolsOf(module);
         auto const position = symbols != nullptr ? symbols->positionOf(*each.location) : std::nullopt;
         if (position.has_value() && (position->path != last.path || position->line != last.line))
         {
             last = *position;
-            row.set("location", ClientPositions::sourceOf(last.path));
+            row.set("location", sourceOf(last.path));
             row.set("line", _positions.lineTo(last.line));
         }
         rows.emplace_back(std::move(row));
@@ -517,7 +526,7 @@ Answer EngineHandlers::loadedSources(Request const& /*request*/)
             files.insert(std::move(file));
     auto shown = json::Array {};
     for (auto const& file: files | std::views::take(_limits.sourcesOfAnswer))
-        shown.emplace_back(ClientPositions::sourceOf(file));
+        shown.emplace_back(sourceOf(file));
     auto events = std::vector<json::Object> {};
     if (files.size() > shown.size())
         events.push_back(
@@ -568,7 +577,7 @@ json::Object EngineHandlers::frameOf(int64_t id,
     }
     if (frame.position.has_value())
     {
-        shown.set("source", ClientPositions::sourceOf(frame.position->path));
+        shown.set("source", sourceOf(frame.position->path));
         shown.set("line", _positions.lineTo(frame.position->line));
         shown.set("column", _positions.columnTo(frame.position->column));
     }

@@ -969,7 +969,8 @@ TEST_CASE("dap.SessionLogic: a pause in a wait shows a thread that waits, and on
 {
     auto handlers = ScriptedHandlers {};
     handlers.threadList = { { .id = 1, .name = "main", .state = ThreadState::Waits, .waitsFor = "sleep" },
-                            { .id = 2, .name = "b", .state = ThreadState::Waits } };
+                            { .id = 2, .name = "b", .state = ThreadState::Waits },
+                            { .id = 3, .name = "c", .state = ThreadState::Suspended } };
     auto world = running(handlers);
     world.wait(GuestAt::HostWait);
     CHECK(ask(world, "pause") == Summary { "response:pause" });
@@ -985,7 +986,7 @@ TEST_CASE("dap.SessionLogic: a pause in a wait shows a thread that waits, and on
     world.serveAll();
     CHECK(bodyOf(world)
           == R"json({"threads":[{"id":1,"name":"main (waits for the host: sleep)"},)json"
-             R"json({"id":2,"name":"b (waits for the host)"}]})json");
+             R"json({"id":2,"name":"b (waits for the host)"},{"id":3,"name":"c (suspended)"}]})json");
     static_cast<void>(world.request("stackTrace"));
     world.serveAll();
     CHECK(

@@ -4,10 +4,10 @@
 #include <core/Utils.hpp>
 
 #include <algorithm>
-#include <array>
 #include <charconv>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <ranges>
 #include <system_error>
@@ -23,27 +23,22 @@ namespace isoline::dap::detail
 namespace
 {
     /// What a person is told of a breakpoint that the debugger refused.
-    struct RefusalRow
-    {
-        debug::BreakpointErrorCode code; ///< Why it was.
-        std::string_view message;        ///< It in words.
-    };
-
-    constexpr auto Refusals = std::to_array<RefusalRow>({
-        { .code = debug::BreakpointErrorCode::NoSuchFunction, .message = "there is no such function" },
-        { .code = debug::BreakpointErrorCode::ImportedFunction,
-          .message = "the function is imported: its code is not in this module" },
-        { .code = debug::BreakpointErrorCode::NoSuchInstruction, .message = "there is no such instruction" },
-        { .code = debug::BreakpointErrorCode::NotAStop,
-          .message = "nothing there is ever run, nor behind it in the function" },
-        { .code = debug::BreakpointErrorCode::NoDebugCode,
-          .message = "the module was made without debug code, so nothing in it stops" },
-        { .code = debug::BreakpointErrorCode::NoSuchBreakpoint, .message = "there is no such breakpoint" },
-    });
-
     constexpr std::string_view messageOf(debug::BreakpointErrorCode code)
     {
-        return std::ranges::find(Refusals, code, &RefusalRow::code)->message;
+        // Without a default, so that the compiler names a reason that is new.
+        switch (code)
+        {
+            case debug::BreakpointErrorCode::NoSuchFunction: return "there is no such function";
+            case debug::BreakpointErrorCode::ImportedFunction:
+                return "the function is imported: its code is not in this module";
+            case debug::BreakpointErrorCode::NoSuchInstruction: return "there is no such instruction";
+            case debug::BreakpointErrorCode::NotAStop:
+                return "nothing there is ever run, nor behind it in the function";
+            case debug::BreakpointErrorCode::NoDebugCode:
+                return "the module was made without debug code, so nothing in it stops";
+            case debug::BreakpointErrorCode::NoSuchBreakpoint: return "there is no such breakpoint";
+        }
+        return "it cannot be set";
     }
 
     /// The function index of `func[7]`.
@@ -80,13 +75,6 @@ namespace
         return found;
     }
 
-    /// Whether an error of a symbol source says no more than that this module has nothing to do with it.
-    bool isElsewhere(symbols::SymbolError const& error)
-    {
-        return error.code == symbols::SymbolErrorCode::NoSuchFile
-               || error.code == symbols::SymbolErrorCode::NoSuchFunction;
-    }
-
     std::string joined(std::vector<std::string> const& notes)
     {
         auto text = std::string {};
@@ -98,9 +86,11 @@ namespace
 
 Breakpoints::Breakpoints(debug::Debugger& debugger,
                          std::span<ModuleView const> modules,
+                         ClientFiles& files,
                          Limits const& limits):
     _debugger { &debugger },
     _modules { modules },
+    _files { &files },
     _most { limits.breakpoints },
     _mostOfRequest { limits.breakpointsOfRequest }
 {
@@ -109,9 +99,18 @@ Breakpoints::Breakpoints(debug::Debugger& debugger,
 std::vector<BreakpointState> Breakpoints::replace(BreakpointGroup const& group,
                                                   std::span<AskedBreakpoint const> asked)
 {
+    // The group of a file is found under any of the paths that lead to it.
+    auto const file = group.kind == BreakpointKind::Line ? _files->choose(group.file) : FileChoice {};
+    auto known = group;
+    if (!file.files.empty())
+    {
+        known.file.clear();
+        for (auto const& each: file.files)
+            known.file += each.path + '\n';
+    }
     auto old = std::vector<int64_t> {};
     for (auto const& [id, row]: _rows)
-        if (row.group == group)
+        if (row.group == known)
             old.push_back(id);
 
     // First those that stay, each once, and those that go: they make room.
@@ -143,13 +142,13 @@ std::vector<BreakpointState> Breakpoints::replace(BreakpointGroup const& group,
         fresh.push_back(*id);
         lines.push_back(&each);
         _rows.emplace(*id,
-                      Row { .group = group,
+                      Row { .group = known,
                             .asked = each,
                             .hitCondition = HitCondition::read(each.hitCondition),
                             .state = { .id = id } });
     }
-    auto found = group.kind == BreakpointKind::Line ? placesOfLines(group.file, lines)
-                                                    : std::vector<Found>(fresh.size());
+    auto found =
+        group.kind == BreakpointKind::Line ? placesOfLines(file, lines) : std::vector<Found>(fresh.size());
     for (auto const index: std::views::iota(std::size_t { 0 }, fresh.size()))
     {
         auto& row = _rows.at(fresh[index]);
@@ -163,13 +162,23 @@ std::vector<BreakpointState> Breakpoints::replace(BreakpointGroup const& group,
     auto states = std::vector<BreakpointState> {};
     states.reserve(asked.size());
     for (auto const& id: ids)
-        states.push_back(
-            id.has_value()
-                ? _rows.at(*id).state
-                : BreakpointState { .message = std::format(
-                                        "too many breakpoints: at most {} are set at once, and {} in all",
-                                        _mostOfRequest,
-                                        _most) });
+    {
+        if (!id.has_value())
+        {
+            states.push_back(
+                { .message = std::format("too many breakpoints: at most {} are set at once, and {} in all",
+                                         _mostOfRequest,
+                                         _most) });
+            continue;
+        }
+        auto& state = states.emplace_back(_rows.at(*id).state);
+        if (group.kind != BreakpointKind::Line || state.set == BreakpointState::Set::No)
+            continue;
+        // The answer is of the file the client knows: an editor would take a breakpoint along to any other.
+        state.position.path = group.file;
+        if (!file.remark.empty())
+            state.message += (state.message.empty() ? "" : "; ") + file.remark;
+    }
     return states;
 }
 
@@ -214,79 +223,78 @@ Breakpoints::Judgement Breakpoints::judge(Row& row)
 }
 
 std::vector<Breakpoints::Found> Breakpoints::placesOfLines(
-    std::string_view file, std::span<AskedBreakpoint const* const> asked) const
+    FileChoice const& file, std::span<AskedBreakpoint const* const> asked) const
 {
     auto found = std::vector<Found>(asked.size());
-    auto errors = std::vector<std::vector<symbols::SymbolError>>(asked.size());
+    // Only a number of 32 bits is a line.
     constexpr auto MostLine = int64_t { std::numeric_limits<uint32_t>::max() };
-    // Only a number of 32 bits is a line. The others are answered below.
     auto lines = std::vector<uint32_t> {};
-    auto places = std::vector<std::size_t> {};
+    auto places = std::vector<std::size_t> {}; // Whose each line is.
     for (auto const index: std::views::iota(std::size_t { 0 }, asked.size()))
     {
         auto const line = asked[index]->line;
-        if (line < 1 || line > MostLine)
-        {
+        if (!file.problem.empty())
+            found[index].notes.push_back(file.problem);
+        else if (line < 1 || line > MostLine)
             found[index].notes.push_back(std::format("there is no line {}", line));
-            continue;
-        }
-        lines.push_back(static_cast<uint32_t>(line));
-        places.push_back(index);
-    }
-    if (lines.empty())
-        return found;
-
-    auto isAnySource = false;
-    for (auto const module: std::views::iota(std::size_t { 0 }, _modules.size()))
-    {
-        auto const& symbols = _modules[module].symbols;
-        if (symbols == nullptr)
-            continue;
-        isAnySource = true;
-        auto answers = symbols->placesOf(file, lines);
-        for (auto const answer: std::views::iota(std::size_t { 0 }, answers.size()))
+        else
         {
-            auto& one = found[places[answer]];
-            if (!answers[answer].has_value())
-            {
-                errors[places[answer]].push_back(answers[answer].error());
-                continue;
-            }
-            auto const& all = *answers[answer];
-            // Where a module has no code of the line but another has, the next line of the first is not
-            // meant.
-            if (!one.places.empty() && all.position.line > one.position.line)
-                continue;
-            if (one.places.empty() || all.position.line < one.position.line)
-            {
-                one.places.clear();
-                one.position = all.position;
-            }
-            if (!all.detail.empty())
-                one.notes.push_back(all.detail);
-            for (auto const& place: all.places)
-                one.places.push_back(
-                    { .module = module, .location = place.location, .position = place.position });
+            lines.push_back(static_cast<uint32_t>(line));
+            places.push_back(index);
+        }
+    }
+    for (auto const& each: file.files)
+    {
+        auto ofFile = std::vector<Found>(lines.size());
+        for (auto const module: each.modules)
+            addPlacesOfLines(each.path, module, lines, ofFile);
+        for (auto const index: std::views::iota(std::size_t { 0 }, lines.size()))
+        {
+            auto& one = found[places[index]];
+            if (one.places.empty())
+                one.position = ofFile[index].position;
+            std::ranges::move(ofFile[index].places, std::back_inserter(one.places));
+            std::ranges::move(ofFile[index].notes, std::back_inserter(one.notes));
         }
     }
     for (auto const index: places)
+        if (auto& one = found[index]; one.places.empty() && one.notes.empty())
+            one.notes.push_back(symbols::describe({ .code = symbols::SymbolErrorCode::NoCode }));
+    return found;
+}
+
+void Breakpoints::addPlacesOfLines(std::string const& file,
+                                   std::size_t module,
+                                   std::span<uint32_t const> lines,
+                                   std::span<Found> found) const
+{
+    auto const answers = _modules[module].symbols->placesOf(file, lines);
+    // A source may be anybody's: what it does not answer has no code.
+    for (auto const index: std::views::iota(std::size_t { 0 }, std::min(answers.size(), lines.size())))
     {
         auto& one = found[index];
-        // A module that has never heard of the file is of interest only if none has.
-        for (auto const& error: errors[index])
+        auto const& answer = answers[index];
+        if (!answer.has_value())
         {
-            // Nor is one without code there, if another has some.
-            auto const isMissed =
-                error.code == symbols::SymbolErrorCode::NoCode ? one.places.empty() : !isElsewhere(error);
-            if (isMissed)
-                one.notes.push_back(symbols::describe(error));
-        }
-        if (!one.places.empty() || !one.notes.empty())
+            // That there is no code is of interest only if no module has any.
+            if (answer.error().code != symbols::SymbolErrorCode::NoCode)
+                one.notes.push_back(symbols::describe(answer.error()));
             continue;
-        one.notes.push_back(isAnySource ? symbols::describe(errors[index].front())
-                                        : std::string { "no module of the program has debug information" });
+        }
+        // Where a module has no code of the line but another has, the next line of the first is not meant.
+        if (answer->places.empty() || (!one.places.empty() && answer->position.line > one.position.line))
+            continue;
+        if (one.places.empty() || answer->position.line < one.position.line)
+        {
+            one.places.clear();
+            one.position = answer->position;
+        }
+        if (!answer->detail.empty())
+            one.notes.push_back(answer->detail);
+        for (auto const& place: answer->places)
+            one.places.push_back(
+                { .module = module, .location = place.location, .position = place.position });
     }
-    return found;
 }
 
 Breakpoints::Found Breakpoints::placesOfFunction(std::string_view name) const
@@ -303,7 +311,7 @@ Breakpoints::Found Breakpoints::placesOfFunction(std::string_view name) const
         auto const all = symbols->placesOfFunction(name);
         if (!all.has_value())
         {
-            if (!isElsewhere(all.error()))
+            if (all.error().code != symbols::SymbolErrorCode::NoSuchFunction)
                 found.notes.push_back(symbols::describe(all.error()));
             // A function made without debug information has a name all the same.
             addNamedFunction(module, name, found);
@@ -325,7 +333,7 @@ Breakpoints::Found Breakpoints::placesOfFunction(std::string_view name) const
 void Breakpoints::addNamedFunction(std::size_t module, std::string_view name, Found& found) const
 {
     auto const& map = _modules[module].map;
-    if (!map.has_value())
+    if (!map.has_value() || firstWithCodeOf(_modules, module) != module)
         return;
     for (auto const function: functionsNamed(*map, name))
     {
@@ -344,7 +352,7 @@ Breakpoints::Found Breakpoints::placeOfInstruction(std::optional<CodeAddress> co
         return { .notes = { "it is not the address of an instruction" } };
     if (address->module < 1 || address->module > _modules.size())
         return { .notes = { "no module of the program has this address" } };
-    auto const module = std::size_t { address->module } - 1;
+    auto const module = firstWithCodeOf(_modules, std::size_t { address->module } - 1);
     auto const& view = _modules[module];
     if (!view.map.has_value())
         return { .notes = { std::string { messageOf(debug::BreakpointErrorCode::NoDebugCode) } } };
@@ -387,14 +395,16 @@ void Breakpoints::set(int64_t id, Row& row, Found found)
     row.state.message = joined(notes);
     if (row.places.empty())
         return;
+    // An instruction may be the first of an inlined call, whose frame is shown for its line.
+    if (row.group.kind == BreakpointKind::Instruction)
+        for (auto& place: row.places)
+            if (auto const& symbols = _modules[place.module].symbols; symbols != nullptr)
+                place.position = symbols->positionOf(place.location).value_or(symbols::SourcePosition {});
     auto const& first = row.places.front();
     row.state.set = BreakpointState::Set::Yes;
     row.state.address = { .module = static_cast<uint32_t>(first.module) + 1,
                           .offset = first.location.offset };
-    row.state.position = std::move(found.position);
-    if (row.group.kind == BreakpointKind::Instruction)
-        if (auto const& symbols = _modules[first.module].symbols; symbols != nullptr)
-            row.state.position = symbols->positionOf(first.location).value_or(symbols::SourcePosition {});
+    row.state.position = row.group.kind == BreakpointKind::Instruction ? first.position : found.position;
 }
 
 std::expected<Breakpoints::Place, debug::BreakpointError> Breakpoints::take(int64_t id, Place place)

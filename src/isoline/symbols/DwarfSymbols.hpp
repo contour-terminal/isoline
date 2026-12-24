@@ -91,6 +91,7 @@ class DwarfSymbols final: public ISymbolSource
     ~DwarfSymbols() override;
 
     [[nodiscard]] std::vector<std::string> files() override;
+    [[nodiscard]] std::expected<FileFit, SymbolError> fitOf(std::string_view path) override;
     [[nodiscard]] std::vector<std::expected<BreakpointPlaces, SymbolError>> placesOf(
         std::string_view path, std::span<uint32_t const> lines) override;
     [[nodiscard]] std::expected<BreakpointPlaces, SymbolError> placesOfFunction(

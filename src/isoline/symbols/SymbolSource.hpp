@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -122,6 +123,25 @@ struct SourcePosition
 
     /// Equal when all are.
     [[nodiscard]] bool operator==(SourcePosition const&) const = default;
+};
+
+/// How the files of a source fit a path that a client names. A path is often not the one of the debug
+/// information, as the program was compiled elsewhere: then the file that shares most of its end is meant.
+struct FileFit
+{
+    /// `sharedParts` of a file that has the path itself.
+    static constexpr auto SamePath = std::numeric_limits<std::size_t>::max();
+
+    /// How many parts of the path the best files share with it, counted from the file's name backwards; 0
+    /// where none shares even the name.
+    std::size_t sharedParts = 0;
+
+    /// Those files, in the client's form and sorted, 100 at most: more than one is what placesOf() calls
+    /// AmbiguousFile.
+    std::vector<std::string> files {};
+
+    /// Equal when both are.
+    [[nodiscard]] bool operator==(FileFit const&) const = default;
 };
 
 /// Where one breakpoint goes.
@@ -581,6 +601,14 @@ class ISymbolSource
     /// a word: an empty list may also mean that all of it is too large or damaged, which placesOf() tells.
     /// @return Their paths, sorted, each once.
     [[nodiscard]] virtual std::vector<std::string> files() = 0;
+
+    /// Which file a path means, and how well it fits: placesOf() and linesWithCode() take that file. One who
+    /// asks the sources of several modules takes those alone whose files fit best.
+    /// @param path The path, as the client has it.
+    /// @return The files that fit best; an error that placesOf() would answer with too, but neither
+    /// NoSuchFile nor
+    ///         AmbiguousFile. Unless overridden, it is found among files().
+    [[nodiscard]] virtual std::expected<FileFit, SymbolError> fitOf(std::string_view path);
 
     /// Where to stop for lines of a file. All lines of a file are best asked for together, as a client sets
     /// its breakpoints: the file is looked for in the debug information once for all.

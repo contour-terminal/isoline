@@ -19,6 +19,7 @@
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/testing/FakeGuest.hpp>
+#include <isoline/symbols/testing/LiveGuest.hpp>
 
 using namespace isoline::symbols;
 
@@ -291,4 +292,24 @@ TEST_CASE("SymbolSource.aKeyWhoseNameIsCutMayBeTheOneMeant")
     CHECK(map.child(R"(["a long key"])").detail == "it may be one whose name is cut");
     // What is no key is not cut.
     CHECK(map.child("other").certainty == Certainty::Certain);
+}
+
+TEST_CASE("SymbolSource.aSourceNeedNotSayItselfHowAPathFits")
+{
+    auto guest = testing::LiveGuest { "linked-o0-v5" };
+    auto& symbols = guest.symbols();
+    for (auto const path: { "/guest/linked.cpp",
+                            "/home/me/linked.hpp",
+                            "/x/guest/linked.cpp",
+                            "linked-other.cpp",
+                            "/other.cpp",
+                            "" })
+    {
+        CAPTURE(path);
+        auto const fit = symbols.fitOf(path);
+        REQUIRE(fit.has_value());
+        CHECK(symbols.ISymbolSource::fitOf(path) == fit);
+    }
+    CHECK(symbols.fitOf("/x/guest/linked.cpp")
+          == FileFit { .sharedParts = 2, .files = { "/guest/linked.cpp" } });
 }

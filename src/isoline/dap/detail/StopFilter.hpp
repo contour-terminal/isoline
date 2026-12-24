@@ -49,6 +49,10 @@ class StopFilter
         _filters[static_cast<std::size_t>(filter)].store(stops, std::memory_order_relaxed);
     }
 
+    /// The guest was shown stopped: an entry that comes later is no news. It would be that of another call,
+    /// where the first one's instruction stopped for a breakpoint.
+    void useUpEntry() noexcept { _entry.store(Stops::No, std::memory_order_relaxed); }
+
     /// Whether the guest goes on from a stop at once. An entry is a stop once.
     /// @param reason Why it stopped.
     /// @param thrown For StopReason::Throw, whether the exception is thrown anew.

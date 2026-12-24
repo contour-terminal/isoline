@@ -114,9 +114,10 @@ struct GuestEnd
 /// What a thread of the guest does.
 enum class ThreadState : uint8_t
 {
-    Runs,  ///< It is the one that runs guest code, or that stopped.
-    Ready, ///< It goes on when it is its turn.
-    Waits, ///< It waits for the host.
+    Runs,      ///< It is the one that runs guest code, or that stopped.
+    Ready,     ///< It goes on when it is its turn.
+    Waits,     ///< It waits for the host.
+    Suspended, ///< It waits for another thread of the guest to resume it.
 };
 
 /// One thread of the guest.

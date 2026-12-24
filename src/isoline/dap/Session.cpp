@@ -296,6 +296,7 @@ class Session::Parts final:
         _gate.launch({ .arguments = std::move(load.arguments), .entry = load.entry });
     }
     void perform(detail::SetFilter const& set) { _filter->set(set.filter, set.stops); }
+    void perform(detail::UseUpEntry const& /*entry*/) { _filter->useUpEntry(); }
     void perform(detail::StartGuest const& /*start*/) { _gate.start(); }
     void perform(detail::AskForPark const& /*ask*/) { _gate.askForPark(); }
     void perform(detail::ReleaseGuest& release) { _gate.release(std::move(release.how)); }

@@ -211,35 +211,50 @@ void SourceFiles::add(std::string_view path, Use use)
     _keptBytes += (file->second.capacity() - before) * sizeof(Use);
 }
 
-std::expected<SourceFiles::File, SymbolError> SourceFiles::find(std::string_view path) const
+SourceFiles::Fitting SourceFiles::fittingFiles(std::string_view path) const
 {
     auto const name = normalizedPath(path);
     auto exact = _files.find(name);
     if (exact == _files.end())
         exact = _files.find(clientPathOf(name));
     if (exact != _files.end())
-        return fileOf(*exact);
+        return { .sharedParts = FileFit::SamePath, .files = { &*exact } };
 
-    auto most = std::size_t { 1 };
-    auto fitting = std::vector<Files::value_type const*> {};
+    auto fitting = Fitting {};
     for (auto const& file: _files)
     {
         auto const common = commonParts(name, file.first);
-        if (common < most)
+        if (common == 0 || common < fitting.sharedParts)
             continue;
-        if (common > most)
-            fitting.clear();
-        most = common;
-        fitting.push_back(&file);
+        if (common > fitting.sharedParts)
+            fitting.files.clear();
+        fitting.sharedParts = common;
+        fitting.files.push_back(&file);
     }
-    if (fitting.empty())
+    return fitting;
+}
+
+std::expected<SourceFiles::File, SymbolError> SourceFiles::find(std::string_view path) const
+{
+    auto const fitting = fittingFiles(path);
+    if (fitting.files.empty())
         return std::unexpected { SymbolError { .code = SymbolErrorCode::NoSuchFile } };
-    if (fitting.size() == 1)
-        return fileOf(*fitting.front());
+    if (fitting.files.size() == 1)
+        return fileOf(*fitting.files.front());
     auto error = SymbolError { .code = SymbolErrorCode::AmbiguousFile };
-    for (auto const* const file: fitting | std::views::take(MostListed))
+    for (auto const* const file: fitting.files | std::views::take(MostListed))
         error.files.push_back(written(file->first));
     return std::unexpected { std::move(error) };
+}
+
+FileFit SourceFiles::fitOf(std::string_view path) const
+{
+    auto const fitting = fittingFiles(path);
+    auto fit = FileFit { .sharedParts = fitting.sharedParts };
+    for (auto const* const file: fitting.files | std::views::take(MostListed))
+        fit.files.push_back(written(file->first));
+    std::ranges::sort(fit.files);
+    return fit;
 }
 
 std::string SourceFiles::clientPathFor(std::string_view path) const

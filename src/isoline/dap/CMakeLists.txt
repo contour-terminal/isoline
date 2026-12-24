@@ -13,6 +13,8 @@ target_sources(isoline_dap
         detail/BreakpointRequests.hpp
         detail/Breakpoints.cpp
         detail/Breakpoints.hpp
+        detail/ClientFiles.cpp
+        detail/ClientFiles.hpp
         detail/ClientPositions.hpp
         detail/Disassembly.cpp
         detail/Disassembly.hpp
