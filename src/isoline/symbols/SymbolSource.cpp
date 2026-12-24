@@ -24,6 +24,9 @@ namespace
                                    std::string_view name)
     {
         constexpr auto AtOnce = uint32_t { 100 };
+        // The text of a key may be cut, and so be another one than its name says.
+        constexpr auto CutMark = std::string_view { "...]" };
+        auto isCut = false;
         auto first = uint64_t { 0 };
         while (first < MostSearchedForName)
         {
@@ -31,6 +34,11 @@ namespace
             auto const row = std::ranges::find(found.values, name, &Value::name);
             if (row != found.values.end())
                 return { .value = *row };
+            isCut = isCut || std::ranges::any_of(found.values, [&](Value const& value) {
+                        return name.starts_with('[') && value.name().ends_with(CutMark);
+                    });
+            if (found.end == WalkEnd::Complete && isCut)
+                return { .certainty = Certainty::Uncertain, .detail = "it may be one whose name is cut" };
             if (found.end == WalkEnd::Complete)
                 return {};
             // A page without a value gives no more the next time either.
