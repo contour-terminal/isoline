@@ -103,12 +103,97 @@ class MadeValue final: public IValue
     return values;
 }
 
+/// What a changing list has: numbers in a list, and how often they were changed.
+struct Numbers
+{
+    std::vector<std::string> names { "a", "b", "b" };
+    std::vector<std::string> values { "1", "2", "3" };
+    int writes = 0;
+};
+
+/// A value over Numbers: the list, one of its numbers, or the list without its formatter. It fails the test
+/// if it is asked anything after a write that came later than it.
+class Fleeting final: public IValue
+{
+  public:
+    enum class What : uint8_t
+    {
+        List,
+        Raw,
+        Number,
+    };
+
+    Fleeting(Numbers& numbers, What what, std::size_t place = 0):
+        _numbers { &numbers }, _what { what }, _place { place }, _writes { numbers.writes }
+    {
+    }
+
+    [[nodiscard]] std::string name() const override
+    {
+        return _what == What::Number ? now().names.at(_place) : "list";
+    }
+    [[nodiscard]] std::string typeName() const override { return "int"; }
+    [[nodiscard]] std::string text() override
+    {
+        return _what == What::Number ? now().values.at(_place) : std::format("size {}", now().values.size());
+    }
+    [[nodiscard]] ChildCount childCount() override
+    {
+        return _what == What::Number ? 0 : uint64_t { now().values.size() };
+    }
+    [[nodiscard]] Children children(uint64_t first, uint32_t count) override
+    {
+        auto page = Children {};
+        for (auto const place: std::views::iota(std::size_t { 0 }, now().values.size()))
+            if (place >= first && place - first < count)
+                page.values.emplace_back(std::make_shared<Fleeting>(*_numbers, What::Number, place));
+        return page;
+    }
+    [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) override
+    {
+        if (_what != What::Number)
+            return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable,
+                                                   .detail = "it is made of parts" } };
+        auto& numbers = now();
+        ++numbers.writes;
+        // This one takes the last number away, whichever is written.
+        if (text == "shrink")
+        {
+            numbers.names.pop_back();
+            numbers.values.pop_back();
+        }
+        else
+            numbers.values.at(_place) = text;
+        return {};
+    }
+    [[nodiscard]] std::optional<Value> raw() override
+    {
+        return _what == What::List
+                   ? std::optional { Value { std::make_shared<Fleeting>(*_numbers, What::Raw) } }
+                   : std::nullopt;
+    }
+
+  private:
+    [[nodiscard]] Numbers& now() const
+    {
+        INFO("a value is used after a write");
+        REQUIRE(_writes == _numbers->writes);
+        return *_numbers;
+    }
+
+    Numbers* _numbers;
+    What _what;
+    std::size_t _place;
+    int _writes; ///< Those there were when it was read.
+};
+
 /// A source with arguments, locals and statics, the same in every frame.
 class MadeSource final: public ISymbolSource
 {
   public:
     std::vector<Value> locals {};
     std::vector<Value> statics {};
+    std::optional<Numbers> numbers {}; ///< Where set, the one local is a list over them.
 
     [[nodiscard]] std::vector<Scope> scopes(LogicalFrame const& /*frame*/) override
     {
@@ -123,6 +208,12 @@ class MadeSource final: public ISymbolSource
                                      uint64_t first,
                                      uint32_t count) override
     {
+        if (scope.kind == ScopeKind::Locals && numbers.has_value())
+            return pageOf({ Value { std::make_shared<Fleeting>(*numbers, Fleeting::What::List) } },
+                          WalkEnd::Complete,
+                          1000,
+                          first,
+                          count);
         if (scope.kind == ScopeKind::Locals)
             return pageOf(locals, WalkEnd::Complete, 1000, first, count);
         if (scope.kind == ScopeKind::Statics)
@@ -200,6 +291,15 @@ class Stop final: public server::IStoppedFrames
     {
         arguments.set("variablesReference", reference);
         return variables.variables(Request { .command = "variables", .arguments = std::move(arguments) });
+    }
+
+    /// The answer to `setVariable`.
+    [[nodiscard]] Answer set(int64_t reference, std::string_view name, std::string_view value)
+    {
+        return variables.setVariable(Request {
+            .command = "setVariable",
+            .arguments =
+                json::Object { { "variablesReference", reference }, { "name", name }, { "value", value } } });
     }
 
     /// The variables of a good answer.
@@ -442,4 +542,79 @@ TEST_CASE("dap.Variables: past the last reference of a session values show witho
     REQUIRE(answer.events.size() == 1);
     CHECK(json::write(answer.events.front()).contains("no more can be"));
     CHECK(stop.ask(stop.scope(Locals)).events.empty());
+}
+
+TEST_CASE("dap.Variables: a change is of the variable that was shown by the name, and nothing old is used",
+          "[dap]")
+{
+    auto stop = Stop { {}, clientWith({ ClientFeature::VariableType, ClientFeature::InvalidatedEvent }) };
+    stop.source.numbers.emplace();
+    auto const list = referenceOf(stop.list(stop.scope(Locals)).front());
+    CHECK(summary(stop.list(list)) == Texts { "a=1", "b=2", "b (2)=3", "[raw]=size 3>" });
+    auto const raw = referenceOf(stop.list(list).back());
+
+    auto const answer = stop.set(list, "b (2)", " 7 ");
+    REQUIRE(answer.body.has_value());
+    CHECK(json::write(*answer.body) == R"({"value":"7","type":"int","variablesReference":0})");
+    REQUIRE(answer.events.size() == 1);
+    CHECK(json::write(answer.events.front())
+          == R"({"type":"event","event":"invalidated","body":{"areas":["variables"]}})");
+    CHECK(stop.source.numbers->values == Texts { "1", "2", "7" });
+
+    // What was opened stays open, and is read again: a value of before would fail the test.
+    CHECK(summary(stop.list(list)) == Texts { "a=1", "b=2", "b (2)=7", "[raw]=size 3>" });
+    CHECK(stop.set(list, "b", "8").body.has_value());
+    CHECK(summary(stop.list(raw)) == Texts { "a=1", "b=8", "b (2)=7" });
+    CHECK(stop.set(raw, "a", "9").body.has_value());
+    CHECK(stop.source.numbers->values == Texts { "9", "8", "7" });
+}
+
+TEST_CASE("dap.Variables: what cannot be changed says why, and nothing is told to be out of date", "[dap]")
+{
+    auto stop = Stop { {}, clientWith({ ClientFeature::InvalidatedEvent }) };
+    stop.source.numbers.emplace();
+    auto const locals = stop.scope(Locals);
+    auto const list = referenceOf(stop.list(locals).front());
+    struct Row
+    {
+        int64_t reference;
+        std::string_view name;
+        std::string_view why;
+    };
+    // Nothing of the list was shown yet.
+    CHECK(server::describe(stop.set(list, "a", "1").body.error()) == "no variable `a` was shown there");
+    CHECK(stop.list(list).size() == 4);
+    for (auto const& row: std::vector<Row> {
+             { locals, "list", "the value cannot be changed: it is made of parts" },
+             { list, "c", "no variable `c` was shown there" },
+             { list, "[raw]", "`[raw]` is no variable of the program, and cannot be changed" },
+             { 99, "a", "there is no reference 99" },
+         })
+    {
+        CAPTURE(row.name);
+        auto const answer = stop.set(row.reference, row.name, "1");
+        REQUIRE_FALSE(answer.body.has_value());
+        CHECK(server::describe(answer.body.error()) == row.why);
+        CHECK(answer.events.empty());
+    }
+    CHECK(stop.source.numbers->writes == 0);
+    stop.variables.resumed();
+    CHECK(stop.set(list, "a", "1").body.error().code == RequestErrorCode::StaleReference);
+}
+
+TEST_CASE("dap.Variables: a variable that a change took away is not mistaken for another", "[dap]")
+{
+    auto stop = Stop {};
+    stop.source.numbers.emplace();
+    auto const list = referenceOf(stop.list(stop.scope(Locals)).front());
+    CHECK(stop.list(list).size() == 4);
+    // The client takes no such event, so there is none.
+    auto const answer = stop.set(list, "a", "shrink");
+    CHECK(answer.body.has_value());
+    CHECK(answer.events.empty());
+    CHECK(server::describe(stop.set(list, "b (2)", "5").body.error()) == "`b` is no longer there");
+    // Another one stands at the place of a variable the client was shown.
+    stop.source.numbers->names = { "x", "b" };
+    CHECK(server::describe(stop.set(list, "a", "5").body.error()) == "`a` is no longer there");
+    CHECK(stop.source.numbers->values == Texts { "1", "2" });
 }

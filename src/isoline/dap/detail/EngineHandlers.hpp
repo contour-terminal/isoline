@@ -96,6 +96,7 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     [[nodiscard]] Answer stackTrace(Request const& request);
     [[nodiscard]] Answer scopes(Request const& request);
     [[nodiscard]] Answer variables(Request const& request) { return _variables.variables(request); }
+    [[nodiscard]] Answer setVariable(Request const& request) { return _variables.setVariable(request); }
     [[nodiscard]] Answer next(Request const& request) { return step(request, debug::ResumeKind::StepOver); }
     [[nodiscard]] Answer stepIn(Request const& request) { return step(request, debug::ResumeKind::StepIn); }
     [[nodiscard]] Answer stepOut(Request const& request) { return step(request, debug::ResumeKind::StepOut); }

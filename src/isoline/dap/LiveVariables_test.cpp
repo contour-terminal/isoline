@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Scopes and variables of the debug guests, as a client of a whole session on the real engine gets them.
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -273,6 +275,58 @@ struct Expected
     return { { "variablesReference", reference } };
 }
 
+/// Opens what a path of names leads to at the innermost frame, as a person clicks it open.
+class Opened
+{
+  public:
+    explicit Opened(Editor& editor): _editor { &editor } {}
+
+    /// The reference of what @p path leads to, from the names of the scopes on.
+    [[nodiscard]] json::Value at(std::vector<std::string_view> const& path)
+    {
+        auto const frames = listOf(_editor->ask("stackTrace", threadOne()), "stackFrames");
+        auto list = listOf(_editor->ask("scopes", frameArguments(frames.front())), "scopes");
+        auto reference = json::Value {};
+        for (auto const& [index, name]: core::views::enumerate(path))
+        {
+            if (index > 0)
+                list = listOf(_editor->ask("variables", json::Object { { "variablesReference", reference } }),
+                              "variables");
+            CAPTURE(name);
+            auto const found = std::ranges::find_if(
+                list, [&](json::Value const& each) { return each["name"].asString() == name; });
+            REQUIRE(found != list.end());
+            reference = (*found)["variablesReference"];
+        }
+        return reference;
+    }
+
+    /// Changes the variable @p name of what @p path leads to.
+    [[nodiscard]] json::Value set(std::vector<std::string_view> const& path,
+                                  std::string_view name,
+                                  std::string_view value)
+    {
+        auto const reference = at(path);
+        // It is changed by the name the client was shown.
+        static_cast<void>(allIn(*_editor, reference));
+        return _editor->ask(
+            "setVariable",
+            json::Object { { "variablesReference", reference }, { "name", name }, { "value", value } });
+    }
+
+    /// The text of the variable @p name of what @p path leads to.
+    [[nodiscard]] std::string textOf(std::vector<std::string_view> const& path, std::string_view name)
+    {
+        for (auto const& each: allIn(*_editor, at(path)))
+            if (each["name"].asString() == name)
+                return textAt(each, { "value" });
+        return "?";
+    }
+
+  private:
+    Editor* _editor;
+};
+
 } // namespace
 
 TEST_CASE("dap.LiveVariables: at every stop a client is shown what the sources state", "[dap]")
@@ -351,4 +405,78 @@ TEST_CASE("dap.LiveVariables: what was opened at a stop is stale once the progra
     CHECK(textAt(editor.ask("scopes", json::Object { { "frameId", 9999 } }), { "message" })
           == "there is no frame 9999");
     CHECK(textAt(editor.ask("variables", opened(9999)), { "message" }) == "there is no reference 9999");
+}
+
+TEST_CASE("dap.LiveVariables: the program goes on with what a person changed", "[dap]")
+{
+    auto editor = Editor { { .client = { { "supportsInvalidatedEvent", true } } } };
+    runTo(editor, { .name = "scalars-o0-v4", .source = "scalars.c" }, "changeable");
+    auto opened = Opened { editor };
+    auto const answer = opened.set({ "Arguments", "node", "*" }, "value", "104");
+    INFO(json::write(answer));
+    CHECK(textAt(answer, { "body", "value" }) == "104");
+    auto const invalidated = editor.event("invalidated");
+    CHECK(json::write(invalidated) == R"({"areas":["variables"]})");
+    CHECK(opened.textOf({ "Arguments", "node", "*" }, "value") == "104");
+    CHECK(textAt(opened.set({ "Locals" }, "local", "seven"), { "message" })
+          == "this is no value of the variable's type");
+    CHECK(opened.textOf({ "Locals" }, "local") == "3");
+
+    CHECK(isSuccess(editor.ask("continue", threadOne())));
+    // It returns 77 with a 4 there.
+    auto const exited = editor.event("exited");
+    CHECK(exited["exitCode"].asInteger() == 177);
+}
+
+TEST_CASE("dap.LiveVariables: elements of containers are changed where they are, one by one", "[dap]")
+{
+    auto editor = Editor {};
+    runTo(editor, Containers, "nested");
+    auto opened = Opened { editor };
+    CHECK(isSuccess(opened.set({ "Locals", "groups", R"(["odd"])" }, "[1]", "33")));
+    CHECK(opened.textOf({ "Locals", "groups", R"(["odd"])" }, "[1]") == "33");
+    CHECK(opened.textOf({ "Locals", "groups", R"(["odd"])" }, "[0]") == "1");
+    CHECK(isSuccess(opened.set({ "Locals", "found" }, "first", "-2")));
+    CHECK(opened.textOf({ "Locals" }, "found") == R"((-2, "one"))");
+}
+
+TEST_CASE("dap.LiveVariables: a person is told why a variable cannot be changed", "[dap]")
+{
+    struct Row
+    {
+        Guest guest;
+        std::string_view stop;
+        std::string_view scope;
+        std::string_view name;
+        std::string_view why;
+    };
+    constexpr auto Inlined = Guest { .name = "inlined-o2-v5", .source = "inlined.cpp" };
+    for (auto const& row: std::vector<Row> {
+             { Containers,
+               "nested",
+               "Locals",
+               "groups",
+               "it is made of parts, which are changed one by one" },
+             { Containers,
+               "locals",
+               "Locals",
+               "localVector",
+               "it is made of parts, which are changed one by one" },
+             { Inlined,
+               "constant",
+               "Locals",
+               "fixed",
+               "the program does not keep it: it is computed, or a constant" },
+             { Inlined, "outer", "Locals", "first", "not available" },
+         })
+    {
+        CAPTURE(row.guest.name, row.name);
+        auto editor = Editor {};
+        runTo(editor, row.guest, row.stop);
+        auto opened = Opened { editor };
+        auto const before = opened.textOf({ row.scope }, row.name);
+        CHECK(textAt(opened.set({ row.scope }, row.name, "1"), { "message" })
+              == std::format("the value cannot be changed: {}", row.why));
+        CHECK(opened.textOf({ row.scope }, row.name) == before);
+    }
 }

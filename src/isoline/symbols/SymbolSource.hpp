@@ -375,7 +375,8 @@ class Value
     /// was: compilers count some of the instructions that load a line's variables for the line before, so at
     /// a breakpoint the line itself may still go on with the old value.
     /// @param text The new value, as text() writes one: a number, `true`, `'x'`, an enumerator, `null`.
-    /// @return Nothing; NotWritable or OutOfRange, and nothing was changed.
+    /// @return Nothing; NotWritable, with the reason in SymbolError::detail, or OutOfRange, and nothing was
+    ///         changed.
     [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) const
     {
         return _value->write(text);

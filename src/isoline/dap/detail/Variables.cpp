@@ -84,6 +84,16 @@ namespace
         return badValue("too many variables were opened in this session");
     }
 
+    /// A text without the blanks around it.
+    [[nodiscard]] std::string_view trimmed(std::string_view text)
+    {
+        constexpr auto Blanks = std::string_view { " \t\r\n" };
+        auto const begin = text.find_first_not_of(Blanks);
+        return begin == std::string_view::npos
+                   ? std::string_view {}
+                   : text.substr(begin, text.find_last_not_of(Blanks) + 1 - begin);
+    }
+
     /// Something the server adds to the children of a value.
     [[nodiscard]] json::Object added(json::Object shown)
     {
@@ -199,7 +209,7 @@ Answer Variables::variables(Request const& request)
         if (value != nullptr && page->filter != Page::Filter::Indexed && isFromStart)
             if (auto const raw = value->raw(); !raw.isSameAs(*value))
             {
-                auto each = described(std::string { RawName },
+                auto each = described({ { "name", RawName } },
                                       { .kind = Origin::Kind::Raw, .parent = container->reference },
                                       raw);
                 if (!each.has_value())
@@ -208,6 +218,74 @@ Answer Variables::variables(Request const& request)
             }
         return json::Object { { "variables", std::move(shown) } };
     }());
+}
+
+Variables::Expected<SentChild> Variables::childNamed(Container const& container, std::string_view shown) const
+{
+    if (std::ranges::contains(AddedNames, shown))
+        return std::unexpected { badValue(
+            std::format("`{}` is no variable of the program, and cannot be changed", shown)) };
+    auto child = _references.childNamed(container.reference, shown);
+    if (!child.has_value())
+        return std::unexpected { badValue(std::format("no variable `{}` was shown there", shown)) };
+    return *std::move(child);
+}
+
+Variables::Expected<symbols::Value> Variables::childAgain(Container const& container,
+                                                          SentChild const& sent) const
+{
+    auto const page = childrenOf(container, sent.index, 1);
+    // The program did not run since, but a write may have changed what a container has.
+    if (page.values.empty() || page.values.front().name() != sent.own)
+        return std::unexpected { badValue(std::format("`{}` is no longer there", sent.own)) };
+    return page.values.front();
+}
+
+Answer Variables::setVariable(Request const& request)
+{
+    auto const reference = *request.arguments["variablesReference"].asInteger();
+    auto const written = [&]() -> Expected<SentChild> {
+        auto const container = containerOf(reference);
+        if (!container.has_value())
+            return std::unexpected { container.error() };
+        auto sent = childNamed(*container, *request.arguments["name"].asString());
+        if (!sent.has_value())
+            return sent;
+        auto const value = childAgain(*container, *sent);
+        if (!value.has_value())
+            return std::unexpected { value.error() };
+        if (auto const done = value->write(trimmed(*request.arguments["value"].asString()));
+            !done.has_value())
+            return std::unexpected { badValue(symbols::describe(done.error())) };
+        return sent;
+    }();
+    if (!written.has_value())
+        return answered(std::unexpected { written.error() });
+
+    // From here on nothing that was read counts, the container of the variable included.
+    for (auto& event: changed())
+        _notes.push_back(std::move(event));
+    return answered([&]() -> Expected<json::Object> {
+        auto const container = containerOf(reference);
+        if (!container.has_value())
+            return std::unexpected { container.error() };
+        auto const value = childAgain(*container, *written);
+        if (!value.has_value())
+            return std::unexpected { value.error() };
+        return described(
+            {},
+            { .kind = Origin::Kind::Child, .parent = container->reference, .index = written->index },
+            *value);
+    }());
+}
+
+std::vector<json::Object> Variables::changed()
+{
+    _references.dropValues();
+    auto events = std::vector<json::Object> {};
+    if (_client[static_cast<std::size_t>(ClientFeature::InvalidatedEvent)] == Support::Yes)
+        events.push_back(event("invalidated", json::Object { { "areas", json::Array { "variables" } } }));
+    return events;
 }
 
 symbols::Children Variables::childrenOf(Container const& container, uint64_t first, uint32_t count)
@@ -324,7 +402,7 @@ Variables::Expected<json::Object> Variables::shown(Container const& container,
     auto name = _references.nameOf(container.reference, index, own);
     if (!name.has_value())
         return std::unexpected { errorOf(name.error(), 0) };
-    auto each = described(*std::move(name),
+    auto each = described({ { "name", *std::move(name) } },
                           { .kind = Origin::Kind::Child, .parent = container.reference, .index = index },
                           value);
     auto const* const scope = std::get_if<ScopeView>(&container.view);
@@ -335,7 +413,7 @@ Variables::Expected<json::Object> Variables::shown(Container const& container,
     return each;
 }
 
-Variables::Expected<json::Object> Variables::described(std::string name,
+Variables::Expected<json::Object> Variables::described(json::Object shown,
                                                        Origin const& origin,
                                                        symbols::Value const& value)
 {
@@ -347,9 +425,7 @@ Variables::Expected<json::Object> Variables::described(std::string name,
     if (!reference.has_value())
         return std::unexpected { reference.error() };
     auto text = value.text();
-    auto shown =
-        json::Object { { "name", std::move(name) },
-                       { "value", text.empty() ? std::string { "not available" } : std::move(text) } };
+    shown.set("value", text.empty() ? std::string { "not available" } : std::move(text));
     if (_client[static_cast<std::size_t>(ClientFeature::VariableType)] == Support::Yes)
         shown.set("type", value.typeName());
     shown.set("variablesReference", *reference);

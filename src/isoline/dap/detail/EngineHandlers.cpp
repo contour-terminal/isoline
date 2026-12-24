@@ -211,6 +211,7 @@ std::span<EngineHandlers::Row const> EngineHandlers::rows() noexcept
         { .command = Command::StackTrace, .answer = &EngineHandlers::stackTrace },
         { .command = Command::Scopes, .answer = &EngineHandlers::scopes },
         { .command = Command::Variables, .answer = &EngineHandlers::variables },
+        { .command = Command::SetVariable, .answer = &EngineHandlers::setVariable },
         { .command = Command::Next, .answer = &EngineHandlers::next },
         { .command = Command::StepIn, .answer = &EngineHandlers::stepIn },
         { .command = Command::StepOut, .answer = &EngineHandlers::stepOut },

@@ -6,6 +6,7 @@
 #include <expected>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -60,6 +61,14 @@ class Variables
 
     /// Answers `variables`.
     [[nodiscard]] Answer variables(Request const& request);
+
+    /// Answers `setVariable`: changes a variable the client was shown.
+    [[nodiscard]] Answer setVariable(Request const& request);
+
+    /// The guest was written to, or is about to be: no value that was read may be used any more. What the
+    /// client has opened is read again when it asks for it.
+    /// @return What to tell the client: that its variables are out of date, if it takes that.
+    [[nodiscard]] std::vector<json::Object> changed();
 
     /// The stop is over: what was kept is stale.
     void resumed() noexcept { _references.clear(); }
@@ -119,6 +128,18 @@ class Variables
     /// The scope a reference leads to.
     [[nodiscard]] Expected<ScopeView> scopeOf(Origin const& origin);
 
+    /// The child that a client names.
+    /// @param container What it is in.
+    /// @param shown The name it was shown by.
+    [[nodiscard]] Expected<SentChild> childNamed(Container const& container, std::string_view shown) const;
+
+    /// The child as it is now.
+    /// @param container What it is in.
+    /// @param sent What the client was shown.
+    /// @return It; an error where another one has its place.
+    [[nodiscard]] Expected<symbols::Value> childAgain(Container const& container,
+                                                      SentChild const& sent) const;
+
     /// Some children, as many pages of the source as they take.
     [[nodiscard]] static symbols::Children childrenOf(Container const& container,
                                                       uint64_t first,
@@ -133,8 +154,9 @@ class Variables
                                                symbols::Value const& value);
 
     /// Adds what a value is to a client: its text, its type, and the reference of what is in it.
+    /// @param shown What is said of it already, such as its name.
     /// @param origin The way to it.
-    [[nodiscard]] Expected<json::Object> described(std::string name,
+    [[nodiscard]] Expected<json::Object> described(json::Object shown,
                                                    Origin const& origin,
                                                    symbols::Value const& value);
 
