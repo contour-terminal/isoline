@@ -1276,8 +1276,8 @@ TEST_CASE("InstructionText.aPrinterCanBeMoved")
     auto const first = decodedText("(module (func i32.const 1 drop))");
     auto const second = decodedText("(module (func block $l end))");
     auto printers = std::vector<InstructionPrinter> {};
-    printers.push_back(InstructionPrinter { first, WriterOptions {} });
-    printers.push_back(InstructionPrinter { second, WriterOptions {} });
+    printers.emplace_back(first, WriterOptions {});
+    printers.emplace_back(second, WriterOptions {});
     CHECK(printers.front().textOf(0, 0) == "i32.const 1");
     printers.front() = std::move(printers.back());
     printers.pop_back();
