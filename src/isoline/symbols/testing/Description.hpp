@@ -98,6 +98,29 @@ class Description
         unit(root);
     }
 
+    /// An entry of a location list: from where up to where, and the expression.
+    struct ListRow
+    {
+        uint32_t begin = 0;
+        uint32_t end = 0;
+        dwarf::testing::Bytes expression {};
+    };
+
+    /// Adds a location list, in the form of version 4.
+    /// @return The attribute that names it.
+    [[nodiscard]] Given listed(std::vector<ListRow> const& rows)
+    {
+        auto& section = _builder.section(dwarf::SectionId::Loc);
+        auto const offset = section.size();
+        for (auto const& row: rows)
+            section.u32(row.begin)
+                .u32(row.end)
+                .u16(static_cast<uint16_t>(row.expression.size()))
+                .append(row.expression);
+        section.u32(0).u32(0);
+        return { dwarf::At::Location, dwarf::Form::SecOffset, dwarf::testing::Bytes {}.u32(offset) };
+    }
+
     /// Ends the unit and begins another one.
     /// @param root The attributes of its root.
     void unit(std::initializer_list<Given> root = {})

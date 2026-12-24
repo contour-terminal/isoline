@@ -79,6 +79,7 @@ class FunctionView
     /// ISymbolSource::finishStep().
     [[nodiscard]] std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
                                                      debug::ResumeKind kind,
+                                                     SteppedFrame begunIn,
                                                      Room const& room);
 
     /// What all units have of a name; readNames() goes before.

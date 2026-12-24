@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdint>
 #include <format>
 #include <optional>
 #include <span>
@@ -9,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/debug/CodeLocation.hpp>
+#include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/symbols/StepDriver.hpp>
@@ -23,6 +26,7 @@
 
 using namespace isoline::symbols;
 using testing::lineWith;
+using testing::Places;
 using testing::Start;
 using testing::walks;
 namespace debug = isoline::debug;
@@ -104,8 +108,23 @@ class Walker
     guest.onStopped = [&walker](debug::PausedGuest& paused) {
         return walker.onStop(paused);
     };
-    // The first place alone: what stops the guest after it are the steps.
-    REQUIRE(guest.debugger().setBreakpoint(guest.module(), places->places.front().location).has_value());
+    auto const& first = places->places.front();
+    REQUIRE(guest.debugger().setBreakpoint(guest.module(), first.location).has_value());
+    if (start.places == Places::EveryPiece)
+    {
+        auto const map = testing::guestMap(name);
+        auto isBefore = true;
+        for (auto const offset: map.codeOf(first.location.function).value().get().instructionOffsets)
+        {
+            auto const where = debug::CodeLocation { .function = first.location.function, .offset = offset };
+            auto const position = guest.symbols().positionOf(where);
+            auto const isOfLine = position.has_value() && position->path == first.position.path
+                                  && position->line == first.position.line;
+            if (isOfLine && !isBefore && offset > first.location.offset)
+                REQUIRE(guest.debugger().setBreakpoint(guest.module(), where).has_value());
+            isBefore = isOfLine;
+        }
+    }
     CHECK(guest.run() > 0);
     CHECK_FALSE(walker.hasGivenUp());
     return std::move(walker.seen);

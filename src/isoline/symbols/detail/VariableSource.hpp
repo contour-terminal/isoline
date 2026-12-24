@@ -14,6 +14,7 @@
 #include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
+#include <isoline/symbols/detail/LocalWrites.hpp>
 #include <isoline/symbols/detail/NameSearch.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/Variables.hpp>
@@ -46,6 +47,7 @@ struct FrameStanding
     std::vector<uint64_t> files {};       ///< The numbers its position's file has in its unit's line table.
     FrameBase frameBase = FrameBase::Set; ///< Whether it stands behind its function's prologue.
     std::vector<uint64_t> sourceFiles {}; ///< The numbers of the unit's own source file there.
+    std::function<std::shared_ptr<LocalWrites const>()> writes {}; ///< FrameView::writes.
 };
 
 /// The variables of frames, for DwarfSymbols: finds the entries a frame's token names, and keeps what reading

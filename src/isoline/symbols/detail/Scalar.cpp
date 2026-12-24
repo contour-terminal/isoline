@@ -117,10 +117,18 @@ namespace
         }
     }
 
-    /// Whether an enumerator has a name to show; one of blanks would be no text to write.
+    /// Whether a text for an enumeration is a number, if it is anything.
+    [[nodiscard]] bool isNumeric(std::string_view text)
+    {
+        return !text.empty() && std::string_view { "+-0123456789" }.contains(text.front());
+    }
+
+    /// Whether an enumerator has a name to show: not one of blanks, which would be no text to write, nor one
+    /// that a person would take for a number.
     [[nodiscard]] bool hasName(Enumerator const& enumerator)
     {
-        return !trimmed(enumerator.name).empty();
+        auto const name = trimmed(enumerator.name);
+        return !name.empty() && !isNumeric(name);
     }
 
     /// The enumerators a value is made of, if the enumeration is one of flags: two of its values at least are
@@ -148,21 +156,13 @@ namespace
             // Of two names for one bit the first is taken.
             if ((rest.low & flag.value.low) == 0 && (rest.high & flag.value.high) == 0)
                 continue;
+            // Nobody could tell where it ends.
+            if (flag.name.contains('|'))
+                return std::nullopt;
             rest = { .low = rest.low & ~flag.value.low, .high = rest.high & ~flag.value.high };
             text += std::format("{}{}", text.empty() ? "" : " | ", shownName(flag.name));
         }
         return text.empty() ? std::nullopt : std::optional { std::move(text) };
-    }
-
-    [[nodiscard]] std::string enumerationText(Types const& types, Type const& type, Wide const& value)
-    {
-        auto const list = types.enumeratorsOf(type);
-        auto const& enumerators = *list;
-        auto const bits = value.lowest(type.bits);
-        auto const row = std::ranges::find(enumerators, bits, &Enumerator::value);
-        if (row != enumerators.end() && hasName(*row))
-            return shownName(row->name);
-        return flagsText(enumerators, bits).value_or(value.decimal(type.signedness));
     }
 
     /// A whole number in decimal or, behind `0x`, in hexadecimal digits.
@@ -280,7 +280,9 @@ namespace
         auto result = std::optional<Wide> {};
         for (auto const& each: enumerators)
         {
-            if (shown.empty() || trimmed(shownName(each.name)) != shown)
+            // Shown a name gets no shorter, and there may be many long ones.
+            if (shown.empty() || trimmed(each.name).size() > shown.size()
+                || trimmed(shownName(each.name)) != shown)
                 continue;
             if (result.has_value() && *result != each.value)
                 return std::unexpected { SymbolError {
@@ -296,19 +298,19 @@ namespace
                                                                    std::string_view enumeration,
                                                                    std::string_view text)
     {
+        // A damaged name may have a `::` of its own.
+        auto value = enumeratorShownAs(enumerators, text);
         auto const colons = text.rfind("::");
-        auto const name = colons == std::string_view::npos ? text : text.substr(colons + 2);
-        if (colons != std::string_view::npos)
+        if (value.has_value() && !value->has_value() && colons != std::string_view::npos)
         {
             auto const scope = text.substr(0, colons);
             auto const isTail =
                 enumeration.ends_with(scope)
                 && (enumeration.size() == scope.size()
                     || enumeration.substr(0, enumeration.size() - scope.size()).ends_with("::"));
-            if (!isTail)
-                return refused(SymbolErrorCode::OutOfRange);
+            if (isTail)
+                value = enumeratorShownAs(enumerators, text.substr(colons + 2));
         }
-        auto const value = enumeratorShownAs(enumerators, name);
         if (!value.has_value())
             return std::unexpected { value.error() };
         return value->has_value() ? std::expected<Wide, SymbolError> { **value }
@@ -334,6 +336,44 @@ namespace
         return result;
     }
 
+    /// What the text of an enumeration means that is no number: enumerators, or one with a `|` in its name.
+    [[nodiscard]] std::expected<Wide, SymbolError> enumerationNamed(std::span<Enumerator const> enumerators,
+                                                                    std::string_view enumeration,
+                                                                    std::string_view text)
+    {
+        auto result = flagsNamed(enumerators, enumeration, text);
+        if (result.has_value() || !text.contains('|'))
+            return result;
+        if (auto const whole = enumeratorShownAs(enumerators, text); whole.has_value() && whole->has_value())
+            return **whole;
+        auto const hasBar = [](Enumerator const& each) {
+            return each.name.contains('|');
+        };
+        if (result.error().detail.empty() && std::ranges::any_of(enumerators, hasBar))
+            result.error().detail =
+                "an enumerator has a `|` in its name, so that nobody can tell where a name "
+                "ends: write the number";
+        return result;
+    }
+
+    /// The text of a value of an enumeration. A damaged name may read as something else: a value is shown by
+    /// names only if these mean it, so that what is shown can be written as it stands.
+    [[nodiscard]] std::string enumerationText(Types const& types, Type const& type, Wide const& value)
+    {
+        auto const list = types.enumeratorsOf(type);
+        auto const& enumerators = *list;
+        auto const bits = value.lowest(type.bits);
+        auto const row = std::ranges::find(enumerators, bits, &Enumerator::value);
+        auto number = value.decimal(type.signedness);
+        if (row == enumerators.end() || !hasName(*row))
+            return flagsText(enumerators, bits).value_or(number);
+        // One with a `|` may read as others.
+        if (row->name.contains('|')
+            && enumerationNamed(enumerators, {}, trimmed(shownName(row->name))) != bits)
+            return number;
+        return shownName(row->name);
+    }
+
     [[nodiscard]] std::expected<Wide, SymbolError> parseEnumeration(Types const& types,
                                                                     Type const& type,
                                                                     uint32_t count,
@@ -341,16 +381,12 @@ namespace
     {
         auto const list = types.enumeratorsOf(type);
         auto const& enumerators = *list;
-        // The whole text first: a damaged name may have anything in it, also what stands between two names.
-        auto const whole = enumeratorShownAs(enumerators, text);
-        if (!whole.has_value())
-            return std::unexpected { whole.error() };
-        auto const isNumber = !text.empty() && std::string_view { "+-0123456789" }.contains(text.front());
-        if (isNumber && !whole->has_value())
-            return parseNumber(text, count, type.signedness);
+        // Before a damaged name that reads as one.
+        if (isNumeric(text))
+            if (auto const number = parseNumber(text, count, type.signedness); number.has_value())
+                return number;
         auto const enumeration = types.nameOf(Type { .written = type.actual, .actual = type.actual });
-        auto const result = whole->has_value() ? std::expected<Wide, SymbolError> { **whole }
-                                               : flagsNamed(enumerators, enumeration, text);
+        auto const result = enumerationNamed(enumerators, enumeration, text);
         if (!result.has_value())
             return result;
         auto const bits = result->lowest(count);

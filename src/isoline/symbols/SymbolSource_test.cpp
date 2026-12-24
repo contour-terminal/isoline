@@ -203,7 +203,8 @@ class Plain final: public ISymbolSource
         return {};
     }
     [[nodiscard]] std::optional<StepPlan> finishStep(isoline::debug::CodeLocation const& /*where*/,
-                                                     isoline::debug::ResumeKind /*kind*/) override
+                                                     isoline::debug::ResumeKind /*kind*/,
+                                                     SteppedFrame /*frame*/) override
     {
         return std::nullopt;
     }
