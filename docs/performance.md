@@ -540,6 +540,26 @@ left is the design's own: removing the per-call link of the slot's roots (D11) s
 whole admission (D4) some 6, of which the three conditions a store sets rarely (a held step budget, a paused
 collection, unwinding) are less than one.
 
+Two more changes took the depth-1 row past Wasmtime, each timed against the head before it on the same core, in three
+sessions of 15 interleaved rounds (the third with the machine otherwise quiet, load average 8), medians over the 45
+rounds with their quartiles, the instructions a hop by `perf stat -e instructions:u`:
+
+| change | reentry-1 | reentry-32 | typed | guest-typed |
+|---|---:|---:|---:|---:|
+| before (`ce7dba1e`) | 75.5 (73.4 to 80.9; 373.2 instr.) | 176.1 | 36.5 (184.0 instr.) | 14.9 (78.0 instr.) |
+| the adapter takes a context callable's one step once | 72.9 (71.5 to 76.6; 374.4) | 176.1 | 36.6 | 13.8 |
+| a call back leaves the executor's invocation count alone | 70.1 (68.4 to 74.5; 372.0) | 175.2 | 36.8 | 13.6 |
+| Wasmtime | 76.7 (74.3 to 79.1) | 277.6 | | |
+
+In each session the depth-1 row's median was below Wasmtime's by 5.1, 9.3 and 7.8 %, the quartiles apart every time.
+The host adapter took both polls' steps for every typed host call, then gave one back to memory for a context callable
+for its frame to take again; it now takes the one step out of line, and the leaf's path, which used to jump over that
+block, falls through (`guest-typed` 14.9 to 13.6, the same 78.0 instructions). A call back no longer increments and
+decrements the executor's count of invocations, which every reader compares with zero and the calling invocation holds
+at one or more throughout. By ablation, what costs most of the rest is memory traffic the design keeps: the stack's two
+counts (some 3 cycles each; storing them from registers instead of incrementing them in memory gains nothing), the
+exit frame's copy and the values saved for an abrupt end (some 4 each), and the host frame's charge (some 2.5).
+
 arm64 waits on the M1 Max.
 
 ### Guard pages (2026-12-02, counts 2026-12-03): both blocking bars met by instructions; no timed verdict yet
