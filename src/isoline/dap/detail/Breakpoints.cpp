@@ -198,7 +198,8 @@ BreakpointHit Breakpoints::hit(CodeAddress const& where, IHitFrame& frame)
         auto const line = place != row.places.end() ? place->position : symbols::SourcePosition {};
         auto judgement = judge(row, line, frame);
         if (judgement.log.has_value())
-            hit.notes.push_back({ .text = *std::move(judgement.log), .position = line });
+            hit.notes.push_back(
+                { .kind = NoteKind::Log, .text = *std::move(judgement.log), .position = line });
         if (judgement.holds == Holds::No)
             continue;
         if (judgement.holds == Holds::NotKnown)

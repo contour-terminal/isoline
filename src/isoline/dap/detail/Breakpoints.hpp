@@ -82,9 +82,17 @@ struct BreakpointState
     std::optional<CodeAddress> address {}; ///< Its first instruction.
 };
 
+/// What a note on a breakpoint is.
+enum class NoteKind : uint8_t
+{
+    Notice, ///< Of the breakpoint itself: what is not known of it.
+    Log,    ///< A log message, which one thread wrote.
+};
+
 /// What a person is told of a breakpoint.
 struct BreakpointNote
 {
+    NoteKind kind = NoteKind::Notice;    ///< What it is.
     std::string text {};                 ///< It.
     symbols::SourcePosition position {}; ///< For a log message, its line, if that is known.
 };

@@ -1202,15 +1202,15 @@ TEST_CASE("dap.Session: the lines that can have a breakpoint", "[dap]")
 
 namespace
 {
-/// The indices that log messages `at {index}` wrote, in their order, of a session that is over.
-[[nodiscard]] std::string indicesLogged(Editor& editor)
+/// What the log messages wrote that nobody read yet, of a session that is over.
+[[nodiscard]] std::string linesLogged(Editor& editor)
 {
-    constexpr auto Begin = std::string_view { "at " };
-    auto indices = std::string {};
+    auto lines = std::string {};
     while (editor.hasEvent("output"))
-        if (auto const text = textAt(editor.event("output"), { "output" }); text.starts_with(Begin))
-            indices += text.substr(Begin.size(), text.size() - Begin.size() - 1);
-    return indices;
+        // They alone name a line of the source.
+        if (auto const output = editor.event("output"); !output["source"].isNull())
+            lines += textAt(output, { "output" });
+    return lines;
 }
 } // namespace
 
@@ -1222,10 +1222,15 @@ TEST_CASE("dap.Session: conditions, hit conditions and log messages of one line,
     struct Row
     {
         std::string_view program;
-        std::string_view rest; ///< What is logged behind the first line awaited.
+        std::string_view writer; ///< What stands before a message of the first thread.
+        std::string_view rest;   ///< What is logged behind the first line awaited.
     };
-    for (auto const& [program, rest]:
-         { Row { "loops-o0-v4.wasm", "678" }, Row { "loops beside a thread", "678012" } })
+    for (auto const& [program, writer, rest]:
+         { Row { "loops-o0-v4.wasm", "", "at 6\nat 7\nat 8\n" },
+           Row { "loops beside a thread",
+                 "main: ",
+                 "main: at 6\nmain: at 7\nmain: at 8\n"
+                 "threaded, thread 3: at 0\nthreaded, thread 3: at 1\nthreaded, thread 3: at 2\n" } })
     {
         INFO(program);
         auto editor = Editor {};
@@ -1241,7 +1246,7 @@ TEST_CASE("dap.Session: conditions, hit conditions and log messages of one line,
             // Before them comes what the console has to say of the program.
             while (output["source"].isNull())
                 output = editor.event("output");
-            CHECK(textAt(output, { "output" }) == std::format("{} of 3\n", index));
+            CHECK(textAt(output, { "output" }) == std::format("{}{} of 3\n", writer, index));
             CHECK(textAt(output, { "source", "path" }) == "/guest/loops.c");
             CHECK(output["line"].asInteger() == int64_t { lineWith("loops.c", "// stop: unrolled") });
         }
@@ -1262,7 +1267,7 @@ TEST_CASE("dap.Session: conditions, hit conditions and log messages of one line,
         CHECK(isSuccess(editor.ask("continue", threadOne())));
         editor.awaitOutput("console", "at 5\n");
         static_cast<void>(editor.event("terminated"));
-        CHECK(indicesLogged(editor) == rest);
+        CHECK(linesLogged(editor) == rest);
         CHECK(!editor.hasEvent("stopped"));
     }
 }
@@ -1293,7 +1298,8 @@ TEST_CASE("dap.Session: conditions, hit conditions and log messages in a second 
     stoppedFor("[1]", "0");
     stoppedFor("[2]", "2");
     static_cast<void>(editor.event("terminated"));
-    CHECK(indicesLogged(editor) == "012");
+    CHECK(linesLogged(editor)
+          == "threaded, thread 3: at 0\nthreaded, thread 3: at 1\nthreaded, thread 3: at 2\n");
     CHECK(!editor.hasEvent("stopped"));
 }
 

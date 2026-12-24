@@ -323,8 +323,12 @@ Decision EngineHandlers::decideBreakpoint()
             { .module = static_cast<uint32_t>(*module) + 1, .offset = frame.location.offset }, hitFrame);
     }
     auto events = std::vector<json::Object> {};
-    for (auto const& note: hit.notes)
+    for (auto& note: hit.notes)
+    {
+        if (note.kind == NoteKind::Log)
+            note.text = nameOfWriter() + note.text;
         events.push_back(noteEvent(note));
+    }
     // The driver is not asked: a step in progress goes on, and what else is true of the instruction comes
     // next.
     if (hit.ids.empty())
@@ -337,6 +341,15 @@ Decision EngineHandlers::decideBreakpoint()
     if (!hit.description.empty())
         stop.description = std::move(hit.description);
     return { .verdict = std::move(stop), .events = std::move(events) };
+}
+
+std::string EngineHandlers::nameOfWriter()
+{
+    auto const threads = this->threads();
+    auto const running = std::ranges::find(threads, ThreadState::Runs, &ThreadEntry::state);
+    if (threads.size() < 2 || running == threads.end())
+        return {};
+    return std::format("{}: ", shownName(running->name, _limits.nameBytes));
 }
 
 json::Object EngineHandlers::noteEvent(BreakpointNote const& note) const
