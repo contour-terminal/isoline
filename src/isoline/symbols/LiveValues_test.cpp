@@ -235,6 +235,15 @@ void checkVariables(LiveGuest& live,
     }
 }
 
+/// What a value's explanation says of the local that it was in, as the case below states it.
+[[nodiscard]] std::string_view lossOf(Value const& value)
+{
+    auto const why = value.explanation();
+    if (why.starts_with("it was overwritten"))
+        return ", overwritten";
+    return why.starts_with("it may have been overwritten") ? ", maybe overwritten" : "";
+}
+
 } // namespace
 
 TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
@@ -356,14 +365,7 @@ TEST_CASE("LiveValues.aVariableWhoseLocalHasAnotherValueByNow")
                 auto const frames = program.frames();
                 auto const& frame = shownFrames(frames, paused.reason()).front();
                 auto const add = [&](Value const& value) {
-                    auto const why = value.explanation();
-                    seen.push_back(std::format("{} = {}{}",
-                                               value.name(),
-                                               value.text(),
-                                               why.starts_with("it was overwritten") ? ", overwritten"
-                                               : why.starts_with("it may have been overwritten")
-                                                   ? ", maybe overwritten"
-                                                   : ""));
+                    seen.push_back(std::format("{} = {}{}", value.name(), value.text(), lossOf(value)));
                 };
                 for (auto const& scope: live.symbols().scopes(frame))
                     if (scope.kind != ScopeKind::Statics)

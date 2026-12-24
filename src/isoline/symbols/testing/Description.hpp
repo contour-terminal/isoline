@@ -104,7 +104,7 @@ class Description
     [[nodiscard]] Given listed(std::vector<ListRow> const& rows)
     {
         auto& section = _builder.section(dwarf::SectionId::Loc);
-        auto const offset = static_cast<uint32_t>(section.size());
+        auto const offset = section.size();
         for (auto const& row: rows)
             section.u32(row.begin)
                 .u32(row.end)

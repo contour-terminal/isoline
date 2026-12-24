@@ -116,7 +116,7 @@ LocalState LocalStates::of(uint32_t local, LocalClaim const& claim) const
     if (isWrittenIn(local, code.begin, _pc))
     {
         // An instruction is its opcode and the local's number, seven bits in a byte.
-        auto const size = uint64_t { 1 } + (std::max(std::bit_width(local), 1) + 6) / 7;
+        auto const size = uint64_t { 1 } + ((std::max(std::bit_width(local), 1) + 6) / 7);
         auto const isForTheWrite = claim.entry >= code.begin + size
                                    && isWrittenIn(local, claim.entry - size, claim.entry - size + 1);
         return isForTheWrite ? LocalState::Overwritten : LocalState::MaybeOverwritten;

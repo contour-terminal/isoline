@@ -336,10 +336,10 @@ TEST_CASE("Variables.inAnOverwrittenLocal", "[symbols]")
     auto code = isoline::binary::Function {};
     for (auto const index: std::views::iota(0U, 4U))
     {
-        auto const opcode = index == 1 ? LocalSet : index == 3 ? End : Nop;
-        code.body.push_back({ .opcode = opcode, .a = 1 });
+        code.body.push_back({ .opcode = index == 1 ? LocalSet : Nop, .a = 1 });
         code.instructionOffsets.push_back(0x100 + (0x10 * index));
     }
+    code.body.back().opcode = End;
 
     auto made = Description { { .version = 4 } };
     auto const integer = made.integer();
@@ -439,9 +439,10 @@ TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
     auto code = isoline::binary::Function {};
     for (auto const index: std::views::iota(0U, 9U))
     {
-        code.body.push_back({ .opcode = index == 2 ? LocalSet : index == 8 ? End : Nop, .a = 1 });
+        code.body.push_back({ .opcode = index == 2 ? LocalSet : Nop, .a = 1 });
         code.instructionOffsets.push_back(0x100 + (0x10 * index));
     }
+    code.body.back().opcode = End;
     // A structure whose two members are each in a local, or nowhere.
     auto const in = [](std::optional<uint32_t> first, std::optional<uint32_t> second) {
         auto result = Bytes {};

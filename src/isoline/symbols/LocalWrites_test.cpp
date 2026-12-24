@@ -233,8 +233,8 @@ TEST_CASE("LocalWrites.loopsAreFoundByThoseAroundThem", "[symbols]")
         return result;
     };
     using Locals = std::vector<uint32_t>;
-    CHECK(writtenAt(0) == Locals {});
-    CHECK(writtenAt(1) == Locals {});          // The outer loop began before the claim.
+    CHECK(writtenAt(0).empty());
+    CHECK(writtenAt(1).empty());               // The outer loop began before the claim.
     CHECK(writtenAt(3) == Locals { 1 });       // in the first one
     CHECK(writtenAt(7) == Locals { 1, 2, 3 }); // in the second one, whose inner one comes
     CHECK(writtenAt(9) == Locals { 1, 2, 3 });
@@ -269,5 +269,6 @@ TEST_CASE("LocalWrites.withinABudget", "[symbols]")
     auto idle = std::vector<Instruction> {};
     for ([[maybe_unused]] auto const each: std::views::iota(0, 1000))
         idle.insert(idle.end(), { Instruction { .opcode = Loop }, Instruction { .opcode = End } });
-    CHECK(LocalWrites::of(functionOf(std::move(idle)), CodeSection, 4000).keptBytes() == sizeof(LocalWrites));
+    auto const withoutWrites = functionOf(std::move(idle));
+    CHECK(LocalWrites::of(withoutWrites, CodeSection, 4000).keptBytes() == sizeof(LocalWrites));
 }

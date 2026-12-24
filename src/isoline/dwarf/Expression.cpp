@@ -772,7 +772,7 @@ void ITarget::beginPiece(uint64_t /*bit*/)
 std::vector<ExpressionPiece> piecesOf(std::span<std::byte const> expression, Unit const& unit)
 {
     using detail::OperatorKind;
-    auto const whole = std::vector<ExpressionPiece> { { .bit = 0, .bytes = expression } };
+    auto whole = std::vector<ExpressionPiece> { { .bit = 0, .bytes = expression } };
     auto result = std::vector<ExpressionPiece> {};
     auto counters = ReadCounters {};
     auto reader = ByteReader { expression, SectionId::Info, counters };
@@ -793,7 +793,9 @@ std::vector<ExpressionPiece> piecesOf(std::span<std::byte const> expression, Uni
         bit += next->operands[0] * unitBits;
         begin = end;
     }
-    return result.empty() || begin != expression.size() ? whole : result;
+    if (result.empty() || begin != expression.size())
+        return whole;
+    return result;
 }
 
 Location evaluate(std::span<std::byte const> expression,
