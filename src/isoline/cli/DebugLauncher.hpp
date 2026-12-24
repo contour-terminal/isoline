@@ -3,6 +3,7 @@
 
 #include <expected>
 
+#include <isoline/cli/DebugLog.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/dap/Debuggee.hpp>
 #include <isoline/debug/Debugger.hpp>
@@ -22,7 +23,11 @@ class DebugLauncher final: public dap::ILauncher
     /// @param context The verb's: its files, its environment, whose loop load() and the program drive, and
     /// its
     ///        limits. Its streams are not used. What it names outlives the launcher and its programs.
-    explicit DebugLauncher(VerbContext const& context) noexcept: _context { context } {}
+    /// @param log The verb's log, which no program may be read from; null: there is none. Outlives this.
+    explicit DebugLauncher(VerbContext const& context, DebugLog* log) noexcept:
+        _context { context }, _log { log }
+    {
+    }
 
     /// As dap::ILauncher has it. Called on the loop's thread, within the verb's turn of the loop or outside
     /// of one.
@@ -32,6 +37,7 @@ class DebugLauncher final: public dap::ILauncher
 
   private:
     VerbContext _context;
+    DebugLog* _log;
 };
 
 } // namespace isoline::cli

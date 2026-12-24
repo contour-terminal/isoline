@@ -816,9 +816,57 @@ TEST_CASE("Debug.aLaunchThatFailsLeavesTheOutputFilesAlone")
     CHECK(fileText(world, home + "/keep") == "old");
     CHECK(debugged(world, launch("add", {})).exitCode == 0);
     CHECK(fileText(world, home + "/keep") == "5\n");
-    // Nor does one write over what it reads.
-    for (auto const key: { "stdout", "stderr", "wasiCallLog" })
-        CHECK_THAT(refusal(world, launch("add", { { key, "a.wat" } })), ContainsSubstring("overwrite"));
+}
+
+TEST_CASE("Debug.nothingIsWrittenOverWhatIsRead")
+{
+    // Every key that names a file to be read, against every way to write one.
+    constexpr auto Shared = std::string_view { "same" };
+    auto world = ToolWorld {};
+    auto const refusalWith = [&](std::string const& key, std::optional<std::string> const& written) {
+        // The program is read itself, and is another file where a key names the one.
+        world.files.add("a.wat", Arithmetic);
+        world.files.add(std::string { Shared }, Arithmetic);
+        auto launch = json::Object { { "program", "a.wat" }, { "invoke", "add" } };
+        auto const isList = key == "formatters" || key == "symbolFiles";
+        launch.set(key,
+                   isList ? json::Value { json::Array { json::Value { Shared } } } : json::Value { Shared });
+        if (written.has_value())
+            launch.set(*written, Shared);
+        return launch;
+    };
+    auto const reading = isoline::cli::launchKeysWith(isoline::cli::FileUse::Read);
+    auto const writing = isoline::cli::launchKeysWith(isoline::cli::FileUse::Written);
+    CHECK(std::ranges::contains(reading, "tlsTrust"));
+    CHECK(writing.size() == 3);
+    for (auto const& key: reading)
+    {
+        CAPTURE(key);
+        for (auto const& written: writing)
+        {
+            CAPTURE(written);
+            CHECK_THAT(refusal(world, refusalWith(key, written)), ContainsSubstring("overwrite"));
+        }
+        // The log, which the command line names before anybody knows the program.
+        auto const path = ToolWorld::home() + "/same";
+        auto launch = refusalWith(key, std::nullopt);
+        launch.set(key,
+                   launch.find(key)->asArray() != nullptr
+                       ? json::Value { json::Array { json::Value { path } } }
+                       : json::Value { path });
+        world.files.add(path, Arithmetic);
+        auto arguments = Server::noArguments();
+        arguments.options[static_cast<std::size_t>(VerbOption::Log)] = path;
+        auto stream = MemoryStream {};
+        auto server = Server { world, stream, arguments };
+        auto client = clientOf(stream);
+        auto const refused = client.refusalOf(std::move(launch));
+        REQUIRE(refused.has_value());
+        CHECK_THAT(json::write(*refused), ContainsSubstring("overwrite"));
+        static_cast<void>(client.ask("disconnect"));
+        CHECK(server.join() == ExitCode::ToolFailure);
+        CHECK(world.files.text(path) == Arithmetic);
+    }
 }
 
 TEST_CASE("Debug.standardInputMustBeReadableFromItsStart")
@@ -916,6 +964,7 @@ TEST_CASE("Debug.aProgramThatWaitsIsEnded")
 TEST_CASE("Debug.whatIsNoMessageIsToldToTheTerminal")
 {
     auto world = ToolWorld {};
+    auto const home = ToolWorld::home();
     auto arguments = Server::noArguments();
     SECTION("on standard error")
     {
@@ -927,13 +976,13 @@ TEST_CASE("Debug.whatIsNoMessageIsToldToTheTerminal")
     }
     SECTION("in the log")
     {
-        arguments.options[static_cast<std::size_t>(VerbOption::Log)] = "debug.log";
+        arguments.options[static_cast<std::size_t>(VerbOption::Log)] = home + "/debug.log";
         auto stream = MemoryStream {};
         auto server = Server { world, stream, arguments };
         stream.send("hello, is anybody there?\r\n\r\n");
         CHECK(server.join() == ExitCode::ToolFailure);
         CHECK(world.diagnostics.str().empty());
-        CHECK_THAT(world.files.text("debug.log"), ContainsSubstring("isoline debug: error: "));
+        CHECK_THAT(world.files.text(home + "/debug.log"), ContainsSubstring("isoline debug: error: "));
     }
     SECTION("a log that would go to the client")
     {
@@ -946,13 +995,31 @@ TEST_CASE("Debug.whatIsNoMessageIsToldToTheTerminal")
     }
     SECTION("a log that cannot be written")
     {
-        world.files.unwritable.insert("debug.log");
-        arguments.options[static_cast<std::size_t>(VerbOption::Log)] = "debug.log";
+        arguments.options[static_cast<std::size_t>(VerbOption::Log)] = home + "/none/debug.log";
         auto stream = MemoryStream {};
         // Told before a session, so nobody has to hang up.
         auto server = Server { world, stream, arguments };
         CHECK(server.join() == ExitCode::ToolFailure);
         CHECK_THAT(world.diagnostics.str(), ContainsSubstring("debug.log"));
+    }
+    SECTION("a log that cannot be written in the end")
+    {
+        world.files.unwritable.insert(home + "/debug.log");
+        arguments.options[static_cast<std::size_t>(VerbOption::Log)] = home + "/debug.log";
+        auto stream = MemoryStream {};
+        auto server = Server { world, stream, arguments };
+        SECTION("of a session that failed")
+        {
+            stream.send("hello, is anybody there?\r\n\r\n");
+            CHECK(server.join() == ExitCode::ToolFailure);
+            CHECK_THAT(world.diagnostics.str(), ContainsSubstring("isoline debug: error: "));
+        }
+        SECTION("of one that did not")
+        {
+            stream.finish();
+            CHECK(server.join() == ExitCode::ToolFailure);
+            CHECK_THAT(world.diagnostics.str(), ContainsSubstring("debug.log"));
+        }
     }
 }
 

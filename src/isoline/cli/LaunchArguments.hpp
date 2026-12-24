@@ -49,6 +49,14 @@ static_assert(std::ranges::all_of(OptionsNoLaunchTakes,
 /// @return The key.
 [[nodiscard]] std::string launchKeyOf(VerbOption option);
 
+/// What the debugger does with the files that a key of a launch names.
+enum class FileUse : uint8_t
+{
+    None,    ///< It names no file.
+    Read,    ///< They are read, so nothing of the launch may write to them.
+    Written, ///< They are written.
+};
+
 /// A launch, read and checked; no file was opened.
 struct LaunchPlan
 {
@@ -67,6 +75,8 @@ struct LaunchPlan
     std::optional<interpreter::Dispatch> dispatch {}; ///< `dispatch`.
     std::optional<uint64_t> maxSteps {};              ///< `maxSteps`.
     std::optional<uint64_t> maxCompileBytes {};       ///< `maxCompileBytes`.
+    std::vector<std::string> readFiles {};            ///< Every file it names to be read.
+    std::vector<std::string> writtenFiles {};         ///< Every file it names to be written.
     std::vector<std::string> usedKeys {};             ///< The launch's keys that were read.
 };
 
@@ -79,6 +89,10 @@ enum class ProgramKind : uint8_t
 
 /// @return Every key a launch may have but those the session reads itself.
 [[nodiscard]] std::vector<std::string> launchKeys();
+
+/// @param use A use of files.
+/// @return The keys whose files are used so.
+[[nodiscard]] std::vector<std::string> launchKeysWith(FileUse use);
 
 /// The keys of a launch that say nothing to a program of its kind.
 /// @param plan The launch. @param kind What the program turned out to be.

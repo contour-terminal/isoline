@@ -223,6 +223,26 @@ TEST_CASE("LaunchArguments.aVariableOfTheServersIsTakenByItsName")
     CHECK(planOf(R"({"program":"a","env":{"B":null}})").grants.environment.empty());
 }
 
+TEST_CASE("LaunchArguments.everyFileIsNotedWithItsUse")
+{
+    // A key that takes the name of a file has it in its row what becomes of that file.
+    auto const reading = isoline::cli::launchKeysWith(isoline::cli::FileUse::Read);
+    auto const writing = isoline::cli::launchKeysWith(isoline::cli::FileUse::Written);
+    for (auto const& key: isoline::cli::launchKeys())
+        for (auto const& value: { json::Value { "x" }, json::Value { json::Array { json::Value { "x" } } } })
+        {
+            CAPTURE(key);
+            auto launch = json::Object { { "program", "a" } };
+            launch.set(key, value);
+            auto const plan = launchPlanFrom(json::Value { std::move(launch) }, nullptr);
+            if (!plan.has_value() || key == "cwd")
+                continue;
+            CHECK(std::ranges::contains(plan->readFiles, "x") == std::ranges::contains(reading, key));
+            CHECK(std::ranges::contains(plan->writtenFiles, "x") == std::ranges::contains(writing, key));
+        }
+    CHECK(planOf(R"({"program":"a","tlsTrust":"system"})").readFiles == std::vector<std::string> { "a" });
+}
+
 TEST_CASE("LaunchArguments.keysThatSayNothingToAProgram")
 {
     auto const plan =
