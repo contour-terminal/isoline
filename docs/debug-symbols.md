@@ -462,6 +462,9 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   available, and the explanation says that.
 - Variables that the optimiser keeps on WebAssembly's operand stack are `not available`.
 - Steps follow the compiler's line table, which may go back and forth between lines.
+- A step over or out that comes back from the function it began in ends at a statement of the code that called it. It
+  passes what the optimiser put behind the call of other inlined calls. In a loop that it unrolled, that may be the next
+  turn of an inlined function: breakpoints on its lines and steps in still stop there.
 - A breakpoint can stop on a line that did not run: at `-Os` the compiler gives some of the code behind a loop to a line
   in it.
 

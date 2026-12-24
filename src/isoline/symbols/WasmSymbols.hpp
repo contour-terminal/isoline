@@ -96,7 +96,8 @@ class WasmSymbols final: public ISymbolSource
                                     debug::ResumeKind kind) override;
 
     [[nodiscard]] std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
-                                                     debug::ResumeKind kind) override;
+                                                     debug::ResumeKind kind,
+                                                     SteppedFrame frame) override;
 
     /// @return The three, without locals or globals where there are none. That a frame has no operands is
     /// seen

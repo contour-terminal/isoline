@@ -49,6 +49,7 @@ class PausedProgram final: public IPausedProgram
     [[nodiscard]] InnermostCode innermost() override;
     [[nodiscard]] bool answersPauseRequest() override { return _guest->answersPauseRequest(); }
     [[nodiscard]] debug::OffsetRange innermostBody() override;
+    [[nodiscard]] std::size_t depth() override { return _guest->frames().size(); }
     [[nodiscard]] std::vector<LogicalFrame> frames() override;
 
     /// The source that a frame came from: the one to ask for its scopes and variables.
