@@ -383,10 +383,10 @@ class Scheduler
     /// @return Whether one was.
     [[nodiscard]] WaitRefusal takeRefusal() noexcept;
 
-    /// What the first made of the live threads does. Precondition (checked): no thread runs, on a fiber or on
-    /// the host's stack.
-    /// @return Waiting or Ready; nothing where none lives.
-    [[nodiscard]] std::optional<GuestThreadState> oldestThread() const noexcept;
+    /// What the live threads do, taken together. Precondition (checked): no thread runs, on a fiber or on the
+    /// host's stack. O(threads).
+    /// @return Ready where any is; Waiting where all wait; nothing where none lives.
+    [[nodiscard]] std::optional<GuestThreadState> idleThreads() const noexcept;
 
     /// @return The live threads.
     [[nodiscard]] std::size_t liveThreads() const noexcept { return _threads.size(); }

@@ -729,7 +729,8 @@ class ComponentStore
 
     /// The threads of the guests, for the client of the store's debugger to list, on the store's thread, or
     /// on another while that one waits: at a stop, or between two turns of the store's loop. For now one at
-    /// most: the one whose code runs or is stopped at, else the first started of those that live.
+    /// most: the one whose code runs or is stopped at, else one that stands for all that live. It is ready
+    /// if any of them is, as guest code runs then without the host's doing.
     /// @return It, and what it does; none where no call is in progress, or for a moved-from store.
     /// @throws std::bad_alloc When the list cannot be stored.
     [[nodiscard]] std::vector<GuestThread> threads() const;
