@@ -16,6 +16,8 @@ target_sources(isoline_dap
         detail/ClientFiles.cpp
         detail/ClientFiles.hpp
         detail/ClientPositions.hpp
+        detail/Console.cpp
+        detail/Console.hpp
         detail/Disassembly.cpp
         detail/Disassembly.hpp
         detail/EngineHandlers.cpp

@@ -18,8 +18,10 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/dap/detail/Console.hpp>
 #include <isoline/dap/detail/ShownName.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/symbols/Expression.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 
 namespace isoline::dap::detail
@@ -61,6 +63,37 @@ namespace
         return *std::ranges::find(ScopeRows, kind, &ScopeRow::kind);
     }
 
+    /// How a client is told that an expression has no result.
+    enum class Failure : uint8_t
+    {
+        IsRefused, ///< The request fails.
+        IsShown,   ///< The reason is the result.
+    };
+
+    /// Whether a text may be a command of the debug console.
+    enum class Commands : uint8_t
+    {
+        No,
+        Yes,
+    };
+
+    /// Where a client evaluates an expression.
+    struct ContextRow
+    {
+        std::string_view name; ///< Its name.
+        Failure failure;       ///< How it fails there.
+        Commands commands;     ///< Whether a person writes to the server itself there.
+    };
+
+    // The first is for a client that does not say where, or says anything else.
+    constexpr auto Contexts = std::to_array<ContextRow>({
+        { .name = "variables", .failure = Failure::IsRefused, .commands = Commands::No },
+        // A watch stays in its list, and a person wants to know why it shows nothing.
+        { .name = "watch", .failure = Failure::IsShown, .commands = Commands::No },
+        { .name = "hover", .failure = Failure::IsRefused, .commands = Commands::No },
+        { .name = "repl", .failure = Failure::IsRefused, .commands = Commands::Yes },
+    });
+
     // The names of what the server adds to the children of a value.
     constexpr auto RawName = std::string_view { "[raw]" };
     constexpr auto MoreName = std::string_view { "[more]" };
@@ -70,6 +103,17 @@ namespace
     [[nodiscard]] RequestError badValue(std::string detail)
     {
         return { .code = RequestErrorCode::BadValue, .detail = std::move(detail) };
+    }
+
+    [[nodiscard]] RequestError failedExpression(std::string why)
+    {
+        return { .code = RequestErrorCode::ExpressionFailed, .detail = std::move(why) };
+    }
+
+    /// A result that is only text.
+    [[nodiscard]] json::Object plainResult(std::string text)
+    {
+        return { { "result", std::move(text) }, { "variablesReference", 0 } };
     }
 
     [[nodiscard]] RequestError errorOf(ReferenceError error, int64_t reference)
@@ -113,8 +157,11 @@ namespace
     }
 } // namespace
 
-Variables::Variables(IStoppedFrames& frames, Limits const& limits, ClientFeatures const& client):
-    _frames { &frames }, _limits { limits }, _client { client }, _references { limits }
+Variables::Variables(IStoppedFrames& frames,
+                     IRequestWatch& watch,
+                     Limits const& limits,
+                     ClientFeatures const& client):
+    _frames { &frames }, _watch { &watch }, _limits { limits }, _client { client }, _references { limits }
 {
 }
 
@@ -122,12 +169,12 @@ Answer Variables::scopes(std::size_t place)
 {
     return answered([&]() -> Expected<json::Object> {
         auto shown = json::Array {};
-        auto const frame = _frames->frame(place);
-        // A frame without a source has none. The machine's own, locals and operands and globals, which every
-        // frame of a module has, are to come behind the source's (symbols::WasmSymbols).
-        auto const scopes =
-            frame.has_value() ? frame->source->scopes(*frame->frame) : std::vector<symbols::Scope> {};
-        for (auto const& [index, scope]: core::views::enumerate(scopes))
+        auto const scopes = scopesOf(place);
+        auto const isOfProgram = [](ScopeView const& each) {
+            return each.frame.level == FrameView::Level::Program;
+        };
+        auto const hasProgram = std::ranges::any_of(scopes, isOfProgram);
+        for (auto const& [index, view]: core::views::enumerate(scopes))
         {
             auto const reference = referenceFor({ .kind = Origin::Kind::Scope,
                                                   .parent = static_cast<int64_t>(place),
@@ -135,16 +182,119 @@ Answer Variables::scopes(std::size_t place)
                                                 std::nullopt);
             if (!reference.has_value())
                 return std::unexpected { reference.error() };
-            auto const& row = rowOf(scope.kind);
-            auto each = json::Object { { "name", shownName(scope.name, _limits.nameBytes) } };
-            if (!row.hint.empty())
+            auto const& row = rowOf(view.scope.kind);
+            auto name = shownName(view.scope.name, _limits.nameBytes);
+            auto each =
+                json::Object { { "name", isOfProgram(view) ? std::move(name) : "WebAssembly: " + name } };
+            // A frame has one scope of a hint, the program's.
+            if (isOfProgram(view) && !row.hint.empty())
                 each.set("presentationHint", row.hint);
             each.set("variablesReference", *reference);
-            each.set("expensive", row.opened == Opened::WhenAsked);
+            // Beside the program few people want to see the machine.
+            each.set("expensive", row.opened == Opened::WhenAsked || (hasProgram && !isOfProgram(view)));
             shown.emplace_back(std::move(each));
         }
         return json::Object { { "scopes", std::move(shown) } };
     }());
+}
+
+Answer Variables::evaluate(std::size_t place, Request const& request)
+{
+    auto const context =
+        std::ranges::find(Contexts, request.arguments["context"].asString().value_or(""), &ContextRow::name);
+    auto const& row = context != Contexts.end() ? *context : Contexts.front();
+    auto const text = *request.arguments["expression"].asString();
+    auto const line =
+        row.commands == Commands::Yes ? readConsoleLine(text) : ConsoleLine { .expression = text };
+    auto result = [&]() -> Expected<json::Object> {
+        if (!line.has_value())
+            return std::unexpected { failedExpression(line.error()) };
+        if (line->verb == ConsoleVerb::Help)
+            return plainResult(consoleHelp());
+        return resultOf(*line, place);
+    }();
+    if (!result.has_value() && result.error().code == RequestErrorCode::ExpressionFailed
+        && row.failure == Failure::IsShown)
+        result = plainResult(std::move(result).error().detail);
+    return answered(std::move(result));
+}
+
+Variables::Expected<json::Object> Variables::resultOf(ConsoleLine const& line, std::size_t place)
+{
+    auto const expression = symbols::Expression::parse(line.expression);
+    if (!expression.has_value())
+        return std::unexpected { failedExpression(symbols::describe(expression.error(), line.expression)) };
+    auto const found = evaluated(*expression, place);
+    if (!found.has_value())
+        return std::unexpected { found.error() };
+    auto const doubt = found->doubt().empty() ? std::string {} : std::format(" ({})", found->doubt());
+    if (!found->value().has_value())
+        return plainResult(line.verb == ConsoleVerb::Explain
+                               ? std::string { "it is a number that was computed, which no rule shows" }
+                               : found->text() + doubt);
+    auto const& value = *found->value();
+    if (line.verb == ConsoleVerb::Explain)
+    {
+        auto why = value.explanation();
+        return plainResult(why.empty() ? std::string { "its source has no rules to show values by" }
+                                       : std::move(why));
+    }
+    auto origin = originOf(*expression, place);
+    if (!origin.has_value())
+        return std::unexpected { origin.error() };
+    auto shown = Expected<json::Object> {};
+    if (auto const raw = value.raw(); line.verb == ConsoleVerb::Raw && !raw.isSameAs(value))
+        shown = referenceFor(*origin, value).and_then([&](int64_t reference) {
+            return described({}, { .kind = Origin::Kind::Raw, .parent = reference }, place, raw);
+        });
+    else
+        shown = described({}, *origin, place, value);
+    if (!shown.has_value())
+        return shown;
+    auto result = json::Object {};
+    for (auto const& member: *shown)
+        if (member.name == "value")
+            result.set("result", std::string { member.value.asString().value_or("") } + doubt);
+        else
+            result.set(member.name, member.value);
+    return result;
+}
+
+Variables::Expected<symbols::ExpressionResult> Variables::evaluated(symbols::Expression const& expression,
+                                                                    std::size_t place)
+{
+    auto error = std::optional<symbols::ExpressionError> {};
+    for (auto const& view: _frames->views(place))
+    {
+        auto result = expression.evaluate(*view.source, *view.frame, *view.guest);
+        if (result.has_value())
+            return *std::move(result);
+        // What the program does not know may be the machine's. Of a name that neither knows, the program's
+        // error may say more.
+        auto const isUnknown = result.error().code == symbols::ExpressionErrorCode::UnknownName;
+        if (!isUnknown || !error.has_value())
+            error = std::move(result).error();
+        if (!isUnknown)
+            break;
+    }
+    return std::unexpected { failedExpression(error.has_value()
+                                                  ? symbols::describe(*error, expression.text())
+                                                  : std::string { "a frame of the host has no variables" }) };
+}
+
+Variables::Expected<Origin> Variables::originOf(symbols::Expression const& expression, std::size_t place)
+{
+    auto known = _numbers.find(expression.text());
+    if (known == _numbers.end())
+    {
+        if (_expressions.size() >= _limits.resultsOfStop)
+            return std::unexpected { errorOf(ReferenceError::StopIsFull, 0) };
+        known = _numbers.emplace(expression.text(), _expressions.size()).first;
+        _expressions.push_back(expression);
+    }
+    return Origin { .kind = Origin::Kind::Result,
+                    .parent = static_cast<int64_t>(place),
+                    .index = known->second };
 }
 
 Variables::Expected<Variables::Page> Variables::pageOf(Request const& request) const
@@ -165,6 +315,58 @@ Variables::Expected<Variables::Page> Variables::pageOf(Request const& request) c
     return page;
 }
 
+Variables::Expected<json::Array> Variables::childrenShown(Container const& container,
+                                                          Page const& page,
+                                                          symbols::ChildCount count,
+                                                          Request const& request)
+{
+    auto shown = json::Array {};
+    auto const first = container.first + page.start;
+    auto const wanted =
+        std::min<uint64_t>(page.count.value_or(_limits.variablesOfPage), _limits.variablesOfAnswer);
+    auto found = childrenOf(container, first, static_cast<uint32_t>(wanted), request);
+    if (!found.has_value())
+        return std::unexpected { found.error() };
+    auto& children = *found;
+    auto bytes = std::size_t { 0 };
+    for (auto const& [index, child]: core::views::enumerate(children.values))
+    {
+        // To read the text of a child is a walk of its own.
+        if (_watch->isCancelled(request.seq))
+            return std::unexpected { RequestError { .code = RequestErrorCode::Cancelled } };
+        auto each = this->shown(container, first + static_cast<uint64_t>(index), child);
+        if (!each.has_value())
+            return std::unexpected { each.error() };
+        bytes += textBytesOf(*each);
+        shown.emplace_back(*std::move(each));
+        if (bytes >= _limits.variableBytesOfAnswer && shown.size() < children.values.size())
+        {
+            children.end = symbols::WalkEnd::PageFull;
+            break;
+        }
+    }
+    auto const next = first + shown.size();
+    auto const& end = symbols::WalkEndTable[static_cast<std::size_t>(std::to_underlying(children.end))];
+    // A client that got as many as it asked for knows that there may be others.
+    if (children.end == symbols::WalkEnd::PageFull && shown.size() != page.count)
+    {
+        auto const reference = referenceFor(
+            { .kind = Origin::Kind::More, .parent = container.reference, .index = next }, std::nullopt);
+        if (!reference.has_value())
+            return std::unexpected { reference.error() };
+        shown.emplace_back(
+            added({ { "name", MoreName },
+                    { "value",
+                      count.has_value() ? std::format("{} more", *count - std::min(*count, next))
+                                        : std::string { "there are more" } },
+                    { "variablesReference", *reference } }));
+    }
+    else if (!end.message.empty())
+        shown.emplace_back(
+            added({ { "name", EndName }, { "value", end.message }, { "variablesReference", 0 } }));
+    return shown;
+}
+
 Answer Variables::variables(Request const& request)
 {
     return answered([&]() -> Expected<json::Object> {
@@ -182,45 +384,10 @@ Answer Variables::variables(Request const& request)
         auto const isOfAdded = page->filter == Page::Filter::Named && isPagedByClient(count);
         if (!isOfAdded)
         {
-            auto const first = container->first + page->start;
-            auto const wanted =
-                std::min<uint64_t>(page->count.value_or(_limits.variablesOfPage), _limits.variablesOfAnswer);
-            auto children = childrenOf(*container, first, static_cast<uint32_t>(wanted));
-            auto bytes = std::size_t { 0 };
-            for (auto const& [index, child]: core::views::enumerate(children.values))
-            {
-                auto each = this->shown(*container, first + static_cast<uint64_t>(index), child);
-                if (!each.has_value())
-                    return std::unexpected { each.error() };
-                bytes += textBytesOf(*each);
-                shown.emplace_back(*std::move(each));
-                if (bytes >= _limits.variableBytesOfAnswer && shown.size() < children.values.size())
-                {
-                    children.end = symbols::WalkEnd::PageFull;
-                    break;
-                }
-            }
-            auto const next = first + shown.size();
-            auto const& end =
-                symbols::WalkEndTable[static_cast<std::size_t>(std::to_underlying(children.end))];
-            // A client that got as many as it asked for knows that there may be others.
-            if (children.end == symbols::WalkEnd::PageFull && shown.size() != page->count)
-            {
-                auto const reference = referenceFor(
-                    { .kind = Origin::Kind::More, .parent = container->reference, .index = next },
-                    std::nullopt);
-                if (!reference.has_value())
-                    return std::unexpected { reference.error() };
-                shown.emplace_back(
-                    added({ { "name", MoreName },
-                            { "value",
-                              count.has_value() ? std::format("{} more", *count - std::min(*count, next))
-                                                : std::string { "there are more" } },
-                            { "variablesReference", *reference } }));
-            }
-            else if (!end.message.empty())
-                shown.emplace_back(
-                    added({ { "name", EndName }, { "value", end.message }, { "variablesReference", 0 } }));
+            auto children = childrenShown(*container, *page, count, request);
+            if (!children.has_value())
+                return std::unexpected { children.error() };
+            shown = *std::move(children);
         }
         auto const isFromStart = container->first == 0 && page->start == 0;
         if (value != nullptr && page->filter != Page::Filter::Indexed && isFromStart)
@@ -228,6 +395,7 @@ Answer Variables::variables(Request const& request)
             {
                 auto each = described({ { "name", RawName } },
                                       { .kind = Origin::Kind::Raw, .parent = container->reference },
+                                      container->frame,
                                       raw);
                 if (!each.has_value())
                     return std::unexpected { each.error() };
@@ -251,7 +419,7 @@ Variables::Expected<SentChild> Variables::childNamed(Container const& container,
 Variables::Expected<symbols::Value> Variables::childAgain(Container const& container,
                                                           SentChild const& sent) const
 {
-    auto const page = childrenOf(container, sent.index, 1);
+    auto const page = pageOf(container, sent.index, 1);
     // The program did not run since, but a write may have changed what a container has.
     if (page.values.empty() || !sent.isNamed(page.values.front().name()))
         return std::unexpected { badValue(std::format("`{}` is no longer there", sent.own)) };
@@ -292,6 +460,7 @@ Answer Variables::setVariable(Request const& request)
         return described(
             {},
             { .kind = Origin::Kind::Child, .parent = container->reference, .index = written->index },
+            container->frame,
             *value);
     }());
 }
@@ -305,21 +474,30 @@ std::vector<json::Object> Variables::changed()
     return events;
 }
 
-symbols::Children Variables::childrenOf(Container const& container, uint64_t first, uint32_t count)
+symbols::Children Variables::pageOf(Container const& container, uint64_t first, uint32_t count)
+{
+    return std::visit(core::Overloaded {
+                          [&](ScopeView const& view) {
+                              return view.frame.source->variables(
+                                  *view.frame.frame, view.scope, *view.frame.guest, first, count);
+                          },
+                          [&](symbols::Value const& value) { return value.children(first, count); },
+                      },
+                      container.view);
+}
+
+Variables::Expected<symbols::Children> Variables::childrenOf(Container const& container,
+                                                             uint64_t first,
+                                                             uint32_t count,
+                                                             Request const& request)
 {
     auto result = symbols::Children { .values = {}, .end = symbols::WalkEnd::PageFull };
     while (result.values.size() < count)
     {
-        auto const from = first + result.values.size();
-        auto const wanted = count - static_cast<uint32_t>(result.values.size());
-        auto page = std::visit(core::Overloaded {
-                                   [&](ScopeView const& view) {
-                                       return view.frame.source->variables(
-                                           *view.frame.frame, view.scope, *view.frame.guest, from, wanted);
-                                   },
-                                   [&](symbols::Value const& value) { return value.children(from, wanted); },
-                               },
-                               container.view);
+        if (_watch->isCancelled(request.seq))
+            return std::unexpected { RequestError { .code = RequestErrorCode::Cancelled } };
+        auto page = pageOf(
+            container, first + result.values.size(), count - static_cast<uint32_t>(result.values.size()));
         result.end = page.end;
         auto const isEmpty = page.values.empty();
         std::ranges::move(page.values, std::back_inserter(result.values));
@@ -341,20 +519,39 @@ Variables::Expected<Variables::Container> Variables::containerOf(int64_t referen
             return container;
         });
     if (origin->kind == Origin::Kind::Scope)
-        return scopeOf(*origin).transform(
-            [&](ScopeView view) { return Container { .view = std::move(view), .reference = reference }; });
-    return valueOf(reference).transform(
-        [&](symbols::Value value) { return Container { .view = std::move(value), .reference = reference }; });
+        return scopeOf(*origin).transform([&](ScopeView view) {
+            return Container { .view = std::move(view),
+                               .reference = reference,
+                               .frame = static_cast<std::size_t>(origin->parent) };
+        });
+    return valueOf(reference).transform([&](symbols::Value value) {
+        return Container { .view = std::move(value), .reference = reference, .frame = frameOf(reference) };
+    });
 }
 
 Variables::Expected<Variables::ScopeView> Variables::scopeOf(Origin const& origin)
 {
     // Of a stop that lives, both are there: the reference is of it.
-    auto const frame = _frames->frame(static_cast<std::size_t>(origin.parent));
-    ISOLINE_PRECONDITION(frame.has_value());
-    auto scopes = frame->source->scopes(*frame->frame);
+    auto scopes = scopesOf(static_cast<std::size_t>(origin.parent));
     ISOLINE_PRECONDITION(origin.index < scopes.size());
-    return ScopeView { .frame = *frame, .scope = std::move(scopes[static_cast<std::size_t>(origin.index)]) };
+    return std::move(scopes[static_cast<std::size_t>(origin.index)]);
+}
+
+std::vector<Variables::ScopeView> Variables::scopesOf(std::size_t place)
+{
+    auto all = std::vector<ScopeView> {};
+    for (auto const& view: _frames->views(place))
+        for (auto& scope: view.source->scopes(*view.frame))
+            all.push_back({ .frame = view, .scope = std::move(scope) });
+    return all;
+}
+
+std::size_t Variables::frameOf(int64_t reference) const
+{
+    auto origin = *_references.find(reference);
+    while (!origin.isRoot())
+        origin = *_references.find(origin.parent);
+    return static_cast<std::size_t>(origin.parent);
 }
 
 Variables::Expected<symbols::Value> Variables::valueOf(int64_t reference)
@@ -365,7 +562,10 @@ Variables::Expected<symbols::Value> Variables::valueOf(int64_t reference)
     auto value = _references.valueOf(reference);
     while (!value.has_value())
     {
-        auto const parent = _references.find(way.back())->parent;
+        auto const origin = *_references.find(way.back());
+        if (origin.kind == Origin::Kind::Result)
+            break;
+        auto const parent = origin.parent;
         if (_references.find(parent)->kind == Origin::Kind::Scope)
             break;
         way.push_back(parent);
@@ -388,6 +588,16 @@ Variables::Expected<symbols::Value> Variables::read(Origin const& origin, symbol
 {
     if (origin.kind == Origin::Kind::Raw)
         return parent->raw();
+    if (origin.kind == Origin::Kind::Result)
+    {
+        auto result = evaluated(_expressions[static_cast<std::size_t>(origin.index)],
+                                static_cast<std::size_t>(origin.parent));
+        if (!result.has_value())
+            return std::unexpected { result.error() };
+        if (!result->value().has_value())
+            return std::unexpected { badValue("the value is no longer there") };
+        return *result->value();
+    }
     auto page = symbols::Children {};
     if (parent != nullptr)
         page = parent->children(origin.index, 1);
@@ -396,7 +606,7 @@ Variables::Expected<symbols::Value> Variables::read(Origin const& origin, symbol
         auto const scope = scopeOf(*_references.find(origin.parent));
         if (!scope.has_value())
             return std::unexpected { scope.error() };
-        page = childrenOf({ .view = *scope }, origin.index, 1);
+        page = pageOf({ .view = *scope }, origin.index, 1);
     }
     if (page.values.empty())
         return std::unexpected { badValue("the value is no longer there") };
@@ -421,6 +631,7 @@ Variables::Expected<json::Object> Variables::shown(Container const& container,
         return std::unexpected { errorOf(name.error(), 0) };
     auto each = described({ { "name", *std::move(name) } },
                           { .kind = Origin::Kind::Child, .parent = container.reference, .index = index },
+                          container.frame,
                           value);
     auto const* const scope = std::get_if<ScopeView>(&container.view);
     if (scope == nullptr || !each.has_value())
@@ -432,6 +643,7 @@ Variables::Expected<json::Object> Variables::shown(Container const& container,
 
 Variables::Expected<json::Object> Variables::described(json::Object shown,
                                                        Origin const& origin,
+                                                       std::size_t frame,
                                                        symbols::Value const& value)
 {
     auto const count = value.childCount();
@@ -451,6 +663,10 @@ Variables::Expected<json::Object> Variables::described(json::Object shown,
         shown.set("indexedVariables", static_cast<int64_t>(std::min(*count, uint64_t { INT32_MAX })));
         shown.set("namedVariables", hasRaw ? 1 : 0);
     }
+    if (_client[static_cast<std::size_t>(ClientFeature::MemoryReferences)] == Support::Yes)
+        if (auto const address = value.address(); address.has_value())
+            if (auto memory = _frames->memoryReference(frame, *address); memory.has_value())
+                shown.set("memoryReference", *std::move(memory));
     return shown;
 }
 

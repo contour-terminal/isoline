@@ -229,6 +229,9 @@ class Comparison
         std::ranges::stable_partition(scopes, isOfLocals);
         for (auto const& scope: scopes)
         {
+            // The machine's have a test of their own.
+            if (textAt(scope, { "name" }).starts_with("WebAssembly"))
+                continue;
             auto const isOfStatics = scope["expensive"].isTrue();
             // They are the same in every frame.
             if (isOfStatics && !_staticsAt.insert(stop).second)
@@ -241,6 +244,9 @@ class Comparison
                 seen.insert(name);
                 CAPTURE(textAt(frame, { "name" }), textAt(scope, { "name" }), name, index);
                 CHECK_FALSE(textAt(variable, { "value" }).empty());
+                // A name alone is the innermost variable of that name.
+                if (!isOfStatics && index == 0)
+                    isEvaluatedTo(frame, ownName(variable), variable);
                 // What a line declares has its value behind it.
                 if (index >= all.size() || (isOfLocals(scope) && all[index].codeLine == line))
                     continue;
@@ -256,6 +262,18 @@ class Comparison
                            || (!all[index].isSure && difference.contains("is not available"))));
             }
         }
+    }
+
+    /// Checks that a client which evaluates @p name gets what the variable is.
+    void isEvaluatedTo(json::Value const& frame, std::string const& name, json::Value const& variable)
+    {
+        auto const answer = _editor.ask(
+            "evaluate",
+            json::Object { { "expression", name }, { "frameId", frame["id"] }, { "context", "hover" } });
+        INFO(json::write(answer));
+        CHECK(textAt(answer, { "body", "result" }) == textAt(variable, { "value" }));
+        CHECK((answer["body"]["variablesReference"].asInteger().value_or(-1) != 0)
+              == (variable["variablesReference"].asInteger().value_or(-1) != 0));
     }
 
     Guest const* _guest;
@@ -399,32 +417,35 @@ TEST_CASE("dap.LiveVariables: containers in containers, word for word", "[dap]")
         == R"({"scopes":[)"
            R"({"name":"Arguments","presentationHint":"arguments","variablesReference":1,"expensive":false},)"
            R"({"name":"Locals","presentationHint":"locals","variablesReference":2,"expensive":false},)"
-           R"({"name":"Statics","variablesReference":3,"expensive":true}]})");
+           R"({"name":"Statics","variablesReference":3,"expensive":true},)"
+           R"({"name":"WebAssembly: Locals","variablesReference":4,"expensive":true},)"
+           R"({"name":"WebAssembly: Operands","variablesReference":5,"expensive":true},)"
+           R"({"name":"WebAssembly: Globals","variablesReference":6,"expensive":true}]})");
     constexpr auto Items = "std::vector<(anonymous namespace)::Item> const&";
     constexpr auto Groups = "std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, "
                             "std::vector<int, std::allocator<int>>>";
     constexpr auto Found = "std::optional<std::pair<int, std::basic_string<char, std::char_traits<char>, "
                            "std::allocator<char>>>>";
-    CHECK(bodyOf(editor.ask("variables", opened(1))) == answerOf({ { "items", "size 2", Items, 4 } }));
+    CHECK(bodyOf(editor.ask("variables", opened(1))) == answerOf({ { "items", "size 2", Items, 7 } }));
     CHECK(bodyOf(editor.ask("variables", opened(2)))
-          == answerOf({ { "groups", "size 2", Groups, 5 }, { "found", R"((1, \"one\"))", Found, 6 } }));
+          == answerOf({ { "groups", "size 2", Groups, 8 }, { "found", R"((1, \"one\"))", Found, 9 } }));
     constexpr auto Structure = "{\u2026}";
-    CHECK(bodyOf(editor.ask("variables", opened(4)))
-          == answerOf({ { "[0]", Structure, "(anonymous namespace)::Item", 7 },
-                        { "[1]", Structure, "(anonymous namespace)::Item", 8 },
-                        { "[raw]", Structure, Items, 9 } }));
-    CHECK(bodyOf(editor.ask("variables", opened(5)))
-          == answerOf({ { R"([\"even\"])", "size 1", "std::vector<int>", 10 },
-                        { R"([\"odd\"])", "size 2", "std::vector<int>", 11 },
-                        { "[raw]", Structure, Groups, 12 } }));
-    CHECK(bodyOf(editor.ask("variables", opened(6)))
+    CHECK(bodyOf(editor.ask("variables", opened(7)))
+          == answerOf({ { "[0]", Structure, "(anonymous namespace)::Item", 10 },
+                        { "[1]", Structure, "(anonymous namespace)::Item", 11 },
+                        { "[raw]", Structure, Items, 12 } }));
+    CHECK(bodyOf(editor.ask("variables", opened(8)))
+          == answerOf({ { R"([\"even\"])", "size 1", "std::vector<int>", 13 },
+                        { R"([\"odd\"])", "size 2", "std::vector<int>", 14 },
+                        { "[raw]", Structure, Groups, 15 } }));
+    CHECK(bodyOf(editor.ask("variables", opened(9)))
           == answerOf({ { "first", "1", "int", 0 },
-                        { "second", R"(\"one\")", "std::basic_string<char>", 13 },
-                        { "[raw]", Structure, Found, 14 } }));
-    CHECK(bodyOf(editor.ask("variables", opened(11)))
+                        { "second", R"(\"one\")", "std::basic_string<char>", 16 },
+                        { "[raw]", Structure, Found, 17 } }));
+    CHECK(bodyOf(editor.ask("variables", opened(14)))
           == answerOf({ { "[0]", "1", "int", 0 },
                         { "[1]", "3", "int", 0 },
-                        { "[raw]", Structure, "std::vector<int>", 15 } }));
+                        { "[raw]", Structure, "std::vector<int>", 18 } }));
 }
 
 TEST_CASE("dap.LiveVariables: what was opened at a stop is stale once the program ran", "[dap]")
@@ -560,4 +581,99 @@ TEST_CASE("dap.LiveVariables: without the built-in rules values are as the langu
     CHECK(opened.textOf({ "Locals" }, "groups") == "{\u2026}");
     CHECK(opened.textOf({ "Locals", "groups" }, "__tree_") == "{\u2026}");
     CHECK_FALSE(editor.hasEvent("output"));
+}
+
+TEST_CASE("dap.LiveVariables: an expression is evaluated in the frame it is asked for", "[dap]")
+{
+    auto editor = Editor { { .client = { { "supportsVariableType", true } } } };
+    runTo(editor, Containers, "nested");
+    auto const frames = listOf(editor.ask("stackTrace", threadOne()), "stackFrames");
+    auto const answerTo =
+        [&](std::string_view expression, std::string_view context, json::Value const& frame) {
+            auto arguments = json::Object { { "expression", expression }, { "context", context } };
+            if (!frame.isNull())
+                arguments.set("frameId", frame);
+            return editor.ask("evaluate", std::move(arguments));
+        };
+    auto const resultOf = [&](std::string_view expression) {
+        auto const answer = answerTo(expression, "repl", frames.front()["id"]);
+        return isSuccess(answer) ? textAt(answer, { "body", "result" }) : textAt(answer, { "message" });
+    };
+    CHECK(resultOf(R"(groups["odd"][1])") == "3");
+    CHECK(resultOf(R"(groups["odd"][1] == 3 && found.first < 2)") == "true");
+    CHECK(resultOf("items") == "size 2");
+    CHECK(resultOf(":raw items") == "{\u2026}");
+    CHECK(resultOf(":explain items").contains("std::vector"));
+    CHECK(resultOf(":help").contains(":explain EXPRESSION"));
+    CHECK(resultOf("groups.").starts_with("column 8: "));
+    // The newest frame where none is named, and the one that is named else, which does not know the name.
+    CHECK(textAt(answerTo("found.first", "watch", {}), { "body", "result" }) == "1");
+    CHECK(textAt(answerTo("found.first", "watch", frames[1]["id"]), { "body", "result" })
+              .starts_with("column 1: no such name was found"));
+    CHECK(textAt(answerTo("found", "watch", 9999), { "message" }) == "there is no frame 9999");
+
+    // What is in a result opens like a variable, and a change of it is seen by both.
+    auto const answer = answerTo(R"(groups["odd"])", "watch", frames.front()["id"]);
+    auto const& odd = answer["body"];
+    CHECK(textAt(odd, { "type" }) == "std::vector<int>");
+    CHECK(allIn(editor, odd["variablesReference"]).size() == 2);
+    CHECK(isSuccess(editor.ask("setVariable",
+                               json::Object { { "variablesReference", odd["variablesReference"] },
+                                              { "name", "[1]" },
+                                              { "value", "33" } })));
+    CHECK(Opened { editor }.textOf({ "Locals", "groups", R"(["odd"])" }, "[1]") == "33");
+    CHECK(resultOf(R"(groups["odd"][1])") == "33");
+}
+
+TEST_CASE("dap.LiveVariables: a value says where it is in memory, and a write there is seen", "[dap]")
+{
+    auto editor = Editor { { .client = { { "supportsMemoryReferences", true } } } };
+    runTo(editor, { .name = "scalars-o0-v4", .source = "scalars.c" }, "changeable");
+    auto opened = Opened { editor };
+    auto const node = opened.at({ "Arguments", "node", "*" });
+    auto const valueOf = [&] {
+        auto const all = allIn(editor, node);
+        REQUIRE(!all.empty());
+        return all.front();
+    };
+    auto const before = valueOf();
+    auto const& reference = before["memoryReference"];
+    REQUIRE(reference.asString().has_value());
+    // 104 in little endian.
+    auto const answer =
+        editor.ask("writeMemory", json::Object { { "memoryReference", reference }, { "data", "aAAAAA==" } });
+    INFO(json::write(answer));
+    CHECK(isSuccess(answer));
+    CHECK(textAt(valueOf(), { "value" }) == "104");
+    CHECK(textAt(editor.ask("readMemory", json::Object { { "memoryReference", reference }, { "count", 4 } }),
+                 { "body", "data" })
+          == "aAAAAA==");
+}
+
+TEST_CASE("dap.LiveVariables: the machine's locals are shown beside the program's, and known by name",
+          "[dap]")
+{
+    auto editor = Editor { { .client = { { "supportsVariableType", true } } } };
+    runTo(editor, Containers, "nested");
+    auto const frames = listOf(editor.ask("stackTrace", threadOne()), "stackFrames");
+    auto compared = 0;
+    for (auto const& frame: frames)
+    {
+        CAPTURE(textAt(frame, { "name" }));
+        for (auto const& scope: listOf(editor.ask("scopes", frameArguments(frame)), "scopes"))
+        {
+            if (textAt(scope, { "name" }) != "WebAssembly: Locals")
+                continue;
+            ++compared;
+            auto const locals = allIn(editor, scope["variablesReference"]);
+            REQUIRE(!locals.empty());
+            CHECK(textAt(locals.front(), { "name" }) == "local0");
+            CHECK(textAt(locals.front(), { "type" }) == "i32");
+            CHECK(textAt(editor.ask("evaluate",
+                                    json::Object { { "expression", "local0" }, { "frameId", frame["id"] } }),
+                         { "body", "result" })
+                  == textAt(locals.front(), { "value" }));
+        }
+    }
+    CHECK(compared >= 2);
 }

@@ -24,15 +24,19 @@ struct Origin
     /// The kind of way.
     enum class Kind : uint8_t
     {
-        Scope, ///< A scope of a frame.
-        Child, ///< A child of a scope or a value.
-        Raw,   ///< A value as its language has it, without the formatter that shows it.
-        More,  ///< No value: the children of a scope or a value from one on.
+        Scope,  ///< A scope of a frame.
+        Child,  ///< A child of a scope or a value.
+        Raw,    ///< A value as its language has it, without the formatter that shows it.
+        More,   ///< No value: the children of a scope or a value from one on.
+        Result, ///< What an expression leads to in a frame.
     };
 
     Kind kind = Kind::Scope; ///< Which kind it is.
-    int64_t parent = 0;      ///< The reference it begins at; for a scope the frame's place in the stack.
-    uint64_t index = 0;      ///< The number of the scope or the child, or of the first one; 0 for Raw.
+    int64_t parent = 0;      ///< The reference it begins at; for isRoot() the frame's place in the stack.
+    uint64_t index = 0; ///< The number of the scope, child or expression, or of the first child; 0 for Raw.
+
+    /// Whether the way begins with it, in a frame.
+    [[nodiscard]] bool isRoot() const noexcept { return kind == Kind::Scope || kind == Kind::Result; }
 
     /// Orders ways: only to look for one.
     [[nodiscard]] auto operator<=>(Origin const&) const = default;

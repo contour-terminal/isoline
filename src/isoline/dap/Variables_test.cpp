@@ -278,20 +278,61 @@ class MadeSource final: public ISymbolSource
     }
 };
 
+[[nodiscard]] int64_t referenceOf(json::Value const& variable)
+{
+    return variable["variablesReference"].asInteger().value_or(-1);
+}
+
 /// A stop with two frames, of which the outer one has no source.
-class Stop final: public server::IStoppedFrames
+class Stop final: public server::IStoppedFrames, public server::IRequestWatch
 {
   public:
     explicit Stop(Limits const& limits = {}, ClientFeatures const& client = {}):
-        variables { *this, limits, client }
+        variables { *this, *this, limits, client }
     {
     }
 
-    [[nodiscard]] std::optional<FrameView> frame(std::size_t place) override
+    [[nodiscard]] std::vector<FrameView> views(std::size_t place) override
     {
-        return place == 0
-                   ? std::optional { FrameView { .source = &source, .frame = &_frame, .guest = &_guest } }
-                   : std::nullopt;
+        if (place != 0)
+            return {};
+        auto all = std::vector<FrameView> {
+            { .level = FrameView::Level::Program, .source = &source, .frame = &_frame, .guest = &_guest }
+        };
+        if (machine.has_value())
+            all.push_back({ .level = FrameView::Level::Machine,
+                            .source = &*machine,
+                            .frame = &_frame,
+                            .guest = &_guest });
+        return all;
+    }
+
+    [[nodiscard]] std::optional<std::string> memoryReference(std::size_t place, uint64_t address) override
+    {
+        return std::format("{}:{}", place, address);
+    }
+
+    [[nodiscard]] bool isCancelled(int64_t seq) override { return seq == 7 && questions++ >= patience; }
+
+    /// The answer to `evaluate`.
+    [[nodiscard]] Answer evaluate(std::string_view expression,
+                                  std::string_view context,
+                                  std::size_t place = 0)
+    {
+        return variables.evaluate(
+            place,
+            Request { .command = "evaluate",
+                      .arguments = json::Object { { "expression", expression }, { "context", context } } });
+    }
+
+    /// What a good answer to `evaluate` says, and whether there is something in it.
+    [[nodiscard]] std::string result(std::string_view expression, std::string_view context = "repl")
+    {
+        auto const answer = evaluate(expression, context);
+        if (!answer.body.has_value())
+            return "error: " + server::describe(answer.body.error());
+        return std::string { (*answer.body)["result"].asString().value_or("?") }
+               + (referenceOf(*answer.body) != 0 ? ">" : "");
     }
 
     /// The reference of the scope @p number.
@@ -329,6 +370,9 @@ class Stop final: public server::IStoppedFrames
     }
 
     MadeSource source {};
+    std::optional<MadeSource> machine {}; ///< Where set, the machine's view.
+    int patience = 0;                     ///< How often request 7 is not cancelled yet.
+    int questions = 0;                    ///< How often it was asked about.
     server::Variables variables;
 
   private:
@@ -358,11 +402,6 @@ constexpr auto Statics = std::size_t { 2 };
                                      each["value"].asString().value_or("?"),
                                      each["variablesReference"].asInteger() == 0 ? "" : ">"));
     return result;
-}
-
-[[nodiscard]] int64_t referenceOf(json::Value const& variable)
-{
-    return variable["variablesReference"].asInteger().value_or(-1);
 }
 
 using Texts = std::vector<std::string>;
@@ -725,4 +764,149 @@ TEST_CASE("dap.Variables: an answer has no more texts than it may, and leads to 
     }
     CHECK(answers == 5);
     CHECK(seen == Texts { "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9" });
+}
+
+TEST_CASE("dap.Variables: an expression is shown as a variable is, and opened", "[dap]")
+{
+    auto stop = Stop { Limits {}, clientWith({ ClientFeature::VariableType }) };
+    stop.source.locals = { make({ .name = "count", .text = "3" }),
+                           make({ .name = "pair",
+                                  .text = "{...}",
+                                  .children = { make({ .name = "first", .text = "4" }) },
+                                  .count = 1 }) };
+    CHECK(json::write(stop.evaluate("count", "watch").body.value())
+          == R"({"result":"3","type":"int","variablesReference":0})");
+    CHECK(json::write(stop.evaluate("1 + 2", "hover").body.value())
+          == R"({"result":"3","variablesReference":0})");
+    CHECK(stop.result("pair.first") == "4");
+    auto const pair = referenceOf(stop.evaluate("pair", "watch").body.value());
+    CHECK(summary(stop.list(pair)) == Texts { "first=4" });
+    CHECK(referenceOf(stop.evaluate("pair", "repl").body.value()) == pair);
+}
+
+TEST_CASE("dap.Variables: an expression that fails says why, where the client shows it", "[dap]")
+{
+    auto stop = Stop {};
+    stop.source.locals = { make({ .name = "count" }) };
+    for (auto const context: { "hover", "repl", "variables", "", "a new one" })
+    {
+        CAPTURE(context);
+        auto const answer = stop.evaluate("nobody", context);
+        REQUIRE(!answer.body.has_value());
+        CHECK(answer.body.error().code == RequestErrorCode::ExpressionFailed);
+        CHECK(server::describe(answer.body.error()).starts_with("column 1: no such name was found"));
+    }
+    CHECK(stop.result("nobody", "watch").starts_with("column 1: no such name was found"));
+    CHECK(stop.result("count +", "watch") == "column 8: a value is missing here: behind `+`");
+    CHECK(stop.result("count = 1").starts_with("error: column 7: assignments are not supported"));
+    CHECK(server::describe(stop.evaluate("count", "hover", 1).body.error())
+          == "a frame of the host has no variables");
+}
+
+TEST_CASE("dap.Variables: the console has commands, and other places have none", "[dap]")
+{
+    auto stop = Stop {};
+    stop.source.locals = { make({ .name = "list",
+                                  .text = "size 1",
+                                  .children = { make({ .name = "[0]", .text = "5" }) },
+                                  .count = 1,
+                                  .raw = make({ .name = "list",
+                                                .text = "{...}",
+                                                .children = { make({ .name = "begin", .text = "0x10" }) },
+                                                .count = 1 }) }),
+                           make({ .name = "count", .text = "3" }) };
+    CHECK(stop.result(":raw list") == "{...}>");
+    CHECK(summary(stop.list(referenceOf(stop.evaluate(":raw list", "repl").body.value())))
+          == Texts { "begin=0x10" });
+    CHECK(stop.result("list") == "size 1>");
+    // One that no rule shows is itself.
+    CHECK(stop.result(":raw count") == "3");
+    CHECK(stop.result(":explain count") == "its source has no rules to show values by");
+    CHECK(stop.result(":explain 1 + 1") == "it is a number that was computed, which no rule shows");
+    CHECK(stop.result(":help").contains(":raw EXPRESSION: "));
+    CHECK(stop.result(":what") == "error: there is no command `:what`; `:help` shows those there are");
+    CHECK(stop.result(":help", "watch").starts_with("column 1: "));
+}
+
+TEST_CASE("dap.Variables: what an expression led to is evaluated again after a change", "[dap]")
+{
+    auto stop = Stop {};
+    stop.source.numbers = Numbers { .parts = 1 };
+    auto const list = referenceOf(stop.list(stop.scope(Locals)).front());
+    CHECK(stop.list(list).size() == 4);
+    auto const whole = referenceOf(stop.evaluate("list", "watch").body.value());
+    auto const raw = referenceOf(stop.evaluate(":raw list", "repl").body.value());
+    auto const part = referenceOf(stop.list(whole)[2]);
+    for (auto const& [reference, shown]: std::vector<std::pair<int64_t, Texts>> {
+             { whole, { "a=1>", "b=2>", "b (2)=5>", "[raw]=size 3>" } },
+             { part, { "part=5" } },
+             { raw, { "a=1>", "b=2>", "b (2)=5>" } },
+         })
+    {
+        CAPTURE(reference);
+        CHECK(stop.set(list, "b (2)", "5").body.has_value());
+        CHECK(summary(stop.list(reference)) == shown);
+    }
+    // A result is a container like any other.
+    CHECK(stop.set(whole, "a", "9").body.has_value());
+    CHECK(stop.source.numbers->values.front() == "9");
+
+    stop.variables.resumed();
+    CHECK(stop.ask(whole).body.error().code == RequestErrorCode::StaleReference);
+}
+
+TEST_CASE("dap.Variables: no more results are kept than may be", "[dap]")
+{
+    auto stop = Stop { Limits { .resultsOfStop = 1 } };
+    stop.source.locals = { make({ .name = "a", .text = "1" }), make({ .name = "b", .text = "2" }) };
+    CHECK(stop.result("a") == "1");
+    CHECK(stop.result("a") == "1");
+    CHECK(stop.result("b").starts_with("error: too many variables were opened at this stop"));
+    CHECK(stop.result("1 + 1") == "2");
+}
+
+TEST_CASE("dap.Variables: the machine is shown beside the program, and known by its names", "[dap]")
+{
+    auto stop = Stop {};
+    stop.source.locals = { make({ .name = "count", .text = "3" }) };
+    stop.machine.emplace();
+    stop.machine->locals = { make({ .name = "local0", .text = "7" }),
+                             make({ .name = "count", .text = "8" }) };
+    auto const body = stop.variables.scopes(0).body.value();
+    auto const& scopes = *body["scopes"].asArray();
+    REQUIRE(scopes.size() == 8);
+    CHECK(json::write(scopes[1])
+          == R"({"name":"Locals","presentationHint":"locals","variablesReference":2,"expensive":false})");
+    CHECK(json::write(scopes[5])
+          == R"({"name":"WebAssembly: Locals","variablesReference":6,"expensive":true})");
+    CHECK(summary(stop.list(6)) == Texts { "local0=7", "count=8" });
+    CHECK(stop.result("local0") == "7");
+    CHECK(stop.result("count") == "3");
+    CHECK(stop.result("nobody").starts_with("error: column 1: no such name was found"));
+}
+
+TEST_CASE("dap.Variables: a request that the client cancels ends between two pages, or two variables",
+          "[dap]")
+{
+    auto stop = Stop {};
+    // It gives one child at once.
+    auto many = std::vector<Value> {};
+    for (auto const index: std::views::iota(0, 10))
+        many.push_back(make({ .name = std::format("[{}]", index) }));
+    stop.source.locals = { make({ .name = "many", .children = many, .count = 10, .most = 1 }) };
+    auto const reference = referenceOf(stop.list(stop.scope(Locals)).front());
+    for (auto const patience: { 0, 5, 15 })
+    {
+        CAPTURE(patience);
+        stop.patience = patience;
+        stop.questions = 0;
+        auto const answer = stop.variables.variables(
+            Request { .seq = 7,
+                      .command = "variables",
+                      .arguments = json::Object { { "variablesReference", reference } } });
+        REQUIRE(!answer.body.has_value());
+        CHECK(answer.body.error().code == RequestErrorCode::Cancelled);
+        CHECK(stop.questions == patience + 1);
+    }
+    CHECK(stop.list(reference).size() == 10);
 }

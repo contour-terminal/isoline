@@ -139,6 +139,7 @@ namespace
 EngineHandlers::EngineHandlers(IDebuggee& program,
                                debug::Debugger& debugger,
                                IGuestAccess& guest,
+                               IRequestWatch& watch,
                                Limits const& limits,
                                ClientFeatures const& client,
                                SourceSettings const& settings,
@@ -152,11 +153,18 @@ EngineHandlers::EngineHandlers(IDebuggee& program,
     _breakpoints { debugger, _modules, _files, limits },
     _memories { limits.memoryBytesOfAnswer },
     _driver { symbols::StepLimits { .turns = limits.stepTurns } },
-    _variables { *this, limits, client }
+    _variables { *this, watch, limits, client }
 {
     for (auto const& each: _modules)
         if (each.symbols != nullptr)
             _sources.push_back({ .module = each.module, .source = *each.symbols });
+    for (auto const& [index, each]: core::views::enumerate(_modules))
+        if (each.map.has_value()
+            && firstWithCodeOf(_modules, static_cast<std::size_t>(index)) == static_cast<std::size_t>(index))
+        {
+            _machines.push_back(std::make_unique<symbols::WasmSymbols>(*each.map));
+            _machineSources.push_back({ .module = each.module, .source = *_machines.back() });
+        }
 }
 
 void EngineHandlers::tell(std::string_view about, std::string_view what)
@@ -253,6 +261,7 @@ std::span<EngineHandlers::Row const> EngineHandlers::rows() noexcept
         { .command = Command::Scopes, .answer = &EngineHandlers::scopes },
         { .command = Command::Variables, .answer = &EngineHandlers::variables },
         { .command = Command::SetVariable, .answer = &EngineHandlers::setVariable },
+        { .command = Command::Evaluate, .answer = &EngineHandlers::evaluate },
         { .command = Command::Next, .answer = &EngineHandlers::next },
         { .command = Command::StepIn, .answer = &EngineHandlers::stepIn },
         { .command = Command::StepOut, .answer = &EngineHandlers::stepOut },
@@ -495,7 +504,8 @@ Answer EngineHandlers::writeMemory(Request const& request)
     if (!result.has_value())
         return { .body = std::unexpected { std::move(result).error() } };
     return { .body = std::move(result->body),
-             .events = result->changed == Changed::Yes ? _variables.changed() : std::vector<json::Object> {} };
+             .events =
+                 result->changed == Changed::Yes ? _variables.changed() : std::vector<json::Object> {} };
 }
 
 json::Object EngineHandlers::moduleOf(std::size_t index, ModuleView const& view)
@@ -544,28 +554,65 @@ void EngineHandlers::resumed()
     _paused.reset();
 }
 
-std::optional<FrameView> EngineHandlers::frame(std::size_t place)
+std::expected<std::size_t, RequestError> EngineHandlers::placeOfFrame(int64_t id) const
+{
+    if (id >= 1 && id < _firstFrame)
+        return std::unexpected { RequestError { .code = RequestErrorCode::StaleReference } };
+    if (id < 1 || std::cmp_greater_equal(id - _firstFrame, _framesGiven))
+        return std::unexpected { RequestError { .code = RequestErrorCode::BadValue,
+                                                .detail = std::format("there is no frame {}", id) } };
+    return static_cast<std::size_t>(id - _firstFrame);
+}
+
+Answer EngineHandlers::evaluate(Request const& request)
+{
+    // Without a frame the protocol means what is known everywhere. The newest frame knows that, too.
+    auto const id = request.arguments["frameId"].asInteger();
+    auto const place = id.has_value() ? placeOfFrame(*id) : std::size_t { 0 };
+    if (!place.has_value())
+        return { .body = std::unexpected { place.error() } };
+    return _variables.evaluate(*place, request);
+}
+
+std::vector<FrameView> EngineHandlers::views(std::size_t place)
 {
     auto const frames = _driver.shown();
     if (place >= frames.size())
-        return std::nullopt;
+        return {};
     if (!_paused.has_value())
-        _paused.emplace(*_guest->pausedGuest(), _sources);
+        _paused.emplace(*_guest->pausedGuest(), _sources, _machineSources);
     auto const physical = frames[place].physicalFrame;
-    auto* const source = _paused->sourceOf(physical);
-    if (source == nullptr)
-        return std::nullopt;
-    return FrameView { .source = source, .frame = &frames[place], .guest = &_paused->guest(physical) };
+    auto views = std::vector<FrameView> {};
+    if (auto* const source = _paused->program.sourceOf(physical); source != nullptr)
+        views.push_back({ .level = FrameView::Level::Program,
+                          .source = source,
+                          .frame = &frames[place],
+                          .guest = &_paused->program.guest(physical) });
+    auto const frame =
+        std::ranges::find(_paused->machineFrames, physical, &symbols::LogicalFrame::physicalFrame);
+    if (auto* const source = _paused->machine.sourceOf(physical);
+        source != nullptr && frame != _paused->machineFrames.end())
+        views.push_back({ .level = FrameView::Level::Machine,
+                          .source = source,
+                          .frame = &*frame,
+                          .guest = &_paused->machine.guest(physical) });
+    return views;
+}
+
+std::optional<std::string> EngineHandlers::memoryReference(std::size_t place, uint64_t address)
+{
+    // The memory that symbols::PausedGuestStack reads.
+    constexpr auto Memory = uint32_t { 0 };
+    auto const& frame = _guest->pausedGuest()->frames()[_driver.shown()[place].physicalFrame];
+    return _memories.referenceTo(frame.instance, Memory, address);
 }
 
 Answer EngineHandlers::scopes(Request const& request)
 {
-    auto const id = *request.arguments["frameId"].asInteger();
-    if (id >= 1 && id < _firstFrame)
-        return { .body = std::unexpected { RequestError { .code = RequestErrorCode::StaleReference } } };
-    if (id < 1 || std::cmp_greater_equal(id - _firstFrame, _framesGiven))
-        return refused(std::format("there is no frame {}", id));
-    return _variables.scopes(static_cast<std::size_t>(id - _firstFrame));
+    auto const place = placeOfFrame(*request.arguments["frameId"].asInteger());
+    if (!place.has_value())
+        return { .body = std::unexpected { place.error() } };
+    return _variables.scopes(*place);
 }
 
 Answer EngineHandlers::stackTrace(Request const& request)

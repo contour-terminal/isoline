@@ -153,7 +153,7 @@ enum class Continued : uint8_t
 
 /// The handlers of a session over a debug guest without the session: whatever stops the guest answers a
 /// request to pause too, as if the session parked it at every instruction.
-class ParkedEverywhere final: public detail::IGuestAccess, private IDebuggee
+class ParkedEverywhere final: public detail::IGuestAccess, public detail::IRequestWatch, private IDebuggee
 {
   public:
     explicit ParkedEverywhere(Walk const& walk, Continued continued = Continued::No):
@@ -161,7 +161,7 @@ class ParkedEverywhere final: public detail::IGuestAccess, private IDebuggee
         _continued { continued },
         _guest { walk.guest },
         _modules { ModuleEntry { .name = "guest", .module = _guest.module() } },
-        _handlers { *this, _guest.debugger(), *this, Limits {}, countingFrom1(), {} }
+        _handlers { *this, _guest.debugger(), *this, *this, Limits {}, countingFrom1(), {} }
     {
         CHECK(_handlers.introduction().size() == 1);
         _guest.onStopped = [this](isoline::debug::PausedGuest& guest) {
@@ -182,6 +182,7 @@ class ParkedEverywhere final: public detail::IGuestAccess, private IDebuggee
     [[nodiscard]] std::optional<ResumeKind> dropped() const noexcept { return _dropped; }
 
     // detail::IGuestAccess.
+    [[nodiscard]] bool isCancelled(int64_t /*seq*/) override { return false; }
     [[nodiscard]] isoline::debug::PausedGuest* pausedGuest() override { return _paused; }
 
   private:

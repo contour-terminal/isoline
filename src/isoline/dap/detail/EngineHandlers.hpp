@@ -3,7 +3,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -29,6 +31,7 @@
 #include <isoline/symbols/PausedProgram.hpp>
 #include <isoline/symbols/StepDriver.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/WasmSymbols.hpp>
 
 namespace isoline::dap::detail
 {
@@ -60,6 +63,7 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     EngineHandlers(IDebuggee& program,
                    debug::Debugger& debugger,
                    IGuestAccess& guest,
+                   IRequestWatch& watch,
                    Limits const& limits,
                    ClientFeatures const& client,
                    SourceSettings const& settings,
@@ -82,6 +86,21 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     void resumed() override;
 
   private:
+    /// The paused guest in both views.
+    struct PausedViews
+    {
+        PausedViews(debug::PausedGuest& guest,
+                    std::span<symbols::ModuleSymbols const> sources,
+                    std::span<symbols::ModuleSymbols const> machines):
+            program { guest, sources }, machine { guest, machines }, machineFrames { machine.frames() }
+        {
+        }
+
+        symbols::PausedProgram program;                   ///< By the sources there are.
+        symbols::PausedProgram machine;                   ///< By symbols::WasmSymbols.
+        std::vector<symbols::LogicalFrame> machineFrames; ///< Its frames: one for each physical one.
+    };
+
     /// A request that is answered here.
     struct Row
     {
@@ -107,7 +126,13 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     [[nodiscard]] Answer stepIn(Request const& request) { return step(request, debug::ResumeKind::StepIn); }
     [[nodiscard]] Answer stepOut(Request const& request) { return step(request, debug::ResumeKind::StepOut); }
 
-    [[nodiscard]] std::optional<FrameView> frame(std::size_t place) override;
+    [[nodiscard]] Answer evaluate(Request const& request);
+
+    [[nodiscard]] std::vector<FrameView> views(std::size_t place) override;
+    [[nodiscard]] std::optional<std::string> memoryReference(std::size_t place, uint64_t address) override;
+
+    /// The place in the stack of a frame that a client names by its id.
+    [[nodiscard]] std::expected<std::size_t, RequestError> placeOfFrame(int64_t id) const;
 
     [[nodiscard]] Answer setBreakpoints(Request const& request)
     {
@@ -211,8 +236,10 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     std::vector<json::Object> _introduction {};      ///< introduction().
     std::vector<ModuleView> _modules;                ///< One for each of the program's; it stays as it is.
     std::vector<symbols::ModuleSymbols> _sources {}; ///< Those of them that have a source.
-    ClientFiles _files;                              ///< What the client's paths mean.
-    Breakpoints _breakpoints;                        ///< The client's.
+    std::vector<std::unique_ptr<symbols::WasmSymbols>> _machines {}; ///< The machine's view of each code.
+    std::vector<symbols::ModuleSymbols> _machineSources {};          ///< The same with their modules.
+    ClientFiles _files;                                              ///< What the client's paths mean.
+    Breakpoints _breakpoints;                                        ///< The client's.
     std::map<std::size_t, Disassembly> _listings {}; ///< By the module's place; see listingOf().
     Memories _memories;                              ///< Those the client was told of.
     symbols::StepDriver _driver;                     ///< The steps, and the frames of the stop shown.
@@ -223,7 +250,7 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     int64_t _firstFrame = 1;
     std::size_t _framesGiven = 0; ///< How many ids the stop took.
     /// What variables are read through, from the first that is read at a stop until the guest goes on.
-    std::optional<symbols::PausedProgram> _paused {};
+    std::optional<PausedViews> _paused {};
     Variables _variables; ///< The scopes and variables of the stop, which refers to this for its frames.
 };
 

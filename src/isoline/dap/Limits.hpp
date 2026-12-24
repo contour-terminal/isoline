@@ -52,7 +52,8 @@ struct Limits
     std::size_t memoryBytesOfAnswer = std::size_t { 1 } << 20U; ///< The most bytes `readMemory` may ask for.
     std::size_t instructionsOfAnswer = 10'000; ///< The most instructions `disassemble` may ask for.
     std::size_t instructionBytes = 1'000;      ///< The longest text of one of them, such as a br_table's.
-    std::size_t sourcesOfAnswer = 10'000;     ///< The files `loadedSources` gives; the console tells of more.
+    std::size_t sourcesOfAnswer = 10'000; ///< The files `loadedSources` gives; the console tells of more.
+    std::size_t resultsOfStop = 10'000;   ///< The expressions whose results the client may open at a stop.
     std::size_t referencesOfStop = 1'000'000; ///< The live references of one stop.
 
     /// The references of a session, which are never used again; past it values show without children.

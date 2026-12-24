@@ -30,7 +30,8 @@ namespace
                                                                   "busy",
                                                                   "cancelled",
                                                                   "launchFailed",
-                                                                  "staleReference" });
+                                                                  "staleReference",
+                                                                  "expressionFailed" });
     static_assert(ErrorNames.size() == RequestErrorTable.size());
 
     std::string summaryOf(json::Value const& message)

@@ -87,6 +87,7 @@ class Session::Parts final:
     public debug::IDebugHandler,
     public detail::IGuestSignals,
     public detail::IGuestAccess,
+    public detail::IRequestWatch,
     public detail::IProgramOpener
 {
   public:
@@ -229,6 +230,10 @@ class Session::Parts final:
 
     [[nodiscard]] debug::PausedGuest* pausedGuest() override { return _gate.pausedGuest(); }
 
+    // detail::IRequestWatch.
+
+    [[nodiscard]] bool isCancelled(int64_t seq) override { return _events.isCancelled(seq); }
+
     // detail::IProgramOpener, on the session's thread.
 
     [[nodiscard]] detail::OpenedProgram open(ClientFeatures const& client,
@@ -237,7 +242,7 @@ class Session::Parts final:
         // The logic was told of a loaded program, so there is one, and run() keeps it until the session's
         // end.
         auto& handlers = _handlers.emplace(
-            *_debuggee.load(), *_debugger.load(), *this, _limits, client, settings, _embedderRules);
+            *_debuggee.load(), *_debugger.load(), *this, *this, _limits, client, settings, _embedderRules);
         return { .handlers = handlers, .events = handlers.introduction() };
     }
 
