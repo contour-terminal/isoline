@@ -1100,6 +1100,7 @@ if(ISOLINE_TESTING)
         "Module"
         "ModuleEquality"
         "NameSection"
+        "NestedTypedCall|300"
         "NullNormalization|interpreter"
         "NumericEdges|600"
         "NullCollector"
