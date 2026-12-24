@@ -64,6 +64,13 @@ class IPausedProgram
     /// @return Its range.
     [[nodiscard]] virtual debug::OffsetRange innermostBody() = 0;
 
+    /// How many physical frames the call stack of the stopped thread has, over all modules and with those of
+    /// host functions. It is asked for at every stop. A driver only compares the numbers of two stops of one
+    /// step, to tell whether a frame has ended: an inlined call is none.
+    /// @return Their number. This one counts by frames(), and so costs a whole call stack at every stop: a
+    ///         client that can count them by itself overrides it, as PausedProgram does.
+    [[nodiscard]] virtual std::size_t depth();
+
     /// The call stack as the sources have it, over all modules. It may cost much more than the others, and
     /// is asked for only at a stop to show.
     /// @return The frames, the innermost first, as ISymbolSource::stack() gives them.
@@ -167,6 +174,8 @@ class StepDriver
         debug::ResumeKind kind {}; ///< What the person asked for.
         Begun begun = Begun::InSource;
         Passed passed = Passed::Nothing;
+        /// IPausedProgram::depth() where the person asked for it, or in the frame it has come back to since.
+        std::size_t depth = 0;
         std::size_t turns = 0; ///< How often it went on by itself.
     };
 
@@ -183,6 +192,7 @@ class StepDriver
     [[nodiscard]] std::optional<StepPlan> showOneMore(Step const& step);
 
     StepLimits _limits;
+    std::size_t _depth = 0;               ///< IPausedProgram::depth() at the last stop.
     std::vector<LogicalFrame> _frames {}; ///< At the last stop shown.
     std::size_t _hidden = 0;              ///< How many of them are not shown.
     InnermostCode _code {};               ///< Where the guest stood there.

@@ -256,6 +256,16 @@ struct Scope
 /// How to go on for a step in the source: the answer for debug::IDebugHandler::onStop().
 using StepPlan = debug::Resume;
 
+/// What has become of the physical frame that a step is in: the one it began in, or the one it came back to
+/// since.
+enum class SteppedFrame : uint8_t
+{
+    Stands, ///< It is on the stack yet: whatever the step comes to is that frame's own next code.
+    /// It has just returned, or an exception unwound it: the stack is shallower. A step is told so once for
+    /// each time it comes back.
+    Ended,
+};
+
 /// Why a page of children ends where it does.
 ///
 /// The enumerators are the rows of WalkEndTable, in the same order.
@@ -499,7 +509,9 @@ class ISymbolSource
     /// What a client does for a step, whose kind stays the one its user asked for, and what StepDriver does
     /// for it:
     /// 1. it answers its debugger with stepPlan() of the innermost frame it shows (LogicalFrame::entry);
-    /// 2. at the next stop, if that is for the step's end (debug::StopReason::Step), it asks finishStep();
+    /// 2. at the next stop, if that is for the step's end (debug::StopReason::Step), it asks finishStep()
+    ///    and tells it whether the stack is shallower than at 1, or than where the step last came back to
+    ///    (SteppedFrame::Ended);
     /// 3. it answers with the plan it gets, and goes on with 2;
     /// 4. where there is none the step is done, and it shows the stop.
     ///
@@ -519,13 +531,16 @@ class ISymbolSource
     /// Whether a step that stopped is done: see stepPlan(). It is not where a person would be shown a place
     /// that is not being run: in the part of a function that sets its variables up, behind a call that
     /// returned to code of another line, for a step in, in a function without source, and in one that the
-    /// compiler made to call another, such as that which adjusts `this` for a virtual function.
+    /// compiler made to call another, such as that which adjusts `this` for a virtual function. Nor is a
+    /// step over or out done that came back from the function it began in to a piece of another inlined
+    /// call, which the optimiser put there: it goes on to the next statement of the code that made the call.
     /// @param where Where the guest stopped.
     /// @param kind What the step is: StepIn, StepOver or StepOut.
     /// @param frame What became of the frame it was in.
     /// @return How to go on; nothing if the stop is one to show.
     [[nodiscard]] virtual std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
-                                                             debug::ResumeKind kind) = 0;
+                                                             debug::ResumeKind kind,
+                                                             SteppedFrame frame) = 0;
 
     /// The groups of variables a frame has.
     /// @param frame The frame, as stack() gave it.

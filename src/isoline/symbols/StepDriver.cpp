@@ -54,11 +54,19 @@ std::span<LogicalFrame const> shownFrames(std::span<LogicalFrame const> frames,
     return frames.subspan(std::min(static_cast<std::size_t>(first - frames.begin()), frames.size() - 1));
 }
 
+std::size_t IPausedProgram::depth()
+{
+    // Inlined calls share one, and are no calls.
+    auto const stack = frames();
+    return stack.empty() ? 0 : std::size_t { stack.back().physicalFrame } + 1;
+}
+
 std::optional<StepPlan> StepDriver::stopped(IPausedProgram& program,
                                             StopReason reason,
                                             std::span<SourcePosition const> breakpoints)
 {
     auto const code = program.innermost();
+    _depth = program.depth();
     // Whatever stops the guest beside the step ends it, and so does whoever asked for a pause.
     auto step = std::exchange(_step, std::nullopt);
     if (reason != StopReason::Step || program.answersPauseRequest())
@@ -94,7 +102,7 @@ std::optional<StepPlan> StepDriver::step(ResumeKind kind)
     _step.reset();
     if (kind != ResumeKind::StepIn && kind != ResumeKind::StepOver && kind != ResumeKind::StepOut)
         return StepPlan { .kind = kind };
-    auto step = Step { .kind = kind };
+    auto step = Step { .kind = kind, .depth = _depth };
     if (kind == ResumeKind::StepIn && _hidden > 0)
         return showOneMore(step);
     auto plan = StepPlan { .kind = kind };
@@ -116,7 +124,15 @@ std::optional<StepPlan> StepDriver::planBehind(Step& step, IPausedProgram& progr
         && (code.source == nullptr || !code.source->positionOf(*code.where).has_value()))
         return std::nullopt;
     if (code.source != nullptr)
-        return code.source->finishStep(*code.where, step.kind);
+    {
+        // Against the frame the step is in: the one it began in, and once that ended the one it came back to.
+        // Only the first stop there is one behind a call that returned. Whatever stops the step later, it
+        // came to by running on, and that is the calling code's own next statement.
+        auto const depth = program.depth();
+        auto const frame = depth < step.depth ? SteppedFrame::Ended : SteppedFrame::Stands;
+        step.depth = std::min(step.depth, depth);
+        return code.source->finishStep(*code.where, step.kind, frame);
+    }
     if (step.kind != ResumeKind::StepIn)
         return std::nullopt;
     step.passed = Passed::ForeignCode;
