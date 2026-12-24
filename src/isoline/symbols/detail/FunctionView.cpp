@@ -123,6 +123,14 @@ namespace
         return copy != FunctionCode::Itself;
     }
 
+    /// Whether a copy is another one or around it; the function itself is around all.
+    [[nodiscard]] bool isAround(FunctionCode const& code, uint32_t copy, uint32_t inner) noexcept
+    {
+        while (inner != copy && inner != FunctionCode::Itself)
+            inner = code.copies[inner].parent;
+        return inner == copy;
+    }
+
     /// Where to stop for a function: behind its prologue.
     [[nodiscard]] std::optional<uint32_t> stopIn(FunctionCode const& code, debug::CodeMap const& map)
     {
@@ -542,6 +550,13 @@ std::optional<StepPlan> FunctionView::finishStep(debug::CodeLocation const& wher
         };
         return StepPlan { .kind = kind, .within = codeOfStep(*code, copy, StepWay::In, isLine) };
     }
+    // The optimiser may have put a piece of another inlined copy here, whose call is over or yet to come. A
+    // step in shows its statement; any other goes on to the next one of the code that the call is in.
+    auto const caller = code->copyAt(call->offset);
+    if (kind != debug::ResumeKind::StepIn && !isAround(*code, copy, caller))
+        return StepPlan { .kind = debug::ResumeKind::StepOver,
+                          .within = codeOfStep(
+                              *code, caller, StepWay::Over, [](FileLine const&) { return false; }) };
     if (row->line != 0 && holds(row->flags, dwarf::LineFlags::IsStatement))
         return std::nullopt;
     // A step in still shows whatever begins a statement, in inlined copies and in functions called from here.

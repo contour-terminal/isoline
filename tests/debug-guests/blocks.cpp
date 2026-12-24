@@ -73,6 +73,35 @@ int volatile sink = 0;
     return count;
 }
 
+/// What the optimiser sets with one instruction for two members, but for the last one.
+struct Filled
+{
+    int left = 2;
+    int right = 3;
+    int count = 3;
+    int whole = 9;
+    int part = 1;
+
+    Filled() {}
+};
+
+/// Keeps what an address leads to: anyone may read it from here on.
+[[gnu::noinline]] void keep(void const* address)
+{
+    __asm__ volatile("nop" : : "r"(address) : "memory");
+    sink = 0;
+}
+
+/// The optimiser needs the 1 of `part` behind the call again, and gives it that member's line there: a piece
+/// of the inlined constructor, which has long run.
+[[gnu::noinline]] int behindAPiece()
+{
+    Filled const filled;
+    keep(&filled);
+    int volatile one = 1;
+    return one + filled.part;
+}
+
 } // namespace
 
 /// returns: 1
@@ -86,6 +115,8 @@ extern "C" __attribute__((export_name("run"))) int run()
         return -3;
     if (behindCalls(6) != 4)
         return -4;
+    if (behindAPiece() != 2)
+        return -5;
     sink = 1; // stop: run
     return 1;
 }
