@@ -40,8 +40,12 @@ class Linker;
 
 using canonical::ResourceValue;
 using runtime::GuestThread;
+using runtime::GuestThreadId;
 using runtime::GuestThreadState;
+using runtime::GuestWait;
+using runtime::GuestWaitTable;
 using runtime::HostResourceIdentity;
+using runtime::HostStackThread;
 using runtime::IHostResourceDestructor;
 
 /// A resource type the host defines (Linker::defineResource()): a name for messages and what destroys
@@ -728,10 +732,12 @@ class ComponentStore
     [[nodiscard]] uint32_t hostHolds(ResourceValue const& own) const noexcept;
 
     /// The threads of the guests, for the client of the store's debugger to list, on the store's thread, or
-    /// on another while that one waits: at a stop, or between two turns of the store's loop. For now one at
-    /// most: the one whose code runs or is stopped at, else one that stands for all that live. It is ready
-    /// if any of them is, as guest code runs then without the host's doing.
-    /// @return It, and what it does; none where no call is in progress, or for a moved-from store.
+    /// on another while that one waits: at a stop, or between two turns of the store's loop. At a stop the
+    /// one that is GuestThreadState::Running stopped, and is what debug::PausedGuest shows; between turns
+    /// none is. A function lifted with a callback is one thread through all its calls. HostStackThread comes
+    /// first, where the host called guest code that needs no thread of its own; the others follow in the
+    /// order they were made.
+    /// @return They; none where no call is in progress, or for a moved-from store.
     /// @throws std::bad_alloc When the list cannot be stored.
     [[nodiscard]] std::vector<GuestThread> threads() const;
 

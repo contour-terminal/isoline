@@ -320,8 +320,8 @@ class HostCallTable
     /// @param id Its id.
     void end(HostCallId id) noexcept;
 
-    /// Tells the calls there are from those made later (abandonNew()): at a debugger's stop, and once a call
-    /// made there returned.
+    /// Tells the calls there are from those made later (abandonNew()): as a call begins that a debugger's
+    /// client makes at a stop.
     void keepAll() noexcept { _firstNew = _next; }
 
     /// Has the failure of each call made since keepAll(), by a call that failed at a debugger's stop, be

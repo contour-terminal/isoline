@@ -1715,6 +1715,11 @@ namespace
         mutable uint64_t _steps = 0; ///< The work counter, bumped by the const walks too.
     };
 
+    /// A use one loop deeper weighs this many times more, as a power of two: a loop runs about 8 times.
+    constexpr auto DepthWeightShift = uint32_t { 3 };
+    /// The deepest loop told apart from a shallower one, so that a weight stays far within 64 bits.
+    constexpr auto MaxWeighedDepth = uint32_t { 6 };
+
     /// Where each root is defined, the store into its root cell running in the gap after (P5b Decision D16):
     /// at its instruction's write; at the instruction a fixed register defines it at, which the copy out of
     /// that register follows; or at its block's entry, a block's parameter. Found by the definition itself,
@@ -2077,6 +2082,8 @@ namespace
                                                                         uint32_t slotsFrom,
                                                                         uint64_t positions,
                                                                         std::span<uint32_t const> roots,
+                                                                        std::span<uint32_t const> loopEnds,
+                                                                        Layout const& layout,
                                                                         RootCells const& rootCells,
                                                                         CancellationPoll& poll,
                                                                         std::pmr::memory_resource& memory)
@@ -2125,7 +2132,9 @@ namespace
                                                    .end = ranges.back().end,
                                                    .size = facts.widths[reg] == machine::ValueWidth::Vector
                                                                ? SlotSize::Bytes16
-                                                               : SlotSize::Bytes8 });
+                                                               : SlotSize::Bytes8,
+                                                   .reservedUntil = loopEnds[reg],
+                                                   .weight = useWeight(facts.uses.of(reg), layout) });
             }
             if (auto polled = poll.step(spilled.size()); !polled)
                 return std::unexpected { polled.error() };
@@ -2147,6 +2156,18 @@ namespace
                         slotsFrom + packing->bytes + (uint64_t { rootCells.cells[roots[reg]] } * SlotBytes));
             placements._slotBytes += uint64_t { rootCells.count } * SlotBytes;
             return placements;
+        }
+
+        /// How hot a spilled value's slot is: its uses, each weighed by its loop depth
+        /// (SlotLifetime::weight).
+        [[nodiscard]] static uint64_t useWeight(std::span<UseSite const> uses, Layout const& layout) noexcept
+        {
+            auto weight = uint64_t { 0 };
+            for (auto const& use: uses)
+                weight += uint64_t { 1 }
+                          << (DepthWeightShift
+                              * std::min(layout.loopDepth(layout.slotOf(use.position)), MaxWeighedDepth));
+            return weight;
         }
 
         /// The bytes the spill slots take together, the root cells included.
@@ -2931,6 +2952,27 @@ namespace
             work->phase = phase;
     }
 
+    /// Per virtual register, the end of the loop whose header takes it as a parameter: the loop's back edges
+    /// write it there, past its last read. 0 for every other register.
+    [[nodiscard]] std::pmr::vector<uint32_t> loopEndsOfParameters(MachineFunction const& function,
+                                                                  Layout const& layout,
+                                                                  std::pmr::memory_resource& memory)
+    {
+        auto headEnds = std::pmr::vector<uint32_t>(layout.blockCount(), 0, &memory);
+        for (auto const slot: std::views::iota(uint32_t { 0 }, layout.blockCount()))
+        {
+            auto const blockEnd = slot + 1 < layout.blockCount() ? layout.start(slot + 1) : layout.end();
+            for (auto head = layout.loopHead(slot); head != None; head = layout.parentLoopHead(head))
+                headEnds[head] = std::max(headEnds[head], blockEnd);
+        }
+        auto loopEnds = std::pmr::vector<uint32_t>(function.virtualRegisterCount(), 0, &memory);
+        for (auto const slot: std::views::iota(uint32_t { 0 }, layout.blockCount()))
+            if (layout.loopHead(slot) == slot)
+                for (auto const parameter: function.parameters(layout.block(slot)))
+                    loopEnds[std::to_underlying(parameter)] = headEnds[slot];
+        return loopEnds;
+    }
+
     /// Whether @p ranges, a register's live ranges in order, hold its value past @p position: a range that
     /// holds it and goes on after it. One that ends at @p position is a read there, the last.
     [[nodiscard]] Across livePast(std::span<LiveRange const> ranges, uint32_t position) noexcept
@@ -3081,6 +3123,7 @@ namespace
             return std::unexpected { CompileError { .code = CompileErrorCode::TooManyRootCells,
                                                     .requested = rootCount,
                                                     .limit = in.limits.maxRootCells } };
+        auto const loopEnds = loopEndsOfParameters(function, layout, memory);
         auto const rootLifetimes = rootCellLifetimes(RootCellFacts { .function = function,
                                                                      .facts = facts,
                                                                      .layout = layout,
@@ -3102,6 +3145,8 @@ namespace
                                            static_cast<uint32_t>(outgoing),
                                            uint64_t { layout.end() } + 1,
                                            roots,
+                                           loopEnds,
+                                           layout,
                                            *rootCells,
                                            poll,
                                            memory);
