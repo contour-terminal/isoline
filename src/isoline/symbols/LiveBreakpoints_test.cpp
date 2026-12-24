@@ -326,6 +326,12 @@ constexpr auto KnownLines = std::to_array<KnownStops>({
     // The line of a class is that of the constructors the compiler made: behind the members they come back to
     // it only to return.
     { "o0", "shapes.cpp", "run", "struct Animal", [](int) { return 1; } },
+    { "o0", "names.cpp", "run", "struct Base", [](int) { return 1; } },
+    { "o0", "names.cpp", "run", "Derived(): v", [](int) { return 1; } },
+    // The optimiser stores several members at once, which belongs to the line of one.
+    { "o2", "names.cpp", "run", "int part = 1;", [](int) { return 1; } },
+    { "o2", "names.cpp", "run", "sink = step * argument;", [](int) { return 1; } },
+    { "o2", "names.cpp", "run", "sum = sum + ", [](int) { return 1; } },
     { "o0", "shapes.cpp", "run", "struct Duck:", [](int) { return 3; } },
     { "o0", "shapes.cpp", "run", "struct Swimmer:", [](int) { return 2; } },
     { "o0", "shapes.cpp", "run", "struct Walker:", [](int) { return 2; } },

@@ -4,6 +4,7 @@
 #include <core/async/Task.hpp>
 #include <core/async/ThreadPoolExecutor.hpp>
 #include <core/net/EventLoop.hpp>
+#include <core/net/StandardStreams.hpp>
 
 #include <algorithm>
 #include <array>
@@ -243,6 +244,8 @@ namespace
         auto const allocator = run.engine->defaultMemoryAllocator();
         auto store =
             componentApi::ComponentStore { *run.engine, *allocator, *run.config, std::move(wasiContext) };
+        auto const notice =
+            StoreNotice { run.turns, GuestStore { .interrupter = store.interrupter(), .component = &store } };
         // A core module's start function is guest code.
         if (askBetweenTurns(run.turns) == Turn::End)
             co_return GuestEnd { .kind = GuestEndKind::Stopped };
@@ -293,11 +296,34 @@ namespace
         // uncovered-end(resolved-unreturned)
         co_return returnedOutcome(*pending, *wasi);
     }
+
+    /// The native services over the tool's loop and file system.
+    /// @param loaded The component, whose policy the network keeps to.
+    /// @param blocking Where blocking calls run.
+    /// @param streams The guest's standard streams, of which none is a terminal; none: the process's.
+    [[nodiscard]] std::unique_ptr<wasi::NativeWasiServices> nativeServices(
+        LoadedComponent const& loaded,
+        core::async::IExecutor& blocking,
+        std::optional<core::net::StandardStreams> streams)
+    {
+        auto& environment = loaded.context.environment;
+        auto network = wasi::NativeNetworkOptions { .policy = loaded.policy };
+        if (!streams)
+            return wasi::makeNativeWasiServices(
+                *environment.loop, blocking, environment.fileSystem, std::move(network));
+        return std::make_unique<wasi::NativeWasiServices>(*environment.loop,
+                                                          blocking,
+                                                          environment.fileSystem,
+                                                          std::move(*streams),
+                                                          wasi::TerminalPresence {},
+                                                          std::move(network));
+    }
 } // namespace
 
 std::expected<LoadedComponent, Failure> loadComponent(VerbContext const& context,
                                                       VerbArguments arguments,
-                                                      std::span<std::byte const> bytes)
+                                                      std::span<std::byte const> bytes,
+                                                      DebugSetup const* debugged)
 {
     auto const& input = arguments.input;
     if (arguments.isGiven(VerbOption::Invoke))
@@ -313,13 +339,15 @@ std::expected<LoadedComponent, Failure> loadComponent(VerbContext const& context
     auto policy = networkPolicyFrom(arguments);
     if (!policy)
         return fail(Refusal::CommandLine, std::format("{}: error: {}", input, policy.error()));
-    auto const choice = engineConfigFrom(arguments, context.features, context.limits, context.environment);
+    auto choice = engineConfigFrom(arguments, context.features, context.limits, context.environment);
     if (!choice)
         return std::unexpected { choice.error() };
+    applyDebugSetup(debugged, choice->config);
     auto const engine = api::Engine { choice->config };
     auto const config = componentApi::ComponentConfig {
         .features = componentRunFeatures(),
-        .limits = component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes }
+        .limits = component::ComponentLimits { .maxComponentBytes = context.limits.maxModuleBytes },
+        .debugger = debugged == nullptr ? nullptr : debugged->debugger
     };
     // Uncached: P8's tool cache keeps core modules, and P11's loader seam is synchronous (left for a later
     // task).
@@ -344,16 +372,15 @@ struct PreparedComponent::Host
     /// @param directory The key directory, opened before any grant.
     /// @param executor What the services' blocking calls run on.
     /// @param tls The client TLS context, made over @p executor.
+    /// @param streams The guest's standard streams; none: the process's.
     Host(LoadedComponent const& loaded,
          ToolKeyDirectory directory,
          std::unique_ptr<core::async::ThreadPoolExecutor> executor,
-         std::shared_ptr<core::net::ITlsContext> tls):
+         std::shared_ptr<core::net::ITlsContext> tls,
+         std::optional<core::net::StandardStreams> streams):
         keyDirectory { std::move(directory) },
         blocking { std::move(executor) },
-        native { wasi::makeNativeWasiServices(*loaded.context.environment.loop,
-                                              *blocking,
-                                              loaded.context.environment.fileSystem,
-                                              wasi::NativeNetworkOptions { .policy = loaded.policy }) },
+        native { nativeServices(loaded, *blocking, std::move(streams)) },
         recorder { loaded.arguments.isGiven(VerbOption::WasiCallLog) ? &log : nullptr },
         services { native->services(recorder) },
         network { *loaded.context.environment.loop, services.resolver, loaded.policy, std::move(tls) },
@@ -382,7 +409,8 @@ PreparedComponent::PreparedComponent(std::unique_ptr<LoadedComponent> loaded,
 PreparedComponent::PreparedComponent(PreparedComponent&&) noexcept = default;
 PreparedComponent::~PreparedComponent() = default;
 
-core::async::Task<std::expected<PreparedComponent, Failure>> PreparedComponent::prepare(LoadedComponent given)
+core::async::Task<std::expected<PreparedComponent, Failure>> PreparedComponent::prepare(
+    LoadedComponent given, std::optional<core::net::StandardStreams> streams)
 {
     auto loaded = std::make_unique<LoadedComponent>(std::move(given));
     auto const& context = loaded->context;
@@ -407,8 +435,8 @@ core::async::Task<std::expected<PreparedComponent, Failure>> PreparedComponent::
     auto tls = co_await clientTlsFor(context, loaded->arguments, blocking.get());
     if (!tls)
         co_return std::unexpected { std::move(tls.error()) };
-    auto host =
-        std::make_unique<Host>(*loaded, std::move(*keyDirectory), std::move(blocking), std::move(*tls));
+    auto host = std::make_unique<Host>(
+        *loaded, std::move(*keyDirectory), std::move(blocking), std::move(*tls), std::move(streams));
     auto const guard =
         wasi::policy::KeyDirectoryGuard { context.environment.fileSystem, *host->keyDirectory.handle };
     auto made =

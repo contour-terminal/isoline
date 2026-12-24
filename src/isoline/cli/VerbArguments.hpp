@@ -56,10 +56,11 @@ enum class VerbOption : uint8_t
     RequestTimeout,        ///< `--request-timeout`: a request's deadline, its store interrupted past it (D9).
     PostResponseGrace,     ///< `--post-response-grace`: how long a store runs on after its response (D9).
     MemoryBudget, ///< `--memory-budget`: the bytes `serve`'s stores may take together, worst case (D9).
+    Log,          ///< `--log`: where `debug` writes its own messages.
 };
 
 /// The last VerbOption enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastVerbOption = VerbOption::MemoryBudget;
+inline constexpr auto LastVerbOption = VerbOption::Log;
 
 /// Whether an option takes a value.
 enum class OptionKind : uint8_t
@@ -381,6 +382,16 @@ inline constexpr auto VerbOptions = std::to_array<VerbOptionRow>({
       .choiceName = {},
       .help = "The memory serve's stores may take together, each counted at its worst case: 4GiB by default "
               "(B, KiB, MiB or GiB)." },
+    { .option = VerbOption::Log,
+      .shortName = '\0',
+      .name = "log",
+      .kind = OptionKind::Value,
+      .placeholder = "FILE",
+      .defaultValue = {},
+      .choices = {},
+      .choiceName = {},
+      .help = "Where debug writes how its session ended: standard error by default, and then only what went "
+              "wrong." },
 });
 
 static_assert(meta::firstMisplacedRow<LastVerbOption>(VerbOptions, &VerbOptionRow::option)

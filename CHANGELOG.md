@@ -23,6 +23,11 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
   line, and variables that can be read and changed. Containers of the C++ library are shown by their elements, and types
   of a program by rules in JSON. `StepDriver` and `PausedProgram` leave a client little more to write than what it
   shows.
+- **Debugging a module without debug information**
+  ([debug-symbols.md](docs/debug-symbols.md#code-without-debug-information)). `symbols::WasmSymbols` shows functions by
+  the names of the name section, locals, operands and globals by their numbers, and steps by an instruction.
+  `text::InstructionPrinter` gives the text of single instructions, as `ModuleWriter` writes them;
+  `debug::CodeMap` gives a function's name and the instruction at an offset.
 - **WASI 0.3's network: `wasi:sockets` and `wasi:http`** ([docs/wasi.md](docs/wasi.md)). TCP, UDP and name
   lookup, and an HTTP/1.1 client, service and middleware over core-cpp's `core::http`, all behind one network
   policy per `WasiHost` (`policy::NetworkPolicy`) that denies everything by default and is checked on the address

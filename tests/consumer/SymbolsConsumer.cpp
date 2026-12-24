@@ -19,6 +19,7 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/Expression.hpp>
 #include <isoline/symbols/PausedGuestStack.hpp>
 #include <isoline/symbols/StepDriver.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
@@ -80,6 +81,20 @@ int checkSource(isoline::debug::CodeMap const& map)
     return 0;
 }
 
+/// The expressions of conditions and watches.
+/// @return The exit status.
+int checkExpressions()
+{
+    auto const expression = isoline::symbols::Expression::parse("a.b[3] > 5 && *p == 2");
+    if (!expression.has_value() || expression->text() != "a.b[3] > 5 && *p == 2")
+        return fail("Expression::parse(...).has_value()");
+    auto const refused = isoline::symbols::Expression::parse("flags & 4 == 0");
+    if (refused.has_value() || refused.error().code != isoline::symbols::ExpressionErrorCode::MixedBitwise
+        || isoline::symbols::describe(refused.error(), "flags & 4 == 0").empty())
+        return fail("Expression::parse(...).error().code == ExpressionErrorCode::MixedBitwise");
+    return 0;
+}
+
 } // namespace
 
 int main()
@@ -102,5 +117,7 @@ int main()
     auto const plan = driver.step(isoline::debug::ResumeKind::StepOver);
     if (!plan.has_value() || plan->kind != isoline::debug::ResumeKind::StepOver || !driver.shown().empty())
         return fail("StepDriver {}.step(StepOver) is a step");
-    return checkSource(*map);
+    if (auto const status = checkSource(*map); status != 0)
+        return status;
+    return checkExpressions();
 }

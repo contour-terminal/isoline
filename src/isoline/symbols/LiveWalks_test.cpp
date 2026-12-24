@@ -98,10 +98,15 @@ constexpr auto EnteredFunctions = std::to_array<Entered>({
       "inBounds beyond signedQuotient signedRemainder signedLess unsignedLess wideSignedQuotient "
       "wideSignedRemainder wideSignedLess wideUnsignedLess wideShift wideProduct" },
     { "inlined", "run outer middle innermost looped pieces partial templates scaled twoCalls constant" },
+    { "kinds", "run sumOfBlocks countOf sumOfTree" },
     // Of the library, what the compiler makes itself is described all the same.
     { "library", "run ~tuple ~__tuple_impl ~__tuple_leaf" },
     { "linked", "run larger otherSource sameName countCall" },
     { "loops", "run reset unrolled split collatz sorted peeled leaving copied put parted doubled listed" },
+    { "names",
+      "run Derived Base keep ofBases ofUnion inLambda operator() inNested withUsing withDirective withAlias "
+      "inBlocks withUnion inLocalType method declares inOne useElsewhere function usingInBlocks inlinedOne "
+      "user part before useOwnOfOther" },
     { "scalars",
       "run integers floats pointers shadowed structures tripleFrom sumOf mixed counted summed changeable" },
     { "shapes",

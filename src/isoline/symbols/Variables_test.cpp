@@ -467,6 +467,44 @@ TEST_CASE("Variables.locationListsAreCountedAnewWithEachStack", "[symbols]")
     CHECK(refused > 0);
 }
 
+TEST_CASE("Variables.languageOfAnInlinedFunction", "[symbols]")
+{
+    // As linked with optimisation across languages: each function has the other one inlined.
+    auto const language = [](uint64_t code) {
+        return number(At::Language, code);
+    };
+    constexpr auto C11 = 0x1d;
+    constexpr auto Rust = 0x1c;
+    auto made = Description { {}, { language(C11) } };
+    auto const functionOfC = made.add(Tag::Subprogram, { named("add") });
+    auto const caller = made.begin(Tag::Subprogram, { named("caller"), from(0x100), length(0x40) });
+    auto const copyOfRust = made.begin(Tag::InlinedSubroutine, { refers(At::AbstractOrigin, 0) });
+    auto const copyInCopy = made.add(Tag::InlinedSubroutine, { refers(At::AbstractOrigin, functionOfC) });
+    made.end();
+    made.end();
+    made.unit({ language(Rust) });
+    auto const functionOfRust = made.add(Tag::Subprogram, { named("twice") });
+    auto const callerOfRust = made.begin(Tag::Subprogram, { named("main"), from(0x200), length(0x40) });
+    auto const copyOfC = made.add(Tag::InlinedSubroutine, { refers(At::AbstractOrigin, functionOfC) });
+    made.end();
+    made.unit();
+    auto const withoutLanguage = made.add(Tag::Subprogram, { named("unknown") });
+    made.retarget(copyOfRust, functionOfRust);
+    made.close();
+    auto const map = guestMap("scalars-o0-v4");
+    auto const symbols = DwarfSymbols::createFrom(map, made.builder().sections()).value();
+    auto const languageAt = [&](uint32_t scope, uint32_t function) {
+        return symbols->languageOf({ .token = tokenOf({ .scope = scope, .function = function }) });
+    };
+    CHECK(languageAt(caller, caller) == SourceLanguage::C);
+    CHECK(languageAt(copyOfRust, caller) == SourceLanguage::Rust);
+    CHECK(languageAt(copyInCopy, caller) == SourceLanguage::C);
+    CHECK(languageAt(callerOfRust, callerOfRust) == SourceLanguage::Rust);
+    CHECK(languageAt(copyOfC, callerOfRust) == SourceLanguage::C);
+    CHECK(languageAt(withoutLanguage, withoutLanguage) == SourceLanguage::Unknown);
+    CHECK(languageAt(0xffff'fff0, caller) == SourceLanguage::Unknown);
+}
+
 TEST_CASE("Variables.source", "[symbols]")
 {
     // The whole way of a client: a frame's scopes, and their variables, in debug guests whose memory is that

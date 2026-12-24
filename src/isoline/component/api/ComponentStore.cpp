@@ -1019,7 +1019,7 @@ std::vector<GuestThread> ComponentStore::threads() const
 
 std::string ComponentStore::trapMessage() const
 {
-    auto const* const trap = _state == nullptr ? nullptr : _state->runtime.trapInFlight();
+    auto const* const trap = _state == nullptr ? nullptr : _state->runtime.stoppedTrap();
     return trap == nullptr ? std::string {} : trap->message();
 }
 

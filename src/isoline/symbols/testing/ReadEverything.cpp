@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -13,6 +14,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -88,6 +90,24 @@ namespace
             text.remove_prefix(1 + lead->further);
         }
         return true;
+    }
+
+    /// The line of the variant of the built-in rules that shows a value.
+    /// @param explanation Value::explanation().
+    /// @return It; nothing where none does.
+    [[nodiscard]] std::optional<uint32_t> shownBy(std::string_view explanation)
+    {
+        constexpr auto Before = std::string_view { "variant in line " };
+        auto const end = explanation.find(": it fits and is shown");
+        if (end == std::string_view::npos || !explanation.contains(" of the built-in rules"))
+            return std::nullopt;
+        auto const begin = explanation.rfind(Before, end);
+        if (begin == std::string_view::npos)
+            return std::nullopt;
+        auto line = uint32_t { 0 };
+        auto const digits = explanation.substr(begin + Before.size(), end - begin - Before.size());
+        auto const read = std::from_chars(digits.data(), digits.data() + digits.size(), line);
+        return read.ec == std::errc {} ? std::optional { line } : std::nullopt;
     }
 
     /// Asks one source everything.
@@ -268,6 +288,8 @@ namespace
                 fail("a value without a text");
             if (depth == 0)
                 return;
+            if (auto const line = shownBy(value.explanation()))
+                ++told.variants[*line];
             auto const count = value.childCount();
             auto const page = value.children(0, 5);
             seen(page);
@@ -349,11 +371,13 @@ namespace
     };
 } // namespace
 
-WhatWasTold& WhatWasTold::operator+=(WhatWasTold const& other) noexcept
+WhatWasTold& WhatWasTold::operator+=(WhatWasTold const& other)
 {
     answers += other.answers;
     containers += other.containers;
     std::ranges::transform(ends, other.ends, ends.begin(), std::plus {});
+    for (auto const& [line, count]: other.variants)
+        variants[line] += count;
     return *this;
 }
 

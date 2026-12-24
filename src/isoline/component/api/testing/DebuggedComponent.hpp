@@ -61,6 +61,10 @@ enum class StopText : uint8_t
     NewestFrame, ///< The newest alone.
 };
 
+/// The steps an entry into a debugged component may take: no test's guest needs as many, so that one that
+/// loops for ever because nothing stopped it fails its test (Trap{StepLimitExceeded}), and does not hang it.
+inline constexpr auto DebuggedSteps = uint64_t { 1'000'000 };
+
 /// A debugger whose handler records each stop as text, "Breakpoint callee f", its reason and the names of its
 /// frames' functions, and answers as the test says; and an engine of debug code for the components it debugs.
 class DebuggedComponent final: public debug::IDebugHandler
@@ -77,7 +81,8 @@ class DebuggedComponent final: public debug::IDebugHandler
                                StopText text = StopText::AllFrames):
         engine { isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Interpreter,
                                               .dispatch = dispatch,
-                                              .debugCode = isoline::api::DebugCode::Emitted } },
+                                              .debugCode = isoline::api::DebugCode::Emitted,
+                                              .store = { .maxSteps = DebuggedSteps } } },
         debugger { *this, options },
         _text { text }
     {
@@ -92,6 +97,8 @@ class DebuggedComponent final: public debug::IDebugHandler
     [[nodiscard]] debug::Resume onStop(debug::PausedGuest& guest) override
     {
         auto text = std::string { reasonName(guest.reason()) };
+        if (guest.thread() == debug::StoppedThread::Another)
+            text += " beside";
         for (auto const& frame: guest.frames())
         {
             auto const* const module = guest.moduleOf(frame);
@@ -110,7 +117,7 @@ class DebuggedComponent final: public debug::IDebugHandler
         return resume;
     }
 
-    void onUndebuggedThread() override { events.emplace_back("second thread"); }
+    void onUndebuggedContext() override { events.emplace_back("second thread"); }
 
     /// Loads @p bytes for the engine (REQUIRE: it loads).
     [[nodiscard]] Component load(std::span<std::byte const> bytes, ComponentConfig const& config) const
@@ -147,6 +154,23 @@ class DebuggedComponent final: public debug::IDebugHandler
             }
         }
         FAIL("no function " << name);
+    }
+
+    /// The index of the function @p name of @p module (REQUIRE: it has one).
+    [[nodiscard]] static uint32_t functionNamed(isoline::api::Module const& module, std::string_view name)
+    {
+        auto const map = debug::CodeMap::of(module);
+        REQUIRE(map.has_value());
+        for (auto const function: std::views::iota(uint32_t { 0 }))
+        {
+            auto const count = map->instructionCount(function);
+            if (!count && count.error().code == debug::BreakpointErrorCode::NoSuchFunction)
+                break;
+            if (functionName(module, function) == name)
+                return function;
+        }
+        FAIL("no function " << name);
+        return 0;
     }
 
     isoline::api::Engine engine;                    ///< The components' engine.

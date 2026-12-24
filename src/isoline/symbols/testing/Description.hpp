@@ -89,15 +89,28 @@ class Description
 {
   public:
     /// Begins the first unit, whose root is open.
-    explicit Description(dwarf::testing::UnitOptions const& options = {}): _options { options } { unit(); }
+    /// @param root The attributes of the root.
+    explicit Description(dwarf::testing::UnitOptions const& options = {},
+                         std::initializer_list<Given> root = {}):
+        _options { options }
+    {
+        unit(root);
+    }
 
     /// Ends the unit and begins another one.
-    void unit()
+    /// @param root The attributes of its root.
+    void unit(std::initializer_list<Given> root = {})
+    {
+        close();
+        _builder.unit(_options);
+        begin(dwarf::Tag::CompileUnit, root);
+    }
+
+    /// Ends the unit.
+    void close()
     {
         while (_open > 0)
             end();
-        _builder.unit(_options);
-        begin(dwarf::Tag::CompileUnit, {});
     }
 
     /// Adds an entry without children.
@@ -166,8 +179,7 @@ class Description
     /// Ends all and opens it. The result reads this object, which must stay as it is.
     [[nodiscard]] dwarf::DebugInfo open()
     {
-        while (_open > 0)
-            end();
+        close();
         auto info = dwarf::DebugInfo::of(_builder.sections());
         REQUIRE(info.has_value());
         return *std::move(info);

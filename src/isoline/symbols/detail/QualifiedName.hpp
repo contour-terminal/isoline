@@ -37,6 +37,9 @@ class QualifiedName
     /// @return Them; none for a text that is no name.
     [[nodiscard]] std::vector<std::string> const& parts() const noexcept { return _parts; }
 
+    /// Whether the name began with `::`, so that its first part is in nothing.
+    [[nodiscard]] bool isFromTheRoot() const noexcept { return _root == Root::Global; }
+
     /// Whether parameters were taken off, which fits() does not know of.
     /// @return Given if there were some, if only `()`.
     [[nodiscard]] Parameters parameters() const noexcept { return _parameters; }

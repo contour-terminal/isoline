@@ -2331,10 +2331,18 @@ then, and besides:
   still wait are taken off their stacks then, which is no stop.
 - **One thread is debugged,** which is all a program of the wasi-sdk has. A component may start more, or have several
   calls in progress. The thread whose guest code is in progress the longest is debugged, until its outermost call ended;
-  the next one follows. Others stop at nothing meanwhile, neither at breakpoints nor at traps, and
-  `IDebugHandler::onUndebuggedThread()` tells the client once that this happens.
-- **`PausedGuest::call()` may wait.** A guest function that waits for the host suspends `onStop()` with its thread, and
-  the store's loop goes on without the stop being answered.
+  the next one follows. The others stop only for a trap and for `requestPause()`, which whichever thread runs next
+  answers. `PausedGuest::thread()` is `StoppedThread::Another` then, and `frames()` is that thread's stack. They pass
+  breakpoints, and a step asked for there is a `Continue`. `IDebugHandler::onUndebuggedContext()` tells the client once
+  that such code runs.
+- **`PausedGuest::call()` may not wait.** A guest function that sleeps, reads or writes is refused where it would wait,
+  with `CallRefusal::WouldWait`: the thread it would suspend is the one that is stopped. What it changed until
+  then stays changed, but nothing it began reaches the guest later: a call of the host may go on, its result is dropped.
+  The same holds where a trap of the component model ended the call, which then ends the call alone.
+- **`onStop()` runs on a fiber's stack** as a rule, the stopped thread's: `ComponentLimits::fiberHostReserveBytes`, 1 MiB
+  unless set. At a breakpoint of a plain program all but some 11 KB of it is left, but a guest that nests calls through
+  the host deeply takes nearly all, and past the end the process ends. So neither recurse deeply there nor keep large
+  arrays. Hand work such as reading debug information to another thread, and wait for it.
 
 ### Why it stopped
 
@@ -2474,8 +2482,8 @@ one.
 - **Only guests started for it.** The debugger is part of the store from its creation. It cannot be attached to a
   running store, nor to another process.
 - **Only the interpreter.** Neither compiled code nor the reference interpreter can be debugged.
-- **One thread of a component.** A second thread that runs guest code beside the first stops nowhere (*Debugging a
-  component*). What a thread that waits for the host is in the middle of cannot be seen while it waits.
+- **One thread of a component.** A second one that runs guest code beside the first stops at no breakpoint and cannot be
+  stepped (*Debugging a component*). What a thread that waits for the host is in the middle of cannot be seen while it waits.
 - **Threads one by one.** Each thread of a guest is a store, with a debugger of its own. Pausing one leaves the others
   running, and they may change a shared memory while you look at it.
 - **A tail call hides the frame it replaced.** Where a tail call itself traps, by the step limit or an interrupt, say,

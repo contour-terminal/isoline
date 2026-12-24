@@ -727,18 +727,20 @@ class ComponentStore
     /// @return The count; 0 for a moved-from store.
     [[nodiscard]] uint32_t hostHolds(ResourceValue const& own) const noexcept;
 
-    /// The threads of the guests, for the client of the store's debugger to list: at a stop, or between two
-    /// turns of the store's loop. For now one at most: the one whose code runs or is stopped at, else the
-    /// first started of those that live.
+    /// The threads of the guests, for the client of the store's debugger to list, on the store's thread, or
+    /// on another while that one waits: at a stop, or between two turns of the store's loop. For now one at
+    /// most: the one whose code runs or is stopped at, else one that stands for all that live. It is ready
+    /// if any of them is, as guest code runs then without the host's doing.
     /// @return It, and what it does; none where no call is in progress, or for a moved-from store.
     /// @throws std::bad_alloc When the list cannot be stored.
     [[nodiscard]] std::vector<GuestThread> threads() const;
 
     /// Why the component trapped, for the client of the store's debugger at a stop for
-    /// debug::StopReason::Trap: a trap of the component model reaches the core code as TrapCode::HostTrap,
-    /// which is all debug::PausedGuest::trap() can say.
-    /// @return The trap's message; empty where the core code itself trapped, whose trap says why, or none is
-    ///         on its way.
+    /// debug::StopReason::Trap, on the store's thread or on another while that one waits: a trap of the
+    /// component model reaches the core code as TrapCode::HostTrap, which is all debug::PausedGuest::trap()
+    /// can say.
+    /// @return The trap's message; empty where the core code itself trapped, whose trap says why, at a stop
+    ///         for another reason, and outside of a stop.
     /// @throws std::bad_alloc When the message cannot be stored.
     [[nodiscard]] std::string trapMessage() const;
 

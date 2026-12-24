@@ -23,6 +23,8 @@
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/detail/Characters.hpp>
 #include <isoline/symbols/detail/Entries.hpp>
+#include <isoline/symbols/detail/QualifiedName.hpp>
+#include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/detail/UnitIndex.hpp>
 
 namespace isoline::symbols::detail
@@ -723,6 +725,73 @@ std::optional<dwarf::Entry> Names::typeNamed(dwarf::Unit const& unit,
         result = *type;
     }
     return result;
+}
+
+NamedPlaces Names::valuesNamed(dwarf::Unit const& unit, std::string_view name)
+{
+    // One pair more than is given tells that there are more.
+    constexpr auto Enough = 2 * (MostOfAName + 1);
+    if (indexOf(unit) == nullptr)
+        return {};
+    // No name of a type begins like this key.
+    auto found = foundBy(unit, std::format("={}", name), [&](UnitIndex const& index) {
+        auto result = std::vector<uint32_t> {};
+        auto const isNamed = [name](dwarf::Entry const& entry) {
+            return nameOf(declarationOf(entry)) == name;
+        };
+        for (auto const place: index.statics() | std::views::take_while([&result](uint32_t /*place*/) {
+                                   return result.size() < Enough;
+                               }))
+            if (unit.entryAt(place).transform(isNamed).value_or(false))
+                result.insert(result.end(), { place, 0 });
+        for (auto const place: index.enumerations())
+        {
+            auto child = unit.entryAt(place).and_then(
+                [](dwarf::Entry const& enumeration) { return enumeration.firstChild(); });
+            auto left = Types::MostMembers;
+            while (child.has_value() && child->has_value() && left > 0 && result.size() < Enough)
+            {
+                auto const& entry = **child;
+                if (entry.tag() == Tag::Enumerator && nameOf(entry) == name)
+                    result.insert(result.end(), { static_cast<uint32_t>(entry.offset()), place });
+                child = entry.nextSibling();
+                --left;
+            }
+            // Of an enumeration that cannot be read, or not to its end, nobody knows whether it has the name.
+            if (!child.has_value() || left == 0)
+                result.resize(Enough);
+            if (result.size() >= Enough)
+                break;
+        }
+        return result;
+    });
+    auto const extent = found.size() < Enough ? SearchExtent::Whole : SearchExtent::Partly;
+    found.resize(std::min(found.size(), Enough - 2));
+    return { .places = std::move(found), .extent = extent };
+}
+
+NamedPlaces Names::typesNamed(dwarf::Unit const& unit, std::string_view name)
+{
+    if (indexOf(unit) == nullptr)
+        return {};
+    // No name of a value begins like this key.
+    auto found = foundBy(unit, std::format("=:{}", name), [&](UnitIndex const& index) {
+        auto result = std::vector<uint32_t> {};
+        for (auto const types: { index.types(), index.declaredTypes() })
+            for (auto const place: types)
+            {
+                if (result.size() > MostOfAName)
+                    break;
+                auto const type = unit.entryAt(place);
+                auto const own = type.has_value() ? nameOf(*type) : std::string_view {};
+                if (own.starts_with(name) && (own == name || withoutArguments(own) == name))
+                    result.push_back(place);
+            }
+        return result;
+    });
+    auto const extent = found.size() <= MostOfAName ? SearchExtent::Whole : SearchExtent::Partly;
+    found.resize(std::min(found.size(), MostOfAName));
+    return { .places = std::move(found), .extent = extent };
 }
 
 std::vector<std::string> Names::instancesOf(dwarf::Unit const& unit, std::string_view templateName)

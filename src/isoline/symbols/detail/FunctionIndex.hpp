@@ -15,7 +15,7 @@
 namespace isoline::symbols::detail
 {
 
-/// Finds functions, and the inlined copies of functions, by their names.
+/// Finds functions, the inlined copies of functions, and the variables outside of functions, by their names.
 ///
 /// Building it reads every entry of every unit once. It keeps no names but numbers made of them, 12 bytes for
 /// each entry, so what it finds are candidates, whose names the caller compares.
@@ -37,6 +37,20 @@ class FunctionIndex
     /// @return Their places in .debug_info, rising.
     [[nodiscard]] std::vector<uint32_t> candidates(QualifiedName const& name) const;
 
+    /// The entries of variables outside of functions, of static members and of enumerators that may have a
+    /// name.
+    /// @param name The name.
+    /// @return Their places in .debug_info, rising.
+    [[nodiscard]] std::vector<uint32_t> values(QualifiedName const& name) const;
+
+    /// Why it does not have all of them, as firstFailure(). They leave room for the functions: of many
+    /// variables it may lack some where it has all functions.
+    /// @return The failure; nothing if it has all.
+    [[nodiscard]] std::optional<dwarf::Error> const& firstLostValue() const noexcept
+    {
+        return _firstFailure.has_value() ? _firstFailure : _firstLostValue;
+    }
+
     /// Why it does not have all functions: the first entry that could not be read, or LimitReached where the
     /// meter was spent or the memory used up.
     /// @return The failure; nothing if it has all.
@@ -44,10 +58,13 @@ class FunctionIndex
 
     /// How much memory it takes.
     /// @return The bytes, which do not change.
-    [[nodiscard]] uint64_t keptBytes() const noexcept { return _rows.capacity() * sizeof(Row); }
+    [[nodiscard]] uint64_t keptBytes() const noexcept
+    {
+        return (_rows.capacity() + _values.capacity()) * sizeof(Row);
+    }
 
   private:
-    /// A function or a copy with code.
+    /// A function or a copy with code, or a variable.
     struct Row
     {
         uint32_t name = 0;  ///< The number of its name without template arguments.
@@ -58,8 +75,13 @@ class FunctionIndex
 
     class Builder;
 
-    std::vector<Row> _rows; ///< By name, then by place.
+    /// The entries of @p rows that may have a name.
+    [[nodiscard]] static std::vector<uint32_t> placesIn(std::span<Row const> rows, QualifiedName const& name);
+
+    std::vector<Row> _rows;   ///< By name, then by place.
+    std::vector<Row> _values; ///< The variables, as _rows.
     std::optional<dwarf::Error> _firstFailure;
+    std::optional<dwarf::Error> _firstLostValue;
 };
 
 } // namespace isoline::symbols::detail
