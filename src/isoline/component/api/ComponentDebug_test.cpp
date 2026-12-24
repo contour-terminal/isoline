@@ -1392,6 +1392,9 @@ TEST_CASE("ComponentDebug.aSuspendedStackEndsAsTheGuestGoesOn", "[debug]")
     {
         program.guest.breakAt(program.component, "beside");
         program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+            // The function called below starts a thread that stops here, too.
+            if (!kept.empty())
+                return std::nullopt;
             kept = paused.suspended();
             auto const& module = *paused.moduleOf(paused.frames().front());
             auto const index = DebuggedComponent::functionNamed(module, "begin");
@@ -1418,7 +1421,11 @@ TEST_CASE("ComponentDebug.aSuspendedStackEndsAsTheGuestGoesOn", "[debug]")
         CHECK(pending->state() == PendingState::Running);
         checkEnded();
     }
-    // Nor once all that it was read from is gone.
+    // Nor once its thread ended, whose invocations are gone, in a store that lives on.
+    CHECK_FALSE(program.drive().has_value());
+    CHECK(program.store->threads().empty());
+    checkEnded();
+    // Nor once the store is gone.
     program.instance.reset();
     program.store.reset();
     checkEnded();
