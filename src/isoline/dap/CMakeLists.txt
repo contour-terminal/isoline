@@ -24,6 +24,8 @@ target_sources(isoline_dap
         detail/EngineHandlers.hpp
         detail/Events.cpp
         detail/Events.hpp
+        detail/FrameNames.cpp
+        detail/FrameNames.hpp
         detail/Gate.cpp
         detail/Gate.hpp
         detail/HitCondition.cpp
@@ -31,6 +33,8 @@ target_sources(isoline_dap
         detail/Memories.cpp
         detail/Memories.hpp
         detail/ModuleView.hpp
+        detail/Naming.cpp
+        detail/Naming.hpp
         detail/Output.cpp
         detail/Output.hpp
         detail/Reading.cpp

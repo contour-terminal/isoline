@@ -60,6 +60,16 @@ void References::keep(int64_t reference, symbols::Value value)
     _entries[placeOf(reference)].value = std::move(value);
 }
 
+void References::setExpression(Origin const& origin, std::string expression)
+{
+    if (auto const known = _numbers.find(origin); known != _numbers.end())
+    {
+        auto& entry = _entries[placeOf(known->second)];
+        entry.expression = std::move(expression);
+        entry.proof = Proof::Given;
+    }
+}
+
 std::expected<std::string, ReferenceError> References::nameOf(int64_t container,
                                                               uint64_t index,
                                                               std::string_view own,
@@ -112,7 +122,10 @@ std::optional<SentChild> References::childNamed(int64_t container, std::string_v
 void References::dropValues() noexcept
 {
     for (auto& entry: _entries)
+    {
         entry.value.reset();
+        entry.proof = Proof::Needed;
+    }
 }
 
 void References::clear() noexcept

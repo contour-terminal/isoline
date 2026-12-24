@@ -262,6 +262,8 @@ Variables::Expected<json::Object> Variables::resultOf(ConsoleLine const& line, s
         shown = described({}, *origin, place, value);
     if (!shown.has_value())
         return shown;
+    if (!isRawAsked)
+        _references.setExpression(*origin, std::string { expression->text() });
     auto result = json::Object {};
     for (auto const& member: *shown)
         if (member.name == "value")
@@ -275,33 +277,12 @@ Variables::Expected<symbols::ExpressionResult> Variables::evaluated(symbols::Exp
                                                                     std::size_t place)
 {
     auto const views = _frames->views(place);
-    auto error = std::optional<symbols::ExpressionError> {};
-    for (auto const& view: views)
-    {
-        auto result = expression.evaluate(*view.source, *view.frame, *view.guest);
-        if (result.has_value())
-            return *std::move(result);
-        // A name that neither view knows is the program's to tell about.
-        auto const isUnknown = result.error().code == symbols::ExpressionErrorCode::UnknownName;
-        if (!isUnknown || !error.has_value())
-            error = std::move(result).error();
-        // The machine is asked only for what the program is sure not to have: else a value of the machine
-        // could be taken for a variable that the source knows of and did not find.
-        if (!isUnknown || !error->detail.empty())
-            break;
-    }
-    if (!error.has_value())
+    if (views.empty())
         return std::unexpected { failedExpression("nothing is known of the variables here: the frame is of "
                                                   "the host, or of code without debug information") };
-    auto why = symbols::describe(*error, expression.text());
-    // Another view may have the name, but not all of the expression.
-    if (error->code == symbols::ExpressionErrorCode::UnknownName && error->detail.empty() && views.size() > 1)
-        if (auto const name =
-                symbols::Expression::parse(expression.text().substr(error->offset, error->length));
-            name.has_value()
-            && name->evaluate(*views.back().source, *views.back().frame, *views.back().guest).has_value())
-            why += ": it is of the machine, and those names cannot be in one expression with the program's";
-    return std::unexpected { failedExpression(std::move(why)) };
+    return evaluateIn(expression, views).transform_error([&](symbols::ExpressionError const& error) {
+        return failedExpression(symbols::describe(error, expression.text()));
+    });
 }
 
 Variables::Expected<Origin> Variables::originOf(symbols::Expression const& expression, std::size_t place)
@@ -350,13 +331,14 @@ Variables::Expected<json::Array> Variables::childrenShown(Container const& conta
     if (!found.has_value())
         return std::unexpected { found.error() };
     auto& children = *found;
+    auto const naming = namingOf(container);
     auto bytes = std::size_t { 0 };
     for (auto const& [index, child]: core::views::enumerate(children.values))
     {
         // To read the text of a child is a walk of its own.
         if (_watch->isCancelled(request.seq))
             return std::unexpected { RequestError { .code = RequestErrorCode::Cancelled } };
-        auto each = this->shown(container, first + static_cast<uint64_t>(index), child);
+        auto each = this->shown(container, naming, first + static_cast<uint64_t>(index), child);
         if (!each.has_value())
             return std::unexpected { each.error() };
         bytes += textBytesOf(*each);
@@ -448,7 +430,8 @@ Variables::Expected<symbols::Value> Variables::childAgain(Container const& conta
     // Elements are called by their numbers, and what a pointer leads to is `*`, wherever that is.
     if (page.values.front().place() != sent.place)
         return std::unexpected { badValue(
-            std::format("`{}` is another element now; open the list again", sent.own)) };
+            sent.own == "*" ? std::string { "`*` is another variable now; open the pointer again" }
+                            : std::format("`{}` is another element now; open the list again", sent.own)) };
     return page.values.front();
 }
 
@@ -646,7 +629,27 @@ Variables::Expected<symbols::Value> Variables::read(Origin const& origin, symbol
     return page.values.front();
 }
 
+Naming Variables::namingOf(Container const& container)
+{
+    if (_limits.evaluateNameBytes == 0)
+        return {};
+    auto views = _frames->views(container.frame);
+    auto const* const value = std::get_if<symbols::Value>(&container.view);
+    if (value == nullptr)
+        return Naming::ofScope(std::move(views), _limits);
+    auto const& text = _references.expressionOf(container.reference);
+    // What a pointer leads to is `*pointer`, and what is in it a person writes as `pointer->member`.
+    auto const origin = *_references.find(container.reference);
+    if (origin.kind == Origin::Kind::Child && !_references.find(origin.parent)->isRoot())
+        if (auto const& pointer = _references.expressionOf(origin.parent); text == "*" + pointer)
+            if (auto const parent = valueOf(origin.parent); parent.has_value())
+                return Naming::ofTarget(
+                    std::move(views), _limits, pointer, *parent, _references.proofOf(origin.parent));
+    return Naming::ofValue(std::move(views), _limits, text, *value, _references.proofOf(container.reference));
+}
+
 Variables::Expected<json::Object> Variables::shown(Container const& container,
+                                                   Naming const& naming,
                                                    uint64_t index,
                                                    symbols::Value const& value)
 {
@@ -662,12 +665,16 @@ Variables::Expected<json::Object> Variables::shown(Container const& container,
     auto name = _references.nameOf(container.reference, index, own, value.place());
     if (!name.has_value())
         return std::unexpected { errorOf(name.error(), 0) };
-    auto each = described({ { "name", *std::move(name) } },
-                          { .kind = Origin::Kind::Child, .parent = container.reference, .index = index },
-                          container.frame,
-                          value);
+    auto const origin = Origin { .kind = Origin::Kind::Child, .parent = container.reference, .index = index };
+    auto each = described({ { "name", *std::move(name) } }, origin, container.frame, value);
+    if (!each.has_value())
+        return each;
+    auto expression = naming.nameOf(index, own, value);
+    if (expression.has_value())
+        each->set("evaluateName", *expression);
+    _references.setExpression(origin, std::move(expression).value_or(""));
     auto const* const scope = std::get_if<ScopeView>(&container.view);
-    if (scope == nullptr || !each.has_value())
+    if (scope == nullptr)
         return each;
     if (auto const attribute = rowOf(scope->scope.kind).attribute; !attribute.empty())
         each->set("presentationHint", json::Object { { "attributes", json::Array { attribute } } });
@@ -689,7 +696,7 @@ Variables::Expected<json::Object> Variables::described(json::Object shown,
     auto text = value.text();
     shown.set("value", text.empty() ? std::string { "not available" } : std::move(text));
     if (_client[static_cast<std::size_t>(ClientFeature::VariableType)] == Support::Yes)
-        shown.set("type", shownName(value.typeName(), _limits.nameBytes));
+        shown.set("type", shownName(value.typeName(), _limits.typeBytes));
     shown.set("variablesReference", *reference);
     if (*reference != 0 && isPagedByClient(count))
     {

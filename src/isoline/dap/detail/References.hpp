@@ -42,6 +42,13 @@ struct Origin
     [[nodiscard]] auto operator<=>(Origin const&) const = default;
 };
 
+/// Whether an expression has to be evaluated to know that it leads to a value.
+enum class Proof : uint8_t
+{
+    Given,  ///< No: it was, and nothing was written since.
+    Needed, ///< Yes.
+};
+
 /// Why there is no such reference.
 enum class ReferenceError : uint8_t
 {
@@ -110,6 +117,24 @@ class References
     /// Precondition (checked): find() gives something for it.
     void keep(int64_t reference, symbols::Value value);
 
+    /// Notes the expression that leads to what a way leads to, for the names of what is in it.
+    /// @param origin The way. One without a reference has nothing in it: then nothing is noted.
+    /// @param expression The expression; empty for none.
+    void setExpression(Origin const& origin, std::string expression);
+
+    /// The expression noted last for a reference. The program may have changed since.
+    ///
+    /// Precondition (checked): find() gives something for it.
+    [[nodiscard]] std::string const& expressionOf(int64_t reference) const
+    {
+        return _entries[placeOf(reference)].expression;
+    }
+
+    /// Whether the guest may have been written to since that expression was noted.
+    ///
+    /// Precondition (checked): find() gives something for it.
+    [[nodiscard]] Proof proofOf(int64_t reference) const { return _entries[placeOf(reference)].proof; }
+
     /// The name a client is shown a child by. It is the child's own, cut if it is long, or if another child
     /// of its container is shown by that already, `name (2)`, `name (3)` and so on. It stays the same as long
     /// as the child's own does.
@@ -142,6 +167,8 @@ class References
     {
         Origin origin;                       ///< The way to it.
         std::optional<symbols::Value> value; ///< What was read there.
+        std::string expression {};           ///< expressionOf().
+        Proof proof = Proof::Needed;         ///< proofOf().
     };
 
     /// A child as a client was shown it, beside the name it was shown by.

@@ -307,6 +307,17 @@ class Expression
                                                                             LogicalFrame const& frame,
                                                                             IGuest& guest) const;
 
+    /// Evaluates it with names of the caller's.
+    /// @param lookup What a name in it means, as ISymbolSource::lookup() would tell it. It is called while
+    ///               this runs alone.
+    /// @param language The language that its numbers behave as in.
+    /// @param addressBits ISymbolSource::addressBits().
+    /// @return As the other.
+    [[nodiscard]] std::expected<ExpressionResult, ExpressionError> evaluate(
+        std::function<Lookup(std::string_view name)> const& lookup,
+        SourceLanguage language,
+        uint32_t addressBits) const;
+
     /// The text it was read from.
     /// @return A view that is good as long as the expression or a copy of it lives.
     [[nodiscard]] std::string_view text() const noexcept;

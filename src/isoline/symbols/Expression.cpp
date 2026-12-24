@@ -74,10 +74,17 @@ std::expected<ExpressionResult, ExpressionError> Expression::evaluate(ISymbolSou
                                                                       LogicalFrame const& frame,
                                                                       IGuest& guest) const
 {
-    return detail::evaluateExpression(
-        *_tree,
-        [&](std::string_view name) { return source.lookup(frame, name, guest); },
-        { .language = source.languageOf(frame), .addressBits = source.addressBits() });
+    return evaluate([&](std::string_view name) { return source.lookup(frame, name, guest); },
+                    source.languageOf(frame),
+                    source.addressBits());
+}
+
+std::expected<ExpressionResult, ExpressionError> Expression::evaluate(
+    std::function<Lookup(std::string_view name)> const& lookup,
+    SourceLanguage language,
+    uint32_t addressBits) const
+{
+    return detail::evaluateExpression(*_tree, lookup, { .language = language, .addressBits = addressBits });
 }
 
 std::string_view Expression::text() const noexcept
