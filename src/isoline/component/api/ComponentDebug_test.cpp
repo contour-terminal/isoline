@@ -1134,6 +1134,25 @@ TEST_CASE("ComponentDebug.aStepIsItsThreads", "[debug]")
     CHECK(program.guest.events == expected);
 }
 
+TEST_CASE("ComponentDebug.aStepEndsWithTheCallOfACallback", "[debug]")
+{
+    // The next call has a stack made anew in the same place, which the step must not take for its own.
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto const kind = GENERATE(ResumeKind::StepIn, ResumeKind::StepOver, ResumeKind::StepOut);
+    auto program = Program { dispatch };
+    program.guest.breakAt(program.component, "called-back");
+    program.guest.resumes = answers(100, kind);
+    auto pending = program.call("called-back");
+    REQUIRE(pending.has_value());
+    CHECK_FALSE(program.drive().has_value());
+    CHECK(pending->state() == PendingState::Returned);
+    CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 3);
+    REQUIRE_FALSE(program.guest.events.empty());
+    CHECK((program.guest.events.size() == 1) == (kind == ResumeKind::StepOut));
+    CHECK(std::ranges::all_of(program.guest.events,
+                              [](std::string const& event) { return event.ends_with(" called-back"); }));
+}
+
 TEST_CASE("ComponentDebug.aThreadKeepsItsIdAndNoOtherGetsIt", "[debug]")
 {
     auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
@@ -1376,6 +1395,8 @@ TEST_CASE("ComponentDebug.stoppingAtEveryInstructionOfTwoThreadsChangesNothing",
     };
     auto undebugged = Program { dispatch, {}, HandingGuest, Limits, isoline::api::DebugCode::Omitted };
     auto const expected = run(undebugged);
+    // As a model of the two threads has it: what each hands the other is in it.
+    CHECK(expected.first == 3'477'272'717);
 
     auto debugged = Program { dispatch, {}, HandingGuest, Limits };
     auto stops = std::map<GuestThreadId, std::size_t> {};

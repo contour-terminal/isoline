@@ -32,9 +32,9 @@ inline constexpr auto HostStackThread = GuestThreadId { .value = 1 };
 enum class GuestThreadState : uint8_t
 {
     Waiting,   ///< It waits for the host, or for a call or an event another thread may bring.
-    Suspended, ///< It waits for another thread to resume it, or was never resumed.
     Ready,     ///< It waits for its turn alone: the store's loop resumes it.
     Running,   ///< Its code runs, or is stopped at: one thread's at most.
+    Suspended, ///< It waits for another thread to resume it, or was never resumed.
 };
 
 /// What a thread of the guest waits for.

@@ -122,7 +122,8 @@ enum class StopAtEntry : uint8_t
 {
     No, ///< It does not.
     /// It does (StopReason::Entry): a start function too, and each call into the guest made by a host
-    /// function the embedder called directly (ResumeKind).
+    /// function the embedder called directly (ResumeKind). In a component store only a call that begins while
+    /// no guest code is in progress on any stack does, so not the start of a second thread.
     Yes,
 };
 
