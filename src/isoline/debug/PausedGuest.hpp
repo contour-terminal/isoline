@@ -323,11 +323,12 @@ namespace detail
     class ISuspendedStacks;
 } // namespace detail
 
-/// The stack of a thread of a component store that waits while the guest is stopped in another
-/// (PausedGuest::suspended()). It is read, and not written; memories, globals, tables and objects are the
-/// PausedGuest's to read, as they are no thread's own.
+/// The stack of a thread of a component store that waits: while the guest is stopped in another
+/// (PausedGuest::suspended()), or between two turns of the store's loop (Debugger::suspended()). It is read,
+/// and not written; memories, globals, tables and objects are a PausedGuest's to read, as they are no
+/// thread's own.
 ///
-/// It is valid, and used, as the PausedGuest it is of.
+/// It is valid, and used, as the PausedGuest it is of, or until the store's next turn.
 class SuspendedStack
 {
   public:
@@ -345,6 +346,16 @@ class SuspendedStack
     /// waits in. Only where it waits in `memory.atomic.wait` the newest is the guest's, at that instruction.
     /// @return The frames, the newest first, valid as long as this is.
     [[nodiscard]] std::span<FrameInfo const> frames() const noexcept { return _frames; }
+
+    /// The module a frame's instance is of.
+    /// @param frame One of frames().
+    /// @return As PausedGuest::moduleOf().
+    [[nodiscard]] api::Module const* moduleOf(FrameInfo const& frame) const noexcept;
+
+    /// The guest's store, for an api::RootScope around some of the reading, which releases its handles.
+    /// Between two turns nothing else does before the store ends.
+    /// @return The store, not to be called.
+    [[nodiscard]] api::Store& store() const noexcept { return *_store; }
 
     /// Where the body of a frame's function is.
     /// @param frame The frame, by its place in frames(), as everywhere here.
@@ -406,8 +417,9 @@ namespace detail
       public:
         virtual ~ISuspendedStacks() = default;
 
-        /// Every stack with guest code in progress but @p stopped, in the order their code began.
-        [[nodiscard]] virtual std::vector<SuspendedStack> suspendedBeside(api::StackId stopped) const = 0;
+        /// Every stack with guest code in progress but @p stopped, if one is, in the order their code began.
+        [[nodiscard]] virtual std::vector<SuspendedStack> suspendedBeside(
+            std::optional<api::StackId> stopped) const = 0;
 
       protected:
         ISuspendedStacks() = default;

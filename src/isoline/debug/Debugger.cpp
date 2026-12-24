@@ -259,7 +259,8 @@ class Debugger::Hook final: public runtime::IDebugHook, public detail::ISuspende
         noteReportedTraps();
     }
 
-    [[nodiscard]] std::vector<SuspendedStack> suspendedBeside(api::StackId stopped) const override
+    [[nodiscard]] std::vector<SuspendedStack> suspendedBeside(
+        std::optional<api::StackId> stopped) const override
     {
         auto stacks = std::vector<SuspendedStack> {};
         for (auto const& running: _running)
@@ -270,6 +271,18 @@ class Debugger::Hook final: public runtime::IDebugHook, public detail::ISuspende
                     SuspendedStack { id, invocationsOn(*running.context), _table, *_store, _period });
         }
         return stacks;
+    }
+
+    /// Debugger::suspended().
+    [[nodiscard]] std::vector<SuspendedStack> suspended() const noexcept
+    {
+        // Every stack's guest code waits in a host function then, or in an atomic wait.
+        ISOLINE_PRECONDITION(
+            _handling == Handling::No
+            && (_running.empty()
+                || (!hostStack()
+                    && &currentContext() == &_store->runtimeStore({}).threadExecutionContext())));
+        return suspendedBeside(std::nullopt);
     }
 
   private:
@@ -539,6 +552,11 @@ std::expected<BreakpointId, BreakpointError> Debugger::setBreakpoint(api::Module
 std::expected<void, BreakpointError> Debugger::clearBreakpoint(BreakpointId breakpoint) noexcept
 {
     return _hook->table().clear(breakpoint);
+}
+
+std::vector<SuspendedStack> Debugger::suspended() const noexcept
+{
+    return _hook->suspended();
 }
 
 void Debugger::requestPause() noexcept

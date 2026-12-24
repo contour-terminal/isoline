@@ -243,6 +243,11 @@ SuspendedStack::SuspendedStack(api::StackId id,
 {
 }
 
+api::Module const* SuspendedStack::moduleOf(FrameInfo const& frame) const noexcept
+{
+    return frame.kind == FrameKind::Host ? nullptr : _table->moduleOf(frame.instance);
+}
+
 std::span<FrameInfo const> PausedGuest::frames() const noexcept
 {
     if (_frames.empty())

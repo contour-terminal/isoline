@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <format>
 #include <functional>
 #include <map>
 #include <memory>
@@ -27,6 +28,7 @@
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/component/Features.hpp>
 #include <isoline/component/api/AsyncHost.hpp>
 #include <isoline/component/api/Component.hpp>
@@ -39,6 +41,9 @@
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
+#include <isoline/garbagecollection/CollectionPoll.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/runtime/Store.hpp>
 
 // isoline::debug on a component store: isoline::debug's own tests cover a core module's;
 // wasi/ComponentDebug_test.cpp has a program of the wasi-sdk.
@@ -527,6 +532,63 @@ namespace
       (func (export "atomic") async (result u32) (canon lift (core func $i "atomic")))
     ))" };
 
+    /// A guest whose `keeps` waits with a box of 42 in a local and among its operands, and an exception in
+    /// another local that carries a third, while `beside` runs; it returns the sum of the first two. The
+    /// table has {} slots, for a collection to poll in before it comes to any frame.
+    constexpr auto KeepingGuest = std::string_view { R"((component
+      (core type $start (func (param i32)))
+      (core module $libc (table (export "t") 1 funcref))
+      (core instance $libc (instantiate $libc))
+      (alias core export $libc "t" (core table $t))
+      (core func $new (canon thread.new-indirect $start (core table $libc "t")))
+      (core func $resume-later (canon thread.resume-later))
+      (core func $yield (canon thread.yield))
+      (core module $m
+        (type $box (struct (field i32)))
+        (import "" "t" (table 1 funcref))
+        (import "" "new" (func $new (param i32 i32) (result i32)))
+        (import "" "resume-later" (func $resume-later (param i32)))
+        (import "" "yield" (func $yield (result i32)))
+        (tag $oops (param (ref $box)))
+        (table {} (ref null $box) (struct.new $box (i32.const 9)))
+        (elem (table 0) (i32.const 0) func $beside)
+        (func $beside (param i32))
+        (func $keeps (export "keeps") (result i32) (local $box (ref null $box)) (local $exn exnref)
+          (call $resume-later (call $new (i32.const 0) (i32.const 0)))
+          ;; Garbage below, so that a collection moves what is kept.
+          (drop (struct.new $box (i32.const 0)))
+          (local.set $box (struct.new $box (i32.const 42)))
+          (local.set $exn (block $caught (result exnref)
+            (try_table (catch_all_ref $caught) (throw $oops (struct.new $box (i32.const 42))))
+            (unreachable)))
+          (local.get $box)
+          (drop (call $yield))
+          (struct.get $box 0)
+          (i32.add (struct.get $box 0 (local.get $box)))))
+      (core instance $i (instantiate $m (with "" (instance
+        (export "t" (table $t))
+        (export "new" (func $new))
+        (export "resume-later" (func $resume-later))
+        (export "yield" (func $yield))))))
+      (func (export "keeps") async (result u32) (canon lift (core func $i "keeps")))
+    ))" };
+
+    /// KeepingGuest with a table so long that a collection interrupted pauses in it.
+    [[nodiscard]] std::string keepingGuest()
+    {
+        auto const slots = 4 * (garbagecollection::CollectionPollItems + 64);
+        return std::vformat(KeepingGuest, std::make_format_args(slots));
+    }
+
+    /// The i32 in the box that @p value, read at a stop of @p guest, refers to (REQUIRE: it does).
+    [[nodiscard]] uint32_t boxed(debug::PausedGuest& guest, debug::DebugValue const& value)
+    {
+        auto const field =
+            guest.structField(std::get<isoline::api::Ref>(std::get<isoline::api::Value>(value)), 0);
+        REQUIRE(field.has_value());
+        return std::get<isoline::api::I32>(std::get<isoline::api::Value>(*field)).bits;
+    }
+
     /// The host function `later`: it keeps its completions for the test to settle.
     class Later final: public IAsyncHostComponentFunction
     {
@@ -631,6 +693,8 @@ namespace
             for ([[maybe_unused]] auto const turn: std::views::iota(0, 100))
             {
                 ++turns;
+                if (betweenTurns)
+                    betweenTurns();
                 auto const ticked = store->tick();
                 if (!ticked)
                     return ticked.error();
@@ -655,8 +719,9 @@ namespace
         Component component;
         std::shared_ptr<Later> later = std::make_shared<Later>(); ///< The host's function of that name.
         std::shared_ptr<Producer> producer = std::make_shared<Producer>(); ///< Of the stream of `get`.
-        std::size_t turns = 0;          ///< Of the store's loop, by drive().
-        std::function<void()> onGet {}; ///< What `get` does first, if anything.
+        std::function<void()> betweenTurns {}; ///< What drive() does before each turn, if anything.
+        std::size_t turns = 0;                 ///< Of the store's loop, by drive().
+        std::function<void()> onGet {};        ///< What `get` does first, if anything.
         std::optional<ComponentStore> store {};
         std::optional<ComponentInstance> instance {};
     };
@@ -1336,14 +1401,12 @@ TEST_CASE("ComponentDebug.theStackOfAWaitingThreadIsRead", "[debug]")
                       return value != nullptr && *value == other;
                   });
     };
-    program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
-        auto const stacks = paused.suspended();
+    auto const check = [&](std::vector<debug::SuspendedStack> const& stacks) {
         REQUIRE(stacks.size() == 1);
         auto const& stack = stacks.front();
         auto const threads = program.store->threads();
         REQUIRE(threads.size() == 2);
         CHECK(threads.front().stack == stack.id());
-        CHECK(threads.back().stack == paused.stack());
         REQUIRE(stack.frames().size() == row.frames.size());
         for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(row.frames.size())))
         {
@@ -1358,7 +1421,7 @@ TEST_CASE("ComponentDebug.theStackOfAWaitingThreadIsRead", "[debug]")
                       == debug::DebugError::NoSuchFrame);
                 continue;
             }
-            auto const& module = *paused.moduleOf(frame);
+            auto const& module = *stack.moduleOf(frame);
             CHECK(testing::functionName(module, frame.location.function) == told.function);
             auto const map = debug::CodeMap::of(module);
             REQUIRE(map.has_value());
@@ -1368,14 +1431,106 @@ TEST_CASE("ComponentDebug.theStackOfAWaitingThreadIsRead", "[debug]")
             CHECK(same(stack.operands(index), told.operands));
         }
         CHECK_FALSE(stack.locals(static_cast<uint32_t>(row.frames.size())).has_value());
+    };
+    program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+        CHECK(program.store->threads().back().stack == paused.stack());
+        check(paused.suspended());
         return std::nullopt;
     };
+    CHECK(program.guest.debugger.suspended().empty());
     auto pending = program.call(row.name);
     REQUIRE(pending.has_value());
+    // Between two turns, before the other thread began.
+    check(program.guest.debugger.suspended());
     CHECK_FALSE(program.drive().has_value());
+    CHECK(program.guest.debugger.suspended().empty());
     REQUIRE(pending->state() == PendingState::Returned);
     CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == row.result);
     CHECK(program.guest.events == Events { "Breakpoint beside" });
+}
+
+TEST_CASE("ComponentDebug.objectsAndExceptionsOfAWaitingThreadAreRead", "[debug][gc]")
+{
+    // The stack: the yield's host frame, then `keeps`.
+    constexpr auto Keeps = uint32_t { 1 };
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, {}, keepingGuest() };
+    program.guest.breakAt(program.component, "beside");
+    auto earlier = std::optional<debug::BorrowedException> {};
+    /// Interrupts the store and collects, which pauses the collection.
+    auto const pauseCollection = [](isoline::api::Store& core) {
+        auto& store = isoline::api::testing::runtimeOf(core);
+        store.interrupter()->interrupt();
+        CHECK_FALSE(store.collect(garbagecollection::CollectionCause::HostRequest).has_value());
+        REQUIRE(store.isCollectionPaused());
+    };
+    auto const isPaused = [](isoline::api::Store& core) {
+        return isoline::api::testing::runtimeOf(core).isCollectionPaused();
+    };
+
+    SECTION("at a stop, also where a collection is paused")
+    {
+        auto const pauses = GENERATE(false, true);
+        // Whichever read is first finds the heap whole.
+        auto const operandsFirst = GENERATE(false, true);
+        program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+            auto const stacks = paused.suspended();
+            REQUIRE(stacks.size() == 1);
+            if (pauses)
+                pauseCollection(paused.store());
+            if (operandsFirst)
+                CHECK(boxed(paused, stacks[0].operands(Keeps).value().at(0)) == 42);
+            auto const locals = stacks[0].locals(Keeps).value();
+            CHECK_FALSE(isPaused(paused.store()));
+            CHECK(boxed(paused, locals.at(0)) == 42);
+            auto const thrown = paused.exception(std::get<debug::BorrowedException>(locals.at(1)));
+            REQUIRE(thrown.has_value());
+            CHECK(boxed(paused, thrown->payload.at(0)) == 42);
+            CHECK(boxed(paused, stacks[0].operands(Keeps).value().at(0)) == 42);
+            // One lent between two turns is not good here.
+            CHECK((earlier
+                   && paused.exception(*earlier).error_or(debug::DebugError::NotOffered)
+                          == debug::DebugError::Expired));
+            return std::nullopt;
+        };
+        auto pending = program.call("keeps");
+        REQUIRE(pending.has_value());
+        {
+            auto const stacks = program.guest.debugger.suspended();
+            REQUIRE(stacks.size() == 1);
+            auto const scope = isoline::api::RootScope { stacks[0].store() };
+            earlier = std::get<debug::BorrowedException>(stacks[0].locals(Keeps).value().at(1));
+        }
+        auto const failure = program.drive();
+        CHECK(program.guest.events == Events { "Breakpoint beside" });
+        REQUIRE(failure.has_value() == pauses);
+        if (pauses)
+            CHECK(failure->failure == ComponentCallFailure::Interrupted);
+        else
+            CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 84);
+    }
+    SECTION("between two turns, before and after a collection, which does not pause there")
+    {
+        auto pending = program.call("keeps");
+        REQUIRE(pending.has_value());
+        auto const stacks = program.guest.debugger.suspended();
+        REQUIRE(stacks.size() == 1);
+        auto& core = stacks[0].store();
+        auto const boxIn = [&] {
+            auto const scope = isoline::api::RootScope { core };
+            auto const box = std::get<isoline::api::Ref>(
+                std::get<isoline::api::Value>(stacks[0].locals(Keeps).value().at(0)));
+            return core.structGet(box, 0).value();
+        };
+        CHECK(boxIn() == isoline::api::Value { isoline::api::I32 { 42 } });
+        auto& store = isoline::api::testing::runtimeOf(core);
+        auto const collections = store.completedCollections();
+        CHECK(store.collect(garbagecollection::CollectionCause::HostRequest).has_value());
+        CHECK(store.completedCollections() == collections + 1);
+        CHECK(boxIn() == isoline::api::Value { isoline::api::I32 { 42 } });
+        CHECK_FALSE(program.drive().has_value());
+        CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 84);
+    }
 }
 
 TEST_CASE("ComponentDebug.stoppingAtEveryInstructionOfTwoThreadsChangesNothing", "[debug][gc]")
@@ -1402,6 +1557,19 @@ TEST_CASE("ComponentDebug.stoppingAtEveryInstructionOfTwoThreadsChangesNothing",
     auto stops = std::map<GuestThreadId, std::size_t> {};
     auto isStepping = false;
     auto reads = std::size_t { 0 }; // of the thread that waits
+    auto const readAll = [&](std::vector<debug::SuspendedStack> const& stacks) {
+        for (auto const& stack: stacks)
+        {
+            ++reads;
+            auto const scope = isoline::api::RootScope { stack.store() };
+            auto const count = static_cast<uint32_t>(stack.frames().size());
+            for (auto const index: std::views::iota(uint32_t { 1 }, count))
+            {
+                CHECK(stack.locals(index).has_value());
+                CHECK(stack.operands(index).has_value());
+            }
+        }
+    };
     debugged.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
         for (auto const& thread: debugged.store->threads())
             if (thread.state == GuestThreadState::Running)
@@ -1412,16 +1580,7 @@ TEST_CASE("ComponentDebug.stoppingAtEveryInstructionOfTwoThreadsChangesNothing",
             CHECK(paused.locals(index).has_value());
             CHECK(paused.operands(index).has_value());
         }
-        for (auto const& stack: paused.suspended())
-        {
-            ++reads;
-            auto const count = static_cast<uint32_t>(stack.frames().size());
-            for (auto const index: std::views::iota(uint32_t { 1 }, count))
-            {
-                CHECK(stack.locals(index).has_value());
-                CHECK(stack.operands(index).has_value());
-            }
-        }
+        readAll(paused.suspended());
         if (isStepping)
             return Resume { .kind = ResumeKind::StepIn };
         // Whichever thread runs next answers it.
@@ -1436,6 +1595,15 @@ TEST_CASE("ComponentDebug.stoppingAtEveryInstructionOfTwoThreadsChangesNothing",
         REQUIRE(stops.size() == 2);
         CHECK(
             std::ranges::all_of(stops | std::views::values, [](std::size_t count) { return count > 1'000; }));
+    }
+    SECTION("nor does reading both threads between the turns")
+    {
+        debugged.betweenTurns = [&] {
+            readAll(debugged.guest.debugger.suspended());
+        };
+        CHECK(run(debugged) == expected);
+        CHECK(stops.empty());
+        CHECK(reads > 16);
     }
     SECTION("by a step at each, which stays in its thread but for a breakpoint in the other")
     {

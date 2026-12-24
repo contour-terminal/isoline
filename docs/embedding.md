@@ -2324,7 +2324,8 @@ then, and besides:
 
 - **A guest that waits for the host is not stopped.** `requestPause()` stops it once it goes on. An embedder that drives
   the store with `tick()` may set and clear breakpoints between two turns, on the store's thread or while that waits.
-  `ComponentStore::threads()` says there whether the guest waits for the host or only for its turn.
+  `ComponentStore::threads()` says there whether the guest waits for the host or only for its turn, and
+  `Debugger::suspended()` gives the stacks of its threads to read, as `PausedGuest::suspended()` does at a stop.
 - **A trap of the component model** is `TrapCode::HostTrap` to `PausedGuest::trap()`. `ComponentStore::trapMessage()`
   says at that stop what it is; it is empty where the core code itself trapped.
 - **Every trap ends the store,** as it does without a debugger, and so does `ResumeKind::Terminate`. The threads that

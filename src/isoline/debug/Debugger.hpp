@@ -218,6 +218,18 @@ class Debugger
     /// kept for the next store, as where api::Store::create() refused one.
     void requestPause() noexcept;
 
+    /// The stacks of the guest's threads between two turns of a component store's loop, for a client to show
+    /// where a guest that waits for the host stands. component::api::ComponentStore::threads() says which is
+    /// whose (GuestThread::stack), and what it waits for; a thread that has no stack then is not here.
+    ///
+    /// Called when setBreakpoint() may be, but not within IDebugHandler::onStop(), where
+    /// PausedGuest::suspended() is (checked): no guest code runs then. An object read is a handle in the
+    /// innermost api::RootScope of SuspendedStack::store(), which the client opens; an exception cannot be
+    /// looked into until the next stop. Running out of memory terminates.
+    /// @return Them, in the order their code began, valid until the store's next turn; none for a core
+    ///         module's store, and without one.
+    [[nodiscard]] std::vector<SuspendedStack> suspended() const noexcept;
+
   private:
     /// A store attaches its debugger as it is made, and detaches it once it is gone.
     friend class api::Store;
