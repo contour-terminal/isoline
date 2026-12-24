@@ -444,7 +444,8 @@ namespace
         {
             switch (state)
             {
-                case component::GuestThreadState::Waiting: return ThreadState::Waits;
+                case component::GuestThreadState::Waiting:
+                case component::GuestThreadState::Suspended: return ThreadState::Waits;
                 case component::GuestThreadState::Ready: return ThreadState::Ready;
                 case component::GuestThreadState::Running: return ThreadState::Runs;
             }
