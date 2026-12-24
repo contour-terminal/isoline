@@ -2102,8 +2102,9 @@ watchdog thread interrupts, and prints the p50, p99 and maximum.
 
 An embedder can stop its guest at any instruction, step it, read and change its state, and call its functions
 while it is paused. The API is in `isoline::debug`, and works for every module: it knows instructions, locals and
-memory, not source lines or variable names. It is a library, not a debugger for users: no Debug Adapter Protocol,
-no command line, no DWARF.
+memory, not source lines or variable names. Those come from a module's debug information through a library on top of it,
+`isoline::symbols`: [debug-symbols.md](debug-symbols.md) shows a debugger for C++ source with it. Both are libraries, not
+a debugger for users: there is no Debug Adapter Protocol and no command line.
 
 Three things take part:
 

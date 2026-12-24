@@ -14,4 +14,9 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME debug-guests-current
              COMMAND "${Python3_EXECUTABLE}" -I "${isolineDebugGuests}.py" --check --if-cached)
     set_tests_properties(debug-guests-current PROPERTIES LABELS lint SKIP_RETURN_CODE 77 TIMEOUT 300)
+    # The guest of examples/website/debug_source.cpp, made in the same way.
+    add_test(NAME debug-guests-example-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${isolineDebugGuests}.py" --check --if-cached
+                     --guests "${PROJECT_SOURCE_DIR}/examples/website/debug_source")
+    set_tests_properties(debug-guests-example-current PROPERTIES LABELS lint SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()

@@ -158,6 +158,13 @@ class Rules(unittest.TestCase):
         readme = "# R\n\n<!-- example: examples/website/a.cpp#body -->\n```cpp\nint x = 1;\n```\n"
         self.assertEqual(self.rules({"README.md": readme}), ["readme-drift"])
 
+    def test_readme_pair_of_a_whole_file(self):
+        files = {"examples/website/a.expected.txt": "0\n1\n"}
+        manifest = MANIFEST + "examples/website/a.expected.txt\tdocs-example-a\texpected\t-\n"
+        pair = "# R\n\n<!-- example: examples/website/a.expected.txt -->\n```text\n0\n{}\n```\n"
+        self.assertEqual(self.rules({"README.md": pair.format(1), **files}, manifest), [])
+        self.assertEqual(self.rules({"README.md": pair.format(2), **files}, manifest), ["readme-drift"])
+
     def test_doc_source_lane_missing(self):
         workflow = "name: Build\non: push\njobs:\n  docs:\n    runs-on: x\n  linux-gcc:\n    steps: []\n"
         conditional = MANIFEST + "examples/website/a.cpp\tdocs-example-a\tregistered\t{}\n"
