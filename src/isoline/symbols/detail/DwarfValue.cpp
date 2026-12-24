@@ -229,9 +229,8 @@ std::optional<std::string> DwarfValue::textAt(uint64_t address, uint32_t charact
     while (bytes.size() < wanted && !isAtEnd)
     {
         auto const before = bytes.size();
-        if (before > std::numeric_limits<uint64_t>::max() - address)
-            return std::nullopt;
         bytes.resize(before + Chunk);
+        // No overflow: all chunks before this one were read whole, and none is read behind the last address.
         auto const read = readUpTo(_context->guest, address + before, std::span { bytes }.subspan(before));
         bytes.resize(before + (read / characterSize * characterSize));
         for (auto const unit: std::views::iota(before / characterSize, bytes.size() / characterSize))
@@ -376,14 +375,12 @@ TypedChildren DwarfValue::typedChildren(uint64_t first, uint32_t count)
 {
     auto result = TypedChildren {};
     beginPage();
+    auto const found = subject();
     auto const total = childCount().value_or(0);
-    if (first >= total)
+    if (!found.has_value() || first >= total)
         return result;
     auto const end = first + std::min<uint64_t>({ count, PageSize, total - first });
     result.end = end < total ? WalkEnd::PageFull : WalkEnd::Complete;
-    auto const found = subject();
-    if (!found.has_value())
-        return result;
     result.values.reserve(static_cast<std::size_t>(end - first));
     auto const& type = found->type;
     auto const targetType = _context->types.targetOf(type);

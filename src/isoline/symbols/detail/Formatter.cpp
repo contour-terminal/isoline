@@ -76,6 +76,13 @@ namespace
         ReadWrite,
     };
 
+    /// A value that is shown instead of another.
+    struct StandIn
+    {
+        TypedValuePtr value;  ///< It, never null.
+        StandInAccess access; ///< Whether the other may be changed through it.
+    };
+
     /// A page of children, and what of them must not be changed.
     struct ShapePage: TypedChildren
     {
@@ -99,20 +106,22 @@ namespace
         [[nodiscard]] virtual std::string text(TextWriter& writer) const = 0;
 
         /// Its children.
-        [[nodiscard]] virtual ChildCount count() const = 0;
+        [[nodiscard]] virtual ChildCount count() const { return 0; }
 
         /// How many children it has, for a text.
         [[nodiscard]] virtual std::string countText() const { return std::to_string(count().value_or(0)); }
 
         /// Some children.
         /// @param cursors What the pages before have left.
-        [[nodiscard]] virtual ShapePage page(uint64_t first, uint32_t count, Cursors& cursors) const = 0;
+        [[nodiscard]] virtual ShapePage page(uint64_t /*first*/,
+                                             uint32_t /*count*/,
+                                             Cursors& /*cursors*/) const
+        {
+            return {};
+        }
 
-        /// What it is shown as, children included; null if that is itself.
-        [[nodiscard]] virtual TypedValuePtr standIn() const { return nullptr; }
-
-        /// Whether the value may be changed through standIn().
-        [[nodiscard]] virtual StandInAccess access() const { return StandInAccess::ReadOnly; }
+        /// What it is shown as, children included; nothing if that is itself.
+        [[nodiscard]] virtual std::optional<StandIn> standIn() const { return std::nullopt; }
     };
 
     using ShapePtr = std::shared_ptr<IShape const>;
@@ -256,33 +265,34 @@ namespace
         /// Whether a condition holds.
         [[nodiscard]] Found<bool> holds(Condition const& condition) const
         {
-            if (condition.comparison == Comparison::Is)
-                return at(std::get<Path>(condition.left)).transform([&](TypedValuePtr const& found) {
-                    return condition.type->match(found->plainTypeName()).has_value();
+            auto const compared = [&](auto const& compare) -> Found<bool> {
+                auto const left = number(condition.left);
+                if (!left.has_value())
+                    return std::unexpected { left.error() };
+                return number(condition.right).transform([&](Number const& right) {
+                    return compare(*left, right);
                 });
-            if (condition.comparison == Comparison::Exists)
-            {
-                return _context->exists(*_value, condition, nameWith(condition.typeName));
-            }
-            auto const left = number(condition.left);
-            if (!left.has_value())
-                return std::unexpected { left.error() };
-            auto const right = number(condition.right);
-            if (!right.has_value())
-                return std::unexpected { right.error() };
+            };
             switch (condition.comparison)
             {
-                case Comparison::Equal: return *left == *right;
-                case Comparison::NotEqual: return *left != *right;
-                case Comparison::LessOrEqual: return *left <= *right;
-                case Comparison::Less: return *left < *right;
-                case Comparison::GreaterOrEqual: return *left >= *right;
-                case Comparison::Greater: return *left > *right;
-                case Comparison::AnyBit: return (left->bits & right->bits) != 0;
+                case Comparison::Equal: return compared(std::equal_to {});
+                case Comparison::NotEqual: return compared(std::not_equal_to {});
+                case Comparison::LessOrEqual: return compared(std::less_equal {});
+                case Comparison::Less: return compared(std::less {});
+                case Comparison::GreaterOrEqual: return compared(std::greater_equal {});
+                case Comparison::Greater: return compared(std::greater {});
+                case Comparison::AnyBit:
+                    return compared([](Number const& left, Number const& right) {
+                        return (left.bits & right.bits) != 0;
+                    });
                 case Comparison::Is:
-                case Comparison::Exists: break;
+                    return at(std::get<Path>(condition.left)).transform([&](TypedValuePtr const& found) {
+                        return condition.type->match(found->plainTypeName()).has_value();
+                    });
+                case Comparison::Exists:
+                    return _context->exists(*_value, condition, nameWith(condition.typeName));
             }
-            return false;
+            return false; // uncovered(exhaustive-switch)
         }
 
         /// Whether all conditions hold.
@@ -427,7 +437,9 @@ namespace
                 result += cut(part);
                 if (result.size() > LongestSummaryText)
                 {
-                    result += OmittedText;
+                    // Once: the last part may have been cut itself.
+                    if (!result.ends_with(OmittedText))
+                        result += OmittedText;
                     break;
                 }
             }
@@ -464,13 +476,6 @@ namespace
         explicit WordShape(std::string word) noexcept: _word { std::move(word) } {}
 
         [[nodiscard]] std::string text(TextWriter& /*writer*/) const override { return _word; }
-        [[nodiscard]] ChildCount count() const override { return 0; }
-        [[nodiscard]] ShapePage page(uint64_t /*first*/,
-                                     uint32_t /*count*/,
-                                     Cursors& /*cursors*/) const override
-        {
-            return {};
-        }
 
       private:
         std::string _word;
@@ -481,22 +486,19 @@ namespace
     {
       public:
         StandInShape(TypedValuePtr value, StandInAccess access) noexcept:
-            _value { std::move(value) }, _access { access }
+            _standIn { .value = std::move(value), .access = access }
         {
         }
 
-        [[nodiscard]] std::string text(TextWriter& writer) const override { return writer.of(*_value); }
-        [[nodiscard]] ChildCount count() const override { return _value->childCount(); }
-        [[nodiscard]] ShapePage page(uint64_t first, uint32_t count, Cursors& /*cursors*/) const override
+        [[nodiscard]] std::string text(TextWriter& writer) const override
         {
-            return { _value->typedChildren(first, count) };
+            return writer.of(*_standIn.value);
         }
-        [[nodiscard]] TypedValuePtr standIn() const override { return _value; }
-        [[nodiscard]] StandInAccess access() const override { return _access; }
+        // Its children are those of the value, which shownOf() goes on to.
+        [[nodiscard]] std::optional<StandIn> standIn() const override { return _standIn; }
 
       private:
-        TypedValuePtr _value;
-        StandInAccess _access;
+        StandIn _standIn;
     };
 
     /// Values that are known one by one.
@@ -558,6 +560,7 @@ namespace
             for (auto const index: std::views::iota(range.first, range.last))
             {
                 auto element = _data->element(index);
+                // It was there for the rule, but the guest's other threads may have changed the pointer.
                 if (element == nullptr)
                 {
                     result.end = WalkEnd::OutsideMemory;
@@ -753,10 +756,10 @@ namespace
             // Without a search for the array's or the pointer's target each time, where there is an address.
             auto const unit = address.has_value() ? first->at(*address + (index * encoding.unitBytes))
                                                   : data.element(index);
-            auto const number = unit != nullptr ? unit->asUnsigned() : std::nullopt;
-            auto const negative = unit != nullptr && !number.has_value() ? unit->asSigned() : std::nullopt;
             if (unit == nullptr)
-                return std::unexpected { Miss::Damaged };
+                return std::unexpected { Miss::Damaged }; // uncovered(element-of-array)
+            auto const number = unit->asUnsigned();
+            auto const negative = number.has_value() ? std::nullopt : unit->asSigned();
             if (!number.has_value() && !negative.has_value())
                 return Evaluator::missing(*unit);
             auto const bits = number.has_value() ? *number : static_cast<uint64_t>(*negative);
@@ -1161,13 +1164,13 @@ namespace
             result.shape = view.shape;
             if (view.children == ChildAccess::ReadOnly)
                 result.children = ChildAccess::ReadOnly;
-            auto next = result.shape != nullptr ? result.shape->standIn() : nullptr;
-            if (next == nullptr)
+            auto next = result.shape != nullptr ? result.shape->standIn() : std::nullopt;
+            if (!next.has_value())
                 return result;
             // A text of the rule's is not the text of the value that would be changed.
-            if (view.summary != nullptr || result.shape->access() == StandInAccess::ReadOnly)
+            if (view.summary != nullptr || next->access == StandInAccess::ReadOnly)
                 result.access = StandInAccess::ReadOnly;
-            result.value = std::move(next);
+            result.value = std::move(next->value);
         }
         // They stand for each other in a circle.
         return { .value = value, .access = StandInAccess::ReadOnly };
@@ -1176,10 +1179,10 @@ namespace
     std::string TextWriter::countText(IShape const& shape) const
     {
         auto const standIn = shape.standIn();
-        if (standIn == nullptr)
+        if (!standIn.has_value())
             return shape.countText();
         // Its children are those of the value that is shown in the end.
-        auto const shown = shownOf(*_context, standIn);
+        auto const shown = shownOf(*_context, standIn->value);
         return shown.shape != nullptr ? shown.shape->countText()
                                       : std::to_string(shown.value->childCount().value_or(0));
     }

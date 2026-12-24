@@ -293,18 +293,15 @@ class PausedGuestStack::Frame final: public IGuest
             auto const* const held = std::get_if<api::Value>(&value);
             return held != nullptr ? std::optional { *held } : std::nullopt;
         };
-        switch (space)
+        if (space == WasmSpace::Local)
         {
-            case WasmSpace::Local: {
-                auto const locals = _guest->locals(_frame);
-                return locals.has_value() && index < locals->size() ? plain((*locals)[index]) : std::nullopt;
-            }
-            case WasmSpace::Global: {
-                auto const global = _guest->global(_instance, index);
-                return global.has_value() ? plain(*global) : std::nullopt;
-            }
-            case WasmSpace::Operand: break;
+            auto const locals = _guest->locals(_frame);
+            if (locals.has_value() && index < locals->size())
+                return plain((*locals)[index]);
         }
+        if (space == WasmSpace::Global)
+            if (auto const global = _guest->global(_instance, index))
+                return plain(*global);
         return std::nullopt;
     }
 
