@@ -173,88 +173,107 @@ The host path's code changes, so `ObjectFormatVersion` goes up by one. No sectio
 
 ### Milestone 2: nested calls
 
-Approved by the owner, 2026-12-23, with the plan's four rulings (#416). The plan is
-`2026-12-22-isoline-416-m2-nested-typed-calls.md`; this section holds its decisions.
+Approved by the owner, 2026-12-23, with the plan's four rulings (#416), and amended by the owner's choice of
+2026-12-24 for D8: **option C, a re-entry callable** (the "option A" of #416's go/stop comments). The plan is
+`2026-12-22-isoline-416-m2-nested-typed-calls.md`; this section holds its decisions as built. The prototype
+(`spike/416-reentry-context`, never merged) met the bar on x86-64 at depth 1 and 32 by instructions and time (#416,
+2026-12-24).
 
 **What it is.** A *nested typed call* is a call through `api::TypedCall` into a guest function's compiled code, made
-while a compiled invocation of the same store is in progress on the current stack and waits in a host call: a context
-callable or a generic host function calls back into its guest, possibly recursively (up to
-`StoreLimits::maxNestedInvocations` or the native stack), on the thread's own stack or a fiber's. It takes a second
-lane beside #385's (typed-host-calls.md, "One fast lane"): the **nested lane**, which runs the same generated typed
-entry and differs only in the C++ around it, which carries the limits, the stack floor, the budget and the roots over
-from the invocation around it instead of starting them. Every call it does not admit takes today's checked path,
-unchanged; the checked path is the oracle of every test. The goal is a typed call's price for the call back, held to
-the project's bar: beat `wasmtime_func_new_unchecked()` calling back through `wasmtime_func_call_unchecked()`, in every
-row, by time and count, on both architectures.
+while a compiled invocation of the same store is in progress on the current stack and waits in a host call, possibly
+recursively (up to `StoreLimits::maxNestedInvocations` or the native stack), on the thread's own stack or a fiber's.
+The fast one is a **re-entry callable**'s call back: a third kind of typed host function, beside the leaf and the
+context callable, whose callable takes an `execution::ReentryContext&` first (`api::ReentryContext`,
+`TypedHostKind::Reentry`). The context offers typed calls back into its store and the caller's memory, nothing else.
+So its call, like a leaf's, settles nothing: the budget stays lent to the generated code that called it, and a call
+back runs on the lent counters through the **re-entry lane**, which runs the same generated typed entry as #385's lane
+and differs only in the C++ around it. Every call back it does not admit takes the checked path,
+`HostContext::invoke()`, unchanged; the checked path is the oracle of every test. The bar: beat
+`wasmtime_func_new_unchecked()` calling back through `wasmtime_func_call_unchecked()`, in every published row, by time
+and count, on both architectures (rows `nested-reentry-{1,32}`, blocking).
 
-**The two forms** (D2, D3).
+**The forms** (D2, D3).
 
-- `TypedCall::call(Store&, …) -> std::expected<R, CallError>` routes itself: the outermost lane's test, then the
-  nested lane's, then the checked path (`Store::call()`). Its errors are `CallError` exactly as `Store::call()` builds
-  them; an uncaught exception is copied out, and a host that throws it on adds it again (`HostContext::addException()`).
-- `TypedCall::call(HostContext&, …) -> std::expected<R, Abrupt>`, a second public overload (ruling 2). Nested by
-  construction, no `api::Store` captured, and its error is the `Abrupt` a host function returns, so
-  `return ping.call(context, value + 1);` composes. Its checked path, and oracle, is `HostContext::invoke()`: a
-  `Thrown` stays the store's live exception, pinned for the host's frame (`pinBorrowed()`), thrown on with no copy; a
-  `TypedCall` of another store is `HostFailure{ArgumentMismatch}`.
+- `TypedCall::call(ReentryContext&, …) -> std::expected<R, Abrupt>`: the re-entry lane where it admits the call, else
+  `HostContext::invoke()` inside a host call's frame opened for the call back (the budget settled, the exit frame
+  parked, the thread synchronized as it returns, counted among the store's host calls). Its error is the `Abrupt` a
+  host function returns, so `return ping.call(context, value + 1);` composes: a `Thrown` stays the store's live
+  exception, pinned for the callable's call, thrown on with no copy; a `TypedCall` of another store is
+  `HostFailure{ArgumentMismatch}`.
+- `TypedCall::call(HostContext&, …) -> std::expected<R, Abrupt>` (ruling 2): the general form, for a context callable
+  or a generic host function, which calls as `HostContext::invoke()` does.
+- `TypedCall::call(Store&, …)` from inside a host call takes the checked path (`Store::call()`), its errors
+  `CallError`; an uncaught exception is copied out, and a host that throws it on adds it again.
 
-Traps, interrupts and host failures pass through both unchanged.
+Traps, interrupts and host failures pass through every form unchanged.
 
-**Admission** (D1, D4). One test, as data, one row per condition, each with a case that violates it alone:
+**The call of a re-entry callable.** Its typed record carries the context tag, so compiled code calls it through the
+host path's context branch, as a context callable (the exit frame recorded, the caller written): no codegen change, no
+`ObjectFormatVersion` bump. Its thunk's bracket keeps the budget lent: it charges the host frame on the lent stack
+values (the adapter checked that it fits), runs the `HostReturn` poll's fast path inline, and spends the exit frame.
+Anything else (an abrupt end, the poll's slow path, an observed store's polls) replays through the context callable's
+frame (`runTypedContext`) with a body that ends as the callable did, so trap, interrupt, `Thrown` unwinding, the
+paused-collection completion and the stress safepoint are exactly a context callable's. Called any other way (an
+interpreter, the generic host path), its context holds the call's `HostContext`, and every call back takes
+`HostContext::invoke()`.
+
+**Admission** (D1, D4). One test, a compare per condition; each condition has a case that violates it alone
+(`NestedTypedCall.eachRefusalAloneTakesTheCheckedPathWithTheSameResult`):
 
 | Condition | Why |
 |---|---|
 | The code has a typed entry; no argument or result is a reference | as the outermost lane |
-| A compiled invocation is in progress on the current stack (`entries > 0`) and the innermost one waits in a host call that parked its exit frame | the floor is set; the outer frames are walkable; it is not a leaf |
-| The budget is not held, and no `SharedInvocationScope` record is held at this depth | a held record collects the call's refused grows |
+| The context is of a call from compiled code of this store's executor | the floor is set, the outer frames are walkable; holds by construction for a context that holds the lane's state |
+| The budget lent with no observer running (one 16-bit word) | the lane runs on the lent counters |
 | One more invocation may nest | the checked path traps `CallStackExhausted` |
+| The budget is not held, and no `SharedInvocationScope` record is held at this depth | a held record collects the call's refused grows |
 | The stack is not unwinding (P12 D13) | an unwinding stack runs no guest code |
 | No poll observer; no paused collection | an observed store polls through the store; a paused collection completes first |
-| The thread synchronized with the store's code since it last changed | instruction coherence on arm64 |
-| The entry fits above the floor | the checked path traps the same |
-| The host scratch covers the store's host functions and tags | as the outermost lane |
+| The store's callable generation is the one the lane last prepared | instruction coherence and the host scratch (D9) |
+| The entry, its largest area and the stub reserve fit above the floor | the checked path traps the same |
+| The stack has a root slot at the next depth | the host had memory for it |
 
-**State** (D5, D6, D12). The lane saves `entryStackPointer`, `faultResume`, the native stack floor, the exit frame and
-the growth record on the calling C++ frame, zeroes the exit frame, sets the floor from the stack's, counts the
-invocation and links its roots, and restores all of it on every way out: what `CompiledExecutor::enter()` does around
-a nested checked call, without its cells, values, lookups and float scope. No second generated entry, no object format
-change; a measurement that asks for one returns to the owner. A walk in the nested invocation ends at its own entry;
-the outer frames are walked from the exit frame its host call parked. A nested call is an invocation of its own for
-refused grows.
+**State** (D5, D6, D12). The call saves the outer invocation's entry stack pointer, fault resume, exit frame and growth
+record on the calling C++ frame (`execution::ReentryEntry`), parks the exit frame on the stack, starts the growth record
+afresh, counts the invocation at the stack's next depth, and restores all of it on every way out; an abrupt end gives
+back the depth and stack values the trap exit dropped, net of what other stacks gained (`leftAfterOthers()`). No
+second generated entry. A walk in the nested invocation ends at its own entry; the outer frames are walked from the
+parked exit frame.
 
-**The leaf that re-enters** (D6, ruling 1). A leaf callable takes no context and leaves the budget lent; one that
-captured the `api::Store` and calls back anyway is **refused**: its call fails with an error of its own (a `CallError`
-through the store form) from a test on the checked path's entry, never runs with the budget lent, and never ends the
-process.
+**The leaf that re-enters** (D6, ruling 1). A leaf takes no context and leaves the budget lent; one that captured the
+`api::Store` and calls into it is **refused** before anything runs or is charged: `runtime::invokeChecked()` returns
+`HostFailure{LeafReentry}` while the budget is lent, which `Store::call()` reports as a `CallError` of
+`CallFailure::HostFailure`. A re-entry callable that calls into the store other than through its context is refused
+alike. An interpreter lends no budget, so its call runs as a nested checked call.
 
-**Stack** (D7). The nested call runs under the floor the outermost entry on its stack set, taken from the stack, and
-checks with one compare that the typed entry, its largest area and the stub reserve fit above it. In Deterministic
-mode it checks only that it fits within the grant the outermost entry reserved.
+**Stack** (D7). The call back runs under the floor of the invocation that called the host, the state's (a host call
+restores it for the stack it returns on), and checks with one compare that the entry fits above it.
 
-**Budgets across the host frame** (D8). The call depth carries on from the outer invocation; the stack values left are
-the outer's net of the host frame's charge; the steps are shared; an abandoned nested call nets what other stacks
-gained meanwhile (`leftAfterOthers()`).
+**Budgets across the host frame** (D8 = C). Nothing is settled or lent: the call depth, the stack values and the steps
+carry on in the execution state, as for the guest's own calls. The host frame's charge is the context callable's,
+taken on the lent stack values.
 
-- **A, eager, measured first:** the lane lends from the settled store and settles at its end.
-- **B, lazy, if A misses the bar:** the budget stays lent across a context call; the admission word gains a state for
-  it, and whatever in the store needs it settled (`used()`, `chargeFrame()`, `poll()`, an `InvocationScope`,
-  `PollGate::lend()`) settles it on demand through its existing slow path.
-- **No third callable shape** (ruling 3): if B misses too, the work stops for the owner's decision on the evidence.
+**Threads** (D9). A re-entry callable reaches nothing that could switch threads or publish code: a fiber switches only
+in a host call that settled the budget (P12 D6), which a nested host call does, and its return synchronizes the thread
+it returns on. So the lane compares only the store's callable generation, which every published code, host function
+and tag bumps; a call back it does not admit takes the checked path, which synchronizes the thread (an `isb` on arm64)
+and prepares the lane again. A fiber suspended inside a call back and resumed on another thread calls back through the
+lane on its return (`NestedTypedCall.callsBackOnAFiberSuspendedInsideAndResumedOnAnotherThread`).
 
-The prototype (`spike/nested-typed-calls`, never merged) decides between A and B; its choice is written here.
+**Floating point** (D10, ruling 4). A call back through the lane runs under the control the host left, as every typed
+call does; the lane neither reads nor resets it. One the lane refuses takes `HostContext::invoke()`, which pins the
+defaults, as today.
 
-**Threads** (D9). One sync record `{thread, generation, slot}` serves both lanes; a call it does not admit (a fiber
-that migrated under the host frame, code published by the host) takes the checked path, which synchronizes the thread
-and records it.
-
-**Floating point** (D10, ruling 4). A nested typed call runs under the control the host left, as every typed call
-does; the lane neither reads nor resets it. The outer guest is unaffected: the context callable's `HostCallScope`
-restores the defaults when the host returns. This changes what a nested call that took the checked path saw before
-(the defaults), and a test pins it.
-
-**GC** (D11). The nested invocation links its compiled roots inline at its depth, adopts what it allocated inline when
-it ends, and never enters a paused collection. No root is taken for arguments or results (none is a reference); only
-the context form's `Thrown` is pinned, on the cold path. The context callable's return stays a safepoint.
+**GC** (D11, per-stack root slots). The nested frames' `CompiledRoots` and their registration live in a slot of the
+current stack's `LaneRootSlots`, owned by `runtime::ExecutionContext` (the runtime layer holds them through a
+forward-declared deleter): one slot per depth on the stack, the first 64 inline and then chunks of 16, made by the
+stack's first call back and never moved, since a linked slot is in the root list by its address. A slot's roots are
+made with it; a call only links and unlinks the registration, last as it begins and first as it ends, so the root
+order is unchanged, and an unwinding stack unregisters too. A stack's invocations nest LIFO on it, so a slot serves one
+call at a time however other stacks begin and end meanwhile (P12 item 13), and the slots move with a fiber to any
+thread (P12 D7); no `thread_local`. Linking a registration on the C++ stack cost some 8 cycles a hop more on Zen 5
+(#416, 2026-12-24). The lane never enters a paused collection. What the call back allocated inline is adopted when the
+outer invocation settles, as its own allocations are; the host, holding no store, cannot read the heap meanwhile.
 
 **Interrupts, observers, unwinding** (D13). No new poll: the nested function's entry and loop polls and the outer
 `HostReturn` poll do what they do today.
