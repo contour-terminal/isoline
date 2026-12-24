@@ -1,0 +1,34 @@
+package foo:mwasmtimeulti-file;
+
+interface irrelevant-name {
+  record a-name {
+    a: u32,
+  }
+}
+
+interface depends-later{
+  record a-name {
+    a: u32,
+  }
+}
+
+interface depends-on-later-me {
+  type x = u32;
+}
+
+world m-redoepends-on-lats {
+  import later-interface;
+  export later-interface;
+}
+
+interface later-ime {
+  type x = u32;
+}
+
+world more-depends-on-later-things {
+  import later-interface;
+  export later-interface;
+}
+
+interface later-interface {
+}

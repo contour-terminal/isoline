@@ -3082,3 +3082,19 @@ TEST_CASE("Arm64Lowering.constantMovesEmitTheirConstant")
     CHECK(registerAt(code.words[2], 5) == 31);        // sp
     CHECK(((code.words[2] >> 10) & 0xFFF) * 8 == 24); // the scaled 12-bit offset
 }
+
+TEST_CASE("Arm64Lowering.hostAdapterMovesAVectorBehindAFloat")
+{
+    // A typed leaf host adapter's V128 argument behind an f32: the internal convention passes the f32 in v0
+    // and the V128 in v1, the thunk the f32 as a word in a general register and the V128 natively in v0, so
+    // the adapter moves the vector down (orr v0.16b, v1.16b, v1.16b), after the f32 has left v0.
+    auto const code = compiled(R"((module
+      (import "env" "h" (func $h (param f32 v128) (result v128)))
+      (func (export "f") (param f32 v128) (result v128) (call $h (local.get 0) (local.get 1))))
+    )");
+    REQUIRE(code.hostAdapterOffsets.size() == 1);
+    constexpr auto OrrV0FromV1 = uint32_t { 0x4EA1'1C20 };
+    auto const words = std::views::iota(std::size_t { code.hostAdapterOffsets[0] } / 4, code.code.size() / 4);
+    CHECK(std::ranges::any_of(words,
+                              [&](std::size_t word) { return codeWordAt(code, word * 4) == OrrV0FromV1; }));
+}

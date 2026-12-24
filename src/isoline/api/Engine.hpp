@@ -32,6 +32,7 @@
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/platform/AlternateStack.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
+#include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -93,8 +94,22 @@ struct EngineConfig
     /// fastest by default. The reference engine ignores it.
     Dispatch dispatch = bestDispatch();
 
+    /// Whether the interpreter lowers modules to debug code, which a store with a debugger
+    /// (StoreOptions::debugger) needs: it can stop before every instruction, and runs slower than
+    /// production code, with the same results, traps and steps. Omitted by default; Emitted needs
+    /// ExecutionEngine::Interpreter (checked). Part of the engine's identity, so a module of debug code never
+    /// runs in a store of a production engine, nor the other way round. Debug code has no observer-only poll
+    /// sites: a store with a poll observer refuses a module that has one (InstantiateError's
+    /// ObserverPollsMissing). It takes more memory to lower: a module near LoadLimits::maxCompileBytes may
+    /// exceed it as debug code alone.
+    DebugCode debugCode = DebugCode::Omitted;
+
     /// How that code computes what the specification leaves nondeterministic.
     ExecutionMode mode = ExecutionMode::Production;
+
+    /// The garbage collector of every store of the engine, chosen at its construction (D4): the Cheney
+    /// copying collector by default; CollectorKind::None never reclaims, the floor for short-lived stores.
+    CollectorKind collector = CollectorKind::Copying;
 
     /// The limits loading a module enforces.
     LoadLimits load {};
@@ -200,6 +215,17 @@ struct EngineConfig
     /// (platform::makeSystemAlternateStack()).
     std::shared_ptr<platform::IAlternateStack> alternateStack = nullptr;
 
+    /// How many of its stores' dispatch-row reservations the engine keeps for its next stores, and how they
+    /// are scrubbed for them (runtime::DispatchRowPool): what spares a per-request store the reservation and
+    /// its release. Only an engine whose stores keep the rows (the compiled engine) uses it. No part of the
+    /// identity: it decides where a store's rows come from, not what code runs.
+    ///
+    /// The cost: the reservations it keeps count against the process's address-space limit (RLIMIT_AS)
+    /// until a store takes them or the engine ends, up to maxIdleBytes (512 MiB by default, four tables of
+    /// the default StoreLimits::maxFunctionInstances). A host under a tight RLIMIT_AS lowers it, or sets
+    /// maxIdleTables to 0 to keep none. maxIdleTables is at most runtime::MaxIdleDispatchRowTables (checked).
+    runtime::DispatchRowPoolLimits dispatchRowPool {};
+
     /// The longest a guest's memory.atomic.wait parks, in a store that parks in slices (its own
     /// SystemWaitEnvironment, StoreOptions::waitEnvironment null, on a host without the futex row, which a
     /// store's own parks on elsewhere), before it re-checks whether the store was interrupted: what bounds
@@ -217,10 +243,10 @@ struct EngineConfig
     ParkSpin parkSpin = DefaultParkSpin;
 
     /// What a module this configuration loads depends on: the engine, the mode, the features and, for
-    /// the interpreter alone, the dispatch, for the compiled engine alone the target (this host's
-    /// architecture and ABI, and cpuFeatures), the Spectre guard, the compile limits and the guard-page
-    /// layout; not the limits of loading or of stores. Computed by identityOf(), as an embedder computes it
-    /// without an engine.
+    /// the interpreter alone, the dispatch and debugCode, for the compiled engine alone the target (this
+    /// host's architecture and ABI, and cpuFeatures), the Spectre guard, the compile limits and the
+    /// guard-page layout; not the limits of loading or of stores. Computed by identityOf(), as an embedder
+    /// computes it without an engine.
     /// @return The identity of an engine of this configuration.
     [[nodiscard]] EngineIdentity identity() const noexcept;
 
@@ -430,14 +456,14 @@ class Engine
     /// @param config Its configuration. Its feature set must be closed (checked: an unclosed set is a
     ///               programming error of the embedder; FeatureSet::withPrerequisites() closes one).
     ///               Its engine must be an ExecutionEngine enumerator (checked), and the interpreter's
-    ///               dispatch one this build compiled (isAvailable(), checked). The compiled engine's
-    ///               features must lie within compiler::compiledFeatures() (checked: every engine refuses
-    ///               the same modules), and in Deterministic mode, on a host with a compiled backend, its
-    ///               nativeStackBytes must cover execution::requiredNativeStack() of config.store
-    ///               (checked). In guard mode, its engine must be the compiled one, its fault handler
-    ///               not null, and its layout's guard and reservation whole pages of its virtual memory
-    ///               (GuardPageMode, checked). Its waitInterruptSlice
-    ///               must be positive (checked).
+    ///               dispatch one this build compiled (isAvailable(), checked); debug code is the
+    ///               interpreter's alone (checked). The compiled engine's
+    ///               features must lie within compiler::admittedFeatures() (checked: every engine refuses
+    ///               the same modules, a Deferred row's by use), and in Deterministic mode, on a host with a
+    ///               compiled backend, its nativeStackBytes must cover execution::requiredNativeStack() of
+    ///               config.store (checked). In guard mode, its engine must be the compiled one, its fault
+    ///               handler not null, and its layout's guard and reservation whole pages of its virtual
+    ///               memory (GuardPageMode, checked). Its waitInterruptSlice must be positive (checked).
     explicit Engine(EngineConfig config) noexcept
         ISOLINE_PRE(config.features.checkPrerequisites().has_value());
 
@@ -605,6 +631,12 @@ class Engine
         return _virtualMemory;
     }
 
+    /// Where its stores take their dispatch rows from, and return them to as they end: in virtualMemory(),
+    /// bounded by EngineConfig::dispatchRowPool. Shared by every copy of the engine, and safe to use from
+    /// any thread.
+    /// @return It; never null.
+    [[nodiscard]] runtime::DispatchRowPool& dispatchRowPool() const noexcept { return *_dispatchRowPool; }
+
   private:
     /// The module of @p bytes: its size checked, then decoded and validated with the engine's features and
     /// decode limits. What load(), precompile() and loadPrecompiled() share.
@@ -637,6 +669,8 @@ class Engine
     std::shared_ptr<platform::IAlternateStack> _alternateStack; ///< The config's, or the system's.
     /// Reserves shared memories in _virtualMemory.
     std::shared_ptr<runtime::ISharedMemoryAllocator> _sharedMemoryAllocator;
+    /// Keeps its stores' dispatch rows in _virtualMemory between stores.
+    std::shared_ptr<runtime::DispatchRowPool> _dispatchRowPool;
 };
 
 } // namespace isoline::api

@@ -395,7 +395,7 @@ TEST_CASE("Trampoline.entryOverheadCoversTheEntry")
         // The frame address is the caller's stack pointer less the function's return address and saved frame
         // pointer (x86-64), or its frame record (arm64): 16 bytes either way.
         auto const taken = static_cast<uint64_t>(before - atEntry) + 16;
-        auto const area = (*target)->entryAdapterAreaBytes(validated->module().types[0]);
+        auto const area = (*target)->entryAdapterAreaBytes(validated->module().funcType(0));
         CAPTURE(taken, area);
         // The measurement, against the published bound, for the reports (F7).
         std::cout << std::format(

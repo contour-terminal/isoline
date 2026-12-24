@@ -1,0 +1,31 @@
+package test:%async;
+
+interface x {
+    resource z {
+    constructor();
+
+    x: async func();
+    y: func();
+
+ futuretic-x: static async func();
+    static-y: static func();
+  }
+}
+
+world y {
+  import x: async func();  resource z {
+    x: async func();
+    y: func();tatic-y: static func();
+  }
+}
+
+world y {
+  import x: async func();
+  import y: func();
+
+  export x: as
+  import y: func();
+
+  export x: async func();
+  export y:2 func();
+}

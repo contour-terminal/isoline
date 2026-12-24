@@ -16,6 +16,7 @@
 #include <isoline/execution/CodeMemory.hpp>
 #include <isoline/execution/CodeRegistry.hpp>
 #include <isoline/execution/FaultHandler.hpp>
+#include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 
@@ -133,6 +134,14 @@ class CompiledModuleCode final: public runtime::ModuleCode
     /// What lies at @p offset of the sealed code (Require: within it).
     [[nodiscard]] void const* at(uint64_t offset) const;
 
+    /// Each function's entry and Dispatched tail entry (null where the code has none), by code index: what
+    /// every instance's dispatch rows are bound to (runtime::Store::bindDispatch()), computed once, as the
+    /// code is sealed, so that preparing an instance looks none of them up.
+    [[nodiscard]] std::span<runtime::DispatchEntry const> dispatchEntries() const noexcept
+    {
+        return _entries;
+    }
+
     /// For create() (Require: neither null; a registration exactly when needsRegistration()), the
     /// registration reading its sharing from @p memorySharing's buffer, which a move keeps.
     CompiledModuleCode(std::shared_ptr<compiler::CompiledCode const> code,
@@ -145,6 +154,7 @@ class CompiledModuleCode final: public runtime::ModuleCode
     std::unique_ptr<ISealedCode> _sealed;                ///< The sealed bytes.
     std::vector<binary::Sharing> _memorySharing;         ///< Each memory's sharing, the registration reads.
     std::optional<CodeRegistration> _registration;       ///< Guard-page code's registration; else none.
+    std::vector<runtime::DispatchEntry> _entries;        ///< dispatchEntries(), into _sealed.
 };
 
 } // namespace isoline::execution

@@ -6,6 +6,11 @@
 namespace isoline::binary
 {
 
+/// The ceiling of DecodeLimits::maxSubtypeDepth (D10): a deeper setting counts as this. A type's supertype
+/// display holds depth + 1 TypeIds, each charged to the store (runtime::Store::typeUnits()), so the ceiling
+/// bounds what one type's display may cost; it is wasm-tools' depth limit.
+inline constexpr uint32_t MaxSubtypeDepth = 63;
+
 /// The implementation limits the decoder and the validator enforce (spec §9, Robustness), published so
 /// embedders know them; exceeding one is ImplementationLimitExceeded, or TooManyLocals for maxLocals,
 /// or the validator's OperandStackLimitExceeded for maxOperandsPerInstruction. Each of those codes
@@ -15,7 +20,9 @@ namespace isoline::binary
 /// browser engine shares; maxOperandsPerInstruction is Isoline's own, as the JS embedding has none.
 struct DecodeLimits
 {
-    uint32_t maxTypes = 1'000'000;            ///< Entries of the type section.
+    /// Types of the type section, over every recursion group: a group's count is bounded by what the
+    /// groups before it have left, so a group may hold all of them, as wasm-tools has it.
+    uint32_t maxTypes = 1'000'000;
     uint32_t maxFunctions = 1'000'000;        ///< Entries of the function section.
     uint32_t maxImports = 100'000;            ///< Imports, each item of a compact entry one.
     uint32_t maxExports = 100'000;            ///< Entries of the export section.
@@ -29,8 +36,18 @@ struct DecodeLimits
     /// Declared locals of one function, over all its runs. Past 2^32 - 1 a count is malformed
     /// (LocalCountOverflow) whatever this limit, so it can be raised to the most a u32 holds.
     uint32_t maxLocals = 50'000;
-    uint32_t maxParams = 1'000;               ///< Parameters of one function type.
-    uint32_t maxResults = 1'000;              ///< Results of one function type.
+    uint32_t maxParams = 1'000;        ///< Parameters of one function type.
+    uint32_t maxResults = 1'000;       ///< Results of one function type.
+    uint32_t maxStructFields = 10'000; ///< Fields of one struct type (GC).
+    /// Supertypes one sub type lists (GC): wasm-tools' cap on reading them. Validation admits one, so
+    /// a list of two up to this many decodes and is invalid, and a longer one is over this limit.
+    uint32_t maxSupertypes = 5;
+    /// Declared supertypes above one type (GC), its subtyping depth: a type without a supertype is at
+    /// depth 0, a sub type one deeper than its supertype, and one deeper than this is refused by the
+    /// validator (SubtypeHierarchyTooDeep), so a chain of 64 types is valid, as wasm-tools has it.
+    /// An embedder may lower it, never raise it: the validator reads it clamped to MaxSubtypeDepth, which
+    /// bounds every supertype display (D10, D11).
+    uint32_t maxSubtypeDepth = MaxSubtypeDepth;
     uint32_t maxFunctionBodySize = 7'654'321; ///< Bytes of one function body, its locals included.
     uint32_t maxBrTableSize = 65'520;         ///< Labels of one br_table.
     /// Catch clauses of one try_table: as many as br_table may name labels, as each clause names one.

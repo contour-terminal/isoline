@@ -2,20 +2,25 @@
 #include <isoline/validate/ValidatedModule.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/DecodeError.hpp>
 #include <isoline/binary/Decoder.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/validate/ValidationError.hpp>
 #include <isoline/validate/Validator.hpp>
 
@@ -37,7 +42,7 @@ namespace
         {
             auto const& function = module.code[index];
             auto const& frame = shape.functions[index];
-            costs.push_back(uint64_t { module.types.at(function.typeIndex).params.size() }
+            costs.push_back(uint64_t { module.funcType(function.typeIndex).params.size() }
                             + function.localCount + frame.maxOperands + frame.maxLabels + 1);
         }
         return costs;
@@ -72,10 +77,11 @@ std::expected<std::shared_ptr<ValidatedModule const>, ModuleError> ValidatedModu
     FeatureSet features,
     binary::DecodeLimits const& limits,
     BodyOrder order,
-    FeatureSet unrunnable)
+    FeatureSet unrunnable,
+    binary::InstructionOffsets offsets)
 {
     using Result = std::expected<std::shared_ptr<ValidatedModule const>, ModuleError>;
-    return binary::decodeModule(bytes, features, limits)
+    return binary::decodeModule(bytes, features, limits, offsets)
         .transform_error([](binary::DecodeError const& error) { return ModuleError { error }; })
         .and_then([features, &limits, order, unrunnable](binary::Module module) -> Result {
             auto shape = validateModule(module, features, limits, order, unrunnable);

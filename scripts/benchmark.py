@@ -158,7 +158,8 @@ def flagsFor(stage, machine=None, family="gnu"):
 
 
 # Every tree's targets, where its row names none: the Isoline runner and the WAMR runners.
-ALL_TARGETS = ("isoline-benchmark", "isoline-benchmark-simd-lanes", "wamr-contour", "wamr-classic", "wamr-default")
+ALL_TARGETS = ("isoline-benchmark", "isoline-benchmark-simd-lanes", "wamr-contour", "wamr-classic", "wamr-default",
+               "wamr-gc")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -304,9 +305,17 @@ BASE_FEATURES = frozenset(("mvp", "mutable-global", "sign-extension", "saturatin
 P5B_FEATURES = frozenset(("simd", "relaxed-simd", "exceptions", "tail-call", "function-references",
                           "wide-arithmetic"))
 EVERY_FEATURE = BASE_FEATURES | P5B_FEATURES
+# P20's garbage collection (docs/design: the P20 plan's D13, D14): the interpreters, Wasmtime and, since P20b
+# (its CompilerFeatureTable row flipped at Task 26), the compiled engine run it; WAMR runs it where it is built with
+# WAMR_BUILD_GC (the wamr-gc variant, benchmarks/wamr/GcOptions.cmake), the GC kernels' typed function
+# references with it.
+GC_FEATURES = frozenset(("gc",))
+INTERPRETER_FEATURES = EVERY_FEATURE | GC_FEATURES
 # P5b's flips (the P5b-a gate, #242; the P5b-b gate, #254; the P5b-c flip, #312) compile every feature on every
-# target: every guest runs on the compiled runners too.
-COMPILED_FEATURES = EVERY_FEATURE
+# target, and P20b's adds garbage collection: every guest runs on the compiled runners too, the GC kernels of the
+# p20b-gc cells among them.
+COMPILED_FEATURES = INTERPRETER_FEATURES
+WAMR_GC_FEATURES = BASE_FEATURES | GC_FEATURES | frozenset(("function-references",))
 
 
 # The wasmtime row's arguments (RUNNERS says why), which P5b's row takes too.
@@ -320,22 +329,27 @@ WAMR_BINARY = "benchmarks/wamr/wamr-{variant}/isoline-benchmark-wamr"
 # is MSVC's, over the WAMR built alike. A dispatch no build makes its best (bestDispatch()) is published only.
 RUNNERS = (
     Runner("isoline-interpreter-tailcall", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "tailcall"),
-           ("blocking",), EVERY_FEATURE),
+           ("blocking",), INTERPRETER_FEATURES),
     Runner("isoline-interpreter-tailcall-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "tailcall"),
-           ("blocking",), EVERY_FEATURE),
+           ("blocking",), INTERPRETER_FEATURES),
     Runner("isoline-interpreter-threaded", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "threaded"),
-           ("published",), EVERY_FEATURE),
+           ("published",), INTERPRETER_FEATURES),
     Runner("isoline-interpreter-threaded-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "threaded"),
-           ("published",), EVERY_FEATURE),
+           ("published",), INTERPRETER_FEATURES),
     Runner("isoline-interpreter-threaded-gcc14", "isoline", "gcc14",
-           ("--engine", "interpreter", "--dispatch", "threaded"), ("blocking",), EVERY_FEATURE),
+           ("--engine", "interpreter", "--dispatch", "threaded"), ("blocking",), INTERPRETER_FEATURES),
     Runner("isoline-interpreter-switch", "isoline", "clang", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("published",), EVERY_FEATURE),
+           ("published",), INTERPRETER_FEATURES),
     Runner("isoline-interpreter-switch-gcc", "isoline", "gcc", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("published",), EVERY_FEATURE),
+           ("published",), INTERPRETER_FEATURES),
     Runner("isoline-interpreter-switch-msvc", "isoline", "msvc", ("--engine", "interpreter", "--dispatch", "switch"),
-           ("blocking",), EVERY_FEATURE, against="wamr-contour-msvc"),
-    Runner("isoline-reference", "isoline", "clang", ("--engine", "reference"), ("information",), EVERY_FEATURE),
+           ("blocking",), INTERPRETER_FEATURES, against="wamr-contour-msvc"),
+    Runner("isoline-reference", "isoline", "clang", ("--engine", "reference"), ("information",),
+           INTERPRETER_FEATURES),
+    # The interpreter's debug code under an attached debugger whose one breakpoint never hits: what debugging costs,
+    # over isoline-reference and the production row above. No bar reads it; the instruction baseline holds its counts.
+    Runner("isoline-interpreter-debug", "isoline", "clang",
+           ("--engine", "interpreter", "--dispatch", "tailcall", "--debug"), ("information",), INTERPRETER_FEATURES),
     # The compiled engine, given the host CPU's features as an embedder would (isoline-benchmark probes them). It
     # compiles no SIMD before P5b, so it has no SIMD cell (COMPILED_FEATURES).
     Runner("isoline-compiled", "isoline", "clang", ("--engine", "compiled"), ("engine",), COMPILED_FEATURES),
@@ -350,6 +364,9 @@ RUNNERS = (
     Runner("wamr-contour-msvc", "wamr", "msvc", ("contour",), ("baseline",), BASE_FEATURES),
     Runner("wamr-classic", "wamr", "clang", ("classic",), ("information",), BASE_FEATURES),
     Runner("wamr-default", "wamr", "clang", ("default",), ("information",), BASE_FEATURES),
+    # P20's interpreter bar (D13): the pinned WAMR's fast interpreter built with GC (Contour's options with
+    # WAMR_BUILD_GC on, benchmarks/wamr/GcOptions.cmake), the baseline of the GC kernels alone.
+    Runner("wamr-gc", "wamr", "clang", ("gc",), ("baseline",), WAMR_GC_FEATURES),
     # Like for like with the compiled engine's Production mode, whose loops and calls poll for an interrupt:
     # epoch interruption, armed by a timeout no guest reaches (Wasmtime's fuel would be Deterministic mode's).
     # And like for like with its explicit bounds checks and their Spectre mitigation (P5 has no guard mode): no
@@ -371,6 +388,14 @@ RUNNERS = (
                                                      "-O", "memory-guard-size=33554432", "-O",
                                                      "memory-reservation-for-growth=0"), ("baseline",),
            BASE_FEATURES),
+    # P20's compiled bar (D13): Wasmtime with GC and its default collector, Collector::Auto's choice, which Task 0
+    # measured to be its copying collector, named so that the column does not move with the default; with the
+    # wasmtime row's explicit bounds checks, as the compiled engine's are. Its null collector, which never
+    # reclaims, is published beside it: a kernel that outgrows its heap fails there, as information.
+    Runner("wasmtime-gc", "wasmtime", "", (*WASMTIME_EXPLICIT, "-W", "gc=y", "-C", "collector=copying"),
+           ("baseline",), INTERPRETER_FEATURES),
+    Runner("wasmtime-gc-null", "wasmtime", "", (*WASMTIME_EXPLICIT, "-W", "gc=y", "-C", "collector=null"),
+           ("information",), INTERPRETER_FEATURES),
 )
 
 
@@ -448,6 +473,10 @@ class CellGate:
         return tuple(dict.fromkeys(name for bar in self.bars for name in (bar.runner, bar.against)))
 
 
+# P20's blocking GC kernels (D14): benchmarks/sources/gc/*.wat, each a guest of the gc group.
+GC_KERNELS = ("gc-binary-trees", "gc-linked-list", "gc-array-sum", "gc-casts", "gc-i31", "gc-array-copy",
+              "gc-struct-fields", "gc-vtable-dispatch", "gc-packed-strings", "gc-large-retained-heap")
+
 # D20's two bars over each P5b cell: the Wasmtime bar, the compiled engine over Wasmtime with every P5b feature
 # pinned on (match or beat it), and the floor, the compiled engine over the fast interpreter of its build (no
 # slower), both under P4's rule. D20 asks no guard-page layout of the P5b cells: its baseline is the explicit row.
@@ -471,6 +500,16 @@ CELL_GATES = (
                                                  "simd-relaxed-madd", "simd-transpose-shuffle",
                                                  "sightglass-blake3-simd", "sightglass-intgemm-simd"),
              P5B_CELL_BARS, "instructions", ("aarch64",)),
+    # P20's (D13), over its blocking rows, the ten GC kernels of D14, frozen at Task 18: the interpreter bar
+    # (P20a), the fast interpreter strictly below WAMR's with GC, and the compiled bar (P20b), the compiled engine
+    # at most Wasmtime's with GC; both on the reference machine, x86-64, by instruction count. A cell whose
+    # column was not measured (wamr-gc before its build ran, the compiled engine before P20b) is unmeasured.
+    CellGate("p20a-gc", "P20a GC cells (D13 interpreter bar)", GC_KERNELS,
+             (CellBar("wamr-gc", "isoline-interpreter-tailcall", "wamr-gc", "WAMR GC bar"),), "instructions",
+             ("x86_64",)),
+    CellGate("p20b-gc", "P20b GC cells (D13 compiled bar)", GC_KERNELS,
+             (CellBar("wasmtime-gc", "isoline-compiled", "wasmtime-gc", "Wasmtime GC bar"),), "instructions",
+             ("x86_64",)),
 )
 
 # The runner every table's ratios are over: Contour's WAMR, which ships.
@@ -585,6 +624,9 @@ GUEST_GROUPS = (
     GuestGroup("references", "callref-", "P5b typed function reference kernels", "on-request", "callgrind"),
     GuestGroup("wide", "wide-", "P5b wide-arithmetic kernels", "on-request", "callgrind"),
     GuestGroup("sightglass", "sightglass-", "P5b Sightglass SIMD guests", "on-request", "callgrind"),
+    # P20's GC kernels (D14), measured where --guests or --cells names them; their bars are CELL_GATES' p20a-gc
+    # and p20b-gc.
+    GuestGroup("gc", "gc-", "P20 GC kernels", "on-request", "callgrind"),
 )
 
 
@@ -2265,6 +2307,37 @@ def commandGate(arguments):
     return 0
 
 
+def runnersMarkdown(runners=RUNNERS):
+    """The runner table as the methodology page shows it (website/benchmarks/methodology.md): each row's name, what it
+    runs, the build its binary comes from, its roles and the row its ratios are over."""
+    lines = ["| Runner | Kind | Build | Roles | Ratios over |", "|---|---|---|---|---|"]
+    for runner in runners:
+        lines.append(f"| `{runner.name}` | {runner.kind} | {runner.build or 'pinned'} | {', '.join(runner.roles)} "
+                     f"| `{runner.against}` |")
+    return "\n".join(lines)
+
+
+def barsMarkdown(bars=ENGINE_BARS):
+    """The engine bars as the methodology page shows them: each bar's row, the row it is over, its rule, its limit,
+    its role, and the machines whose runs hold it (every machine's where none is named)."""
+    lines = ["| Bar | Row | Over | Rule | Limit | Role | Machines |", "|---|---|---|---|---:|---|---|"]
+    for bar in bars:
+        machines = ", ".join(bar.machines) if bar.machines else "every"
+        lines.append(f"| {bar.title} | `{bar.runner}` | `{bar.against}` | {bar.rule} | {bar.limit:.2f} | {bar.role} "
+                     f"| {machines} |")
+    return "\n".join(lines)
+
+
+## The tables the `tables` command prints, each the generator of a generated block of the methodology page
+## (scripts/generated-blocks.txt). Adding a table is adding a row.
+TABLES = {"runners": runnersMarkdown, "bars": barsMarkdown}
+
+
+def commandTables(arguments):
+    print(TABLES[arguments.table]())
+    return 0
+
+
 def commandReport(arguments):
     if arguments.cells:
         writeReport(arguments.doc, cellsMarkdown(readMeasurements(arguments), cellGateNamed(arguments.cells)),
@@ -2818,6 +2891,9 @@ def main(argv=None):
     cellsOption(report, "the cell gate's report, into its own block of --doc")
     cellCountsOption(report)
 
+    tables = commands.add_parser("tables", help="print a table of the harness's rows as Markdown (TABLES)")
+    tables.add_argument("table", choices=sorted(TABLES))
+
     gate = commands.add_parser("gate", help="exit non-zero unless every blocking engine bar of a benchmark.json is met")
     gate.add_argument("--json", default=str(DEFAULT_JSON))
     cellsOption(gate, "gate the cells of this cell gate instead of the engine bars")
@@ -2846,7 +2922,7 @@ def main(argv=None):
     arguments = parser.parse_args(argv)
     handlers = {"gate": commandGate, "build": commandBuild, "run": commandRun, "calls": commandCalls,
                 "faults": commandFaults, "instructions": commandInstructions, "merge": commandMerge, "report": commandReport,
-                "combine": commandCombine, "threads": commandThreads,
+                "combine": commandCombine, "threads": commandThreads, "tables": commandTables,
                 **{row.command: functools.partial(commandCallBenchmark, row) for row in CALL_BENCHMARKS}}
     try:
         return handlers[arguments.command](arguments)

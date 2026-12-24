@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <variant>
 
+#include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 
 namespace isoline::compiler
@@ -31,6 +33,34 @@ namespace isoline::compiler
 [[nodiscard]] inline uint32_t caughtScratchCellsOf(binary::FuncType const& type) noexcept
 {
     return static_cast<uint32_t>(type.params.size()) + 1;
+}
+
+/// The operands of the widest bulk array instruction: array.copy's five (destination, its offset, source, its
+/// offset, count).
+inline constexpr uint32_t BulkArrayScratchCells = 5;
+
+/// The scratch cells @p module's GC instructions hand the runtime (P20b): the AllocateObject and BulkArray
+/// stubs read their operands from it, one value per cell. struct.new's fields, array.new_fixed's values, and
+/// a bulk array instruction's operands; 0 for a module without struct or array types, which has none of them.
+/// @param module The module.
+/// @return The widest of them.
+[[nodiscard]] inline uint32_t aggregateScratchCellsOf(binary::Module const& module) noexcept
+{
+    auto cells = uint32_t { 0 };
+    for (auto const& type: module.types)
+    {
+        if (auto const* structType = std::get_if<binary::StructType>(&type.composite))
+            cells = std::max(cells, static_cast<uint32_t>(structType->fields.size()));
+        else if (std::holds_alternative<binary::ArrayType>(type.composite))
+            cells = std::max(cells, BulkArrayScratchCells);
+    }
+    if (cells == 0)
+        return 0;
+    for (auto const& function: module.code)
+        for (auto const& instruction: function.body)
+            if (instruction.opcode == binary::Opcode::ArrayNewFixed)
+                cells = std::max(cells, instruction.b);
+    return cells;
 }
 
 } // namespace isoline::compiler

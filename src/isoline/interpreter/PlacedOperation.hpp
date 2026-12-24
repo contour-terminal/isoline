@@ -6,10 +6,10 @@
 #include <isoline/interpreter/Context.hpp>
 #include <isoline/interpreter/Operations.hpp>
 
-// What the dispatches that run every operation in one function share, the switch loop (SwitchDispatch.cpp)
-// and the threaded one (ThreadedDispatch.cpp): each operation's step, its body inline, or a call out of line
-// for a family whose row places it there (OperationFamilyTable's SwitchPlacement). Internal to the
-// interpreter.
+// What the dispatches that run every operation in one function share, the switch loops (SwitchDispatch.cpp,
+// SwitchDebugDispatch.cpp) and the threaded functions (ThreadedFunction.inc): each operation's step, its body
+// inline, or a call out of line for a family whose row places it there (OperationFamilyTable's
+// SwitchPlacement). Internal to the interpreter.
 
 namespace isoline::interpreter
 {

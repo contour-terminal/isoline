@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -219,6 +220,38 @@ TEST_CASE("PooledFiberStackAllocator.aRefusedRenewalGoesUpstream")
     CHECK(releases == 1);
 }
 
+TEST_CASE("PooledFiberStackAllocator.aRefusedDecommitGoesUpstream")
+{
+    // Past the resident limit a stack is decommitted before it is kept; one whose pages the system will not
+    // take back goes upstream instead. The allocation's reserve and protect are the first two calls.
+    auto refused = isoline::platform::testing::CallRefusal { .call = 3, .failure = {}, .calls = 1 };
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
+    auto system = SystemVirtualMemory {};
+    auto memory = RecordingVirtualMemory { system, refused };
+    auto upstream = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    auto pool = PooledFiberStackAllocator { upstream, FiberPoolConfig { .capacity = 2, .residentLimit = 0 } };
+    pool.release(allocated(pool, 65'536));
+    CHECK(pool.pooled() == 0);
+    CHECK(std::ranges::count(
+              memory.calls(), VirtualMemoryCall::Release, &isoline::platform::testing::RecordedCall::call)
+          == 1);
+}
+
+TEST_CASE("PooledFiberStackAllocator.aBudgetGivesARefusedStacksChargeBack")
+{
+    auto shadow = FakeShadowStackAllocator { ShadowStackEnforcement::Off };
+    auto system = SystemVirtualMemory {};
+    auto memory = RecordingVirtualMemory {
+        system, isoline::platform::testing::CallRefusal { .call = 1, .failure = {}, .calls = 1 }
+    };
+    auto upstream = SystemFiberStackAllocator { memory, shadow, StackPlacement::Isoline };
+    auto budgeted = BudgetedFiberStackAllocator { upstream, 3'000, 1'000 };
+    auto const stack = budgeted.allocate(FiberStackConfig { .usableBytes = 65'536 });
+    REQUIRE_FALSE(stack.has_value());
+    CHECK(stack.error() == FiberError::OutOfAddressSpace);
+    CHECK(budgeted.charged() == 0);
+}
+
 TEST_CASE("PooledFiberStackAllocator.aRefusedFiberReturnsItsStack")
 {
     auto upstream = CountingAllocator { ShadowStackEnforcement::Off };
@@ -263,4 +296,31 @@ TEST_CASE("Contract.BudgetedFiberStackAllocator.releaseOnlyWhatItHandedOut", "[.
     auto budgeted = BudgetedFiberStackAllocator { upstream, 3'000, 1'000 };
     budgeted.release(allocated(upstream, 65'536));
     FAIL("SURVIVED: a stack the budget did not hand out was released through it");
+}
+
+TEST_CASE("PooledFiberStackAllocator.createRenewsASpentStackOrGivesItBack")
+{
+    // Fiber::create() with an allocator renews a spent stack too; refused, the stack goes back to the
+    // allocator once, and the pool's next allocation renews it.
+    auto refusing = FakeShadowStackAllocator { ShadowStackEnforcement::Enforced, 2 };
+    auto system = SystemVirtualMemory {};
+    auto memory = RecordingVirtualMemory { system, std::nullopt };
+    auto upstream = SystemFiberStackAllocator { memory, refusing, StackPlacement::Isoline };
+    auto pool = PooledFiberStackAllocator { upstream, FiberPoolConfig {} };
+    auto backend = RefusingBackend {};
+    auto stack = allocated(pool, 65'536);
+    stack.markShadowStackEntered();
+    auto const refused = Fiber::create(backend, std::move(stack), {}, pool);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == FiberError::ShadowStackUnavailable);
+    CHECK(pool.pooled() == 1);
+
+    auto recovered = allocated(pool, 65'536);
+    CHECK(recovered.shadowStack().has_value());
+    recovered.markShadowStackEntered();
+    auto const prepared = Fiber::create(backend, std::move(recovered), {}, pool);
+    REQUIRE_FALSE(prepared.has_value());
+    CHECK(prepared.error() == FiberError::SystemRefused);
+    CHECK(refusing.mapped().size() == 3);
+    CHECK(pool.pooled() == 1);
 }

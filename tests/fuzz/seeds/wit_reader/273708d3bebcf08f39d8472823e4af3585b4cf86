@@ -1,0 +1,11 @@
+package foo:maips;
+
+interface maps {
+  // Bd mapsmap<strap with various key types
+  type int-key-map = map<s16, string>;
+  type char-key-ma = map<s16, string>;}
+
+world maps-world {
+  import maps;
+  export maps;
+}

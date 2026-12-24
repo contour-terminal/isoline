@@ -11,6 +11,7 @@
 #include <expected>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <new>
@@ -29,6 +30,7 @@
 #include <isoline/component/api/StoreDetail.hpp>
 #include <isoline/component/runtime/Calls.hpp>
 #include <isoline/component/runtime/PassedValues.hpp>
+#include <isoline/component/validate/Names.hpp>
 #include <isoline/component/validate/Subtyping.hpp>
 #include <isoline/meta/Check.hpp>
 
@@ -227,6 +229,25 @@ namespace
         return {};
     }
 
+    /// Finds the entry of @p exports that @p name asks for: the one of that exact name, else the one of the
+    /// highest compatible version of the interface (validate::highestCompatibleName()), as Linker matches an
+    /// import with its definition.
+    /// @param exports The exports, a range of entries whose names @p nameOf reads.
+    /// @param name An export name, one segment of a path.
+    /// @param nameOf Reads an entry's name as a std::string_view into the entry.
+    /// @return The entry; the range's end when there is none.
+    template <std::ranges::forward_range Exports, typename NameOf>
+    [[nodiscard]] auto findExport(Exports const& exports, std::string_view name, NameOf nameOf)
+    {
+        auto const exact = std::ranges::find(exports, name, nameOf);
+        if (exact != std::ranges::end(exports))
+            return exact;
+        auto names = std::vector<std::string_view> {};
+        std::ranges::transform(exports, std::back_inserter(names), nameOf);
+        auto const compatible = validate::highestCompatibleName(name, names, ComponentFeatureSet::wasi03());
+        return compatible ? std::ranges::find(exports, *compatible, nameOf) : exact;
+    }
+
     /// The type of the function a component exports at @p path (ComponentInstance::function()'s paths),
     /// in its arena: what a host function it re-exports is called as.
     [[nodiscard]] types::FunctionTypeId exportedFunctionType(validate::ValidatedComponent const& validated,
@@ -241,8 +262,10 @@ namespace
             if (type)
                 exports = &arena[std::get<types::InstanceTypeId>(*type)].exports;
             auto const name = std::string_view { segment.begin(), segment.end() };
-            auto const found = std::ranges::find_if(
-                *exports, [name](types::NamedExtern const& entry) { return entry.name.str() == name; });
+            auto const found =
+                findExport(*exports, name, [](types::NamedExtern const& entry) -> std::string_view {
+                    return entry.name.str();
+                });
             Require(found != exports->end()); // the instance exports what its type does
             type = found->type;
         }
@@ -511,6 +534,14 @@ HostResourceType::HostResourceType(std::string name, std::shared_ptr<IHostResour
 {
 }
 
+HostResourceType HostResourceType::objectBacked(std::string name)
+{
+    auto objects = std::make_shared<HostObjectTable>();
+    auto type = HostResourceType { std::move(name), objects };
+    type._objects = std::move(objects);
+    return type;
+}
+
 HostComponentContext::HostComponentContext(ComponentStore& store) noexcept: _state { store._state.get() }
 {
     ISOLINE_PRECONDITION(_state != nullptr);
@@ -566,7 +597,8 @@ std::optional<runtime::SlotValue> ComponentInstance::exportAt(StoreState& state,
                 return std::nullopt;
             exports = store.exportsOf(*instance);
         }
-        auto const found = std::ranges::find(exports, name, &runtime::NamedValue::name);
+        auto const found = findExport(
+            exports, name, [](runtime::NamedValue const& entry) -> std::string_view { return entry.name; });
         if (found == exports.end())
             return std::nullopt;
         value = found->value;
@@ -882,6 +914,16 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
     _state->owner = this;
 }
 
+ComponentStore::ComponentStore(isoline::api::Engine const& engine,
+                               isoline::api::IMemoryAllocator& allocator,
+                               ComponentConfig const& config,
+                               std::unique_ptr<IEmbedderState> embedderState,
+                               isoline::api::IPollObserver* observer):
+    ComponentStore { engine, allocator, config, observer }
+{
+    _state->embedderState = std::move(embedderState);
+}
+
 bool detail::isBusyState(StoreState const& state) noexcept
 {
     // A call on one of its fibers counts in no activeCalls(): the thread running is what tells it.
@@ -1034,7 +1076,7 @@ std::expected<void, ComponentCallError> ComponentStore::drop(ResourceValue value
     auto const* const guestType = std::get_if<runtime::GuestImplementor>(&types[value.type]);
     if (guestType != nullptr && store.state() == runtime::StoreState::LockedDown)
         return std::unexpected { callError(ComponentCallFailure::LockedDown) };
-    if (auto released = release(*_state, std::span { &value, 1 }); !released)
+    if (auto released = detail::release(*_state, std::span { &value, 1 }); !released)
         return std::unexpected { callError(ComponentCallFailure::ArgumentMismatch,
                                            std::move(released.error())) };
     return std::visit(
@@ -1066,6 +1108,60 @@ std::expected<void, ComponentCallError> ComponentStore::drop(ResourceValue value
             },
         },
         types[value.type]);
+}
+
+std::expected<ResourceValue, canonical::Trap> ComponentStore::newObject(HostResourceType const& type,
+                                                                        std::unique_ptr<IHostObject> object)
+{
+    Require(type.objects() != nullptr && object != nullptr);
+    if (_state == nullptr)
+        return std::unexpected { canonical::trapOf(canonical::TrapCode::StoreDeleted) };
+    auto& objects = *type.objects();
+    auto const rep = objects.insert(*_state, std::move(object));
+    auto own = std::expected<ResourceValue, canonical::Trap> {};
+    try
+    {
+        own = hostResource(type, rep, canonical::Ownership::Own);
+    }
+    catch (...)
+    {
+        // uncovered-begin(object-bad-alloc)
+        objects.destroy(rep);
+        throw;
+    }
+    // uncovered-end(object-bad-alloc)
+    if (!own)
+        // No own names it: the object goes with the refusal.
+        objects.destroy(rep);
+    return own;
+}
+
+IHostObject* ComponentStore::object(HostResourceType const& type, uint32_t rep) noexcept
+{
+    if (_state == nullptr || type.objects() == nullptr)
+        return nullptr;
+    return type.objects()->find(*_state, rep);
+}
+
+std::expected<std::unique_ptr<IHostObject>, canonical::Trap> ComponentStore::release(
+    HostResourceType const& type, uint32_t rep)
+{
+    Require(type.objects() != nullptr);
+    if (_state == nullptr)
+        return std::unexpected { canonical::trapOf(canonical::TrapCode::StoreDeleted) };
+    _state->runtime.requireOutsideCallerCode();
+    auto const bound = _state->runtime.hostResourceTypeOf(*type.identity());
+    if (!bound)
+        return std::unexpected { canonical::trapOf(canonical::TrapCode::WrongResource, rep) };
+    auto const value = ResourceValue { .type = *bound, .rep = rep, .ownership = canonical::Ownership::Own };
+    // Only the last own the host holds moves the object: another would name a destroyed one.
+    if (hostHolds(value) != 1 || type.objects()->find(*_state, rep) == nullptr)
+        return std::unexpected { canonical::trapOf(canonical::TrapCode::UnknownHandle, rep) };
+    if (auto released = detail::release(*_state, std::span { &value, 1 }); !released)
+        // uncovered-begin(own-just-found)
+        return std::unexpected { canonical::trapOf(canonical::TrapCode::UnknownHandle, rep) };
+    // uncovered-end(own-just-found)
+    return type.objects()->take(*_state, rep);
 }
 
 } // namespace isoline::component::api

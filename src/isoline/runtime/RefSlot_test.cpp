@@ -91,8 +91,18 @@ TEST_CASE("Store.storedFormsNameTheirKindsHeap")
 {
     // A host's reference may name any heap of its hierarchy (checkValues() reads a non-null one's kind only);
     // its stored form names the top of its kind's hierarchy, type index 0, and a null its hierarchy's bottom.
-    using isoline::runtime::storedFormOf;
+    // A non-null GC object keeps its view (D2): an externalized struct stays an externref.
+    auto const storedFormOf = [](Ref const& reference) {
+        auto const functions = [](uint32_t) noexcept {
+            return isoline::binary::CompositeKind::Func;
+        };
+        return isoline::runtime::storedFormOf(reference, functions);
+    };
     auto const concrete = HeapType { .kind = AbstractHeapType::Concrete, .typeIndex = 9 };
+    CHECK(storedFormOf(referenceOf(RefKind::Struct, AbstractHeapType::Extern, 8))
+          == referenceOf(RefKind::Struct, AbstractHeapType::Extern, 8));
+    CHECK(storedFormOf(Ref { .kind = RefKind::Array, .heap = concrete, .address = 3 })
+          == referenceOf(RefKind::Array, AbstractHeapType::Any, 3));
     CHECK(storedFormOf(Ref { .kind = RefKind::Func, .heap = concrete, .address = 4 })
           == referenceOf(RefKind::Func, AbstractHeapType::Func, 4));
     CHECK(storedFormOf(Ref { .kind = RefKind::Extern,

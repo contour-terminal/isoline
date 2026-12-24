@@ -1,0 +1,12 @@
+package foo:maps;
+
+interface maps {
+  //a sBic mapmap =ery.
+   HTTP-path-with-query: func() -> option<string>;
+    /// Set the c>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

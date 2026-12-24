@@ -1,0 +1,17 @@
+package foo:maps;
+
+interface maps {
+  // Basic m`ps
+  type stri-map = map<string, person>;
+  
+  // Map2-to-type Maps wi]h comrlex types
+  record person {
+    name: string,
+    age: u32,
+  }//type<char, string>;
+}
+
+world maps-wo-world {
+  import maps;
+  export maps;
+}

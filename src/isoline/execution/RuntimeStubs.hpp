@@ -75,10 +75,12 @@ enum class Settles : uint8_t
 {
     No,  ///< A leaf: it neither polls nor charges, so the lease stays lent.
     Yes, ///< It settles the lease first and lends it again before it returns.
-    /// It polls, but charges nothing else and calls nothing that polls: it settles only on an observed store,
-    /// whose polls go through Store::poll(). On any other the poll counts down the lent countdown itself, as
-    /// generated code's own polls do (PollGate's Direct path), so the lease stays lent.
-    WhenObserved,
+    /// It polls, but charges nothing else and calls nothing that polls, and it may suspend its stack's fiber
+    /// on a store whose waits suspend (runtime::WaitPolicy::Suspend): it settles only on an observed store,
+    /// whose polls go through Store::poll(), and on one whose waits suspend, as only a settled budget is
+    /// switched. On any other the poll counts down the lent countdown itself, as generated code's own polls
+    /// do (PollGate's Direct path), so the lease stays lent. A wait.
+    WhenObservedOrSuspends,
 };
 
 /// Whether a stub may switch the store's stack (P12 D6): run a host function that suspends the fiber it runs
@@ -89,6 +91,10 @@ enum class StackSwitch : uint8_t
     /// It may: its call keeps the stack's per-stack state of ExecutionState on its own frame and restores it
     /// before it returns (StubCall). Only a stub that Settles::Yes may, as only a settled budget is switched.
     MayYield,
+    /// It may only on a store whose waits suspend (runtime::WaitPolicy::Suspend), as MayYield there, and
+    /// never elsewhere: a wait, which keeps its fast path on every other store. Only a stub that
+    /// Settles::WhenObservedOrSuspends may, which settles on exactly such a store.
+    WhenSuspends,
 };
 
 /// The executor's per-store record, which ExecutionState::executorState points at: what the stubs reach the
@@ -122,6 +128,10 @@ struct ExecutorRecord
     std::size_t functionsCovered = 0;
     /// How many of the store's tags coverHostScratch() has looked at: the store only adds tags.
     std::size_t tagsCovered = 0;
+    /// The widest operands a GC instruction of an instance the executor prepared hands the AllocateObject and
+    /// BulkArray stubs through the scratch (compiler::aggregateScratchCellsOf()), which coverHostScratch()
+    /// covers too (P20b).
+    std::size_t aggregateCells = 0;
 };
 
 /// What generated code left pending, as the invocation's Abrupt; takes the record's where a stub left it.
@@ -160,7 +170,8 @@ void coverHostScratch(compiler::ExecutionState& state, ExecutorRecord& record);
 [[nodiscard]] inline bool storeOutgrewHostScratch(ExecutorRecord const& record) noexcept
 {
     return record.functionsCovered != record.store->functionCount()
-           || record.tagsCovered != record.store->tagCount();
+           || record.tagsCovered != record.store->tagCount()
+           || record.aggregateCells > record.hostScratch.size();
 }
 
 namespace detail
@@ -471,6 +482,41 @@ compiler::StubResult throwReference(compiler::ExecutionState* state,
                                     compiler::InstanceContext const* context,
                                     uint64_t reference) noexcept;
 
+/// AllocateObject: the GC allocation @p opcode (a binary::Opcode: struct.new, struct.new_default or an
+/// array.new form) of immediates @p a and @p b, executed as the reference interpreter executes it
+/// (reference::executeAggregate()) on its operands, decoded from ExecutionState::hostScratch by the types the
+/// instruction takes and rooted while it runs (a garbagecollection::VectorRoots); its value is the new
+/// object's Ref word. Its exit frame recorded, a collection it runs reads the compiled frames' roots.
+compiler::StubResult allocateObject(compiler::ExecutionState* state,
+                                    compiler::InstanceContext const* context,
+                                    uint64_t opcode,
+                                    uint64_t a,
+                                    uint64_t b) noexcept;
+
+/// BulkArray: the bulk array instruction @p opcode (array.fill, array.copy, array.init_data or
+/// array.init_elem) of immediates @p a and @p b, on the operands ExecutionState::hostScratch holds, as
+/// allocateObject() executes an allocation.
+compiler::StubResult bulkArray(compiler::ExecutionState* state,
+                               compiler::InstanceContext const* context,
+                               uint64_t opcode,
+                               uint64_t a,
+                               uint64_t b) noexcept;
+
+/// CastSlow: whether the TypeId @p sub is the TypeId @p super or declared below it
+/// (runtime::Store::isTypeSubtype()); its value is 1 or 0.
+compiler::StubResult castSlow(compiler::ExecutionState* state,
+                              compiler::InstanceContext const* context,
+                              uint64_t sub,
+                              uint64_t super) noexcept;
+
+/// CopyElements: memmove of @p bytes from the heap's offset @p source to its offset @p destination, an
+/// array.copy's copy whose checks and step the code took inline; it never fails.
+compiler::StubResult copyElements(compiler::ExecutionState* state,
+                                  compiler::InstanceContext const* context,
+                                  uint64_t destination,
+                                  uint64_t source,
+                                  uint64_t bytes) noexcept;
+
 /// Every runtime stub, in compiler::RuntimeStub's order.
 inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
     { compiler::RuntimeStub::PollSlow, "PollSlow", Settles::Yes, StackSwitch::Never, &pollSlow },
@@ -490,13 +536,13 @@ inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
     { compiler::RuntimeStub::FloatRound, "FloatRound", Settles::No, StackSwitch::Never, &floatRound },
     { compiler::RuntimeStub::AtomicWait32,
       "AtomicWait32",
-      Settles::WhenObserved,
-      StackSwitch::Never,
+      Settles::WhenObservedOrSuspends,
+      StackSwitch::WhenSuspends,
       &atomicWait32 },
     { compiler::RuntimeStub::AtomicWait64,
       "AtomicWait64",
-      Settles::WhenObserved,
-      StackSwitch::Never,
+      Settles::WhenObservedOrSuspends,
+      StackSwitch::WhenSuspends,
       &atomicWait64 },
     { compiler::RuntimeStub::AtomicNotify, "AtomicNotify", Settles::No, StackSwitch::Never, &atomicNotify },
     { compiler::RuntimeStub::SharedMemoryFill,
@@ -535,6 +581,14 @@ inline constexpr auto RuntimeStubTable = std::to_array<RuntimeStubRow>({
       Settles::No,
       StackSwitch::Never,
       &typedHostFailed },
+    { compiler::RuntimeStub::AllocateObject,
+      "AllocateObject",
+      Settles::Yes,
+      StackSwitch::Never,
+      &allocateObject },
+    { compiler::RuntimeStub::BulkArray, "BulkArray", Settles::Yes, StackSwitch::Never, &bulkArray },
+    { compiler::RuntimeStub::CastSlow, "CastSlow", Settles::No, StackSwitch::Never, &castSlow },
+    { compiler::RuntimeStub::CopyElements, "CopyElements", Settles::No, StackSwitch::Never, &copyElements },
 });
 
 static_assert(
@@ -550,7 +604,9 @@ static_assert(
 static_assert(
     [] {
         for (auto const& row: RuntimeStubTable)
-            if (row.stackSwitch == StackSwitch::MayYield && row.settles != Settles::Yes)
+            if ((row.stackSwitch == StackSwitch::MayYield && row.settles != Settles::Yes)
+                || (row.stackSwitch == StackSwitch::WhenSuspends
+                    && row.settles != Settles::WhenObservedOrSuspends))
                 return false;
         return true;
     }(),

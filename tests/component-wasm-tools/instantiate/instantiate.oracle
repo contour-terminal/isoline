@@ -31,7 +31,6 @@ commands 96
 29 326 wasm instantiate.29.wasm
 30 334 wasm instantiate.30.wasm
 31 342 wasm instantiate.31.wasm
-31 342 skip 636f72652066656174757265206375742074687265616473
 32 350 wasm instantiate.32.wasm
 33 358 wasm instantiate.33.wasm
 34 368 wasm instantiate.34.wasm

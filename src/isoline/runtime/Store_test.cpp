@@ -2,10 +2,13 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -18,13 +21,21 @@
 
 #include <isoline/Features.hpp>
 #include <isoline/binary/Decoder.hpp>
+#include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
+#include <isoline/garbagecollection/CollectionPoll.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/Heap.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/garbagecollection/Roots.hpp>
+#include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/platform/testing/RecordingVirtualMemory.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/DispatchRows.hpp>
+#include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -55,8 +66,8 @@ using isoline::binary::testing::ModuleBuilder;
 using isoline::runtime::AllocationError;
 using isoline::runtime::AllocationFailure;
 using isoline::runtime::BudgetState;
+using isoline::runtime::DispatchEntry;
 using isoline::runtime::DispatchRows;
-using isoline::runtime::DispatchTargets;
 using isoline::runtime::FuncAddr;
 using isoline::runtime::FunctionDispatch;
 using isoline::runtime::GrowthRecord;
@@ -306,6 +317,26 @@ TEST_CASE("Store.findTypeDoesNotIntern")
     CHECK(store.typeCount() == 2);
 }
 
+TEST_CASE("Store.typeContextSeesPendingTypesByIdentityOnly")
+{
+    // Past the interned types, the TypeIds an instantiation hands out first name the pending kinds; a pending
+    // type is a subtype of itself only, as its declared supertypes are not known yet.
+    using isoline::binary::CompositeKind;
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const interned = store.internType(FuncType {});
+    auto const pending = std::array { CompositeKind::Struct, CompositeKind::Array };
+    auto const context = isoline::runtime::StoreTypeContext { store, pending };
+    auto const first = store.typeCount();
+    CHECK(context.compositeKind(interned) == CompositeKind::Func);
+    CHECK(context.compositeKind(first) == CompositeKind::Struct);
+    CHECK(context.compositeKind(first + 1) == CompositeKind::Array);
+    CHECK(context.isConcreteSubtype(interned, interned));
+    CHECK(context.isConcreteSubtype(first, first));
+    CHECK_FALSE(context.isConcreteSubtype(first + 1, first));
+    CHECK_FALSE(context.isConcreteSubtype(first, interned));
+}
+
 TEST_CASE("Store.typeRoundTrip")
 {
     using isoline::binary::concreteRef;
@@ -365,21 +396,24 @@ Ref exnRef(isoline::runtime::ExnAddr address)
     return Ref { .kind = RefKind::Exn, .heap = isoline::binary::ExnRef.heap, .address = address };
 }
 
-/// Exception roots of the values it holds, as an executor's stacks are.
-class HeldRoots final: public isoline::runtime::IExceptionRoots
+/// Roots of the values it holds, as an executor's stacks are.
+class HeldRoots final: public isoline::garbagecollection::IRootSource
 {
   public:
     /// @param held The values it keeps.
     explicit HeldRoots(std::vector<Value> held): _held { std::move(held) } {}
 
-    /// @param held The values it hands out.
-    /// @param opaque How many more it keeps of a type that holds no exnref, which it only counts.
+    /// @param held The values it visits.
+    /// @param opaque How many more it keeps of a type that holds no reference, which it only counts.
     HeldRoots(std::vector<Value> held, uint64_t opaque): _held { std::move(held) }, _opaque { opaque } {}
 
-    void appendExceptionRoots(isoline::runtime::ExceptionRoots& roots) const override
+    [[nodiscard]] isoline::garbagecollection::RootWalk visitRoots(
+        isoline::garbagecollection::RootVisitor& visitor) override
     {
-        roots.ranges.emplace_back(_held);
-        roots.opaqueItems += _opaque;
+        if (visitor.visitCells(isoline::garbagecollection::RootEncoding::ValueCell, std::span { _held })
+            == isoline::garbagecollection::RootWalk::Stop)
+            return isoline::garbagecollection::RootWalk::Stop;
+        return visitor.visitOpaque(_opaque);
     }
 
   private:
@@ -482,7 +516,7 @@ TEST_CASE("Store.escapedExceptionsAreKept")
     store.markEscaped(exnRef(1'000));
 }
 
-TEST_CASE("Store.sweepKeepsItsRoots")
+TEST_CASE("Store.collectionKeepsItsRoots")
 {
     // What a registered root, a table, a global, an element segment or an escaped exception's payload
     // refers to survives 20 rounds of drops; what nothing refers to is reclaimed and its address
@@ -507,16 +541,16 @@ TEST_CASE("Store.sweepKeepsItsRoots")
     auto segments = isoline::runtime::ModuleInstance {};
     segments.elements = { std::nullopt, std::vector { exnRef(segmented) } };
     std::ignore = store.addModuleInstance(std::move(segments));
-    auto const roots =
-        HeldRoots { { exnRef(rooted), I32 { .bits = 9 }, exnRef(rooted) } }; // twice: marked once
-    auto const none = HeldRoots { {} };
+    auto roots = HeldRoots { { exnRef(rooted), I32 { .bits = 9 }, exnRef(rooted) } }; // twice: reached once
+    auto none = HeldRoots { {} };
+    auto newestNone = HeldRoots { {} };
     // Three registrations, the rooted one in the middle of the store's list, which ends first.
-    using isoline::runtime::ExceptionRootsRegistration;
-    auto oldest = std::optional<ExceptionRootsRegistration> {};
-    oldest.emplace(store, none);
-    auto middle = std::optional<ExceptionRootsRegistration> {};
-    middle.emplace(store, roots);
-    auto const newest = ExceptionRootsRegistration { store, none };
+    using isoline::garbagecollection::RootSourceRegistration;
+    auto oldest = std::optional<RootSourceRegistration> {};
+    oldest.emplace(store.rootSources(), none);
+    auto middle = std::optional<RootSourceRegistration> {};
+    middle.emplace(store.rootSources(), roots);
+    auto const newest = RootSourceRegistration { store.rootSources(), newestNone };
     arena.dropRounds(20);
     for (auto const& [address, bits]: std::to_array<std::pair<isoline::runtime::ExnAddr, uint32_t>>(
              { { rooted, 1 }, { tabled, 2 }, { globaled, 3 }, { inPayload, 4 }, { segmented, 5 } }))
@@ -538,27 +572,33 @@ TEST_CASE("Store.sweepKeepsItsRoots")
 namespace
 {
 
-/// A store of 2 exceptions whose sweep visits 3 × SweepPollItems + 2 items: the slots of a null exnref
-/// table of 3 × 4096, and the 2 arena slots, holding exceptions nothing refers to.
-struct MeteredSweep
+/// A store of 2 exceptions whose collection does 3 × CollectionPollItems + 1 units of work: the slots of a
+/// null exnref table, then nothing more, the 2 exceptions being reached by nothing.
+struct MeteredCollection
 {
-    /// The polls the sweep takes: before items 0, 4096, 8192 and 12'288.
-    static constexpr auto Polls = uint64_t { 4 };
+    /// The polls the collection takes: before units 4096, 8192 and 12'288, never before the first.
+    static constexpr auto Polls = uint64_t { 3 };
 
-    /// @param maxSteps The store's step budget.
     /// @param trigger Where its poll counter triggers; none when nullopt.
-    explicit MeteredSweep(uint64_t maxSteps,
-                          std::optional<isoline::runtime::testing::PollTrigger> trigger = {}):
+    /// @param collector The store's collector.
+    explicit MeteredCollection(std::optional<isoline::runtime::testing::PollTrigger> trigger = {},
+                               isoline::garbagecollection::CollectorKind collector =
+                                   isoline::garbagecollection::CollectorKind::Copying):
         counter { trigger },
-        store { StoreLimits { .maxExceptions = 2, .maxSteps = maxSteps },
-                StoreServices { .allocator = allocator, .pollObserver = &counter } },
+        store { StoreLimits { .maxExceptions = 2, .maxSteps = 1 },
+                StoreServices {
+                    .allocator = allocator,
+                    .pollObserver = &counter,
+                    .collector =
+                        isoline::garbagecollection::CollectorTable[std::to_underlying(collector)].factory } },
         tag { store.addTag(store.internType(FuncType {})).value() }
     {
         auto const nullExn =
             Ref { .kind = RefKind::Null, .heap = isoline::binary::ExnRef.heap, .address = 0 };
         REQUIRE(store
                     .addTable(TableType { .element = isoline::binary::ExnRef,
-                                          .limits = atLeast(3 * isoline::runtime::SweepPollItems) },
+                                          .limits = atLeast(
+                                              (3 * isoline::garbagecollection::CollectionPollItems) + 1) },
                               nullExn)
                     .has_value());
         REQUIRE(store.addException(tag, {}).has_value());
@@ -571,39 +611,49 @@ struct MeteredSweep
     isoline::runtime::TagAddr tag;
 };
 
-} // namespace
-
-TEST_CASE("Store.sweepChargesItsItems")
+/// The rows of every collector a store can be given.
+auto const& everyCollector()
 {
-    // 12'290 items: a poll before every 4096 of them, the first included, each charging a step.
-    auto sweep = MeteredSweep { std::numeric_limits<uint64_t>::max() };
-    auto& store = sweep.store;
-    auto const invocation = InvocationScope { store };
-    REQUIRE(store.used(Limit::Steps) == 0);
-    REQUIRE(store.addException(sweep.tag, {}).has_value());
-    CHECK(sweep.counter.count(PollSite::Sweep) == MeteredSweep::Polls);
-    CHECK(store.used(Limit::Steps) == MeteredSweep::Polls);
-    CHECK(store.liveExceptions() == 1);
+    return isoline::garbagecollection::CollectorTable;
 }
 
-TEST_CASE("Store.sweepChargesCountedRootsAsItReadsThem")
+} // namespace
+
+TEST_CASE("Store.collectionChargesNoSteps")
 {
-    // A holder may count the values of a type that holds no exnref instead of handing them out: the sweep
-    // takes the polls reading them would, after values handed out and before the arena's slots alike.
-    auto const pollsOf = [](HeldRoots const& roots) {
+    // 12'289 units: a poll before every 4096 of them past the first, none charging a step, so a budget of
+    // one step, spent before the collection, stops nothing (controller ruling, 2026-12-04).
+    auto metered = MeteredCollection {};
+    auto& store = metered.store;
+    auto const invocation = InvocationScope { store };
+    REQUIRE(store.poll(PollSite::FunctionEntry).has_value());
+    REQUIRE(store.used(Limit::Steps) == 1);
+    REQUIRE(store.addException(metered.tag, {}).has_value());
+    CHECK(metered.counter.count(PollSite::Collection) == MeteredCollection::Polls);
+    CHECK(store.used(Limit::Steps) == 1);
+    CHECK(store.liveExceptions() == 1);
+    CHECK(store.completedCollections() == 1);
+}
+
+TEST_CASE("Store.collectionCountsRootsAsItReadsThem")
+{
+    // A source may count the values of a type that holds no reference instead of visiting them: the
+    // collection takes the polls reading them would.
+    auto const pollsOf = [](HeldRoots roots) {
         auto counter = isoline::runtime::testing::PollCounter { std::nullopt };
         auto allocator = HeapMemoryAllocator {};
         auto store = Store { StoreLimits { .maxExceptions = 2 },
                              StoreServices { .allocator = allocator, .pollObserver = &counter } };
         auto const tag = store.addTag(store.internType(FuncType {})).value();
         auto const invocation = InvocationScope { store };
-        auto const registration = isoline::runtime::ExceptionRootsRegistration { store, roots };
+        auto const registration =
+            isoline::garbagecollection::RootSourceRegistration { store.rootSources(), roots };
         REQUIRE(store.addException(tag, {}).has_value());
         REQUIRE(store.addException(tag, {}).has_value());
         REQUIRE(store.addException(tag, {}).has_value());
-        return counter.count(PollSite::Sweep);
+        return counter.count(PollSite::Collection);
     };
-    constexpr auto Granule = isoline::runtime::SweepPollItems;
+    constexpr auto Granule = isoline::garbagecollection::CollectionPollItems;
     for (auto const& [handed, counted]:
          std::to_array<std::pair<uint64_t, uint64_t>>({ { 0, 0 },
                                                         { 0, 1 },
@@ -618,155 +668,180 @@ TEST_CASE("Store.sweepChargesCountedRootsAsItReadsThem")
         };
         auto const read = pollsOf(HeldRoots { values(handed + counted) });
         CHECK(pollsOf(HeldRoots { values(handed), counted }) == read);
-        // A poll before every SweepPollItems of the roots and the 2 arena slots, the first included.
-        CHECK(read == (handed + counted + 2 + Granule - 1) / Granule);
+        // A poll before every CollectionPollItems of the roots, never before the first.
+        auto const units = handed + counted;
+        CHECK(read == (units == 0 ? 0 : (units - 1) / Granule));
     }
 }
 
-TEST_CASE("Store.interruptEndsASweepWithinCountedRoots")
+TEST_CASE("Store.interruptStopsACollectionWithinCountedRoots")
 {
     // The polls of counted roots are polls as every other: an interrupt observed at the second, which falls
-    // within them, ends the sweep there, and the allocation reports Interrupted with nothing reclaimed.
+    // within them, stops the collection there, and the allocation reports Interrupted with nothing
+    // reclaimed. The copying collector pauses; completed, it reclaims both exceptions.
     auto counter = isoline::runtime::testing::PollCounter { isoline::runtime::testing::PollTrigger {
-        .site = PollSite::Sweep, .ordinal = 2 } };
+        .site = PollSite::Collection, .ordinal = 2 } };
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits { .maxExceptions = 2 },
                          StoreServices { .allocator = allocator, .pollObserver = &counter } };
     counter.interruptAtTrigger(store.interrupter());
     auto const tag = store.addTag(store.internType(FuncType {})).value();
-    auto const invocation = InvocationScope { store };
-    auto const roots = HeldRoots { {}, 3 * isoline::runtime::SweepPollItems };
-    auto const registration = isoline::runtime::ExceptionRootsRegistration { store, roots };
-    REQUIRE(store.addException(tag, {}).has_value());
-    REQUIRE(store.addException(tag, {}).has_value());
-    auto const added = store.addException(tag, {});
-    REQUIRE_FALSE(added.has_value());
-    CHECK(added.error() == Trap { TrapCode::Interrupted });
-    CHECK(counter.count(PollSite::Sweep) == 2);
-    CHECK(store.liveExceptions() == 2);
-}
-
-TEST_CASE("Store.interruptEndsASweepWithinOneGranule")
-{
-    // Raised at the second poll, which observes it: the sweep ends there, reclaims nothing, and the
-    // allocation reports Interrupted.
-    auto sweep =
-        MeteredSweep { std::numeric_limits<uint64_t>::max(),
-                       isoline::runtime::testing::PollTrigger { .site = PollSite::Sweep, .ordinal = 2 } };
-    auto& store = sweep.store;
-    sweep.counter.interruptAtTrigger(store.interrupter());
-    auto const added = store.addException(sweep.tag, {});
-    REQUIRE_FALSE(added.has_value());
-    CHECK(added.error() == Trap { TrapCode::Interrupted });
-    CHECK(sweep.counter.count(PollSite::Sweep) == 2);
-    CHECK(sweep.counter.pollsAfterTrigger() == 0);
-    CHECK(store.liveExceptions() == 2);
-    CHECK(store.isLiveException(0));
-    CHECK(store.isLiveException(1));
-}
-
-TEST_CASE("Store.abandonedSweepLeavesTheStoreUsable")
-{
-    // A budget of exactly the sweep's 4 steps, one of them spent: its last poll traps, and it reclaims
-    // nothing. The next invocation's fresh budget lets the same sweep finish, and the allocation take
-    // the lowest address it reclaimed.
-    auto sweep = MeteredSweep { MeteredSweep::Polls };
-    auto& store = sweep.store;
+    auto roots = HeldRoots { {}, 3 * isoline::garbagecollection::CollectionPollItems };
     {
         auto const invocation = InvocationScope { store };
-        REQUIRE(store.poll(PollSite::FunctionEntry).has_value());
-        auto const added = store.addException(sweep.tag, {});
+        auto const registration =
+            isoline::garbagecollection::RootSourceRegistration { store.rootSources(), roots };
+        REQUIRE(store.addException(tag, {}).has_value());
+        REQUIRE(store.addException(tag, {}).has_value());
+        auto const added = store.addException(tag, {});
         REQUIRE_FALSE(added.has_value());
-        CHECK(added.error() == Trap { TrapCode::StepLimitExceeded });
+        CHECK(added.error() == Trap { TrapCode::Interrupted });
+        CHECK(counter.count(PollSite::Collection) == 2);
+        CHECK(store.liveExceptions() == 2);
+        CHECK(store.isCollectionPaused());
+        // A stopped collection has not completed.
+        CHECK(store.completedCollections() == 0);
+    }
+    REQUIRE(store.completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+    CHECK_FALSE(store.isCollectionPaused());
+    CHECK(store.liveExceptions() == 0);
+    // Resumed to its end, it counts once; with none paused, completing counts nothing more.
+    CHECK(store.completedCollections() == 1);
+    REQUIRE(store.completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+    CHECK(store.completedCollections() == 1);
+}
+
+TEST_CASE("Store.interruptStopsACollectionWithinOneGranule")
+{
+    // Raised at the second poll, which observes it: under every collector, the collection stops there,
+    // reclaims nothing, and the allocation reports Interrupted.
+    for (auto const& row: everyCollector())
+    {
+        CAPTURE(row.name);
+        auto metered = MeteredCollection {
+            isoline::runtime::testing::PollTrigger { .site = PollSite::Collection, .ordinal = 2 }, row.kind
+        };
+        auto& store = metered.store;
+        metered.counter.interruptAtTrigger(store.interrupter());
+        auto const invocation = InvocationScope { store };
+        auto const added = store.addException(metered.tag, {});
+        REQUIRE_FALSE(added.has_value());
+        CHECK(added.error() == Trap { TrapCode::Interrupted });
+        CHECK(metered.counter.count(PollSite::Collection) == 2);
+        CHECK(metered.counter.pollsAfterTrigger() == 0);
         CHECK(store.liveExceptions() == 2);
         CHECK(store.isLiveException(0));
         CHECK(store.isLiveException(1));
+        // The copying collector pauses (D7); the null collector abandons, as P3's sweep did.
+        CHECK(store.isCollectionPaused() == (row.kind == isoline::garbagecollection::CollectorKind::Copying));
+        CHECK(store.completedCollections() == 0);
     }
+}
+
+TEST_CASE("Store.stoppedCollectionLeavesTheStoreUsable")
+{
+    // An interrupt stops the collection at its second poll: nothing is reclaimed. The next entry completes
+    // it (here as a host accessor does, unpolled, the interrupt being sticky), and the allocation takes the
+    // lowest address it reclaimed, charging no step.
+    auto metered = MeteredCollection { isoline::runtime::testing::PollTrigger { .site = PollSite::Collection,
+                                                                                .ordinal = 2 } };
+    auto& store = metered.store;
+    metered.counter.interruptAtTrigger(store.interrupter());
+    {
+        auto const invocation = InvocationScope { store };
+        auto const added = store.addException(metered.tag, {});
+        REQUIRE_FALSE(added.has_value());
+        CHECK(added.error() == Trap { TrapCode::Interrupted });
+        CHECK(store.liveExceptions() == 2);
+    }
+    REQUIRE(store.isCollectionPaused());
+    REQUIRE(store.completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+    CHECK(store.liveExceptions() == 0);
     auto const invocation = InvocationScope { store };
-    auto const added = store.addException(sweep.tag, {});
+    auto const added = store.addException(metered.tag, {});
     REQUIRE(added.has_value());
     CHECK(*added == 0);
-    CHECK(store.used(Limit::Steps) == MeteredSweep::Polls);
+    CHECK(store.used(Limit::Steps) == 0);
     CHECK(store.liveExceptions() == 1);
     CHECK_FALSE(store.isLiveException(1));
 }
 
-TEST_CASE("Store.sweepAbandonedWhileTracingReclaimsNothing")
+TEST_CASE("Store.collectionStoppedWhileTracingReclaimsNothing")
 {
-    // An escaped exception of 5000 values in a store of 2: the third allocation's sweep visits the 2
-    // arena slots, then traces those values; its second poll, before item 4096, comes while tracing,
-    // past a budget of one step. Nothing is reclaimed, the unescaped exception included.
-    auto allocator = HeapMemoryAllocator {};
-    auto store =
-        Store { StoreLimits { .maxExceptions = 2, .maxSteps = 1 }, StoreServices { .allocator = allocator } };
-    auto const wide = store
-                          .addTag(store.internType(
-                              FuncType { .params = std::vector(5000, isoline::binary::I32), .results = {} }))
-                          .value();
-    auto const empty = store.addTag(store.internType(FuncType {})).value();
-    auto const escaped = store.addException(wide, std::vector<Value>(5000, I32 { .bits = 3 })).value();
-    store.markEscaped(exnRef(escaped));
-    auto const dropped = store.addException(empty, {}).value();
-    auto const invocation = InvocationScope { store };
-    auto const added = store.addException(empty, {});
-    REQUIRE_FALSE(added.has_value());
-    CHECK(added.error() == Trap { TrapCode::StepLimitExceeded });
-    CHECK(store.liveExceptions() == 2);
-    CHECK(store.isLiveException(dropped));
-    CHECK(store.exception(escaped).payload.size() == 5000);
-}
-
-TEST_CASE("Store.interruptAtTheFirstPollEndsTheSweepInEveryScan")
-{
-    // The sweep's first poll comes before its first item, whichever kind of root holds it: the payload being
-    // added, a global, a kept element segment, a registered root, or, with no root at all, the arena's own
-    // slots. An interrupt observed there ends the sweep in that scan, and nothing is reclaimed.
-    enum class FirstItem : uint8_t
+    // An escaped exception of 5000 values in a store of 2: the third allocation's collection reaches it,
+    // then traces those values; its first poll, before unit 4096, comes while tracing and sees an
+    // interrupt. Nothing is reclaimed, the unescaped exception included, under every collector.
+    for (auto const& row: everyCollector())
     {
-        Pending,  ///< The payload of the exception being added.
-        Global,   ///< A global.
-        Segment,  ///< An element segment a module keeps.
-        Root,     ///< A registered root's value.
-        ArenaSlot ///< An arena slot: the store has no root.
-    };
-    for (auto const first:
-         { FirstItem::Pending, FirstItem::Global, FirstItem::Segment, FirstItem::Root, FirstItem::ArenaSlot })
-    {
-        INFO("first item " << static_cast<int>(first));
+        CAPTURE(row.name);
         auto counter = isoline::runtime::testing::PollCounter { isoline::runtime::testing::PollTrigger {
-            .site = PollSite::Sweep, .ordinal = 1 } };
+            .site = PollSite::Collection, .ordinal = 1 } };
         auto allocator = HeapMemoryAllocator {};
-        auto store = Store { StoreLimits { .maxExceptions = 2 },
-                             StoreServices { .allocator = allocator, .pollObserver = &counter } };
+        auto store = Store {
+            StoreLimits { .maxExceptions = 2 },
+            StoreServices { .allocator = allocator, .pollObserver = &counter, .collector = row.factory }
+        };
         counter.interruptAtTrigger(store.interrupter());
+        auto const wide = store
+                              .addTag(store.internType(FuncType {
+                                  .params = std::vector(5000, isoline::binary::I32), .results = {} }))
+                              .value();
         auto const empty = store.addTag(store.internType(FuncType {})).value();
-        auto const carrying =
-            store.addTag(store.internType(FuncType { .params = { isoline::binary::I32 }, .results = {} }))
-                .value();
-        if (first == FirstItem::Global)
-            std::ignore =
-                store.addGlobal(GlobalType { .type = isoline::binary::I32, .mutability = Mutability::Const },
-                                I32 { .bits = 1 });
-        if (first == FirstItem::Segment)
+        auto const escaped = store.addException(wide, std::vector<Value>(5000, I32 { .bits = 3 })).value();
+        store.markEscaped(exnRef(escaped));
+        auto const dropped = store.addException(empty, {}).value();
         {
-            auto segments = isoline::runtime::ModuleInstance {};
-            segments.elements.emplace_back(std::vector {
-                Ref { .kind = RefKind::Null, .heap = isoline::binary::ExnRef.heap, .address = 0 } });
-            std::ignore = store.addModuleInstance(std::move(segments));
+            auto const invocation = InvocationScope { store };
+            auto const added = store.addException(empty, {});
+            REQUIRE_FALSE(added.has_value());
+            CHECK(added.error() == Trap { TrapCode::Interrupted });
+            CHECK(counter.count(PollSite::Collection) == 1);
+            CHECK(store.liveExceptions() == 2);
+            CHECK(store.isLiveException(dropped));
+            CHECK(store.exception(escaped).payload.size() == 5000);
         }
-        auto const roots = HeldRoots { first == FirstItem::Root ? std::vector<Value> { I32 { .bits = 2 } }
-                                                                : std::vector<Value> {} };
-        auto const registration = isoline::runtime::ExceptionRootsRegistration { store, roots };
-        auto const invocation = InvocationScope { store };
-        REQUIRE(store.addException(empty, {}).has_value());
-        REQUIRE(store.addException(empty, {}).has_value());
-        auto const added = first == FirstItem::Pending ? store.addException(carrying, { I32 { .bits = 3 } })
-                                                       : store.addException(empty, {});
-        REQUIRE_FALSE(added.has_value());
-        CHECK(added.error() == Trap { TrapCode::Interrupted });
-        CHECK(counter.count(PollSite::Sweep) == 1);
-        CHECK(store.liveExceptions() == 2);
+        // Completed, the paused one reclaims the dropped exception and keeps the escaped one.
+        REQUIRE(store.completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+        if (row.kind == isoline::garbagecollection::CollectorKind::Copying)
+            CHECK_FALSE(store.isLiveException(dropped));
+        CHECK(store.isLiveException(escaped));
     }
+}
+TEST_CASE("Store.stressCollectsAtEveryThrow")
+{
+    // A throw is a safepoint (carry (d)): under the stress collector every allocation of an exception first
+    // collects, so a dropped one never outlives the next throw, while an escaped one and what its payload
+    // refers to survive every one. The plain copying collector waits for the arena to fill.
+    auto const liveAfterEachDrop = [](std::unique_ptr<isoline::garbagecollection::ICollector> (
+                                       *collector)()) {
+        auto allocator = HeapMemoryAllocator {};
+        auto store = Store { StoreLimits { .maxExceptions = 16 },
+                             StoreServices { .allocator = allocator, .collector = collector } };
+        auto const tag =
+            store.addTag(store.internType(FuncType { .params = { isoline::binary::ExnRef }, .results = {} }))
+                .value();
+        auto const nullExn =
+            Ref { .kind = RefKind::Null, .heap = isoline::binary::ExnRef.heap, .address = 0 };
+        auto const inner = store.addException(tag, { nullExn }).value();
+        auto const escaped = store.addException(tag, { exnRef(inner) }).value();
+        store.markEscaped(exnRef(escaped));
+        auto live = std::vector<std::size_t> {};
+        for ([[maybe_unused]] auto const round: std::views::iota(0, 40))
+        {
+            REQUIRE(store.addException(tag, { nullExn }).has_value());
+            live.push_back(store.liveExceptions());
+        }
+        CHECK(store.isLiveException(inner));
+        CHECK(store.exception(escaped).payload == std::vector<Value> { exnRef(inner) });
+        return live;
+    };
+    auto const stressed = liveAfterEachDrop(isoline::garbagecollection::testing::makeStressCollector);
+    CHECK(std::ranges::all_of(stressed, [](std::size_t live) { return live == 3; }));
+    auto const plain = liveAfterEachDrop(
+        isoline::garbagecollection::CollectorTable[std::to_underlying(
+                                                       isoline::garbagecollection::CollectorKind::Copying)]
+            .factory);
+    CHECK(std::ranges::max(plain) == 16);
 }
 
 TEST_CASE("Store.sweepPassesOverAFreeSlot")
@@ -1007,6 +1082,9 @@ TEST_CASE("Store.usedReadsEveryLimit")
         { .limit = Limit::Tags, .used = 1 },
         { .limit = Limit::Steps, .used = 0 },
         { .limit = Limit::Functions, .used = 1 },
+        // The heap charges its own reservation, and the root table its slots: no entity claims either.
+        { .limit = Limit::GcHeapBytes, .used = 0 },
+        { .limit = Limit::HostRoots, .used = 0 },
     });
     static_assert(isoline::meta::firstMisplacedRow<isoline::runtime::LastLimit>(Rows, &Row::limit)
                   == isoline::meta::NoMisplacedRow);
@@ -1847,25 +1925,36 @@ TEST_CASE("Store.dispatchRowsAreStable")
 
 TEST_CASE("Store.bindDispatchWritesTheModuleFunctionsRow")
 {
-    // An executor binds a module function's code and context; no other row changes.
+    // An executor binds its instance's functions' code and context, in one run; no other row changes.
     auto allocator = HeapMemoryAllocator {};
     auto store = Store { StoreLimits {},
                          StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
     auto const typeId = store.internType(FuncType {});
-    REQUIRE(store.reserveFunctions(2).has_value());
-    auto const first = store.addModuleFunction(typeId, 0, 0);
-    auto const second = store.addModuleFunction(typeId, 0, 1);
-    auto const code = std::array<std::byte, 2> {};
+    REQUIRE(store.reserveFunctions(4).has_value());
+    auto const other = store.addModuleFunction(typeId, 0, 0);
+    auto const first = store.addModuleFunction(typeId, 1, 0);
+    auto const second = store.addModuleFunction(typeId, 1, 1);
+    auto const after = store.addModuleFunction(typeId, 2, 0);
+    auto const code = std::array<std::byte, 4> {};
     auto const context = 7;
-    store.bindDispatch(
-        second, 0, DispatchTargets { .code = &code, .tailCode = &code[1], .context = &context });
-    CHECK(dispatchRowOf(store, second).code == &code);
-    CHECK(dispatchRowOf(store, second).tailCode == &code[1]);
-    CHECK(dispatchRowOf(store, second).context == &context);
-    CHECK(dispatchRowOf(store, second).typeId == typeId);
-    CHECK(dispatchRowOf(store, second).address == second);
-    CHECK(dispatchRowOf(store, first).code == nullptr);
-    CHECK(dispatchRowOf(store, first).context == nullptr);
+    auto const entries = std::array { DispatchEntry { .code = code.data(), .tailCode = &code[1] },
+                                      DispatchEntry { .code = &code[2], .tailCode = nullptr } };
+    store.bindDispatch(first, 1, entries, &context);
+    CHECK(dispatchRowOf(store, first).code == code.data());
+    CHECK(dispatchRowOf(store, first).tailCode == &code[1]);
+    CHECK(dispatchRowOf(store, second).code == &code[2]);
+    CHECK(dispatchRowOf(store, second).tailCode == nullptr);
+    for (auto const address: { first, second })
+    {
+        CHECK(dispatchRowOf(store, address).context == &context);
+        CHECK(dispatchRowOf(store, address).typeId == typeId);
+        CHECK(dispatchRowOf(store, address).address == address);
+    }
+    for (auto const address: { other, after })
+    {
+        CHECK(dispatchRowOf(store, address).code == nullptr);
+        CHECK(dispatchRowOf(store, address).context == nullptr);
+    }
 }
 
 TEST_CASE("Store.dispatchRowsOnlyWhenKept")
@@ -1914,8 +2003,79 @@ TEST_CASE("Store.functionsPastTheLimitAreRefused")
     CHECK(store.functionCount() == 3);
 }
 
+TEST_CASE("Store.heapAndCollectorFromServices")
+{
+    // The heap is the limit's size at most; the collector is the copying one unless the services name
+    // another, and a fresh store has no collection paused.
+    using isoline::garbagecollection::MovesObjects;
+    auto allocator = HeapMemoryAllocator {};
+    auto limits = StoreLimits {};
+    limits.maxGcHeapBytes = 1U << 20U;
+    auto const copying = Store { limits, StoreServices { .allocator = allocator } };
+    CHECK(copying.heap().maxBytes() == limits.maxGcHeapBytes);
+    CHECK(copying.collectorTraits().moves == MovesObjects::Yes);
+    CHECK_FALSE(copying.isCollectionPaused());
+    auto const null = Store { limits,
+                              StoreServices { .allocator = allocator,
+                                              .collector = isoline::garbagecollection::makeNullCollector } };
+    CHECK(null.collectorTraits().moves == MovesObjects::No);
+    CHECK_FALSE(null.isCollectionPaused());
+}
+
+TEST_CASE("Store.layoutsByTypeId")
+{
+    // Every struct and array type the store interns has its objects' layout at its TypeId, the one
+    // layoutOf() computes, in every group; a function type has none to ask for.
+    using isoline::binary::ArrayType;
+    using isoline::binary::FieldType;
+    using isoline::binary::StructType;
+    using isoline::binary::SubType;
+    auto const structure = SubType { .composite = StructType { .fields = std::vector(3, FieldType {}) } };
+    auto const array = SubType { .composite = ArrayType {} };
+    auto const function = SubType { .composite = FuncType {} };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    REQUIRE(store.internRecursionGroup(std::vector { structure, function, array }) == 0U);
+    REQUIRE(store.internRecursionGroup(std::vector { array, structure }) == 3U);
+    auto const& layouts = store.objectLayouts();
+    auto const expectedStruct = isoline::garbagecollection::layoutOf(structure.composite);
+    auto const expectedArray = isoline::garbagecollection::layoutOf(array.composite);
+    for (auto const typeId: { 0U, 4U })
+    {
+        INFO("struct TypeId " << typeId);
+        CHECK(layouts.layoutOf(typeId).fieldOffsets == expectedStruct.fieldOffsets);
+        CHECK(layouts.layoutOf(typeId).fixedBytes == expectedStruct.fixedBytes);
+    }
+    for (auto const typeId: { 2U, 3U })
+    {
+        INFO("array TypeId " << typeId);
+        CHECK(layouts.layoutOf(typeId).elementBytes == expectedArray.elementBytes);
+        CHECK(layouts.layoutOf(typeId).headerBytes == expectedArray.headerBytes);
+    }
+}
+
 // The contract checks: each ends the process on purpose, so the unit run skips them and CTest runs
 // each alone (tests/CMakeLists.txt).
+
+TEST_CASE("Contract.Store.gcHeapWithinTheOffsetRange", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto limits = StoreLimits {};
+    limits.maxGcHeapBytes = isoline::garbagecollection::MaxHeapBytes + 1;
+    std::ignore = Store { limits, StoreServices { .allocator = allocator } };
+    FAIL("SURVIVED: a GC heap limit past both halves' u32 offsets");
+}
+
+TEST_CASE("Contract.Store.hostRootsWithinTheSlotBits", "[.contract]")
+{
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto limits = StoreLimits {};
+    limits.maxHostRoots = isoline::runtime::MaxHostRoots + 1;
+    std::ignore = Store { limits, StoreServices { .allocator = allocator } };
+    FAIL("SURVIVED: a host root limit past a handle's slot bits");
+}
 
 TEST_CASE("Contract.Store.sharedMemoryHasNoSpan", "[.contract]")
 {
@@ -1940,6 +2100,21 @@ TEST_CASE("Contract.Store.addGlobalOfItsOwnKind", "[.contract]")
         store.addGlobal(GlobalType { .type = isoline::binary::I32, .mutability = Mutability::Const },
                         isoline::runtime::I64 { .bits = 1 });
     FAIL("SURVIVED: an i32 global added with an i64 value");
+}
+
+TEST_CASE("Contract.Store.internRecursionGroupInGroupForm", "[.contract]")
+{
+    // A group naming a TypeId the store does not hold yet is not in group form: a reference into the
+    // group must be marked with its position (binary::intraGroupReference()), or it would name whatever
+    // type comes to have that TypeId.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const group = std::array { isoline::binary::SubType {
+        .composite = FuncType { .params = { isoline::binary::concreteRef(0, isoline::binary::Nullable::Yes) },
+                                .results = {} } } };
+    std::ignore = store.internRecursionGroup(group);
+    FAIL("SURVIVED: a group naming a type the store does not hold");
 }
 
 TEST_CASE("Contract.Store.guardPageLayoutIsWellFormed", "[.contract]")
@@ -2006,6 +2181,64 @@ TEST_CASE("Contract.Store.grownMemoryKeepsItsTail", "[.contract]")
     FAIL("SURVIVED: a memory grew past the tail its size needs");
 }
 
+TEST_CASE("Store.stepBudgetScopeLendsAndPutsBack")
+{
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits { .maxSteps = 10 }, StoreServices { .allocator = allocator } };
+    auto const invocation = isoline::runtime::InvocationScope { store };
+    // As many polls as go on, by the store and by a gate made before the scope, as a paused engine's was.
+    auto gate = isoline::runtime::PollGate { store };
+    auto const pollsLeft = [&store] {
+        auto polls = 0;
+        while (store.poll(PollSite::LoopBackEdge))
+            ++polls;
+        return polls;
+    };
+    REQUIRE(store.poll(PollSite::LoopBackEdge).has_value());
+    REQUIRE(store.used(Limit::Steps) == 1);
+    {
+        auto const lent = isoline::runtime::StepBudgetScope { store, 4 };
+        CHECK(gate.reload() == 4);
+        REQUIRE(store.poll(PollSite::LoopBackEdge).has_value());
+        {
+            // At most the store's own limit, whatever is left outside.
+            auto const inner = isoline::runtime::StepBudgetScope { store, 1000 };
+            CHECK(gate.reload() == 10);
+            CHECK(pollsLeft() == 10);
+        }
+        CHECK(pollsLeft() == 3);
+        auto const none = isoline::runtime::StepBudgetScope { store, 0 };
+        CHECK(pollsLeft() == 0);
+    }
+    CHECK(store.used(Limit::Steps) == 1);
+    CHECK(gate.reload() == 9);
+}
+
+TEST_CASE("Contract.Store.stepBudgetScopeNeedsARunningBudget", "[.contract]")
+{
+    // Outside every call the next one would begin a budget of its own, and the lent one bound nothing.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    std::ignore = isoline::runtime::StepBudgetScope { store, 1 };
+    FAIL("SURVIVED: a step budget lent outside every call");
+}
+
+TEST_CASE("Contract.Store.stepBudgetScopeNeedsASettledBudget", "[.contract]")
+{
+    // While generated code holds the steps left, the store's count is stale, and would be put back so.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto gate = isoline::runtime::PollGate { store };
+    {
+        auto const invocation = isoline::runtime::InvocationScope { store };
+        std::ignore = gate.lend();
+        std::ignore = isoline::runtime::StepBudgetScope { store, 1 };
+    }
+    FAIL("SURVIVED: a step budget lent while generated code held one");
+}
+
 TEST_CASE("Contract.Store.lentBudgetForbidsStorePolls", "[.contract]")
 {
     // While the budget is lent the store's step count is stale: a poll through it would charge
@@ -2068,7 +2301,8 @@ TEST_CASE("Contract.Store.bindOnlyModuleFunctions", "[.contract]")
     auto const host = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(NoHost));
     REQUIRE(host.has_value());
     auto const code = 1;
-    store.bindDispatch(*host, 0, DispatchTargets { .code = &code, .context = nullptr });
+    auto const entries = std::array { DispatchEntry { .code = &code } };
+    store.bindDispatch(*host, 0, entries, nullptr);
     FAIL("SURVIVED: a host function's dispatch row bound to code");
 }
 
@@ -2079,7 +2313,8 @@ TEST_CASE("Contract.Store.bindOnlyExistingFunctions", "[.contract]")
     auto store = Store { StoreLimits {},
                          StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
     auto const code = 1;
-    store.bindDispatch(0, 0, DispatchTargets { .code = &code, .context = nullptr });
+    auto const entries = std::array { DispatchEntry { .code = &code } };
+    store.bindDispatch(0, 0, entries, nullptr);
     FAIL("SURVIVED: a dispatch row bound past the last function");
 }
 
@@ -2094,8 +2329,53 @@ TEST_CASE("Contract.Store.bindOnlyTheInstancesOwnFunctions", "[.contract]")
     REQUIRE(store.reserveFunctions(1).has_value());
     auto const imported = store.addModuleFunction(store.internType(FuncType {}), 0, 0);
     auto const code = 1;
-    store.bindDispatch(imported, 1, DispatchTargets { .code = &code, .context = nullptr });
+    auto const entries = std::array { DispatchEntry { .code = &code } };
+    store.bindDispatch(imported, 1, entries, nullptr);
     FAIL("SURVIVED: an instance bound a function another instance defines");
+}
+
+TEST_CASE("Contract.Store.bindOnlyTheInstancesRun", "[.contract]")
+{
+    // An executor binds the whole run of its instance's own functions, from code index 0: a run that starts
+    // elsewhere is not the one the entries are indexed for.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {},
+                         StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
+    auto const typeId = store.internType(FuncType {});
+    REQUIRE(store.reserveFunctions(3).has_value());
+    std::ignore = store.addModuleFunction(typeId, 0, 0);
+    auto const second = store.addModuleFunction(typeId, 0, 1);
+    std::ignore = store.addModuleFunction(typeId, 0, 2);
+    auto const code = 1;
+    auto const entries = std::array { DispatchEntry { .code = &code }, DispatchEntry { .code = &code } };
+    store.bindDispatch(second, 0, entries, nullptr);
+    FAIL("SURVIVED: an instance's functions bound from past their first");
+}
+
+TEST_CASE("Contract.Store.bindOnlyAnUnbrokenRun", "[.contract]")
+{
+    // An instance's own functions are one run of addresses by code index (allocateFunctions()): a run whose
+    // ends are the instance's but whose interior is another's is no such run. Checked in debug builds only
+    // (DispatchRunCheck), which bind every row without it.
+    if constexpr (isoline::runtime::ThisBuildChecksDispatchRuns
+                  == isoline::runtime::DispatchRunCheck::Skipped)
+        SKIP("a release build checks only the run's ends");
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {},
+                         StoreServices { .allocator = allocator, .dispatchRows = keptDispatchRows() } };
+    auto const typeId = store.internType(FuncType {});
+    REQUIRE(store.reserveFunctions(3).has_value());
+    auto const first = store.addModuleFunction(typeId, 0, 0);
+    std::ignore = store.addModuleFunction(typeId, 1, 0);
+    std::ignore = store.addModuleFunction(typeId, 0, 2);
+    auto const code = 1;
+    auto const entries = std::array { DispatchEntry { .code = &code },
+                                      DispatchEntry { .code = &code },
+                                      DispatchEntry { .code = &code } };
+    store.bindDispatch(first, 0, entries, nullptr);
+    FAIL("SURVIVED: a run bound across another instance's function");
 }
 
 TEST_CASE("Contract.Store.bindOnlyWhereRowsAreKept", "[.contract]")
@@ -2106,6 +2386,1303 @@ TEST_CASE("Contract.Store.bindOnlyWhereRowsAreKept", "[.contract]")
     auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
     auto const function = store.addModuleFunction(store.internType(FuncType {}), 0, 0);
     auto const code = 1;
-    store.bindDispatch(function, 0, DispatchTargets { .code = &code, .context = nullptr });
+    auto const entries = std::array { DispatchEntry { .code = &code } };
+    store.bindDispatch(function, 0, entries, nullptr);
     FAIL("SURVIVED: a dispatch row bound on a store that omits them");
+}
+
+namespace
+{
+
+/// (rec (type (func (param (ref null $b)))) (type $b (func (result (ref null $a))))) at type index
+/// @p first: two function types naming each other, by their indices in the module.
+constexpr std::array<uint8_t, 12> mutualFunctionsAt(uint8_t first)
+{
+    return { 0x4E, 0x02, 0x60, 0x01, 0x63, static_cast<uint8_t>(first + 1),
+             0x00, 0x60, 0x00, 0x01, 0x63, first };
+}
+
+/// The same two types at each other's positions: (rec (type (func (result (ref null 1))))
+/// (type (func (param (ref null 0))))).
+constexpr auto SwappedMutualFunctions =
+    std::to_array<uint8_t>({ 0x4E, 0x02, 0x60, 0x00, 0x01, 0x63, 0x01, 0x60, 0x01, 0x63, 0x00, 0x00 });
+
+/// (rec (type (func)) (type (func))): two types equal in shape to a bare (func).
+constexpr auto TwoEmptyFunctions = std::to_array<uint8_t>({ 0x4E, 0x02, 0x60, 0x00, 0x00, 0x60, 0x00, 0x00 });
+
+/// (type (func)), without a rec: a recursion group of one.
+constexpr auto EmptyFunction = std::to_array<uint8_t>({ 0x60, 0x00, 0x00 });
+
+/// (rec): a recursion group of no types.
+constexpr auto EmptyGroup = std::to_array<uint8_t>({ 0x4E, 0x00 });
+
+/// A module of the type section entries @p entries, in order.
+ModuleBuilder moduleOfTypes(std::initializer_list<std::span<uint8_t const>> entries)
+{
+    auto builder = ModuleBuilder {};
+    for (auto const entry: entries)
+        builder.typeEntry(std::vector(entry.begin(), entry.end()));
+    return builder;
+}
+
+} // namespace
+
+TEST_CASE("Store.twoModulesShareGroupTypeIds")
+{
+    auto limited = LimitedStore { StoreLimits {} };
+    auto& store = limited.store();
+    auto const typesOf = [&](ModuleBuilder const& builder) {
+        auto const instance = limited.instantiate(builder);
+        REQUIRE(instance.has_value());
+        return store.moduleInstance(*instance).types;
+    };
+    // One module declares the group, then (func); another (func), then the group: equal TypeIds position
+    // by position, whatever the type indices.
+    auto const first = typesOf(moduleOfTypes({ mutualFunctionsAt(0), EmptyFunction }));
+    REQUIRE(first.size() == 3);
+    CHECK(first == std::vector<isoline::runtime::TypeId> { 0, 1, 2 });
+    auto const second = typesOf(moduleOfTypes({ EmptyFunction, mutualFunctionsAt(1) }));
+    CHECK(second == std::vector<isoline::runtime::TypeId> { 2, 0, 1 });
+    CHECK(store.typeCount() == 3);
+    // The interned group names its own types by TypeId.
+    auto const& takes = store.type(first[0]);
+    REQUIRE(takes.params.size() == 1);
+    CHECK(takes.params.front().heap.typeIndex == first[1]);
+    auto const& returns = store.type(first[1]);
+    REQUIRE(returns.results.size() == 1);
+    CHECK(returns.results.front().heap.typeIndex == first[0]);
+    // The same types at each other's positions are another group, and so are two types shaped like (func)
+    // in one group: neither shares a TypeId with what came before.
+    CHECK(typesOf(moduleOfTypes({ SwappedMutualFunctions }))
+          == std::vector<isoline::runtime::TypeId> { 3, 4 });
+    CHECK(typesOf(moduleOfTypes({ TwoEmptyFunctions, TwoEmptyFunctions }))
+          == std::vector<isoline::runtime::TypeId> { 5, 6, 5, 6 });
+    CHECK(store.typeCount() == 7);
+}
+
+TEST_CASE("Store.emptyRecursionGroupDefinesNoType")
+{
+    // (rec) is a valid group of no types: it takes no type index, and the types around it keep theirs.
+    auto limited = LimitedStore { StoreLimits {} };
+    auto& store = limited.store();
+    auto const instance = limited.instantiate(moduleOfTypes({ EmptyGroup, EmptyFunction, EmptyGroup }));
+    REQUIRE(instance.has_value());
+    auto const& types = store.moduleInstance(*instance).types;
+    REQUIRE(types.size() == 1);
+    CHECK(store.type(types.front()) == FuncType {});
+}
+
+TEST_CASE("Store.functionTypesWithoutGarbageCollectionKeepTheirIdentity")
+{
+    // Without GC every type is a final function type in a group of its own: equal types share their
+    // TypeId across modules and the host, exactly as call_indirect and import matching compare them.
+    auto limited = LimitedStore { StoreLimits {} };
+    auto& store = limited.store();
+    auto const typeOf = [&](ModuleBuilder const& builder, uint32_t index) {
+        auto validated = isoline::validate::ValidatedModule::load(
+            builder.build(), isoline::FeatureSet::wasm2(), isoline::binary::DecodeLimits {});
+        REQUIRE(validated.has_value());
+        auto executor = isoline::reference::ReferenceInterpreter {};
+        auto const instance = isoline::runtime::instantiate(store, executor, std::move(*validated), {});
+        REQUIRE(instance.has_value());
+        return store.moduleInstance(*instance).types.at(index);
+    };
+    auto const takesI32 = FuncType { .params = { isoline::binary::I32 }, .results = {} };
+    auto one = ModuleBuilder {};
+    one.type(takesI32);
+    auto other = ModuleBuilder {};
+    other.type(FuncType {})
+        .type(FuncType { .params = {}, .results = { isoline::binary::I64 } })
+        .type(takesI32);
+    auto const id = typeOf(one, 0);
+    CHECK(typeOf(other, 2) == id);
+    CHECK(typeOf(other, 0) != id);
+    CHECK(store.findType(takesI32) == id);
+    auto const host = store.addHostFunction(takesI32, isoline::runtime::makeHostFunction(NoHost));
+    REQUIRE(host.has_value());
+    CHECK(store.function(*host).typeId == id);
+    CHECK(store.internType(FuncType {}) == typeOf(other, 0));
+    // A type one module names by its TypeId is the same type in every module.
+    auto const& subType = store.subType(id);
+    CHECK(subType.finality == isoline::binary::Finality::Final);
+    CHECK_FALSE(subType.supertype.has_value());
+}
+
+TEST_CASE("Store.groupChargesTypeUnits")
+{
+    using isoline::binary::ArrayType;
+    using isoline::binary::FieldType;
+    using isoline::binary::StructType;
+    using isoline::binary::SubType;
+    // A struct type costs 1 + its fields, an array type 2, a function type 1 + its params and results.
+    auto const structure = SubType { .composite = StructType { .fields = std::vector(3, FieldType {}) } };
+    auto const array = SubType { .composite = ArrayType {} };
+    auto const function = SubType { .composite = FuncType { .params = { isoline::binary::I32 },
+                                                            .results = { isoline::binary::I32 } } };
+    CHECK(Store::typeUnits(structure, 0) == 4);
+    CHECK(Store::typeUnits(array, 0) == 2);
+    CHECK(Store::typeUnits(function, 0) == 3);
+    auto const group = std::vector { structure, array, function };
+    CHECK(Store::typeUnits(group, std::vector<uint32_t>(3, 0)) == 9);
+
+    // A new group charges all its types at once; a group the store holds already charges nothing.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits { .maxTypes = 10 }, StoreServices { .allocator = allocator } };
+    auto const interned = store.internRecursionGroup(group);
+    REQUIRE(interned.has_value());
+    CHECK(*interned == 0);
+    CHECK(store.typeCount() == 3);
+    CHECK(store.used(Limit::Types) == 9);
+    CHECK(store.internRecursionGroup(group) == interned);
+    CHECK(store.findRecursionGroup(group) == interned);
+    CHECK(store.used(Limit::Types) == 9);
+    // What fits is added; a group past what is left is refused whole, the store's types as they were.
+    auto const empty = std::vector { SubType { .composite = StructType {} } };
+    CHECK(store.internRecursionGroup(empty) == 3U);
+    CHECK(store.used(Limit::Types) == 10);
+    auto const pair = std::vector { array, array };
+    CHECK(store.internRecursionGroup(pair) == std::unexpected { LimitExceeded { Limit::Types } });
+    CHECK(store.findRecursionGroup(pair) == std::nullopt);
+    CHECK(store.typeCount() == 4);
+    CHECK(store.used(Limit::Types) == 10);
+
+    // Instantiation charges a module's groups the same way, before it interns any.
+    auto limited = LimitedStore { StoreLimits { .maxTypes = 5 } };
+    // (rec (type (struct (field i32) (field i32) (field i32))) (type (array i32))): 4 + 2 units.
+    constexpr auto Aggregates = std::to_array<uint8_t>(
+        { 0x4E, 0x02, 0x5F, 0x03, 0x7F, 0x00, 0x7F, 0x00, 0x7F, 0x00, 0x5E, 0x7F, 0x00 });
+    auto const builder = moduleOfTypes({ Aggregates });
+    CHECK(limitOf(limited.instantiate(builder)) == LimitExceeded { Limit::Types });
+    CHECK(limited.store().typeCount() == 0);
+    auto roomy = LimitedStore { StoreLimits { .maxTypes = 6 } };
+    REQUIRE(roomy.instantiate(builder).has_value());
+    CHECK(roomy.store().used(Limit::Types) == 6);
+    CHECK(roomy.store().typeCount() == 2);
+}
+
+TEST_CASE("Store.displayDepthChargesTypeUnits")
+{
+    using isoline::binary::Finality;
+    using isoline::binary::intraGroupReference;
+    using isoline::binary::StructType;
+    using isoline::binary::SubType;
+    // A type's display holds depth + 1 TypeIds, and costs them (D10): (sub (struct)) 1, each sub type below
+    // it one more than its supertype, whether that one is of its group, of the store, or of a group an
+    // instantiation adds before it.
+    auto const open = SubType { .finality = Finality::Open, .composite = StructType {} };
+    auto const below = [&](uint32_t supertype) {
+        auto type = open;
+        type.supertype = supertype;
+        return type;
+    };
+    CHECK(Store::typeUnits(open, 0) == 1);
+    CHECK(Store::typeUnits(open, 5) == 6);
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    // (rec t0 (sub t0) (sub t1)): depths 0, 1, 2.
+    auto const chain = std::vector { open, below(intraGroupReference(0)), below(intraGroupReference(1)) };
+    CHECK(store.subtypeDepths(chain) == std::vector<uint32_t> { 0, 1, 2 });
+    REQUIRE(store.internRecursionGroup(chain) == 0U);
+    CHECK(store.used(Limit::Types) == 1 + 2 + 3);
+    for (auto const id: { 0U, 1U, 2U })
+        CHECK(store.display(id).ancestors.size() == store.display(id).depth + 1);
+    // (sub 2) of the store, then a type below a pending TypeId 4, at depth 3 + 1.
+    auto const next = std::vector { below(2) };
+    CHECK(store.subtypeDepths(next) == std::vector<uint32_t> { 3 });
+    CHECK(store.subtypeDepths(std::vector { below(4) }, std::vector<uint32_t> { 7, 3 })
+          == std::vector<uint32_t> { 4 });
+    REQUIRE(store.internRecursionGroup(next) == 3U);
+    CHECK(store.used(Limit::Types) == 6 + 4);
+    CHECK(store.display(3).depth == 3);
+
+    // Instantiation charges the same: (type (sub (struct))) (type (sub 0 (struct))) (type (sub 1 (struct)))
+    // costs 1 + 2 + 3, each its own group, the later ones below types it has not interned yet.
+    constexpr auto Root = std::to_array<uint8_t>({ 0x50, 0x00, 0x5F, 0x00 });
+    constexpr auto BelowRoot = std::to_array<uint8_t>({ 0x50, 0x01, 0x00, 0x5F, 0x00 });
+    constexpr auto BelowThat = std::to_array<uint8_t>({ 0x50, 0x01, 0x01, 0x5F, 0x00 });
+    auto const builder = moduleOfTypes({ Root, BelowRoot, BelowThat });
+    auto limited = LimitedStore { StoreLimits { .maxTypes = 5 } };
+    CHECK(limitOf(limited.instantiate(builder)) == LimitExceeded { Limit::Types });
+    CHECK(limited.store().typeCount() == 0);
+    auto roomy = LimitedStore { StoreLimits { .maxTypes = 6 } };
+    REQUIRE(roomy.instantiate(builder).has_value());
+    CHECK(roomy.store().used(Limit::Types) == 6);
+}
+
+namespace
+{
+
+/// A reference supertype walk over the store's types, the display check's oracle: whether @p super
+/// lies on the chain of declared supertypes from @p sub, @p sub included.
+bool isOnSupertypeChain(Store const& store, isoline::runtime::TypeId sub, isoline::runtime::TypeId super)
+{
+    auto current = std::optional { sub };
+    while (current)
+    {
+        if (*current == super)
+            return true;
+        current = store.subType(*current).supertype;
+    }
+    return false;
+}
+
+/// An open struct type of one field naming TypeId @p named, below TypeId @p supertype if given: distinct
+/// for each @p named, so every one interns anew.
+isoline::binary::SubType openStructNaming(isoline::runtime::TypeId named,
+                                          std::optional<isoline::runtime::TypeId> supertype)
+{
+    using isoline::binary::FieldType;
+    using isoline::binary::StorageType;
+    return isoline::binary::SubType {
+        .finality = isoline::binary::Finality::Open,
+        .supertype = supertype,
+        .composite =
+            isoline::binary::StructType {
+                .fields = { FieldType { .storage = StorageType { .packed = isoline::binary::PackedType::None,
+                                                                 .value = isoline::binary::concreteRef(
+                                                                     named, isoline::binary::Nullable::Yes) },
+                                        .mutability = Mutability::Const } } }
+    };
+}
+
+/// A fixed-seed xorshift64 generator, so that every run and every platform builds the same hierarchy.
+class Xorshift
+{
+  public:
+    /// A number below @p bound, which must not be 0.
+    uint32_t below(uint32_t bound) noexcept
+    {
+        _state ^= _state << 13U;
+        _state ^= _state >> 7U;
+        _state ^= _state << 17U;
+        return static_cast<uint32_t>(_state % bound);
+    }
+
+  private:
+    uint64_t _state = 0x9E37'79B9'7F4A'7C15;
+};
+
+} // namespace
+
+TEST_CASE("Store.displayCheckMatchesChainWalk")
+{
+    // A random forest of types, every one at depth 63 or less, each below a random earlier type or none;
+    // then 10 000 random pairs, the display check against the walk up the declared supertypes.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto random = Xorshift {};
+    REQUIRE(store.internRecursionGroup(std::array { isoline::binary::SubType {} }) == 0U);
+    constexpr auto Types = uint32_t { 2'000 };
+    for (auto const id: std::views::iota(uint32_t { 1 }, Types))
+    {
+        auto supertype = std::optional<isoline::runtime::TypeId> {};
+        // One in eight starts a new chain; the rest extend a random type with room below it.
+        if (random.below(8) != 0)
+            if (auto const candidate = random.below(id); store.display(candidate).depth < 63)
+                supertype = candidate;
+        // Named type id - 1 makes the group distinct from every one before it.
+        REQUIRE(store.internRecursionGroup(std::array { openStructNaming(id - 1, supertype) }) == id);
+    }
+    auto deepest = uint32_t { 0 };
+    for (auto const id: std::views::iota(uint32_t { 0 }, Types))
+    {
+        auto const& display = store.display(id);
+        REQUIRE(display.ancestors.size() == display.depth + 1);
+        REQUIRE(display.ancestors.back() == id);
+        deepest = std::max(deepest, display.depth);
+    }
+    CHECK(deepest >= 10);
+    auto related = 0;
+    for ([[maybe_unused]] auto const pair: std::views::iota(0, 10'000))
+    {
+        auto const sub = random.below(Types);
+        // Half the pairs ask about an ancestor, so that both answers are well represented.
+        auto const& ancestors = store.display(sub).ancestors;
+        auto const super = random.below(2) == 0
+                               ? ancestors[random.below(static_cast<uint32_t>(ancestors.size()))]
+                               : random.below(Types);
+        auto const expected = isOnSupertypeChain(store, sub, super);
+        related += expected ? 1 : 0;
+        INFO("sub " << sub << " super " << super);
+        REQUIRE(store.isTypeSubtype(sub, super) == expected);
+    }
+    CHECK(related > 4'000);
+    CHECK(related < 9'000);
+    // Every type is its own subtype, at its own depth.
+    for (auto const id: std::views::iota(uint32_t { 0 }, Types))
+        REQUIRE(store.isTypeSubtype(id, id));
+    // A TypeId not interned yet has no interned subtype.
+    CHECK_FALSE(store.isTypeSubtype(0, Types));
+}
+
+TEST_CASE("Store.displaysStableAcrossReentrantIntern")
+{
+    // A host function the guest calls instantiates a module of 10 000 new types below one of its caller's:
+    // a re-entrant intern, while the caller's frame runs. A display's address, taken in the host function
+    // before, and its ancestors' storage, stay put across it.
+    using isoline::binary::Nullable;
+    using isoline::binary::testing::encodeValueType;
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto interpreter = isoline::reference::ReferenceInterpreter {};
+    constexpr auto Root = std::to_array<uint8_t>({ 0x50, 0x00, 0x5F, 0x00 });
+    constexpr auto BelowRoot = std::to_array<uint8_t>({ 0x50, 0x01, 0x00, 0x5F, 0x00 });
+    constexpr auto NewTypes = uint32_t { 10'000 };
+    // The host function's (func) is TypeId 0, so Root and BelowRoot get 1 and 2, the inner types 3 on.
+    constexpr auto RootId = isoline::runtime::TypeId { 1 };
+    constexpr auto BelowRootId = isoline::runtime::TypeId { 2 };
+    // The inner module: Root and BelowRoot, the TypeIds of its caller's, then types 2 … 10 001, each
+    // (sub 1 (struct (field (ref null <the one before>)))).
+    auto inner = moduleOfTypes({ Root, BelowRoot });
+    for (auto const index: std::views::iota(uint32_t { 2 }, NewTypes + 2))
+    {
+        auto entry = std::vector<uint8_t> { 0x50, 0x01, 0x01, 0x5F, 0x01 };
+        auto const field = encodeValueType(isoline::binary::concreteRef(index - 1, Nullable::Yes));
+        entry.insert(entry.end(), field.begin(), field.end());
+        entry.push_back(0x00); // immutable
+        inner.typeEntry(std::move(entry));
+    }
+    auto const innerModule = isoline::validate::ValidatedModule::load(
+        inner.build(), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(innerModule.has_value());
+
+    struct Observed
+    {
+        isoline::runtime::TypeDisplay const* display = nullptr;
+        isoline::runtime::TypeId const* ancestors = nullptr;
+        std::vector<isoline::runtime::TypeId> before;
+        bool isInstantiated = false;
+    };
+    auto observed = Observed {};
+    auto const reenter =
+        [&](isoline::runtime::HostContext&,
+            std::span<isoline::runtime::Value const>,
+            std::span<isoline::runtime::Value>) noexcept -> std::expected<void, isoline::runtime::Abrupt> {
+        observed.display = &store.display(BelowRootId);
+        observed.ancestors = observed.display->ancestors.data();
+        observed.before = observed.display->ancestors;
+        observed.isInstantiated =
+            isoline::runtime::instantiate(store, interpreter, *innerModule, {}).has_value();
+        return {};
+    };
+    auto const host = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(reenter));
+    REQUIRE(host.has_value());
+    // The caller: Root, BelowRoot and (func); its function 1 calls the imported host function.
+    auto outer = moduleOfTypes({ Root, BelowRoot });
+    outer.type(FuncType {}).importFunction("host", "reenter", 2).function(2, {}, { 0x10, 0x00 });
+    auto const outerModule = isoline::validate::ValidatedModule::load(
+        outer.build(), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(outerModule.has_value());
+    auto const caller = isoline::runtime::instantiate(
+        store,
+        interpreter,
+        *outerModule,
+        std::vector { isoline::runtime::ExternValue { .kind = ExternKind::Func, .address = *host } });
+    REQUIRE(caller.has_value());
+    REQUIRE(store.typeCount() == 3);
+    REQUIRE(store.moduleInstance(*caller).types.at(0) == RootId);
+    REQUIRE(store.moduleInstance(*caller).types.at(1) == BelowRootId);
+
+    auto const outcome = isoline::runtime::invokeChecked(
+        store, interpreter, store.moduleInstance(*caller).functions.at(1), {}, {});
+    REQUIRE(outcome.outcome.has_value());
+    REQUIRE(observed.isInstantiated);
+    CHECK(store.typeCount() == NewTypes + 3);
+    CHECK(&store.display(BelowRootId) == observed.display);
+    CHECK(store.display(BelowRootId).ancestors.data() == observed.ancestors);
+    CHECK(observed.display->ancestors == observed.before);
+    CHECK(observed.display->depth == 1);
+    CHECK(store.display(NewTypes + 2).ancestors
+          == std::vector<isoline::runtime::TypeId> { RootId, BelowRootId, NewTypes + 2 });
+    CHECK(store.isTypeSubtype(NewTypes + 2, RootId));
+}
+
+TEST_CASE("Store.finalityOrASupertypeSeparatesTypeIds")
+{
+    // A module's (sub (func)) is open, the host's (func) final: equal in shape, other types. A module's
+    // (sub final (func)) is the host's; (sub 0 (func)) differs from both, by its supertype.
+    auto limited = LimitedStore { StoreLimits {} };
+    auto& store = limited.store();
+    constexpr auto OpenFunction = std::to_array<uint8_t>({ 0x50, 0x00, 0x60, 0x00, 0x00 });
+    constexpr auto FinalFunction = std::to_array<uint8_t>({ 0x4F, 0x00, 0x60, 0x00, 0x00 });
+    constexpr auto BelowFirst = std::to_array<uint8_t>({ 0x50, 0x01, 0x00, 0x60, 0x00, 0x00 });
+    auto const instance = limited.instantiate(moduleOfTypes({ OpenFunction, FinalFunction, BelowFirst }));
+    REQUIRE(instance.has_value());
+    auto const types = store.moduleInstance(*instance).types;
+    REQUIRE(types.size() == 3);
+    auto const host = store.addHostFunction(FuncType {}, isoline::runtime::makeHostFunction(NoHost));
+    REQUIRE(host.has_value());
+    auto const hostType = store.function(*host).typeId;
+    CHECK(types[0] != hostType);
+    CHECK(types[1] == hostType);
+    CHECK(types[2] != types[0]);
+    CHECK(types[2] != hostType);
+    CHECK(store.typeCount() == 3);
+    // Only the declared supertype relates them.
+    CHECK(store.isTypeSubtype(types[2], types[0]));
+    CHECK_FALSE(store.isTypeSubtype(types[0], types[2]));
+    CHECK_FALSE(store.isTypeSubtype(hostType, types[0]));
+    CHECK_FALSE(store.isTypeSubtype(types[0], hostType));
+}
+
+TEST_CASE("Store.groupLookupsStayLinearithmic")
+{
+    // A chain of 4 096 groups, each a struct naming the type before it, so every one is new and every
+    // lookup compares against groups that differ from it. Instantiation looks each group up four times
+    // (the store's and its own map while resolving, then the store's find and insert while interning), and
+    // each lookup descends a red-black tree whose balanced inserts keep it near log2 n deep. At each node it
+    // compares up to four types: libc++ orders the two groups both ways (key < node, then node < key;
+    // libstdc++ asks one of them), and each order of two groups of one asks a < b and b < a. That makes
+    // c = 4 * 4 = 16 comparisons per group and level, where a linear scan of the groups seen would make
+    // n^2 / 2 (8.4 million here, 10 times the bound).
+    constexpr auto Count = uint32_t { 4'096 };
+    constexpr auto Log2Count = uint64_t { 12 };
+    constexpr auto Bound = uint64_t { 16 } * Count * Log2Count;
+    auto builder = ModuleBuilder {};
+    builder.typeEntry({ 0x5F, 0x00 });
+    for (auto const index: std::views::iota(uint32_t { 1 }, Count))
+    {
+        // (type (struct (field (ref null <index - 1>)))), the index as a LEB128 s33 heap type.
+        auto entry = std::vector<uint8_t> { 0x5F, 0x01, 0x63 };
+        auto const previous = index - 1;
+        if (previous < 64)
+            entry.push_back(static_cast<uint8_t>(previous));
+        else
+            entry.insert(
+                entry.end(),
+                { static_cast<uint8_t>(0x80 | (previous & 0x7F)), static_cast<uint8_t>(previous >> 7) });
+        entry.push_back(0x00);
+        builder.typeEntry(entry);
+    }
+    auto limited = LimitedStore { StoreLimits {} };
+    REQUIRE(limited.instantiate(builder).has_value());
+    auto const& store = limited.store();
+    CHECK(store.typeCount() == Count);
+    CHECK(store.groupComparisons() > 0);
+    CHECK(store.groupComparisons() <= Bound);
+    // A second instantiation finds every group: still no more than the bound.
+    auto const before = store.groupComparisons();
+    REQUIRE(limited.instantiate(builder).has_value());
+    CHECK(store.typeCount() == Count);
+    CHECK(store.groupComparisons() - before <= Bound);
+}
+
+TEST_CASE("Contract.Store.supertypeBeforeItsSubtype", "[.contract]")
+{
+    // A supertype is interned before its sub type, as validation's forward-use check makes it: a group
+    // whose first type names its second as its supertype has no depth, and no display, to extend.
+    isoline::runtime::testing::endAtContractViolation();
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {}, StoreServices { .allocator = allocator } };
+    auto const forward = isoline::binary::SubType { .finality = isoline::binary::Finality::Open,
+                                                    .supertype = isoline::binary::intraGroupReference(1),
+                                                    .composite = isoline::binary::StructType {} };
+    auto const open = isoline::binary::SubType { .finality = isoline::binary::Finality::Open,
+                                                 .supertype = std::nullopt,
+                                                 .composite = isoline::binary::StructType {} };
+    std::ignore = store.internRecursionGroup(std::array { forward, open });
+    FAIL("SURVIVED: a group naming a later type of its own as a supertype");
+}
+
+namespace
+{
+/// What builds a store's collector (StoreServices::collector).
+using CollectorFactory = std::unique_ptr<isoline::garbagecollection::ICollector> (*)();
+
+/// The default collector's factory: the copying collector.
+constexpr auto CopyingFactory =
+    isoline::garbagecollection::CollectorTable[std::to_underlying(
+                                                   isoline::garbagecollection::CollectorKind::Copying)]
+        .factory;
+
+/// A store with a struct type of an i8, an i64 and an anyref field (TypeId 0), and an array type of i32
+/// elements (TypeId 1), its GC heap of @p maxGcHeapBytes.
+struct AllocatingStore
+{
+    static constexpr auto StructType = isoline::runtime::TypeId { 0 };
+    static constexpr auto ArrayType = isoline::runtime::TypeId { 1 };
+
+    /// @param maxGcHeapBytes Its GC heap limit.
+    /// @param collector What builds its collector.
+    /// @param trigger Where its poll counter triggers; none when nullopt.
+    explicit AllocatingStore(uint64_t maxGcHeapBytes = uint64_t { 1 } << 30,
+                             CollectorFactory collector = CopyingFactory,
+                             std::optional<isoline::runtime::testing::PollTrigger> trigger = {}):
+        counter { trigger },
+        store { StoreLimits { .maxGcHeapBytes = maxGcHeapBytes },
+                StoreServices { .allocator = allocator, .pollObserver = &counter, .collector = collector } }
+    {
+        using isoline::binary::AbstractHeapType;
+        using isoline::binary::FieldType;
+        using isoline::binary::PackedType;
+        using isoline::binary::StorageType;
+        using isoline::binary::SubType;
+        using isoline::binary::ValueKind;
+        auto const anyRef =
+            isoline::binary::ValueType { .kind = ValueKind::Ref, .heap = { .kind = AbstractHeapType::Any } };
+        auto const structure =
+            SubType { .composite = isoline::binary::StructType {
+                          .fields = {
+                              FieldType { .storage = { .packed = PackedType::I8 } },
+                              FieldType { .storage = { .value = { .kind = ValueKind::I64 } } },
+                              FieldType { .storage = { .value = anyRef } },
+                          } } };
+        auto const array = SubType { .composite = isoline::binary::ArrayType {} };
+        REQUIRE(store.internRecursionGroup(std::vector { structure }) == StructType);
+        REQUIRE(store.internRecursionGroup(std::vector { array }) == ArrayType);
+    }
+
+    HeapMemoryAllocator allocator;
+    isoline::runtime::testing::PollCounter counter;
+    Store store;
+};
+
+/// The @p bytes at @p offset into the object @p reference refers to.
+template <typename Bits>
+[[nodiscard]] Bits objectBits(Store const& store, Ref const& reference, uint64_t offset)
+{
+    auto bits = Bits {};
+    std::memcpy(&bits, store.heap().at(reference.address) + offset, sizeof(bits));
+    return bits;
+}
+} // namespace
+
+TEST_CASE("Store.allocationWritesHeaderAndFields")
+{
+    auto allocating = AllocatingStore {};
+    auto& store = allocating.store;
+    auto fields = std::vector<isoline::runtime::Value> {
+        I32 { 0x1'2345 },
+        isoline::runtime::I64 { 0x0102'0304'0506'0708 },
+        Ref { .heap = { .kind = isoline::binary::AbstractHeapType::None } }
+    };
+    auto const made = store.allocateStruct(AllocatingStore::StructType, fields);
+    REQUIRE(made.has_value());
+    CHECK(made->kind == RefKind::Struct);
+    auto const& layout = store.objectLayouts().layoutOf(AllocatingStore::StructType);
+    CHECK(objectBits<uint32_t>(store, *made, isoline::garbagecollection::ObjectTypeIdOffset)
+          == AllocatingStore::StructType);
+    // A packed field keeps the i32's low bits.
+    CHECK(objectBits<uint8_t>(store, *made, layout.fieldOffsets[0]) == 0x45);
+    CHECK(objectBits<uint64_t>(store, *made, layout.fieldOffsets[1]) == 0x0102'0304'0506'0708);
+    CHECK(objectBits<uint64_t>(store, *made, layout.fieldOffsets[2])
+          == isoline::runtime::referenceWord(std::get<Ref>(fields[2])));
+
+    auto pending = std::vector<isoline::runtime::Value> { I32 { 7 } };
+    auto const repeated = store.allocateArray(
+        AllocatingStore::ArrayType, 3, { .fill = isoline::runtime::ArrayFill::Repeat }, pending);
+    REQUIRE(repeated.has_value());
+    CHECK(repeated->kind == RefKind::Array);
+    CHECK(objectBits<uint32_t>(store, *repeated, isoline::garbagecollection::ArrayLengthOffset) == 3);
+    for (auto const index: std::views::iota(0U, 3U))
+        CHECK(
+            objectBits<uint32_t>(store, *repeated, isoline::garbagecollection::ArrayHeaderBytes + (index * 4))
+            == 7);
+    auto const data = std::array { std::byte { 1 }, std::byte { 0 }, std::byte { 0 }, std::byte { 0 } };
+    auto const copied = store.allocateArray(
+        AllocatingStore::ArrayType, 1, { .fill = isoline::runtime::ArrayFill::Bytes, .bytes = data }, {});
+    REQUIRE(copied.has_value());
+    CHECK(objectBits<uint8_t>(store, *copied, isoline::garbagecollection::ArrayHeaderBytes) == 1);
+}
+
+TEST_CASE("Store.inlineWindowOpensOnlyForGeneratedCode")
+{
+    // A store no generated code reads keeps the view's limit at the bump pointer, zeroing nothing ahead: the
+    // interpreters allocate as they did before inline allocation. Lending the view opens the window.
+    auto allocating = AllocatingStore {};
+    auto& store = allocating.store;
+    auto fields = std::vector<isoline::runtime::Value> {
+        I32 { 1 },
+        isoline::runtime::I64 { 2 },
+        Ref { .heap = { .kind = isoline::binary::AbstractHeapType::None } }
+    };
+    REQUIRE(store.allocateStruct(AllocatingStore::StructType, fields).has_value());
+    CHECK(store.gcHeapView().limit == store.gcHeapView().bump);
+
+    auto const& lent = store.lendHeapViewToGeneratedCode();
+    CHECK(&lent == &store.gcHeapView());
+    CHECK(lent.limit > lent.bump);
+    CHECK(lent.limit - lent.bump <= isoline::runtime::InlineAllocationWindowBytes);
+    // Every publish after keeps it open.
+    REQUIRE(store.allocateStruct(AllocatingStore::StructType, fields).has_value());
+    CHECK(lent.limit > lent.bump);
+}
+
+TEST_CASE("Store.defaultArraysAreZeroAroundTheInlineWindow")
+{
+    // allocateArray() leaves alone the bytes the inline window's publish zeroed ahead of the bump pointer,
+    // and zeroes the rest: an array that ends past the window, or lands in a half a collection used before,
+    // of dirty garbage, reads its defaults all the same.
+    constexpr auto Limit = uint64_t { 256 } << 10;
+    auto allocating = AllocatingStore { Limit };
+    auto& store = allocating.store;
+    std::ignore = store.lendHeapViewToGeneratedCode();
+    for (auto const round: std::views::iota(0U, 400U))
+    {
+        auto dirt = std::vector<isoline::runtime::Value> { I32 { 0xFFFF'FFFFU } };
+        REQUIRE(
+            store
+                .allocateArray(
+                    AllocatingStore::ArrayType, 256, { .fill = isoline::runtime::ArrayFill::Repeat }, dirt)
+                .has_value());
+        auto const length = 1 + ((round * 997U) % 6'000U);
+        auto const made = store.allocateArray(AllocatingStore::ArrayType, length, {}, {});
+        REQUIRE(made.has_value());
+        for (auto const index: std::views::iota(0U, length))
+            REQUIRE(
+                objectBits<uint32_t>(store, *made, isoline::garbagecollection::ArrayHeaderBytes + (index * 4))
+                == 0);
+    }
+    CHECK(store.completedCollections() > 0);
+}
+
+TEST_CASE("Store.filledArraysZeroOnlyTheirHeaderAndPadding")
+{
+    // An array its fill writes in full (ArrayFill::Repeat, ArrayFill::Bytes) is zeroed only where the fill
+    // does not reach: its header, and the padding past its last element, which reads zero even where the
+    // array lands on dirty garbage of a half a collection used before.
+    constexpr auto Limit = uint64_t { 256 } << 10;
+    auto allocating = AllocatingStore { Limit };
+    auto& store = allocating.store;
+    std::ignore = store.lendHeapViewToGeneratedCode();
+    auto const bytes = std::array { std::byte { 1 }, std::byte { 2 }, std::byte { 3 }, std::byte { 4 } };
+    for (auto const round: std::views::iota(0U, 400U))
+    {
+        auto dirt = std::vector<isoline::runtime::Value> { I32 { 0xFFFF'FFFFU } };
+        REQUIRE(
+            store
+                .allocateArray(
+                    AllocatingStore::ArrayType, 255, { .fill = isoline::runtime::ArrayFill::Repeat }, dirt)
+                .has_value());
+        // An odd length of i32 elements: 4 bytes of padding past the last.
+        auto const length = 1 + (2 * ((round * 997U) % 3'000U));
+        auto value = std::vector<isoline::runtime::Value> { I32 { 7 } };
+        auto const repeated = store.allocateArray(
+            AllocatingStore::ArrayType, length, { .fill = isoline::runtime::ArrayFill::Repeat }, value);
+        REQUIRE(repeated.has_value());
+        auto const end = isoline::garbagecollection::ArrayHeaderBytes + (length * 4);
+        REQUIRE(objectBits<uint32_t>(store, *repeated, end - 4) == 7);
+        REQUIRE(objectBits<uint32_t>(store, *repeated, end) == 0);
+        REQUIRE(objectBits<uint32_t>(store, *repeated, isoline::garbagecollection::ArrayLengthOffset)
+                == length);
+        auto const copied =
+            store.allocateArray(AllocatingStore::ArrayType,
+                                1,
+                                { .fill = isoline::runtime::ArrayFill::Bytes, .bytes = bytes },
+                                {});
+        REQUIRE(copied.has_value());
+        REQUIRE(objectBits<uint32_t>(store, *copied, isoline::garbagecollection::ArrayHeaderBytes + 4) == 0);
+    }
+    CHECK(store.completedCollections() > 0);
+}
+
+TEST_CASE("Store.inlineWindowGrowsWithTheZeroedMemoryAllocated")
+{
+    // A publish zeroes ahead twice the zeroed memory allocated since the last, at least
+    // InlineAllocationMinimumWindowBytes: a long array its fill writes in full wants none, so it leaves the
+    // window at the least; a default array, which an inline allocation could have taken, widens it.
+    auto allocating = AllocatingStore {};
+    auto& store = allocating.store;
+    auto const& view = store.lendHeapViewToGeneratedCode();
+    auto value = std::vector<isoline::runtime::Value> { I32 { 7 } };
+    REQUIRE(store
+                .allocateArray(
+                    AllocatingStore::ArrayType, 2'000, { .fill = isoline::runtime::ArrayFill::Repeat }, value)
+                .has_value());
+    CHECK(view.limit - view.bump <= isoline::runtime::InlineAllocationMinimumWindowBytes);
+    REQUIRE(store.allocateArray(AllocatingStore::ArrayType, 2'000, {}, {}).has_value());
+    CHECK(view.limit - view.bump > isoline::runtime::InlineAllocationMinimumWindowBytes);
+    CHECK(view.limit - view.bump <= isoline::runtime::InlineAllocationWindowBytes);
+}
+
+TEST_CASE("Store.allocationChargesStepsPerSixtyFourBytes")
+{
+    // D5: ceil(bytes / 64) steps at PollSite::Allocation, the object's size its layout's.
+    auto allocating = AllocatingStore {};
+    auto& store = allocating.store;
+    auto const invocation = InvocationScope { store };
+    // A header of 16 bytes and 100 i32 elements: 416 bytes, 7 steps.
+    REQUIRE(store.allocateArray(AllocatingStore::ArrayType, 100, {}, {}).has_value());
+    CHECK(store.used(Limit::Steps) == 7);
+    // A header of 16 bytes and 12 elements: 64 bytes exactly, one step.
+    REQUIRE(store.allocateArray(AllocatingStore::ArrayType, 12, {}, {}).has_value());
+    CHECK(store.used(Limit::Steps) == 8);
+    CHECK(allocating.counter.count(PollSite::Allocation) == 2);
+    STATIC_CHECK(isoline::runtime::stepsCharged(isoline::runtime::StepCharge::PerAllocationUnit, 65) == 2);
+}
+
+TEST_CASE("Store.allocationPastLimitTrapsAllocationLimitExceeded")
+{
+    constexpr auto Limit = uint64_t { 256 } << 10;
+    auto allocating = AllocatingStore { Limit };
+    auto& store = allocating.store;
+    // No half may hold more than half of the limit.
+    auto const tooLarge = store.allocateArray(AllocatingStore::ArrayType, (Limit / 2) / 4, {}, {});
+    REQUIRE_FALSE(tooLarge.has_value());
+    CHECK(tooLarge.error().code == isoline::runtime::TrapCode::AllocationLimitExceeded);
+    // Garbage never fills it: a collection reclaims what nothing reaches.
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 1'000))
+        REQUIRE(store.allocateArray(AllocatingStore::ArrayType, 256, {}, {}).has_value());
+    CHECK(store.completedCollections() > 0);
+}
+
+TEST_CASE("Store.collectionReserveIsChargedToTheLimit")
+{
+    // D4: both halves count against maxGcHeapBytes, so a guest holds at most half of it live.
+    constexpr auto Limit = uint64_t { 256 } << 10;
+    auto allocating = AllocatingStore { Limit };
+    auto& store = allocating.store;
+    auto held = std::array<isoline::runtime::Value, 2> { Ref {}, Ref {} };
+    auto roots = isoline::garbagecollection::ValueSpanRoots { held };
+    auto const registration =
+        isoline::garbagecollection::RootSourceRegistration { store.rootSources(), roots };
+    constexpr auto Elements = uint32_t { (48U << 10) / 4 };
+    auto const first = store.allocateArray(AllocatingStore::ArrayType, Elements, {}, {});
+    REQUIRE(first.has_value());
+    held[0] = *first;
+    auto const second = store.allocateArray(AllocatingStore::ArrayType, Elements, {}, {});
+    REQUIRE(second.has_value());
+    held[1] = *second;
+    // 96 KiB live: a third 48 KiB fits no half of 128 KiB, however often it collects.
+    auto const third = store.allocateArray(AllocatingStore::ArrayType, Elements, {}, {});
+    REQUIRE_FALSE(third.has_value());
+    CHECK(third.error().code == isoline::runtime::TrapCode::AllocationLimitExceeded);
+    // The live arrays survived, moved or not.
+    CHECK(std::get<Ref>(held[0]).kind == RefKind::Array);
+    CHECK(store.heap().reservedBytes() <= Limit);
+}
+
+TEST_CASE("Store.stressCollectionsLeaveTheTriggerAlone")
+{
+    // A stress collection at every safepoint changes nothing but where objects lie: the real collections,
+    // the trigger's, come at the same allocations as in a plain run, one more completed collection each.
+    auto const collectionsPerAllocation = [](CollectorFactory collector) {
+        auto allocating = AllocatingStore { uint64_t { 1 } << 30, collector };
+        auto& store = allocating.store;
+        auto const invocation = InvocationScope { store };
+        auto counts = std::vector<uint64_t> {};
+        for ([[maybe_unused]] auto const index: std::views::iota(0, 600))
+        {
+            auto const before = store.completedCollections();
+            REQUIRE(store.allocateArray(AllocatingStore::ArrayType, 1'000, {}, {}).has_value());
+            counts.push_back(store.completedCollections() - before);
+        }
+        return counts;
+    };
+    auto const plain = collectionsPerAllocation(CopyingFactory);
+    CHECK(std::ranges::count(plain, 1U) > 0);
+    auto expected = plain;
+    for (auto& count: expected)
+        ++count;
+    CHECK(collectionsPerAllocation(isoline::garbagecollection::testing::makeStressCollector) == expected);
+}
+
+TEST_CASE("Store.spentStressBudgetEndsTheStressSafepoints")
+{
+    // A StressCollector's schedule turns to Trigger once its budget is spent: the store reads it again after
+    // each collection, so that its safepoints ask for no stress collection past the budget, and none is
+    // counted as completed. Read once at construction, every safepoint counted one that collected nothing.
+    auto allocating =
+        AllocatingStore { uint64_t { 1 } << 30, [] {
+                             return isoline::garbagecollection::testing::makeStressCollectorWithin(
+                                 isoline::garbagecollection::testing::StressBudget {
+                                     .units = 3 * isoline::garbagecollection::CollectionPollItems });
+                         } };
+    auto plain = AllocatingStore { uint64_t { 1 } << 30, CopyingFactory };
+    auto const invocation = InvocationScope { allocating.store };
+    auto const plainInvocation = InvocationScope { plain.store };
+    for ([[maybe_unused]] auto const index: std::views::iota(0, 600))
+    {
+        REQUIRE(allocating.store.allocateArray(AllocatingStore::ArrayType, 1'000, {}, {}).has_value());
+        REQUIRE(plain.store.allocateArray(AllocatingStore::ArrayType, 1'000, {}, {}).has_value());
+    }
+    CHECK(plain.store.completedCollections() > 0);
+    CHECK(allocating.store.completedCollections() == plain.store.completedCollections() + 3);
+}
+
+namespace
+{
+
+/// The stress collector's factory: every allocation collects and moves every object.
+constexpr auto StressFactory = isoline::garbagecollection::testing::makeStressCollector;
+
+/// Allocates a struct of AllocatingStore::StructType whose i8 field is @p mark.
+Ref markedStruct(Store& store, uint8_t mark)
+{
+    auto fields = std::vector<Value> { I32 { mark },
+                                       isoline::runtime::I64 { 0 },
+                                       Ref { .heap = { .kind = isoline::binary::AbstractHeapType::None } } };
+    auto const made = store.allocateStruct(AllocatingStore::StructType, fields);
+    REQUIRE(made.has_value());
+    return *made;
+}
+
+/// The i8 field of the struct @p reference refers to, as markedStruct() wrote it.
+uint8_t markOf(Store const& store, Ref const& reference)
+{
+    REQUIRE(reference.kind == RefKind::Struct);
+    return objectBits<uint8_t>(
+        store, reference, store.objectLayouts().layoutOf(AllocatingStore::StructType).fieldOffsets[0]);
+}
+
+/// Allocates @p count garbage arrays: under the stress collector, as many collections.
+void allocateGarbage(Store& store, int count)
+{
+    for ([[maybe_unused]] auto const index: std::views::iota(0, count))
+        REQUIRE(store.allocateArray(AllocatingStore::ArrayType, 4, {}, {}).has_value());
+}
+
+} // namespace
+
+TEST_CASE("Store.globalsTablesSegmentsAreRoots")
+{
+    // Each object is reached by one path alone: a global, an anyref table, an externref table holding it
+    // externalized, an exnref table through an exception's payload, and an element segment. Under the stress
+    // collector every allocation moves them all, and each path must be updated.
+    auto allocating = AllocatingStore { uint64_t { 1 } << 30, StressFactory };
+    auto& store = allocating.store;
+    auto const anyRef =
+        isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                     .heap = { .kind = isoline::binary::AbstractHeapType::Any } };
+    auto const global =
+        store.addGlobal(GlobalType { .type = anyRef, .mutability = Mutability::Var }, markedStruct(store, 1));
+    auto const anyTable =
+        store.addTable(TableType { .element = anyRef, .limits = atLeast(1) }, markedStruct(store, 2));
+    REQUIRE(anyTable.has_value());
+    auto externalized = markedStruct(store, 3);
+    externalized.heap.kind = isoline::binary::AbstractHeapType::Extern;
+    auto const externTable = store.addTable(
+        TableType { .element = isoline::binary::ExternRef, .limits = atLeast(1) }, externalized);
+    REQUIRE(externTable.has_value());
+    auto const tag = store.addTag(store.internType(FuncType { .params = { anyRef }, .results = {} })).value();
+    auto const exception = store.addException(tag, { markedStruct(store, 4) }).value();
+    auto const exnTable = store.addTable(
+        TableType { .element = isoline::binary::ExnRef, .limits = atLeast(1) }, exnRef(exception));
+    REQUIRE(exnTable.has_value());
+    auto segments = isoline::runtime::ModuleInstance {};
+    segments.elements = { std::vector { markedStruct(store, 5) } };
+    auto const instance = store.addModuleInstance(std::move(segments));
+
+    allocateGarbage(store, 8);
+    CHECK(store.completedCollections() >= 8);
+    CHECK(markOf(store, std::get<Ref>(store.global(global).value())) == 1);
+    CHECK(markOf(store, isoline::runtime::testing::elementsOf(store.table(*anyTable))[0]) == 2);
+    auto const kept = isoline::runtime::testing::elementsOf(store.table(*externTable))[0];
+    CHECK(kept.heap.kind == isoline::binary::AbstractHeapType::Extern);
+    CHECK(markOf(store, kept) == 3);
+    REQUIRE(store.isLiveException(exception));
+    CHECK(markOf(store, std::get<Ref>(store.exception(exception).payload[0])) == 4);
+    CHECK(markOf(store, (*store.moduleInstance(instance).elements[0])[0]) == 5);
+}
+
+TEST_CASE("Store.escapedExceptionPinsItsPayloadObjects")
+{
+    // An exception the host holds (escaped) keeps the objects its payload names, moved and updated.
+    auto allocating = AllocatingStore { uint64_t { 1 } << 30, StressFactory };
+    auto& store = allocating.store;
+    auto const anyRef =
+        isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                     .heap = { .kind = isoline::binary::AbstractHeapType::Any } };
+    auto const tag =
+        store.addTag(store.internType(FuncType { .params = { anyRef, anyRef }, .results = {} })).value();
+    // The payload is rooted while its second object allocates, which moves the first.
+    auto payload = std::vector<Value> { Ref {}, Ref {} };
+    {
+        auto roots = isoline::garbagecollection::ValueSpanRoots { payload };
+        auto const registration =
+            isoline::garbagecollection::RootSourceRegistration { store.rootSources(), roots };
+        payload[0] = markedStruct(store, 6);
+        payload[1] = markedStruct(store, 7);
+    }
+    auto const exception = store.addException(tag, std::move(payload)).value();
+    store.markEscaped(exnRef(exception));
+    allocateGarbage(store, 4);
+    REQUIRE(store.isLiveException(exception));
+    auto const& kept = store.exception(exception).payload;
+    CHECK(markOf(store, std::get<Ref>(kept[0])) == 6);
+    CHECK(markOf(store, std::get<Ref>(kept[1])) == 7);
+}
+
+TEST_CASE("Store.exceptionArenaFullCollectsBoth")
+{
+    // A full exception arena collects the GC heap with it: one collection reclaims the unreached exceptions
+    // and the garbage objects alike.
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits { .maxExceptions = 2 }, StoreServices { .allocator = allocator } };
+    auto const array = store
+                           .internRecursionGroup(std::vector {
+                               isoline::binary::SubType { .composite = isoline::binary::ArrayType {} } })
+                           .value();
+    auto const tag = store.addTag(store.internType(FuncType {})).value();
+    REQUIRE(store.allocateArray(array, 64, {}, {}).has_value());
+    REQUIRE(store.heap().usedBytes() > 0);
+    REQUIRE(store.addException(tag, {}).has_value());
+    REQUIRE(store.addException(tag, {}).has_value());
+    auto const before = store.completedCollections();
+    REQUIRE(store.addException(tag, {}).has_value());
+    CHECK(store.completedCollections() == before + 1);
+    CHECK(store.heap().usedBytes() == 0);
+    CHECK(store.liveExceptions() == 1);
+}
+
+TEST_CASE("Store.instanceCallableAfterInterruptedCollection")
+{
+    // An interrupt stops a collection at its second poll, inside the roots of a wide anyref table: the
+    // copying collector pauses. Interrupts are sticky, so the next call on the instance completes the
+    // collection polling, observes the interrupt at once and traps Interrupted before its first guest
+    // instruction, the collection still paused. Completed unpolled, as a host accessor does, every root
+    // still reaches its object.
+    auto allocating = AllocatingStore { uint64_t { 1 } << 30,
+                                        CopyingFactory,
+                                        isoline::runtime::testing::PollTrigger { .site = PollSite::Collection,
+                                                                                 .ordinal = 2 } };
+    auto& store = allocating.store;
+    auto& counter = allocating.counter;
+    counter.interruptAtTrigger(store.interrupter());
+    auto interpreter = isoline::reference::ReferenceInterpreter {};
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = {}, .results = { isoline::binary::I32 } })
+        .function(0, {}, { 0x41, 0x07 }); // i32.const 7
+    auto const validated = isoline::validate::ValidatedModule::load(
+        builder.build(), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+    REQUIRE(validated.has_value());
+    auto const instance = isoline::runtime::instantiate(store, interpreter, *validated, {});
+    REQUIRE(instance.has_value());
+    auto const function = store.moduleInstance(*instance).functions.at(0);
+
+    auto const anyRef =
+        isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                     .heap = { .kind = isoline::binary::AbstractHeapType::Any } };
+    auto const global =
+        store.addGlobal(GlobalType { .type = anyRef, .mutability = Mutability::Var }, markedStruct(store, 1));
+    constexpr auto TableSize = (4 * isoline::garbagecollection::CollectionPollItems) + 1;
+    auto const table =
+        store.addTable(TableType { .element = anyRef, .limits = atLeast(TableSize) }, markedStruct(store, 2));
+    REQUIRE(table.has_value());
+    allocateGarbage(store, 1);
+    {
+        auto const invocation = InvocationScope { store };
+        auto const collected = store.collect(isoline::garbagecollection::CollectionCause::HostRequest);
+        REQUIRE_FALSE(collected.has_value());
+        CHECK(collected.error() == Trap { TrapCode::Interrupted });
+    }
+    REQUIRE(store.isCollectionPaused());
+    REQUIRE(store.completedCollections() == 0);
+
+    // An instantiation within an invocation the embedder holds open (a component call's) completes it polling
+    // too, observes the interrupt and refuses with it, before it instantiates anything. Outside one, there is
+    // no budget to poll against: it would complete the collection.
+    {
+        auto const held = SharedInvocationScope { store };
+        auto const instances = store.moduleInstanceCount();
+        auto const second = isoline::runtime::instantiate(store, interpreter, *validated, {});
+        REQUIRE_FALSE(second.has_value());
+        CHECK(second.error() == isoline::runtime::InstantiationError { Trap { TrapCode::Interrupted } });
+        CHECK(store.moduleInstanceCount() == instances);
+        CHECK(store.isCollectionPaused());
+        CHECK(store.completedCollections() == 0);
+    }
+
+    auto results = std::array<Value, 1> { I32 { 0 } };
+    auto const called = isoline::runtime::invokeChecked(store, interpreter, function, {}, results);
+    REQUIRE_FALSE(called.outcome.has_value());
+    CHECK(called.outcome.error() == isoline::runtime::Abrupt { Trap { TrapCode::Interrupted } });
+    CHECK(counter.count(PollSite::FunctionEntry) == 0);
+    CHECK(std::get<I32>(results[0]).bits == 0);
+    CHECK(store.isCollectionPaused());
+    CHECK(store.completedCollections() == 0);
+
+    REQUIRE(store.completePausedCollection(isoline::garbagecollection::PollMode::None).has_value());
+    CHECK_FALSE(store.isCollectionPaused());
+    CHECK(store.completedCollections() == 1);
+    CHECK(markOf(store, std::get<Ref>(store.global(global).value())) == 1);
+    auto const elements = isoline::runtime::testing::elementsOf(store.table(*table));
+    CHECK(markOf(store, elements.front()) == 2);
+    CHECK(markOf(store, elements.back()) == 2);
+    CHECK(elements.front().address == elements.back().address);
+}
+
+namespace
+{
+
+/// A poll counter's trigger at a collection's first poll, before its unit CollectionPollItems.
+constexpr auto FirstCollectionPoll =
+    isoline::runtime::testing::PollTrigger { .site = PollSite::Collection, .ordinal = 1 };
+
+/// Adds a table of 3 × CollectionPollItems + 1 null anyrefs to @p store: a collection polls among its slots.
+void addWideNullTable(Store& store)
+{
+    auto const nullableAnyRef =
+        isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                     .nullable = isoline::binary::Nullable::Yes,
+                                     .heap = { .kind = isoline::binary::AbstractHeapType::Any } };
+    REQUIRE(store
+                .addTable(TableType { .element = nullableAnyRef,
+                                      .limits = atLeast((3 * isoline::garbagecollection::CollectionPollItems)
+                                                        + 1) },
+                          Ref { .heap = { .kind = isoline::binary::AbstractHeapType::None } })
+                .has_value());
+}
+
+/// Collects @p allocating's store at a host's request within an invocation, an interrupt raised at its first
+/// collection poll, and checks that the collection stopped there: Interrupted, uncompleted.
+void checkCollectionStopsAtItsFirstPoll(AllocatingStore& allocating)
+{
+    auto& store = allocating.store;
+    allocating.counter.interruptAtTrigger(store.interrupter());
+    auto const invocation = InvocationScope { store };
+    auto const collected = store.collect(isoline::garbagecollection::CollectionCause::HostRequest);
+    REQUIRE_FALSE(collected.has_value());
+    CHECK(collected.error() == Trap { TrapCode::Interrupted });
+    CHECK(allocating.counter.count(PollSite::Collection) == 1);
+    CHECK(store.completedCollections() == 0);
+}
+
+} // namespace
+
+TEST_CASE("Store.allocationStoresEveryStorageKind")
+{
+    // A struct of an i16, an f32, an f64 and a v128 field keeps each value's bits as its storage kind holds
+    // them; an array of nullable anyrefs, filled by default, holds null in every element.
+    using isoline::binary::FieldType;
+    using isoline::binary::PackedType;
+    using isoline::binary::SubType;
+    using isoline::binary::ValueKind;
+    auto allocating = AllocatingStore {};
+    auto& store = allocating.store;
+    auto const structure =
+        SubType { .composite = isoline::binary::StructType {
+                      .fields = {
+                          FieldType { .storage = { .packed = PackedType::I16 } },
+                          FieldType { .storage = { .value = { .kind = ValueKind::F32 } } },
+                          FieldType { .storage = { .value = { .kind = ValueKind::F64 } } },
+                          FieldType { .storage = { .value = { .kind = ValueKind::V128 } } },
+                      } } };
+    auto const nullableAnyRef =
+        isoline::binary::ValueType { .kind = ValueKind::Ref,
+                                     .nullable = isoline::binary::Nullable::Yes,
+                                     .heap = { .kind = isoline::binary::AbstractHeapType::Any } };
+    auto const array =
+        SubType { .composite =
+                      isoline::binary::ArrayType { .element = { .storage = { .value = nullableAnyRef } } } };
+    auto const structType = store.internRecursionGroup(std::vector { structure }).value();
+    auto const arrayType = store.internRecursionGroup(std::vector { array }).value();
+
+    auto fields =
+        std::vector<Value> { I32 { 0x1'2345 },
+                             isoline::runtime::F32 { 0x3F80'0000 },
+                             isoline::runtime::F64 { 0x4000'0000'0000'0001 },
+                             isoline::runtime::V128 { { 0x0102'0304'0506'0708, 0x1112'1314'1516'1718 } } };
+    auto const made = store.allocateStruct(structType, fields);
+    REQUIRE(made.has_value());
+    auto const& offsets = store.objectLayouts().layoutOf(structType).fieldOffsets;
+    // A packed field keeps the i32's low bits.
+    CHECK(objectBits<uint16_t>(store, *made, offsets[0]) == 0x2345);
+    CHECK(objectBits<uint32_t>(store, *made, offsets[1]) == 0x3F80'0000);
+    CHECK(objectBits<uint64_t>(store, *made, offsets[2]) == 0x4000'0000'0000'0001);
+    CHECK(objectBits<uint64_t>(store, *made, offsets[3]) == 0x0102'0304'0506'0708);
+    CHECK(objectBits<uint64_t>(store, *made, offsets[3] + 8) == 0x1112'1314'1516'1718);
+
+    auto const nulls = store.allocateArray(arrayType, 3, {}, {});
+    REQUIRE(nulls.has_value());
+    auto const& layout = store.objectLayouts().layoutOf(arrayType);
+    auto const null = Ref { .heap = { .kind = isoline::binary::AbstractHeapType::None } };
+    for (auto const index: std::views::iota(0U, 3U))
+        CHECK(objectBits<uint64_t>(store, *nulls, layout.fixedBytes + (index * layout.elementBytes))
+              == isoline::runtime::referenceWord(null));
+}
+
+TEST_CASE("Store.objectTypeAtRefusesAWordNamingNoType")
+{
+    // An offset within an array's elements, aligned as an object is, reads their bits where a header's type
+    // would lie: a word naming no type of the store is no object's.
+    auto allocating = AllocatingStore {};
+    auto& store = allocating.store;
+    auto pending = std::vector<Value> { I32 { 0xFFFF'FFFF } };
+    auto const array = store.allocateArray(
+        AllocatingStore::ArrayType, 8, { .fill = isoline::runtime::ArrayFill::Repeat }, pending);
+    REQUIRE(array.has_value());
+    STATIC_CHECK(isoline::garbagecollection::ArrayHeaderBytes % isoline::garbagecollection::ObjectHeaderBytes
+                 == 0);
+    CHECK(store.objectTypeAt(array->address) == AllocatingStore::ArrayType);
+    CHECK_FALSE(
+        store.objectTypeAt(array->address + isoline::garbagecollection::ArrayHeaderBytes).has_value());
+    // Nor is an offset no header may begin at: a misaligned one, one past the last object, one in the other
+    // half.
+    CHECK_FALSE(store.objectTypeAt(array->address + 1).has_value());
+    CHECK_FALSE(store.objectTypeAt(store.heap().bumpOffset()).has_value());
+    CHECK_FALSE(store.objectTypeAt(array->address ^ isoline::garbagecollection::HalfBit).has_value());
+}
+
+TEST_CASE("Store.allocationOfAnEmptyByteArrayCopiesNothing")
+{
+    // ArrayFill::Bytes of no element: no bytes to copy, only the header.
+    auto allocating = AllocatingStore {};
+    auto& store = allocating.store;
+    auto const empty = store.allocateArray(
+        AllocatingStore::ArrayType, 0, { .fill = isoline::runtime::ArrayFill::Bytes }, {});
+    REQUIRE(empty.has_value());
+    CHECK(objectBits<uint32_t>(store, *empty, isoline::garbagecollection::ArrayLengthOffset) == 0);
+}
+
+TEST_CASE("Store.heldInvocationPollsAllocationsAndCollections")
+{
+    // An invocation the embedder holds open (SharedInvocationScope) has a budget, as a call has: an
+    // allocation in it polls, and so does a collection, which an interrupt at its first poll stops.
+    auto allocating = AllocatingStore { uint64_t { 1 } << 30, CopyingFactory, FirstCollectionPoll };
+    auto& store = allocating.store;
+    addWideNullTable(store);
+    auto const held = SharedInvocationScope { store };
+    REQUIRE(store.allocateArray(AllocatingStore::ArrayType, 4, {}, {}).has_value());
+    CHECK(allocating.counter.count(PollSite::Allocation) == 1);
+    allocating.counter.interruptAtTrigger(store.interrupter());
+    auto const collected = store.collect(isoline::garbagecollection::CollectionCause::HostRequest);
+    REQUIRE_FALSE(collected.has_value());
+    CHECK(collected.error() == Trap { TrapCode::Interrupted });
+    CHECK(allocating.counter.count(PollSite::Collection) == 1);
+}
+
+TEST_CASE("Store.collectionOutsideAnInvocationPollsNothing")
+{
+    // A host's collection outside any invocation has no budget to poll against: an interrupt already raised
+    // stops none of its polls, and it completes.
+    auto allocating = AllocatingStore { uint64_t { 1 } << 30, CopyingFactory, FirstCollectionPoll };
+    auto& store = allocating.store;
+    addWideNullTable(store);
+    store.interrupter()->interrupt();
+    REQUIRE(store.collect(isoline::garbagecollection::CollectionCause::HostRequest).has_value());
+    CHECK(allocating.counter.count(PollSite::Collection) == 0);
+    CHECK(store.completedCollections() == 1);
+    CHECK_FALSE(store.isCollectionPaused());
+}
+
+TEST_CASE("Store.interruptAmongEveryRootSourceStopsTheCollection")
+{
+    // Each root source of the store, wide enough that a collection's first poll comes among its roots: an
+    // interrupt there stops the collection at once.
+    SECTION("escaped exceptions")
+    {
+        auto allocating = AllocatingStore { uint64_t { 1 } << 30, CopyingFactory, FirstCollectionPoll };
+        auto& store = allocating.store;
+        auto const tag = store.addTag(store.internType(FuncType {})).value();
+        for ([[maybe_unused]] auto const index:
+             std::views::iota(uint64_t { 0 }, isoline::garbagecollection::CollectionPollItems + 1))
+        {
+            auto const added = store.addException(tag, {});
+            REQUIRE(added.has_value());
+            store.markEscaped(exnRef(*added));
+        }
+        checkCollectionStopsAtItsFirstPoll(allocating);
+        CHECK(store.liveExceptions() == isoline::garbagecollection::CollectionPollItems + 1);
+    }
+    SECTION("globals")
+    {
+        auto allocating = AllocatingStore { uint64_t { 1 } << 30, CopyingFactory, FirstCollectionPoll };
+        auto& store = allocating.store;
+        for ([[maybe_unused]] auto const index:
+             std::views::iota(uint64_t { 0 }, isoline::garbagecollection::CollectionPollItems + 1))
+            std::ignore = store.addGlobal(
+                GlobalType { .type = isoline::binary::I32, .mutability = Mutability::Const }, I32 { 0 });
+        checkCollectionStopsAtItsFirstPoll(allocating);
+    }
+    SECTION("element segments")
+    {
+        // A passive segment of CollectionPollItems + 1 references to function 0.
+        auto allocating = AllocatingStore { uint64_t { 1 } << 30, CopyingFactory, FirstCollectionPoll };
+        auto& store = allocating.store;
+        auto segment = std::vector<uint8_t> { 0x01, 0x00 };
+        std::ranges::copy(
+            isoline::binary::testing::encodeU32(isoline::garbagecollection::CollectionPollItems + 1),
+            std::back_inserter(segment));
+        segment.resize(segment.size() + isoline::garbagecollection::CollectionPollItems + 1, 0x00);
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).function(0, {}, {}).element(segment);
+        auto const validated = isoline::validate::ValidatedModule::load(
+            builder.build(), isoline::FeatureSet::all(), isoline::binary::DecodeLimits {});
+        REQUIRE(validated.has_value());
+        auto interpreter = isoline::reference::ReferenceInterpreter {};
+        REQUIRE(isoline::runtime::instantiate(store, interpreter, *validated, {}).has_value());
+        checkCollectionStopsAtItsFirstPoll(allocating);
+    }
+}
+
+TEST_CASE("Store.stoppedAllocationReservesNothing")
+{
+    // Every stop on an allocation's way to its bytes fails it with the stop's trap, and nothing is reserved:
+    // its poll, a stress collection, and the real collection a due trigger or a full heap starts.
+    auto const reservesNothing = [](AllocatingStore& allocating, auto const& allocate) {
+        auto& store = allocating.store;
+        auto const used = store.heap().usedBytes();
+        auto const invocation = InvocationScope { store };
+        auto const made = allocate(store);
+        REQUIRE_FALSE(made.has_value());
+        CHECK(made.error() == Trap { TrapCode::Interrupted });
+        CHECK(store.heap().usedBytes() == used);
+    };
+    auto const allocateStruct = [](Store& store) {
+        auto fields =
+            std::vector<Value> { I32 { 0 },
+                                 isoline::runtime::I64 { 0 },
+                                 Ref { .heap = { .kind = isoline::binary::AbstractHeapType::None } } };
+        return store.allocateStruct(AllocatingStore::StructType, fields);
+    };
+    SECTION("its poll")
+    {
+        auto allocating = AllocatingStore {};
+        allocating.store.interrupter()->interrupt();
+        reservesNothing(allocating, allocateStruct);
+        CHECK(allocating.counter.count(PollSite::Allocation) == 1);
+    }
+    SECTION("a stress collection")
+    {
+        auto allocating = AllocatingStore { uint64_t { 1 } << 30, StressFactory, FirstCollectionPoll };
+        addWideNullTable(allocating.store);
+        allocating.counter.interruptAtTrigger(allocating.store.interrupter());
+        reservesNothing(allocating, allocateStruct);
+        CHECK(allocating.counter.count(PollSite::Collection) == 1);
+    }
+}
+
+TEST_CASE("Store.stoppedRealCollectionFailsTheAllocation")
+{
+    // Garbage arrays until a real collection starts, due by the trigger after 1 MiB in a heap of 1 GiB, or
+    // for a full half first in a heap of 256 KiB: an interrupt at its first poll fails that allocation, the
+    // copying collection paused.
+    for (auto const maxGcHeapBytes: { uint64_t { 1 } << 30, uint64_t { 256 } << 10 })
+    {
+        CAPTURE(maxGcHeapBytes);
+        auto allocating = AllocatingStore { maxGcHeapBytes, CopyingFactory, FirstCollectionPoll };
+        auto& store = allocating.store;
+        addWideNullTable(store);
+        allocating.counter.interruptAtTrigger(store.interrupter());
+        auto const invocation = InvocationScope { store };
+        auto made = store.allocateArray(AllocatingStore::ArrayType, 1'000, {}, {});
+        for (auto allocations = 1; made.has_value() && allocations < 1'000; ++allocations)
+            made = store.allocateArray(AllocatingStore::ArrayType, 1'000, {}, {});
+        REQUIRE_FALSE(made.has_value());
+        CHECK(made.error() == Trap { TrapCode::Interrupted });
+        CHECK(allocating.counter.count(PollSite::Collection) == 1);
+        CHECK(store.completedCollections() == 0);
+        CHECK(store.isCollectionPaused());
+    }
+}
+
+TEST_CASE("Store.throwStoppedByItsStressCollection")
+{
+    // A throw is a safepoint: under the stress collector it collects, and an interrupt at that collection's
+    // first poll fails the throw, its exception never allocated.
+    auto counter = isoline::runtime::testing::PollCounter { FirstCollectionPoll };
+    auto allocator = HeapMemoryAllocator {};
+    auto store = Store { StoreLimits {},
+                         StoreServices {
+                             .allocator = allocator, .pollObserver = &counter, .collector = StressFactory } };
+    auto const tag = store.addTag(store.internType(FuncType {})).value();
+    addWideNullTable(store);
+    counter.interruptAtTrigger(store.interrupter());
+    auto const invocation = InvocationScope { store };
+    auto const added = store.addException(tag, {});
+    REQUIRE_FALSE(added.has_value());
+    CHECK(added.error() == Trap { TrapCode::Interrupted });
+    CHECK(counter.count(PollSite::Collection) == 1);
+    CHECK(store.liveExceptions() == 0);
 }

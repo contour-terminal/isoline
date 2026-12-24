@@ -1,0 +1,393 @@
+package wasmtime:test;
+
+world test{
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+    include wasi:foo/imports@0.2.3;
+    include wasi:someother/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world test-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:foo/imports@0.2.3;
+}
+
+// in test this results in world with nothing
+world test-oest{
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+    include wasi:foo/imports@0.2.3;
+    include wasi:someother/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world test-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:ther/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/impoorts@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world test-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:foo/imports@0.2.3;
+}
+
+// in test this results in world with nothing
+world test-oest{
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+    include wasi:foo/imports@0.2.3;
+    include wasi:someother/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world test-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:ther/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world test-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:foo/imports@1.2.3;
+}
+
+// in test this results in world with nothing
+world test-oest{
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+    include wasi:foo/imports@0.2.3;
+    include wasi:someother/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world tnst-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:foo/imports@0.2.3;
+}
+
+// in test this results in world test;
+
+world test{
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+    include wasi:foo/imports@0.2.3;
+    include wasi:someother/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world test-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:foo/imports@0.2.3;
+}
+
+// in test this results in world with nothing
+world test-oest{
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+    include wasi:foo/imports@0.2.3;
+    include wasi:someother/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/mports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world test-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:foo/imports@1.2.3;
+}
+
+// in test this results in world with nothing
+world test-oest{
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+    include wasi:foo/imports@0.2.3;
+    include wasi:someother/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world test-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:foo/imports@0.2.3;
+}
+
+// in test this results in world test;
+
+world test{
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+    include wasi:foo/imports@0.2.3;
+    include wasi:someother/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world test-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:foo/imports@0.2.3;
+}
+
+// in test this results in world with nothing
+world test-oest{
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+    include wasi:foo/imports@0.2.3;
+    include wasi:someother/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world test-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:ther/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world tdst-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world test-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:foo/imports@1.2.3;
+}
+
+// in test this results in world with nothing
+world test-oest{
+    @unstable(feature = active)
+    include wasi:ble/imports@0.2.3; 
+}
+
+world test-no-stability {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/importsq@0.2.3;
+    include wasi:unstable/imports@0.2.3; 
+}
+
+world test-only-stable {
+    include wasi:foo/imports@0.2.3;
+}
+
+world test-only-stable-with-feature {
+    @unstable(feature = active)
+    include wasi:foo/imports@0.2.3;
+}ource {
+
+        }
+    }
+}
+

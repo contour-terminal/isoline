@@ -4,7 +4,9 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <ranges>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -123,16 +125,31 @@ TEST_CASE("SlotCodec.narrowValuesAreZeroExtended")
 
 TEST_CASE("SlotCodec.nullSlotsAreTheBottom")
 {
-    // A null's slots are its hierarchy's bottom, with type index 0, whichever heap of the hierarchy names it:
-    // a concrete type, which no instance needs to map, as much as an abstract heap.
-    auto const concrete = HeapType { .kind = AbstractHeapType::Concrete, .typeIndex = 2 };
-    CHECK(loadValue(binary::concreteRef(10, Nullable::Yes), nullSlots(concrete))
+    // A null's slots are its hierarchy's bottom, with type index 0, whichever abstract heap of the hierarchy
+    // names it. A concrete type's null is found by its composite kind first (runtime::bottomOf()), so
+    // lowering passes the bottom, which no instance needs to map.
+    CHECK(loadValue(binary::concreteRef(10, Nullable::Yes),
+                    nullSlots(HeapType { .kind = AbstractHeapType::Func }))
           == Value {
               Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::NoFunc }, .address = 0 } });
     CHECK(loadValue(binary::ExternRef, nullSlots(HeapType { .kind = AbstractHeapType::Extern }))
           == Value {
               Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeapType::NoExtern }, .address = 0 } });
-    CHECK(nullSlots(concrete) == nullSlots(HeapType { .kind = AbstractHeapType::NoFunc }));
+    CHECK(nullSlots(HeapType { .kind = AbstractHeapType::Struct })
+          == nullSlots(HeapType { .kind = AbstractHeapType::None }));
+}
+
+TEST_CASE("SlotCodec.nullSlotsAreStoreValuesNull")
+{
+    // nullSlots() writes the words itself, not through runtime::encodeWords(): for the null of every abstract
+    // heap, Bot included, they must be the words storeValue() writes for that null.
+    for (auto const kind: std::views::iota(uint8_t { 0 }, std::to_underlying(binary::LastAbstractHeapType)))
+    {
+        auto const heap = HeapType { .kind = static_cast<AbstractHeapType>(kind) };
+        INFO("heap kind " << int { kind });
+        auto const null = nullSlots(heap);
+        CHECK(std::vector<Slot>(null.begin(), null.end()) == slotsOf(isoline::runtime::nullReference(heap)));
+    }
 }
 
 // The contract tests below end the process at a failed Require, so they are hidden from the unit run:

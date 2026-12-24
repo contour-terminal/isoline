@@ -19,6 +19,7 @@
 #include <ranges>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -36,6 +37,7 @@
 #include <isoline/cache/IdentityEncoding.hpp>
 #include <isoline/cache/MacKey.hpp>
 #include <isoline/cache/ObjectError.hpp>
+#include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/TargetTable.hpp>
@@ -81,6 +83,7 @@ constexpr auto FeatureSamples = std::to_array<FeatureSample>({
              " (i64.add128 (local.get 0) (local.get 1) (local.get 2) (local.get 3))))" },
     { .feature = Feature::Threads,
       .wat = "(module (memory 1 1 shared) (func (result i32) (i32.atomic.load (i32.const 0))))" },
+    { .feature = Feature::GarbageCollection, .wat = "(module (type (struct (field i32))))" },
 });
 
 /// The features of CompilerFeatureTable's Staged rows that @p target lowers: compiled by the compiler there,
@@ -102,6 +105,17 @@ constexpr auto FeatureSamples = std::to_array<FeatureSample>({
 {
     return CompilerFeatureTable | std::views::filter([](CompilerFeatureRow const& row) {
                return row.support != CompilerSupport::Compiled;
+           })
+           | std::views::transform(&CompilerFeatureRow::feature);
+}
+
+/// The features of the CompilerFeatureTable rows a compiled engine's configuration may name though the engine
+/// does not offer them: the Deferred ones (compiler::admittedFeatures()), refused by use.
+/// @return The features, in table order.
+[[nodiscard]] auto admittedUnofferedFeatures()
+{
+    return CompilerFeatureTable | std::views::filter([](CompilerFeatureRow const& row) {
+               return row.support == CompilerSupport::Deferred;
            })
            | std::views::transform(&CompilerFeatureRow::feature);
 }
@@ -201,7 +215,9 @@ TEST_CASE("StagedFeatures.noCompiledEngineAdmitsThem")
 {
     // Engine's constructor requires its engine row's admission (EngineRow::admits), and chooseEngine(), where
     // an embedder's knobs become a configuration, narrows the proposals asked for to what the compiled engine
-    // admits.
+    // offers. A Deferred row's feature, which the compiler compiles nowhere, is the one the configuration may
+    // name (compiler::admittedFeatures()): its modules are refused by use, as
+    // deferredFeaturesAreRefusedByUse checks.
     auto host = Host {};
     auto const& compiled = *api::engines::rowOf(api::ExecutionEngine::Compiled);
     for (auto const feature: unofferedFeatures())
@@ -211,10 +227,39 @@ TEST_CASE("StagedFeatures.noCompiledEngineAdmitsThem")
         auto widened =
             api::EngineConfig { .features = api::compiledFeatures().with(feature).withPrerequisites(),
                                 .engine = api::ExecutionEngine::Compiled };
-        CHECK_FALSE(compiled.admits(widened));
+        CHECK(compiled.admits(widened) == std::ranges::contains(admittedUnofferedFeatures(), feature));
         auto const choice = compiledChoice(host, feature);
         CHECK_FALSE(choice.config.features.has(feature));
         CHECK(compiled.admits(choice.config));
+    }
+}
+
+TEST_CASE("StagedFeatures.deferredFeaturesAreRefusedByUse")
+{
+    // A compiled engine configured with a Deferred row's feature validates its modules and refuses them by
+    // use (CompileRefused, UnsupportedFeature naming the feature) before any code is generated: nothing
+    // reaches a payload.
+    if (api::bestExecutionEngine().engine != api::ExecutionEngine::Compiled)
+        SKIP("this host runs no compiled code");
+    auto host = Host {};
+    for (auto const feature: admittedUnofferedFeatures())
+    {
+        CAPTURE(isoline::featureRow(feature).name);
+        // chooseEngine()'s configuration, which narrows the feature away, given it back.
+        auto config = compiledChoice(host, feature).config;
+        config.features = asking(feature);
+        auto const engine = api::Engine { config };
+        CHECK_FALSE(engine.identity().features.has(feature));
+        auto const bytes = wasmOf(sampleOf(feature));
+        auto const loaded = engine.load(bytes);
+        REQUIRE_FALSE(loaded.has_value());
+        auto const* const refused = std::get_if<api::CompileRefused>(&loaded.error());
+        REQUIRE(refused != nullptr);
+        CHECK(refused->error.code == isoline::compiler::CompileErrorCode::UnsupportedFeature);
+        CHECK(refused->error.feature == std::optional { feature });
+        auto const payload = engine.precompile(bytes);
+        REQUIRE_FALSE(payload.has_value());
+        CHECK(payload.error() == loaded.error());
     }
 }
 

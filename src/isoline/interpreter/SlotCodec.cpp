@@ -46,9 +46,11 @@ void storeReference(runtime::Ref const& reference, std::span<Slot, 2> slots) noe
 
 std::array<Slot, 2> nullSlots(binary::HeapType heap) noexcept
 {
-    auto slots = std::array<Slot, 2> {};
-    runtime::encodeWords(runtime::nullReference(heap), slots);
-    return slots;
+    // The null's fields as runtime::nullReference() makes them, composed in registers: a Ref built whole and
+    // then read back goes through the stack, and makes the function save a frame on every call.
+    return { runtime::referenceTagWord(runtime::Ref {
+                 .kind = runtime::RefKind::Null, .heap = runtime::bottomOf(heap), .address = 0 }),
+             0 };
 }
 
 } // namespace isoline::interpreter

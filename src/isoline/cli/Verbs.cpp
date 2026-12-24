@@ -139,7 +139,7 @@ namespace
     /// @param error Why component::api::Component::load() refused it.
     /// @param input The text's path.
     /// @return The failure: malformed, invalid, a core module's refusal, or out of memory.
-    Failure componentLoadFailure(component::api::ComponentLoadError const& error, std::string_view input)
+    Failure loadRefusalOf(component::api::ComponentLoadError const& error, std::string_view input)
     {
         // A text form validates in the engine that loads it, so it is refused by validation; a binary form
         // is its bytes, so it may also not decode. The rest is the loader refusing what its engine
@@ -211,7 +211,7 @@ namespace
             if (auto const loaded =
                     component::api::Component::load(engine, *bytes, config, loader, validator);
                 !loaded)
-                return std::unexpected { componentLoadFailure(loaded.error(), input) };
+                return std::unexpected { loadRefusalOf(loaded.error(), input) };
             return std::move(*bytes);
         }
         if (auto const loaded = engine.load(*bytes); !loaded)
@@ -299,6 +299,11 @@ std::expected<std::string, Failure> disassembleCoreModule(std::span<std::byte co
                 std::format("{}: error: {}",
                             input,
                             std::vformat(row.message, std::make_format_args(context.limits.maxSourceBytes))));
+}
+
+Failure componentLoadFailure(component::api::ComponentLoadError const& error, std::string_view input)
+{
+    return loadRefusalOf(error, input);
 }
 
 std::expected<std::string, Failure> disassembleComponent(std::span<std::byte const> bytes,

@@ -1,0 +1,4 @@
+package foo:bar;
+
+interface f{
+  type t = borrow<fttttttttttttttt}

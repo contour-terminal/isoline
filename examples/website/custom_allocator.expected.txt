@@ -1,0 +1,2 @@
+after instantiation: 65536 bytes
+after grow(2): 196608 bytes

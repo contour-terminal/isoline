@@ -1,0 +1,6 @@
+$ isoline run --read-only-dir data peek.wat -- ../secret.txt escape /etc/passwd
+peek: ../secret.txt: not-permitted
+peek: escape: not-permitted
+peek: /etc/passwd: not-permitted
+$ echo $?
+1

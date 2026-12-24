@@ -1,0 +1,14 @@
+package foo:maps;
+
+interface maps {
+  //dng, mlex |ypes
+  record p9rson {
+  //  name: st   au32,
+  }
+
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

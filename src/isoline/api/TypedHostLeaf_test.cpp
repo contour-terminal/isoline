@@ -438,6 +438,103 @@ TEST_CASE("TypedHostLeaf.aWideSignaturesWordsPassTheRegistersAndItsResultsComeBa
 namespace
 {
 
+using isoline::api::V128;
+
+/// Ten vectors to one: more than the eight xmm registers System V passes vectors in.
+using VectorsSignature = V128(V128, V128, V128, V128, V128, V128, V128, V128, V128, V128);
+
+/// What the ten-vector host function returns for its arguments, each weighted by its position.
+struct VectorMix
+{
+    V128 mixed {};
+    uint64_t count = 0;
+
+    void add(V128 const& value)
+    {
+        ++count;
+        mixed.lanes[0] += value.lanes[0] * count;
+        mixed.lanes[1] ^= value.lanes[1] + count;
+    }
+};
+
+/// Calls the ten-vector guest's once, its import made @p path's way.
+V128 callVectors(Path path)
+{
+    auto config = isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Compiled };
+    config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
+    auto const engine = isoline::api::Engine { config };
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = isoline::api::Store { engine, *allocator };
+    auto function =
+        path == Path::Typed
+            ? isoline::api::makeTypedHostFunction<VectorsSignature>([](auto const&... values) noexcept {
+                  auto mix = VectorMix {};
+                  (mix.add(values), ...);
+                  return mix.mixed;
+              })
+            : isoline::api::makeHostFunction([](isoline::api::HostContext& /*context*/,
+                                                std::span<isoline::api::Value const> arguments,
+                                                std::span<isoline::api::Value> results) noexcept
+                                                 -> std::expected<void, isoline::runtime::Abrupt> {
+                  auto mix = VectorMix {};
+                  for (auto const& value: arguments)
+                      mix.add(std::get<V128>(value));
+                  results[0] = mix.mixed;
+                  return {};
+              });
+    auto imports = isoline::api::Imports {};
+    imports.define("host",
+                   "vectors",
+                   isoline::api::FuncType { .params = std::vector(10, isoline::binary::V128),
+                                            .results = { isoline::binary::V128 } },
+                   std::move(function));
+    auto params = std::string {};
+    auto locals = std::string {};
+    for (auto const index: std::views::iota(0, 10))
+    {
+        params += " v128";
+        locals += std::format(" (local.get {})", index);
+    }
+    auto const text = std::format(R"((module
+  (import "host" "vectors" (func $v (param{0}) (result v128)))
+  (func (export "once") (param{0}) (result v128) (call $v{1})))
+)",
+                                  params,
+                                  locals);
+    auto bytes = isoline::text::compileText(text, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const module = engine.load(*bytes);
+    REQUIRE(module.has_value());
+    auto const instance = store.instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    auto const call = instance->typed<VectorsSignature>("once");
+    REQUIRE(call.has_value());
+    auto const v = [](uint64_t index) {
+        return V128 { .lanes = { index + 1, ~index } };
+    };
+    auto const result = call->call(store, v(0), v(1), v(2), v(3), v(4), v(5), v(6), v(7), v(8), v(9));
+    REQUIRE(result.has_value());
+    return *result;
+}
+
+} // namespace
+
+TEST_CASE("TypedHostLeaf.vectorsPastTheHostsRegistersPassOnTheStack", "[typed-host]")
+{
+    // Ten V128 arguments: the internal convention and System V both pass the first eight in xmm0 to xmm7, and
+    // the rest on the stack, where the host adapter stores each whole for the thunk, which takes it natively
+    // (two words each where the host passes vectors by reference). Each comes back at its own position.
+    auto const typed = callVectors(Path::Typed);
+    CHECK(typed.lanes == callVectors(Path::Generic).lanes);
+    auto expected = VectorMix {};
+    for (auto const index: std::views::iota(uint64_t { 0 }, uint64_t { 10 }))
+        expected.add(V128 { .lanes = { index + 1, ~index } });
+    CHECK(typed.lanes == expected.mixed.lanes);
+}
+
+namespace
+{
+
 /// A guest whose import takes and returns a V128, called once, and one whose (i32) -> i32 import is called
 /// inside a handler of every exception.
 constexpr auto VectorGuest = std::string_view { R"((module

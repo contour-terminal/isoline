@@ -1,8 +1,3 @@
----
-hide:
-  - navigation
----
-
 # Get started
 
 In a few minutes you'll have Isoline built and a first WebAssembly program running.
@@ -13,7 +8,7 @@ In a few minutes you'll have Isoline built and a first WebAssembly program runni
 - A C++23 compiler: GCC 14 or newer, Clang 19 or newer, a recent Apple Clang, or Visual Studio's MSVC
 
 The commands on this page are for Linux and macOS. On Windows, follow
-[the README](https://github.com/contour-terminal/isoline#building) instead.
+[the build guide](https://github.com/contour-terminal/isoline/blob/master/docs/building.md) instead.
 
 !!! tip "Is your default compiler older?"
 
@@ -24,21 +19,20 @@ The commands on this page are for Linux and macOS. On Windows, follow
 
 Fetch the source:
 
-<!-- not checked: the gate builds the checkout it runs in -->
 ```sh
-git clone https://github.com/contour-terminal/isoline.git
+--8<-- "examples/website/commands/clone.sh:clone"
 ```
 
 Then build the `isoline` tool:
 
 ```sh
---8<-- "examples/website/build.sh:build"
+--8<-- "examples/website/commands/build.sh:build"
 ```
 
 Put it on your path for this terminal, and check that it answers:
 
 ```sh
---8<-- "examples/website/build.sh:path"
+--8<-- "examples/website/commands/build.sh:path"
 ```
 
 ## Run your first program
@@ -60,4 +54,4 @@ You've just run WebAssembly.
 ## Where to go next
 
 - [Command line](command-line.md): convert programs, compile them ahead of time, and read errors.
-- [Use it in your app](embedding.md): run guests from your own C++ code.
+- [Your first embedding](getting-started/first-embed.md): run guests from your own C++ code.

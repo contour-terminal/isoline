@@ -25,6 +25,20 @@
 namespace isoline::fiber
 {
 
+namespace
+{
+    /// Readies @p stack for a fiber's first entry: a stack an earlier fiber ran on gets a fresh shadow
+    /// stack, whose token that fiber's entry consumed. One a pool handed out is fresh already.
+    /// @param stack The stack.
+    /// @return Nothing; or ShadowStackUnavailable.
+    [[nodiscard]] std::expected<void, FiberError> readyForEntry(FiberStack& stack) noexcept
+    {
+        if (stack.shadowStackToken() == ShadowStackToken::Fresh)
+            return {};
+        return stack.renewShadowStack();
+    }
+} // namespace
+
 Fiber::Fiber(FiberStack stack, std::function<void(Fiber&)> entry) noexcept:
     _stack { std::move(stack) }, _entry { std::move(entry) }, _switcher {}, _sanitizer {}
 {
@@ -44,6 +58,8 @@ std::expected<std::unique_ptr<Fiber>, FiberError> Fiber::create(IFiberBackend& b
     // refuses it too, and every stack while the process runs on a shadow stack.
     if (!runsUnderItsShadowStack(backend.kind(), stack))
         return std::unexpected { FiberError::Unsupported };
+    if (auto readied = readyForEntry(stack); !readied)
+        return std::unexpected { readied.error() };
     // The backend holds the fiber's address and the stack's place in it, so it is prepared once the fiber
     // exists.
     auto fiber = std::unique_ptr<Fiber> { new Fiber { std::move(stack), std::move(entry) } };
@@ -59,6 +75,11 @@ std::expected<std::unique_ptr<Fiber>, FiberError> Fiber::create(IFiberBackend& b
                                                                 std::function<void(Fiber&)> entry,
                                                                 IFiberStackAllocator& stacks)
 {
+    if (auto readied = readyForEntry(stack); !readied)
+    {
+        stacks.release(std::move(stack));
+        return std::unexpected { readied.error() };
+    }
     auto fiber = std::unique_ptr<Fiber> {};
     try
     {
@@ -105,6 +126,8 @@ bool Fiber::hasNoLiveFrames() const noexcept
 FiberStack Fiber::retire(std::unique_ptr<Fiber> fiber) noexcept
 {
     ISOLINE_PRECONDITION(fiber != nullptr && fiber->hasNoLiveFrames());
+    if (fiber->_phase == Phase::Finished)
+        fiber->_stack.markShadowStackEntered();
     return std::move(fiber->_stack);
 }
 

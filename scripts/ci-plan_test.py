@@ -343,7 +343,7 @@ class CiPlanTest(unittest.TestCase):
         lines = text.splitlines()
         self.assertEqual(lines[:8], ["lane=quick", "groups=[]", "publish=false", "store_save=", "docs_only=false",
                                      "self_hosted=false", f"runners={json.dumps(ciPlan.RUNNER_JOBS, separators=(',', ':'))}",
-                                     'sharded=["asan","gcc","msvc","macos"]'])
+                                     'sharded=["asan","gcc","msvc","macos","coverage"]'])
         for line in lines[8:]:
             name, value = line.split("=", 1)
             self.assertTrue(name.endswith("_matrix"))
@@ -1075,7 +1075,7 @@ class SelfHostedTest(unittest.TestCase):
     def test_aBuildThatTestsItselfHasNoShardJob(self):
         text = ciPlan.outputs(runnersOf("workflow_dispatch", "refs/heads/ci/x", {}, lane="quick"))
         values = dict(line.split("=", 1) for line in text.splitlines())
-        self.assertEqual(json.loads(values["sharded"]), ["msvc"])
+        self.assertEqual(json.loads(values["sharded"]), ["msvc", "coverage"])
         self.assertEqual(json.loads(values["asan_matrix"]), {"include": []})
         builds = json.loads(values["gcc_build_matrix"])["include"]
         self.assertEqual([(row["runner"], row["testsInBuild"]) for row in builds],
@@ -1324,7 +1324,12 @@ class WorkflowsTest(unittest.TestCase):
                 self.assertIn("uses: ./.github/actions/ctest-shard", shards["text"])
                 self.assertNotIn("cmake --build", shards["text"])
                 self.assertNotIn("step: finish", shards["text"])
-                self.assertIn("restore: false", shards["text"])
+                # A configuration with a compile cache starts it empty in the shards, for the targets tests build;
+                # one without (coverage: Pace caches no coverage build) starts none.
+                if any(row.get("pace") for lanes in ciPlan.MATRICES[matrix].values() for row in lanes):
+                    self.assertIn("restore: false", shards["text"])
+                else:
+                    self.assertNotIn("uses: ./.github/actions/pace", shards["text"])
                 # A grouped configuration's verdict is no required check: a skipped one reports "skipped".
                 self.assertEqual(verdict["name"] in ciPlan.REQUIRED_CHECKS, not wiring.group)
                 self.assertLessEqual({wiring.build, wiring.shards}, set(verdict["needs"]))
@@ -1374,11 +1379,14 @@ class WorkflowsTest(unittest.TestCase):
         # hosted runner when the plan failed, since a skipped required check counts as passed.
         self.assertEqual(jobs["clang-format"]["if"], "${{ !cancelled() && needs.plan.result != 'skipped' }}")
         self.assertEqual(jobs["doc-checks"]["if"], "needs.plan.outputs.docs_only == 'true'")
+        # The documentation site checks the documents, the website's pages above all: it runs on a docs-only change
+        # too, as clang-format does, a required check never skipped for a failed plan.
+        self.assertEqual(jobs["docs"]["if"], "${{ !cancelled() && needs.plan.result != 'skipped' }}")
         self.assertIn("python3 -I scripts/ci-plan.py --run-doc-checks", jobs["doc-checks"]["text"])
         # Every other job of the plan is skipped in the quick lane without a group, which a docs-only run is.
         for job, fields in jobs.items():
             if job in (*building, "linux-clang-tidy", "extension-guests", "benchmark-guests", "doc-checks", "plan",
-                       "clang-format"):
+                       "clang-format", "docs"):
                 continue
             if "plan" in fields["needs"] and job not in ("badges", "nightly-report"):
                 with self.subTest(job=job):

@@ -19,6 +19,9 @@ permissions:
   contents: read
 
 env:
+  # A configure that would download libunicode's Unicode data from www.unicode.org fails instead
+  # (cmake/IsolineUnicodeData.cmake): each job fetches it first, pinned and cached (.github/actions/unicode-data).
+  ISOLINE_REQUIRE_UNICODE_DATA: "1"
   CTEST_OUTPUT_ON_FAILURE: 1
   LLVM_VERSION: "22"
 
@@ -29,6 +32,7 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/unicode-data
       - name: Install LLVM ${{ env.LLVM_VERSION }} and Ninja
         uses: ./.github/actions/install-llvm
         # Three bounded attempts of a normally 30- to 53-second install (the action's).
@@ -78,7 +82,7 @@ jobs:
           -DISOLINE_FETCH_DEPS=ON
           -DISOLINE_DIFFERENTIAL_SAMPLE=${{ inputs.sample }}
       - name: Build
-        run: cmake --build --preset clang-release --target isoline_differential_test isoline-differential-replay isoline_fuzz_test
+        run: cmake --build --preset clang-release --target isoline_differential_test isoline-differential-replay isoline_fuzz_test isoline_spec_runner
       - name: Replay the corpus on every engine
         run: ctest --test-dir out/clang-release -L differential -j"$(nproc)" --output-on-failure
       # The generator's import-free modules against Wasmtime (tests/fuzz/OracleReplay_test.cpp): the oracle
@@ -86,3 +90,13 @@ jobs:
       - name: Generated modules against the oracle
         if: inputs.sample == 1
         run: ctest --test-dir out/clang-release -L oracle-nightly --output-on-failure
+      # The interpreter's debug code compared with the reference interpreter at every instruction of the spec suite,
+      # and stepped through under a debugger (tests/spec/CMakeLists.txt, spec.debug-nightly-*). Nightly only, one
+      # dispatch a night in turn: the full lane reads every stop of a script's first million.
+      - name: Debug code at every instruction
+        if: ${{ !cancelled() && inputs.sample == 1 }}
+        run: |
+          set -euo pipefail
+          dispatches=(switch threaded tailcall)
+          dispatch=${dispatches[$(( $(date -u +%s) / 86400 % 3 ))]}
+          ctest --test-dir out/clang-release -L '^debug-nightly$' -R "^spec[.]debug-nightly-(compare|step)[.]$dispatch[.]" -j"$(nproc)" --no-tests=error --output-on-failure

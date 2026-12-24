@@ -21,32 +21,41 @@ namespace isoline::runtime
 /// enumerator here and a row there.
 enum class TrapCode : uint8_t
 {
-    Unreachable,
-    IntegerDivideByZero,
-    IntegerOverflow,
-    InvalidConversionToInteger,
-    OutOfBoundsMemoryAccess,
-    OutOfBoundsTableAccess,
-    UndefinedElement,
-    UninitializedElement,
-    IndirectCallTypeMismatch,
-    NullFunctionReference,
-    NullReference,
-    CallStackExhausted,
-    HostTrap,
-    NullExceptionReference,
-    ExceptionLimitExceeded,
-    Interrupted,
-    StepLimitExceeded,
-    StackBoundsUnavailable,
-    UnalignedAtomic,
-    ExpectedSharedMemory,
-    WaiterLimitExceeded,
-    WaitNotAllowed,
+    Unreachable,                ///< An unreachable instruction ran.
+    IntegerDivideByZero,        ///< An integer division or remainder by zero.
+    IntegerOverflow,            ///< A signed division whose quotient does not fit (INT_MIN / -1).
+    InvalidConversionToInteger, ///< A trapping float-to-int conversion of NaN or of a value out of range.
+    OutOfBoundsMemoryAccess,    ///< A memory access outside the memory.
+    OutOfBoundsTableAccess,     ///< A table access outside the table.
+    UndefinedElement,           ///< A call_indirect through an index past the table's end.
+    UninitializedElement,       ///< A call_indirect through a null element.
+    IndirectCallTypeMismatch,   ///< A call_indirect to a function of another type.
+    NullFunctionReference,      ///< A call_ref or ref.as_non_null of a null reference.
+    NullReference,              ///< A null reference where the instruction needs one that is not.
+    CallStackExhausted, ///< Past maxCallDepth, maxStackValues or maxNestedInvocations, or the native stack's
+                        ///< limit.
+    HostTrap, ///< Reserved for the embedder: a host function's own trap, its subject handed back unchanged.
+    NullExceptionReference,  ///< A throw_ref of a null exception reference.
+    ExceptionLimitExceeded,  ///< A throw past the store's exception limits (StoreLimits).
+    Interrupted,             ///< The store's interrupt was raised (Interrupter).
+    StepLimitExceeded,       ///< The outermost invocation spent StoreLimits::maxSteps.
+    StackBoundsUnavailable,  ///< A compiled entry refused: the system did not report the thread's stack
+                             ///< bounds.
+    UnalignedAtomic,         ///< An atomic access at an address not a multiple of its width.
+    ExpectedSharedMemory,    ///< memory.atomic.wait32 or wait64 on a memory that is not shared.
+    WaiterLimitExceeded,     ///< A wait past SharedMemoryOptions::maxWaiters agents waiting at once.
+    WaitNotAllowed,          ///< A wait in a store whose WaitPolicy is Trap, which never parks its thread.
+    CastFailure,             ///< A ref.cast to a type the reference is not of.
+    ArrayOutOfBounds,        ///< An array access, fill, copy or init past the array's length.
+    NullStructReference,     ///< A struct.get or struct.set of a null reference.
+    NullArrayReference,      ///< An array instruction on a null reference.
+    NullI31Reference,        ///< i31.get_s or i31.get_u of a null reference.
+    AllocationLimitExceeded, ///< A GC allocation past maxGcHeapBytes, or host handles past maxHostRoots.
+    HeapCorrupted,           ///< A heap check found an object header no layout names; no guest can cause it.
 };
 
 /// The last TrapCode enumerator, for checking TrapTable's size.
-inline constexpr auto LastTrapCode = TrapCode::WaitNotAllowed;
+inline constexpr auto LastTrapCode = TrapCode::HeapCorrupted;
 
 /// What the reference interpreter appends to a trap's message.
 enum class TrapDetail : uint8_t
@@ -105,6 +114,22 @@ inline constexpr auto TrapTable = std::to_array<TrapRow>({
     // A wait in a store whose WaitPolicy is Trap, which must never park its thread: Isoline's, the spec has
     // none.
     { .code = TrapCode::WaitNotAllowed, .specMessage = "wait not allowed" },
+    // ref.cast of an operand not of the target type.
+    { .code = TrapCode::CastFailure, .specMessage = "cast failure" },
+    // An array access, fill, copy or init past an array's length.
+    { .code = TrapCode::ArrayOutOfBounds, .specMessage = "out of bounds array access" },
+    // struct.get and struct.set of a null.
+    { .code = TrapCode::NullStructReference, .specMessage = "null structure reference" },
+    // array.get, array.set, array.len and the bulk array instructions of a null.
+    { .code = TrapCode::NullArrayReference, .specMessage = "null array reference" },
+    // i31.get_s and i31.get_u of a null.
+    { .code = TrapCode::NullI31Reference, .specMessage = "null i31 reference" },
+    // An allocation past StoreLimits::maxGcHeapBytes that no collection made room for (D4): Isoline's, the
+    // spec has none.
+    { .code = TrapCode::AllocationLimitExceeded, .specMessage = "allocation limit exceeded" },
+    // A heap check found an object header no layout names: Isoline's, the spec has none, and no guest can
+    // cause it.
+    { .code = TrapCode::HeapCorrupted, .specMessage = "heap corrupted" },
 });
 
 static_assert(meta::firstMisplacedRow<LastTrapCode>(TrapTable, &TrapRow::code) == meta::NoMisplacedRow,

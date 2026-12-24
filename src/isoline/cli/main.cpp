@@ -4,6 +4,7 @@
 #include <core/fs/FsError.hpp>
 #include <core/fs/NativeFileSystem.hpp>
 #include <core/log/LogSink.hpp>
+#include <core/net/TerminationRequests.hpp>
 #include <core/platform/Clock.hpp>
 #include <core/platform/NativeFileSystem.hpp>
 
@@ -69,6 +70,7 @@ namespace
     int runToolIn(int argc, char const* argv[])
     {
         useBinaryStandardStreams();
+        ignoreBrokenPipeSignal();
         auto const environment = core::LiveEnvironment {};
         // Declared first, so destroyed last: the descriptor file system's closes are queued on its blocking
         // executor, which is drained before its loop goes.
@@ -98,7 +100,11 @@ namespace
                                       .faultHandlers = faultHandlers,
                                       .alternateStack = platform::makeSystemAlternateStack(),
                                       .directories = userDirectories(environment),
-                                      .workingDirectory = workingDirectoryOf() };
+                                      .workingDirectory = workingDirectoryOf(),
+                                      .loop = &runtime.loop(),
+                                      .processEnvironment = &environment,
+                                      .platformFileSystem = &fileSystem,
+                                      .terminationRequests = &core::net::makeTerminationRequests };
         auto files = SystemFileAccess { fileSystem, **descriptors, streams, defaultNewFileMode() };
         auto app = IsolineApp {
             environment, files, IsolineApp::Streams { .output = std::cout, .diagnostics = std::cerr },

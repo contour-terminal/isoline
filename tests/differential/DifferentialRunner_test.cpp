@@ -73,6 +73,7 @@
 #include <isoline/runtime/MemoryLayout.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/StoredValues.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 #include <isoline/runtime/testing/DispatchRows.hpp>
@@ -151,14 +152,16 @@ class PerturbingExecutor final: public runtime::ICodeExecutor
 }
 
 /// The module every perturbation is planted in: it calls a host import, holds a memory, a table, a mutable
-/// global, a tag and a passive data and element segment, and has one export that returns, one that throws
-/// and one that drops both segments.
+/// global, a global holding a struct, a tag and a passive data and element segment, and has one export that
+/// returns, one that throws and one that drops both segments.
 constexpr auto PerturbedModule = std::string_view { R"(
 (module
   (import "env" "host" (func $host (param i32) (result i32)))
   (memory 1)
   (table 2 funcref)
   (global (mut i32) (i32.const 7))
+  (type $box (struct (field (mut i32))))
+  (global $object (mut anyref) (struct.new $box (i32.const 7)))
   (tag $tag (param i32))
   (data $passive "isoline")
   (elem $elements func $drop)
@@ -203,6 +206,23 @@ struct PerturbationRow
                   if (outcome && !results.empty())
                       std::get<runtime::I32>(results.front()).bits ^= 1U;
               } },
+        { .field = "gcLiveBytes",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr function,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& /*outcome*/) {
+                  // A struct of the box's type no one refers to: garbage the guest never allocated.
+                  if (store.function(function).isHost())
+                      return;
+                  auto const object =
+                      std::get<runtime::Ref>(store.global(instanceOf(store, function).globals[1]).value());
+                  auto const type = store.objectTypeAt(object.address);
+                  REQUIRE(type.has_value());
+                  auto fields = std::array<runtime::Value, 1> { runtime::I32 { 1 } };
+                  REQUIRE(store.allocateStruct(*type, fields).has_value());
+              } },
         { .field = "steps",
           .perturbation =
               [](runtime::Store& store,
@@ -222,6 +242,49 @@ struct PerturbationRow
                  std::expected<void, runtime::Abrupt>& /*outcome*/) {
                   // Unwind charges no step: only the observer sees it.
                   [[maybe_unused]] auto const polled = store.poll(runtime::PollSite::Unwind);
+              } },
+        { .field = "collectionPolls",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr /*function*/,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& /*outcome*/) {
+                  // A collection's poll charges no step (D7): only the observer sees it.
+                  [[maybe_unused]] auto const polled = store.poll(runtime::PollSite::Collection);
+              } },
+        { .field = "references",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr function,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& /*outcome*/) {
+                  // The box's field written behind the guest's back: the same object, another graph.
+                  if (store.function(function).isHost())
+                      return;
+                  auto const object =
+                      std::get<runtime::Ref>(store.global(instanceOf(store, function).globals[1]).value());
+                  auto const type = store.objectTypeAt(object.address);
+                  REQUIRE(type.has_value());
+                  auto* const field =
+                      store.objectAt(object.address) + store.objectLayouts().layoutOf(*type).fieldOffsets[0];
+                  runtime::writeStored(field, garbagecollection::StorageKind::I32, runtime::I32 { 0xBAD });
+              } },
+        { .field = "collections",
+          .perturbation =
+              [](runtime::Store& store,
+                 runtime::ICodeExecutor& /*inner*/,
+                 runtime::FuncAddr /*function*/,
+                 std::span<runtime::Value> /*results*/,
+                 std::expected<void, runtime::Abrupt>& outcome) {
+                  // A collection of its own, which the arena never asked for: after a return, whose i32
+                  // results hold no reference, as a thrown exception is no root until invokeChecked()
+                  // escapes it.
+                  if (!outcome)
+                      return;
+                  [[maybe_unused]] auto const collected =
+                      store.collect(garbagecollection::CollectionCause::HostRequest);
               } },
         { .field = "memoryHashes",
           .perturbation =
@@ -623,6 +686,18 @@ struct SpecExclusion
 
 /// Every spec module a lane leaves out. Lane 1 (Deterministic) is exact on every module: no row names it.
 constexpr auto SpecExclusions = std::to_array<SpecExclusion>({
+    { .module = "wasm3/core/float_exprs/float_exprs.385.wasm",
+      .lane = Lane::Production,
+      .reason = "the f32 loop-invariant divisor test's init stores its floats at any address, so the bytes "
+                "of two make a NaN the loop then divides, and check loads its words at any address: a "
+                "quotient NaN's payload, which lane 2 leaves as the CPU made it, is read across a word "
+                "boundary as a number" },
+    { .module = "wasm3/core/float_exprs/float_exprs.399.wasm",
+      .lane = Lane::Production,
+      .reason = "the f64 loop-invariant divisor test's init stores its floats at any address, so the bytes "
+                "of two make a NaN the loop then divides, and check loads its words at any address: a "
+                "quotient NaN's payload, which lane 2 leaves as the CPU made it, is read across a word "
+                "boundary as a number" },
     { .module = "wasm3/core/float_exprs/float_exprs.856.wasm",
       .lane = Lane::Production,
       .reason =
@@ -1306,10 +1381,13 @@ TEST_CASE("Differential.comparesEveryObservable")
 {
     auto const module = compiled(PerturbedModule);
     auto const rows = perturbations();
-    // One perturbation per field, and a field per perturbation.
-    REQUIRE(rows.size() == ObservationFields.size());
+    // One perturbation per field, and a field per perturbation; but for "states", which only a traced
+    // participant has (Differential.findsAStateThatDiffers).
+    REQUIRE(rows.size() + 1 == ObservationFields.size());
     for (auto const& field: ObservationFields)
     {
+        if (field.name == "states")
+            continue;
         auto const row = std::ranges::find(rows, field.name, &PerturbationRow::field);
         REQUIRE(row != rows.end());
         INFO("field " << field.name);
@@ -1323,6 +1401,112 @@ TEST_CASE("Differential.comparesEveryObservable")
         CHECK(outcome.error().field == field.name);
         CHECK(outcome.error().expected != outcome.error().actual);
     }
+}
+
+TEST_CASE("Differential.findsAStateThatDiffers")
+{
+    // The reference, and the reference whose observer is told a depth too large at one instruction: every
+    // outcome is equal, and only the states tell them apart.
+    class WrongDepth final: public runtime::ICodeExecutor, public reference::IInstructionObserver
+    {
+      public:
+        explicit WrongDepth(reference::IInstructionObserver& observer): _observer { observer } {}
+
+        void before(runtime::IDebuggedInvocation& invocation, uint32_t depth) override
+        {
+            constexpr auto Wrong = 5;
+            _observer.before(invocation, depth + (_stop++ == Wrong ? 1 : 0));
+        }
+
+        void ended(runtime::IDebuggedInvocation const& invocation) noexcept override
+        {
+            _observer.ended(invocation);
+        }
+
+        [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override { return _inner.engine(); }
+
+        [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(
+            runtime::Store& store,
+            runtime::FuncAddr function,
+            std::span<runtime::Value const> const& args,
+            std::span<runtime::Value> const& results) override
+        {
+            return _inner.invoke(store, function, args, results);
+        }
+
+      private:
+        reference::IInstructionObserver& _observer;
+        int _stop = 0;
+        reference::ReferenceInterpreter _inner { static_cast<reference::IInstructionObserver&>(*this) };
+    };
+    auto participants = std::vector { debugCodeParticipants(Lane::Deterministic).front() };
+    participants.push_back(participants.front());
+    participants.back().name = "wrong-depth";
+    participants.back().makeTracedExecutor = [](runtime::StoreLimits const& /*limits*/,
+                                                reference::IInstructionObserver& observer) {
+        return std::make_unique<WrongDepth>(observer);
+    };
+    auto const runner =
+        DifferentialRunner { std::move(participants), Lane::Deterministic, FuzzLimits, InterruptionPlan {} };
+    auto const outcome = runner.run(compiled(PerturbedModule), seedBytes(1));
+    REQUIRE_FALSE(outcome.has_value());
+    CHECK(outcome.error().field == "states");
+    CHECK(outcome.error().expected.contains("; stop 5: depth 1\n"));
+    CHECK(outcome.error().actual.contains("; stop 5: depth 2\n"));
+}
+
+TEST_CASE("Differential.debugCodeAgreesInOutcomesAndStates")
+{
+    // Every engine's outcomes, and debug code's states beside them.
+    for (auto const lane: { Lane::Deterministic, Lane::Production })
+    {
+        auto participants = debugCodeParticipants(lane);
+        CHECK(participants.size() == interpreter::availableDispatches().size() + 1);
+        participants.insert(participants.begin(), referenceParticipant());
+        auto const runner = DifferentialRunner { participants, lane, FuzzLimits, InterruptionPlan {} };
+        auto const module = compiled(PerturbedModule);
+        requireNoFinding(runner.run(module, seedBytes(1)), "the perturbed module");
+        auto const observed = runner.observe(module, seedBytes(1));
+        REQUIRE(observed.has_value());
+        for (auto const& observation: *observed)
+        {
+            REQUIRE(observation.observation.has_value());
+            auto const& states = observation.observation->calls.back().states;
+            CHECK(states.has_value() == (observation.participant != "reference"));
+            CHECK((!states || states->count > 5));
+        }
+    }
+}
+
+TEST_CASE("Differential.debugCodeAgreesOnAtomics")
+{
+    // Debug code takes no Atomic poll: beside the plain reference, which takes them when it is observed, the
+    // module is not observed at all. run() compares no module with atomics, so it is loaded here.
+    auto const bytes = compiled(R"((module (memory 1)
+        (func (export "add") (param i32) (result i32)
+            (i32.atomic.rmw.add (i32.const 8) (local.get 0)))))");
+    auto const module = isoline::validate::ValidatedModule::load(bytes,
+                                                                 isoline::FeatureSet::all(),
+                                                                 isoline::binary::DecodeLimits {},
+                                                                 isoline::validate::BodyOrder::InSectionOrder,
+                                                                 isoline::FeatureSet::none());
+    REQUIRE(module.has_value());
+    auto const seed = seedBytes(1);
+    auto const runnerOf = [](std::vector<Participant> participants) {
+        return DifferentialRunner {
+            std::move(participants), Lane::Deterministic, FuzzLimits, InterruptionPlan {}
+        };
+    };
+    // Alone, the reference is observed too.
+    CHECK(runnerOf({ referenceParticipant() }).observe(*module, seed).size() == 2);
+
+    auto participants = debugCodeParticipants(Lane::Deterministic);
+    participants.insert(participants.begin(), referenceParticipant());
+    auto const count = participants.size();
+    auto const runner = runnerOf(std::move(participants));
+    auto const observed = runner.observe(*module, seed);
+    CHECK(observed.size() == count);
+    requireNoFinding(runner.compare(bytes, seed, observed), "a module with an atomic");
 }
 
 TEST_CASE("Differential.agreesWithItself")
@@ -1788,7 +1972,7 @@ TEST_CASE("Differential.reachesTheEdges")
     CHECK(reach.hostFailures > 0);
     CHECK(reach.bulkGranules > 0);
     CHECK(reach.unwinds > 0);
-    CHECK(reach.sweeps > 0);
+    CHECK(reach.collections > 0);
     // The host re-enters the guest, as deep as the store's nested invocations go, and writes the caller's
     // memory between the guest's own accesses.
     CHECK(reach.reentries > 0);
@@ -2349,9 +2533,10 @@ TEST_CASE("Differential.exceptionCorpusAgrees")
 {
     // The exception corpus on the reference and the compiled engine in each lane, each run with a seed of
     // its own and the fuzzers' observer fraction (one run in eight observed): every run compares the steps,
-    // which a sweep's polls charge, and the observed ones every poll site's count, Sweep and Unwind among
-    // them, so a stack map whose items differ from the reference's root set by one changes what is compared.
-    // The observed runs must have swept and unwound, or the comparison proved nothing.
+    // which a collection's polls charge, the collections and the observed runs' every poll site's count,
+    // Collection and Unwind among them, so a stack map whose items differ from the reference's root set by
+    // one changes what is compared. The observed runs must have collected and unwound, or the comparison
+    // proved nothing.
     if (!compilesExceptions())
         SKIP("this host's compiled engine does not lower exception handling yet");
     constexpr auto Seeds = uint64_t { 8 };
@@ -2394,7 +2579,7 @@ TEST_CASE("Differential.exceptionCorpusAgrees")
     INFO(describe(reach));
     CHECK(compared >= 10);
     CHECK(observedRuns > 0);
-    CHECK(reach.sweeps > 0);
+    CHECK(reach.collections > 0);
     CHECK(reach.unwinds > 0);
     CHECK(reach.thrown > 0);
 }
@@ -3045,13 +3230,16 @@ TEST_CASE("Comparison.vectorNanLanesOnlyAreNanPayload")
              { std::pair { observedResult(row.expected), observedResult(row.actual) },
                std::pair { observedGlobal(row.expected), observedGlobal(row.actual) } })
         {
-            auto const lane2 = compare(expectedObservation, actualObservation, NanRule::NanValuesTolerated);
+            auto const lane2 =
+                compare(expectedObservation, actualObservation, NanRule::NanValuesTolerated, RootRule::Exact);
             CHECK((lane2.has_value() ? *lane2 : Verdict::Finding) == row.lane2);
-            CHECK_FALSE(compare(expectedObservation, actualObservation, NanRule::Exact).has_value());
+            CHECK_FALSE(
+                compare(expectedObservation, actualObservation, NanRule::Exact, RootRule::Exact).has_value());
         }
         CHECK(agreeUpToNanValues(row.expected, row.actual) == (row.lane2 == Verdict::NanPayload));
     }
-    CHECK(compare(observedResult(nans), observedResult(nans), NanRule::Exact) == Verdict::Agree);
+    CHECK(compare(observedResult(nans), observedResult(nans), NanRule::Exact, RootRule::Exact)
+          == Verdict::Agree);
 }
 
 TEST_CASE("Differential.typedAndGenericImportsAgree")
@@ -3078,4 +3266,362 @@ TEST_CASE("Differential.typedAndGenericImportsAgree")
         requireAgreement(first, seedBytes(seed), InterruptionPlan {}, "the first module");
         requireAgreement(second, seedBytes(seed), InterruptionPlan {}, "the second module");
     }
+}
+
+namespace
+{
+
+/// A call of export "f" that ended as @p outcome after @p steps.
+[[nodiscard]] Observation callOf(CallOutcome outcome, uint64_t steps)
+{
+    auto call = Observation {};
+    call.exportName = "f";
+    call.outcome = std::move(outcome);
+    call.steps = steps;
+    return call;
+}
+
+/// A call that returned @p value after @p steps.
+[[nodiscard]] Observation returned(uint32_t value, uint64_t steps)
+{
+    return callOf(std::vector<runtime::Value> { runtime::I32 { value } }, steps);
+}
+
+/// A call that ran out of GC heap after @p steps.
+[[nodiscard]] Observation outOfHeap(uint64_t steps)
+{
+    return callOf(runtime::Abrupt { runtime::Trap { runtime::TrapCode::AllocationLimitExceeded } }, steps);
+}
+
+/// A module observation of @p calls.
+[[nodiscard]] ModuleObservation observed(std::vector<Observation> calls)
+{
+    return ModuleObservation { .instantiation = {}, .instantiated = {}, .calls = std::move(calls) };
+}
+
+/// @p expected and @p actual compared as @p lane compares a module whose floats are canonical.
+[[nodiscard]] std::expected<Verdict, FieldDifference> laneCompare(ModuleObservation const& expected,
+                                                                  ModuleObservation const& actual,
+                                                                  Lane lane)
+{
+    return differential::compare(expected, actual, ruleOf(lane, ModuleNans::Canonical), rootRuleOf(lane));
+}
+
+/// Two exports, called in order: "fill" allocates a few hundred small arrays and returns their count, then
+/// "dead" makes an array of 700 KiB, reads its length, and makes another as large while the first is dead
+/// (P20 D6). Under a heap of 2 MiB, whose active half holds 1 MiB, the second fits only where the first is
+/// not a root: compiled code in Production roots live references alone, the interpreters and Deterministic
+/// code the whole abstract stack.
+constexpr auto DeadArrayModule = std::string_view { R"((module
+  (type $small (array (mut i32)))
+  (type $big (array (mut i64)))
+  (func (export "fill") (result i32)
+    (local $i i32) (local $kept (ref null $small))
+    (loop $next
+      (local.set $kept (array.new $small (local.get $i) (i32.const 6)))
+      (br_if $next (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 300))))
+    (i32.add (local.get $i) (array.get $small (local.get $kept) (i32.const 5))))
+  (func (export "dead") (result i32)
+    (local $first (ref null $big))
+    (local.set $first (array.new_default $big (i32.const 89600)))
+    (drop (array.len (local.get $first)))
+    (array.len (array.new_default $big (i32.const 89600))))
+  (func (export "after") (result i32)
+    (array.len (array.new_default $small (i32.const 4)))))
+)" };
+
+/// The store limits DeadArrayModule runs under: the fuzzer's, with a GC heap of 2 MiB.
+[[nodiscard]] runtime::StoreLimits deadArrayLimits()
+{
+    auto limits = FuzzLimits;
+    limits.maxGcHeapBytes = uint64_t { 2 } << 20;
+    return limits;
+}
+
+} // namespace
+
+TEST_CASE("Differential.productionMayOnlySucceedMore")
+{
+    // Lane 2 (D6): production code roots a subset of what the reference roots, so at the first call that
+    // differs the reference must be the one out of heap. Lane 1 compares that call like any other.
+    auto const limited = observed({ returned(1, 10), outOfHeap(7) });
+    auto const succeeded = observed({ returned(1, 10), returned(2, 12) });
+    CHECK(laneCompare(limited, succeeded, Lane::Production) == Verdict::FewerRootsSucceeded);
+    auto const exact = laneCompare(limited, succeeded, Lane::Deterministic);
+    REQUIRE_FALSE(exact.has_value());
+    CHECK(exact.error().field == "outcome");
+    CHECK(exact.error().call == 2);
+
+    // The reverse direction, production out of heap where the reference was not, is a finding.
+    auto const reversed = laneCompare(succeeded, limited, Lane::Production);
+    REQUIRE_FALSE(reversed.has_value());
+    CHECK(reversed.error().field == "outcome");
+    CHECK(reversed.error().call == 2);
+    // So is a first difference at a call the reference ended any other way.
+    auto const trapped = observed(
+        { returned(1, 10), callOf(runtime::Abrupt { runtime::Trap { runtime::TrapCode::Unreachable } }, 7) });
+    CHECK_FALSE(laneCompare(trapped, succeeded, Lane::Production).has_value());
+    // The exception arena's limit is one its roots decide too (RootDecidedTraps, P20 D8).
+    auto const arenaFull = observed(
+        { returned(1, 10),
+          callOf(runtime::Abrupt { runtime::Trap { runtime::TrapCode::ExceptionLimitExceeded } }, 7) });
+    CHECK(laneCompare(arenaFull, succeeded, Lane::Production) == Verdict::FewerRootsSucceeded);
+    // Both out of heap at the same step agree.
+    CHECK(laneCompare(limited, limited, Lane::Production) == Verdict::Agree);
+}
+
+TEST_CASE("Differential.laneTwoStopsAfterFirstLimitDivergence")
+{
+    // Past the call the reference ran out of heap in, the two instances' states legitimately differ: nothing
+    // after it is compared, a later call's result, its steps and the number of calls included.
+    auto const expected = observed({ returned(1, 10), outOfHeap(7), returned(3, 5) });
+    auto const actual = observed({ returned(1, 10), returned(2, 12), returned(4, 9), returned(5, 1) });
+    CHECK(laneCompare(expected, actual, Lane::Production) == Verdict::FewerRootsSucceeded);
+    // A difference before it is a finding all the same.
+    auto const earlier = observed({ returned(9, 10), returned(2, 12), returned(4, 9) });
+    auto const found = laneCompare(expected, earlier, Lane::Production);
+    REQUIRE_FALSE(found.has_value());
+    CHECK(found.error().field == "outcome");
+    CHECK(found.error().call == 1);
+}
+
+TEST_CASE("Differential.laneTwoStepCountsAgree")
+{
+    // The root policy changes no step count (D5 charges GC work at allocation): a call before the limit's
+    // that took other steps is a finding in lane 2 too.
+    auto const expected = observed({ returned(1, 10), outOfHeap(7) });
+    auto const stepped = observed({ returned(1, 11), returned(2, 12) });
+    auto const found = laneCompare(expected, stepped, Lane::Production);
+    REQUIRE_FALSE(found.has_value());
+    CHECK(found.error().field == "steps");
+    CHECK(found.error().call == 1);
+    // When the collections run is what the roots decide (the trigger reads the live bytes after the last
+    // one): lane 2 takes another count of collections, or of their polls, as agreeing; lane 1 does not.
+    auto collected = observed({ returned(1, 10), returned(2, 12) });
+    collected.calls.front().collections = 3;
+    collected.calls.front().polls[std::to_underlying(runtime::PollSite::Collection)] = 2;
+    auto const uncollected = observed({ returned(1, 10), returned(2, 12) });
+    CHECK(laneCompare(collected, uncollected, Lane::Production) == Verdict::Agree);
+    CHECK_FALSE(laneCompare(collected, uncollected, Lane::Deterministic).has_value());
+
+    // And on real code: "fill"'s steps, and everything else of it, are the reference's in both lanes; "dead"
+    // runs out of heap on the reference and in Deterministic code, which root its dead array, and succeeds in
+    // Production code, which does not, after which "after" is not compared.
+    if (!hasCompiledEngine())
+        SKIP("this host has no compiled engine");
+    auto const module = compiled(DeadArrayModule);
+    auto const limits = deadArrayLimits();
+    for (auto const lane: EveryLane)
+    {
+        INFO("lane " << nameOf(lane));
+        auto const runner = DifferentialRunner {
+            participantsOf(Engines::Compiled, lane), lane, limits, InterruptionPlan {}, EveryRunObserved
+        };
+        auto const outcome = runner.run(module, seedBytes(1));
+        requireNoFinding(outcome, "the dead array module");
+        CHECK(verdictOf(outcome)
+              == (lane == Lane::Production ? Verdict::FewerRootsSucceeded : Verdict::Agree));
+    }
+    // With heap enough for both arrays, every call agrees in lane 2, steps included, though the reference's
+    // collections, which keep the dead array, may come at other calls than Production code's.
+    auto const roomy = DifferentialRunner { participantsOf(Engines::Compiled, Lane::Production),
+                                            Lane::Production,
+                                            FuzzLimits,
+                                            InterruptionPlan {},
+                                            EveryRunObserved };
+    auto const roomyOutcome = roomy.run(module, seedBytes(1));
+    requireNoFinding(roomyOutcome, "the dead array module with room");
+    CHECK(verdictOf(roomyOutcome) == Verdict::Agree);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// GC (P20 Task 14)
+
+namespace
+{
+
+/// A list that grows until the heap holds no more of it, and one whose nodes are garbage at once.
+constexpr auto AllocationLimitModule = std::string_view { R"(
+(module
+  (type $node (struct (field i32) (field (ref null $node))))
+  (func (export "fill") (param i32) (result i32)
+    (local $list (ref null $node)) (local $n i32)
+    (loop $grow
+      (local.set $list (struct.new $node (local.get $n) (local.get $list)))
+      (local.set $n (i32.add (local.get $n) (i32.const 1)))
+      (br $grow))
+    (local.get $n))
+  (func (export "churn") (param i32) (result i32)
+    (local $n i32)
+    (loop $grow
+      (drop (struct.new $node (local.get $n) (ref.null $node)))
+      (local.set $n (i32.add (local.get $n) (i32.const 1)))
+      (br_if $grow (i32.lt_u (local.get $n) (i32.const 5000))))
+    (local.get $n)))
+)" };
+
+/// The same graph, a pair of two references to one leaf, built directly, after garbage and leaf first, and a
+/// graph that differs from it only in that its two references name two equal leaves.
+constexpr auto GraphModule = std::string_view { R"(
+(module
+  (type $pair (struct (field i32) (field (ref null $pair)) (field (ref null $pair))))
+  (type $bytes (array (mut i8)))
+  (func $leaf (result (ref $pair)) (struct.new $pair (i32.const 2) (ref.null $pair) (ref.null $pair)))
+  (func (export "direct") (param i32) (result anyref)
+    (local $leaf (ref null $pair))
+    (local.set $leaf (call $leaf))
+    (struct.new $pair (i32.const 1) (local.get $leaf) (local.get $leaf)))
+  (func (export "afterGarbage") (param i32) (result anyref)
+    (local $leaf (ref null $pair))
+    (drop (array.new_default $bytes (i32.const 1000)))
+    (local.set $leaf (call $leaf))
+    (drop (array.new_default $bytes (i32.const 333)))
+    (struct.new $pair (i32.const 1) (local.get $leaf) (local.get $leaf)))
+  (func (export "twoLeaves") (param i32) (result anyref)
+    (struct.new $pair (i32.const 1) (call $leaf) (call $leaf)))))" };
+
+/// A list of `n` nodes, and an array of `n` i32 elements, each returned.
+constexpr auto LongListModule = std::string_view { R"(
+(module
+  (type $node (struct (field i32) (field (ref null $node))))
+  (type $numbers (array (mut i32)))
+  (func (export "list") (param $n i32) (result anyref)
+    (local $list (ref null $node))
+    (block $done
+      (loop $grow
+        (br_if $done (i32.eqz (local.get $n)))
+        (local.set $list (struct.new $node (local.get $n) (local.get $list)))
+        (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+        (br $grow)))
+    (local.get $list))
+  (func (export "numbers") (param $n i32) (result anyref) (array.new_default $numbers (local.get $n)))))" };
+
+/// The reference's unobserved observation of @p module, every call.
+[[nodiscard]] ModuleObservation observedByReference(std::string_view module,
+                                                    runtime::StoreLimits const& limits)
+{
+    auto const runner = DifferentialRunner {
+        { referenceParticipant(), referenceParticipant() }, Lane::Deterministic, limits, InterruptionPlan {}
+    };
+    auto const bytes = compiled(module);
+    auto const observations = runner.observe(bytes, seedBytes(1));
+    REQUIRE(observations.has_value());
+    REQUIRE(observations->front().observation.has_value());
+    return *observations->front().observation;
+}
+
+} // namespace
+
+TEST_CASE("Differential.allocationLimitAtSameSite")
+{
+    // A list that keeps every node fills the heap: every participant traps AllocationLimitExceeded at the
+    // same allocation, so with the same steps, under the stress collector too (D5, D6); one that drops its
+    // nodes collects and returns. Task 17 adds the fast interpreter as a participant.
+    auto limits = FuzzLimits;
+    limits.maxGcHeapBytes = uint64_t { 64 } << 10;
+    auto const participants = std::to_array({ referenceParticipant() });
+    auto const runner = DifferentialRunner {
+        underStressCollector(participants), Lane::Deterministic, limits, InterruptionPlan {}
+    };
+    auto const module = compiled(AllocationLimitModule);
+    auto const observations = runner.observe(module, seedBytes(1));
+    REQUIRE(observations.has_value());
+    for (auto const& observation: *observations)
+    {
+        INFO(observation.participant);
+        REQUIRE(observation.observation.has_value());
+        auto const& fill = observation.observation->calls.front();
+        REQUIRE(fill.exportName == "fill");
+        REQUIRE(std::holds_alternative<runtime::Abrupt>(fill.outcome));
+        auto const* trap = std::get_if<runtime::Trap>(&std::get<runtime::Abrupt>(fill.outcome));
+        REQUIRE(trap != nullptr);
+        CHECK(trap->code == runtime::TrapCode::AllocationLimitExceeded);
+        auto const& churn = observation.observation->calls[1];
+        CHECK(std::holds_alternative<std::vector<runtime::Value>>(churn.outcome));
+        CHECK(churn.collections > 0);
+    }
+    auto const verdict = runner.compare(module, seedBytes(1), *observations);
+    if (!verdict)
+        FAIL(verdict.error().field << ": " << verdict.error().expected << " / " << verdict.error().actual);
+    CHECK(*verdict == Verdict::Agree);
+}
+
+TEST_CASE("Differential.observedReferenceIgnoresAddresses")
+{
+    // The same graph built in two orders, at other offsets: equal observations; a graph that differs only in
+    // its sharing: another.
+    auto const observation = observedByReference(GraphModule, FuzzLimits);
+    REQUIRE(observation.calls.size() >= 3);
+    auto const& direct = observation.calls[0];
+    auto const& afterGarbage = observation.calls[1];
+    auto const& twoLeaves = observation.calls[2];
+    REQUIRE(direct.references.size() == 1);
+    REQUIRE(afterGarbage.references.size() == 1);
+    REQUIRE(twoLeaves.references.size() == 1);
+    CHECK(direct.outcome == afterGarbage.outcome);
+    CHECK(direct.references == afterGarbage.references);
+    CHECK(direct.references.front().walk == ReferenceWalk::Complete);
+    CHECK(direct.references.front().type == twoLeaves.references.front().type);
+    CHECK(direct.references.front().graph != twoLeaves.references.front().graph);
+    // And the heap holds more after the garbage: the objects lie elsewhere.
+    CHECK(afterGarbage.gcLiveBytes > direct.gcLiveBytes);
+}
+
+TEST_CASE("Differential.observedReferenceDigestIsBounded")
+{
+    // A list of 10^6 nodes: the walk stops at MaxObservedObjects and says so; an array of 10^5 i32 elements
+    // stops at MaxObservedFieldBytes; a list of ten is walked whole.
+    auto limits = FuzzLimits;
+    limits.maxSteps = 100'000'000;
+    limits.maxGcHeapBytes = uint64_t { 256 } << 20;
+    auto const module = compiled(LongListModule);
+    auto const validated = loadForComparison(module);
+    REQUIRE(validated.has_value());
+    // Each export is called with the argument it needs, which a runner's seed would not give it.
+    auto allocator = runtime::HeapMemoryAllocator {};
+    auto store = runtime::Store { limits, runtime::StoreServices { .allocator = allocator } };
+    auto executor = reference::ReferenceInterpreter {};
+    auto const instance = runtime::instantiate(store, executor, *validated, {});
+    REQUIRE(instance.has_value());
+    auto const call = [&](std::string_view name, uint32_t argument) {
+        auto const& exports = store.moduleInstance(*instance).exports;
+        auto const found =
+            std::ranges::find_if(exports, [&](auto const& entry) { return entry.first == name; });
+        REQUIRE(found != exports.end());
+        auto const args = std::array<runtime::Value, 1> { runtime::I32 { argument } };
+        auto results = std::array<runtime::Value, 1> {};
+        REQUIRE(runtime::invokeChecked(store, executor, found->second.address, args, results)
+                    .outcome.has_value());
+        return observeReference(store, std::get<runtime::Ref>(results[0]));
+    };
+    CHECK(call("list", 10).walk == ReferenceWalk::Complete);
+    CHECK(call("list", 1'000'000).walk == ReferenceWalk::Truncated);
+    CHECK(call("numbers", 100'000).walk == ReferenceWalk::Truncated);
+    CHECK(call("numbers", 100).walk == ReferenceWalk::Complete);
+}
+
+TEST_CASE("Differential.stressLaneKeepsExactPeers")
+{
+    // A participant compared bit for bit with an exact peer (a guard-page one with the compiled engine
+    // checking explicitly) runs on the stress lane beside its peer's stressed copy, which it names: the
+    // unstressed peer is not in the lane, and the runner requires the peer it names to be (the guard target's
+    // stress rows failed that precondition on every input).
+    auto peer = referenceParticipant();
+    peer.name = "peer";
+    auto checked = referenceParticipant();
+    checked.name = "checked";
+    checked.exactPeer = "peer";
+    auto const participants = std::to_array({ referenceParticipant(), peer, checked });
+    auto const lane = underStressCollector(participants);
+    for (auto const& participant: lane)
+    {
+        if (!participant.exactPeer)
+            continue;
+        INFO(participant.name);
+        CHECK(participant.exactPeer == std::string_view { "peer.stress" });
+        CHECK(std::ranges::contains(lane, *participant.exactPeer, &Participant::name));
+    }
+    CHECK(std::ranges::count_if(
+              lane, [](Participant const& participant) { return participant.exactPeer.has_value(); })
+          == 1);
 }

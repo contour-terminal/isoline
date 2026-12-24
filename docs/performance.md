@@ -94,9 +94,10 @@ is calls, the back-edge poll and ratelimit's stores. All of it is deferred to is
 
 ## The guests
 
-`benchmarks/guests/` holds 48 guests, each exporting `run(i32 iterations) -> i64 checksum` and importing
+`benchmarks/guests/` holds 58 guests, each exporting `run(i32 iterations) -> i64 checksum` and importing
 nothing: the 19 Sightglass `shootout-*` kernels, 6 micro-kernels (`loop`, `call`, `call_indirect`, `memory`,
-`float`, `simd`), 3 JavaScript guests (`js-*`), and the 20 guests of P5b's cells (below). The kernels' sources are in `benchmarks/sources/`
+`float`, `simd`), 3 JavaScript guests (`js-*`), the 20 guests of P5b's cells (below), and P20's 10 GC kernels
+(below). The kernels' sources are in `benchmarks/sources/`
 (`PROVENANCE.md` there has each one's licence chain), rebuilt freestanding against
 `benchmarks/shim/benchmark.h`: a bump allocator over a static arena, the `mem*` and `str*` functions, no
 output, and a defined checksum. The JavaScript guests are not: they are QuickJS-ng with one benchmark each,
@@ -127,9 +128,36 @@ and Wasmtime run every P5b guest. The compiled engine runs none until each P5b g
 features to `COMPILED_FEATURES`, and WAMR runs none. P5b's groups (`simd`, `exceptions`, `tailcall`,
 `references`, `wide`, `sightglass`) are measured only where `--guests` names them.
 
+P20's GC kernels (the P20 plan's D13, D14) are the blocking rows of garbage collection's bars: ten `.wat`
+kernels in `benchmarks/sources/gc/`, assembled by the pinned wasm-tools (Isoline's text format assembles them to
+the same bytes), frozen at P20 Task 18 before any tuning (`BenchmarkGuests.gcKernelSourcesFrozen`; a kernel
+changes only by a new row with a new name):
+
+| kernel | what it exercises |
+|---|---|
+| `gc-binary-trees` | allocation and collection: short-lived trees beside a long-lived one |
+| `gc-linked-list` | allocation and the field chase: 8,192-cell lists built, walked and rewritten |
+| `gc-array-sum` | the `array.get` loop over 65,536 `i64` |
+| `gc-casts` | `br_on_cast` dispatch over a depth-4 hierarchy and a sibling |
+| `gc-i31` | boxing arithmetic: `ref.cast` to `i31ref`, `i31.get_s`/`i31.get_u`, `ref.i31` |
+| `gc-array-copy` | `array.copy` of numbers and references, overlapping ones too, and `array.fill` |
+| `gc-struct-fields` | `struct.get`/`struct.set` of every storage type, packed ones signed and unsigned |
+| `gc-vtable-dispatch` | the Kotlin/Java method call: `struct.get` of the vtable, of the method, then `call_ref` |
+| `gc-packed-strings` | the Java/Dart string: `array.new_data` and `array.copy` over packed `i16` arrays |
+| `gc-large-retained-heap` | 256 MiB live through many collections: Cheney's worst case |
+
+`BenchmarkGuests.gcChecksumsMatchWasmtime` holds every kernel's `run(0)` and `run(3)` to the pinned Wasmtime's,
+on every engine that runs GC (a row of its `GcEngineNames`: the reference interpreter, the fast interpreter on
+every dispatch and the compiled engine), and every other engine to refusing it. Their group, `gc`, is measured where `--guests`
+or `--cells` names it. Its columns are `wasmtime-gc`, `wasmtime-gc-null` (information) and `wamr-gc`, and its
+gates `p20a-gc` (the fast interpreter strictly below `wamr-gc`) and `p20b-gc` (the compiled engine at most
+`wasmtime-gc`), counted on the reference machine (x86-64). The compiled runners run them since P20b added GC to
+`COMPILED_FEATURES`.
+
 CI's *The benchmark guests match their sources* job runs `benchmarks/build-guests.sh --check`. It rebuilds every
 guest with the pinned toolchain and compares each, and the lock, byte for byte. The build passes `--no-wasm-opt`,
-because clang otherwise runs any `wasm-opt` it finds on the `PATH` over its output.
+because clang otherwise runs any `wasm-opt` it finds on the `PATH` over its output. A second step of the job does the
+same for the debug guests (`scripts/build-debug-guests.py --check`), which no benchmark uses.
 
 ## The runners
 
@@ -140,6 +168,7 @@ A table in `scripts/benchmark.py` (`RUNNERS`):
 | `isoline-interpreter-tailcall`, `isoline-interpreter-switch` | `isoline-benchmark`, Clang, the interpreter under each dispatch |
 | `isoline-interpreter-switch-gcc` | `isoline-benchmark`, GCC, the Switch dispatch |
 | `isoline-reference` | `isoline-benchmark`, Clang, the reference interpreter (information) |
+| `isoline-interpreter-debug` | `isoline-benchmark --debug`, Clang, the interpreter's debug code under tail calls, a debugger attached with one breakpoint in a function that never runs (information) |
 | `isoline-compiled` | `isoline-benchmark --engine compiled`, Clang, the compiled engine in Production mode, Spectre guard on, given the running CPU's features (`HostCpuFeatureProbe`) as an embedder that runs its code where it compiles it names them |
 | `isoline-compiled-guard-parity` | `isoline-benchmark --engine compiled --bounds guard-parity`: the same engine on guard pages of the `wasmtime-parity` layout (4 GiB reserved, a 32 MiB guard), every bounds check elided, the process's fault handler turning an out-of-bounds access into its trap |
 | `isoline-compiled-guard-capped` | `--bounds guard-capped`: the `capped` layout under a 32 MiB memory cap (Contour's), 32 MiB reserved and a 32 MiB guard: the index checked, the offset left to the guard |
@@ -150,6 +179,9 @@ A table in `scripts/benchmark.py` (`RUNNERS`):
 | `wasmtime-p5b` | the `wasmtime` row with every P5b feature pinned on: `wasmtime.flags.p5b-features` of `scripts/tools.lock`, the flags' one source, after its arguments; P5b's cells' Wasmtime bar (D20) |
 | `wasmtime-guard-parity` | the same, in its default signals-based mode with its own default layout on 64-bit hosts, named (`-O memory-reservation=4294967296 -O memory-guard-size=33554432`) |
 | `wasmtime-guard-capped` | the same with the capped layout: `-O memory-reservation=33554432 -O memory-guard-size=33554432 -O memory-reservation-for-growth=0` |
+| `wamr-gc` | `isoline-benchmark-wamr`: Contour's WAMR with `WAMR_BUILD_GC 1`, its fast interpreter, a 1 GiB GC heap (WAMR's largest); the GC kernels' interpreter bar (P20 D13) |
+| `wasmtime-gc` | the `wasmtime` row with `-W gc=y -C collector=copying`: Wasmtime's default collector (`Collector::Auto` picks the copying one), named; the GC kernels' compiled bar (P20 D13) |
+| `wasmtime-gc-null` | the same with `-C collector=null`, which never reclaims (information) |
 
 `wamr-contour` is what Contour ships: the fast interpreter alone, with the thread manager on, so that it
 checks for termination as Isoline polls its interrupt; no hardware bounds checks; bulk memory, reference
@@ -262,6 +294,7 @@ over the 19 shootout guests (12 interleaved pairs per runner and guest, and 12 m
 its runners built by msvc-wine's `cl.exe`), then `benchmark.py combine`, which printed the table below. The lanes'
 raw runs are `benchmarks/results/2026-11-29/` (`provenance.txt` the head, the load and Wine's version):
 
+<!-- command: examples/website/commands/performance.sh#combine -->
 ```sh
 python3 -I scripts/benchmark.py combine benchmarks/results/2026-11-29/isoline-interpreter-tailcall.json \
     benchmarks/results/2026-11-29/isoline-interpreter-tailcall-gcc.json \
@@ -522,6 +555,7 @@ The 2026-11-28 interpreter run is generated from the committed raw runs, `benchm
 full run (`run.json`, with the host→guest call rows of `benchmark.py calls`), and the guests measured
 again (`rerun-1.json`, `rerun-2.json`). Nothing in its block was edited by hand:
 
+<!-- command: examples/website/commands/performance.sh#merge -->
 ```sh
 python3 -I scripts/benchmark.py merge benchmarks/results/2026-11-28/run.json \
     benchmarks/results/2026-11-28/rerun-1.json benchmarks/results/2026-11-28/rerun-2.json \
@@ -1109,6 +1143,7 @@ bytecode interpreter's dispatch loop and a garbage collector, running inside Iso
 only**: the `javascript` group of `GUEST_GROUPS` in `scripts/benchmark.py`, never in the bar, which stays the
 shootout's, and run only where `--guests` names them, so a default or `--pinned-n` run is unchanged:
 
+<!-- command: examples/website/commands/performance.sh#javascript -->
 ```sh
 python3 -I scripts/benchmark.py instructions --update --guests javascript \
     --runners isoline-interpreter-tailcall,isoline-interpreter-threaded,isoline-interpreter-switch,wamr-contour,wamr-classic
@@ -1133,3 +1168,158 @@ resolves every target at load time and has no such cache. `shootout-switch`, a `
 same effect in the instruction table above: `wamr-classic` at 905× `wamr-contour`.
 
 No timed run of these guests is published yet.
+
+## Garbage collection
+
+P20's bars (its plan's D13) are counted on the ten GC kernels of [The guests](#the-guests), with callgrind's
+instructions on the reference machine (x86-64):
+
+- **`p20a-gc`, merge-blocking for P20a:** `isoline-interpreter-tailcall` strictly below `wamr-gc` (the pinned WAMR's
+  fast interpreter built with `WAMR_BUILD_GC=1`, its GC heap 1 GiB) on every kernel;
+- **`p20b-gc`, merge-blocking for P20b:** `isoline-compiled` at most `wasmtime-gc` (Wasmtime 50.0.3's default
+  collector, its copying one) plus the A/A spread;
+- `wasmtime-gc-null`, Wasmtime's null collector, is published as information, as Isoline's own
+  `CollectorKind::None` would be;
+- the non-GC rows must not regress: `benchmarks/baseline-instructions.json` within P4's noise rule.
+
+<!-- command: examples/website/commands/performance.sh#p20a-gc -->
+```sh
+python3 -I scripts/benchmark.py build
+python3 -I scripts/benchmark.py instructions --cells p20a-gc
+python3 -I scripts/benchmark.py run --cells p20a-gc
+```
+
+**The P20a gate, on the reference machine** (callgrind, `benchmark.py gate --cells p20a-gc` at `7265bd0a`, each
+tree built by `benchmark.py build --builds clang`): every kernel strictly below `wamr-gc`, the gate's exit 0.
+
+| kernel | `isoline-interpreter-tailcall` / `wamr-gc` |
+|---|---|
+| `gc-array-copy` | 0.899 |
+| `gc-struct-fields` | 0.857 |
+| `gc-vtable-dispatch` | 0.776 |
+| `gc-i31` | 0.772 |
+| `gc-binary-trees` | 0.716 |
+| `gc-casts` | 0.632 |
+| `gc-linked-list` | 0.627 |
+| `gc-packed-strings` | 0.512 |
+| `gc-array-sum` | 0.487 |
+| `gc-large-retained-heap` | 0.370 |
+
+The non-GC baseline at the same head, against its master base `ff160412` (130 rows): the threaded interpreter
+4.1–8.8 % below master (x86-64's threaded jumps take one add, 464f6a87), the switch interpreter −2.4 % to
++0.6 %, every other row within 0.5 %. `host-to-guest-call`, the generic `Store::call()`, is at or below master on every
+engine (f1771514: a store without GC object types skips the handle path).
+
+**The compiled GC rows (P20b).** `isoline-compiled` runs the ten kernels since P20b added GC to
+`COMPILED_FEATURES` (so do the guard-page rows, `isoline-compiled-guard-parity` and `-capped`, as information).
+The `p20b-gc` cells are `isoline-compiled` against `wasmtime-gc`, the bar at most 1.00 plus the A/A spread, by
+callgrind's instructions on the reference machine (x86-64), arm64 following; the non-GC rows hold to
+`benchmarks/baseline-instructions.json` within P4's noise rule. A miss attributed to the heap-bound check
+([compiler.md](compiler.md#garbage-collection-p20b)) takes P20 Task 23b, a guard reservation in its place, and is
+measured again.
+
+<!-- command: examples/website/commands/performance.sh#p20b-gc -->
+```sh
+python3 -I scripts/benchmark.py build
+python3 -I scripts/benchmark.py instructions --cells p20b-gc --json out/p20b-gc-instructions.json
+python3 -I scripts/benchmark.py run --cells p20b-gc
+python3 -I scripts/benchmark.py gate --cells p20b-gc --instructions out/p20b-gc-instructions.json
+python3 -I scripts/benchmark.py report --cells p20b-gc --instructions out/p20b-gc-instructions.json
+python3 -I scripts/benchmark.py instructions --compare
+```
+
+`report --cells p20b-gc` writes its table between the markers below.
+
+<!-- benchmark:p20b-gc:begin -->
+Callgrind instruction count counted 2026-12-20 on x86_64, an iteration less none, by `scripts/benchmark.py instructions --cells p20b-gc`.
+
+**P20b GC cells (D13 compiled bar)**: each cell's ratio, plus its A/A spread where it has one, below 1.00 over each bar's row; decided by callgrind instruction count on x86_64 alone. 10 met, 0 missed, 0 unmeasured.
+
+| cell | Wasmtime GC bar: isoline-compiled over wasmtime-gc |
+|---|---|
+| gc-binary-trees | met (0.0795) |
+| gc-linked-list | met (0.1911) |
+| gc-array-sum | met (0.3692) |
+| gc-casts | met (0.6949) |
+| gc-i31 | met (0.7873) |
+| gc-array-copy | met (0.9738) |
+| gc-struct-fields | met (0.8721) |
+| gc-vtable-dispatch | met (0.3448) |
+| gc-packed-strings | met (0.8513) |
+| gc-large-retained-heap | met (0.3645) |
+
+| guest (callgrind instruction count) | isoline-compiled | wasmtime-gc |
+|---|---:|---:|
+| gc-binary-trees | 1'560'923 | 19'623'725 |
+| gc-linked-list | 1'709'470 | 8'944'918 |
+| gc-array-sum | 1'114'230 | 3'017'774 |
+| gc-casts | 3'040'122 | 4'374'599 |
+| gc-i31 | 5'177'384 | 6'575'937 |
+| gc-array-copy | 1'777'667 | 1'825'561 |
+| gc-struct-fields | 1'802'505 | 2'066'842 |
+| gc-vtable-dispatch | 3'984'647 | 11'555'644 |
+| gc-packed-strings | 2'082'281 | 2'446'092 |
+| gc-large-retained-heap | 5'601'258 | 15'366'597 |
+
+<!-- benchmark:p20b-gc:end -->
+
+> **Placeholder, filled by the P20b gate:** `wasmtime-gc-null`'s instructions beside the table above, the wall
+> clock published beside it, the non-GC baseline's verdict, and `CollectionLatency.interruptP99`'s `compiled` row,
+> from the reference machine.
+
+On the M1 Max (Release, not the reference machine), the reference interpreter's checksums equal Wasmtime's and
+`wamr-gc`'s on every kernel, at 2–19 ms per iteration; `gc-large-retained-heap`'s `run(200)` takes 1.8 s on it
+against Wasmtime's 1.7 s. Those are a smoke run's, not a bar's.
+
+**The interrupt latency inside a collection.** A collection that sees an interrupt pauses within 4,096 units of its
+work, so the call returns `Interrupted` in a time that does not grow with the live heap
+([garbage-collection.md](garbage-collection.md#interrupts-inside-a-collection)). `CollectionLatency.interruptP99`
+(`benchmarks/CollectionLatency_test.cpp`, CTest `isoline_collection_latency`, label `perf`, Release builds only)
+measures it on both interpreters, `gc-large-retained-heap`'s shape, each interrupt in a store of its own raised a
+random time into a collection; the bar is p99 ≤ 10 ms (spec §7). Its size comes from the environment:
+
+<!-- command: examples/website/commands/performance.sh#collection-latency -->
+```sh
+ISOLINE_COLLECTION_LATENCY_LIVE_MIB=512 ISOLINE_COLLECTION_LATENCY_INTERRUPTS=10000 \
+    out/clang-release/benchmarks/isoline_benchmark_test "CollectionLatency.interruptP99"
+```
+
+**Measured on the reference machine** (AMD Ryzen 9 9950X3D, Linux, Release, alone on core 7, `7bc458f4`;
+`ISOLINE_COLLECTION_LATENCY_LIVE_MIB=512`, `ISOLINE_COLLECTION_LATENCY_INTERRUPTS=1000`: the P20a gate ruled
+1,000 samples rather than 10,000, since an interrupt is sticky and each sample builds a fresh 512 MiB store):
+
+| engine | live | a full collection | interrupts (outside a collection) | p50 | p99 | slowest |
+|---|---:|---:|---:|---:|---:|---:|
+| reference interpreter | 511 MiB | 239.4 ms | 1,000 (233) | 96.0 µs | **4.22 ms** | 5.22 ms |
+| fast interpreter | 511 MiB | 260.6 ms | 1,000 (311) | 95.4 µs | **4.10 ms** | 4.94 ms |
+
+Both are under half the 10 ms bar, while a full collection of the heap takes about 250 ms.
+
+## `isoline serve`: a store per request
+
+`isoline serve` gives every request a fresh store (P14b D9), and P8's cache removes compilation only: there is no
+pooling and no copy-on-write, so each request still opens its WASI context (its preopens reopened), maps the store's
+memories, copies the data segments and runs the start functions, and destroys it all after the response.
+`benchmarks/ServeInstantiationBenchmark.cpp` (`isoline-benchmark-serve-instantiation`, built with the tests; CTest
+`isoline-benchmark-serve-instantiation-runs`, label `benchmark`, a smoke run that asserts no time and skips until
+`wasi-testsuite-fetch` ran) does exactly what serve's `makeStore()` does, under serve's limits (`applyServeLimits()`),
+on the wasi-testsuite's `http-service.wasm`, loaded once. It prints each phase's median microseconds per store over
+five timed runs of 1,000 stores after a warm-up run:
+
+<!-- command: examples/website/commands/performance.sh#serve-instantiation -->
+```sh
+out/clang-release/benchmarks/isoline-benchmark-serve-instantiation \
+    --component out/clang-release/wasi-testsuite/prebuilt/http-service.wasm --engine compiled
+```
+
+`--engine interpreter` measures the interpreter instead, and `--dir <dir>` grants each store one read-only
+directory.
+
+| engine | context | instantiate | destroy | request |
+|---|---:|---:|---:|---:|
+| compiled | pending measurement | | | |
+| interpreter | pending measurement | | | |
+
+`context` is `WasiContext::create()`; `instantiate` is the `ComponentStore` and `instantiate()`; `destroy` is the
+instance's and the store's destruction; `request` is the three together, what serve pays per request before and after
+its handler. The numbers are taken in a Release build on a quiet machine.

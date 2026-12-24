@@ -1,0 +1,7 @@
+$ isoline run foreign.isoline --invoke gcd 48 36
+foreign.isoline: error: made with another key: recompile it from the .wasm
+$ echo $?
+126
+$ isoline aot gcd.wat -o gcd.isoline
+$ isoline run gcd.isoline --invoke gcd 48 36
+12

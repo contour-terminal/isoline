@@ -1,0 +1,51 @@
+// The toy world of the binding generator's tests (P14a Tasks 7–9): every type mapping row, resources with every
+// kind of function, handles inside aggregates, streams and futures both ways, an export, reserved words. Its
+// generated bindings are tests/wit/golden/toy/ (Generator.goldenToy), compiled into isoline_wit_bindings_test.
+package toy:example@0.1.0;
+
+interface types {
+    /// Why a call failed.
+    enum error-code { not-found, HTTP-request-URI-too-long, default }
+    flags permissions { read, write, execute }
+    record point { x: s32, y: s32 }
+    record everything {
+        flag: bool, small: s8, byte: u8, short: s16, half: u16, word: s32, unsigned: u32, wide: s64, big: u64,
+        single: f32, double: f64, letter: char, text: string, bytes: list<u8>, maybe: option<string>,
+        outcome: result<u32, error-code>, empty: result, pair: tuple<u32, string>, lookup: map<string, u32>,
+        where: point, permissions: permissions,
+    }
+    variant shape { circle(u32), dot, poly(list<point>) }
+    type ids = list<u64>;
+    resource counter {
+        constructor(start: u32);
+        get: func() -> u32;
+        add: func(amount: u32);
+        wait-for: async func(target: u32) -> u32;
+        merge: static func(a: counter, b: borrow<counter>) -> counter;
+    }
+}
+
+interface host {
+    use types.{error-code, counter, point, shape, permissions, everything};
+    greet: func(name: string) -> string;
+    tick: async func() -> u64;
+    pairs: func(seed: borrow<counter>) -> list<tuple<counter, string>>;
+    maybe: func(present: bool) -> option<counter>;
+    fallible: func(fail: bool) -> result<counter, error-code>;
+    take: func(c: counter) -> u32;
+    letters: func() -> stream<u8>;
+    done: func() -> future<result<_, error-code>>;
+    counters: func(n: u32) -> stream<counter>;
+    sum: func(values: stream<u32>) -> u64;
+    describe: func(s: shape, p: permissions, e: everything) -> point;
+    new: func(call: u32, %interface: u32) -> u32;
+}
+
+interface run {
+    run: func() -> result;
+}
+
+world toy {
+    import host;
+    export run;
+}

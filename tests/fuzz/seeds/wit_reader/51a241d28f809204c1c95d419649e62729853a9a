@@ -1,0 +1,7 @@
+package foo:bar;
+
+interface i1 {
+  type t2 = u32;
+  
+  use i3.{t1, t2, t3, t4, t5, t6, t7,  t2, t3, t4, t5, t3, t4, t5, t6, t7,por5 i10;
+}

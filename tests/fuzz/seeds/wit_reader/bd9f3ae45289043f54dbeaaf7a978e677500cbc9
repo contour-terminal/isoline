@@ -1,0 +1,7 @@
+package foo:ns;
+
+interface functions {
+  f1: func();
+  f2: func(a: u32);
+f1: func(a: u32,);
+  f4: func() -> u32;}

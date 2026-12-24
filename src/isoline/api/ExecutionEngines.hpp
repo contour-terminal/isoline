@@ -86,6 +86,18 @@ struct EngineRow
 /// @return Its row, or null for a value that is no enumerator.
 [[nodiscard]] EngineRow const* rowOf(runtime::ExecutionEngine engine) noexcept;
 
+/// Whether a store of @p row's engine may hold GC objects: whether the engine runs garbage collection (its
+/// unrunnable proposals do not hold it), whose code then roots every object its frames hold. A store of an
+/// engine that does not defines no struct or array type (InvalidTypeReason::ObjectsUnrooted: the compiled
+/// engine's before P20b, whose frames rooted exnref alone; none since), and with no type no object can exist:
+/// a GC module is refused at its load, and another store's object by its handle's store tag.
+/// @param row An engine's row.
+/// @return Whether it may.
+[[nodiscard]] constexpr bool runsObjects(EngineRow const& row) noexcept
+{
+    return !row.unrunnable.has(Feature::GarbageCollection);
+}
+
 /// The row named @p name.
 /// @param name A name, as EngineRow::name spells it.
 /// @return Its row, or null when no engine has that name.
@@ -98,10 +110,12 @@ struct EngineRow
 [[nodiscard]] std::optional<runtime::MemoryLayout> guardPageLayoutOf(EngineConfig const& config) noexcept;
 
 /// Whether a store with a poll observer must refuse @p module, loaded by an engine of @p identity
-/// (ObserverPollsMissing, P21 D10): its code is compiled without the observer-only poll sites, and the
-/// module has one, a threads instruction but a wait (binary::pollsAtomic()). The interpreters lower an
-/// observed body for every function with one, so only compiled code can lack them. Store::instantiate()
-/// refuses by it, and so does a test tool that instantiates through the engine's row itself.
+/// (ObserverPollsMissing, P21 D10): its code is made without the observer-only poll sites, and the
+/// module has one, a threads instruction but a wait (binary::pollsAtomic()). Compiled code lacks them unless
+/// asked for (ObserverPolls::Emitted), and the interpreter's debug code always does; its production code has
+/// an observed body for every function with one, and the reference interpreter polls there itself.
+/// Store::instantiate() refuses by it, and so does a test tool that instantiates through the engine's row
+/// itself.
 /// @param identity The identity of the engine that made the module's code.
 /// @param module The module.
 /// @return Whether an observed store must refuse it.

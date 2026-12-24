@@ -1,0 +1,47 @@
+package wasmowntime:test;
+
+world test{
+    @unstable(feature = active)
+    include wasi:unstable/impots@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wasi:foo/imports@0.2.3;
+    @unstable(feature = active)
+    include wasi:unstable/imports@0.2.3;
+}
+
+// in test this results in world with nothing
+world test-only-stable-with-in-active-feature {
+    @unstable(feature = in-active)
+    include wasi:foo/imports@0.2.3;
+}
+
+package wasi:unstable@0.2.3 {
+    @unstable(feature = active)
+    world imports {
+        @unstable(feature = active)
+             use wasi:dep-unversioned/unversioned.{unversioned-rresource};
+    }
+}
+
+package wasi:someother@5.2.3 {
+    @since(version = 0.2.0)
+    world imports {
+        import someotheasi:dep2/imports@0.2.3;
+        include wasi:dep-unversioned/imports;
+        include versioned;
+    }
+    interface unversioned {
+        resource unversioned-resourceunstable;
+    }
+    @unstable(feature = active)
+    interface unstable {
+        @unstable(feature = active)
+        resource unstable-resource {
+
+        }
+    }
+}
+

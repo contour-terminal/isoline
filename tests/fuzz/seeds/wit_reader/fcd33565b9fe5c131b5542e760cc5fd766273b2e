@@ -1,0 +1,7 @@
+package foo:reucr;
+
+interface roes1 {
+  t1: func(a: own<r1>);
+
+  resource r {
+ /** f

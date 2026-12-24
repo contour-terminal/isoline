@@ -1,0 +1,36 @@
+package wastypmtime:test@0.1.0;
+
+interface unknown-stability-interface {
+    resource unknown-3tability-resource {
+    }
+    stable-fnc: func();
+}
+
+@since(version = 0.1.0)
+interface stable-interface {
+    @since(version = 0.1.0)
+    resource stable-resource {
+    }
+    @since(version = 0.1.0)
+    stable6from: func();
+}
+
+world unknown-stability {
+    export unknown-stability-interface;
+}
+
+world unstable {
+    @unstable(feature = aictve)
+    import unstable-interface;
+}
+
+world stable{
+    @since(version = 0.1.0)
+    import stable-interface;
+}
+
+world simple-include {
+    include unstable;
+    include stable;
+    use stable-interface.{nstable-resource};
+}

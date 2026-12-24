@@ -11,6 +11,7 @@ source of truth, and `scripts/check-module-exports.py` keeps the unit in step wi
 Turn the module on when configuring Isoline, with CMake 4.3 or newer and the Ninja generator (a Visual
 Studio generator builds it in-tree too):
 
+<!-- command: examples/website/commands/modules.sh#configure -->
 ```sh
 cmake -B build -G Ninja -DISOLINE_MODULES=ON
 ```
@@ -28,23 +29,31 @@ Apple Clang, clang-cl and Clang targeting the MSVC ABI are refused.
 A target of the same build imports the module by linking its target, `isoline::core_module`, and being
 scanned for module dependencies:
 
+<!-- example: examples/website/modules/CMakeLists.txt#target -->
 ```cmake
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE isoline::core_module)
 set_target_properties(app PROPERTIES CXX_SCAN_FOR_MODULES ON)
 ```
 
+<!-- example: examples/website/modules/main.cpp#import,engine -->
 ```cpp
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <memory>
+#include <print>
 #include <span>
 
 import isoline;
 
 auto const engine = isoline::api::Engine { isoline::api::EngineConfig {} };
 ```
+
+These are the lines of `examples/website/modules`, a target of Isoline's own build wherever the module is, which
+calls a guest's `add(2, 3)` and must print `add(2, 3) = 5` (CTest `docs-example-website-modules`).
 
 `isoline::core_module` links `isoline::core`, the library itself, so a target that imports the module
 links the same code as one that includes the headers. `CXX_SCAN_FOR_MODULES` is on by default in a
@@ -116,6 +125,7 @@ with it: install it first, into the same prefix, built by the same compiler and 
 consumer (and as Isoline), since the three link into one program. From Isoline's source tree, with the
 options its own install test uses:
 
+<!-- command: examples/website/commands/install.sh#install -->
 ```sh
 cmake -S vendor/core-cpp -B build/core-cpp -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_CXX_COMPILER=<the consumer's compiler> \
@@ -134,26 +144,27 @@ cmake --install build/isoline --prefix <prefix> --component isoline
 
 A consumer then names the prefix, and nothing else:
 
+<!-- command: examples/website/commands/modules.sh#consume -->
 ```sh
 cmake -S app -B app/build -G Ninja -DCMAKE_PREFIX_PATH=<prefix>
 ```
 
 ### Importing it
 
-A consumer needs CMake 4.3 or newer and a Ninja generator, and imports the module as an in-tree target
-does:
+A consumer needs CMake 4.3 or newer (`cmake_minimum_required(VERSION 4.3)`), a Ninja generator and C++23
+(`set(CMAKE_CXX_STANDARD 23)`). It finds the package's component `core` with
+`find_package(isoline 0.1 REQUIRED COMPONENTS core)`, and imports the module as an in-tree target does:
 
+<!-- example: examples/website/modules/CMakeLists.txt#target -->
 ```cmake
-cmake_minimum_required(VERSION 4.3)
-project(app LANGUAGES CXX)
-set(CMAKE_CXX_STANDARD 23)
-
-find_package(isoline 0.1 REQUIRED COMPONENTS core)
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE isoline::core_module)
+set_target_properties(app PROPERTIES CXX_SCAN_FOR_MODULES ON)
 ```
 
-With a policy version of 3.28 or newer, as here, CMake scans `main.cpp` for its imports by itself.
+With a policy version of 3.28 or newer CMake scans a target's sources for their imports by itself, and the last
+line may go. The installed-consumer tests (`install-import-consumer`, `tests/consumer`) build such a consumer
+against a moved prefix, in every lane that builds the module.
 
 CMake builds the module's BMI in a target of its own, with `CMAKE_CXX_FLAGS` and the module's exported
 options, but not with the options of the target that imports it, nor of its directory. A flag that
@@ -169,11 +180,13 @@ module target (cmake-cxxmodules(7)). So:
 - Isoline built with a Visual Studio generator installs the library and its headers, but not the
   module, and its configure says so.
 - A consumer configured with a Visual Studio generator may include the installed headers, but a target
-  of it that links `isoline::core_module` fails its configure:
+  of it that links `isoline::core_module` fails its configure, with the message the package's config holds:
 
+  <!-- vs-generator-refusal:begin -->
   ```text
   [isoline] installed C++ modules need a Ninja generator (CMake cannot build BMIs for imported targets under Visual Studio)
   ```
+  <!-- vs-generator-refusal:end -->
 
   Use a Ninja generator for it (in the Visual Studio IDE, a CMake preset with `"generator": "Ninja"`).
 - Within Isoline's own build, a Visual Studio generator builds and imports the module as usual.
@@ -184,20 +197,23 @@ The interface unit never imports `std`, so whether to `import std;` is the consu
 works either way: an importer may include the standard headers it spells, or replace them all with
 `import std;`.
 
+<!-- example: tests/consumer/ImportConsumer.cpp#import-std,import-isoline -->
 ```cpp
 import std;
+
 import isoline;
 ```
 
 CMake 4.3 supports `import std;` as an experimental feature, behind a gate that each CMake release names
-with its own UUID. A consumer turns it on before `project()`, and then on its target:
+with its own UUID (CMake 4.3's is `451f2fe2-a8a2-47c3-bc32-94786d8fc91b`). A consumer turns it on before
+`project()`, and then on its target. The installed-consumer test `install-import-std-consumer`, whose project
+keeps the gate per CMake version, does both:
 
+<!-- example: tests/consumer/CMakeLists.txt#import-std-gate,import-std-target -->
 ```cmake
-cmake_minimum_required(VERSION 4.3)
-set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "451f2fe2-a8a2-47c3-bc32-94786d8fc91b") # CMake 4.3's
-project(app LANGUAGES CXX)
-# ... as above, then:
-set_target_properties(app PROPERTIES CXX_MODULE_STD ON)
+set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "${isolineConsumerGate}") # before project()
+
+set_target_properties(isoline_consumer PROPERTIES CXX_MODULE_STD ON)
 ```
 
 It needs a toolchain that ships a std module, which `CMAKE_CXX_COMPILER_IMPORT_STD` lists by standard
@@ -235,11 +251,9 @@ naming `std::expected` needs `<expected>`.
 GCC instantiates `isoline::api::makeHostFunction()` in the importer, and that instantiation reaches
 `std::shared_ptr`'s use of `typeid`. GCC refuses it unless `<typeinfo>` is visible in the importer:
 `<memory>`, `<typeinfo>` or `import std;` before `import isoline;` satisfies it. Measured on GCC 16, an
-importer with only `<expected>` and `<span>` fails with
-
-```text
-shared_ptr_base.h:710: must '#include <typeinfo>' before using 'typeid'
-```
+importer with only `<expected>` and `<span>` fails with `shared_ptr_base.h:710: must '#include <typeinfo>'
+before using 'typeid'` (GCC's words, which no test of Isoline can print: the GCC lanes build the importers with
+`<memory>`).
 
 Clang and MSVC do not need it. Include `<memory>` in every importer that calls `makeHostFunction()`, so
 that the TU builds with all three.
@@ -291,6 +305,7 @@ module `isoline.recipe_fixture` re-exports `isoline`, and the tests prove each s
    `isoline_core`'s do.
 2. **The row**, one `isoline_add_module()` call in the library's `CMakeLists.txt`:
 
+   <!-- example: tests/modules/recipe/CMakeLists.txt#row -->
    ```cmake
    isoline_add_module(
        NAME isoline.recipe_fixture       # what consumers import
@@ -354,6 +369,9 @@ machinery:
 |---|---|---|---|---|
 | `isoline.text` | `isoline::text` | the text format (`isoline::text`, installed already) | `isoline` | its library is installed as component `text`; the module row is still to come |
 | `isoline.cache` | `isoline::cache` | the ahead-of-time compilation cache (`isoline::cache`, installed already) | none | its library is installed as component `cache`, and is engine-free: it links core-cpp alone, so its module imports nothing of `isoline`; the module row is still to come |
+| `isoline.dwarf` | `isoline::dwarf` | a reader of DWARF debug information (`isoline::dwarf`, installed already) | none | its library is installed as component `dwarf`, and links no other library, so its module imports nothing of `isoline`; the module row is still to come |
+| `isoline.json` | `isoline::json` | JSON values (`isoline::json`, installed already) | none | its library is installed as component `json`, and links no other library, so its module imports nothing of `isoline`; the module row is still to come |
+| `isoline.symbols` | `isoline::symbols` | the source behind a module's code, for a debugger (`isoline::symbols`, installed already) | `isoline`, `isoline.dwarf`, `isoline.json` | its library is installed as component `symbols`; the module row is still to come |
 | `isoline.component` | `isoline::component` | the component model (P11, P12) | `isoline` | |
 | `isoline.wasi` | `isoline::wasi` | WASI 0.3 (P14) | to be decided, likely `isoline.component` | its binding headers are generated from WIT, so `--write` regenerates the purview after each regeneration of them |
 

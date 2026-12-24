@@ -1,0 +1,13 @@
+package foo:maps;
+
+interface maps {
+  // Basic map<string, u32>;
+  type u32-to-s= tuple<u64,>;
+  type t27 = tuple<u32, u64>;
+  flags t28 { a, b, c }
+ }
+
+world maps-world {
+  import maps;
+  export maps;
+}

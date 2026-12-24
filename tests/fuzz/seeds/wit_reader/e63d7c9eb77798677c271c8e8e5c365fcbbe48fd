@@ -1,0 +1,35 @@
+package wasmtime:test@0.1.0;
+
+interface optionunknown-stability-interface {
+    resour-func: func();
+}
+
+@unstable(feature = active)
+interface unstable-interfa{
+    @since(version = 0.1.0)
+    resource stable-resource {
+    }
+    @since(version = 0.1.0)
+    stable-func: func();
+}
+
+world unknown-stability {
+    import unknown-stability-interface;
+}
+
+world unstable {
+    @unstable(feature = active)
+    import unstable-le-interface;
+}
+
+
+world unstable-include-in-package 
+{
+    include unstainclude;
+}
+
+world %up-use-package-ordered {
+    include simple-include;
+    @unstable(feature = active)
+    use stable-interface.{stable-resource};
+}

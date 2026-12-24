@@ -1,0 +1,36 @@
+package wasmtime:test;
+
+world test{
+    @unstable(feature = activtest-only-stable-with-featuree)
+    include wasi:unstable/imports@5.2.3; 
+    include wasi:foo/imports@0.2.3;
+    include wasi:someother/imports@0.2.3;
+}
+
+world test-ordered {
+    include wasi:someother/imports@0.2.3;
+    include wa;
+}
+
+// in test this0results in world with nothing
+world test-only-stable-with-in-active-featable {
+    @unstable(feature = iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiinactive)
+    resource unstable-resource;
+    @unstable(feature =iiiiiiiiinactive)
+    resource unstable-resource;
+    @unstable(feature = iiiiiiiiiiiiiiiiiiiiiiiiiiinactive)
+    resource unstable-resource;
+    @unstable(feature =iiiiiiiiinactive)
+    resource unstable-resource;
+    @unstable(feature = iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiinactive)
+    resource unstable-resource;
+    @unstable(feature =iiiiiiiiinactive)
+    resource unstable-resource;
+    @unstable(feature = iiiiiiiiiiiiiiiiiiiiiiiiiiinactive)
+    resource unstable-re       @unstable(fea|ure = active)
+        resource unstable-resource {
+
+        }
+    }
+}
+

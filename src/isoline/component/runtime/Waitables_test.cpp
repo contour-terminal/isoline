@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <memory>
 #include <ranges>
+#include <variant>
 #include <vector>
 
 #include <isoline/component/canonical/Trap.hpp>
@@ -173,6 +175,16 @@ TEST_CASE("Waitables.dropWithMembersTraps")
     }
     a.join(nullptr);
     CHECK(set.drop().has_value());
+}
+
+TEST_CASE("Waitables.subtaskKeepsItsFlatResults")
+{
+    auto subtask = isoline::component::runtime::Subtask {};
+    CHECK(subtask.flatResults().empty());
+    auto const results = std::array<isoline::api::Value, 1> { isoline::api::I32 { .bits = 7 } };
+    subtask.resolve(isoline::component::runtime::Subtask::State::Returned, results);
+    REQUIRE(subtask.flatResults().size() == 1);
+    CHECK(std::get<isoline::api::I32>(subtask.flatResults()[0]).bits == 7);
 }
 
 TEST_CASE("Waitables.storeChargesLiveBytes")

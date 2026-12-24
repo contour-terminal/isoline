@@ -1,0 +1,27 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type strin= map<u32, string>;
+  
+  // Nested maps
+  type nested-map = map<string, map<string, u32>>;
+  
+  // Maps with complex type is ready, and `false` otheriwse.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        //et of pncing maps
+  get-value: func(m: map<string, u32>, key: string) -> option<u16>;
+  set-value: func(m: map<string, u16>, key: string, value: u32) -> map<string, u32>;
+  merge-maps: func(a: map<string, u16>, b: map<string, u32>) -> map<string, u32>;
+  
+  // Map with various key types
+  type int-key-map = map<u64, string>;
+  type char-key-map = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

@@ -78,7 +78,11 @@ long-lived architecture over quick fixes.
 ### D1: Stackful threads own a fiber; callback-lifted calls borrow a worker fiber; resumers are fibers or the host
 
 - **A stackful thread** (a stackful lift's implicit thread, a `thread.new-indirect` thread) runs on its own fiber
-  for its whole life: it can block anywhere in its frames.
+  for its whole life: it can block anywhere in its frames. Its life starts when it enters: an async-typed call
+  that may not enter its instance yet (backpressure, the exclusive lock, calls queued before it) is **staged**
+  with no fiber, waiting on its entry in FIFO order, and takes its stack only when a tick starts it (#246, as
+  Wasmtime 51's `stage_call()` keeps `ConcurrentInstanceState::pending`); a staged call cancelled meanwhile is
+  resolved on its canceller's stack and never takes one.
 - **A callback-lifted implicit thread** has no frames while it is parked between callbacks. Each of its core calls
   (the callee, then each `callback`) runs on a **worker fiber** taken from the store's pool and given back when the
   call returns `EXIT`, `WAIT` or `YIELD`; its loop state (`definitions.py:2088-2113`: the code, the waitable set,

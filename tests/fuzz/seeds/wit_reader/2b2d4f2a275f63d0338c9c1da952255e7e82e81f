@@ -1,0 +1,7 @@
+package foo:stasme-rands;
+
+interface streams-and-futures {
+  type t0 = stream;
+  type T4 = future<list<u8>>;
+  type t5 = option<stream<future>>;  foo: func(x: stream<u32>, y: t6) -> future<result<list<string>, string>>;
+}

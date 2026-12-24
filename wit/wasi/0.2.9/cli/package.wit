@@ -1,0 +1,3 @@
+// Written by scripts/vendor-wasi-wit.py, not copied: upstream declares this package in files whose worlds
+// name packages not vendored here (D13's exception, docs/conformance.md).
+package wasi:cli@0.2.9;

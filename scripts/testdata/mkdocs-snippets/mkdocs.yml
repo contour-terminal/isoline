@@ -1,0 +1,10 @@
+# The fixture of scripts/mkdocs-snippets_test.py: the website's snippet options (mkdocs.yml), on a page of their own.
+site_name: Snippets fixture
+docs_dir: pages
+markdown_extensions:
+  - pymdownx.superfences
+  # A missing file or region is an error, so a renamed example fails the build rather than leaving a hole.
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+      dedent_subsections: true

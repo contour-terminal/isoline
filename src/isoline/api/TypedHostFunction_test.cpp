@@ -6,6 +6,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <array>
 #include <bit>
 #include <cstdint>
 #include <expected>
@@ -28,6 +29,7 @@
 #include <isoline/api/testing/EngineRows.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
 #include <isoline/runtime/TypedHostFunction.hpp>
+#include <isoline/runtime/TypedValue.hpp>
 #include <isoline/text/TopLevel.hpp>
 
 using isoline::api::V128;
@@ -281,6 +283,15 @@ TEST_CASE("TypedHostFunction.theThunkTakesAVectorAsTheHostPassesOneAndReturnsItW
     CHECK(frame.vectorStatus == isoline::runtime::TypedHostSucceeded);
 }
 
+TEST_CASE("TypedHostFunction.aVectorIsTwoWordsTheLowFirst", "[typed-host]")
+{
+    // A V128 as the thunk of words takes it, where the host passes no native vector (Microsoft x64): its two
+    // words, the low 64 bits first.
+    auto const words = std::array<uint64_t, 2> { 0x1122'3344'5566'7788, 0x99AA'BBCC'DDEE'FF00 };
+    CHECK(isoline::runtime::typed::TypedValue<V128>::fromWords(words.data()).lanes
+          == std::array<uint64_t, 2> { 0x1122'3344'5566'7788, 0x99AA'BBCC'DDEE'FF00 });
+}
+
 TEST_CASE("TypedHostFunction.theThunkReturnsSeveralResultsInCells", "[typed-host]")
 {
     using isoline::binary::I32;
@@ -388,4 +399,48 @@ TEST_CASE("TypedHostFunction.aVectorResultsAbruptEndLeavesTheNextCallItsOwn", "[
     REQUIRE(swapped.has_value());
     CHECK(swapped->lanes == std::array<uint64_t, 2> { 3, 2 });
     CHECK(trapOf(call->call(store, V128 { .lanes = { 13, 0 } })) == TrapCode::HostTrap);
+}
+
+TEST_CASE("TypedHostFunction.aContextCallablesVectorResultComesBackWhole", "[typed-host]")
+{
+    // A context callable's V128 result, behind an f32 argument, on every engine: through the executor's frame
+    // on the compiled one, its status in the frame (TypedHostContextReturned) and the vector whole.
+    auto const row = GENERATE(from_range(isoline::api::testing::engineRows()));
+    CAPTURE(row);
+    auto config = isoline::api::EngineConfig {};
+    config.engine = row.engine;
+    config.dispatch = row.dispatch;
+    config.features = row.features;
+    config.cpuFeatures = isoline::api::HostCpuFeatureProbe {}.features();
+    auto const engine = isoline::api::Engine { config };
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = isoline::api::Store { engine, *allocator };
+    auto callers = std::vector<std::optional<uint32_t>> {};
+    auto imports = isoline::api::Imports {};
+    imports.define(
+        "host",
+        "vector",
+        typeOf({ isoline::binary::F32, isoline::binary::V128 }, { isoline::binary::V128 }),
+        isoline::api::makeTypedHostFunction<V128(float, V128)>(
+            [&callers](isoline::api::HostContext& context, float scale, V128 value) noexcept {
+                callers.push_back(context.callerInstance());
+                return V128 { .lanes = { value.lanes[1], value.lanes[0] + static_cast<uint64_t>(scale) } };
+            }));
+    auto bytes = isoline::text::compileText(R"((module
+  (import "host" "vector" (func $vector (param f32 v128) (result v128)))
+  (func (export "swap") (param f32 v128) (result v128) (call $vector (local.get 0) (local.get 1))))
+)",
+                                            isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const module = engine.load(*bytes);
+    REQUIRE(module.has_value());
+    auto const instance = store.instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    auto const call = instance->typed<V128(float, V128)>("swap");
+    REQUIRE(call.has_value());
+    auto const swapped = call->call(store, 2.0F, V128 { .lanes = { 5, 7 } });
+    REQUIRE(swapped.has_value());
+    CHECK(swapped->lanes == std::array<uint64_t, 2> { 7, 7 });
+    REQUIRE(callers.size() == 1);
+    CHECK(callers[0].has_value());
 }

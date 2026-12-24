@@ -7,7 +7,7 @@ the module generator works inside.
 **The rule for local campaigns: no fuzzing on the owner's machines between 22:00 and 08:00.** A smoke run of a
 minute is fine at any hour; a campaign is not. Run campaigns niced (`nice -n 19`), and one at a time.
 
-## The eight tools
+## The nine tools
 
 Every tool prints its own usage with `-h` or `--help`, and exits with status 2 on an option it does not know.
 
@@ -19,6 +19,7 @@ Every tool prints its own usage with `-h` or `--help`, and exits with status 2 o
 | `isoline_compile_fuzzer` | A fuzz target: compiles a generated or raw module for x86-64 or arm64, running nothing |
 | `isoline_disassembler_fuzzer` | A fuzz target: disassembles x86-64 machine code and dumps it as assembly |
 | `isoline_threads_fuzzer` | A fuzz target: runs a generated program of several agents sharing one memory on every engine |
+| `isoline_garbage_collection_oracle_fuzzer` | A fuzz target: calls a generated GC module's exports on the reference interpreter and on Wasmtime |
 | `isoline-fuzz-seeds` | Writes the load and text targets' generated seeds |
 | `isoline-fuzz-module` | Turns a differential input into the module it generates: a regression |
 
@@ -34,7 +35,7 @@ code, the compiled engine in the lane's mode (`compiled.deterministic`, `compile
 observables exactly, in this order (`ObservationFields`, `tests/differential/README.md`):
 
 - `thrown`, the exception the call threw, and `outcome`, its results or trap (NaN bits compared);
-- `steps`, the steps charged, and `polls`, the polls of each site;
+- `steps`, the steps charged, `polls`, the polls of each site, and `collections`, the collections completed;
 - `memoryHashes`, a digest of every memory, then `globals` and `tables`;
 - `growth`, the refused grows, and then the live exceptions, dropped segments, the stack values still
   charged, and the calls into the recording host.
@@ -108,7 +109,7 @@ is the target's.
 
 ### The object loader's target
 
-**`isoline_object_fuzzer`** is not among the eight tools: it has the component targets' mains and no row in
+**`isoline_object_fuzzer`** is not among the nine tools: it has the component targets' mains and no row in
 `FuzzTools`. It fuzzes the loader of a precompiled object (spec D5, D7), in modes picked by an input's first
 byte; the rest of the input is that mode's. Each mode is a row of `objectModes()` in
 `tests/fuzz/ObjectFuzzTargets.cpp`, so adding one is adding a row.
@@ -252,7 +253,8 @@ initialization (`tests/fuzz/FuzzRowOptions.hpp`), and so does its replay main, s
 ran it:
 
 - `-isoline_participants=reference,interpreter` compares the reference interpreter with the interpreter under each
-  dispatch alone; `compiled-explicit` is the compiled engine with explicit bounds checks, `compiled-guard` the
+  dispatch alone; `debug-code` is the interpreter's debug code under each dispatch, its states before the
+  instructions compared too; `compiled-explicit` is the compiled engine with explicit bounds checks, `compiled-guard` the
   compiled engine on guard pages (which brings its exact peer, `compiled-explicit`, that it is compared with bit for
   bit), `compiled-typed` the compiled engine called by its typed entries, and `every` every engine of the target, as without the flag. The reference comes first.
 - `-isoline_lane=deterministic|production` runs that lane alone, as `ISOLINE_FUZZ_LANE` does (when both are given,
@@ -268,6 +270,32 @@ naming it: a row never runs with fewer engines than it names. Every other target
 starts with `ISOLINE-CANARY-1` (`tests/fuzz/seeds/canary/marker`), printing the marker in hex and in Base64 as
 libFuzzer prints a short input, so that the campaign workflow's custody check (P15a Task 4) always has a crash to
 look for in what a run leaves. Its replay passes when it reports the marker.
+
+`isoline_wit_reader_fuzzer` and `isoline_wit_generator_fuzzer` (rows `wit-reader`, `wit-generator`; P14a Task 20)
+read each input as one WIT file, one package, and resolve it with no `@unstable` feature (`WitFuzzTargets.hpp`).
+The reader's target holds a refusal to the input's file and a position within it, and finds every world and
+interface by its qualified name; the generator's generates the bindings of every world twice, and holds the two to
+each other and their paths to a sorted, unique list. They share the component targets' mains and their seeds: the
+vendored WIT, the wit-parser corpus, and what campaigns added (`tests/fuzz/seeds/wit_reader/`). The first 200 corpus
+files that resolve are also generated at build time and compiled as one translation unit under `-Werror`
+(`Generator.generatedCodeAlwaysCompiles`, `WriteWitBindingBatch.cpp`).
+
+`isoline_wasi_http_fields_fuzzer` (row `wasi-http-fields`; P14b Task 19) runs each input as a program of wasi:http
+`fields` operations and of the requests that take fields as their headers and hand out immutable children
+(`WasiHttpFieldsFuzzer.cpp`), against a model written apart from the host: RFC 9110's name and value syntax, WASI's
+forbidden names, and the section's byte, line and entry limits, set small so that short programs reach each. After
+every operation each handle's entries must be the model's; so no CR, LF or NUL is ever accepted, an immutable child
+never changes, the limits hold, and a child keeps its entries once its parent is dropped. Its seeds are short
+programs that reach each refusal (`tests/fuzz/seeds/wasi_http_fields/`).
+
+`isoline_c_api_sequence_fuzzer` (row `c-api-sequence`; P17a Task 18) runs each input as a script of at most 256 calls
+of the C API (`CApiSequenceFuzzer.cpp`), one row of `CApiOperationRows.hpp` per family of entry, its arguments chosen
+among hostile ones: NULLs, handles of another store or of a deleted one, sizes that lie about the data behind them,
+nonzero reserved bytes, unknown option keys, and calls from inside a host function on the store that runs it. It
+links `isoline_c_static`, so its fail handler is the library's: a precondition of the C++ code reached from C is a
+finding (named before the abort), as are a crash and a leak; a refusal is not. The script never uses a handle after
+its own `_delete()`, which the C API leaves undefined. Adding an entry point to it is adding a row; its inputs
+(`tests/fuzz/regressions/c_api_sequence/`) reach each refusal, a deleted store's function called among them.
 
 Adding a target is adding its source and a row; adding a run of a target is adding a row. The M-Contour rows
 (milestone `m-contour`, one engine pair and one lane each, 50 CPU-hours per row: 100 per engine pair, spec §2) are
@@ -611,7 +639,10 @@ A file name instead of a directory runs that input once and exits. Then decide w
   hang or a cost a poll does not account for, and a finding: fix the engine or the charge, not the budget.
   Work no step can charge, as compiling and lowering each function the module defines, is bounded in the
   generator instead: `budgetedFunctions()` caps the extra functions at what fits the same share on the
-  slowest runner (`timeout-wide-functions-production.bin`).
+  slowest runner (`timeout-wide-functions-production.bin`), and `budgetedGcGlobals()` caps a GC module's extra
+  globals (`GeneratorLimits::maxGcExtraGlobals`) at what fits it on the stress lane, whose collector walks every
+  global at each of its collections (`StressGlobalMicroseconds`; P20b's campaign timed out on modules of 12,463
+  to 32,766 of them).
   When the input's work is legal and a factor is just wrong for a new runner or build, measure it and correct
   that row. An out-of-memory within the other limits (`FuzzLimits` in `tests/differential/Observation.hpp`: a
   million stack values, 64 MiB per memory, eight nested invocations), or one that only ASan's quarantine
@@ -669,6 +700,88 @@ repository pins therefore names the set it was pinned under, and no flip changes
 the table: the live set it yields changes the pinned digest, which is what the digest test would do if it read the
 table again; the pinned set keeps it.
 
+## GC modules
+
+`GeneratorMode::GarbageCollection` (P20 Task 14) writes what `GeneratorMode::Oracle` writes, numeric exports and no
+imports, and past it a GC part (`tests/fuzz/GarbageCollectionProgram.cpp`). The GC part is drawn from the entropy
+before the random functions, so that it never starves. Its types follow the random ones, and its functions every
+other function:
+
+- A recursion group of struct and array types: a list node first, then subtypes of open types, structs and arrays
+  of their own, with packed, numeric, abstract-reference and in-group reference fields. An array of numbers is
+  added when none is drawn.
+- Up to `GeneratorLimits::maxGcFunctions` functions of `[i32] -> [i32]`, `[anyref]` or `[externref]`, each a run
+  of GC statements from a weighted table (`statementRows()`): allocations, field and element reads and writes, bulk
+  array operations, `ref.test`, `ref.cast`, `br_on_cast` and `br_on_cast_fail` (their targets are group types and
+  abstract heaps, so some casts succeed and others fail), i31, `ref.eq`, the extern conversions, list walks, and
+  allocation loops that keep their list or drop it.
+- Three functions in four allocate first, so that calls collect: `differential::FuzzLimits` caps the GC heap at
+  512 KiB (256 KiB live), so a collection runs whenever the active half fills (`ModuleGenerator.forcesCollections`).
+- `GeneratorFeatures` holds GC. `NonGcGeneratorFeatures` is what Harness and Oracle draw from, so every input
+  pinned before GC builds the module it did.
+
+A lane opts into GC by feature set `gc` (`-isoline_features=gc`). Only participants whose
+`ParticipantNameRow::garbageCollection` is `Runs` may take part: the reference, the fast interpreter on every
+dispatch (P20 Task 17) and, since P20b, the compiled engine's explicit, guard-page and typed participants. `every`
+is refused, and so is a participant that defers GC (none does now).
+
+What a GC reference shows (`tests/differential/ObservedReference.hpp`) is never its offset. Each struct and array
+that a result, a global, a table, or an exception payload refers to is observed once (`Observation::references`):
+its kind and view, its type as a structural digest, and a digest of the graph it reaches. That graph is walked
+breadth first over at most 1,024 objects and 64 KiB of field bytes, and a walk the bounds cut is flagged. The Ref
+then holds the object's position in that list. `gcLiveBytes` (the heap's used bytes) and `collections` are compared
+in lane 1.
+
+**The stress lane** (`-isoline_collector=stress`, `differential::underStressCollector()`) runs the reference as it
+is, then every participant again under `StressCollector`, which collects and moves at every safepoint. Results,
+traps and steps must be equal (D5). The collector-dependent fields (`CollectorDependence::Dependent`:
+`gcLiveBytes`, `collections`, `collectionPolls`, and the live `exceptions`, whose garbage a collection sweeps) are
+not compared across collectors. Exceptions are named by content (`ExceptionNaming::ByContent`), as the arena reuses
+its slots at other times. An interrupted call's planned poll (`InterruptionPlan`) does not count the collection
+polls, so the interrupt lands at the same point on either collector. Stress collections charge no steps, so the
+steps do not bound their work: a store's stress collections stop at `stressCollectionBudget()`
+(`tests/differential/WorkBudget.hpp`), units of collection work sized as the steps are, but to `StressTimeoutShare`
+(an eighth) of the timeout, at `PlainCollectionUnitsPerSecond`: `CollectionPollItems` per collection, and as many
+again at each of its polls (one per 4,096 roots visited or 64-byte granules copied). Past it, the collector
+collects only where a plain run's does. Without the bound, P20a's campaign timed out on modules of 32,774 globals,
+each walked at every safepoint (`timeout-stress-global-roots.bin`), and on one that collected 77,200 times
+(`timeout-stress-every-allocation.bin`). The stress lane's modules also define at most 2,048 extra globals, not
+32,768 (`CollectorGenerations` in `tests/fuzz/FuzzTargets.hpp`), so that such an input takes a quarter of the
+timeout at most; each selection names its collector (`DifferentialSelection::collector`).
+
+**The reference × Wasmtime lane** is `GeneratedOracle.gcAgreesWithWasmtime` (ctest `isoline_fuzz_oracle_gc`, label
+`oracle-nightly`), which needs `ISOLINE_WASMTIME`. It runs `ISOLINE_FUZZ_ORACLE_MODULES` modules (200 by default),
+or with `ISOLINE_FUZZ_ORACLE_SECONDS` a timed smoke run from seed `ISOLINE_FUZZ_ORACLE_FIRST`. Wasmtime runs with
+`-W gc=y` and its default collector. For a reference result, it prints only the hierarchy and whether the
+reference is null (`<anyref>`, `<null externref>`), so the lane compares only those. An i31's payload reaches it
+through the i32 that a function folds. Traps are mapped by `TrapMappingRows`: `cast failure`,
+`out of bounds array access`, and the null struct and array references. Isoline's own limits are never compared,
+`AllocationLimitExceeded` among them, and neither is Wasmtime's `GC heap out of memory` (a `WasmtimeLimitRows` row),
+because the two heaps differ. The same case runs every module's entropy and seed through the fuzz lanes of every
+participant that runs GC (`fuzz::runDifferential()`, the fast interpreter on every dispatch against the reference),
+on the copying collector and on the stress lane, in every active lane; a finding or an inconclusive run fails it
+(`Differential.interpreterJoinsGcLanes` is its unit twin). `ModuleGenerator.gcModulesValidate` checks 10^4
+modules, and with `ISOLINE_WASM_TOOLS` set it also runs `wasm-tools validate` on each.
+
+**The P20a campaign** (P20 D17) runs three rows of the fuzz-target table, milestone `p20a`, feature set `gc`, none
+of them in the smoke run. `gc-interpreter` compares the reference with the fast interpreter, whose participant
+runs every input under each of its dispatches (switch, threaded, tail call), in both lanes: 100 CPU-hours.
+`gc-stress` is the same pair on the stress lane (the row's flag `-isoline_collector=stress`): 25. `gc-wasmtime`
+is `isoline_garbage_collection_oracle_fuzzer` (`GarbageCollectionOracleFuzzer.cpp`), the lane above under
+libFuzzer: each input's GC module, its first 8 bytes the argument seed, called export by export on the reference
+and on the Wasmtime `ISOLINE_WASMTIME` names, which `fuzz.yml` fetches for every run: 100. Without
+`ISOLINE_WASMTIME` it runs the reference alone; its first line and its `stat::wasmtime_oracle_compared` say
+which, and a run that compared nothing counts no hour. `tests/fuzz/campaigns/p20a.json` is the ledger.
+
+**The P20b campaign** (P20 D17) runs the same GC modules against the compiled engine: three rows, milestone
+`p20b`, feature set `gc`, participants `reference,compiled-explicit`, none of them in the smoke run.
+`gc-compiled-x86-64` compares them on x86-64 in both lanes (lane 2 by D6's verdict, `Comparison.hpp`'s
+`LaneRootRules`): 100 CPU-hours. `gc-compiled-arm64` compares them on arm64 in lane 1, natively, as the compiled
+engine's code is its host's: 100. `gc-compiled-stress` is the pair on the stress lane, on both hosts: 25.
+`Differential.compiledJoinsGcLanes` is the first two rows' unit twin. `tests/fuzz/campaigns/p20b.json` is the
+ledger: the campaign ran at 100287cb (16 jobs, 112 + 112 + 32 CPU-hours) and found nothing; findings A–G, found
+before and in its first run, are fixed with tests.
+
 ## Guard pages
 
 `isoline_differential_guard_fuzzer` is the differential target built with `ISOLINE_FUZZ_GUARD_PAGES`
@@ -716,4 +829,4 @@ above. The table holds each target's `-max_len` (8192 for the differential targe
 for load and text), the same values as each target's `-h`.
 
 The unit run of every other build replays the committed inputs through each target's replay main, and
-`isoline_fuzz_tools_test` runs the eight tools with `-h`, an unknown option and Ctrl+C.
+`isoline_fuzz_tools_test` runs the nine tools with `-h`, an unknown option and Ctrl+C.

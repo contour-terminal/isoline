@@ -71,12 +71,15 @@ namespace
 /// The features P21b compiles: threads.
 constexpr auto P21bFeatures = FeatureSet::none().with(Feature::Threads);
 
+/// The features P20b compiles: garbage collection, flipped to Compiled by its Task 26.
+constexpr auto P20bFeatures = FeatureSet::none().with(Feature::GarbageCollection);
+
 /// The features P5b compiles and offers, each flipped to Compiled by its sub-phase's gate task (Decision D2):
 /// exception handling, by Task 17 (P5b-b); SIMD and relaxed SIMD, by Task 28 (P5b-c).
 constexpr auto P5bFeatures =
     FeatureSet::none().with(Feature::ExceptionHandling).with(Feature::Simd).with(Feature::RelaxedSimd);
 
-/// The features the compiler defers: P5's to P5b, as the plan's Decisions list them.
+/// The features the compiler defers: none (P5's to P5b all compile now, and garbage collection since P20b).
 constexpr auto DeferredFeatures = FeatureSet::none();
 
 /// The features P5b translates but no target lowers yet (Task 5's ruling, CompilerSupport::Intermediate):
@@ -212,6 +215,7 @@ TEST_CASE("FeatureSupport.tableIsComplete")
                 compiled = compiled.with(row.feature);
                 CHECK(row.plan
                       == (P21bFeatures.has(row.feature)                                   ? "P21b"
+                          : P20bFeatures.has(row.feature)                                 ? "P20b"
                           : P5bFeatures.has(row.feature) || P5bAFeatures.has(row.feature) ? "P5b"
                                                                                           : "P5"));
                 CHECK(row.lowered == EveryTarget);
@@ -308,6 +312,30 @@ TEST_CASE("FeatureSupport.refusesAnExceptionHeapInAnImportedGlobal")
     REQUIRE_FALSE(checked.has_value());
     CHECK(checked.error() == unsupported(Feature::ExceptionHandling, std::nullopt));
     CHECK(checkOnEveryTarget(*module).has_value());
+}
+
+TEST_CASE("FeatureSupport.refusesGarbageCollectionTypes")
+{
+    // A type only GC declares, though no instruction uses it: a struct, an array, a function type open to
+    // subtypes, and a final one declaring a supertype, whose call_indirect would need the subtype check. A
+    // walk without garbage collection refuses each; every target admits it since P20b compiles the feature.
+    auto const checkTypes = [](std::initializer_list<std::vector<uint8_t>> entries) {
+        auto builder = ModuleBuilder {};
+        for (auto const& entry: entries)
+            builder.typeEntry(entry);
+        auto const module = validated(builder);
+        CHECK(checkOnEveryTarget(*module).has_value());
+        return isoline::compiler::checkModuleWithin(*module,
+                                                    moduleFeatures().without(Feature::GarbageCollection));
+    };
+    auto const garbageCollection = std::unexpected { unsupported(Feature::GarbageCollection, std::nullopt) };
+    CHECK(checkTypes({ { 0x5F, 0x00 } }) == garbageCollection);                   // (struct)
+    CHECK(checkTypes({ { 0x5E, 0x7F, 0x00 } }) == garbageCollection);             // (array i32)
+    CHECK(checkTypes({ { 0x50, 0x00, 0x60, 0x00, 0x00 } }) == garbageCollection); // (sub (func))
+    CHECK(checkTypes({ { 0x50, 0x00, 0x60, 0x00, 0x00 }, { 0x4F, 0x01, 0x00, 0x60, 0x00, 0x00 } })
+          == garbageCollection); // (sub final 0 (func)) after its open supertype
+    // A final function type of no supertype, written as a sub type, is the MVP's.
+    CHECK(checkTypes({ { 0x4F, 0x00, 0x60, 0x00, 0x00 } }).has_value());
 }
 
 TEST_CASE("FeatureSupport.checksEveryTypePosition")
@@ -596,10 +624,11 @@ TEST_CASE("FeatureSupport.compiledFeaturesIgnoreStaging")
 
 TEST_CASE("FeatureSupport.compiledPartLeavesOutWhatIsNotCompiled")
 {
-    // compiledPartOf() narrows a choice to the table's Compiled rows: every row as it is keeps the choice,
-    // and a row staged, for one target or for both, takes its feature, and it alone, out of it.
+    // compiledPartOf() narrows a choice to the table's Compiled rows: every row as it is keeps the compiled
+    // part of the choice (all of it but the rows short of Compiled, none since P20b compiled garbage
+    // collection), and a row staged, for one target or for both, takes its feature, and it alone, out of it.
     auto const chosen = FeatureSet::all();
-    CHECK(compiledPartOf(CompilerFeatureTable, chosen) == chosen);
+    CHECK(compiledPartOf(CompilerFeatureTable, chosen) == compiledFeatures());
     CHECK(compiledPartOf(CompilerFeatureTable, FeatureSet::none()) == FeatureSet::none());
     for (auto const& row: CompilerFeatureTable)
         for (auto const& lowered: { ArchitectureSet {}.with(Architecture::X64),
@@ -607,8 +636,36 @@ TEST_CASE("FeatureSupport.compiledPartLeavesOutWhatIsNotCompiled")
                                     EveryTarget })
         {
             INFO(isoline::featureRow(row.feature).name);
-            CHECK(compiledPartOf(stagedOn(row.feature, lowered), chosen) == chosen.without(row.feature));
+            CHECK(compiledPartOf(stagedOn(row.feature, lowered), chosen)
+                  == compiledFeatures().without(row.feature));
         }
+}
+
+TEST_CASE("FeatureSupport.admittedFeaturesAreTheCompiledAndTheDeferredRows")
+{
+    // admittedFeaturesOf(): a compiled engine's configuration may name a Compiled row's feature or a Deferred
+    // one's (refused by use), never an Intermediate or Staged one's, which the compiler translates or
+    // compiles in part. Each row in turn is given each support short of Compiled.
+    static_assert(isoline::compiler::admittedFeatures()
+                  == isoline::compiler::admittedFeaturesOf(CompilerFeatureTable));
+    CHECK(isoline::compiler::admittedFeatures().includes(compiledFeatures()));
+    for (auto const& row: CompilerFeatureTable)
+    {
+        INFO(isoline::featureRow(row.feature).name);
+        CHECK(isoline::compiler::admittedFeatures().has(row.feature)
+              == (row.support == CompilerSupport::Compiled || row.support == CompilerSupport::Deferred));
+        auto table = CompilerFeatureTable;
+        auto& changed = table.at(static_cast<std::size_t>(row.feature));
+        changed.lowered = isoline::compiler::NoTarget;
+        for (auto const support: { CompilerSupport::Deferred, CompilerSupport::Intermediate })
+        {
+            changed.support = support;
+            CHECK(isoline::compiler::admittedFeaturesOf(table).has(row.feature)
+                  == (support == CompilerSupport::Deferred));
+        }
+        CHECK_FALSE(
+            isoline::compiler::admittedFeaturesOf(stagedOn(row.feature, EveryTarget)).has(row.feature));
+    }
 }
 
 TEST_CASE("FeatureSupport.loweredColumnAgreesWithSupport")

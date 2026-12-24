@@ -81,6 +81,12 @@ std::string describe(LoweredFunction const& function)
         auto const kernel = isSimdKernelOperation(operation);
         if (kernel)
             immediates = immediates.first(immediates.size() - 1);
+        // A debug stop's one word is two numbers: its instruction's index in the body, and its ordinal.
+        if (operation == OperationId::DebugStop)
+        {
+            listing += std::format(" #{}, #{}", firstIndexOf(immediates[0]), secondIndexOf(immediates[0]));
+            immediates = {};
+        }
         for (auto const immediate: immediates)
         {
             listing += std::format("{}#{}", separator, immediate);

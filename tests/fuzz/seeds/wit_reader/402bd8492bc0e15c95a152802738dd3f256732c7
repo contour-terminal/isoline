@@ -1,0 +1,19 @@
+package foo:nameoot;
+package foo:name {
+  interface i1 {
+    type a = u32;
+  }}
+
+package bar:name {
+ }
+
+interface i0 {
+  use foo:name/i1.{a};
+
+  type c = option<a>;
+}
+
+world w0 {
+  export i0;
+  import foo:name/i1;
+}

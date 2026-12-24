@@ -1,0 +1,23 @@
+package ffoo:oo;
+
+interface types {
+  resource request {
+    foo: func();
+    bar: func(arg: list<u32>);
+  }
+
+  resource response {
+    foo: func();
+    bar: func(arg: list<u32>);
+  }
+}
+
+interface handler {
+  use types.{request, response};
+  handleowned: func(some: own<request>) -> own<response>;
+}
+
+world proxy {
+  import handler;
+  export handler;
+}

@@ -15,12 +15,15 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/GcSelection.hpp>
 #include <isoline/compiler/intermediate/Dominators.hpp>
 #include <isoline/compiler/intermediate/FrameAccounting.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
@@ -29,7 +32,9 @@
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/x86_64/LoweringVector.hpp>
 #include <isoline/compiler/x86_64/ShufflePatterns.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 #include <isoline/meta/Check.hpp>
+#include <isoline/validate/Subtyping.hpp>
 #include <isoline/validate/ValidatedModule.hpp>
 
 namespace isoline::compiler::x86_64
@@ -354,7 +359,10 @@ namespace
                                                    : machine::ContextSlot::Kept,
                        context.config.spectre == SpectreGuard::Disabled ? SpeculationBarrier::None
                                                                         : context.config.speculationBarrier,
-                       context.config.rowContextEntry },
+                       context.config.rowContextEntry,
+                       safepointRootsFor(context.config.features,
+                                         context.lowered.value_or(compiledFeatures()),
+                                         context.config.rootPolicy) },
             _writer { _machine, machine::BlockId { 0 } },
             _growth { &context.interruption },
             _definition(function.valueCount(), intermediate::Unnumbered, &_memory),
@@ -407,7 +415,7 @@ namespace
         {
             auto const& module = _context.module.module();
             Require(_context.codeIndex < module.functions.size());
-            auto const& type = module.types[module.functions[_context.codeIndex]];
+            auto const& type = module.funcType(module.functions[_context.codeIndex]);
             for (auto const& parameter: type.params)
                 _parameterTypes.push_back(typeOf(parameter));
             for (auto const& result: type.results)
@@ -879,6 +887,45 @@ namespace
             return definition;
         }
 
+        /// The operation of @p node, a node of a bitwise tree (bitwiseTreeOf()).
+        [[nodiscard]] BitwiseOperation bitwiseNodeOperationOf(uint32_t node) const noexcept
+        {
+            auto const operation = bitwiseOperationOf(_function.instruction(node).operation);
+            ISOLINE_INVARIANT(operation.has_value()); // only bitwise nodes join the tree
+            return *operation;
+        }
+
+        /// The operands of @p node, a node of a bitwise tree (bitwiseTreeOf()), its arity reads.
+        [[nodiscard]] auto bitwiseNodeOperandsOf(uint32_t node) const noexcept
+        {
+            auto const arity =
+                BitwiseOperationTable[static_cast<std::size_t>(bitwiseNodeOperationOf(node))].arity;
+            return _function.operands(_function.instruction(node).operands).first(arity);
+        }
+
+        /// The distinct leaves of the bitwise tree of @p nodes (bitwiseTreeOf()), in first-use order of the
+        /// nodes in evaluation order (the last found first: breadth-first order reversed); an operand
+        /// another of @p nodes defines is no leaf. A node joins a tree of at most MaxBitwiseLeaves leaves
+        /// and takes one of them for at most two of its own: one leaf more at most.
+        /// @return The leaves and their count.
+        [[nodiscard]] std::pair<std::array<ValueId, MaxBitwiseLeaves + 1>, std::size_t> bitwiseLeavesOf(
+            std::span<uint32_t const> nodes) const noexcept
+        {
+            auto leaves = std::array<ValueId, MaxBitwiseLeaves + 1> {};
+            auto leafCount = std::size_t { 0 };
+            for (auto const node: nodes | std::views::reverse)
+                for (auto const value: bitwiseNodeOperandsOf(node))
+                {
+                    auto const definition = definitionOf(value);
+                    if ((definition && std::ranges::contains(nodes, *definition))
+                        || std::ranges::contains(std::span { leaves.data(), leafCount }, value))
+                        continue;
+                    ISOLINE_INVARIANT(leafCount < leaves.size());
+                    leaves[leafCount++] = value;
+                }
+            return { leaves, leafCount };
+        }
+
         /// The bitwise tree rooted at @p root (Pattern::BitwiseTree3): grown breadth first from the root,
         /// iteratively and to at most MaxBitwiseNodes nodes, each operand a foldable bitwise node
         /// (foldableDefinitionOf()) taken where the tree's distinct leaves stay at most three; leaves
@@ -890,16 +937,6 @@ namespace
             auto const members = [&] {
                 return std::span { nodes.data(), count };
             };
-            // The operands of node @p node its arity reads.
-            auto const operationOf = [this](uint32_t node) noexcept {
-                auto const operation = bitwiseOperationOf(_function.instruction(node).operation);
-                ISOLINE_INVARIANT(operation.has_value()); // only bitwise nodes join the tree
-                return *operation;
-            };
-            auto const operandsOfNode = [&](uint32_t node) {
-                auto const arity = BitwiseOperationTable[static_cast<std::size_t>(operationOf(node))].arity;
-                return _function.operands(_function.instruction(node).operands).first(arity);
-            };
             // The node of the tree defining @p value, by its position in nodes.
             auto const memberDefining = [&](ValueId value) -> std::optional<std::size_t> {
                 auto const definition = definitionOf(value);
@@ -910,28 +947,11 @@ namespace
                     return std::nullopt;
                 return static_cast<std::size_t>(std::distance(members().begin(), found));
             };
-            // The tree's distinct leaves, in first-use order of the nodes in evaluation order (the last
-            // found first: breadth-first order reversed). A node joins a tree of at most MaxBitwiseLeaves
-            // leaves and takes one of them for at most two of its own: one leaf more at most.
-            auto const leavesOf = [&]() noexcept {
-                auto leaves = std::array<ValueId, MaxBitwiseLeaves + 1> {};
-                auto leafCount = std::size_t { 0 };
-                for (auto const node: members() | std::views::reverse)
-                    for (auto const value: operandsOfNode(node))
-                    {
-                        if (memberDefining(value)
-                            || std::ranges::contains(std::span { leaves.data(), leafCount }, value))
-                            continue;
-                        ISOLINE_INVARIANT(leafCount < leaves.size());
-                        leaves[leafCount++] = value;
-                    }
-                return std::pair { leaves, leafCount };
-            };
             for (auto const position: std::views::iota(std::size_t { 0 }, MaxBitwiseNodes))
             {
                 if (position >= count)
                     break;
-                for (auto const value: operandsOfNode(nodes[position]))
+                for (auto const value: bitwiseNodeOperandsOf(nodes[position]))
                 {
                     if (count == MaxBitwiseNodes)
                         break;
@@ -939,13 +959,13 @@ namespace
                     if (!definition || !bitwiseOperationOf(_function.instruction(*definition).operation))
                         continue;
                     nodes[count++] = *definition;
-                    if (leavesOf().second > MaxBitwiseLeaves)
+                    if (bitwiseLeavesOf(members()).second > MaxBitwiseLeaves)
                         --count;
                 }
             }
             if (count < 2)
                 return std::nullopt;
-            auto const [leaves, leafCount] = leavesOf();
+            auto const [leaves, leafCount] = bitwiseLeavesOf(members());
             auto fusion = Fusion {};
             for (auto const index: std::views::iota(std::size_t { 0 }, MaxBitwiseLeaves))
                 fusion.operands[index] = leaves[index < leafCount ? index : 0];
@@ -953,8 +973,8 @@ namespace
             for (auto const [order, node]: core::views::enumerate(members() | std::views::reverse))
             {
                 auto& treeNode = tree.nodes[static_cast<std::size_t>(order)];
-                treeNode.operation = operationOf(node);
-                for (auto const [side, value]: core::views::enumerate(operandsOfNode(node)))
+                treeNode.operation = bitwiseNodeOperationOf(node);
+                for (auto const [side, value]: core::views::enumerate(bitwiseNodeOperandsOf(node)))
                 {
                     auto& input = treeNode.inputs[static_cast<std::size_t>(side)];
                     if (auto const member = memberDefining(value))
@@ -1549,11 +1569,21 @@ namespace
                                                         .limit = X64PoppedBytesLimit } };
             auto const graph = intermediate::controlFlowGraphOf(_function, _memory);
             auto const order = machine::reversePostorderOf(graph, _memory);
+            // The objects a block's immediate dominator checked, as its walk left them, are checked on every
+            // path into the block (P20b): a block starts from them, so that a loop free of collection sites
+            // reuses the checks of the arrays before it under the heapBase it keeps (ShareHeapBases). Blocks
+            // are walked in reverse postorder, so a dominator's walk has ended before its blocks' begin.
+            auto const dominators = intermediate::DominatorTree { graph, _memory };
+            auto exits = std::pmr::vector<std::pmr::vector<CheckedAccess>>(
+                _function.blockCount(), std::pmr::vector<CheckedAccess> { &_memory }, &_memory);
             for (auto const block: order)
             {
                 auto const id = BlockId { block };
                 _writer.moveTo(blockOf(id));
                 _writer.trapsStore(std::nullopt); // what a trapCountdown names ends with its block
+                _checkedAccesses.clear();
+                if (auto const dominator = dominators.immediateDominator(id))
+                    _checkedAccesses = exits[std::to_underlying(*dominator)];
                 auto parameters = std::pmr::vector<VirtualRegister> { &_memory };
                 for (auto const parameter: _function.operands(_function.block(id).parameters))
                     parameters.push_back(registerOf(parameter));
@@ -1588,21 +1618,27 @@ namespace
                     if (safepoint)
                         recordSafepoint(index, *safepoint, before);
                 }
+                exits[block] = _checkedAccesses;
             }
             return {};
         }
 
         /// Records the safepoint @p safepoint of instruction @p index, just selected, whose machine
         /// instructions start at @p first: the one call of compiled code among them (CallDirect,
-        /// CallDispatched) is a call's site, the stub call (CallStub) a throw's; its roots are its exnrefs'
-        /// registers, which the allocator keeps in root cells.
+        /// CallDispatched) is a call's site, the stub call (CallStub) a throw's or a wait's; its roots are
+        /// its exnrefs' registers, which the allocator keeps in root cells.
         void recordSafepoint(uint32_t index, intermediate::Safepoint const& safepoint, uint32_t first)
         {
-            auto const throws = isThrow(_function.instruction(index).operation);
+            auto const operation = _function.instruction(index).operation;
+            auto const throws = isThrow(operation);
+            // An allocation's site is its AllocateObject stub's call (P20b).
+            auto const stubbed = throws || operation == Operation::CallStub
+                                 || operation == Operation::AllocateStruct
+                                 || operation == Operation::AllocateArray;
             auto calls = std::views::iota(first, _machine.instructionCount())
-                         | std::views::filter([this, throws](uint32_t instruction) {
+                         | std::views::filter([this, stubbed](uint32_t instruction) {
                                auto const pseudo = pseudoOf(_machine.instruction(instruction).opcode);
-                               return throws
+                               return stubbed
                                           ? pseudo == Pseudo::CallStub
                                           : pseudo == Pseudo::CallDirect || pseudo == Pseudo::CallDispatched;
                            });
@@ -2473,6 +2509,24 @@ namespace
         void emitMemory(SelectionRow const& row, uint32_t index);
         void emitState(SelectionRow const& row, uint32_t index);
         void emitControl(SelectionRow const& row, uint32_t index);
+        void emitAggregate(SelectionRow const& row, uint32_t index);
+        void emitStubbedAggregate(RuntimeStub stub, uint64_t opcode, uint64_t a, uint64_t b, uint32_t index);
+        [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
+        /// The offset of the struct @p object, checked against the bound of the heap @p base loaded for @p
+        /// reach bytes (D12): once per object and heapBase in a block, a later access checking only a further
+        /// reach.
+        [[nodiscard]] VirtualRegister checkedFieldObject(ValueId base, ValueId object, uint64_t reach);
+        /// The object @p object as this block checked it under the heapBase @p base, for @p reach bytes at
+        /// least: found, its reach extended where needed, or checked here (D12).
+        [[nodiscard]] CheckedObject& checkedObject(ValueId base, ValueId object, uint64_t reach);
+        /// The array @p array checked under the heapBase @p base, its length loaded: once per array and
+        /// heapBase in a block (checkedObject()).
+        [[nodiscard]] CheckedObject& checkedArray(ValueId base, ValueId array);
+        /// The offset of the array @p array whose element an access reaches through a checkArrayIndex under
+        /// the heapBase @p base: the one this block checked it with, else computed afresh from @p reference.
+        [[nodiscard]] VirtualRegister elementObjectOffset(ValueId base,
+                                                          ValueId array,
+                                                          VirtualRegister reference);
         void emitSequence(Sequence sequence, uint32_t index);
         void emitVectorSequence(VectorSequence sequence,
                                 VectorEncoding encoding,
@@ -2701,6 +2755,22 @@ namespace
         /// LoadContext row to the next: any other row forgets it, a block's terminator among them, so that
         /// every reader is dominated by its load.
         std::optional<VirtualRegister> _memory0View {};
+        /// Per IR value, the GC heap's registers its heapBase loaded (P20b): what the accesses of that base
+        /// check their objects against. A heapBase's value dominates its uses, so its registers do too.
+        std::pmr::vector<std::optional<HeapRegisters>> _heaps;
+        /// One object a struct access of this block checked against a heapBase's bound (D12).
+        struct CheckedAccess
+        {
+            ValueId base;          ///< The heapBase the object was checked under.
+            ValueId object;        ///< The object's Ref.
+            CheckedObject checked; ///< Its offset and the reach checked so far.
+        };
+        /// The objects this block and the blocks that dominate it checked, so that a later access of one
+        /// under the same heapBase reuses its offset and checks only a further reach (P20b). A heapBase
+        /// lives within one stretch between collection sites (the verifier's heap-address rule), so an
+        /// object a collection may have moved is never found under it. Each block starts from its immediate
+        /// dominator's list as that block's walk left it, so that every reuse is dominated by its check.
+        std::pmr::vector<CheckedAccess> _checkedAccesses;
         uint32_t _entryInstruction = 0;            ///< The Entry pseudo-instruction.
         uint64_t _handled = 0;                     ///< The work done, every phase's (poll()).
         uint64_t _nextPoll = CancellationInterval; ///< The work at which poll() next asks.
@@ -2715,7 +2785,9 @@ namespace
             _memory0View.reset();
         if (endsTrapCountdown(index))
             _writer.trapsStore(std::nullopt);
-        if (kind <= EmitterKind::CanonicalizeNanVector)
+        if (kind >= EmitterKind::HeapBase && kind <= EmitterKind::ConvertView)
+            emitAggregate(row, index);
+        else if (kind <= EmitterKind::CanonicalizeNanVector)
             emitArithmetic(row, index);
         else if (kind <= EmitterKind::TableSize)
             emitMemory(row, index);
@@ -2723,6 +2795,283 @@ namespace
             emitState(row, index);
         else
             emitControl(row, index);
+    }
+
+    VirtualRegister FunctionSelection::checkedFieldObject(ValueId base, ValueId object, uint64_t reach)
+    {
+        return checkedObject(base, object, reach).offset;
+    }
+
+    CheckedObject& FunctionSelection::checkedObject(ValueId base, ValueId object, uint64_t reach)
+    {
+        auto const& heap = heapOf(base);
+        auto const found = std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
+            return access.base == base && access.object == object;
+        });
+        if (found == _checkedAccesses.end())
+        {
+            _checkedAccesses.push_back(
+                CheckedAccess { .base = base,
+                                .object = object,
+                                .checked = checkObject(_writer, heap, registerOf(object), reach) });
+            return _checkedAccesses.back().checked;
+        }
+        extendObjectReach(_writer, heap, found->checked, reach);
+        return found->checked;
+    }
+
+    VirtualRegister FunctionSelection::elementObjectOffset(ValueId base,
+                                                           ValueId array,
+                                                           VirtualRegister reference)
+    {
+        auto const found = std::ranges::find_if(_checkedAccesses, [&](CheckedAccess const& access) {
+            return access.base == base && access.object == array;
+        });
+        return found == _checkedAccesses.end() ? objectOffsetOf(_writer, reference) : found->checked.offset;
+    }
+
+    CheckedObject& FunctionSelection::checkedArray(ValueId base, ValueId array)
+    {
+        auto& checked = checkedObject(base, array, garbagecollection::ArrayHeaderBytes);
+        std::ignore = checkedArrayLength(_writer, heapOf(base), checked);
+        return checked;
+    }
+
+    HeapRegisters const& FunctionSelection::heapOf(ValueId base)
+    {
+        auto const position = static_cast<std::size_t>(std::to_underlying(base));
+        Require(position < _heaps.size() && _heaps[position].has_value()); // the verifier's heap-address rule
+        return *_heaps[position];
+    }
+
+    void FunctionSelection::emitStubbedAggregate(
+        RuntimeStub stub, uint64_t opcode, uint64_t a, uint64_t b, uint32_t index)
+    {
+        // The operands cross the host scratch, one value per cell, as a throw's payload does: the stub roots
+        // them while it runs, so that an allocation's collection rewrites them in place (D18).
+        auto const operands = ownOperandsOf(index);
+        if (!operands.empty())
+        {
+            auto const cells = hostScratchCells();
+            for (auto const [cell, value]: core::views::enumerate(operands))
+                transferCell(registerOf(value),
+                             _function.typeOf(value),
+                             cells,
+                             static_cast<int64_t>(cell) * static_cast<int64_t>(sizeof(runtime::RawValue)),
+                             CellTransfer::Store);
+        }
+        auto const words = std::array { materializeInteger(_writer, IntegerWidth::Bits64, opcode),
+                                        materializeInteger(_writer, IntegerWidth::Bits64, a),
+                                        materializeInteger(_writer, IntegerWidth::Bits64, b) };
+        auto const value = callStub(_writer, _conventions, stub, words);
+        if (_function.instruction(index).results.count != 0)
+            define(index, value);
+    }
+
+    void FunctionSelection::emitAggregate(SelectionRow const& row, uint32_t index)
+    {
+        using binary::Opcode;
+        auto const operands = operandsOf(index);
+        auto const immediates = immediatesOf(index);
+        auto const spectre = _context.config.spectre;
+        switch (row.emitter.kind)
+        {
+            case EmitterKind::HeapBase: {
+                auto const heap = loadHeap(_writer);
+                auto const result = _function.operands(_function.instruction(index).results)[0];
+                if (_heaps.empty())
+                    _heaps.resize(_function.valueCount());
+                _heaps[static_cast<std::size_t>(std::to_underlying(result))] = heap;
+                define(index, heap.base);
+            }
+                return;
+            case EmitterKind::LoadField:
+            case EmitterKind::StoreField: {
+                // [address + object's offset + offset]: a struct's field off heapBase, its object checked
+                // here; an array's element off checkArrayIndex's address, which checked the element.
+                auto const address = operands[0];
+                auto const object = registerOf(operands[1]);
+                auto const fieldOffset = immediates[0];
+                auto const size = immediates[1];
+                auto const definition = definitionOf(address);
+                Require(definition.has_value());
+                auto const& defining = _function.instruction(*definition);
+                auto const isElement = defining.operation == Operation::CheckArrayIndex;
+                // An element's array was checked by its checkArrayIndex, under that check's heapBase: its
+                // offset is reused where this block holds it.
+                auto const offset =
+                    isElement
+                        ? elementObjectOffset(_function.operands(defining.operands)[0], operands[1], object)
+                        : checkedFieldObject(address, operands[1], fieldOffset + size);
+                auto const access =
+                    _writer.indexed(registerOf(address), offset, 1, static_cast<int64_t>(fieldOffset));
+                if (row.emitter.kind == EmitterKind::StoreField)
+                {
+                    // A Ref field is its word, stored as an I64's.
+                    auto const valueType = _function.typeOf(operands[2]);
+                    auto const form = storeFormOf(valueType == Type::Ref ? Type::I64 : valueType,
+                                                  static_cast<uint8_t>(size))
+                                          .form;
+                    _writer.emit(form, { access, _writer.use(registerOf(operands[2])) });
+                    return;
+                }
+                auto const extension = static_cast<intermediate::Extension>(immediates[2]);
+                auto const loaded = static_cast<Type>(immediates[3]);
+                auto const result = _writer.create(loaded);
+                auto form = Mnemonic::MovdquRM;
+                if (loaded == Type::Ref)
+                    form = Mnemonic::Mov64RM;
+                else if (loaded != Type::V128)
+                {
+                    auto const found = std::ranges::find_if(LoadFormTable, [&](LoadForm const& candidate) {
+                        return candidate.type == loaded && candidate.size == size
+                               && (candidate.extension == extension || candidate.type == Type::F32
+                                   || candidate.type == Type::F64);
+                    });
+                    Require(found != LoadFormTable.end());
+                    form = found->form;
+                }
+                _writer.emit(form, { _writer.def(result), access });
+                define(index, result);
+                return;
+            }
+            case EmitterKind::ArrayLength:
+                define(index, *checkedArray(operands[0], operands[1]).length);
+                return;
+            case EmitterKind::CheckArrayIndex:
+                define(
+                    index,
+                    checkArrayIndex(_writer,
+                                    ArrayIndexCheck { .heap = heapOf(operands[0]),
+                                                      .array = &checkedArray(operands[0], operands[1]),
+                                                      .index = registerOf(operands[2]),
+                                                      .elementBytes = immediates[0],
+                                                      .code = static_cast<runtime::TrapCode>(immediates[1]),
+                                                      .spectre = spectre }));
+                return;
+            case EmitterKind::TestCast: {
+                auto const heapType = static_cast<binary::AbstractHeapType>(immediates[0]);
+                auto const nullable = static_cast<binary::Nullable>(immediates[2]);
+                auto const reference = registerOf(operands[1]);
+                if (heapType != binary::AbstractHeapType::Concrete)
+                {
+                    define(index, testKinds(_writer, reference, kindsAcceptedBy(heapType, nullable)));
+                    return;
+                }
+                auto const typeIndex = static_cast<uint32_t>(immediates[1]);
+                auto const& composite = _context.module.module().types.at(typeIndex).composite;
+                auto const isFunction = std::holds_alternative<binary::FuncType>(composite);
+                auto const identifiers = _writer.general();
+                _writer.emit(Mnemonic::Mov64RM,
+                             { _writer.def(identifiers),
+                               at(Gpr::R14, layoutOf(InstanceContextField::TypeIds).offset) });
+                auto const target = fieldOf(
+                    identifiers, uint64_t { typeIndex } * sizeof(runtime::TypeId), IntegerWidth::Bits32);
+                define(
+                    index,
+                    testDefinedCast(
+                        _writer,
+                        DefinedCast { .heap = heapOf(operands[0]),
+                                      .reference = reference,
+                                      .target = target,
+                                      .depth = supertypeDepthOf(_context.module.module(), typeIndex),
+                                      .referent = isFunction ? CastReferent::Function : CastReferent::Object,
+                                      .nullable = nullable,
+                                      .rows = isFunction ? dispatchRows() : VirtualRegister {},
+                                      .spectre = spectre }));
+                return;
+            }
+            case EmitterKind::AllocateObject: {
+                auto const typeIndex = immediates[0];
+                if (_function.instruction(index).operation == Operation::AllocateStruct)
+                {
+                    // struct.new_default takes no operands (Translator's AllocateStruct of none): the stub
+                    // decodes none and fills the defaults. A struct of no fields is either alike.
+                    auto const opcode =
+                        ownOperandsOf(index).empty() ? Opcode::StructNewDefault : Opcode::StructNew;
+                    emitStubbedAggregate(
+                        RuntimeStub::AllocateObject, std::to_underlying(opcode), typeIndex, 0, index);
+                    return;
+                }
+                auto const& source = ArraySourceOpcodeTable[immediates[1]];
+                Require(std::to_underlying(source.source) == immediates[1]);
+                auto const b = source.source == intermediate::ArraySource::Fixed ? ownOperandsOf(index).size()
+                                                                                 : immediates[2];
+                emitStubbedAggregate(
+                    RuntimeStub::AllocateObject, std::to_underlying(source.opcode), typeIndex, b, index);
+                return;
+            }
+            case EmitterKind::ReserveObject: {
+                auto const typeIndex = static_cast<uint32_t>(immediates[0]);
+                if (_function.instruction(index).operation == Operation::ReserveArray)
+                {
+                    // An array of a length the guest computes: its bytes an operand, its steps worked out.
+                    define(index,
+                           reserveArray(_writer,
+                                        registerOf(ownOperandsOf(index)[0]),
+                                        reservationOf(_context.module.module(), typeIndex, 0).kindBits));
+                    return;
+                }
+                define(index,
+                       reserveObject(_writer,
+                                     reservationOf(_context.module.module(), typeIndex, immediates[1])));
+                return;
+            }
+            case EmitterKind::BulkArray: {
+                auto const& bulk = BulkArrayOpcodeTable[immediates[0]];
+                Require(std::to_underlying(bulk.kind) == immediates[0]);
+                emitStubbedAggregate(RuntimeStub::BulkArray,
+                                     std::to_underlying(bulk.opcode),
+                                     immediates[1],
+                                     immediates[2],
+                                     index);
+            }
+                return;
+            case EmitterKind::CopyArrayInline: {
+                // Each array checked once per block under this heapBase (checkedArray()), copied out of the
+                // block's list, which the second check may grow.
+                auto const elementBytes =
+                    garbagecollection::layoutOf(_context.module.module().types.at(immediates[0]).composite)
+                        .elementBytes;
+                auto const destination = checkedArray(operands[0], operands[1]);
+                auto const source = checkedArray(operands[0], operands[3]);
+                auto const plan =
+                    checkArrayCopy(_writer,
+                                   ArrayCopyCheck { .heap = heapOf(operands[0]),
+                                                    .destination = &destination,
+                                                    .source = &source,
+                                                    .destinationOffset = registerOf(operands[2]),
+                                                    .sourceOffset = registerOf(operands[4]),
+                                                    .count = registerOf(operands[5]),
+                                                    .elementBytes = elementBytes });
+                std::ignore = callStub(_writer,
+                                       _conventions,
+                                       RuntimeStub::CopyElements,
+                                       std::array { plan.destination, plan.source, plan.bytes });
+                define(index, plan.copied);
+            }
+                return;
+            case EmitterKind::RefEq:
+                define(index, referencesEqual(_writer, registerOf(operands[0]), registerOf(operands[1])));
+                return;
+            case EmitterKind::RefI31: define(index, boxI31(_writer, registerOf(operands[0]))); return;
+            case EmitterKind::I31Get:
+                define(index,
+                       unboxI31(_writer,
+                                registerOf(operands[0]),
+                                static_cast<intermediate::Extension>(immediates[0])));
+                return;
+            case EmitterKind::ConvertView: {
+                auto const top = static_cast<binary::AbstractHeapType>(immediates[0]);
+                define(index,
+                       convertView(_writer,
+                                   registerOf(operands[0]),
+                                   top,
+                                   validate::HeapTable[static_cast<std::size_t>(top)].bottom));
+            }
+                return;
+            default: Require(false); // uncovered(kind-of-another-group)
+        }
     }
 
     void FunctionSelection::emitArithmetic(SelectionRow const& row, uint32_t index)
@@ -3530,7 +3879,7 @@ namespace
             case EmitterKind::SharedFillMemory: fillMemory(operands, Pseudo::SharedFillMemory); return;
             case EmitterKind::CallStub: {
                 auto stubOperands = std::pmr::vector<VirtualRegister> { &_memory };
-                for (auto const value: operands)
+                for (auto const value: ownOperandsOf(index))
                 {
                     // Every operand is one 64-bit word: an I32 constant index is zero-extended.
                     auto const reg = registerOf(value);

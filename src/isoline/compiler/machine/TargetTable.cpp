@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/compiler/machine/TargetTable.hpp>
 
-#include <core/Assert.hpp>
-
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -17,6 +15,7 @@
 #include <isoline/compiler/arm64/Target.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/compiler/x86_64/Target.hpp>
+#include <isoline/meta/Check.hpp>
 
 namespace isoline::compiler::machine
 {
@@ -111,7 +110,7 @@ TargetRow const& targetRowFor(Architecture architecture) noexcept
 {
     // Every Architecture has a row (TargetTable.oneRowPerArchitecture constructs each).
     auto const* const row = targetRowOf(architecture);
-    Require(row != nullptr);
+    ISOLINE_INVARIANT(row != nullptr);
     return *row;
 }
 

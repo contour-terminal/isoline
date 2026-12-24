@@ -569,6 +569,28 @@ std::expected<ExternName, NameError> parseExternName(std::string_view text, Comp
     return name;
 }
 
+std::optional<std::string_view> highestCompatibleName(std::string_view name,
+                                                      std::span<std::string_view const> candidates,
+                                                      ComponentFeatureSet features)
+{
+    auto const required = parseExternName(name, features);
+    if (!required || required->kind != NameKind::Interface || !required->version)
+        return std::nullopt;
+    auto best = std::optional<std::pair<SemanticVersion, std::string_view>> {};
+    for (auto const candidate: candidates)
+    {
+        auto const provided = parseExternName(candidate, features);
+        if (!provided || provided->kind != NameKind::Interface || !provided->version
+            || provided->package != required->package
+            || provided->interface != required->interface || !isSemverCompatible(*required->version, *provided->version))
+            continue;
+        if (!best || best->first < *provided->version
+            || (best->first == *provided->version && candidate < best->second))
+            best.emplace(*provided->version, candidate);
+    }
+    return best ? std::optional { best->second } : std::nullopt;
+}
+
 std::string strongUniquenessKey(ExternName const& name)
 {
     if (name.kind == NameKind::Interface)

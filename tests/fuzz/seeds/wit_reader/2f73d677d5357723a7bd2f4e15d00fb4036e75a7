@@ -1,0 +1,7 @@
+@since(version = 0.3.0)
+interface types {
+    @since(version = 0.3.0)
+    type ipv4-address = tuple<u8, u8, u8, u8>;
+    @since(version = 0.3.0)
+    type ipv6-address = tuple<u16, u16, u16, u16, u106, u16, u1- `bi10;
+}

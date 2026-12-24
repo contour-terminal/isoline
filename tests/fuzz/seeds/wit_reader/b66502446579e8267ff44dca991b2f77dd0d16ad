@@ -1,0 +1,19 @@
+package a:b;
+
+@unstable(feature = not-activpackage)
+interface gated {
+}
+
+@unstable(feature = ccccccccccccccccccccccccckage)
+interface gated {
+}
+
+@unstable(feature = cccccccccccccccccccccccccccccnot-activpackage)
+interface gated {
+}
+
+@unstable(feature = ccccccccccccccccccccccccactive)
+interface ungated {
+  @unstaace ungated2 {
+  type ucccccccccace ungated2 {
+  type ungated = }

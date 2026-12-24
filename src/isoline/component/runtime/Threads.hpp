@@ -25,6 +25,8 @@
 #include <isoline/component/runtime/PassedValues.hpp>
 #include <isoline/fiber/Fiber.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
+#include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::component::runtime
 {
@@ -133,6 +135,17 @@ struct TaskResolved
     TaskId task {};                   ///< The task: by id, as a task on threads of its own ends with them.
 };
 
+/// Ready once an atomic wait suspended on the thread's fiber may end (WaitPolicy::Suspend, FiberWaiter): its
+/// record left the queue (a notify, from any OS thread), its store was interrupted, or its finite deadline
+/// passed on its clock. What it names lives on the waiting fiber's stack, or with the store.
+struct AtomicWaitEnded
+{
+    isoline::runtime::WaitRecord const* record = nullptr;       ///< The wait's record.
+    isoline::runtime::ParkDeadline const* deadline = nullptr;   ///< Its deadline.
+    isoline::runtime::Interrupter const* interrupter = nullptr; ///< Its store's interrupter.
+    isoline::runtime::IMonotonicClock const* clock = nullptr;   ///< What its deadline is measured on.
+};
+
 /// What a waiting thread waits for (definitions.py's ready functions, as data). Each alternative names what
 /// it reads, all of which outlive the wait.
 using ReadyPredicate = std::variant<Always,
@@ -142,7 +155,8 @@ using ReadyPredicate = std::variant<Always,
                                     SetHasEvent,
                                     WaitableHasEvent,
                                     SubtaskResolved,
-                                    TaskResolved>;
+                                    TaskResolved,
+                                    AtomicWaitEnded>;
 
 /// Whether @p predicate holds now.
 /// @param predicate The predicate.
@@ -496,6 +510,10 @@ class Thread
     ///         (definitions.py's Thread.cancellable).
     [[nodiscard]] Cancellable cancellable() const noexcept { return _cancellable; }
 
+    /// @return Whether it has a fiber now: a staged thread has none until it starts, a worker-fiber thread
+    ///         only within a core call, a seatless thread never.
+    [[nodiscard]] bool hasFiber() const noexcept { return _seat.has_value(); }
+
     /// Whether it waits and its predicate holds (definitions.py's Thread.ready).
     /// @return Whether a tick could resume it.
     [[nodiscard]] bool ready() const noexcept;
@@ -613,7 +631,8 @@ class Thread
     Scheduler* _scheduler;
     Task* _task;
     ThreadBody _body;                  ///< What it runs.
-    std::optional<FiberSeat> _seat {}; ///< Its fiber while it has one: a worker thread's only in a core call.
+    std::optional<FiberSeat> _seat {}; ///< Its fiber while it has one: a staged thread's once it started, a
+                                       ///< worker thread's only in a core call.
     std::list<Thread>::iterator _place {}; ///< Where its scheduler keeps it.
     /// The seatless thread of the innermost call on its stack, if one runs there besides its own.
     Thread* _innermost = nullptr;

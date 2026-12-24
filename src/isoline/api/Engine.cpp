@@ -21,6 +21,7 @@
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/RunnableHere.hpp>
 #include <isoline/api/detail/PrecompiledCode.hpp>
+#include <isoline/binary/Decoder.hpp>
 #include <isoline/cache/BuildIdentity.hpp>
 #include <isoline/cache/CacheKey.hpp>
 #include <isoline/cache/Envelope.hpp>
@@ -61,7 +62,8 @@ static_assert(
                                      dispatch,
                                      observerPolls,
                                      speculationBarrier,
-                                     rowContextEntry] = IdentityInputs {};
+                                     rowContextEntry,
+                                     debugCode] = IdentityInputs {};
         return true;
     }(),
     "IdentityInputs has exactly the fields EngineConfig::identity() sets");
@@ -80,6 +82,7 @@ static_assert(
     std::is_same_v<decltype(IdentityInputs::speculationBarrier), decltype(EngineConfig::speculationBarrier)>);
 static_assert(
     std::is_same_v<decltype(IdentityInputs::rowContextEntry), decltype(EngineConfig::rowContextEntry)>);
+static_assert(std::is_same_v<decltype(IdentityInputs::debugCode), decltype(EngineConfig::debugCode)>);
 
 IdentityInputs EngineConfig::identityInputs() const noexcept
 {
@@ -97,6 +100,7 @@ IdentityInputs EngineConfig::identityInputs() const noexcept
         .observerPolls = observerPolls,
         .speculationBarrier = speculationBarrier,
         .rowContextEntry = rowContextEntry,
+        .debugCode = debugCode,
     };
 }
 
@@ -221,7 +225,8 @@ Engine::Engine(EngineConfig config) noexcept:
             ? _config.alternateStack
             : std::shared_ptr<platform::IAlternateStack> { platform::makeSystemAlternateStack() }
     },
-    _sharedMemoryAllocator { std::make_shared<runtime::ReservedSharedMemoryAllocator>(_virtualMemory) }
+    _sharedMemoryAllocator { std::make_shared<runtime::ReservedSharedMemoryAllocator>(_virtualMemory) },
+    _dispatchRowPool { std::make_shared<runtime::DispatchRowPool>(_virtualMemory, _config.dispatchRowPool) }
 {
     ISOLINE_PRECONDITION(_config.features.checkPrerequisites().has_value());
     ISOLINE_PRECONDITION(engines::rowOf(_config.engine) != nullptr);
@@ -307,7 +312,10 @@ std::expected<std::shared_ptr<validate::ValidatedModule const>, LoadError> Engin
                                            _config.features,
                                            _config.load.decode,
                                            validate::BodyOrder::InSectionOrder,
-                                           engines::rowOf(_config.engine)->unrunnable)
+                                           engines::rowOf(_config.engine)->unrunnable,
+                                           _config.debugCode == DebugCode::Emitted
+                                               ? binary::InstructionOffsets::Recorded
+                                               : binary::InstructionOffsets::Omitted)
         .transform_error([](validate::ModuleError error) {
             return std::visit([](auto alternative) { return LoadError { std::move(alternative) }; },
                               std::move(error));

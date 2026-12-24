@@ -42,6 +42,7 @@
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/Compiler.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
 #include <isoline/compiler/StackMaps.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/SimdTierTable.hpp>
@@ -439,6 +440,15 @@ TEST_CASE("Precompiled.matchesAFreshLoad")
              (func (export "divide") (result i32) (i32.div_s (i32.const 7) (i32.const 0)))))",
         R"((module (func (export "switch") (result i32)
              (block $b (block $a (br_table $a $b (i32.const 1))) (return (i32.const 10))) (i32.const 20))))",
+        // An allocation before a tail call, a reference live across it: its out-of-line path, a safepoint
+        // with that root, lies past the tail call's branch.
+        R"((module (type $a (array (mut i32)))
+             (func $first (param eqref (ref $a)) (result i32)
+               (i32.add (i31.get_u (ref.cast (ref i31) (local.get 0)))
+                        (array.get $a (local.get 1) (i32.const 0))))
+             (func $wrap (param eqref) (result i32)
+               (return_call $first (local.get 0) (array.new_fixed $a 1 (i32.const 5))))
+             (func (export "wrapped") (result i32) (call $wrap (ref.i31 (i32.const 7))))))",
     });
     // The exports that trap, and how: the spec's own modules are run by the spec suite (tests/spec), not
     // reachable from this target, so the traps these hand-written modules end in are named here.
@@ -695,9 +705,12 @@ TEST_CASE("Precompiled.refusesAnotherIdentity")
         auto const engine = Engine { compiledConfig() };
         auto const other = GENERATE(
             changed(EngineIdentity {}, [](EngineIdentity&) {}),
-            changed(
-                Engine { compiledConfig() }.identity(),
-                [](EngineIdentity& identity) { identity.mode = isoline::api::ExecutionMode::Deterministic; }),
+            changed(Engine { compiledConfig() }.identity(),
+                    [](EngineIdentity& identity) {
+                        // Its root policy is its mode's, or the identity is no engine's (P20b Task 25).
+                        identity.mode = isoline::api::ExecutionMode::Deterministic;
+                        identity.rootPolicy = isoline::compiler::rootPolicyOf(identity.mode);
+                    }),
             changed(Engine { compiledConfig() }.identity(),
                     [](EngineIdentity& identity) {
                         identity.guardLayout =

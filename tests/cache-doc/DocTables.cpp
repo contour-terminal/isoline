@@ -55,7 +55,7 @@ std::string payloadSectionsTable()
     return table;
 }
 
-/// @return The exit statuses, one row per refusal and one for success: README.md's table, row for row.
+/// @return The exit statuses, one row per refusal and one for success: docs/cli.md's table, row for row.
 std::string exitCodesTable()
 {
     auto table =

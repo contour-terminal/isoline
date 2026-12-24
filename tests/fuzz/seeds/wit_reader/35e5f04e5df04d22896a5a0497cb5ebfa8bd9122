@@ -1,0 +1,21 @@
+package foo:foo;
+
+interface foo {
+  type t = u32;
+}
+
+interface bar {
+  use foo.{t};
+}
+
+world baz {
+    use foo.{t};
+    use bar.{t as tzzzzzzzzzzzzzzzzzzzzt};
+ export foo;
+  import bar;
+  export anon: interface {
+    use foo.{t};
+    use bar.{t as tzzzzzzzzzzzzzzzzzzzzzt};
+    use bar.{t as tzzzzzzzzzzzzzzzzzz2};
+  }
+}

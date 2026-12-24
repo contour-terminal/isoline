@@ -1,0 +1,8 @@
+# The pages of the built website (scripts/check-site.py --allow) that no link from index.html leads to, and the broken
+# fragments a generator writes that the site cannot fix, each with its reason. A row that matches nothing is a
+# finding: remove it.
+#
+# <path, glob>[#<fragment, glob>]   <reason>
+404.html         the page the server shows for an address the site does not hold
+api/functions*.html#index_*   Doxygen 1.18's member index links a letter heading it leaves out, or spells unescaped
+api/globals_*.html#index_*   Doxygen 1.18's index of the C API's globals by kind (defines, enumerations, typedefs) links a letter heading it leaves out where one letter holds them all

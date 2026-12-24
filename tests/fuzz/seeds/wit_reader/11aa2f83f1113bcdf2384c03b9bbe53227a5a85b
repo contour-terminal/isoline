@@ -1,0 +1,6 @@
+package foo:foo;
+
+world foo {  }
+world bar { import a: func(); }
+world baz {    include bar with { a as b }
+}

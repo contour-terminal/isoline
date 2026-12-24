@@ -1,0 +1,6 @@
+package foo:fns;
+
+interface futions {
+  f1: func();
+ f4:  func() -> tuple<u15, u32LLLLLLLLLLLLLLL;LLL>;
+}

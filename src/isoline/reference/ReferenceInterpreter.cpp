@@ -17,6 +17,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/Inline.hpp>
 #include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/binary/Module.hpp>
@@ -24,6 +25,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/RelaxedResults.hpp>
+#include <isoline/reference/Aggregates.hpp>
 #include <isoline/reference/Atomics.hpp>
 #include <isoline/reference/Numerics.hpp>
 #include <isoline/reference/Simd.hpp>
@@ -31,6 +33,7 @@
 #include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/AtomicTrapOrder.hpp>
 #include <isoline/runtime/ConstantExpression.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/FloatEnvironment.hpp>
 #include <isoline/runtime/HostCall.hpp>
 #include <isoline/runtime/Interrupt.hpp>
@@ -63,6 +66,7 @@ namespace
     using runtime::AtomicOperands;
     using runtime::checkAtomicAddress;
     using runtime::constantOf;
+    using runtime::DebugPosition;
     using runtime::ExnAddr;
     using runtime::F32;
     using runtime::F64;
@@ -79,6 +83,7 @@ namespace
     using runtime::Ref;
     using runtime::RefKind;
     using runtime::Store;
+    using runtime::TagAddr;
     using runtime::Thrown;
     using runtime::Trap;
     using runtime::trap;
@@ -189,30 +194,57 @@ namespace
         uint32_t results = 0;
     };
 
+    /// Where the newest frame stands, as its pc says it.
+    enum class NewestFrameAt : uint8_t
+    {
+        PastInstruction, ///< In the instruction before its pc: a call, while a host function runs.
+        Instruction,     ///< Before the instruction at its pc, which an observer is told of.
+    };
+
+    /// Whether the loop has something to do before the next instruction (Machine::attend()).
+    enum class Attention : uint8_t
+    {
+        None,   ///< Nothing: a frame is left, and nobody is told of its instruction.
+        Needed, ///< No frame is left, or an observer is told of every instruction.
+    };
+
+    /// Whether the loop executes another instruction.
+    enum class Loop : uint8_t
+    {
+        Ends,
+        GoesOn,
+    };
+
     /// One invocation's execution: the operand, locals, label and frame stacks, all on the heap.
     ///
-    /// Its operand and locals stacks are exception roots (runtime::IExceptionRoots), registered with
-    /// the store while it lives, so that a sweep of the exception arena keeps every exception they
-    /// refer to, in its frames and in those of every invocation it is nested in.
-    class Machine final: public runtime::IExceptionRoots
+    /// Its operand and locals stacks are roots (garbagecollection::IRootSource), registered with the store
+    /// while it lives, so that a collection keeps every object and exception they refer to, in its frames
+    /// and in those of every invocation it is nested in.
+    ///
+    /// An instruction observer reads it as a debugger reads an engine (runtime::IDebuggedInvocation): its
+    /// stacks as they are, since it holds what the spec's state holds.
+    class Machine final: public garbagecollection::IRootSource, public runtime::IDebuggedInvocation
     {
       public:
         /// @param store The store to execute on.
         /// @param executor What a host function it calls re-enters the guest through: the interpreter.
         /// @param depth The frames active over every invocation in progress; kept up to date.
         /// @param writes Told of every memory write; null outside tests.
+        /// @param instructions Told of every instruction; null outside tests.
         /// @param relaxed The choice each relaxed SIMD operator computes.
         Machine(Store& store,
                 runtime::ICodeExecutor& executor,
                 uint32_t& depth,
                 IMemoryWriteObserver* writes,
+                IInstructionObserver* instructions,
                 numerics::RelaxedChoicePolicy const& relaxed):
             _store { store },
             _executor { executor },
             _depth { depth },
             _writes { writes },
+            _instructions { instructions },
             _relaxed { relaxed },
-            _rootsRegistration { store, *this }
+            _rootsRegistration { store.rootSources(), *this }
         {
         }
 
@@ -222,20 +254,34 @@ namespace
         Machine& operator=(Machine&&) = delete;
 
         /// Gives back the depth and the stack charges of the frames a trap, an uncaught exception or an
-        /// interrupt left behind.
+        /// interrupt left behind, and tells the observer, if any, that it ended.
         ~Machine() override
         {
             _depth -= static_cast<uint32_t>(_frames.size());
             for (auto const& frame: _frames)
                 _store.releaseFrame(frame.cost);
+            if (_instructions != nullptr)
+                _instructions->ended(*this);
         }
 
-        /// Appends its operand and locals stacks: every operand and local of its active frames.
-        /// @param roots Receives them.
-        void appendExceptionRoots(runtime::ExceptionRoots& roots) const override
+        /// Visits its operand and locals stacks: every operand and local of its active frames, in place.
+        /// @param visitor Receives them.
+        /// @return Stop once a visit answered Stop.
+        [[nodiscard]] garbagecollection::RootWalk visitRoots(garbagecollection::RootVisitor& visitor) override
         {
-            roots.ranges.emplace_back(_values);
-            roots.ranges.emplace_back(_locals);
+            using garbagecollection::RootEncoding;
+            if (visitor.visitCells(RootEncoding::ValueCell, std::span { _values })
+                == garbagecollection::RootWalk::Stop)
+                return garbagecollection::RootWalk::Stop;
+            return visitor.visitCells(RootEncoding::ValueCell, std::span { _locals });
+        }
+
+        /// Whether @p bytes overlap its operand or locals stack: an allocation's pending values must not
+        /// (D18).
+        [[nodiscard]] bool holdsCellIn(std::span<std::byte const> bytes) const noexcept override
+        {
+            return garbagecollection::overlaps(std::span<Value const> { _values }, bytes)
+                   || garbagecollection::overlaps(std::span<Value const> { _locals }, bytes);
         }
 
         /// Invokes @p function with @p args and writes its results to @p results.
@@ -248,7 +294,7 @@ namespace
             _values.assign(args.begin(), args.end());
             if (auto const entered = enterCallee(function, callerInstance()); !entered)
                 return entered;
-            while (!_frames.empty())
+            while (_attention == Attention::None || attend() == Loop::GoesOn)
             {
                 auto& frame = _frames.back();
                 auto const& instruction = frame.code->body[frame.pc];
@@ -261,7 +307,96 @@ namespace
             return {};
         }
 
+        // --- What an instruction observer reads ---
+
+        [[nodiscard]] uint32_t frameCount() const noexcept override
+        {
+            // At most StoreLimits::maxCallDepth, a uint32_t.
+            return static_cast<uint32_t>(_frames.size());
+        }
+
+        [[nodiscard]] DebugPosition position(uint32_t frame) const override
+        {
+            auto const& record = _frames[indexOf(frame)];
+            auto const isBefore = frame == 0 && _newestFrameAt == NewestFrameAt::Instruction;
+            // The pc is past the instruction a frame is in, and only a call leaves a frame in one.
+            return { .instance = record.instanceAddress,
+                     .codeIndex = static_cast<uint32_t>(record.code - record.instance->module->code.data()),
+                     .instruction = isBefore ? record.pc : record.pc - 1 };
+        }
+
+        [[nodiscard]] std::optional<TagAddr> thrownTag() const override
+        {
+            auto const& record = _frames.back();
+            auto const& instruction = record.code->body[position(0).instruction];
+            if (instruction.opcode == Opcode::Throw)
+                return record.instance->tags.at(instruction.a);
+            if (instruction.opcode != Opcode::ThrowRef)
+                return std::nullopt;
+            auto const reference = std::get<Ref>(_values.back());
+            if (reference.kind == RefKind::Null)
+                return std::nullopt;
+            return _store.exception(reference.address).tag;
+        }
+
+        void readLocals(uint32_t frame, std::vector<Value>& into) const override
+        {
+            auto const index = indexOf(frame);
+            auto const end = index + 1 == _frames.size() ? _locals.size() : _frames[index + 1].localsBase;
+            into.assign(at(_locals, _frames[index].localsBase), at(_locals, end));
+        }
+
+        /// Every frame has: an observer is told of no trap.
+        [[nodiscard]] bool hasOperands(uint32_t frame) const override
+        {
+            return indexOf(frame) < _frames.size();
+        }
+
+        void readOperands(uint32_t frame, std::vector<Value>& into) const override
+        {
+            // A call moved its arguments off the stack, so a caller's operands end where its callee's begin.
+            auto const index = indexOf(frame);
+            auto const end = index + 1 == _frames.size() ? _values.size() : _frames[index + 1].valuesBase;
+            into.assign(at(_values, _frames[index].valuesBase), at(_values, end));
+        }
+
+        void writeLocal(uint32_t frame, uint32_t local, Value const& value) override
+        {
+            auto const index = indexOf(frame);
+            auto const end = index + 1 == _frames.size() ? _locals.size() : _frames[index + 1].localsBase;
+            auto const base = _frames[index].localsBase;
+            Require(local < end - base);
+            _locals[base + local] = value;
+        }
+
       private:
+        /// The place of frame @p frame, counted from the newest, in _frames; it must be one (checked).
+        [[nodiscard]] std::size_t indexOf(uint32_t frame) const
+        {
+            Require(frame < _frames.size());
+            return _frames.size() - 1 - frame;
+        }
+
+        /// The iterator to place @p index of @p stack.
+        [[nodiscard]] static std::vector<Value>::const_iterator at(std::vector<Value> const& stack,
+                                                                   std::size_t index)
+        {
+            return stack.begin() + static_cast<std::ptrdiff_t>(index);
+        }
+
+        /// Does what the loop pauses for before an instruction: ends it once no frame is left, and tells the
+        /// observer of the newest frame's next instruction. Out of line, so that the loop pays for the test
+        /// of _attention alone, an observer or none.
+        [[nodiscard]] ISOLINE_COLD Loop attend()
+        {
+            if (_frames.empty())
+                return Loop::Ends;
+            _newestFrameAt = NewestFrameAt::Instruction;
+            _instructions->before(*this, _depth);
+            _newestFrameAt = NewestFrameAt::PastInstruction;
+            return Loop::GoesOn;
+        }
+
         [[nodiscard]] Frame& frame() noexcept { return _frames.back(); }
 
         [[nodiscard]] ModuleInstance& instance() noexcept { return *frame().instance; }
@@ -359,7 +494,10 @@ namespace
             _values.resize(_values.size() - static_cast<std::size_t>(paramCount));
             // A reference local starts as the null of its hierarchy, its bottom, as ref.null's (nullOf()).
             for (auto const& run: code.locals)
-                _locals.insert(_locals.end(), run.count, runtime::defaultValue(run.type));
+                _locals.insert(
+                    _locals.end(),
+                    run.count,
+                    runtime::defaultValue(run.type, runtime::SectionKinds { owner.module->types }));
             _frames.push_back(Frame { .instance = &owner,
                                       .instanceAddress = function.moduleInstance,
                                       .code = &code,
@@ -370,6 +508,7 @@ namespace
                                       .pc = 0,
                                       .cost = cost });
             ++_depth;
+            _attention = _attentionInFrames;
             return {};
         }
 
@@ -421,6 +560,8 @@ namespace
             _labels.resize(ending.labelsBase);
             _locals.resize(ending.localsBase);
             _frames.pop_back();
+            if (_frames.empty())
+                _attention = Attention::Needed;
             --_depth;
             _store.releaseFrame(ending.cost);
         }
@@ -438,7 +579,7 @@ namespace
         }
 
         /// The function call_indirect and return_call_indirect call: the table element the popped
-        /// index names, which must hold a function of the instruction's type.
+        /// index names, which must hold a function of the instruction's type or of one declared below it.
         [[nodiscard]] std::expected<FuncAddr, Abrupt> indirectCallee(Instruction const& instruction)
         {
             auto const& table = _store.table(instance().tables.at(instruction.b));
@@ -448,23 +589,25 @@ namespace
             auto const reference = table.element(index);
             if (reference.kind == RefKind::Null)
                 return trapNaming(TrapCode::UninitializedElement, index);
-            if (_store.function(reference.address).typeId != instance().types.at(instruction.a))
+            // The function's type is the instruction's (the fast path), or declared below it (Wasm 3.0).
+            auto const actual = _store.function(reference.address).typeId;
+            auto const required = instance().types.at(instruction.a);
+            if (actual != required && !_store.isTypeSubtype(actual, required))
                 return trap(TrapCode::IndirectCallTypeMismatch);
             return reference.address;
         }
 
         /// The function call_ref and return_call_ref call: the popped reference's.
-        [[nodiscard]] std::expected<FuncAddr, Abrupt> referencedCallee(Instruction const& instruction)
+        [[nodiscard]] std::expected<FuncAddr, Abrupt> referencedCallee()
         {
             // Validation typed the reference (ref null $t), so only null is a trap. Every value that
             // crosses the host boundary (arguments, host results, exception payloads) is checked
-            // against its type, reference heaps included (runtime::checkValues()), so no host can
-            // hand the guest a function of another type: the Require below is unreachable from a
-            // host argument or result, and guards the interpreter's own invariant.
+            // against its type, reference heaps included (runtime::checkValues()), so the function's
+            // type is $t or declared below it: Wasm 3.0's call_ref checks nothing more at run time,
+            // and its type need not equal $t.
             auto const reference = popRef();
             if (reference.kind == RefKind::Null)
                 return trap(TrapCode::NullFunctionReference);
-            Require(_store.function(reference.address).typeId == instance().types.at(instruction.a));
             return reference.address;
         }
 
@@ -478,7 +621,7 @@ namespace
                 case binary::BlockType::Kind::Value: return { .params = 0, .results = 1 };
                 case binary::BlockType::Kind::TypeIndex: break;
             }
-            auto const& type = instance().module->types.at(instruction.a);
+            auto const& type = instance().module->funcType(instruction.a);
             return { .params = static_cast<uint32_t>(type.params.size()),
                      .results = static_cast<uint32_t>(type.results.size()) };
         }
@@ -1108,6 +1251,22 @@ namespace
                                         [this](Ref const& reference) { return _store.slotOf(reference); });
         }
 
+        // --- Garbage collection ---
+
+        /// Executes a GC instruction (reference/Aggregates.hpp) on the operand stack, a root while it
+        /// allocates, and branches where a br_on_cast or a br_on_cast_fail says.
+        [[nodiscard]] Step aggregate(Instruction const& instruction)
+        {
+            auto const flow = executeAggregate(
+                AggregateMachine { .store = _store, .instance = instance(), .operands = _values },
+                instruction);
+            if (!flow)
+                return std::unexpected { Abrupt { flow.error() } };
+            if (*flow == AggregateFlow::Branch)
+                return transferToLabel(instruction.a);
+            return {};
+        }
+
         // --- Dispatch ---
 
         /// Applies a binary numeric instruction to the two operands it pops, the right-hand one first.
@@ -1268,18 +1427,15 @@ namespace
                         return enterCallee(callee, callerInstance());
                     });
                 case Opcode::CallRef:
-                    return referencedCallee(instruction).and_then([this](FuncAddr callee) {
-                        return enterCallee(callee, callerInstance());
-                    });
+                    return referencedCallee().and_then(
+                        [this](FuncAddr callee) { return enterCallee(callee, callerInstance()); });
                 case Opcode::ReturnCall: return tailCall(instance().functions.at(instruction.a));
                 case Opcode::ReturnCallIndirect:
                     return indirectCallee(instruction).and_then([this](FuncAddr callee) {
                         return tailCall(callee);
                     });
                 case Opcode::ReturnCallRef:
-                    return referencedCallee(instruction).and_then([this](FuncAddr callee) {
-                        return tailCall(callee);
-                    });
+                    return referencedCallee().and_then([this](FuncAddr callee) { return tailCall(callee); });
 
                 // Parametric
                 case Opcode::Drop: static_cast<void>(pop()); return {};
@@ -1334,7 +1490,7 @@ namespace
                 case Opcode::AtomicFence: return atomicFence();
 
                 // References
-                case Opcode::RefNull: push(nullOf(instruction)); return {};
+                case Opcode::RefNull: push(nullOf(instruction, instance().module->types)); return {};
                 case Opcode::RefIsNull: push(I32 { popRef().kind == RefKind::Null ? 1U : 0U }); return {};
                 case Opcode::RefFunc: push(functionReference(instance(), instruction.a)); return {};
                 case Opcode::RefAsNonNull:
@@ -1346,8 +1502,8 @@ namespace
                 // Vectors
                 case Opcode::I8x16Shuffle: shuffleBytes(instruction); return {};
 
-                // Constants and atomic accesses, asked for last, so that no other instruction pays for the
-                // asking.
+                // Constants, atomic accesses and GC instructions, asked for last, so that no other
+                // instruction pays for the asking.
                 default:
                     if (auto const constant = constantOf(*instance().module, instruction))
                     {
@@ -1356,6 +1512,8 @@ namespace
                     }
                     if (auto const* row = binary::atomicAccessOf(opcode))
                         return atomicAccess(*row, instruction);
+                    if (isAggregate(opcode))
+                        return aggregate(instruction);
                     break; // uncovered(execute-default)
             }
             // uncovered-begin(execute-default)
@@ -1369,12 +1527,17 @@ namespace
         runtime::ICodeExecutor& _executor;
         uint32_t& _depth;
         IMemoryWriteObserver* _writes;                 ///< Told of every memory write; null outside tests.
+        IInstructionObserver* _instructions;           ///< Told of every instruction; null outside tests.
         numerics::RelaxedChoicePolicy const& _relaxed; ///< The choice each relaxed SIMD operator computes.
         std::vector<Value> _values;
         std::vector<Value> _locals;
         std::vector<Label> _labels;
         std::vector<Frame> _frames;
-        runtime::ExceptionRootsRegistration _rootsRegistration; ///< Last, so that it ends first.
+        /// What _attention is while a frame is left: Needed for an observer.
+        Attention _attentionInFrames = _instructions == nullptr ? Attention::None : Attention::Needed;
+        Attention _attention = Attention::Needed;                      ///< Needed whenever no frame is left.
+        NewestFrameAt _newestFrameAt = NewestFrameAt::PastInstruction; ///< What position() reads its pc by.
+        garbagecollection::RootSourceRegistration _rootsRegistration;  ///< Last, so that it ends first.
     };
 } // namespace
 
@@ -1389,7 +1552,7 @@ std::expected<void, Abrupt> ReferenceInterpreter::invoke(Store& store,
            == FE_TONEAREST);
     // The invocation's scope, its nesting limit and its step budget, is the entry's to open.
     Require(store.invocationDepth() > 0);
-    return Machine { store, *this, _depth, _writes, _relaxed }.run(function, args, results);
+    return Machine { store, *this, _depth, _writes, _instructions, _relaxed }.run(function, args, results);
 }
 
 } // namespace isoline::reference

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 #include <isoline/runtime/ExecutionEngine.hpp>
 
@@ -28,6 +29,11 @@ class ModuleCode
     /// The engine whose code this is.
     /// @return The engine.
     [[nodiscard]] ExecutionEngine engine() const noexcept { return _engine; }
+
+    /// The instructions the code can stop before, for a debugger: one bit per instruction ordinal of the
+    /// module (binary::firstInstructionOrdinals()), the lowest bit of a word first.
+    /// @return The bits; empty where the code has no debug stop (DebugCode::Omitted).
+    [[nodiscard]] virtual std::span<uint64_t const> debugStops() const noexcept { return {}; }
 
   private:
     ExecutionEngine _engine; ///< The engine whose code this is.

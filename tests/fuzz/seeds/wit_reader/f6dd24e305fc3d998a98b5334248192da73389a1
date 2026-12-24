@@ -1,0 +1,41 @@
+package wttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttamapssmtime:t88888888888888888888888888888888888888888888888888888888888888888est@0.1.0;
+
+interface unknown-stability-interface {
+    resource unknown-stability-resource {
+    }
+//  snc();
+}
+
+@since(version = 0.1.0)
+interface stable-interface {
+    @since(version = 0.1.0)
+    resource stable-resource {
+    }
+    @since(version = 0.1.0)
+    stable-func: func();
+}
+
+world unknown-stability {
+    import unknown-stability-interface;
+}
+
+world unstable {
+    @unstable(feature = active)
+    import unstable-interface;
+}
+
+world stable{
+    @since(version = 0.1.0)
+    import stable-interface;
+}
+
+world simple-include {
+    include unstable;
+  include unstable;
+}
+
+world fup-include-in-package {
+   include simple-include;
+    @unstable(feature = active)
+    use stable-interface.{stable-resource};
+}

@@ -1,0 +1,13 @@
+// parse-fail
+package foo:foo;
+
+interface store {
+  get: func() -> option<string>;
+}
+
+world test {
+  import p4006813imary: store;
+  import pr: store;
+  import pr0000mary: store;
+  import primary: store;
+}

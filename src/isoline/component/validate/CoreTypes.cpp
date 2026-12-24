@@ -10,6 +10,9 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
+#include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -19,6 +22,7 @@
 
 #include <isoline/api/Module.hpp>
 #include <isoline/binary/Module.hpp>
+#include <isoline/binary/TypeCanon.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/component/types/TypeArena.hpp>
 #include <isoline/meta/Check.hpp>
@@ -39,7 +43,7 @@ namespace
         std::string_view nonNull;  ///< In `(ref <word>)`.
     };
 
-    /// Per isoline::binary::AbstractHeapType up to Bot, in its order; Bot is never a declared type.
+    /// Per isoline::binary::AbstractHeapType up to Concrete, in its order; Bot is never a declared type.
     constexpr auto AbstractHeapWords = std::to_array<AbstractHeapWord>({
         { .nullable = "func", .nonNull = "func" },
         { .nullable = "extern", .nonNull = "extern" },
@@ -48,6 +52,12 @@ namespace
         { .nullable = "nullextern", .nonNull = "noextern" },
         { .nullable = "nullexn", .nonNull = "noexn" },
         { .nullable = "", .nonNull = "" },
+        { .nullable = "any", .nonNull = "any" },
+        { .nullable = "eq", .nonNull = "eq" },
+        { .nullable = "i31", .nonNull = "i31" },
+        { .nullable = "struct", .nonNull = "struct" },
+        { .nullable = "array", .nonNull = "array" },
+        { .nullable = "null", .nonNull = "none" },
     });
 
     static_assert(AbstractHeapWords.size() == static_cast<std::size_t>(AbstractHeapType::Concrete),
@@ -119,16 +129,16 @@ namespace
     class ModuleTypeReader
     {
       public:
-        ModuleTypeReader(types::TypeArena& arena, std::span<isoline::binary::FuncType const> section):
-            _arena { arena }
+        ModuleTypeReader(types::TypeArena& arena, isoline::binary::TypeSection section): _arena { arena }
         {
-            _scope.reserve(section.size());
-            for (auto type: section)
+            _scope.reserve(section.types.size());
+            for (auto const& group: section.groups)
             {
-                for (auto* list: { &type.params, &type.results })
-                    for (auto& entry: *list)
-                        entry = rewrite(entry);
-                _scope.push_back(_arena.intern(std::move(type)));
+                // A validated module names only its own group and the groups before it.
+                auto const first = _arena.internGroup(isoline::binary::groupForm(
+                    section.types, group, [this](uint32_t index) { return _scope[index].value; }));
+                for (auto const position: std::views::iota(uint32_t { 0 }, group.count))
+                    _scope.push_back(types::CoreFunctionTypeId { .value = first.value + position });
             }
         }
 
@@ -180,12 +190,23 @@ namespace
 
     /// The extern type an api description names, in its module's section indices.
     [[nodiscard]] isoline::validate::CoreExternType externTypeOf(
-        isoline::api::ExternType const& type, std::span<isoline::binary::FuncType const> section)
+        isoline::api::ExternType const& type, std::span<isoline::binary::SubType const> section)
     {
         using isoline::binary::ExternKind;
         using isoline::validate::CoreExternType;
+        // A description's function type lies inside one SubType of the section: the last one that does not
+        // start after it, found in O(log n) as the section is an array.
         auto const indexOf = [&](isoline::binary::FuncType const* function) {
-            return static_cast<uint32_t>(function - section.data());
+            auto const after =
+                std::ranges::partition_point(section, [function](isoline::binary::SubType const& entry) {
+                    return !std::less<void const*> {}(static_cast<void const*>(function),
+                                                      static_cast<void const*>(&entry));
+                });
+            Require(after != section.begin());
+            auto const index = static_cast<uint32_t>(after - section.begin() - 1);
+            Require(isoline::binary::asFuncType(section[index])
+                    == function); // it points into its module's section
+            return index;
         };
         return std::visit(
             core::Overloaded {
@@ -214,7 +235,9 @@ std::expected<types::CoreModuleTypeInfo, isoline::validate::ValidationError> cor
 {
     using isoline::binary::ExternKind;
     using isoline::validate::CoreExternType;
-    auto const reader = ModuleTypeReader { arena, module.types };
+    auto const reader = ModuleTypeReader {
+        arena, isoline::binary::TypeSection { .types = module.types, .groups = module.recursionGroups }
+    };
     auto info = types::CoreModuleTypeInfo {};
     info.imports.reserve(module.imports.size());
     // Each index space, by kind: the imports of its kind first, then the module's own definitions.
@@ -265,7 +288,9 @@ std::expected<types::CoreModuleTypeInfo, isoline::validate::ValidationError> cor
 types::CoreModuleTypeInfo coreModuleTypeOf(types::TypeArena& arena, isoline::api::Module const& module)
 {
     auto const section = module.types();
-    auto const reader = ModuleTypeReader { arena, section };
+    auto const reader = ModuleTypeReader {
+        arena, isoline::binary::TypeSection { .types = section, .groups = module.recursionGroups() }
+    };
     auto info = types::CoreModuleTypeInfo {};
     info.imports.reserve(module.imports().size());
     for (auto const& import: module.imports())
@@ -279,6 +304,101 @@ types::CoreModuleTypeInfo coreModuleTypeOf(types::TypeArena& arena, isoline::api
             types::CoreExportType { .name = std::string { entry.name },
                                     .type = reader.canonical(externTypeOf(entry.type, section)) });
     return reader.measured(std::move(info));
+}
+
+isoline::binary::CompositeKind ArenaTypeContext::compositeKind(uint32_t index) const noexcept
+{
+    auto const types = _arena->coreTypeSection().types;
+    ISOLINE_PRECONDITION(index < types.size());
+    return isoline::binary::compositeKindOf(types[index].composite);
+}
+
+bool ArenaTypeContext::isConcreteSubtype(uint32_t sub, uint32_t super) const noexcept
+{
+    auto const types = _arena->coreTypeSection().types;
+    ISOLINE_PRECONDITION(sub < types.size() && super < types.size());
+    // The type itself, then its supertypes; each lies before the one naming it, so the walk ends.
+    for (auto current = std::optional<uint32_t> { sub }; current; current = types[*current].supertype)
+    {
+        auto const index = *current;
+        if (index == super)
+            return true;
+        auto const& supertype = types[index].supertype;
+        ISOLINE_PRECONDITION(!supertype || *supertype < index);
+    }
+    return false;
+}
+
+std::expected<void, CoreMismatch> matchCoreEntity(types::TypeArena const& subArena,
+                                                  types::CoreEntityType const& sub,
+                                                  types::TypeArena const& superArena,
+                                                  types::CoreEntityType const& required,
+                                                  CoreTypeSpace const& space)
+{
+    using isoline::binary::ExternKind;
+    auto const& context = space.context;
+    auto const shifted = [](isoline::binary::ValueType type, uint32_t offset) {
+        if (isoline::binary::isConcreteRef(type))
+            type.heap.typeIndex += offset;
+        return type;
+    };
+    if (sub.kind != required.kind)
+        return std::unexpected { coreMismatch(
+            CoreMismatchCode::KindMismatch, coreKindWord(required.kind), coreKindWord(sub.kind)) };
+    static_assert(isoline::binary::ExternKindCount == 5, "a new core extern kind needs its rule here");
+    switch (sub.kind)
+    {
+        case ExternKind::Func:
+        case ExternKind::Tag: {
+            auto const provided = space.subOffset + sub.typeIndex;
+            auto const expected = space.superOffset + required.typeIndex;
+            // A tag matches both ways: an exception's payload is read by the tag's type.
+            if (!context.isConcreteSubtype(provided, expected)
+                || (sub.kind == ExternKind::Tag && !context.isConcreteSubtype(expected, provided)))
+                return std::unexpected { coreMismatch(
+                    CoreMismatchCode::FunctionType,
+                    coreFunctionTypeText(
+                        superArena[types::CoreFunctionTypeId { .value = required.typeIndex }]),
+                    coreFunctionTypeText(subArena[types::CoreFunctionTypeId { .value = sub.typeIndex }])) };
+            return {};
+        }
+        case ExternKind::Table:
+            if (!isoline::validate::isEquivalent(shifted(sub.table.element, space.subOffset),
+                                                 shifted(required.table.element, space.superOffset),
+                                                 context))
+                return std::unexpected { coreMismatch(CoreMismatchCode::TableElementType,
+                                                      coreValueTypeText(required.table.element),
+                                                      coreValueTypeText(sub.table.element)) };
+            if (sub.table.limits.addressType != required.table.limits.addressType)
+                return std::unexpected { coreMismatch(CoreMismatchCode::TableIndexType) };
+            if (!isoline::validate::limitsMatch(sub.table.limits, required.table.limits))
+                return std::unexpected { coreMismatch(CoreMismatchCode::TableLimits) };
+            return {};
+        case ExternKind::Memory:
+            // SubtypeCx::memory_type (component_types.rs:4130-4155): the shared flag first.
+            if (sub.memory.sharing != required.memory.sharing)
+                return std::unexpected { coreMismatch(CoreMismatchCode::MemoryShared) };
+            if (sub.memory.limits.addressType != required.memory.limits.addressType)
+                return std::unexpected { coreMismatch(CoreMismatchCode::MemoryIndexType) };
+            if (sub.memory.pageSizeLog2 != required.memory.pageSizeLog2)
+                return std::unexpected { coreMismatch(CoreMismatchCode::MemoryPageSize) };
+            if (!isoline::validate::limitsMatch(sub.memory.limits, required.memory.limits))
+                return std::unexpected { coreMismatch(CoreMismatchCode::MemoryLimits) };
+            return {};
+        case ExternKind::Global: break; // matched below the switch
+    }
+    if (sub.global.mutability != required.global.mutability)
+        return std::unexpected { coreMismatch(CoreMismatchCode::GlobalMutability) };
+    if (!isoline::validate::globalTypeMatches(
+            isoline::binary::GlobalType { .type = shifted(sub.global.type, space.subOffset),
+                                          .mutability = sub.global.mutability },
+            isoline::binary::GlobalType { .type = shifted(required.global.type, space.superOffset),
+                                          .mutability = required.global.mutability },
+            context))
+        return std::unexpected { coreMismatch(CoreMismatchCode::GlobalType,
+                                              coreValueTypeText(required.global.type),
+                                              coreValueTypeText(sub.global.type)) };
+    return {};
 }
 
 } // namespace isoline::component::validate

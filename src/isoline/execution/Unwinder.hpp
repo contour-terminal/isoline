@@ -15,11 +15,11 @@
 // A frame of code compiled without exception handling has no site table: it is left as a frame without
 // handlers, only its frame item counted, and it holds no root (D15, frames without sites).
 //
-// CompiledRoots is the IExceptionRoots of one invocation of compiled code: each of its frames' stack map, the
-// root cells of every exnref in the reference's root set (dead ones included), each a one-word RefWord at a
-// frame-pointer-relative spill slot, and the count of the rest. It walks from the exit frame the invocation
-// parked while it waits in a host call that may yield (runtime::ParkedExit), on any stack, under nested
-// invocations or not; from the execution state's only while it runs (P12 D6, #238).
+// CompiledRoots is the root source (garbagecollection::IRootSource) of one invocation of compiled code: each
+// of its frames' stack map, the root cells of every exnref in the reference's root set (dead ones included),
+// each a one-word RefWord at a frame-pointer-relative spill slot, and the count of the rest. It walks from
+// the exit frame the invocation parked while it waits in a host call that may yield (runtime::ParkedExit), on
+// any stack, under nested invocations or not; from the execution state's only while it runs (P12 D6, #238).
 
 #include <expected>
 #include <vector>
@@ -27,6 +27,7 @@
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/execution/CompiledCodeIndex.hpp>
 #include <isoline/execution/FrameWalker.hpp>
+#include <isoline/garbagecollection/Roots.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/PollGate.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -74,13 +75,14 @@ namespace isoline::execution
     CompiledCodeIndex const& index,
     runtime::ExnAddr exception) noexcept;
 
-/// The exception roots of one invocation of compiled code, registered with the store for its run
-/// (runtime::ExceptionRootsRegistration): every Wasm frame of the invocation from its exit frame to its entry
+/// The roots of one invocation of compiled code, registered with the store for its run
+/// (garbagecollection::RootSourceRegistration): its exnrefs and, in a compile with garbage collection, its
+/// objects and externrefs (P20b), every Wasm frame of the invocation from its exit frame to its entry
 /// adapter, each at its site's stack map. The exit frame is the one the invocation parked, while it waits in
 /// a host call that may yield (runtime::ParkedExit): whatever ran since, nested on its stack or on another
 /// stack, left its own in the execution state. Otherwise it is the execution state's, the invocation then the
 /// one running. No frame of another invocation is read: the walk ends at the invocation's own adapter.
-class CompiledRoots final: public runtime::IExceptionRoots
+class CompiledRoots final: public garbagecollection::IRootSource
 {
   public:
     /// The roots of the invocation running on @p state, the innermost of those in progress on @p stack.
@@ -105,19 +107,19 @@ class CompiledRoots final: public runtime::IExceptionRoots
                   runtime::NativeStackState const& stack,
                   uint32_t depth) noexcept;
 
-    /// Appends one range: the exnref every root cell of every frame holds, decoded afresh; and adds every
-    /// frame's opaque count (runtime::ExceptionRoots::opaqueItems). Invariant: with no exit frame parked, the
-    /// invocation is the innermost on its stack, as a sweep always finds a running one.
-    /// @param roots Receives them.
-    void appendExceptionRoots(runtime::ExceptionRoots& roots) const override;
+    /// Visits every root cell of every frame in place, each a one-word RefWord at its frame-pointer-relative
+    /// spill slot (garbagecollection::RootEncoding::ReferenceWord), and counts every frame's opaque items
+    /// unread (RootVisitor::visitOpaque()). Invariant: with no exit frame parked, the invocation is the
+    /// innermost on its stack, as a collection always finds a running one.
+    /// @param visitor Receives them.
+    /// @return Stop once a visit answered Stop.
+    [[nodiscard]] garbagecollection::RootWalk visitRoots(garbagecollection::RootVisitor& visitor) override;
 
   private:
     CompiledCodeIndex const* _index;
     compiler::ExecutionState const* _state;
     runtime::NativeStackState const* _stack; ///< Its stack's entries and parked exits, read at every append.
     uint32_t _depth;                         ///< This invocation's: the stack's entries when it was made.
-    /// The values the last sweep read: a range of the sweep's points into it while the sweep runs.
-    mutable std::vector<runtime::Value> _values;
 };
 
 } // namespace isoline::execution

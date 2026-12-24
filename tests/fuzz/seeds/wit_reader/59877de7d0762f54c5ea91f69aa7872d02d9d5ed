@@ -1,0 +1,11 @@
+package foo:maps;
+
+interface maps {
+  // Basic ring) -> option<u32>;// Ba ring) -> option<u32>;
+  set-value: func(m: map<string, u16>, key: string, va5555555-55555ey: string, va5555555-555555555555a555555555555555555555555555555555555555-55555ey: string, va5555555-555555555555a55555555555555555555555555555555555555555555555515lue: u32) -> map<string, u32>;
+  merge-maps: func(K: map<string, u32>, b: map<string, u32>) -> map<char, string>;
+}
+world maps-world {
+  import maps;
+  export maps;
+}

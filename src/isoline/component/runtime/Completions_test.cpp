@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -41,6 +42,7 @@ using isoline::component::runtime::ComponentStore;
 using isoline::component::runtime::ComponentStoreConfig;
 using isoline::component::runtime::HostCallBytes;
 using isoline::component::runtime::ICompletionWork;
+using isoline::component::runtime::LoopWakes;
 using isoline::runtime::ConditionWaiter;
 using isoline::runtime::Interrupter;
 using isoline::runtime::parkDeadline;
@@ -310,6 +312,39 @@ TEST_CASE("Completions.attachAfterPostIsNotifiedAtOnce")
     CHECK(queue.drain(*fixture.store) == 1);
 }
 
+TEST_CASE("Completions.wakeEndsAParkWithoutARecord")
+{
+    // An atomic wait suspended on a fiber wakes the loop with no completion of its own
+    // (CompletionQueue::wake(), WaitPolicy::Suspend): a loop that parks for one parks with nothing
+    // outstanding, a wake before its attach is not lost, and a wake ends its park.
+    auto fixture = StoreFixture {};
+    auto& queue = fixture.store->completions();
+    auto waiter = CountingWaiter {};
+    auto const stateOnceAttached = [&](LoopWakes wakes) {
+        auto record = WaitRecord { .waiter = &waiter };
+        auto const attached = queue.attach(record, wakes);
+        return record.state.load(std::memory_order_acquire);
+    };
+    CHECK(stateOnceAttached(LoopWakes::AlsoWake) == WaitState::Queued);
+    CHECK(stateOnceAttached(LoopWakes::CompletionsOnly) == WaitState::Notified);
+
+    // A wake that found nobody attached ends the next park at once, and only that one.
+    queue.wake();
+    CHECK(stateOnceAttached(LoopWakes::AlsoWake) == WaitState::Notified);
+    CHECK(stateOnceAttached(LoopWakes::AlsoWake) == WaitState::Queued);
+
+    // A wake from another thread ends a parked loop, through its waiter.
+    auto record = WaitRecord { .waiter = &waiter };
+    {
+        auto const attached = queue.attach(record, LoopWakes::AlsoWake);
+        auto waker = std::thread { [&] { queue.wake(); } };
+        waiter.park(record, isoline::runtime::ParkDeadline {}, *fixture.store->coreStore().interrupter());
+        waker.join();
+    }
+    CHECK(record.state.load(std::memory_order_acquire) == WaitState::Notified);
+    CHECK(waiter.unparks.load() == 1);
+}
+
 TEST_CASE("Completions.attachWithNothingOutstandingIsNotifiedAtOnce")
 {
     // Nothing would ever post or release, so a park would not end: the last release may have landed between
@@ -449,6 +484,34 @@ TEST_CASE("Completions.teardownReleasesTheRecords")
     CHECK(posted->calls == 0);
     postedHandle.post();
     openHandle.post();
+}
+
+TEST_CASE("Completions.closedQueueIgnoresWakes")
+{
+    auto const queue = CompletionQueue::create(std::make_shared<LiveBytesBudget>(HostCallBytes));
+    queue->close();
+    queue->wake();
+    // Closing it again, as the store's end does, changes nothing either.
+    queue->close();
+    CHECK(queue->outstanding() == 0);
+}
+
+TEST_CASE("Completions.closeChecksTheQueueNotTheStack")
+{
+    // GCC 16.2 evaluates a contract assertion in a lambda against the closure rather than the `this` it
+    // captured: close()'s check that nothing is attached once read a stack word beside its closure, and
+    // aborted every `isoline run` of a component. Non-zero bytes where that word lies make the misread fail
+    // on an enforcing build every time; the queue's own state, nothing attached, must be what is checked.
+    auto const queue = CompletionQueue::create(std::make_shared<LiveBytesBudget>(HostCallBytes));
+    auto waiter = CountingWaiter {};
+    auto record = WaitRecord { .waiter = &waiter };
+    std::ignore = queue->attach(record);
+    auto junk = std::array<uint8_t volatile, 512> {};
+    for (auto& byte: junk)
+        byte = 0xA5;
+    queue->close();
+    CHECK(junk[0] == 0xA5);
+    CHECK(queue->outstanding() == 0);
 }
 
 TEST_CASE("Completions.storeEndClosesTheQueueItShares")

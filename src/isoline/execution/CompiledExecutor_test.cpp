@@ -801,7 +801,7 @@ TEST_CASE("Contract.entryChecksTheNativeLimit")
                       + ")" + repeated("(local.get 0)", Values) + ") (func))";
     auto const target = isoline::compiler::machine::createTarget(hostConfig(Production, {}).target);
     REQUIRE(target.has_value());
-    auto const area = (*target)->entryAdapterAreaBytes(moduleOf(wide)->module().types[0]);
+    auto const area = (*target)->entryAdapterAreaBytes(moduleOf(wide)->module().funcType(0));
     REQUIRE(area >= Values * 8);
     // Room for a narrow entry and the stub reserve twice over, not for the wide adapter's area.
     auto const room =
@@ -2130,8 +2130,9 @@ TEST_CASE("Contract.noSweepSeesACompiledFrame")
     // A compiled invocation registers its frames' exception roots with the store for its whole run
     // (execution::CompiledRoots, P5b D16), as every engine's invocation registers its own: a host function it
     // calls sees as many holders registered as under the reference, one per invocation in progress. The host
-    // creates exceptions up to the store's cap meanwhile: no sweep runs under a host call, so none charges a
-    // step or reads a compiled frame there.
+    // creates exceptions past the store's cap meanwhile: the sweep that runs under the host call (P20 Task
+    // 13) reclaims none of them, each pinned in the call's root scope (D9), so the cap traps as under the
+    // reference, no step charged.
     if (!hostRunsCompiledCode())
         SKIP("the compiled engine runs no code on this host");
     constexpr auto Calling = std::string_view { R"((module
@@ -2184,7 +2185,7 @@ TEST_CASE("Contract.noSweepSeesACompiledFrame")
     CHECK(called == std::expected<std::vector<Value>, Abrupt> { std::vector { i32(3) } });
     CHECK(*holders == referenceHolders);
     CHECK(instance->store().exceptionRootHolders() == 0);
-    CHECK(polls.count(PollSite::Sweep) == 0);
+    CHECK(polls.count(PollSite::Collection) == 0);
     CHECK(instance->store().used(Limit::Steps) == reference.steps);
     CHECK(*created == std::vector<std::optional<TrapCode>>(2, TrapCode::ExceptionLimitExceeded));
 }

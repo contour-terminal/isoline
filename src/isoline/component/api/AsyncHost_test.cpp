@@ -142,15 +142,18 @@ class CountingDestructor final: public IHostResourceDestructor
 /// with 7 and returns its result; `async` lowers it asynchronously, waits for the subtask when it did not
 /// return at once, and returns the lower's status, the subtask's last state and the result, packed;
 /// `pass-own` (async-typed) lowers `host` synchronously, then `host-own`, and returns the own it got;
-/// `take-own` (async-typed) takes an own and fifteen u32 and returns 1; `cancellable` (async-typed, with a
-/// callback) waits on a waitable set, which a cancellation request ends: its callback then cancels the task;
-/// `probe`, of an instance of its own, is sync-typed and runs on its caller's stack: it calls `probe` and
-/// returns 0; `run`, of an instance of its own, is lifted with a callback: it calls `before` and yields, and
-/// its callback calls `after` and returns. `host` and `host-own` are re-exported.
+/// `give` (async-typed) gets an own from `host-own`, lowers `host` and then passes the own to
+/// `take: async func(own: own<r>)`; `take-own` (async-typed) takes an own and fifteen u32 and returns 1;
+/// `cancellable` (async-typed, with a callback) waits on a waitable set, which a cancellation request ends:
+/// its callback then cancels the task; `probe`, of an instance of its own, is sync-typed and runs on its
+/// caller's stack: it calls `probe` and returns 0; `run`, of an instance of its own, is lifted with a
+/// callback: it calls `before` and yields, and its callback calls `after` and returns. `host` and `host-own`
+/// are re-exported, and `probe` as `host-probe`.
 constexpr auto Guest = std::string_view { R"((component
   (import "r" (type $r (sub resource)))
   (import "host" (func $host async (param "x" u32) (result u32)))
   (import "host-own" (func $host-own async (result (own $r))))
+  (import "take" (func $take async (param "own" (own $r))))
   (import "probe" (func $probe))
   (import "before" (func $before))
   (import "after" (func $after))
@@ -158,12 +161,14 @@ constexpr auto Guest = std::string_view { R"((component
     (import "r" (type $r (sub resource)))
     (import "host" (func $host async (param "x" u32) (result u32)))
     (import "host-own" (func $host-own async (result (own $r))))
+    (import "take" (func $take async (param "own" (own $r))))
     (core module $libc (memory (export "mem") 1))
     (core instance $libc (instantiate $libc))
     (alias core export $libc "mem" (core memory $mem))
     (core func $host-sync (canon lower (func $host)))
     (core func $host-async (canon lower (func $host) async (memory $mem)))
     (core func $host-own-sync (canon lower (func $host-own)))
+    (core func $take-sync (canon lower (func $take)))
     (core func $return (canon task.return (result u32)))
     (core func $return-own (canon task.return (result (own $r))))
     (core func $task-cancel (canon task.cancel))
@@ -177,6 +182,7 @@ constexpr auto Guest = std::string_view { R"((component
       (import "" "host-sync" (func $host-sync (param i32) (result i32)))
       (import "" "host-async" (func $host-async (param i32 i32) (result i32)))
       (import "" "host-own-sync" (func $host-own-sync (result i32)))
+      (import "" "take-sync" (func $take-sync (param i32)))
       (import "" "return" (func $return (param i32)))
       (import "" "return-own" (func $return-own (param i32)))
       (import "" "task-cancel" (func $task-cancel))
@@ -202,6 +208,11 @@ constexpr auto Guest = std::string_view { R"((component
           (i32.or (i32.shl (local.get $status) (i32.const 16))
             (i32.or (i32.shl (call $await (local.get $status)) (i32.const 8)) (i32.load (i32.const 16))))))
       (func (export "pass-own") (drop (call $host-sync (i32.const 7))) (call $return-own (call $host-own-sync)))
+      (func (export "give") (local $own i32)
+        (local.set $own (call $host-own-sync))
+        (drop (call $host-sync (i32.const 7)))
+        (call $take-sync (local.get $own))
+        (call $return (i32.const 0)))
       (func (export "take-own") (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (call $return (i32.const 1)))
       (func (export "cancellable") (result i32) (i32.or (i32.shl (call $set-new) (i32.const 4)) (i32.const 2)))
       (func (export "cancellable-cb") (param $code i32) (param i32 i32) (result i32)
@@ -214,6 +225,7 @@ constexpr auto Guest = std::string_view { R"((component
       (export "host-sync" (func $host-sync))
       (export "host-async" (func $host-async))
       (export "host-own-sync" (func $host-own-sync))
+      (export "take-sync" (func $take-sync))
       (export "return" (func $return))
       (export "return-own" (func $return-own))
       (export "task-cancel" (func $task-cancel))
@@ -225,11 +237,13 @@ constexpr auto Guest = std::string_view { R"((component
     (func (export "sync") async (result u32) (canon lift (core func $i "sync") async))
     (func (export "async") async (result u32) (canon lift (core func $i "async") async))
     (func (export "pass-own") async (result (own $r)) (canon lift (core func $i "pass-own") async))
+    (func (export "give") async (result u32) (canon lift (core func $i "give") async))
     (func (export "take-own") async (param "own" (own $r)) (param "a" u32) (param "b" u32) (param "c" u32) (param "d" u32) (param "e" u32) (param "f" u32) (param "g" u32) (param "h" u32) (param "i" u32) (param "j" u32) (param "k" u32) (param "l" u32) (param "m" u32) (param "n" u32) (param "o" u32) (result u32) (canon lift (core func $i "take-own") async))
     (func (export "cancellable") async (result u32)
       (canon lift (core func $i "cancellable") async (callback (core func $i "cancellable-cb")))))
   (instance $caller
-    (instantiate $Caller (with "r" (type $r)) (with "host" (func $host)) (with "host-own" (func $host-own))))
+    (instantiate $Caller (with "r" (type $r)) (with "host" (func $host)) (with "host-own" (func $host-own))
+      (with "take" (func $take))))
   (component $Inline
     (import "probe" (func $probe))
     (core func $probe (canon lower (func $probe)))
@@ -260,10 +274,12 @@ constexpr auto Guest = std::string_view { R"((component
   (export "sync" (func $caller "sync"))
   (export "async" (func $caller "async"))
   (export "pass-own" (func $caller "pass-own"))
+  (export "give" (func $caller "give"))
   (export "take-own" (func $caller "take-own"))
   (export "cancellable" (func $caller "cancellable"))
   (export "probe" (func $inline "probe"))
   (export "run" (func $yielder "run"))
+  (export "host-probe" (func $probe))
   (export "host" (func $host))
   (export "host-own" (func $host-own))))" };
 
@@ -314,6 +330,17 @@ struct Rig
                     });
                     return HostResult {};
                 })));
+        auto taking =
+            FunctionTypeSpec { .params = {}, .result = std::nullopt, .asyncness = Asyncness::Async };
+        taking.params.emplace_back("own", *own);
+        require(linker.defineAsyncFunction(
+            "take",
+            taking,
+            std::make_shared<AsyncBody>([this](HostComponentContext&, Values, Completion const& completion) {
+                ++takes;
+                completion->resolve([](ValueBuilder&) -> HostResult { return {}; });
+                return HostResult {};
+            })));
         auto const sync = [](std::function<HostResult(HostComponentContext&)>& body) {
             return hostFunction(
                 [&body](HostComponentContext& context, Values const&, ValueBuilder&) -> HostResult {
@@ -381,6 +408,7 @@ struct Rig
     std::function<HostResult(HostComponentContext&)> before {}; ///< What `before` does.
     std::function<HostResult(HostComponentContext&)> after {};  ///< What `after` does.
     uint32_t starts = 0;                                        ///< How often `host` started.
+    uint32_t takes = 0;                                         ///< How often `take` started.
 };
 
 /// The failure of a call that failed (REQUIREd).
@@ -1096,6 +1124,228 @@ TEST_CASE("AsyncHost.callAsyncRefusesAsCallDoes")
     CHECK(moved.state() == PendingState::Returned);
 }
 
+TEST_CASE("AsyncHost.pendingCallMoves")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    auto kept = std::vector<Completion> {};
+    rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
+        kept.push_back(std::move(completion));
+        return {};
+    };
+    auto first = rig.callAsync("async");
+    auto second = rig.callAsync("cancellable");
+    // What a move leaves behind is part of the contract, read through a name of its own.
+    auto& emptied = second;
+    CHECK(rig.store->pendingCallCount() == 2);
+    // Assigned over, the first call is let go; the second is the first handle's now.
+    first = std::move(second);
+    REQUIRE(first.cancel().has_value());
+    CHECK(rig.store->tick().has_value());
+    CHECK(first.state() == PendingState::Cancelled);
+    CHECK(failureOf(first.takeResults()).failure == ComponentCallFailure::Cancelled);
+
+    // Assigned to itself, a handle keeps its call.
+    auto& same = first;
+    first = std::move(same);
+    CHECK(first.state() == PendingState::Cancelled);
+
+    // Moved from, it holds no call: nothing to take, nothing to cancel.
+    auto const third = std::move(first);
+    CHECK(third.state() == PendingState::Cancelled);
+    CHECK(emptied.state() == PendingState::Failed);
+    CHECK(failureOf(emptied.takeResults()).failure == ComponentCallFailure::NotResolved);
+    CHECK(emptied.cancel().has_value());
+}
+
+TEST_CASE("AsyncHost.aLockedDownStoreRefusesEachOperation")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    auto kept = Completion {};
+    rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
+        kept = std::move(completion);
+        return {};
+    };
+    auto pending = rig.callAsync("host");
+    auto const exported = rig.function("sync");
+    auto const arguments = rig.argumentsOf(exported);
+    CHECK(pending.state() == PendingState::Running);
+    rig.probe = [](HostComponentContext&) -> HostResult {
+        return std::unexpected { embedderFailure(1) };
+    };
+    std::ignore = rig.call("probe");
+    REQUIRE(rig.store->isLockedDown());
+    CHECK(pending.state() == PendingState::Failed);
+    CHECK(failureOf(pending.takeResults()).failure == ComponentCallFailure::LockedDown);
+    CHECK(failureOf(pending.cancel()).failure == ComponentCallFailure::LockedDown);
+    CHECK(failureOf(rig.store->runUntil(pending)).failure == ComponentCallFailure::LockedDown);
+    CHECK(failureOf(rig.store->tick()).failure == ComponentCallFailure::LockedDown);
+    CHECK(failureOf(rig.store->callAsync(exported, arguments)).failure == ComponentCallFailure::LockedDown);
+}
+
+TEST_CASE("AsyncHost.aMovedFromStoreRefusesEachOperation")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    auto const pending = rig.callAsync("sync");
+    auto const exported = rig.function("sync");
+    auto const arguments = rig.argumentsOf(exported);
+    CHECK(rig.store->pendingCallCount() == 1);
+    auto const moved = ComponentStore { std::move(*rig.store) };
+    CHECK(rig.store->pendingCallCount() == 0);
+    CHECK(moved.pendingCallCount() == 1);
+    CHECK(failureOf(rig.store->tick()).failure == ComponentCallFailure::StoreDeleted);
+    CHECK(failureOf(rig.store->runUntil(pending)).failure == ComponentCallFailure::StoreDeleted);
+    CHECK(failureOf(rig.store->callAsync(exported, arguments)).failure == ComponentCallFailure::StoreDeleted);
+    CHECK(pending.state() == PendingState::Returned);
+}
+
+TEST_CASE("AsyncHost.resultsPastMaxHostOwnsLockDown")
+{
+    // The own the call returned joins the host's when it is taken: one more than the host may hold.
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig { isoline::component::ComponentLimits { .maxHostOwns = 1 } };
+    auto pending = rig.callAsync("host-own");
+    REQUIRE(pending.state() == PendingState::Returned);
+    REQUIRE(
+        rig.store->hostResource(rig.resource, 6, isoline::component::canonical::Ownership::Own).has_value());
+    CHECK(trapOf(pending.takeResults()).code == TrapCode::HostOwns);
+    CHECK(rig.store->isLockedDown());
+    // Both the result's resource and the host's own end with the store, once each.
+    rig.store.reset();
+    CHECK(rig.destructor->destroyed == 2);
+}
+
+TEST_CASE("AsyncHost.argumentsPastMaxHostOwnsFailTheCall")
+{
+    // The own the guest passes joins the host's as the function starts: the host holds its one own already.
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig { isoline::component::ComponentLimits { .maxHostOwns = 1 } };
+    rig.host = [&](HostComponentContext& context, Values, Completion const& completion) -> HostResult {
+        if (!context.newOwn(rig.resource, 6))
+            return std::unexpected { embedderFailure(98) };
+        completion->resolve(returning(0));
+        return {};
+    };
+    CHECK(failureOf(rig.call("give")).failure == ComponentCallFailure::ResourceExhausted);
+    CHECK(rig.takes == 0);
+    CHECK(rig.store->isLockedDown());
+
+    auto roomy = Rig {};
+    CHECK(u32Of(roomy.call("give")) == 0);
+    CHECK(roomy.takes == 1);
+}
+
+TEST_CASE("AsyncHost.callAsyncOfAnOwnPassedTwiceIsRefused")
+{
+    // Each own is the host's once: a released handle is none to pass.
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    auto const own = rig.store->hostResource(rig.resource, 5, isoline::component::canonical::Ownership::Own);
+    REQUIRE(own.has_value());
+    auto const taking = rig.function("take-own");
+    auto builder = rig.instance->argumentsFor(taking);
+    REQUIRE(builder.has_value());
+    builder->resource(*own);
+    for (auto const value: std::views::iota(uint32_t { 1 }, uint32_t { 16 }))
+        builder->scalar(value);
+    auto const built = builder->finish();
+    REQUIRE(built.has_value());
+    REQUIRE(rig.store->callAsync(taking, *built).has_value());
+    CHECK(failureOf(rig.store->callAsync(taking, *built)).failure == ComponentCallFailure::ArgumentMismatch);
+    CHECK_FALSE(rig.store->isLockedDown());
+}
+
+TEST_CASE("AsyncHost.callAsyncOfAReexportedHostFunctionReturnsAtOnce")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    auto calls = 0;
+    rig.probe = [&](HostComponentContext&) -> HostResult {
+        ++calls;
+        return {};
+    };
+    auto pending = rig.callAsync("host-probe");
+    CHECK(calls == 1);
+    REQUIRE(pending.state() == PendingState::Returned);
+    auto const results = pending.takeResults();
+    REQUIRE(results.has_value());
+    CHECK(results->rootCount() == 0);
+}
+
+TEST_CASE("AsyncHost.aCallDroppedUnderItsProducerResolvesNobody")
+{
+    // The results' producer is host code, under which the embedder may let go of the call: what it built goes
+    // to nobody.
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig {};
+    auto kept = Completion {};
+    rig.host = [&](HostComponentContext&, Values, Completion completion) -> HostResult {
+        kept = std::move(completion);
+        return {};
+    };
+    auto pending = std::optional { rig.callAsync("host") };
+    auto produced = 0;
+    kept->resolve([&](ValueBuilder& results) -> HostResult {
+        ++produced;
+        pending.reset();
+        results.scalar(uint32_t { 9 });
+        return {};
+    });
+    kept.reset();
+    CHECK(rig.store->tick().has_value());
+    CHECK(produced == 1);
+    CHECK(rig.store->pendingCallCount() == 0);
+    CHECK_FALSE(rig.store->isLockedDown());
+    CHECK(rig.store->tick() == TickResult::Idle);
+}
+
+TEST_CASE("AsyncHost.deferToNextTurnRefusals")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    using Deferred = std::optional<std::expected<void, isoline::component::canonical::Trap>>;
+    auto const nothing = [](HostComponentContext&) -> HostResult {
+        return {};
+    };
+
+    SECTION("a store locked down under the caller")
+    {
+        auto rig = Rig {};
+        auto deferred = Deferred {};
+        auto nested = false;
+        rig.probe = [&](HostComponentContext& context) -> HostResult {
+            if (nested)
+                return std::unexpected { embedderFailure(1) };
+            nested = true;
+            std::ignore = rig.call("probe");
+            deferred = context.deferToNextTurn(nothing);
+            return {};
+        };
+        std::ignore = rig.call("probe");
+        REQUIRE(deferred.has_value());
+        REQUIRE_FALSE(deferred->has_value());
+        CHECK(deferred->error().code == TrapCode::CannotEnter);
+    }
+
+    SECTION("a budget with no room for its record")
+    {
+        auto rig = Rig { isoline::component::ComponentLimits { .maxLiveValueBytes = 4096 } };
+        auto deferred = Deferred {};
+        rig.probe = [&](HostComponentContext& context) -> HostResult {
+            // Every deferral keeps its record until the next turn: the budget ends before the tries do.
+            for ([[maybe_unused]] auto const attempt: std::views::iota(0, 4096))
+                if (deferred = context.deferToNextTurn(nothing); !deferred->has_value())
+                    return {};
+            return {};
+        };
+        std::ignore = rig.call("probe");
+        REQUIRE(deferred.has_value());
+        REQUIRE_FALSE(deferred->has_value());
+        CHECK(deferred->error().code == TrapCode::LiveValueBytes);
+    }
+}
+
 TEST_CASE("AsyncHost.secondSettleIsAContractViolation", "[.contract]")
 {
     // Hidden: CTest runs it alone and expects the report
@@ -1127,4 +1377,117 @@ TEST_CASE("AsyncHost.cancelledWithoutRequestIsAContractViolation", "[.contract]"
     std::ignore = rig.call("sync");
     std::puts("contract-test: the check let the cancellation through");
     FAIL("a completion nobody asked to cancel was cancelled without a contract violation");
+}
+
+namespace
+{
+
+/// A component over the host's sync-typed `wait: func(x: u32) -> u32`, which the host implements as a
+/// blocking host function. `sync` (sync-typed, lifted synchronously) and `callback` (async-typed, lifted with
+/// a callback) each lower `wait` synchronously with 7 and return its result.
+constexpr auto BlockingGuest = std::string_view { R"((component
+  (import "wait" (func $wait (param "x" u32) (result u32)))
+  (core func $wait (canon lower (func $wait)))
+  (core func $return (canon task.return (result u32)))
+  (core module $m
+    (import "" "wait" (func $wait (param i32) (result i32)))
+    (import "" "return" (func $return (param i32)))
+    (func (export "sync") (result i32) (call $wait (i32.const 7)))
+    (func (export "callback") (result i32) (call $return (call $wait (i32.const 7))) (i32.const 0))
+    (func (export "callback-cb") (param i32 i32 i32) (result i32) (unreachable)))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "wait" (func $wait))
+    (export "return" (func $return))))))
+  (func (export "sync") (result u32) (canon lift (core func $i "sync")))
+  (func (export "callback") async (result u32)
+    (canon lift (core func $i "callback") async (callback (core func $i "callback-cb")))))
+)" };
+
+/// A store of BlockingGuest whose `wait` keeps its completion for the test to settle.
+struct BlockingRig
+{
+    BlockingRig()
+    {
+        auto const u32 = linker.types().primitive(isoline::component::types::ValueKind::U32);
+        require(linker.defineAsyncFunction(
+            "wait",
+            FunctionTypeSpec { .params = { { "x", u32 } }, .result = u32, .asyncness = Asyncness::Sync },
+            std::make_shared<AsyncBody>([this](HostComponentContext&, Values args, Completion completion) {
+                argument = args.root(0).scalar<uint32_t>();
+                if (onStart)
+                    onStart(std::move(completion));
+                else
+                    kept = std::move(completion);
+                return HostResult {};
+            })));
+        instance = instanceOf(store->instantiate(component, linker));
+    }
+
+    /// Starts the export @p name (REQUIREd to start).
+    [[nodiscard]] PendingCall callAsync(std::string_view name) const
+    {
+        auto const exported = lookup(*instance, name);
+        REQUIRE(exported.has_value());
+        auto builder = instance->argumentsFor(*exported);
+        REQUIRE(builder.has_value());
+        auto built = builder->finish();
+        REQUIRE(built.has_value());
+        auto started = store->callAsync(*exported, *built);
+        REQUIRE(started.has_value());
+        return std::move(*started);
+    }
+
+    ApiHarness harness {};
+    isoline::component::api::Component component { harness.load(
+        componentText(BlockingGuest),
+        ComponentConfig { .features = asyncOptions(isoline::api::ExecutionEngine::Reference).features }) };
+    Linker linker { ComponentConfig {} };
+    std::unique_ptr<ComponentStore> store { std::make_unique<ComponentStore>(harness.store()) };
+    std::optional<ComponentInstance> instance {};
+    Completion kept {};                         ///< The completion of `wait`'s call, once it started.
+    std::function<void(Completion)> onStart {}; ///< Takes the completion instead of `kept`, when set.
+    std::optional<uint32_t> argument {};        ///< What `wait` was passed.
+};
+
+} // namespace
+
+TEST_CASE("AsyncHost.blockingHostFunctionSuspendsACallbackTask")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = BlockingRig {};
+    auto pending = rig.callAsync("callback");
+    // The guest waits on its own thread: the store's turn returns, awaiting the host, rather than blocking.
+    CHECK(rig.store->tick() == TickResult::AwaitingHost);
+    REQUIRE(rig.kept != nullptr);
+    CHECK(rig.argument == 7U);
+    CHECK(pending.state() == PendingState::Running);
+    rig.kept->resolve(returning(9));
+    rig.kept.reset();
+    CHECK(rig.store->runUntil(pending) == RunOutcome::Done);
+    REQUIRE(pending.state() == PendingState::Returned);
+    CHECK(u32Of(pending.takeResults()) == 9);
+    CHECK_FALSE(rig.store->isLockedDown());
+}
+
+TEST_CASE("AsyncHost.blockingHostFunctionSuspendsASyncLiftedExport", "[threading]")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = BlockingRig {};
+    auto const watchdog = Watchdog { rig.store->interrupter(), Deadline };
+    auto resolver = JoiningThread {};
+    rig.onStart = [&resolver](Completion completion) {
+        resolver = JoiningThread { [completion = std::move(completion)] {
+            std::this_thread::sleep_for(std::chrono::milliseconds { 5 });
+            completion->resolve(returning(11));
+        } };
+    };
+    // A sync-lifted export's call waits on its caller's stack until the host completes the blocking call.
+    auto const exported = lookup(*rig.instance, "sync");
+    REQUIRE(exported.has_value());
+    auto builder = rig.instance->argumentsFor(*exported);
+    REQUIRE(builder.has_value());
+    auto built = builder->finish();
+    REQUIRE(built.has_value());
+    CHECK(u32Of(rig.instance->call(*exported, *built)) == 11);
+    CHECK(rig.argument == 7U);
 }

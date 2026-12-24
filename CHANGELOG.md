@@ -6,8 +6,45 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
 
 ## Unreleased
 
+### Added
+
+- **Bulk access to numeric GC arrays**: `Store::newArrayFromBytes()`, `arrayReadBytes()` and `arrayWriteBytes()`
+  copy the elements of an array of numbers or of a packed type to or from a host buffer in one call, little-endian
+  on every host ([embedding.md](docs/embedding.md#garbage-collection)).
+- **Debugging a guest from C++** ([embedding.md](docs/embedding.md#debugging-a-guest)). `isoline::debug::Debugger`,
+  given to a store as `StoreOptions::debugger`, stops its guest at breakpoints, after steps, on request, at entry, at
+  traps and at throws. While it is stopped, its client, an `IDebugHandler`, reads and changes locals, globals, tables,
+  memories and GC objects, reads the operand stack and exceptions, and calls guest functions. It needs an engine that
+  makes debug code (`EngineConfig::debugCode`), which the interpreter alone does; every other engine runs the code it
+  ran before. Source files, lines, the call stack with its inlined calls, steps and variables come from the module's
+  DWARF through a library of its own, `isoline::symbols`. No Debug Adapter Protocol and no components yet (issue #17).
+- **WASI 0.3's network: `wasi:sockets` and `wasi:http`** ([docs/wasi.md](docs/wasi.md)). TCP, UDP and name
+  lookup, and an HTTP/1.1 client, service and middleware over core-cpp's `core::http`, all behind one network
+  policy per `WasiHost` (`policy::NetworkPolicy`) that denies everything by default and is checked on the address
+  at the moment of each operation. An embedder passes the policy to `makeNativeWasiServices`
+  (`NativeNetworkOptions`) and defines wasi:http with `wasi::http::WasiHttp` beside `WasiHost`
+  ([embedding.md](docs/embedding.md#the-wasi-host)). `https` needs a build with `ISOLINE_WITH_TLS` (system
+  OpenSSL); without it an `https` request is `configuration-error`.
+- **`isoline serve`** serves a `wasi:http/service` component, a fresh store per request, bounded by a request
+  deadline, a post-response grace, admission by concurrency and memory budget, and a drain on SIGINT or SIGTERM
+  ([docs/cli.md](docs/cli.md#serve-input-options)).
+- **Network grants for `isoline run` and `serve`**: `--allow-connect`, `--allow-bind`, `--allow-listen`,
+  `--allow-lookup`, `--inherit-network` and `--tls-trust`; with none, a component has no network.
+- **The 100 % WASI 0.3 check covers all six packages**: every bound function is reached by the pinned
+  wasi-testsuite or covered by a named test that passed, on every OS ([docs/conformance.md](docs/conformance.md)).
+
+### Fixed
+
+- **`Engine::loadPrecompiled()` and the cache no longer refuse arm64 code of a function that allocates or calls
+  out of line before a tail call** with a reference live across it (`SlotOutsideSpillRange`). The code was
+  right and ran when it was compiled in the process; only the check of a stored object was wrong.
+
 ### Changed
 
+- **A component's exports are found by semver-compatible version**, as its imports already were: `isoline run`,
+  `isoline serve`, `ComponentInstance::function`, `module` and `resource`, and the typed bindings take the exact
+  name, else the highest compatible version of the interface. A guest built against another WASI 0.3 release than
+  the host's (wasi-sdk 34 targets 0.3.0) is no longer refused as "not a wasi:cli/command component".
 - **A component store's lockdown destroys the host resources it holds, and a store's end destroys the guests' owns
   before the host's.** A host type's destructor (`HostResourceType`) now runs when the store locks down, as it
   did at the store's end, and `drop` of a host type's own that an unwinding thread runs destroys it too. At the

@@ -1,0 +1,9 @@
+package foo:ffffffffffffffff;
+
+interface maps {
+  // ng>;
+}
+
+world maps-womld{
+  import maps;
+ }

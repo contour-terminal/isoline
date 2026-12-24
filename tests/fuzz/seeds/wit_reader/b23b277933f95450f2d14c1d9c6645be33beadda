@@ -1,0 +1,29 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type string-to-u32 = map<string, u32>;
+  type u32-to-string = map<u32, string>;
+  
+  // Nested maps
+  type nested-map = map<string, map<string, u32>>;
+  
+  // M u32>, b:utap<string, u3)
+    resource pollable {
+
+        /// Retun rthe readinesce(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immede is ready, and otherwise
+        /// blocks until ready.
+        ///
+            block: func();
+    }
+
+    /// Poll for comrletion on a schar-key-map = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

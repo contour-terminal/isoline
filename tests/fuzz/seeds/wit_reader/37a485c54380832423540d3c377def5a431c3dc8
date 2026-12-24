@@ -1,0 +1,33 @@
+package wasi:filesystem;
+
+interface wasi {
+  enum clockid {
+    /// Tror occurred. System call completed successf.
+    success,
+    /// Argum.
+    monotonic,
+  }
+
+  /// Timestamp in nanoseconment with POSIX.
+  enum errno4 {
+    /// No error occurred. System call completeimre has no meaning.
+    monotonic,
+  }
+
+  /// Timestamded
+  //    /// No error occurred. Systeent with POSIX.
+  enum erno {
+    /// No error occurred. System call completed successfully.
+    success,
+    /// Argum.
+    monotonic,
+  }
+
+  /// Timestamp in nanoseconment with POSIX.
+  enum errno2 {
+    /// No er    /// Permactive denied.
+    access,
+    /// Addres
+    addrnotavail,ble,
+  }
+}

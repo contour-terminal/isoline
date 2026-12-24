@@ -832,10 +832,11 @@ TEST_CASE("Engine.compiledOffersEveryFeature")
 {
     // compiledFeatures() is the widest set the compiled engine is constructed with: every feature since P5b
     // Task 28, the P5b-c gate, flipped SIMD and relaxed SIMD, so a compiled engine loads what the other
-    // engines do with any feature set, a SIMD module included.
-    static_assert(isoline::api::compiledFeatures() == FeatureSet::all());
+    // engines do with any feature set, a SIMD module included; and garbage collection since P20b Task 26.
+    constexpr auto Compiled = FeatureSet::all();
+    static_assert(isoline::api::compiledFeatures() == Compiled);
     auto const engine = Engine { compiledConfig() };
-    CHECK(engine.config().features == FeatureSet::all());
+    CHECK(engine.config().features == Compiled);
     auto const simd = engine.load(v128ConstBytes());
     if (hostRunsCompiledCode())
         CHECK(simd.has_value());
@@ -885,6 +886,10 @@ TEST_CASE("Engine.compiledRowAdmitsWhatItCompiles")
     auto wasm3 = compiledConfig();
     wasm3.features = FeatureSet::wasm3();
     CHECK(row.admits(wasm3));
+    // Debug code is the interpreter's alone.
+    auto debug = compiledConfig();
+    debug.debugCode = isoline::api::DebugCode::Emitted;
+    CHECK_FALSE(row.admits(debug));
     auto const rule = isoline::api::hostFrameRule();
     if (!rule)
         SKIP("no frame rule on this host: no Deterministic grant is checked");
@@ -1473,7 +1478,7 @@ TEST_CASE("Engine.identityIgnoresLoadLimits")
 TEST_CASE("Engine.threadsInstructionsFollowTheEngineRow")
 {
     // Through the public API: a module using any threads instruction, the fence included, loads on every
-    // engine, whose rows leave nothing unrunnable: both interpreters, under all(), and the compiled engine,
+    // engine, whose rows leave threads runnable: both interpreters, under all(), and the compiled engine,
     // which compiles threads since P21b (compiler::compiledFeatures()), where this host runs compiled code:
     // there in a module of the instruction's function and its memory alone, as the interpreters' fixture
     // module declares a tag, which the compiled engine defers to P5b.
@@ -1498,7 +1503,7 @@ TEST_CASE("Engine.threadsInstructionsFollowTheEngineRow")
         auto const engine =
             Engine { isCompiled ? compiledConfig()
                                 : EngineConfig { .features = FeatureSet::all(), .engine = engineKind } };
-        CHECK(isoline::api::engines::rowOf(engineKind)->unrunnable == FeatureSet::none());
+        CHECK_FALSE(isoline::api::engines::rowOf(engineKind)->unrunnable.has(isoline::Feature::Threads));
         for (auto const& row: OpcodeTable)
         {
             if (!isThreadsRow(row.opcode))

@@ -26,9 +26,13 @@ struct InternalTextName
 /// opcodeNamed() never finds their table text; textName() gives the text here.
 ///
 /// Typed select's table text is "select_t"; the text format writes it `select (result t)`: `select`
-/// followed by a `(result …)` list reads as typed select.
+/// followed by a `(result …)` list reads as typed select. GC's ref.test and ref.cast of a nullable
+/// reference type, "ref.test_null" and "ref.cast_null", are written `ref.test (ref null ht)` and
+/// `ref.cast (ref null ht)`.
 inline constexpr auto InternalTextNames = std::to_array<InternalTextName>({
     { .opcode = binary::Opcode::SelectTyped, .text = "select" },
+    { .opcode = binary::Opcode::RefTestNull, .text = "ref.test" },
+    { .opcode = binary::Opcode::RefCastNull, .text = "ref.cast" },
 });
 
 /// An index space of the text format: what an identifier binds into, and what an index is looked up in.
@@ -44,10 +48,11 @@ enum class IndexSpace : uint8_t
     Data,
     Local, ///< A function's parameters and locals: one space per function.
     Label, ///< The blocks around an instruction, innermost first: one space per instruction.
+    Field, ///< A struct type's fields: one space per type, the type the index before it names.
 };
 
 /// The last IndexSpace enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastIndexSpace = IndexSpace::Label;
+inline constexpr auto LastIndexSpace = IndexSpace::Field;
 
 /// Which field of binary::Instruction an index immediate goes to.
 enum class InstructionField : uint8_t
@@ -70,6 +75,7 @@ enum class IndexArity : uint8_t
     OptionalOne, ///< `x?`: the one index may be left out.
     NoneOrTwo,   ///< `(x y)?`: both indices, or neither.
     OneOrTwo,    ///< `x? y`: both indices, or the second one alone.
+    Two,         ///< `x y`: both indices are required.
 };
 
 /// The text grammar of an immediate kind made of indices only (spec §6.5).
@@ -130,6 +136,25 @@ inline constexpr auto IndexImmediates = std::to_array<IndexImmediate>({
       .arity = IndexArity::OneOrTwo,
       .operands = { { { .space = IndexSpace::Memory, .field = InstructionField::B },
                       { .space = IndexSpace::Data, .field = InstructionField::A } } } },
+    // GC's: an array or struct type, then what of it or for it. A field is looked up among the fields of the
+    // type the index before it names.
+    { .kind = binary::ImmediateKind::TypeField,
+      .arity = IndexArity::Two,
+      .operands = { { { .space = IndexSpace::Type, .field = InstructionField::A },
+                      { .space = IndexSpace::Field, .field = InstructionField::B } } } },
+    { .kind = binary::ImmediateKind::TypeData,
+      .arity = IndexArity::Two,
+      .operands = { { { .space = IndexSpace::Type, .field = InstructionField::A },
+                      { .space = IndexSpace::Data, .field = InstructionField::B } } } },
+    { .kind = binary::ImmediateKind::TypeElement,
+      .arity = IndexArity::Two,
+      .operands = { { { .space = IndexSpace::Type, .field = InstructionField::A },
+                      { .space = IndexSpace::Element, .field = InstructionField::B } } } },
+    // The destination's type first, then the source's.
+    { .kind = binary::ImmediateKind::TypeType,
+      .arity = IndexArity::Two,
+      .operands = { { { .space = IndexSpace::Type, .field = InstructionField::A },
+                      { .space = IndexSpace::Type, .field = InstructionField::B } } } },
 });
 
 /// The text grammar of an immediate kind made of indices only.
@@ -225,6 +250,13 @@ inline constexpr auto AlignmentPrefix = std::string_view { "align=" };
 /// @param text The instruction's name, as the text format spells it.
 /// @return The instruction, or nullopt when no OpcodeTable row outside InternalTextNames has that text.
 [[nodiscard]] std::optional<binary::Opcode> opcodeNamed(std::string_view text) noexcept;
+
+/// The form of a GC cast instruction that takes a nullable reference type: the InternalTextNames row the
+/// text format spells as @p opcode, with a HeapTypeNullable immediate (ref.test_null for ref.test,
+/// ref.cast_null for ref.cast).
+/// @param opcode A HeapTypeNonNull instruction, as opcodeNamed() finds it.
+/// @return Its nullable form, or @p opcode itself when it has none.
+[[nodiscard]] binary::Opcode nullableFormOf(binary::Opcode opcode) noexcept;
 
 /// The name the text format spells an instruction with: the inverse of opcodeNamed().
 /// @param opcode The instruction.

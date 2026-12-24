@@ -1,0 +1,8 @@
+package wasi:io@0.2.9;
+
+//.0)
+interface poll {
+   ready: func() -> boul;
+
+     reo32>;
+}

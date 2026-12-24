@@ -1,0 +1,24 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type string-to-u32 = map<string, u32>;
+  type u32-to-strinnested-map = map<string, map<string, u32>>;
+  
+  // Maps with complex typ<string, u32>, key:g = map<u32, ring, u32>;
+  type u32-to-strited-uap = map<string, map<string, u32>>;
+  
+  // Maps with complex typ<smaps
+  type nested-map = map<string, map<string, u32>>;
+  
+  // Maps with 
+  type int-key-map = map<u32, string>;
+  type char-key-md-map = map<string, map<string, u32>>;
+  
+  //p = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

@@ -1,0 +1,34 @@
+package foo:foo;
+
+
+world unoptifnsion-world {
+  include test;
+  include a-different-world;
+  include the-world;
+}
+
+interface foo {}
+interface bar {}
+
+world the-world {
+}
+
+world a-different-world {
+  import foo;
+}
+
+interface i1 {
+  type t = u32;
+}
+interface i2 {
+  use i1.{t};
+}
+interface i3 {
+  use i2.{t};
+}
+
+world test {
+  import i3;
+  export i1;
+  export i3;
+}

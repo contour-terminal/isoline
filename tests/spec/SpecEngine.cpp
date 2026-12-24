@@ -13,8 +13,11 @@
 #include <string_view>
 
 #include "SpecFeatures.hpp"
+#include <isoline/api/EngineUse.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 
 namespace isoline::spectest
 {
@@ -52,6 +55,18 @@ namespace
         { .mode = runtime::ExecutionMode::Production, .name = "production" },
         { .mode = runtime::ExecutionMode::Deterministic, .name = "deterministic" },
     });
+
+    /// Whether the interpreter runs debug code, as a command line names it.
+    struct DebugCodeName
+    {
+        runtime::DebugCode debugCode; ///< Whether it does.
+        std::string_view name;        ///< Its name.
+    };
+
+    constexpr auto DebugCodeNames = std::to_array<DebugCodeName>({
+        { .debugCode = runtime::DebugCode::Omitted, .name = "omitted" },
+        { .debugCode = runtime::DebugCode::Emitted, .name = "emitted" },
+    });
 } // namespace
 
 std::optional<runtime::ExecutionMode> modeNamed(std::string_view name) noexcept
@@ -60,87 +75,137 @@ std::optional<runtime::ExecutionMode> modeNamed(std::string_view name) noexcept
     return found == ModeNames.end() ? std::nullopt : std::optional { found->mode };
 }
 
+CollectorName const* collectorNamed(std::string_view name) noexcept
+{
+    auto const found = std::ranges::find(CollectorNames, name, &CollectorName::name);
+    return found == CollectorNames.end() ? nullptr : &*found;
+}
+
 BoundsName const* boundsNamed(std::string_view name) noexcept
 {
     auto const found = std::ranges::find(BoundsNames, name, &BoundsName::name);
     return found == BoundsNames.end() ? nullptr : &*found;
 }
 
-std::expected<RunOptions, std::string> parseOptions(std::span<char const* const> arguments)
+namespace
 {
-    auto features = std::optional<FeatureSet> {};
-    auto const* row = static_cast<api::engines::EngineRow const*>(nullptr);
-    auto dispatch = std::optional<interpreter::Dispatch> {};
-    auto mode = std::optional<runtime::ExecutionMode> {};
-    auto const* bounds = static_cast<BoundsName const*>(nullptr);
-    if (arguments.size() % 2 != 0)
-        return std::unexpected { std::string { "every option takes one value" } };
-    for (auto const pair: std::views::iota(std::size_t { 0 }, arguments.size() / 2))
+    /// What a command line's options named so far: each nothing until named, which it may be once.
+    struct NamedOptions
     {
-        auto const name = std::string_view { arguments[2 * pair] };
-        auto const value = std::string_view { arguments[(2 * pair) + 1] };
+        std::optional<FeatureSet> features;
+        api::engines::EngineRow const* row = nullptr;
+        std::optional<interpreter::Dispatch> dispatch;
+        std::optional<runtime::ExecutionMode> mode;
+        std::optional<runtime::DebugCode> debugCode;
+        BoundsName const* bounds = nullptr;
+        CollectorName const* collector = nullptr;
+    };
+
+    /// Reads option @p name of value @p value into @p named.
+    /// @return Nothing, or why it names nothing: an unknown or repeated option, or a value no table names.
+    [[nodiscard]] std::expected<void, std::string> readOption(NamedOptions& named,
+                                                              std::string_view name,
+                                                              std::string_view value)
+    {
         auto const repeated = std::format("{} is given twice", name);
         if (name == "--features")
         {
-            if (features)
+            if (named.features)
                 return std::unexpected { repeated };
-            auto named = featuresNamed(value);
-            if (!named)
-                return std::unexpected { named.error() };
-            features = *named;
+            auto features = featuresNamed(value);
+            if (!features)
+                return std::unexpected { features.error() };
+            named.features = *features;
         }
         else if (name == "--engine")
         {
-            if (row != nullptr)
+            if (named.row != nullptr)
                 return std::unexpected { repeated };
-            row = api::engines::rowNamed(value);
-            if (row == nullptr)
+            named.row = api::engines::rowNamed(value);
+            if (named.row == nullptr)
                 return std::unexpected { std::format("no engine is named '{}'", value) };
         }
         else if (name == "--dispatch")
         {
-            if (dispatch)
+            if (named.dispatch)
                 return std::unexpected { repeated };
-            dispatch = interpreter::dispatchNamed(value);
-            if (!dispatch)
+            named.dispatch = interpreter::dispatchNamed(value);
+            if (!named.dispatch)
                 return std::unexpected { std::format("no dispatch is named '{}'", value) };
-            if (!interpreter::isAvailable(*dispatch))
+            if (!interpreter::isAvailable(*named.dispatch))
                 return std::unexpected { std::format("this build did not compile the {} dispatch", value) };
         }
         else if (name == "--mode")
         {
-            if (mode)
+            if (named.mode)
                 return std::unexpected { repeated };
-            mode = modeNamed(value);
-            if (!mode)
+            named.mode = modeNamed(value);
+            if (!named.mode)
                 return std::unexpected { std::format("no execution mode is named '{}'", value) };
+        }
+        else if (name == "--debug-code")
+        {
+            if (named.debugCode)
+                return std::unexpected { repeated };
+            auto const found = std::ranges::find(DebugCodeNames, value, &DebugCodeName::name);
+            if (found == DebugCodeNames.end())
+                return std::unexpected { std::format("--debug-code is omitted or emitted, not '{}'", value) };
+            named.debugCode = found->debugCode;
         }
         else if (name == "--bounds")
         {
-            if (bounds != nullptr)
+            if (named.bounds != nullptr)
                 return std::unexpected { repeated };
-            bounds = boundsNamed(value);
-            if (bounds == nullptr)
+            named.bounds = boundsNamed(value);
+            if (named.bounds == nullptr)
                 return std::unexpected { std::format("no bounds mode is named '{}'", value) };
+        }
+        else if (name == "--collector")
+        {
+            if (named.collector != nullptr)
+                return std::unexpected { repeated };
+            named.collector = collectorNamed(value);
+            if (named.collector == nullptr)
+                return std::unexpected { std::format("no collector is named '{}'", value) };
         }
         else
             return std::unexpected { std::format("unknown option '{}'", name) };
+        return {};
     }
-    if (!features)
+} // namespace
+
+std::expected<RunOptions, std::string> parseOptions(std::span<char const* const> arguments)
+{
+    if (arguments.size() % 2 != 0)
+        return std::unexpected { std::string { "every option takes one value" } };
+    auto named = NamedOptions {};
+    for (auto const pair: std::views::iota(std::size_t { 0 }, arguments.size() / 2))
+    {
+        if (auto const read = readOption(named, arguments[2 * pair], arguments[(2 * pair) + 1]); !read)
+            return std::unexpected { read.error() };
+    }
+    if (!named.features)
         return std::unexpected { std::string { "--features is required" } };
-    if (row == nullptr)
-        row = api::engines::rowOf(runtime::ExecutionEngine::Reference);
-    if (api::engines::engineUseOf(row->engine).dispatch == api::engines::DispatchUse::None && dispatch)
+    auto const* const row =
+        named.row != nullptr ? named.row : api::engines::rowOf(runtime::ExecutionEngine::Reference);
+    if (api::engines::engineUseOf(row->engine).dispatch == api::engines::DispatchUse::None && named.dispatch)
         return std::unexpected { std::string { "--dispatch names the interpreter's dispatch" } };
-    auto const guardPages = bounds != nullptr ? bounds->guardPages : std::nullopt;
+    auto const debugCode = named.debugCode.value_or(runtime::DebugCode::Omitted);
+    if (!api::engines::admitsDebugCode(row->engine, debugCode))
+        return std::unexpected { std::string { "--debug-code names the interpreter's debug code" } };
+    auto const guardPages = named.bounds != nullptr ? named.bounds->guardPages : std::nullopt;
     if (api::engines::engineUseOf(row->engine).compile != api::engines::CompileUse::Compiled && guardPages)
         return std::unexpected { std::string {
             "--bounds names guard pages, which only the compiled engine uses" } };
-    return RunOptions { .features = *features,
-                        .engine = SpecEngine { .row = row,
-                                               .dispatch = dispatch.value_or(interpreter::bestDispatch()),
-                                               .mode = mode.value_or(runtime::ExecutionMode::Production),
-                                               .guardPages = guardPages } };
+    return RunOptions { .features = *named.features,
+                        .engine = SpecEngine {
+                            .row = row,
+                            .dispatch = named.dispatch.value_or(interpreter::bestDispatch()),
+                            .mode = named.mode.value_or(runtime::ExecutionMode::Production),
+                            .debugCode = debugCode,
+                            .guardPages = guardPages,
+                            .collector = named.collector != nullptr ? named.collector->factory
+                                                                    : CollectorNames.front().factory } };
 }
 
 } // namespace isoline::spectest

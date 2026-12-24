@@ -1,0 +1,13 @@
+package foozzzzzzzzzzzzz:foo;
+
+interface foo {}
+interface bar {}
+
+world t-world {
+  import foo;
+}
+
+interface i1 {
+  type t = u32;
+}
+interface i2 {}

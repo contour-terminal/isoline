@@ -56,18 +56,19 @@ def register(line, name, module=None):
     return command
 
 
-GC_MESSAGE = "rec group usage requires `gc` proposal to be enabled"
+# The reason of an UNRUNNABLE root, the only root a core file's poisoning has since the GC cut is gone.
+ROOT = "threads: runs from P21 Task 9: threads must be enabled for shared memories"
 
 
-def skipsOf(commands, cut, imports=None):
-    """The skip reason of each of commands, None for one that is kept: imported in order as one file whose
-    modules are given as bytes, import from the names imports maps them to, and are rejected by the cut with
-    the message cut maps them to."""
-    text, _, _ = manifest(commands, ["binary"] * len(commands), cut=cut, imports=imports)
+def skipsOf(commands, unrunnable, imports=None):
+    """The entry reason of each of commands, `skip` or `unrunnable`, None for one that runs: imported in order as
+    one file whose modules are given as bytes, import from the names imports maps them to, and cannot run for
+    the reason unrunnable maps them to."""
+    text, _, _ = manifest(commands, ["binary"] * len(commands), unrunnable=unrunnable, imports=imports)
     reasons = [None] * len(commands)
     for line in text.splitlines()[1:]:
         ordinal, _, kind, value = line.split(" ")
-        if kind == "skip":
+        if kind in ("skip", "unrunnable"):
             reasons[int(ordinal)] = hexText(value)
     return reasons
 
@@ -77,18 +78,19 @@ def skipped(reasons):
 
 
 class PoisoningTest(unittest.TestCase):
-    """A module the cut removes is skipped, and so is every command that uses it, until a module replaces it."""
+    """A module that cannot run yet is loaded only, and every command that uses it is skipped, until a module
+    replaces it."""
 
-    CUT = {"g.wasm": GC_MESSAGE}
+    ROOTS = {"g.wasm": ROOT}
 
     def skips(self, commands, imports=None):
-        return skipsOf(commands, self.CUT, imports)
+        return skipsOf(commands, self.ROOTS, imports)
 
     def test_theCurrentModuleIsPoisonedUntilTheNextModule(self):
         reasons = self.skips([module(1, name="M"), module(2, filename="g.wasm"), invoke(3), invoke(4, module="M"),
                               module(5), invoke(6)])
         self.assertEqual(skipped(reasons), [False, True, True, False, False, False])
-        self.assertEqual(reasons[2], f"gc: {GC_MESSAGE} (root wast line 2; wast line 3)")
+        self.assertEqual(reasons[2], f"{ROOT} (root wast line 2; wast line 3)")
 
     def test_aNamedModuleStaysPoisonedByName(self):
         reasons = self.skips([module(1, name="T", filename="g.wasm"), module(2), invoke(3, module="T"),
@@ -102,7 +104,7 @@ class PoisoningTest(unittest.TestCase):
                                "text": "unknown import"}],
                              imports={"a.wasm": ["spectest", "t"], "b.wasm": ["spectest"], "c.wasm": ["t"]})
         self.assertEqual(skipped(reasons), [True, True, True, True, False, True])
-        self.assertEqual(reasons[3], f"gc: {GC_MESSAGE} (root wast line 1; wast line 4)")
+        self.assertEqual(reasons[3], f"{ROOT} (root wast line 1; wast line 4)")
 
     def test_aReRegistrationClearsTheName(self):
         reasons = self.skips([module(1, filename="g.wasm"), register(2, "t"), module(3), register(4, "t"),
@@ -118,12 +120,12 @@ class PoisoningTest(unittest.TestCase):
                               invoke(4), invoke(5, module="I")])
         # A definition is no current module: the unnamed invoke after it still uses module 0.
         self.assertEqual(skipped(reasons), [False, True, False, True, True, True])
-        self.assertEqual(reasons[1], f"gc: {GC_MESSAGE} (wast line 1)")
+        self.assertEqual(reasons[1], f"{ROOT} (wast line 1)")
 
     def test_anAssertExceptionOfAPoisonedModule(self):
         reasons = self.skips([module(1, filename="g.wasm"), invoke(2, kind="assert_exception")])
-        self.assertEqual(reasons, [f"gc: {GC_MESSAGE} (wast line 1)",
-                                   f"gc: {GC_MESSAGE} (root wast line 1; wast line 2)"])
+        self.assertEqual(reasons, [f"{ROOT} (wast line 1)",
+                                   f"{ROOT} (root wast line 1; wast line 2)"])
 
     def test_aBinaryDefinitionImportingAPoisonedRegistration(self):
         definition = {"type": "module_definition", "line": 3, "name": "D", "module_type": "binary",
@@ -133,7 +135,7 @@ class PoisoningTest(unittest.TestCase):
                               invoke(5, module="I")],
                              imports={"d.wasm": ["t"]})
         self.assertEqual(skipped(reasons), [True, True, True, True, True])
-        self.assertEqual(reasons[4], f"gc: {GC_MESSAGE} (root wast line 1; wast line 5)")
+        self.assertEqual(reasons[4], f"{ROOT} (root wast line 1; wast line 5)")
 
     def test_anInstanceOfTheLatestDefinitionFailsTheImport(self):
         # Whether a definition is poisoned is known by its name; the wast may leave it implicit.
@@ -145,7 +147,7 @@ class PoisoningTest(unittest.TestCase):
         def readImports(filename):
             return importer.importModuleNames(wasmModule((2, b"\x01\x01a")))  # truncated in the field name
 
-        poisoning = importer.Poisoning("x.wast", readImports, lambda filename: self.CUT.get(filename))
+        poisoning = importer.Poisoning("x.wast", readImports, lambda filename: self.ROOTS.get(filename))
         poisoning.entryOf(module(1, filename="g.wasm"))
         poisoning.entryOf(register(2, "t"))
         with self.assertRaises(SystemExit) as failure:
@@ -157,8 +159,8 @@ def assertion(kind, line, filename, text="type mismatch"):
     return {"type": kind, "line": line, "module_type": "binary", "filename": filename, "text": text}
 
 
-# What the pinned wasm-tools 1.263.0 prints for `validate --features=<cut.features>` on modules of
-# `(rec (type (func)))`, `(func (local anyref))`, `(func (drop (ref.i31 (i32.const 0))))` and
+# What the pinned wasm-tools 1.263.0 prints for `validate` on modules of `(rec (type (func)))` without
+# GC, `(func (local anyref))` without GC, `(func (drop (ref.i31 (i32.const 0))))` without GC and
 # `(func (i32.add (i32.const 0) (i64.const 0)) drop)`.
 ORACLE_REC = "error: rec group usage requires `gc` proposal to be enabled (at offset 0xb)\n"
 ORACLE_LOCAL_ANYREF = ("error: func 0 failed to validate\n\nCaused by:\n"
@@ -171,102 +173,83 @@ ORACLE_TYPE_MISMATCH = ("error: func 0 failed to validate\n\nCaused by:\n"
 
 class RejectionMessageTest(unittest.TestCase):
     def test_aSingleLineError(self):
-        self.assertEqual(importer.rejectionMessage(ORACLE_REC), GC_MESSAGE)
+        self.assertEqual(importer.rejectionMessage(ORACLE_REC), "rec group usage requires `gc` proposal to be enabled")
 
     def test_theInnermostCauseOfAChain(self):
         self.assertEqual(importer.rejectionMessage(ORACLE_LOCAL_ANYREF),
                          "heap types not supported without the gc feature")
         self.assertEqual(importer.rejectionMessage(ORACLE_REF_I31), "gc support is not enabled")
+        self.assertEqual(importer.rejectionMessage(ORACLE_TYPE_MISMATCH), "type mismatch: expected i32, found i64")
         self.assertEqual(importer.rejectionMessage("error: a\n\nCaused by:\n    0: b\n    1: c (at offset 0x1)\n"), "c")
 
     def test_noMessage(self):
         self.assertIsNone(importer.rejectionMessage("\n"))
 
-    def test_gcCausesAreCutAndOthersAbort(self):
-        for stderr in (ORACLE_REC, ORACLE_LOCAL_ANYREF, ORACLE_REF_I31):
-            with self.subTest(stderr=stderr):
-                [reason] = skipsOf([module(1, filename="g.wasm")], {"g.wasm": importer.rejectionMessage(stderr)})
-                self.assertTrue(reason.startswith("gc: "))
-        with self.assertRaises(SystemExit) as failure:
-            skipsOf([module(1, filename="v.wasm")], {"v.wasm": importer.rejectionMessage(ORACLE_TYPE_MISMATCH)})
-        self.assertIn("not for GC: type mismatch: expected i32, found i64", str(failure.exception.code))
 
-
-class CutSourcesTest(unittest.TestCase):
-    def test_theLockCutsEverySource(self):
+class OracleFeaturesTest(unittest.TestCase):
+    def test_theOracleHasGcOn(self):
         lock = importer.loadFetchTools().readLock(SCRIPT.parent / "tools.lock")
-        self.assertNotIn("cut.exempt", lock)
-        self.assertIn("-gc", lock["cut.features"].split(","))
-        # wasm-tools' wasm3 group includes threads, so the cut states Isoline's stance on it explicitly: the
-        # threads suite is imported (P21 Task 5), so the cut names threads exactly; the reference interpreter
+        self.assertNotIn("cut.features", lock)
+        self.assertNotIn("-gc", lock["oracle.features"].split(","))
+        self.assertEqual(lock["oracle.features"].split(",")[0], "wasm3")
+        # wasm-tools' wasm3 group includes threads, so the oracle states Isoline's stance on it explicitly: the
+        # threads suite is imported (P21 Task 5), so the oracle names threads exactly; the reference interpreter
         # runs it since P21 Task 9, so no UNRUNNABLE row skips what needs it.
-        self.assertIn("threads", lock["cut.features"].split(","))
-        self.assertNotIn("-threads", lock["cut.features"].split(","))
+        self.assertIn("threads", lock["oracle.features"].split(","))
+        self.assertNotIn("-threads", lock["oracle.features"].split(","))
         self.assertNotIn("threads", [row.feature for row in importer.UNRUNNABLE])
 
 
-class CutTest(unittest.TestCase):
-    """The oracle's GC rejections become skips; any other disagreement with the suite fails the import."""
+class OracleCheckTest(unittest.TestCase):
+    """The oracle checks every module against what the suite expects of it; a disagreement fails the import,
+    and nothing is skipped."""
 
-    def test_everyGcMessageIsCut(self):
-        for message in ("rec group usage requires `gc` proposal to be enabled",
-                        "heap types not supported without the gc feature",
-                        "type not valid because the GC proposal is disabled",
-                        "gc proposal must be enabled",
-                        "constant expression required: global.get of locally defined global"):
-            with self.subTest(message=message):
-                self.assertEqual(skipsOf([module(1, filename="g.wasm")], {"g.wasm": message}),
-                                 [f"gc: {message} (wast line 1)"])
-
-    def test_aCutModulePoisonsItsUses(self):
-        reasons = skipsOf([module(1, name="G", filename="g.wasm"), invoke(2), invoke(3, module="G"),
-                           register(4, "g", module="G"), module(5, filename="a.wasm"), invoke(6), module(7), invoke(8)],
-                          {"g.wasm": GC_MESSAGE}, imports={"a.wasm": ["g"]})
-        self.assertEqual(skipped(reasons), [True, True, True, True, True, True, False, False])
-        self.assertEqual(reasons[5], f"gc: {GC_MESSAGE} (root wast line 1; wast line 6)")
-
-    def test_aCutDefinitionPoisonsItsInstances(self):
-        definition = {"type": "module_definition", "line": 1, "name": "D", "module_type": "binary",
-                      "filename": "d.wasm"}
-        reasons = skipsOf([definition, {"type": "module_instance", "line": 2, "instance": "I", "module": "D"},
-                           invoke(3, module="I")],
-                          {"d.wasm": GC_MESSAGE})
-        self.assertEqual(skipped(reasons), [True, True, True])
-
-    def test_assertionsOfGcModulesAreCut(self):
-        for kind in ("assert_invalid", "assert_malformed", "assert_unlinkable", "assert_uninstantiable"):
-            with self.subTest(kind=kind):
-                self.assertEqual(skipsOf([assertion(kind, 9, "g.wasm")], {"g.wasm": GC_MESSAGE}),
-                                 [f"gc: {GC_MESSAGE} (wast line 9)"])
-
-    def test_otherRejectionsOfInvalidModulesAreKept(self):
+    def test_rejectionsOfInvalidModulesAreKept(self):
         for kind in ("assert_invalid", "assert_malformed"):
             with self.subTest(kind=kind):
-                self.assertEqual(skipsOf([assertion(kind, 9, "i.wasm")], {"i.wasm": "type mismatch: bad"}), [None])
+                text, _, skipped = manifest([assertion(kind, 9, "i.wasm")], ["binary"],
+                                            oracle={"i.wasm": "type mismatch: bad"})
+                self.assertEqual((text, skipped), ("commands 1\n", 0))
 
     def test_anAcceptedInvalidModuleFailsTheImport(self):
         for kind in ("assert_invalid", "assert_malformed"):
             with self.subTest(kind=kind), self.assertRaises(SystemExit) as failure:
-                skipsOf([assertion(kind, 9, "i.wasm")], {})
-            self.assertIn(f"x.wast:9: {kind}: the cut accepts a module", str(failure.exception.code))
+                manifest([assertion(kind, 9, "i.wasm")], ["binary"])
+            self.assertIn(f"x.wast:9: {kind}: the oracle accepts a module the suite expects rejected",
+                          str(failure.exception.code))
 
-    def test_otherRejectionsOfValidModulesFailTheImport(self):
-        for command in (module(4, filename="v.wasm"), assertion("assert_unlinkable", 4, "v.wasm"),
-                        assertion("assert_uninstantiable", 4, "v.wasm"),
-                        {"type": "module_definition", "line": 4, "module_type": "binary", "filename": "v.wasm"}):
-            with self.subTest(kind=command["type"]), self.assertRaises(SystemExit) as failure:
-                skipsOf([command], {"v.wasm": "type mismatch: bad"})
-            self.assertIn(f"x.wast:4: {command['type']}: the cut rejects", str(failure.exception.code))
+    def test_aRejectedValidModuleFailsTheImportWhateverTheReason(self):
+        # GC's rejections included: a module the oracle rejects for GC is no skip any more.
+        for message in ("type mismatch: bad", "rec group usage requires `gc` proposal to be enabled"):
+            for command in (module(4, filename="v.wasm"), assertion("assert_unlinkable", 4, "v.wasm"),
+                            assertion("assert_uninstantiable", 4, "v.wasm"),
+                            {"type": "module_definition", "line": 4, "module_type": "binary", "filename": "v.wasm"}):
+                with self.subTest(kind=command["type"], message=message), \
+                        self.assertRaises(SystemExit) as failure:
+                    manifest([command], ["binary"], oracle={"v.wasm": message})
+                self.assertIn(f"x.wast:4: {command['type']}: the oracle rejects a module the suite expects valid: "
+                              f"{message}", str(failure.exception.code))
 
-    def test_aSourceWithoutTheCutKeepsEveryModule(self):
-        poisoning = importer.Poisoning("x.wast", lambda filename: [], None)
+    def test_actionsAndRegistrationsAreNotChecked(self):
+        text, _, skipped = manifest([module(1, filename="v.wasm"), register(2, "m"), invoke(3)],
+                                    ["binary", None, None])
+        self.assertEqual((text, skipped), ("commands 3\n", 0))
+
+    def test_aFileWithoutUnrunnableModulesHasNoEntries(self):
+        poisoning = importer.Poisoning("x.wast", lambda filename: [])
         self.assertIsNone(poisoning.entryOf(assertion("assert_invalid", 9, "i.wasm")))
+        self.assertIsNone(poisoning.entryOf(module(10)))
 
-    def test_aPoisonedModuleIsNotValidated(self):
-        # A module importing from a cut registration is skipped as its dependent, whatever the oracle says.
-        reasons = skipsOf([module(1, filename="g.wasm"), register(2, "g"), module(3, filename="a.wasm")],
-                          {"g.wasm": GC_MESSAGE, "a.wasm": "unknown import"}, imports={"a.wasm": ["g"]})
-        self.assertEqual(reasons[2], f"gc: {GC_MESSAGE} (root wast line 1; wast line 3)")
+    def test_no_gc_skips(self):
+        # Every core suite imported, the GC suites among them, carries no skip: the GC cut is gone.
+        rows = [row for row in importer.readFiles(SPEC / "files.txt") if row.exclude is None]
+        self.assertIn("core/gc/struct", [row.path for row in rows])
+        for row in rows:
+            with self.subTest(path=row.path):
+                oracle = (row.directory(SPEC) / pathlib.PurePosixPath(row.path).name).with_suffix(".oracle")
+                kinds = [line.split(" ")[2] for line in oracle.read_text(encoding="utf-8").splitlines()[1:]]
+                self.assertNotIn("skip", kinds)
+                self.assertEqual(row.skips, 0)
 
 
 def wasmModule(*sections):
@@ -424,11 +407,13 @@ def textModule(line, filename, kind="module", text=None):
     return command
 
 
-def manifest(commands, moduleForms, cut=None, imports=None, divergences=()):
-    """The manifest, binaries and skip count of commands, the binaries the cut rejects as cut maps them."""
+def manifest(commands, moduleForms, oracle=None, divergences=(), unrunnable=None, imports=None):
+    """The manifest, binaries and skip count of commands: the binaries the oracle rejects as oracle maps them,
+    import from the names imports maps them to, and cannot run for the reason unrunnable maps them to."""
     return importer.oracleManifest("x", "x.wast", commands, moduleForms,
                                    lambda filename: (imports or {}).get(filename, []),
-                                   lambda filename: (cut or {}).get(filename), divergences)
+                                   lambda filename: (oracle or {}).get(filename), divergences,
+                                   lambda filename: (unrunnable or {}).get(filename))
 
 
 def hexOf(text):
@@ -436,26 +421,22 @@ def hexOf(text):
 
 
 class NativeManifestTest(unittest.TestCase):
-    def test_aCutModuleAndTheAssertReturnItPoisons(self):
+    def test_textModulesNameTheirBinariesByOrdinal(self):
         commands = [textModule(3, "x.0.wasm"), invoke(7), textModule(9, "x.1.wasm"), invoke(10)]
-        text, binaries, skipped = manifest(commands, ["text", None, "text", None], cut={"x.0.wasm": GC_MESSAGE})
-        self.assertEqual(text, "commands 4\n"
-                               "0 3 wasm x.0.wasm\n"
-                               f"0 3 skip {hexOf(f'gc: {GC_MESSAGE} (wast line 3)')}\n"
-                               f"1 7 skip {hexOf(f'gc: {GC_MESSAGE} (root wast line 3; wast line 7)')}\n"
-                               "2 9 wasm x.2.wasm\n")
+        text, binaries, skipped = manifest(commands, ["text", None, "text", None])
+        self.assertEqual(text, "commands 4\n0 3 wasm x.0.wasm\n2 9 wasm x.2.wasm\n")
         self.assertEqual(binaries, {"x.0.wasm": "x.0.wasm", "x.2.wasm": "x.1.wasm"})
-        self.assertEqual(skipped, 2)
+        self.assertEqual(skipped, 0)
 
     def test_aQuoteModuleNamesItsBinaryFilename(self):
         quote = {"type": "module", "line": 4, "filename": "x.3.wat", "module_type": "text",
                  "binary_filename": "x.3.wasm"}
         text, binaries, skipped = manifest([quote], ["quote"])
         self.assertEqual((text, binaries, skipped), ("commands 1\n0 4 wasm x.0.wasm\n", {"x.0.wasm": "x.3.wasm"}, 0))
-        # The cut checks it, as any other binary.
-        text, _, skipped = manifest([quote], ["quote"], cut={"x.3.wasm": GC_MESSAGE})
-        self.assertIn(f"0 4 skip {hexOf(f'gc: {GC_MESSAGE} (wast line 4)')}", text)
-        self.assertEqual(skipped, 1)
+        # The oracle checks it, as any other binary.
+        with self.assertRaises(SystemExit) as failure:
+            manifest([quote], ["quote"], oracle={"x.3.wasm": "type mismatch: x"})
+        self.assertIn("x.wast:4: module: the oracle rejects", str(failure.exception.code))
 
     def test_assertionsOfTextModulesNameTheirBinaries(self):
         commands = [textModule(5, "x.0.wasm", "assert_invalid", "type mismatch"),
@@ -463,7 +444,7 @@ class NativeManifestTest(unittest.TestCase):
                     textModule(11, "x.2.wasm", "assert_invalid_custom", "bad"),
                     {"type": "module_definition", "line": 12, "name": "d", "filename": "x.3.wasm",
                      "module_type": "binary"}]
-        text, binaries, _ = manifest(commands, ["text"] * 4, cut={"x.0.wasm": "type mismatch: x"})
+        text, binaries, _ = manifest(commands, ["text"] * 4, oracle={"x.0.wasm": "type mismatch: x"})
         self.assertEqual(text, "commands 4\n0 5 wasm x.0.wasm\n1 8 wasm x.1.wasm\n2 11 wasm x.2.wasm\n"
                                "3 12 wasm x.3.wasm\n")
         self.assertEqual(len(binaries), 4)
@@ -472,18 +453,16 @@ class NativeManifestTest(unittest.TestCase):
         # (assert_unlinkable on line 20, its (module on 21: wasm-tools gives 21.
         commands = [textModule(1, "x.0.wasm"), {"type": "register", "line": 2, "as": "m"},
                     textModule(21, "x.1.wasm", "assert_unlinkable", "unknown import")]
-        text, _, _ = manifest(commands, ["text", None, "text"], imports={"x.1.wasm": ["m"]})
+        text, _, _ = manifest(commands, ["text", None, "text"])
         self.assertEqual(text, "commands 3\n0 1 wasm x.0.wasm\n2 21 wasm x.2.wasm\n")
 
-    def test_aModuleGivenAsBytesHasNoBinaryButIsCut(self):
+    def test_aModuleGivenAsBytesHasNoBinaryButIsChecked(self):
         binary = textModule(2, "x.0.wasm")
         text, binaries, skipped = manifest([binary], ["binary"])
         self.assertEqual((text, binaries, skipped), ("commands 1\n", {}, 0))
-        text, binaries, skipped = manifest([binary, invoke(3)], ["binary", None], cut={"x.0.wasm": GC_MESSAGE})
-        self.assertEqual(text, "commands 2\n"
-                               f"0 2 skip {hexOf(f'gc: {GC_MESSAGE} (wast line 2)')}\n"
-                               f"1 3 skip {hexOf(f'gc: {GC_MESSAGE} (root wast line 2; wast line 3)')}\n")
-        self.assertEqual((binaries, skipped), ({}, 2))
+        with self.assertRaises(SystemExit) as failure:
+            manifest([binary, invoke(3)], ["binary", None], oracle={"x.0.wasm": "type mismatch: x"})
+        self.assertIn("x.wast:2: module: the oracle rejects", str(failure.exception.code))
 
     def test_malformedTextHasNoBinary(self):
         malformed = {"type": "assert_malformed", "line": 6, "filename": "x.0.wat", "module_type": "text", "text": "x"}
@@ -500,10 +479,6 @@ class NativeManifestTest(unittest.TestCase):
         commands = [textModule(1, "x.0.wasm"), invoke(2, kind="assert_trap"), invoke(3, kind="action")]
         self.assertEqual(manifest(commands, ["text", None, None])[0], "commands 3\n0 1 wasm x.0.wasm\n")
 
-    def test_theCutStillFailsTheImportOnOtherRejections(self):
-        with self.assertRaises(SystemExit) as failure:
-            manifest([textModule(6, "x.0.wasm")], ["text"], cut={"x.0.wasm": "type mismatch: x"})
-        self.assertIn("x.wast:6: module: the cut rejects", str(failure.exception.code))
 
 
 def malformedText(line, text="unexpected token"):
@@ -518,11 +493,11 @@ PARITY = f"0x1b {DIGEST} one type, as the reference"
 class ThreadPoisoningTest(unittest.TestCase):
     """A thread's commands see only the modules it shares; a skipped thread skips its own commands and its wait."""
 
-    CUT = {"g.wasm": GC_MESSAGE}
+    ROOTS = {"g.wasm": ROOT}
 
     def skips(self, commands, imports=None):
         flat = importer.flattenCommands(commands)
-        reasons = skipsOf(flat, self.CUT, imports)
+        reasons = skipsOf(flat, self.ROOTS, imports)
         return [reason is not None for reason in reasons]
 
     def test_aSharedPoisonedModulePoisonsTheThread(self):
@@ -550,12 +525,12 @@ class ThreadPoisoningTest(unittest.TestCase):
 
 
 class UnrunnableTest(unittest.TestCase):
-    """A module the cut admits but Isoline cannot run yet is skipped, with what uses it; its assertions of
-    invalidity are kept."""
+    """A module the oracle admits but Isoline cannot run yet is loaded only, and what uses it skipped; its
+    assertions of invalidity are kept."""
 
-    def manifest(self, commands, unrunnable, cut):
+    def manifest(self, commands, unrunnable, oracle):
         return importer.oracleManifest("x", "x.wast", commands, ["binary"] * len(commands), lambda filename: [],
-                                       lambda filename: cut.get(filename), (),
+                                       lambda filename: oracle.get(filename), (),
                                        lambda filename: unrunnable.get(filename))
 
     def test_unrunnableModulesAreLoadedOnlyAndTheirUsesSkipped(self):
@@ -598,23 +573,11 @@ class UnrunnableTest(unittest.TestCase):
                                f"8 9 skip {hexOf(f'{reason} (root wast line 1; wast line 9)')}\n")
         self.assertEqual(skipped, 6)
 
-    def test_aGcPoisonedModuleStaysASkipEvenWhenUnrunnable(self):
-        # Only an unrunnable chain loads what it poisons; a GC root's dependants stay skips.
-        thread = {"type": "thread", "line": 2, "name": "T", "shared_module": "G",
-                  "commands": [module(3, filename="t.wasm")]}
-        commands = importer.flattenCommands([module(1, name="G", filename="g.wasm"), thread])
-        text, _, skipped = importer.oracleManifest("x", "x.wast", commands, ["binary"] * len(commands),
-                                                   lambda filename: [], {"g.wasm": GC_MESSAGE}.get, (),
-                                                   {"t.wasm": "threads: runs from x: y"}.get)
-        self.assertIn(f"2 3 skip {hexOf(f'gc: {GC_MESSAGE} (root wast line 1; wast line 3)')}\n", text)
-        self.assertEqual(skipped, 3)
-
-    def test_aGcCutModuleStaysASkip(self):
-        # The cut's root is a skip, whatever UNRUNNABLE would say of it.
-        text, _, skipped = self.manifest([module(1, filename="g.wasm")], {"g.wasm": "threads: runs from x: y"},
-                                         {"g.wasm": GC_MESSAGE})
-        self.assertEqual(text, f"commands 1\n0 1 skip {hexOf(f'gc: {GC_MESSAGE} (wast line 1)')}\n")
-        self.assertEqual(skipped, 1)
+    def test_theOracleChecksAnUnrunnableModuleFirst(self):
+        # A module the oracle rejects fails the import, whatever UNRUNNABLE would say of it.
+        with self.assertRaises(SystemExit) as failure:
+            self.manifest([module(1, filename="g.wasm")], {"g.wasm": ROOT}, {"g.wasm": "type mismatch: x"})
+        self.assertIn("x.wast:1: module: the oracle rejects", str(failure.exception.code))
 
     def test_everyRowNamesItsTask(self):
         for row in importer.UNRUNNABLE:
@@ -666,8 +629,8 @@ class DivergenceTest(unittest.TestCase):
     COMMANDS = [textModule(3, "x.0.wasm"), malformedText(5), invoke(6), malformedText(7)]
     FORMS = ["text", "quote", None, "text"]
 
-    def entries(self, *divergences, cut=None):
-        return manifest(self.COMMANDS, self.FORMS, cut=cut, divergences=divergences)[0]
+    def entries(self, *divergences):
+        return manifest(self.COMMANDS, self.FORMS, divergences=divergences)[0]
 
     def test_recordedDivergencesBecomeEntries(self):
         text = self.entries(importer.Divergence(1, 5, "message", "unknown local $x"),
@@ -695,8 +658,11 @@ class DivergenceTest(unittest.TestCase):
         self.assertIn("a second one for the command", str(failure.exception.code))
 
     def test_aDivergenceOfASkippedCommandFailsTheImport(self):
+        # Only a component suite skips commands; the check is the same for every suite.
+        entries = [{"wasm": "x.0.wasm", "skip": hexOf("upstream nyi.txt")}, {}, {}, {}]
         with self.assertRaises(SystemExit) as failure:
-            self.entries(importer.Divergence(0, 3, "parity", PARITY), cut={"x.0.wasm": GC_MESSAGE})
+            importer.applyDivergences("x.wast", self.COMMANDS, self.FORMS, entries,
+                                      [importer.Divergence(0, 3, "parity", PARITY)])
         self.assertIn("the command is skipped, so it is never checked", str(failure.exception.code))
 
     def test_theOracleCarriesWhatIsRecorded(self):
@@ -796,11 +762,25 @@ class ReadFilesTest(unittest.TestCase):
                           importer.Row("wasm3", "core/simd/simd_lane", skips=0),
                           importer.Row("wasm3", "core/gc/array", exclude="every module needs GC")])
 
+    def test_pendingCountsByEngine(self):
+        self.assertEqual(self.read("wasm3 core/gc/struct 0 pending reference:20 interpreter:23\n"
+                                   "wasm3 core/gc/array 0 pending reference:0 interpreter:4\n"
+                                   "wasm3 core/gc/i31 0 pending reference:0 interpreter:0\n"),
+                         [importer.Row("wasm3", "core/gc/struct", skips=0,
+                                       pending={"reference": 20, "interpreter": 23}),
+                          importer.Row("wasm3", "core/gc/array", skips=0, pending={"interpreter": 4}),
+                          importer.Row("wasm3", "core/gc/i31", skips=0)])
+
     def test_malformedRowsFail(self):
         for text in ("core/address 1\n", "wasm2 core/address\n", "wasm2 core/address x\n",
                      "wasm2 core/address exclude\n", "wasm2 core/address 1 native\n",
                      # The retired .isotest translation's token is no form any more.
-                     "wasm2 core/address 1 isotest\n"):
+                     "wasm2 core/address 1 isotest\n",
+                     # Pending counts name every engine, in order, each with a count.
+                     "wasm3 core/gc/struct 0 pending reference:1\n",
+                     "wasm3 core/gc/struct 0 pending interpreter:1 reference:1\n",
+                     "wasm3 core/gc/struct 0 pending reference:x interpreter:1\n",
+                     "wasm3 core/gc/struct 0 waiting reference:1 interpreter:1\n"):
             with self.subTest(text=text), self.assertRaises(SystemExit):
                 self.read(text)
 

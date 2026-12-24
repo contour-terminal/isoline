@@ -10,6 +10,7 @@
 #include <isoline/compiler/CompileLimits.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/ObserverPolls.hpp>
+#include <isoline/compiler/RootPolicy.hpp>
 #include <isoline/compiler/RowContextEntry.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
@@ -111,7 +112,8 @@ struct CompileConfig
         observerPolls { observerPolls },
         features { features },
         speculationBarrier { speculationBarrier },
-        rowContextEntry { rowContextEntry }
+        rowContextEntry { rowContextEntry },
+        rootPolicy { rootPolicyOf(mode) }
     {
         Require(boundsMode == BoundsMode::GuardPages ? runtime::isWellFormed(layout)
                                                      : layout == runtime::MemoryLayout {});
@@ -137,6 +139,11 @@ struct CompileConfig
     /// ruling docs/design/rulings/p5b/2026-12-17-same-instance-context-kept-by-default.md); the strict
     /// speculation policy loads unconditionally whatever it says (RowContextEntryTable).
     RowContextEntry rowContextEntry;
+    /// Which references a stack map keeps where a collection may move objects (P20 Decision D6): the mode's
+    /// (rootPolicyOf()), Live in Production and AbstractStack in Deterministic. Part of the compile's
+    /// identity as every field is (P8); it decides nothing in a compile without garbage collection
+    /// (SafepointRoots).
+    RootPolicy rootPolicy;
 
     /// Whether both configure the same compile.
     [[nodiscard]] bool operator==(CompileConfig const&) const = default;

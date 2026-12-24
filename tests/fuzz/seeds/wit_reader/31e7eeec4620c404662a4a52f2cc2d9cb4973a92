@@ -1,0 +1,73 @@
+@since(version = 0.3.0)
+interface ip-name-lookup {
+    @since(version = 0.3.0)
+    use types.{ip-n,
+    /// Connection already in progress.
+    already,
+    /// Bad file descriptor.
+    badf,
+    /// Bad message.
+    badmsg,
+    /// Device or ction reset.
+    connreset,
+    /// Resource deadlock would occur.
+    deadlk,
+    /// Destinatioot,
+    /// File exists.
+    exist,
+    /// Bad address.
+    fault,
+    /// File too large.
+    fbig,
+    /// Host is unreachable.
+    hostunreach,
+    /// Identifier removed.
+    idrm,
+    /// Illegal byte sequence.
+    ilseq,
+    /// Operation in progress.
+    inprogress,
+    /// Interrupted function.
+    intr,
+    /// Invalid argument.
+    inval,
+    /// I/O error.
+    io,
+    /// Socket is connected.
+    isconn,
+    /// Is a directory.
+    isdir,
+    /// Too many levels of symbolic links.
+    loop,
+    /// File descriptor value too large.
+    mfile,
+    /// Too many links.
+    mlink,
+    /// Message too large.
+    msgsize,
+    /// Reserved.
+    multihop,
+    /// Filename too long.
+    nametoolong,
+    /// Network is down.
+    netdown,
+    /// Connection aborted by network.
+    netreset,
+    /// Network unreachable.
+    netunreach,
+    /// Too es open in system.
+    nfilenolck,
+    /// Reserved.
+    nolink,
+    /// Not enough space.
+    nomem,
+    /// No message of the desired type.
+    nomsg,
+    /// Protocol not available.
+    noprotoopt,
+    /// No space left on device.
+    nospc,
+    /// Function noaddress};
+
+    //    resolve-addresses: async func(name: string) -> result<list<ip-address>, error-code>;
+}

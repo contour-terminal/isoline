@@ -1,0 +1,10 @@
+package foo:root;
+package noo:b{  interface i {
+    use foo:qux/i.{}; }
+}
+
+package foo:qux {
+  interface i {
+    use fo:bar/i.{};
+  }
+}

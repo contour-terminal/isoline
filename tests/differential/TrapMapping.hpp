@@ -20,7 +20,7 @@ namespace isoline::differential
 struct TrapMappingRow
 {
     std::string_view message;               ///< Wasmtime's message, after `wasm trap: `.
-    std::array<runtime::TrapCode, 3> codes; ///< The TrapCodes that agree, the first `count` of them.
+    std::array<runtime::TrapCode, 5> codes; ///< The TrapCodes that agree, the first `count` of them.
     std::size_t count = 1;                  ///< How many of `codes` apply.
 
     /// The codes that agree.
@@ -48,8 +48,13 @@ inline constexpr auto TrapMappingRows = std::to_array<TrapMappingRow>({
     { .message = "null reference",
       .codes = { runtime::TrapCode::NullFunctionReference,
                  runtime::TrapCode::NullReference,
-                 runtime::TrapCode::NullExceptionReference },
-      .count = 3 },
+                 runtime::TrapCode::NullExceptionReference,
+                 runtime::TrapCode::NullStructReference,
+                 runtime::TrapCode::NullArrayReference },
+      .count = 5 },
+    // GC (P20 Task 14): Wasmtime 50's words for a failed cast and an array index past the end.
+    { .message = "cast failure", .codes = { runtime::TrapCode::CastFailure } },
+    { .message = "out of bounds array access", .codes = { runtime::TrapCode::ArrayOutOfBounds } },
     { .message = "call stack exhausted", .codes = { runtime::TrapCode::CallStackExhausted } },
     { .message = "unaligned atomic", .codes = { runtime::TrapCode::UnalignedAtomic } },
     { .message = "atomic wait on non-shared memory", .codes = { runtime::TrapCode::ExpectedSharedMemory } },

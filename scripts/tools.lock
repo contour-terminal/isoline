@@ -224,7 +224,8 @@ sde.sha256.x86_64-linux = 94e97d623fec54385686e1e7ba65ebc9941748c05ee45142394833
 
 # The C API of the same Wasmtime release, for the threads oracle and benchmarks (benchmarks/WasmtimeThreadsRunner.cpp):
 # several stores, each on its own thread, import one shared memory, which the CLI cannot do without wasi-threads.
-# Only a Release runner process without sanitizers links it, never an Isoline test binary. A library, not a tool:
+# Only a Release runner process without sanitizers links it, never an Isoline test binary; it also cross-checks five
+# wasm-c-api example goldens (scripts/cross-check-wasm-c-api-goldens.py, P17a D11). A library, not a tool:
 # `executable` names the static library the runner links. Each SHA-256 equals the digest GitHub reports for the
 # release asset.
 wasmtime-c-api.version = 50.0.3
@@ -277,6 +278,33 @@ octane.source.url = https://raw.githubusercontent.com/chromium/octane/{commit}/{
 octane.richards.sha256 = 1246a64a24b931158bf01c24640343259fa74b0226e73bad630bd1f686aa0fa7
 octane.splay.sha256 = f9a6a60d8f205908f5542ad1180abc1902dcdab3dcb4278017c5ce179ee123f7
 
+# The WAMR the GC benchmarks compare with: the source above, built with Contour's options
+# (benchmarks/wamr/ContourOptions.cmake) and `wamr.gc.options` in place of their GC row. Its fast interpreter
+# runs GC (core/iwasm/interpreter/wasm_interp_fast.c handles every GC opcode under WASM_ENABLE_GC, and WAMR's
+# own spec matrix runs GC in fast-interp), so the GC baseline is the fast interpreter. Two limits of this
+# commit bind the GC kernels: neither interpreter implements array.init_data or array.init_elem
+# (wasm_opcode.h: "TODO"), and a GC heap is at most 1 GiB (core/config.h's GC_HEAP_SIZE_MAX; 128 KiB unless
+# the runner asks for more).
+wamr.gc.interpreter = fast
+wamr.gc.options = WAMR_BUILD_GC 1
+
+# The toolchains of the GC toolchain guests (benchmarks/sources/gc/PROVENANCE.md), pinned as sources the way
+# WAMR is: with no `.version` row, which would make fetch-tools.py fetch them, and it keeps the mode of a
+# zip's executable only, where both SDKs run further executables of their own. Each archive's SHA-256 was
+# checked against its publisher's digest on 2026-11-30: GitHub's for the Kotlin compiler, Maven Central's
+# SHA-1 for the klib, Google's .sha256sum for the Dart SDK.
+# Kotlin/Wasm, target wasm-wasi: the JVM compiler (kotlinc/bin/kotlinc-wasm; it needs a JDK) and the
+# wasm-wasi standard library it links.
+kotlin.release = 2.4.21
+kotlin.compiler.url = https://github.com/JetBrains/kotlin/releases/download/v{release}/kotlin-compiler-{release}.zip
+kotlin.compiler.sha256 = 7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd
+kotlin.stdlib.url = https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-wasm-wasi/{release}/kotlin-stdlib-wasm-wasi-{release}.klib
+kotlin.stdlib.sha256 = abd951acd75aeef2a08f01b3b0437afa04ba05a3b7eecf44748ab2f80a2e6bf8
+# dart2wasm, `dart compile wasm --standalone` (dart-sdk/bin/dart), for x86-64 Linux.
+dart.release = 3.14.1
+dart.sdk.url = https://storage.googleapis.com/dart-archive/channels/stable/release/{release}/sdk/dartsdk-linux-x64-release.zip
+dart.sdk.sha256 = 759bed01e0aeb50e1a0b0a19474ba5c80c6087ce1d37b3214e475c81a44430e8
+
 # The spec suites scripts/import-spec-tests.py imports, one source per name that tests/spec/files.txt
 # rows start with: `source.<name>.repository` and the `source.<name>.commit` imported.
 
@@ -299,13 +327,15 @@ source.compact-imports.commit = 0624de829e2663da799e708444dec80337a3fe54
 source.threads.repository = https://github.com/WebAssembly/threads
 source.threads.commit = cc535ada1aa21cfaa3cabf3ac73b89acef78a0a0
 
-# The GC cut: the language Isoline accepts is what the pinned wasm-tools validates with these
-# features, the 3.0 release without GC plus the proposals above. scripts/import-spec-tests.py skips
-# every module it rejects for GC, and the commands that use one, in the files of every source.
-# wasm-tools' wasm3 group includes threads, and the cut names it explicitly: the threads files are imported
-# (P21 Task 5), and a module that needs threads to run is skipped until the engines run atomics (the
-# importer's UNRUNNABLE rows).
-cut.features = wasm3,-gc,threads,wide-arithmetic,compact-imports,custom-page-sizes
+# The oracle's features: the language Isoline accepts is what the pinned wasm-tools validates with
+# these, the 3.0 release (GC included) plus the proposals above. scripts/import-spec-tests.py checks
+# the module of every command of every source against it, and a disagreement with the suite fails the
+# import; nothing is skipped.
+oracle.features = wasm3,threads,wide-arithmetic,compact-imports,custom-page-sizes
+
+# The features scripts/make-differential-corpus.py generates and validates the differential corpus with:
+# the oracle's without GC, which no engine executes yet; P20 Task 14 brings GC module generation.
+differential.features = wasm3,-gc,wide-arithmetic,compact-imports,custom-page-sizes
 
 # The component model's suites (D12), imported by `scripts/import-spec-tests.py --suite component` under
 # the rows of tests/component-files.txt: `source.<name>.tests` is the directory of the source's .wast files,
@@ -331,11 +361,12 @@ source.component-wasmtime.tests = tests/misc_testsuite/component-model
 source.component-wasmtime.features-from = directives
 
 # The component cut: the language Isoline's component layer accepts is what the pinned wasm-tools validates
-# with these features: the core cut, less the shared memories of threads (which the core suites never
-# reach, and Isoline does not implement), with the component model and the gates Isoline implements
-# (src/isoline/component/Features.hpp); every other gate is off, as `wasm3` resets them. A command whose
-# verdict the cut changes is skipped for the gate (or core feature) that gives the suite's verdict back.
-component.cut.features = wasm3,-gc,-threads,wide-arithmetic,compact-imports,custom-page-sizes,component-model,cm-map,cm-implements,cm-fixed-length-lists,cm64,cm-async,cm-async-stackful,cm-threading,cm-more-async-builtins,cm-forward
+# with these features: the oracle's, less GC, threads included (a core module's own shared memory runs on
+# the component store's fibers, WaitPolicy::Suspend; a canonical option's memory is never shared), with the
+# component model and the gates Isoline implements (src/isoline/component/Features.hpp); every other gate is
+# off, as `wasm3` resets them. A command whose verdict the cut changes is skipped for the gate (or core
+# feature) that gives the suite's verdict back.
+component.cut.features = wasm3,-gc,threads,wide-arithmetic,compact-imports,custom-page-sizes,component-model,cm-map,cm-implements,cm-fixed-length-lists,cm64,cm-async,cm-async-stackful,cm-threading,cm-more-async-builtins,cm-forward
 
 # Mull (docs/mutation-testing.md): mutation testing, run natively on Apple silicon. Its runner (and reporter), and the
 # IR frontend plugin the instrumented build loads, built for LLVM 23. Mull's Linux releases are packages (.deb, .rpm),
@@ -350,3 +381,129 @@ mull-ir-frontend.url = https://github.com/mull-project/mull/releases/download/{v
 mull-ir-frontend.archive.aarch64-macos = Mull-23-{version}-LLVM-23.1.4-macOS-aarch64-26.7.2.zip
 mull-ir-frontend.executable.aarch64-macos = lib/mull-ir-frontend-23
 mull-ir-frontend.sha256.aarch64-macos = 73521db507f6483b01cb72a263f7c3079164b34c77a771fbc873d87df7ba04bd
+
+# WASI 0.3's WIT (wit/wasi/<release>/, docs/conformance.md): WebAssembly/WASI's proposals/<package>/wit/*.wit at the
+# commit the tag v0.3.2 names, vendored verbatim by scripts/vendor-wasi-wit.py from GitHub's archive of the commit.
+# The SHA-256 is of that archive, fetched on 2026-12-19.
+wasi-wit.release = 0.3.2
+wasi-wit.commit = bdadbbb8cadd287cc5014c4b5a0bf76efc60291c
+wasi-wit.source.url = https://github.com/WebAssembly/WASI/archive/{commit}.tar.gz
+wasi-wit.source.sha256 = 2c574ac360c3694cdf6a1047dcff6295e299dc60f694bfa6c9f0b4614700dd94
+
+# WASI 0.2.9's WIT, narrowed to the interfaces Rust's wasm32-wasip3 target still links (D13's exception,
+# docs/conformance.md): wit/wasi/0.2.9/, the files scripts/vendor-wasi-wit.py's RELEASES row lists, verbatim from
+# proposals/<package>/wit/ at the commit the tag v0.2.9 names. The SHA-256 is of GitHub's archive of that commit,
+# fetched on 2026-12-20.
+wasi-wit-p2.release = 0.2.9
+wasi-wit-p2.commit = 34c0258951fbd31b2e7591c5d4cdc5ebc760bcfc
+wasi-wit-p2.source.url = https://github.com/WebAssembly/WASI/archive/{commit}.tar.gz
+wasi-wit-p2.source.sha256 = 71e20c53303a6b8bdcf1a402db4dd34be649ca205f5ef09e44bc941db79c0ae9
+
+# The wasi-testsuite (tests/wasi/, label wasi-suite), fetched by scripts/fetch-wasi-testsuite.py into the build tree,
+# never committed. Its sources (the runner, the tests' .json configurations and fs-tests.dir): the head of main on
+# 2026-11-20 (the repository has no tags). Its prebuilt guests: the commit of the branch prod/testsuite-base that merges
+# it, whose directory below holds the 55 WASI 0.3 guests, "the pinned suite"; the wasip1 suites are never fetched.
+# Each archive SHA-256 is of GitHub's archive of the commit, fetched on 2026-12-19, and each guest's is of the file in it.
+wasi-testsuite.commit = a7b7e2a67db7db64cd012701642c8bcf388be255
+wasi-testsuite.source.url = https://github.com/WebAssembly/wasi-testsuite/archive/{commit}.tar.gz
+wasi-testsuite.source.sha256 = 6524f3ceb91a2f7f7cb5f0c3332e51d24e9085a243e97c954e9a764bd08bd6bc
+wasi-testsuite-prebuilt.commit = de056c60895ff589996da758c91200cda41feebe
+wasi-testsuite-prebuilt.source.url = https://github.com/WebAssembly/wasi-testsuite/archive/{commit}.tar.gz
+wasi-testsuite-prebuilt.source.sha256 = f33de2144f1f0d0beac5a070c19f1708f9b505d6b912a19b20af11a4c74e8ac4
+wasi-testsuite-prebuilt.directory = tests/rust/testsuite/wasm32-wasip3
+wasi-testsuite-prebuilt.guest.cli-env = cbdad38089d53f8869d521f0e0d7f2bf91565d919699d4c74fa94001facfab04
+wasi-testsuite-prebuilt.guest.cli-exit = a716a886bf1c15914ac33c4757f771bc2a0eaebfb1ef32b3eb69390b35da57f8
+wasi-testsuite-prebuilt.guest.cli-stdio-roundtrip = 14429a1f1dfa605ab5baf9d3349782890e7b14ca3c9022cbab779081f17d66f2
+wasi-testsuite-prebuilt.guest.cli-stdio = c6d432aa8abbb82fc8e772451b58f03c2b59ce4f9a2790982778d724e7915856
+wasi-testsuite-prebuilt.guest.cli-stdout-flush = cfde728c830256c4e64898176fe809b01b451c8363e3e5f7ff273876d7d1e0d3
+wasi-testsuite-prebuilt.guest.cli-terminal = f2173f0487994c2c769dc01e7bb285e92fe2a2deca286ac7b127a794b9638d08
+wasi-testsuite-prebuilt.guest.filesystem-advise = 38c0b3f196621eb35ae8fb1e6def07aacf61e1127bf3b1cef9bded0d8767b9eb
+wasi-testsuite-prebuilt.guest.filesystem-dotdot = 2abd065cc7b2654bdc704544bc6bafb4149bd76927d9c5e247ee4108e0a89462
+wasi-testsuite-prebuilt.guest.filesystem-flags-and-type = 830662cc654673ff5ad4bf88dcfbd99d33c45be62b7acfbd0b10b52b0f728564
+wasi-testsuite-prebuilt.guest.filesystem-hard-links = 1a14244cc0ef1b46755ccf804dedad5765f97bcc93bda5ad714aad9f384cac5e
+wasi-testsuite-prebuilt.guest.filesystem-io = 4faa84c194d883580912ddb27bd5353690e0f8fb2dd58e611fd4644df3c12ffb
+wasi-testsuite-prebuilt.guest.filesystem-is-same-object = 52e815dd5550feab5db315708a40deac8f40b87a61894feb3e8af55176b09ba1
+wasi-testsuite-prebuilt.guest.filesystem-metadata-hash = 0be806b38ddeba6c24cc255293e2c383db74c47b16c9b2e219daf1374526a649
+wasi-testsuite-prebuilt.guest.filesystem-mkdir-rmdir = 7032549269fd4838f9a2604278b745061bee3a18305fde903d680a519306a0af
+wasi-testsuite-prebuilt.guest.filesystem-open-errors = 695b3333e3f880c7aa15de03687a3574dfdfc6f1f032b68131689d213538916b
+wasi-testsuite-prebuilt.guest.filesystem-read-directory = 21fef35f493f67f4848793ef455be8d6d9ecd7d32d187ff3cc821398d3f33838
+wasi-testsuite-prebuilt.guest.filesystem-rename = 12237c683a65f61a6ec5dd4b1cbdf10e1f7da53913e2a1e3504e9ddd120c6769
+wasi-testsuite-prebuilt.guest.filesystem-set-size = a579acfde8bf39b9a51bdf5b745a3b448c1e0e8d0e3b0d7ac14afdd159b3e793
+wasi-testsuite-prebuilt.guest.filesystem-stat = b4384e993074f66f3eefe6c0872c38b100ec44b267521ee52c491511749d0f76
+wasi-testsuite-prebuilt.guest.filesystem-unlink-errors = 78205a8965004647cc84315ae7ba165839be738aacc188aeccd7b29ab847e262
+wasi-testsuite-prebuilt.guest.http-client-chunked = da8e537cc820c0c579ad16053420d9211097af6ef830f906da845c39cee65d09
+wasi-testsuite-prebuilt.guest.http-client-headers = 1fd4ac5b7b938c1b71a05b565ae43f4ad89366ba9f5c507fbcab45f91b3bf644
+wasi-testsuite-prebuilt.guest.http-client-method = bc55679416a7e55fbee147cc34fcc47d14f0bb63a6af4afefc9b5166c6b3f73c
+wasi-testsuite-prebuilt.guest.http-client-path-none = 3aee70dfa58b6cff6bb2a7d842c067bb347823507153b29e9c12d269075d0b46
+wasi-testsuite-prebuilt.guest.http-client-path = 497760eed2c4b6e2b5ddc2d72933342514983b76e33e846ce73580584f97e06c
+wasi-testsuite-prebuilt.guest.http-client-send-errors = da72e38a2e524c87acff10f604b22131779915d768df666fa713370131a35162
+wasi-testsuite-prebuilt.guest.http-client-sent = f16b9f2a49ed6e50fc6dd937d027e1bde161d72c302f232a8f781dcf5a65a3ae
+wasi-testsuite-prebuilt.guest.http-client-status = cccf6ce1bb2457b46d839a4961932be9a3aa3bcd55da29cf508395f2c6d53bf8
+wasi-testsuite-prebuilt.guest.http-client-trailer-error = c5f54f31c66ef38db9d777173ef45c788600f25648348291166ebcbb93b15470
+wasi-testsuite-prebuilt.guest.http-client-trailers = 610d32a7af138f80d63f791989d5e48b0ca3c31690409b852c13f3f498d14291
+wasi-testsuite-prebuilt.guest.http-client = a94e02bf57ee96a8f18a450b0dc7989916329f1918994056f271baf66c045916
+wasi-testsuite-prebuilt.guest.http-fields = dc38c0db084eb9745f6b3a8f9d67a9f7571e60cdb9ef0c76bd7056c2a4b086b1
+wasi-testsuite-prebuilt.guest.http-request-options = 6bd611a8d0fc700646989cb42fa1e4b96ea244ea2bcc1237ba6a1ef3fa5cb728
+wasi-testsuite-prebuilt.guest.http-request = 79909ca8274b0789e79d38cb24b3ede890c3d44408448717838393226e733945
+wasi-testsuite-prebuilt.guest.http-response = e9dce3b6ac0443acdbe7890560218d8dc4bc68e6700d80ee66dc2fcb15d4cb87
+wasi-testsuite-prebuilt.guest.http-service-echo = 8d1bab20ab13e8da0eb519987dab59a2c47fee5ceffb2e7d3d7d903425177519
+wasi-testsuite-prebuilt.guest.http-service-uri = 8ddb69c09c2df11f8b39686b40eef1b73934b2aba44c9845c6364c1201fe44ab
+wasi-testsuite-prebuilt.guest.http-service = 786e4638843018c3c39a875dbcc58166093975da7c1d2208d3a32930e138174e
+wasi-testsuite-prebuilt.guest.monotonic-clock = 5ce66c3a8e04a8d17c58a9e97de6a1a1b4e8d6698eaea86d14caaadfcbcdaaaa
+wasi-testsuite-prebuilt.guest.multi-clock-wait = 3c8a433a4d173e6255b7f1a930f3fc41d8bfa95d31e7cd35690e870f41793ed4
+wasi-testsuite-prebuilt.guest.random = 9aa8c4391625a0552efa372bb2463c0c765573264d7fb7b84566d208b8931bbd
+wasi-testsuite-prebuilt.guest.run-with-err = dd86d37c22be6608bf3834f06e3a35b98cecccd4a473416c9340b4db022d95b0
+wasi-testsuite-prebuilt.guest.sockets-echo = 371f732e0a86fd0c541d09dcea923687a2c4a10594b19bfb22eca318826979c4
+wasi-testsuite-prebuilt.guest.sockets-tcp-bind = f68a80525d7422e22d52abfae5a6598b5339e63c3342846be744f11e37b1a660
+wasi-testsuite-prebuilt.guest.sockets-tcp-connect = 0cd747b989d1a94758072357cd5653fcc6350aab96efdbb3a06f87de60840ea3
+wasi-testsuite-prebuilt.guest.sockets-tcp-listen = c82cc588755a263166934f4e1e4f9c6da66ac9cae794f17121418ab5bad4cdc7
+wasi-testsuite-prebuilt.guest.sockets-tcp-properties = 171c2d091aab99373d5bfa42d1c7be10cc2bcbcd47513ffde661120be28d7628
+wasi-testsuite-prebuilt.guest.sockets-tcp-receive = 9f4ee14ad8e2d4ce393920b488dfaf72d08792209c88535f50179b37957bb546
+wasi-testsuite-prebuilt.guest.sockets-tcp-send = be5890e34ea5dc68e044c690660e3487e366377d8a3c93c4232b3e73b046af6d
+wasi-testsuite-prebuilt.guest.sockets-udp-bind = 1655037510968de118820646628a288649407c5ce4cc94d109764fa6dd333b79
+wasi-testsuite-prebuilt.guest.sockets-udp-connect = d25b824493c84056cf48bb7df5881625634c1f77e0cc820ef023c2d66c2fd18b
+wasi-testsuite-prebuilt.guest.sockets-udp-properties = ed1bbabbc42a9c61c76d10405ca5e0efeaf9834caae5dac3cb676bb3ededc3a4
+wasi-testsuite-prebuilt.guest.sockets-udp-receive = af8e8eb69aa9798361354f2fa3866a9c29d2085a630d605d1d5588a8eefefb8a
+wasi-testsuite-prebuilt.guest.sockets-udp-send = a0ff2d2a10df500b25cf7b6f489a72c5c4600335689204d8c0672afcc8fddd2f
+wasi-testsuite-prebuilt.guest.wall-clock = 113ea5cac17e513490684e75e45b770d6149ddd02bd0407fd34b371b80f08b3e
+
+# Doxygen writes the website's API reference (docs/Doxyfile, scripts/site-gate.sh, the docs CTests). Its release
+# tags spell the version with underscores. macOS has a zip of each architecture's binaries; the x86_64-linux,
+# x86_64-windows and aarch64-macos digests are GitHub's for the assets, and the first two were verified by download
+# on 2026-12-21.
+doxygen.version = 1.18.0
+doxygen.url = https://github.com/doxygen/doxygen/releases/download/Release_{versionWithUnderscores}/{archive}
+doxygen.archive.x86_64-linux = doxygen-{version}.linux.bin.tar.gz
+doxygen.archive.aarch64-macos = doxygen-{version}-mac-arm.zip
+doxygen.archive.x86_64-windows = doxygen-{version}.windows.x64.bin.zip
+doxygen.executable.x86_64-linux = doxygen-{version}/bin/doxygen
+doxygen.executable.aarch64-macos = doxygen-{version}/doxygen
+doxygen.executable.x86_64-windows = doxygen.exe
+doxygen.sha256.x86_64-linux = 14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90
+doxygen.sha256.aarch64-macos = 31d1c74467a9f6f456b4e6a4eff0c03e93d1ffa92da5fdf2d53a2f14ebaabbd7
+doxygen.sha256.x86_64-windows = e84f54cfd49ef06b0b16536056dbec0c496323de28abcce53a4269463de35eaf
+
+# The Unicode data libunicode generates its tables from (libunicode 0.10.0, the release core-cpp's CPM row pins for
+# core::text): the UCD and UTS #46's IDNA mapping table and conformance test, of the Unicode version libunicode
+# builds (its LIBUNICODE_UCD_VERSION). Without them, libunicode's configure downloads them from www.unicode.org,
+# which times out or refuses GitHub's runners; with them fetched here, cmake/IsolineUnicodeData.cmake hands them
+# to libunicode (LIBUNICODE_UCD_DIR, LIBUNICODE_IDNA_DIR) and nothing is downloaded at configure time. The same
+# files on every host: the `any` platform. The IDNA digests are libunicode's own pins
+# (LIBUNICODE_IDNA_MAPPING_TABLE_SHA256, LIBUNICODE_IDNA_TEST_SHA256); UCD.zip's is of the archive whose MD5 is
+# libunicode's LIBUNICODE_UCD_MD5 (aa35d214bbc24b3b8d07b96bb9db7dca). All three were verified by
+# scripts/fetch-tools.py on 2026-12-22. The `executable` of each is a file the tree must hold.
+unicode-ucd.version = 17.0.0
+unicode-ucd.url = https://www.unicode.org/Public/{version}/ucd/{archive}
+unicode-ucd.archive.any = UCD.zip
+unicode-ucd.executable.any = UnicodeData.txt
+unicode-ucd.sha256.any = 2066d1909b2ea93916ce092da1c0ee4808ea3ef8407c94b4f14f5b7eb263d28e
+unicode-idna-mapping.version = 17.0.0
+unicode-idna-mapping.url = https://www.unicode.org/Public/{version}/idna/{archive}
+unicode-idna-mapping.archive.any = IdnaMappingTable.txt
+unicode-idna-mapping.executable.any = IdnaMappingTable.txt
+unicode-idna-mapping.sha256.any = 87f05505dc026fdb2bff16132bdc68a8014675836882a9a2b1844540ad3be382
+unicode-idna-test.version = 17.0.0
+unicode-idna-test.url = https://www.unicode.org/Public/{version}/idna/{archive}
+unicode-idna-test.archive.any = IdnaTestV2.txt
+unicode-idna-test.executable.any = IdnaTestV2.txt
+unicode-idna-test.sha256.any = beb5d0be20e896189b03209a82fdc34f06351502bbd4b8e2523583fc2954d9cf

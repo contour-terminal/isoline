@@ -1,0 +1,24 @@
+package error-contextfuzontextfuzz:yyyyyyyyyyyyyyyyyyyyyyzzzzzzzzzzzzzzzzzzzzzzzzzzzzztuplezzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz@1.2.3;
+
+interface types {
+  type id = u64;
+  record point { x: s32, y: s32, label: option<string> }
+  variant shape { circle(f64), polygon(list<point>), none }
+  enum color { red, green, blue }
+  flags access { read, write, execute }
+  resource handle {
+ erge: static func(a: borrow<handle>, b: own<handle>) -> handle;
+    wait: async func(tic-s: u32) -> tuple<u32, bool>;
+  }
+  pipqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqe: func(input: stream<u8>) -> future<result<_, color>>;
+}
+
+interface host {
+  use types.{point, shape, handle, access};
+  dra: async func(name: string) -> result<handle>;
+}
+
+world sink {
+  import host;
+  export types;
+}

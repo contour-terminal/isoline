@@ -1,0 +1,8 @@
+package foo:root;
+package a:b@1.0.111111111110 {}
+package a:b@11.0.111111111110 {}
+package a:f@11.0.111111111110 {}
+package a:b@11.0.1-110 {}
+package a:b@11.0.1-- {}
+package a:b@11111.0.1-- {}
+package a:b@111111.0.0 {}

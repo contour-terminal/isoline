@@ -1,0 +1,4 @@
+package foo:types;
+
+interface t{
+    record t19 { a: u32 NNNNNNNNNNNNNNNag

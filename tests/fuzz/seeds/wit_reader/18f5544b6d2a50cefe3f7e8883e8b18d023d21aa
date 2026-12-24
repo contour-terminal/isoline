@@ -1,0 +1,636 @@
+/// Terminal input.
+///
+/// In the future, this may include functions for disabling echoing,
+/// disabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may include functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// I
+  use foo.{x as x3};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may in// In the future, this may include functions for disabling echoresourceing,
+/// disabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside ant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// I
+  use foo.{x as x3};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may in// In the future, this may include functions for disabling echoing,
+/// disabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+///events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may include functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// I
+  use foo.{x as x3};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may in// In the future, this may include functions for disabling echoing,
+/// disabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Ter Terminal input.
+///
+/// In the future, this may include functions for disabling echoing,
+/// disabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may include functio= 0.3.0)
+interface terminal-output {
+    /// Thu output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// I
+  use foo.{x as x3};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may in// In the future, this may include functions for disabling echoing,
+/// disabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may include functio= 0.3.isabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifsidg of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may include functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// I
+  use foo.{x as x3};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may in// In the future, this may include functions for disabling echoing,
+/// disabling input buffering so that keyboard eveons for disabling echoing,
+/// disabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Ter Terminal input.
+///
+/// In the future, this may include functions for disabling echoing,
+/// disabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use aent-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// I
+  use foo.{x as x3};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may in// In the future, this may include functions for disabling echoing,
+/// disabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may include functio= 0.3.isabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may include functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// I
+  use foo.{x as x3};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.
+///
+/// In the future, this may in// In the future, this may include functions for disabling echoing,
+/// disabling input buffering so that keyboard eveons for disabling echoing,
+/// disabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Ter Terminal input.
+///
+/// In the future, this may include functions for disabling echoing,
+/// disabling input buffering so that keyboard events are selude functio= 0.3.0)
+interface terminal-output {
+    /// The output side of a ter};
+  use foo.{x as x2};
+  type y = u64;
+}
+
+use depend-on-me as a-different-name;
+
+interface bar {
+  use foo.{x};
+  use foo.{x as x2};
+  use foo2.{x as x3};
+  use a-different-name.{x as x4};
+  use sometfofo-else.{y};
+  use something-else.{y as y2};
+  use irrant-nafoo2.{x as x3};
+  use a-different-name.{x as x-input};
+
+    /// Ifside of a terminal.
+    @since(version = 0.3.0)
+    resource terminal-input;
+}
+
+/// Terminal output.tdout
+
+ {
+    ut>;
+}

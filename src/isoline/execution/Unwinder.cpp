@@ -106,6 +106,14 @@ namespace
             .landingPad = frame.code.base + code.landingPads[landingPad],
         };
     }
+
+    /// The stack charge of the frame of the function at @p codeIndex of @p code, which has one.
+    /// @return Its cost in stack values.
+    [[nodiscard]] uint64_t frameCostOf(compiler::CompiledCode const& code, uint32_t codeIndex) noexcept
+    {
+        ISOLINE_INVARIANT(codeIndex < code.frameCosts.size());
+        return code.frameCosts[codeIndex];
+    }
 } // namespace
 
 compiler::ExceptionSite const& exceptionSiteAt(compiler::CompiledCode const& code,
@@ -152,8 +160,7 @@ std::expected<compiler::ResumeTarget, runtime::Abrupt> unwind(runtime::Store& st
                            uint64_t labels) noexcept -> std::expected<void, runtime::Trap> {
         if (auto const passing = pass(labels + 1); !passing)
             return passing;
-        ISOLINE_INVARIANT(codeIndex < code.frameCosts.size());
-        store.releaseFrame(code.frameCosts[codeIndex]);
+        store.releaseFrame(frameCostOf(code, codeIndex));
         ++state.callDepthLeft;
         ++frames.physicalFrames;
         ++frames.logicalFrames;

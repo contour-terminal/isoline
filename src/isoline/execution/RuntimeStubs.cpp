@@ -27,10 +27,12 @@
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/InlineCells.hpp>
 #include <isoline/execution/Unwinder.hpp>
+#include <isoline/garbagecollection/Roots.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/Float.hpp>
 #include <isoline/numerics/RelaxedResults.hpp>
 #include <isoline/numerics/SimdKernels.hpp>
+#include <isoline/reference/Aggregates.hpp>
 #include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
 #include <isoline/runtime/HostCall.hpp>
@@ -40,6 +42,7 @@
 #include <isoline/runtime/SharedBulk.hpp>
 #include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Value.hpp>
+#include <isoline/runtime/ValueWords.hpp>
 #include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::execution
@@ -82,8 +85,8 @@ namespace
             _state { &state },
             _record { static_cast<ExecutorRecord*>(state.executorState) },
             _declared { rowOf(stub).settles },
-            _settles { settlesOn(_declared, *_record->gate) },
-            _stackSwitch { rowOf(stub).stackSwitch }
+            _settles { settlesOn(_declared, *_record->gate, *_record->store) },
+            _stackSwitch { stackSwitchOn(rowOf(stub).stackSwitch, *_record->store) }
         {
             ISOLINE_PRECONDITION(_record != nullptr);
             if (_settles == Settles::Yes)
@@ -116,8 +119,8 @@ namespace
         }
 
         /// Polls at @p site through the gate: the store's own order, observer included. Settled, it polls the
-        /// store's budget; still lent (Settles::WhenObserved on an unobserved store), it counts down the lent
-        /// countdown, as generated code's own polls do.
+        /// store's budget; still lent (Settles::WhenObservedOrSuspends on an unobserved store whose waits
+        /// block), it counts down the lent countdown, as generated code's own polls do.
         [[nodiscard]] std::expected<void, runtime::Trap> poll(runtime::PollSite site) const noexcept
         {
             ISOLINE_PRECONDITION(_declared != Settles::No);
@@ -140,6 +143,10 @@ namespace
 
         /// The executor's record.
         [[nodiscard]] ExecutorRecord& record() const noexcept { return *_record; }
+
+        /// Whether this call may switch the store's stack (mayYield()): its row's StackSwitch, resolved.
+        /// @return Whether it is StackSwitch::MayYield.
+        [[nodiscard]] bool mayYieldHere() const noexcept { return _stackSwitch == StackSwitch::MayYield; }
 
         /// Runs @p work, which may switch the store's stack (a host call), keeping the calling stack's state
         /// across it (StackState): restored as soon as it returned, before anything reads it (an exception's
@@ -201,12 +208,31 @@ namespace
         }
 
       private:
-        /// Whether a stub whose row says @p declared settles on @p gate's store: Settles::WhenObserved
-        /// resolved to Yes on an observed store and to No on any other.
-        [[nodiscard]] static Settles settlesOn(Settles declared, runtime::PollGate const& gate) noexcept
+        /// Whether a stub whose row says @p declared settles on @p gate's store:
+        /// Settles::WhenObservedOrSuspends resolved to Yes on an observed store and on one whose waits
+        /// suspend fibers, and to No on any other.
+        [[nodiscard]] static Settles settlesOn(Settles declared,
+                                               runtime::PollGate const& gate,
+                                               runtime::Store const& store) noexcept
         {
-            if (declared == Settles::WhenObserved)
-                return gate.isObserved() ? Settles::Yes : Settles::No;
+            switch (declared)
+            {
+                case Settles::No:
+                case Settles::Yes: return declared;
+                case Settles::WhenObservedOrSuspends: break;
+            }
+            return gate.isObserved() || store.waitPolicy() == runtime::WaitPolicy::Suspend ? Settles::Yes
+                                                                                           : Settles::No;
+        }
+
+        /// Whether a stub whose row says @p declared may switch @p store's stack: StackSwitch::WhenSuspends
+        /// resolved to MayYield on a store whose waits suspend fibers, and to Never on any other.
+        [[nodiscard]] static StackSwitch stackSwitchOn(StackSwitch declared,
+                                                       runtime::Store const& store) noexcept
+        {
+            if (declared == StackSwitch::WhenSuspends)
+                return store.waitPolicy() == runtime::WaitPolicy::Suspend ? StackSwitch::MayYield
+                                                                          : StackSwitch::Never;
             return declared;
         }
 
@@ -314,7 +340,7 @@ namespace
         ExecutorRecord* _record;
         Settles _declared;        ///< What the stub's row says.
         Settles _settles;         ///< Whether this call settles: Yes or No, WhenObserved resolved.
-        StackSwitch _stackSwitch; ///< What the stub's row says.
+        StackSwitch _stackSwitch; ///< Whether this call may switch: MayYield or Never, WhenSuspends resolved.
     };
 
     /// What a refused grow returns: -1 as an I64, which translation narrows for a 32-bit memory or table.
@@ -415,9 +441,10 @@ void coverHostScratch(ExecutionState& state, ExecutorRecord& record)
     auto const& store = *record.store;
     // Nothing added since the last cover: the scratch covers it already, at the address the state holds.
     if (record.functionsCovered == store.functionCount() && record.tagsCovered == store.tagCount()
+        && record.aggregateCells <= record.hostScratch.size()
         && state.hostScratch == record.hostScratch.data()) [[likely]]
         return;
-    auto values = record.hostScratch.size();
+    auto values = std::max(record.hostScratch.size(), record.aggregateCells);
     for (auto const address: std::views::iota(record.functionsCovered, store.functionCount()))
     {
         auto const& function = store.function(static_cast<runtime::FuncAddr>(address));
@@ -702,6 +729,21 @@ namespace
     /// (unwind()): Resume where a compiled frame of the invocation catches it, ExecutionState::resume saying
     /// where; else its Abrupt pending, Thrown where none catches it, as the trap exit takes it out of the
     /// invocation. Both targets' code takes Resume to its function's resume sequence (P5b Tasks 14 and 15).
+    /// The payload a throw of a tag of @p params left in @p state's host scratch, decoded.
+    /// @param state The execution state.
+    /// @param params The tag's params.
+    /// @return The values.
+    [[nodiscard]] std::vector<runtime::Value> thrownPayload(ExecutionState const& state,
+                                                            std::span<binary::ValueType const> params)
+    {
+        auto payload = std::vector<runtime::Value> {};
+        payload.reserve(params.size());
+        auto const scratch = std::span { state.hostScratch, state.hostScratchCapacity };
+        for (auto const [index, parameter]: core::views::enumerate(params))
+            payload.push_back(runtime::decodeValue(scratch[static_cast<std::size_t>(index)], parameter));
+        return payload;
+    }
+
     [[nodiscard]] StubResult unwound(StubCall const& call,
                                      ExecutionState& state,
                                      runtime::ExnAddr exception) noexcept
@@ -947,19 +989,25 @@ namespace
         if (!effective)
             return call.finish(std::unexpected { effective.error() });
         // D7 step 2: the AtomicWait poll, a wait's only one, stays on every wait. Its row settles only on an
-        // observed store (Settles::WhenObserved): the poll is all a wait charges, and on an unobserved store
-        // it counts down the lent countdown as generated code's polls do, so the settle and the lend are
-        // dropped.
+        // observed store or one whose waits suspend (Settles::WhenObservedOrSuspends): the poll is all a wait
+        // charges, and on any other store it counts down the lent countdown as generated code's polls do, so
+        // the settle and the lend are dropped.
         if (auto const polled = call.poll(runtime::PollSite::AtomicWait); !polled)
             return call.finish(std::unexpected { polled.error() });
         // The wait's checks trap on an unshared memory before this, so it has a shared one.
         static_assert(runtime::checksAddress(runtime::AtomicAddressUse::Wait, runtime::AtomicCheck::Sharing),
                       "memory.atomic.wait checks sharing, so that it never waits on an unshared memory");
-        auto const outcome =
-            call.store().atomicWait(*instance.shared(),
-                                    runtime::maskedAtomicAddress(*effective, view, width),
-                                    runtime::ExpectedValue { .value = expected, .widthBytes = width },
-                                    static_cast<int64_t>(timeout));
+        auto const wait = [&] {
+            return call.store().atomicWait(*instance.shared(),
+                                           runtime::maskedAtomicAddress(*effective, view, width),
+                                           runtime::ExpectedValue { .value = expected, .widthBytes = width },
+                                           static_cast<int64_t>(timeout));
+        };
+        // On a store whose waits suspend fibers (WaitPolicy::Suspend), the wait may switch the store's stack
+        // as a host call does, so it keeps the stack's state across it; on any other it never does.
+        auto const outcome = call.mayYieldHere()
+                                 ? call.mayYield(*call.record().instanceCode[context.moduleInstance], wait)
+                                 : wait();
         if (!outcome)
             return call.finish(std::unexpected { outcome.error() });
         return StubCall::done(
@@ -1117,12 +1165,9 @@ StubResult throwException(ExecutionState* state, InstanceContext const* context,
     ISOLINE_INVARIANT(params.size() <= state->hostScratchCapacity);
     try
     {
-        auto payload = std::vector<runtime::Value> {};
-        payload.reserve(params.size());
-        auto const scratch = std::span { state->hostScratch, state->hostScratchCapacity };
-        for (auto const [index, parameter]: core::views::enumerate(params))
-            payload.push_back(runtime::decodeValue(scratch[static_cast<std::size_t>(index)], parameter));
-        auto const exception = store.addException(address, std::move(payload));
+        // The payload decoded in a frame of its own, which is gone before the arena may collect: this one
+        // stays under the collection, deep in the reserve (StackBounds.stubReserveCoversEveryStub).
+        auto const exception = store.addException(address, thrownPayload(*state, params));
         if (!exception)
             return call.pending(runtime::Abrupt { exception.error() });
         return unwound(call, *state, *exception);
@@ -1148,6 +1193,241 @@ StubResult throwReference(ExecutionState* state,
     // CompiledRoots).
     ISOLINE_INVARIANT(call.store().isLiveException(ref.address));
     return unwound(call, *state, ref.address);
+}
+
+namespace
+{
+    /// The types of the operands GC instruction @p opcode of the instance's type @p type takes, in operand
+    /// order (P20b): what AllocateObject and BulkArray decode the host scratch's cells by. A reference
+    /// operand is decoded by its cell, whatever heap the type names (runtime::decodeValue()).
+    [[nodiscard]] std::vector<binary::ValueType> aggregateOperandsOf(binary::SubType const& type,
+                                                                     binary::Opcode opcode,
+                                                                     uint32_t b)
+    {
+        using binary::Opcode;
+        auto const reference = binary::ValueType { .kind = binary::ValueKind::Ref,
+                                                   .heap = { .kind = binary::AbstractHeapType::Any } };
+        auto const element = [&type] {
+            return binary::unpackedType(std::get<binary::ArrayType>(type.composite).element.storage);
+        };
+        auto const fields = [&type] {
+            auto operands = std::vector<binary::ValueType> {};
+            for (auto const& field: std::get<binary::StructType>(type.composite).fields)
+                operands.push_back(binary::unpackedType(field.storage));
+            return operands;
+        };
+        // array.new_data and array.copy take stubs of their own, without an operand stack
+        // (newDataArrayStub(), copyArrayStub()).
+        switch (opcode)
+        {
+            case Opcode::StructNew: return fields();
+            case Opcode::StructNewDefault: return {};
+            case Opcode::ArrayNew: return { element(), binary::I32 };
+            case Opcode::ArrayNewDefault: return { binary::I32 };
+            case Opcode::ArrayNewFixed: return std::vector<binary::ValueType>(b, element());
+            case Opcode::ArrayNewElem: return { binary::I32, binary::I32 };
+            case Opcode::ArrayFill: return { reference, binary::I32, element(), binary::I32 };
+            case Opcode::ArrayInitData:
+            case Opcode::ArrayInitElem: return { reference, binary::I32, binary::I32, binary::I32 };
+            default: break; // uncovered(stub-of-another-opcode)
+        }
+        Require(false); // uncovered(stub-of-another-opcode): translation calls these two alone
+        return {};      // uncovered(stub-of-another-opcode)
+    }
+
+    /// Executes the GC instruction @p opcode of immediates @p a and @p b as the reference interpreter does,
+    /// its operands decoded from the host scratch into a vector rooted while it runs, so that a collection
+    /// the instruction's allocation runs rewrites them in place (D18; the scratch-cell root source of P20b
+    /// Task 22's ruling 5).
+    /// @return Its result's Ref word, 0 for one without; or its trap pending.
+    [[nodiscard]] StubResult executeAggregateStub(StubCall const& call,
+                                                  ExecutionState& state,
+                                                  InstanceContext const& context,
+                                                  uint64_t opcode,
+                                                  uint64_t a,
+                                                  uint64_t b) noexcept
+    {
+        auto& store = call.store();
+        auto const& instance = call.instance(context);
+        auto const instruction = binary::Instruction { .opcode = static_cast<binary::Opcode>(opcode),
+                                                       .a = static_cast<uint32_t>(a),
+                                                       .b = static_cast<uint32_t>(b) };
+        // The operands' types, and their values, refused by the host's memory: a resource exhausted, as
+        // CallHost's refusal is.
+        auto const exhausted = runtime::Abrupt { runtime::Trap { runtime::TrapCode::CallStackExhausted } };
+        auto types = std::vector<binary::ValueType> {};
+        try
+        {
+            types = aggregateOperandsOf(
+                store.subType(instance.types.at(instruction.a)), instruction.opcode, instruction.b);
+        }
+        catch (std::bad_alloc const&)
+        {
+            return call.pending(exhausted);
+        }
+        // The executor covered every GC instruction's operands (compiler::aggregateScratchCellsOf()).
+        ISOLINE_INVARIANT(types.size() <= state.hostScratchCapacity);
+        try
+        {
+            auto operands = std::vector<runtime::Value> {};
+            operands.reserve(types.size() + 1);
+            for (auto const [index, type]: core::views::enumerate(types))
+                operands.push_back(
+                    runtime::decodeValue(state.hostScratch[static_cast<std::size_t>(index)], type));
+            auto roots =
+                garbagecollection::VectorRoots<runtime::Value, garbagecollection::RootEncoding::ValueCell> {
+                    operands
+                };
+            auto const registration =
+                garbagecollection::RootSourceRegistration { store.rootSources(), roots };
+            auto const executed = reference::executeAggregate(
+                reference::AggregateMachine { .store = store, .instance = instance, .operands = operands },
+                instruction);
+            if (!executed)
+                return call.pending(runtime::Abrupt { executed.error() });
+            auto const word = operands.empty() ? uint64_t { 0 }
+                                               : encodeReferenceWord(std::get<runtime::Ref>(operands.back()));
+            return StubCall::done(word);
+        }
+        catch (std::bad_alloc const&)
+        {
+            return call.pending(exhausted);
+        }
+    }
+} // namespace
+
+namespace
+{
+    /// The i32 a host scratch cell holds: the low half of its first word (runtime::encodeWords()), read
+    /// without decodeValue()'s Value, as a stub that knows its operands' types reads them.
+    /// @param cell The cell.
+    /// @return The i32's bits.
+    [[nodiscard]] uint32_t scratchI32(runtime::RawValue const& cell) noexcept
+    {
+        return static_cast<uint32_t>(cell.words[0]);
+    }
+
+    /// The reference a host scratch cell holds (runtime::referenceOfWords()), in the form every engine stores
+    /// it (checked, as decodeValue() checks it).
+    /// @param cell The cell.
+    /// @return The reference.
+    [[nodiscard]] runtime::Ref scratchRef(runtime::RawValue const& cell) noexcept
+    {
+        auto const reference = runtime::referenceOfWords(cell.words[0], cell.words[1]);
+        ISOLINE_PRECONDITION(runtime::isStoredForm(reference));
+        return reference;
+    }
+
+    /// array.new_data of immediates @p a and @p b on its two operands in the host scratch, as
+    /// executeAggregateStub() would execute it, without its operand stack: its operands are numbers, so its
+    /// allocation roots nothing of them (reference::newDataArray()).
+    /// @return The new array's Ref word; or its trap pending.
+    [[nodiscard]] StubResult newDataArrayStub(StubCall const& call,
+                                              ExecutionState const& state,
+                                              InstanceContext const& context,
+                                              uint64_t a,
+                                              uint64_t b) noexcept
+    {
+        auto const scratch = std::span { state.hostScratch, state.hostScratchCapacity };
+        // The executor covered array.new_data's operands (compiler::aggregateScratchCellsOf()).
+        ISOLINE_INVARIANT(scratch.size() >= 2);
+        auto const word = [&](std::size_t cell) {
+            return scratchI32(scratch[cell]);
+        };
+        auto const made =
+            reference::newDataArray(call.store(),
+                                    call.instance(context),
+                                    binary::Instruction { .opcode = binary::Opcode::ArrayNewData,
+                                                          .a = static_cast<uint32_t>(a),
+                                                          .b = static_cast<uint32_t>(b) },
+                                    reference::ArrayNewDataOperands { .offset = word(0), .length = word(1) });
+        if (!made)
+            return call.pending(runtime::Abrupt { made.error() });
+        return StubCall::done(encodeReferenceWord(*made));
+    }
+} // namespace
+
+StubResult allocateObject(
+    ExecutionState* state, InstanceContext const* context, uint64_t opcode, uint64_t a, uint64_t b) noexcept
+{
+    auto const exit = SpentExitFrame { *state };
+    auto const call = StubCall { *state, RuntimeStub::AllocateObject };
+    // array.new_data, whose operands are numbers, without the operand stack and its root source.
+    if (static_cast<binary::Opcode>(opcode) == binary::Opcode::ArrayNewData)
+        return newDataArrayStub(call, *state, *context, a, b);
+    return executeAggregateStub(call, *state, *context, opcode, a, b);
+}
+
+namespace
+{
+    /// array.copy of immediates @p a and @p b on its five operands in the host scratch, as
+    /// executeAggregateStub() would execute it, without its operand stack: it allocates nothing, so it roots
+    /// nothing (reference::copyArray()).
+    /// @return 0; or its trap pending.
+    [[nodiscard]] StubResult copyArrayStub(StubCall const& call,
+                                           ExecutionState const& state,
+                                           InstanceContext const& context,
+                                           uint64_t a,
+                                           uint64_t b) noexcept
+    {
+        auto const scratch = std::span { state.hostScratch, state.hostScratchCapacity };
+        // The executor covered array.copy's operands (compiler::aggregateScratchCellsOf()).
+        ISOLINE_INVARIANT(scratch.size() >= 5);
+        auto const word = [&](std::size_t cell) {
+            return scratchI32(scratch[cell]);
+        };
+        auto const ref = [&](std::size_t cell) {
+            return scratchRef(scratch[cell]);
+        };
+        auto const copied = reference::copyArray(call.store(),
+                                                 call.instance(context),
+                                                 binary::Instruction { .opcode = binary::Opcode::ArrayCopy,
+                                                                       .a = static_cast<uint32_t>(a),
+                                                                       .b = static_cast<uint32_t>(b) },
+                                                 reference::ArrayCopyOperands { .destination = ref(0),
+                                                                                .destinationOffset = word(1),
+                                                                                .source = ref(2),
+                                                                                .sourceOffset = word(3),
+                                                                                .count = word(4) });
+        if (!copied)
+            return call.pending(runtime::Abrupt { copied.error() });
+        return StubCall::done(0);
+    }
+} // namespace
+
+StubResult bulkArray(
+    ExecutionState* state, InstanceContext const* context, uint64_t opcode, uint64_t a, uint64_t b) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::BulkArray };
+    // array.copy, which allocates nothing, without the operand stack and its root source.
+    if (static_cast<binary::Opcode>(opcode) == binary::Opcode::ArrayCopy)
+        return copyArrayStub(call, *state, *context, a, b);
+    return executeAggregateStub(call, *state, *context, opcode, a, b);
+}
+
+StubResult castSlow(ExecutionState* state,
+                    InstanceContext const* /*context*/,
+                    uint64_t sub,
+                    uint64_t super) noexcept
+{
+    auto const call = StubCall { *state, RuntimeStub::CastSlow };
+    auto const& store = call.store();
+    auto const isSubtype =
+        store.isTypeSubtype(static_cast<runtime::TypeId>(sub), static_cast<runtime::TypeId>(super));
+    return StubCall::done(isSubtype ? uint64_t { 1 } : uint64_t { 0 });
+}
+
+StubResult copyElements(ExecutionState* state,
+                        InstanceContext const* /*context*/,
+                        uint64_t destination,
+                        uint64_t source,
+                        uint64_t bytes) noexcept
+{
+    // A leaf of the code's own: no StubCall, as nothing here reads the store, polls or fails. The code
+    // checked both ranges against the arrays' lengths and the heap's bound, and charged the step.
+    auto* const base = state->gcHeap->base;
+    std::memmove(base + destination, base + source, static_cast<std::size_t>(bytes));
+    return StubCall::done();
 }
 
 } // namespace isoline::execution

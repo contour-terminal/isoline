@@ -19,6 +19,7 @@
 #include <isoline/cli/FileAccess.hpp>
 #include <isoline/cli/ToolEnvironment.hpp>
 #include <isoline/cli/VerbArguments.hpp>
+#include <isoline/component/api/Component.hpp>
 #include <isoline/meta/EnumRows.hpp>
 #include <isoline/text/TextLimits.hpp>
 
@@ -29,19 +30,20 @@ namespace isoline::cli
 {
 
 /// What a verb's run ends with: the process's exit status (D15). The tool's own failures live in a
-/// reserved band, 125 to 127, so that a guest's exit status can pass through below it once `run` runs
-/// WASI commands (P14). Trapped is the one value below the band, until P14 maps traps (134, P14a).
+/// reserved band, 125 to 127; a trap is 134 on every OS (P14a D10). Any other value is a component's own
+/// exit status, which `run` passes through unchanged, 125 to 127 included: the enumerators name the tool's
+/// values, and a guest's is any uint8_t.
 enum class ExitCode : uint8_t
 {
     Success = 0,         ///< The verb did what it was asked.
-    Trapped = 3,         ///< The guest trapped or exhausted a limit; provisional, replaced by P14a's 134.
+    Trapped = 134,       ///< The guest trapped or exhausted a limit (wasmtime's Unix value, on every OS).
     ToolFailure = 125,   ///< The command line is wrong, a file could not be read or written, memory ran
                          ///< out, or the tool failed in a way it does not expect.
     InputRefused = 126,  ///< The input cannot be run here: malformed, invalid, or past a limit.
     InputNotFound = 127, ///< The input file does not exist.
 };
 
-/// What README.md's exit status table and the help say of Success, which no refusal ends a run with.
+/// What docs/cli.md's exit status table and the help say of Success, which no refusal ends a run with.
 inline constexpr auto SuccessMeaning = std::string_view { "none: the verb did what was asked" };
 
 /// Why a verb, or the command line naming it, failed: one row of Refusals each.
@@ -62,17 +64,22 @@ enum class Refusal : uint8_t
     TextTooLarge,     ///< The module's text would be larger than the text limit.
     PageSizeNotWritable, ///< A memory's page size is one the text format cannot say.
     EngineRefused,       ///< The engine cannot run the module: the compiler refused it, or the host.
-    ComponentInput,      ///< `run`: the input is a component, which runs with WASI 0.3, not yet.
+    ComponentInput,      ///< `aot`: the input is a component; `run`: a component given --invoke.
     ImportsUnprovided,   ///< `run`: the module imports what the tool provides none of.
     InputNotFound,       ///< The input does not exist.
     Trapped,             ///< The guest trapped or exhausted a limit (`run`, P8 Task 15).
     ObjectInput,         ///< `aot`: the input is an object, which is already compiled.
     KeyUnavailable,      ///< `aot`, `run`: the per-user key cannot be opened or created, or is exposed.
     ObjectTooLarge,      ///< `aot`: the module compiles to an object larger than an object may be.
+    NotACommand,         ///< `run`: the component exports no wasi:cli/run (P14a).
+    GrantRefused,        ///< `run`: a directory grant cannot be given: missing, or holding the key (P14a D9).
+    HostFailure,         ///< `run`: the WASI host failed, not the guest (P14a D10).
+    NotAService,         ///< `serve`: the component exports no wasi:http/handler (P14b D9).
+    ListenFailed,        ///< `serve`: the address to listen on cannot be listened on (P14b D9).
 };
 
 /// The last Refusal enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastRefusal = Refusal::ObjectTooLarge;
+inline constexpr auto LastRefusal = Refusal::ListenFailed;
 
 /// One row of Refusals: a refusal, the exit code it ends the run with, and what it means.
 struct RefusalRow
@@ -82,7 +89,7 @@ struct RefusalRow
     std::string_view meaning; ///< A sentence for the documentation.
 };
 
-/// Every refusal and its exit code. README.md's exit status table lists the same.
+/// Every refusal and its exit code. docs/cli.md's exit status table lists the same.
 inline constexpr auto Refusals = std::to_array<RefusalRow>({
     { .refusal = Refusal::CommandLine,
       .exitCode = ExitCode::ToolFailure,
@@ -131,10 +138,10 @@ inline constexpr auto Refusals = std::to_array<RefusalRow>({
       .meaning = "the engine cannot run the module" },
     { .refusal = Refusal::ComponentInput,
       .exitCode = ExitCode::InputRefused,
-      .meaning = "the input is a component, which run and aot do not take yet" },
+      .meaning = "the input is a component, which aot does not take and run does not --invoke" },
     { .refusal = Refusal::ImportsUnprovided,
       .exitCode = ExitCode::InputRefused,
-      .meaning = "the module imports what run does not provide" },
+      .meaning = "the module or component imports what run does not provide" },
     { .refusal = Refusal::InputNotFound,
       .exitCode = ExitCode::InputNotFound,
       .meaning = "the input does not exist" },
@@ -148,6 +155,19 @@ inline constexpr auto Refusals = std::to_array<RefusalRow>({
     { .refusal = Refusal::ObjectTooLarge,
       .exitCode = ExitCode::InputRefused,
       .meaning = "the module compiles to an object larger than an object may be" },
+    { .refusal = Refusal::NotACommand,
+      .exitCode = ExitCode::InputRefused,
+      .meaning = "the component is not a wasi:cli/command component" },
+    { .refusal = Refusal::GrantRefused,
+      .exitCode = ExitCode::ToolFailure,
+      .meaning = "a granted directory cannot be opened or holds the key" },
+    { .refusal = Refusal::HostFailure, .exitCode = ExitCode::ToolFailure, .meaning = "the WASI host failed" },
+    { .refusal = Refusal::NotAService,
+      .exitCode = ExitCode::InputRefused,
+      .meaning = "the component is not a wasi:http/service component, which serve runs" },
+    { .refusal = Refusal::ListenFailed,
+      .exitCode = ExitCode::ToolFailure,
+      .meaning = "serve cannot listen on the address given" },
 });
 
 static_assert(meta::firstMisplacedRow<LastRefusal>(Refusals, &RefusalRow::refusal) == meta::NoMisplacedRow,
@@ -174,6 +194,13 @@ struct Failure
 /// @param subject What the diagnostic names first: the input's path, or the program's name.
 /// @return The failure.
 [[nodiscard]] Failure failureOfCurrentException(std::string_view subject);
+
+/// The failure a component's load reports.
+/// @param error Why component::api::Component::load() refused it.
+/// @param input The input's path.
+/// @return The failure.
+[[nodiscard]] Failure componentLoadFailure(component::api::ComponentLoadError const& error,
+                                           std::string_view input);
 
 /// The failure an api::Engine refused a compiled module with. The binary has no place in the text,
 /// so a validation error is placed by its function and instruction.
@@ -260,6 +287,20 @@ struct VerbContext
 /// @return Success; or the failure's exit code, reported on the diagnostics.
 [[nodiscard]] core::async::Task<ExitCode> aotVerb(VerbContext context, VerbArguments arguments);
 
+/// `serve`: serves a wasi:http/service component (P14b D9). It starts receiving termination requests first,
+/// loads the component (refusing one without a wasi:http/handler export, NotAService), opens the key
+/// directory, makes one store to check the grants and the imports, listens on `--listen` (ListenFailed), and
+/// writes `isoline: serving http://ADDRESS:PORT/` as its first line on the diagnostics, the port the one it
+/// got. Each request is then served by a store of its own (a fresh WasiContext of the grants, standard input
+/// at its end), until SIGINT or SIGTERM (Ctrl-C, Ctrl-Break or a closed console on Windows): it stops
+/// accepting, closes idle connections, lets the requests in flight finish within `--drain-timeout`, closes
+/// what remains, writes the call log (`--wasi-call-log`) and exits with Success. The call log is on disk as
+/// it grows too, so a serve ended by a termination it never hears (TerminateProcess) still leaves it.
+/// @param context The files, the streams, the environment (its loop, its termination requests), the features.
+/// @param arguments The component's path, the engine, the grants, the network and the serve's bounds.
+/// @return Success once it drained; or the failure's exit code, reported on the diagnostics.
+[[nodiscard]] core::async::Task<ExitCode> serveVerb(VerbContext context, VerbArguments arguments);
+
 /// What runs a verb: its context and its arguments, both by value, as the task keeps them.
 using VerbFunction = core::async::Task<ExitCode> (*)(VerbContext, VerbArguments);
 
@@ -274,7 +315,7 @@ enum class OutputRule : uint8_t
 inline constexpr auto ConversionOptions =
     std::to_array<VerbOption>({ VerbOption::Output, VerbOption::Features });
 
-/// The options of `run`.
+/// The options of `run`: a core module's, and a component's grants (P14a).
 inline constexpr auto RunOptions = std::to_array<VerbOption>({ VerbOption::Engine,
                                                                VerbOption::Bounds,
                                                                VerbOption::Mode,
@@ -283,7 +324,19 @@ inline constexpr auto RunOptions = std::to_array<VerbOption>({ VerbOption::Engin
                                                                VerbOption::Invoke,
                                                                VerbOption::NoCache,
                                                                VerbOption::CacheDirectory,
-                                                               VerbOption::CacheMaxBytes });
+                                                               VerbOption::CacheMaxBytes,
+                                                               VerbOption::Directory,
+                                                               VerbOption::ReadOnlyDirectory,
+                                                               VerbOption::Environment,
+                                                               VerbOption::WorkingDirectory,
+                                                               VerbOption::WasiCallLog,
+                                                               VerbOption::PrepareOnly,
+                                                               VerbOption::AllowConnect,
+                                                               VerbOption::AllowBind,
+                                                               VerbOption::AllowListen,
+                                                               VerbOption::AllowLookup,
+                                                               VerbOption::InheritNetwork,
+                                                               VerbOption::TlsTrust });
 
 /// The options `aot` takes: where its object goes, and the engine it is compiled for, which `run` must
 /// choose alike to find the object again.
@@ -293,6 +346,32 @@ inline constexpr auto AotOptions = std::to_array<VerbOption>({ VerbOption::Outpu
                                                                VerbOption::Mode,
                                                                VerbOption::CpuFeatures,
                                                                VerbOption::Features });
+
+/// The options of `serve`: a component's engine, grants and network, and the serve's own bounds (P14b D9).
+inline constexpr auto ServeOptions = std::to_array<VerbOption>({ VerbOption::Engine,
+                                                                 VerbOption::Bounds,
+                                                                 VerbOption::Mode,
+                                                                 VerbOption::CpuFeatures,
+                                                                 VerbOption::Features,
+                                                                 VerbOption::Directory,
+                                                                 VerbOption::ReadOnlyDirectory,
+                                                                 VerbOption::Environment,
+                                                                 VerbOption::WorkingDirectory,
+                                                                 VerbOption::WasiCallLog,
+                                                                 VerbOption::AllowConnect,
+                                                                 VerbOption::AllowBind,
+                                                                 VerbOption::AllowListen,
+                                                                 VerbOption::AllowLookup,
+                                                                 VerbOption::InheritNetwork,
+                                                                 VerbOption::TlsTrust,
+                                                                 VerbOption::Listen,
+                                                                 VerbOption::MaxConnections,
+                                                                 VerbOption::DrainTimeout,
+                                                                 VerbOption::MaxConcurrentRequests,
+                                                                 VerbOption::MaxQueuedRequests,
+                                                                 VerbOption::RequestTimeout,
+                                                                 VerbOption::PostResponseGrace,
+                                                                 VerbOption::MemoryBudget });
 
 /// One verb of the tool.
 struct VerbRow
@@ -321,7 +400,7 @@ inline constexpr auto Verbs = std::to_array<VerbRow>({
       .run = &disassembleVerb },
     { .name = "run",
       .help = "Runs a module (.wasm, .wat) or an object (.isoline): calls its _start, or the export "
-              "--invoke names.",
+              "--invoke names; or runs a wasi:cli/command component with the grants given.",
       .options = RunOptions,
       .output = OutputRule::None,
       .trailing = TrailingArguments::Allowed,
@@ -332,6 +411,12 @@ inline constexpr auto Verbs = std::to_array<VerbRow>({
       .output = OutputRule::Required,
       .trailing = TrailingArguments::Refused,
       .run = &aotVerb },
+    { .name = "serve",
+      .help = "Serves a wasi:http/service component over HTTP, a store per request, until interrupted.",
+      .options = ServeOptions,
+      .output = OutputRule::None,
+      .trailing = TrailingArguments::Refused,
+      .run = &serveVerb },
 });
 
 static_assert(meta::firstRepeatedKey(Verbs, &VerbRow::name) == meta::NoRepeatedKey,
@@ -357,7 +442,7 @@ using Disassembler = std::expected<std::string, Failure> (*)(std::span<std::byte
 enum class BinaryKind : uint8_t
 {
     CoreModule, ///< A core module, which every verb takes.
-    Component,  ///< A component, which `compile` and `disassemble` take, and `run` not yet.
+    Component,  ///< A component, which `compile`, `disassemble` and `run` take.
 };
 
 /// One kind of binary the verbs read: its preamble, what it holds and what disassembles it.

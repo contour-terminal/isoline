@@ -69,7 +69,7 @@ ISOLINE_FIBER_SWITCH_SITE static void CALLBACK fiberProc(void* parameter) noexce
 """
 
 
-# The scheduler's, the calls', the built-ins' and the store's switch sites.
+# The scheduler's, the calls', the built-ins', the store's and the C API's cache queue's switch sites.
 SCHEDULER_SITES = {
     "component/runtime/AsyncBuiltins.cpp": "ISOLINE_FIBER_SWITCH_SITE uint32_t threadSwitch(Thread& thread)\n{\n"
                                            "    std::ignore = thread.suspend(Cancellable::No);\n}\n",
@@ -83,6 +83,10 @@ SCHEDULER_SITES = {
                                        "    std::ignore = _switcher->resume(thread);\n}\n",
     "component/runtime/Threads.cpp": "ISOLINE_FIBER_SWITCH_SITE void Thread::block()\n{\n"
                                      "    std::ignore = _fiber->suspend();\n}\n",
+    "c/detail/SynchronousDrive.cpp": "ISOLINE_FIBER_SWITCH_SITE bool DriveQueue::runOne()\n{\n"
+                                     "    entry.resume();\n}\n"
+                                     "ISOLINE_FIBER_SWITCH_SITE void startTask(std::coroutine_handle<> handle)\n{\n"
+                                     "    handle.resume();\n}\n",
 }
 
 
@@ -121,6 +125,10 @@ class ThreadLocalTest(unittest.TestCase):
 
     def test_a_hit_in_a_header_fails(self):
         self.assertEqual(rulesOf(findingsOf({"runtime/Store.hpp": "static thread_local int depth;\n"})),
+                         ["thread-local"])
+
+    def test_a_hit_in_an_included_fragment_fails(self):
+        self.assertEqual(rulesOf(findingsOf({"interpreter/Function.inc": "static thread_local int depth;\n"})),
                          ["thread-local"])
 
     def test_a_hit_in_test_support_passes(self):

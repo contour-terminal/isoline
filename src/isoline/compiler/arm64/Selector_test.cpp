@@ -686,7 +686,20 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::LaneStore:
         case EmitterKind::ExtractLane:
         case EmitterKind::ReplaceLane:
-        case EmitterKind::Shuffle: return emitters::special(emitter.kind);
+        case EmitterKind::Shuffle:
+        case EmitterKind::HeapBase:
+        case EmitterKind::LoadField:
+        case EmitterKind::StoreField:
+        case EmitterKind::ArrayLength:
+        case EmitterKind::CheckArrayIndex:
+        case EmitterKind::TestCast:
+        case EmitterKind::AllocateObject:
+        case EmitterKind::ReserveObject:
+        case EmitterKind::BulkArray:
+        case EmitterKind::RefEq:
+        case EmitterKind::RefI31:
+        case EmitterKind::I31Get:
+        case EmitterKind::ConvertView: return emitters::special(emitter.kind);
         case EmitterKind::SwappedBinary: return emitters::swapped(emitter.form);
         case EmitterKind::VectorSequence:
             return emitters::sequence(static_cast<VectorSequence>(emitter.parameter));
@@ -1692,8 +1705,12 @@ TEST_CASE("Arm64Selector.everyRowIsExercised")
     }
     for (auto const index: std::views::iota(std::size_t { 0 }, SelectionRowCount))
     {
-        // An Unlowered row refuses rather than selects: none since P5b Task 7.
-        if (SelectionTable[index].emitter.kind == EmitterKind::Unlowered)
+        // An Unlowered row refuses rather than selects: none since P20b Task 24. The garbage-collection rows
+        // are selected from a module of their own, with the feature lowered
+        // (Arm64Gc.everySelectionRowExercised).
+        auto const root = SelectionTable[index].root;
+        if (SelectionTable[index].emitter.kind == EmitterKind::Unlowered
+            || (root >= Operation::HeapBase && root <= Operation::ConvertView))
             continue;
         INFO(SelectionTable[index].name);
         CHECK(hits[index] > 0);

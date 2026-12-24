@@ -19,7 +19,9 @@ CASES = pathlib.Path(__file__).resolve().parent / "testdata" / "contract-spellin
 
 # Every case the fixtures must hold: a case dropped from testdata fails here rather than passing unseen.
 EXPECTED_CASES = {
-    "comments-are-not-code", "contract-in-c-api", "contract-in-header", "declaration-contract-inline", "declaration-contract-unproven",
+    "comments-are-not-code", "contract-in-c-api", "contract-in-header", "contract-in-lambda",
+    "contracts-in-an-included-fragment",
+    "contracts-outside-lambdas-pass", "declaration-contract-inline", "declaration-contract-unproven",
     "declaration-contracts-pass",
     "loop-post-is-not-a-contract",
     "meta-include-in-installed-header", "raw-contract-assert-in-cpp", "require-in-cpp",
@@ -71,6 +73,10 @@ class ContractSpelling(unittest.TestCase):
     def test_literalsAreBlankedButKeepTheirQuotes(self):
         self.assertEqual(checker.codeOnly('auto s = "Require(x) // "; char c = \'"\';'),
                          'auto s = "              "; char c = \' \';')
+
+    def test_aLambdaBodyIsFoundBehindItsDeclarator(self):
+        code = "f([x] requires true { g(); }); int a[2] { 1, 2 }; [[nodiscard]] int h() { return 0; }"
+        self.assertEqual([code[start:end + 1] for start, end in checker.lambdaBodies(code)], ["{ g(); }"])
 
     def test_findingsPrintInPathThenLineOrderOnEveryOperatingSystem(self):
         # Windows walks and compares paths case-insensitively, so its filesystem order is not POSIX's: the

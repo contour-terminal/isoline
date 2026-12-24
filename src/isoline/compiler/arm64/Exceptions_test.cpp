@@ -897,7 +897,12 @@ TEST_CASE("Arm64Exceptions.rootCellsAreWhereTheMapSays")
         matches.clear();
         strays = 0;
         CHECK(instance->call(0, std::vector<Value> { I32 { 4 } }) == resultsOf({ I32 { 1 } }));
-        CHECK(matches == std::vector<std::size_t> { 1, 2 });
+        // $x's cell at the first call; $x's and $y's at the second. Production code roots the live references
+        // alone (RootPolicy::Live, P20 D6): $x, live past the first call, and at the second none, both locals
+        // being dead past it (as StackMaps.rootCellsHoldTheValue has it on x86-64).
+        CHECK(matches
+              == (mode == ExecutionMode::Production ? std::vector<std::size_t> { 1, 0 }
+                                                    : std::vector<std::size_t> { 1, 2 }));
         CHECK(strays == 0);
     }
 }

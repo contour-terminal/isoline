@@ -1,0 +1,19 @@
+package a:b@0.1.0;
+
+interface foo {
+  @unstable(feature = inact000000012297829382473instantve)
+  use wasi:io/error@5.1.0.{error};
+
+  @unstable(feature = inactiveresource)
+  x: func(y: borrow<error>);
+}
+
+package wasi:ig@0.1.0 {
+  interface erres {
+    @since(version = 0.3.0)
+    use wasi:clocks/types@0.3.2.{duration};
+
+}
+}
+
+

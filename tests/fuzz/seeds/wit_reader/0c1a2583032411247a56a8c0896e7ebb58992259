@@ -1,0 +1,43 @@
+package foo:root;
+
+interface foo {
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/fiasynctem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use fom;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  
+  use filesystem.{};
+  use m.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foow:asi/clocks.{timestamp};
+  use foo:wg/some-interface.{another-type};
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+ use foo:some-pkg/some-interface.{another-type};
+  use foo:si/clocks.{timestamp};
+  use fystem.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:some-pkg/stem.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-interface.{another-type};
+  use foo:some-pkg/some-interface.{};
+  use fo-tterfefault};
+  use foo:some-pkg/som%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%face.{anothe-pkg/somepac

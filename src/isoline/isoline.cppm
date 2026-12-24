@@ -10,6 +10,7 @@ module;
 #include <isoline/HostTarget.hpp>
 #include <isoline/Version.hpp>
 #include <isoline/VersionConfig.hpp>
+#include <isoline/api/Aggregates.hpp>
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Engine.hpp>
 #include <isoline/api/EngineChoice.hpp>
@@ -21,11 +22,16 @@ module;
 #include <isoline/api/IdentityOf.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
+#include <isoline/api/Roots.hpp>
 #include <isoline/api/RunnableHere.hpp>
 #include <isoline/api/SharedMemory.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/debug/CodeLocation.hpp>
+#include <isoline/debug/CodeMap.hpp>
+#include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
 
 export module isoline;
 
@@ -52,6 +58,8 @@ export namespace isoline::api
 using isoline::api::Abrupt;
 using isoline::api::AddressType;
 using isoline::api::AllocationFailure;
+using isoline::api::ArrayType;
+using isoline::api::ArrayTypeHandle;
 using isoline::api::availableDispatches;
 using isoline::api::bestDispatch;
 using isoline::api::bestExecutionEngine;
@@ -71,6 +79,9 @@ using isoline::api::checkIdentityRunnableHere;
 using isoline::api::chooseEngine;
 using isoline::api::CodeMemoryError;
 using isoline::api::CodeMemoryFactory;
+using isoline::api::CollectorKey;
+using isoline::api::CollectorKind;
+using isoline::api::CollectorTable;
 using isoline::api::compileConfigOf;
 using isoline::api::compiledFeatures;
 using isoline::api::compiledPart;
@@ -87,6 +98,9 @@ using isoline::api::ComponentRuntimeAccess;
 using isoline::api::CpuFeature;
 using isoline::api::CpuFeatureChoice;
 using isoline::api::CpuFeatures;
+using isoline::api::CustomSection;
+using isoline::api::DebugCode;
+using isoline::api::DebuggerKey;
 using isoline::api::DecodeError;
 using isoline::api::DecodeLimits;
 using isoline::api::DefaultParkSpin;
@@ -130,6 +144,7 @@ using isoline::api::FaultHandlerError;
 using isoline::api::FaultHandlerResult;
 using isoline::api::Feature;
 using isoline::api::FeatureSet;
+using isoline::api::FieldType;
 using isoline::api::ForeignHandle;
 using isoline::api::ForeignImport;
 using isoline::api::ForwarderKey;
@@ -192,6 +207,7 @@ using isoline::api::IVirtualMemory;
 using isoline::api::IWaitEnvironment;
 using isoline::api::LastCallFailure;
 using isoline::api::LastCompileLimit;
+using isoline::api::LastEngineChoiceError;
 using isoline::api::LastEngineUnavailableReason;
 using isoline::api::LastExportAccessError;
 using isoline::api::LastFunctionRefError;
@@ -201,6 +217,7 @@ using isoline::api::LastInvalidTypeReason;
 using isoline::api::LastMemoryAccessError;
 using isoline::api::LastPrecompiledRefusal;
 using isoline::api::LastPrepareError;
+using isoline::api::LastStoreError;
 using isoline::api::LastTableAccessError;
 using isoline::api::layoutFitsPages;
 using isoline::api::layoutOf;
@@ -230,8 +247,11 @@ using isoline::api::MismatchKind;
 using isoline::api::Module;
 using isoline::api::ModuleLevel;
 using isoline::api::ModuleTooLarge;
+using isoline::api::Mutability;
 using isoline::api::NativeGrantBelowRequired;
 using isoline::api::ObserverPollsMissing;
+using isoline::api::OwnedRoot;
+using isoline::api::PackedType;
 using isoline::api::ParkSpin;
 using isoline::api::parseExecutionEngine;
 using isoline::api::PollSite;
@@ -244,12 +264,16 @@ using isoline::api::PrecompiledRefusalTable;
 using isoline::api::PrecompiledRefused;
 using isoline::api::PrepareError;
 using isoline::api::Ref;
+using isoline::api::referencesEqual;
+using isoline::api::RefError;
 using isoline::api::RefKind;
 using isoline::api::Refusal;
 using isoline::api::requiredFeature;
 using isoline::api::requiredNativeStack;
+using isoline::api::RootScope;
 using isoline::api::RowContextEntry;
 using isoline::api::SealRequest;
+using isoline::api::SectionAnchor;
 using isoline::api::SharedAtomicValue;
 using isoline::api::SharedMemory;
 using isoline::api::SharedMemoryError;
@@ -263,12 +287,16 @@ using isoline::api::StackFit;
 using isoline::api::Standard;
 using isoline::api::StepCharge;
 using isoline::api::stepsCharged;
+using isoline::api::StorageType;
 using isoline::api::Store;
 using isoline::api::StoreDeleted;
 using isoline::api::StoreError;
 using isoline::api::StoreId;
 using isoline::api::StoreLimits;
 using isoline::api::StoreOptions;
+using isoline::api::StructType;
+using isoline::api::StructTypeHandle;
+using isoline::api::SubType;
 using isoline::api::systemFaultInterception;
 using isoline::api::SystemVirtualMemory;
 using isoline::api::SystemWaitEnvironment;
@@ -289,6 +317,7 @@ using isoline::api::TypedCall;
 using isoline::api::TypedCallError;
 using isoline::api::TypedCallFailure;
 using isoline::api::TypedHostKind;
+using isoline::api::TypeId;
 using isoline::api::UncaughtException;
 using isoline::api::UnmetPrerequisite;
 using isoline::api::V128;
@@ -304,11 +333,13 @@ using isoline::api::WideValues;
 
 export namespace isoline::api::engines
 {
+using isoline::api::engines::admitsDebugCode;
 using isoline::api::engines::bestExecutionEngineFor;
 using isoline::api::engines::checkCompiledHere;
 using isoline::api::engines::checkCompiledHost;
 using isoline::api::engines::CodeOutcome;
 using isoline::api::engines::CompileUse;
+using isoline::api::engines::DebugCodeUse;
 using isoline::api::engines::DispatchUse;
 using isoline::api::engines::EngineRow;
 using isoline::api::engines::engineUseOf;
@@ -322,6 +353,7 @@ using isoline::api::engines::loadErrorOf;
 using isoline::api::engines::profilerSinkOf;
 using isoline::api::engines::rowNamed;
 using isoline::api::engines::rowOf;
+using isoline::api::engines::runsObjects;
 using isoline::api::engines::targetRefusalOf;
 } // namespace isoline::api::engines
 
@@ -331,3 +363,33 @@ using isoline::config::versionMajor;
 using isoline::config::versionMinor;
 using isoline::config::versionPatch;
 } // namespace isoline::config
+
+export namespace isoline::debug
+{
+using isoline::debug::BorrowedException;
+using isoline::debug::BreakpointError;
+using isoline::debug::BreakpointErrorCode;
+using isoline::debug::BreakpointId;
+using isoline::debug::CodeLocation;
+using isoline::debug::CodeMap;
+using isoline::debug::DebugError;
+using isoline::debug::Debugger;
+using isoline::debug::DebuggerOptions;
+using isoline::debug::DebugValue;
+using isoline::debug::ExceptionInfo;
+using isoline::debug::FrameInfo;
+using isoline::debug::FrameKind;
+using isoline::debug::FunctionDefinition;
+using isoline::debug::IDebugHandler;
+using isoline::debug::OffsetRange;
+using isoline::debug::PausedGuest;
+using isoline::debug::Resume;
+using isoline::debug::ResumeKind;
+using isoline::debug::StepBudget;
+using isoline::debug::StopAtEntry;
+using isoline::debug::StopOnThrow;
+using isoline::debug::StopOnTrap;
+using isoline::debug::StopReason;
+using isoline::debug::ThrowInstruction;
+using isoline::debug::ThrownException;
+} // namespace isoline::debug

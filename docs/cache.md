@@ -9,8 +9,8 @@ is the API's. (The compiler cache that speeds up *building* Isoline is a differe
 [compile-cache.md](compile-cache.md).)
 
 Everything here is binding on an embedder that wants the same guarantees, and tables that code also reads are
-generated from that code: the lint `cache-doc-current` (label `lint`) regenerates each table marked
-`generated:` from the rows the code holds and fails on any difference, so a row added to the code is a lint
+generated from that code: the lint `cache-doc-current` (label `lint`) regenerates each table between
+`<!-- <name>:begin -->` and `<!-- <name>:end -->` markers from the rows the code holds and fails on any difference, so a row added to the code is a lint
 failure until this page says it.
 
 ## Contents
@@ -116,7 +116,7 @@ loader decodes field by field and copies code into its own pages (it never maps 
 
 The envelope's fixed fields are `cache::EnvelopeFields`; the table below is generated from it.
 
-<!-- generated:envelope -->
+<!-- envelope:begin -->
 | Offset | Bytes | Field | Holds |
 | --- | --- | --- | --- |
 | 0 | 8 | magic | a value |
@@ -133,7 +133,7 @@ The envelope's fixed fields are `cache::EnvelopeFields`; the table below is gene
 | 132 | 4 | reserved | zero |
 | 136 | 8 | module length M | a value |
 | 144 | 8 | payload length P | a value |
-<!-- /generated:envelope -->
+<!-- envelope:end -->
 
 After the fixed fields come four variable-length parts, whose sizes the fixed fields give:
 
@@ -179,7 +179,7 @@ length, or any byte after the last section refuses the payload. Integers inside 
 checked against the bytes that remain *before* anything is reserved (so a lying count cannot make an
 allocation), every enumerator is range-checked, and there is no recursion.
 
-<!-- generated:payload-sections -->
+<!-- payload-sections:begin -->
 | Id | Section |
 | --- | --- |
 | 1 | ModuleHash |
@@ -209,7 +209,7 @@ allocation), every enumerator is range-checked, and there is no recursion.
 | 25 | TailCodeOffsets |
 | 26 | TypedEntryOffsets |
 | 27 | HostAdapterOffsets |
-<!-- /generated:payload-sections -->
+<!-- payload-sections:end -->
 
 Each section is one member (or a pair of members) of the compiler's `CompiledCode`, named as the section is;
 `ModuleHash` is the SHA-256 of the core module the code was compiled from. The code is position-independent
@@ -249,10 +249,12 @@ the records claim, as the rest of the structure checks do, and do not vouch for 
   (`ParentNotBeforeIndex`); its clauses lie inside the clause table, its label depth is past its parent's
   (at least 1 for a root), and a clause that catches by tag names a tag of the module (`IndexOutOfRange`);
   handlers appear only in code that keeps its context slot (`ValueMismatch`);
-- the stack maps ascend strictly; every safepoint lies inside its function's own frame
-  (`SafepointOutsideFrame`); each map's slots are the run after the previous map's (`CountMismatch`); its
-  slots and opaque items are no more than its function's frame cost (`IndexOutOfRange`); every slot is a
-  whole word inside that frame's spill range (`SlotOutsideSpillRange`);
+- the stack maps ascend strictly; every safepoint lies inside its function's own frame or a range the
+  function opens past it (`SafepointOutsideFrame`); each map's slots are the run after the previous map's
+  (`CountMismatch`); its slots and opaque items are no more than its function's frame cost
+  (`IndexOutOfRange`); every slot is a whole word inside the spill range of the function's own frame, and
+  its safepoint in that frame or in a range whose prologue records describe the same body, as the code
+  arm64 emits past a tail call's branch does (`SlotOutsideSpillRange`);
 - the sites ascend strictly and each lies inside its function's own frame (`SafepointOutsideFrame`); its
   function, innermost handler, stack map and landing pads are in range, its label depth is within what its
   function's body can open, and its innermost handler's within its own (`IndexOutOfRange`); its stack map is
@@ -368,7 +370,7 @@ in the rows below. The exclusions are data, `ISOLINE_BUILD_IDENTITY_EXCLUSIONS` 
 they cannot disagree, and a row that matches no file is itself a lint failure. A file that another target
 owns (the text format, the tool, the C API, the test binaries) needs no row.
 
-<!-- generated:build-identity-exclusions -->
+<!-- build-identity-exclusions:begin -->
 | Name | Why it is left out | Pattern |
 | --- | --- | --- |
 | tests | a test exercises the engine, and is never linked into it | `_test[.](cpp\|cmake)$` |
@@ -379,14 +381,15 @@ owns (the text format, the tool, the C API, the test binaries) needs no row.
 | reflection-checks | the reflection checks, built where reflection is native, read the libraries' headers and are linked into nothing | `^src/isoline/meta/reflection/` |
 | configure-probe | a configure-time probe is compiled by try_compile alone, and decides which of the engine's files compile, each hashed where it does | `^src/isoline/interpreter/ThreadedProbe[.]cpp$` |
 | enum-tables | the table of enum-first tables is read by the reflection checks alone | `^src/isoline/meta/EnumTables[.]def$` |
-<!-- /generated:build-identity-exclusions -->
+| beside-the-engine | a library that neither links the engine nor is linked by it, and the hash refuses this row should the engine ever link it | `^src/isoline/(dwarf\|json)/` |
+<!-- build-identity-exclusions:end -->
 
 The lint `build-identity-complete` checks that every file under `src/isoline/` is hashed, owned by a target
 outside the engine, or covered by one of those rows, and that every header a hashed file includes is hashed
 too. A header the engine includes that resolves in none of its include directories must be one of the
 toolchain's own, which the compiler settings stand for; these are rows as well:
 
-<!-- generated:build-identity-headers -->
+<!-- build-identity-headers:begin -->
 | Name | Why it is left out | Pattern |
 | --- | --- | --- |
 | standard-library | the C++ standard library's headers, which the standard-library setting names | `^[a-z_]+$` |
@@ -398,13 +401,11 @@ toolchain's own, which the compiler settings stand for; these are rows as well:
 | apple | macOS's own headers (Mach, libkern, the C runtime's crt_externs), outside every tree the identity hashes | `^(crt_externs\|mach/[a-z_/]+\|libkern/[A-Za-z_]+)[.]h$` |
 | freebsd | FreeBSD's own headers, outside every tree the identity hashes | `^(pthread_np\|machine/[a-z_/]+)[.]h$` |
 | windows | the Windows SDK's headers, outside every tree the identity hashes | `^(windows\|winnt\|io\|process\|memoryapi\|processthreadsapi\|sysinfoapi)[.]h$` |
-<!-- /generated:build-identity-headers -->
+<!-- build-identity-headers:end -->
 
 ## The cache key
 
-```
-key = SHA-256("isoline-cache-key-v1" || key id || source || build identity || encoded engine identity)
-```
+The key is `SHA-256("isoline-cache-key-v1" || key id || source || build identity || encoded engine identity)`.
 
 `source` is `0x00 || module hash` for a core module, or `0x01 || component hash || ordinal (u32, little-endian)`
 for the core module embedded in a component. The module hash is `cache::hashModule()` of the module's bytes,
@@ -533,6 +534,7 @@ And, per module, the time from nothing to a module that has run:
 
 Take the real numbers on a quiet machine, pinned:
 
+<!-- command: examples/website/commands/cache.sh#benchmark -->
 ```sh
 cmake --preset clang-release && cmake --build --preset clang-release --target isoline_cache_benchmark
 python3 -I scripts/make-compile-time-module.py        # the pinned 16 MiB smith module, out/corpus/compile-time/

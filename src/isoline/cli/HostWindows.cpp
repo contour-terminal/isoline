@@ -27,4 +27,9 @@ void useBinaryStandardStreams() noexcept
     (void) _setmode(_fileno(stdout), _O_BINARY);
 }
 
+void ignoreBrokenPipeSignal() noexcept
+{
+    // Windows raises no signal for a write to a closed pipe: the write fails with ERROR_NO_DATA.
+}
+
 } // namespace isoline::cli

@@ -1,0 +1,3 @@
+package foo:pes;
+
+interface pes {  type t22a = list<u64, 444 

@@ -1,0 +1,4 @@
+package a:b@1.0.102{}
+package a:b@1.0.1-1+1 {}
+package a:b@1.0.1-1a2+s161a {}
+package a:b{}

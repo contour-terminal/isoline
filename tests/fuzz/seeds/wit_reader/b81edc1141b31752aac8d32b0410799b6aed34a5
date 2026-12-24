@@ -1,0 +1,74 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type string-tostring = map<u32, string>;
+  
+  // Nes[ei maps
+  //type nestdea-mp = map<strinto-u9send5 = map<string, u32>;
+  type u32-to-stringappend = map<u32, string>;
+  
+  //  the case payload type for `HTTP-response-{header,trailer}-size` above:
+  @since(version = 0.3.0)
+  record field-size-payload {
+    field-name: option<string>,
+    field-size: option<u32> 
+ }
+
+  /// This type enumerates the different kind// Defines the case payload type for `DNS-error` above:
+  @since(version = 0.3.0)
+  record DNS-error-payload {
+    rcode: option<string>,
+    info-code: option<u16>
+  }
+
+  /// Defines the case payload type for `TLS-alert-received` above:
+  @since(version = 0.3.0)
+  record TLS-alert-received-payload {
+    alert-id: option<u8>,
+    alert-message: option<string>
+  }
+
+  /// Definn>;
+  
+  // Ma char-key-map = map<char, string>;
+}
+
+world mapsps {
+  // Basic maps
+  type string-to-u9send5 = map<string, u32>;
+  type u32-to-string = map<u32, string>;
+  
+  //  the case payload type for `HTTP-response-{header,trailer}-size` above:
+  @since(version = 0.3.0)
+  record field-size-payload {
+    field-name: option<string>,
+    field-size: option<u32> 
+ }
+
+  /// This type enumerates the different kind// Defines the case payload type for `DNS-error` above:
+  @since(version = 0.3.0)
+  record DNS-error-payload {
+    rcode: option<string>,
+    info-code: option<u16>
+  }
+
+  /// Defines the case payload type for `TLS-alert-received` above:
+  @since(version = 0.3.0)
+  record TLS-alert-received-payload {
+    alert-id: option<u8>,
+    alert-message: option<string>
+  }
+
+  /// Defines the case payload type for `HTTP-response-{header,trailer}-size` aboNestei maps
+  //type nestdea-mp = map<stgri nm.ap<string, u32>>;
+  
+  // Mapses
+  type int-key-map = map<u32, string>;
+  type char-key-map = map<char, string>;
+}
+
+world maps-wo-world {
+  import maps;
+  export maps;
+}

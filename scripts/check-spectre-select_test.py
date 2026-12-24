@@ -527,6 +527,17 @@ class SpectreSelectTest(unittest.TestCase):
                          ["switch: no table of 3 operation entries in the object"])
 
 
+    def test_only_debug_loops_have_the_debug_familys_entries(self):
+        rows = check.operationRows(
+            'ISOLINE_INTERPRETER_OPERATION(Nop, "nop", Nullary, 0, 0, Control, Unforwardable)\n'
+            'ISOLINE_INTERPRETER_DEBUG_OPERATION(DebugStop, "debug.stop", Special, 0, 1, Debug, Unforwardable)\n')
+        self.assertEqual(rows, [("Nop", "Nullary", "Control"), ("DebugStop", "Special", "Debug")])
+        for dispatch, length in [("switch", 1), ("threaded", 1), ("switch-debug", 2), ("threaded-debug", 2)]:
+            with self.subTest(dispatch=dispatch):
+                self.assertIn(dispatch, check.DISPATCH_OBJECTS)
+                self.assertEqual(check.tableLength(dispatch, rows), length)
+
+
 class FakeObjdump:
     """Disassemblers by path, each answering objdump -f with its architecture line and every other listing with
     @p listing: what main() runs in place of subprocess.run()."""

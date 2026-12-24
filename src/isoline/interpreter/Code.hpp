@@ -19,6 +19,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/LoweringAllocator.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/ModuleCode.hpp>
 
@@ -70,10 +71,13 @@ enum class OperationFamily : uint8_t
     Atomics,       ///< The threads instructions: atomic accesses, wait, notify and fence.
     InlineAtomics, ///< The atomic accesses of the common case, each with its checks (InlineAtomicTable).
     Memory64,      ///< Linear memory access of a memory of i64 addresses: Memory's twins, rare in practice.
+    Aggregates,    ///< The GC instructions: structs, arrays, i31 and ref.eq, objects reached through the heap
+                   ///< window (Context::heap), allocations through the store.
+    Debug,         ///< The debug stop, which only debug code holds (runtime::DebugCode).
 };
 
 /// The last OperationFamily enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastOperationFamily = OperationFamily::Memory64;
+inline constexpr auto LastOperationFamily = OperationFamily::Debug;
 
 /// Where a dispatch that runs every operation in one function, the switch loop or the threaded one, runs the
 /// operations of a family.
@@ -137,6 +141,16 @@ inline constexpr auto OperationFamilyTable = std::to_array<OperationFamilyRow>({
     { .family = OperationFamily::Memory64,
       .name = "Memory64",
       .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::Inline },
+    { .family = OperationFamily::Aggregates,
+      .name = "Aggregates",
+      .inSwitch = SwitchPlacement::OutOfLine,
+      .inThreaded = SwitchPlacement::OutOfLine },
+    // In the loops of debug code alone (runSwitchDebug(), runThreadedDebug()): production's hold no code for
+    // it.
+    { .family = OperationFamily::Debug,
+      .name = "Debug",
+      .inSwitch = SwitchPlacement::Inline,
       .inThreaded = SwitchPlacement::Inline },
 });
 
@@ -221,6 +235,11 @@ inline constexpr auto OperationCount = OperationTable.size();
 
 /// The last OperationId enumerator: Operations.def's last row, which generates both.
 inline constexpr auto LastOperationId = static_cast<OperationId>(OperationCount - 1);
+
+/// The number of operations production code holds, the first of OperationTable: every one but the debug stop.
+inline constexpr auto ProductionOperationCount = OperationCount - 1;
+
+static_assert(LastOperationId == OperationId::DebugStop, "the debug stop is the last row of Operations.def");
 
 namespace detail
 {
@@ -364,14 +383,16 @@ struct IndexedAccess
                               .typeIndex = secondIndexOf(word) };
 }
 
-/// The header word of @p operation in code lowered for @p dispatch: its OperationId under Switch, the address
-/// of its handler under TailCall.
+/// The header word of @p operation in code lowered for @p dispatch: its OperationId under Switch, its label's
+/// biased offset under Threaded, the address of its handler under TailCall. Under Threaded, production and
+/// debug code run in functions of their own, so their header words differ.
 ///
-/// Precondition (checked): @p dispatch is available.
+/// Precondition (checked): @p dispatch is available, and @p debugCode is Emitted for OperationId::DebugStop.
 /// @param dispatch The dispatch the code is for.
 /// @param operation The operation.
+/// @param debugCode Whether the code is debug code.
 /// @return Its header word.
-[[nodiscard]] Word headerWord(Dispatch dispatch, OperationId operation);
+[[nodiscard]] Word headerWord(Dispatch dispatch, OperationId operation, runtime::DebugCode debugCode);
 
 /// The operation a header word of code lowered for any available dispatch is the header of: what a listing
 /// reads, whichever dispatch the code is for.
@@ -400,7 +421,7 @@ enum class OperandNodeKind : uint8_t
 {
     Slot,     ///< A value in a frame slot.
     Local,    ///< A forwarded local.get: the value is the local's, which no slot copies.
-    Constant, ///< A folded constant: the value is in LoweredFunction::constants, which no slot copies.
+    Constant, ///< A folded constant, a number, which no slot copies: only counted.
     Results,  ///< The first results of a function type, in consecutive slots: a call's, a block's or a
               ///< try_table's.
     Params,   ///< The first params of a function type, in consecutive slots: an if's, again in its else.
@@ -416,14 +437,15 @@ enum class OperandNodeKind : uint8_t
 ///
 /// What a node reads is what its entry held when the node was made: a forwarded local's node reads the
 /// local, even at a site after the entry took a slot of its own and the local changed. Only the number of
-/// values is the reference interpreter's there, not every value; an exnref is never forwarded (lowering
-/// copies an exnref local into a slot at its local.get), so the exnrefs among them are always exact.
+/// values is the reference interpreter's there, not every value; a reference a collection traces (an exnref,
+/// a GC object's, an externalized one's) is never a Local node (lowering copies such a forwarded local into
+/// its entry's slot ahead of the first site that has the entry on its stack), so the references among them a
+/// collection reads and updates are always the operands' own.
 struct OperandNode
 {
     OperandNodeKind kind = OperandNodeKind::Slot; ///< What the entry is.
     uint32_t parent = NoNode;                     ///< The node of the stack below it, or NoNode.
-    /// The first slot for Slot, Results and Params; the local's slot for Local; the index in
-    /// LoweredFunction::constants for Constant.
+    /// The first slot for Slot, Results and Params; the local's slot for Local; 0 for Constant.
     uint32_t source = 0;
     /// The entry's binary::ValueKind for Slot, Local and Constant; for Results and Params, the module's type
     /// index of the function type they are of.
@@ -431,11 +453,16 @@ struct OperandNode
     uint32_t count = 1; ///< The values it holds: 1, or the leading results or params a run holds.
 };
 
-/// One call or throw site of a function: what the exception roots and unwinding need there.
+/// One site of a function, where a collection may read its frame: a call, a throw, a wait, or a GC allocation
+/// (AggregateOperationTable), and in debug code every DebugStop. What the roots, unwinding and a debugger
+/// need there.
 struct SiteRecord
 {
     uint32_t codeOffset = 0; ///< The word offset of the site's operation in LoweredFunction::code.
-    /// The operand stack below the call's arguments, the throw's payload or the throw_ref's exnref.
+    /// The operand stack below the call's arguments, the throw's payload or the throw_ref's exnref; an
+    /// allocation's own operands included where it keeps them across it (struct.new, array.new,
+    /// array.new_fixed). A DebugStop's is the whole stack, every value in its own slot: no node of it is a
+    /// Local or a Constant.
     uint32_t operands = NoNode;
     uint32_t innermostHandler = NoHandler; ///< The innermost try_table around the site, or NoHandler.
     uint32_t labelDepth = 0;               ///< The block, loop, if and try_table labels open at the site.
@@ -499,6 +526,15 @@ struct LocalInitRun
 /// bodyUnits() × MaxWordsPerBodyUnit + FunctionOverheadWords words in total, though not at every single unit.
 inline constexpr auto MaxWordsPerBodyUnit = uint64_t { 4 };
 
+/// The most code words a debug body (runtime::DebugCode::Emitted) has per decoded body unit, amortized over
+/// the function: a DebugStop before the instruction, beside what MaxWordsPerBodyUnit covers.
+///
+/// A constant or a local.get writes its own slot, at most three words, and any other instruction is one
+/// operation, but a br that moves its values: its MoveRange and Jump pass its share by one word, which it
+/// takes from the else or end its dead code runs to. That one emits no jump after dead code, so at most its
+/// own stop, and for the function's end its return, FunctionOverheadWords' to pay.
+inline constexpr auto MaxWordsPerDebugBodyUnit = uint64_t { 6 };
+
 /// The code words lowering may emit per function beyond MaxWordsPerBodyUnit's: its entry and its return.
 inline constexpr auto FunctionOverheadWords = uint64_t { 16 };
 
@@ -514,6 +550,8 @@ namespace detail
 
 static_assert(detail::everyOperationFitsAUnit(),
               "an operation larger than MaxWordsPerBodyUnit breaks the bound on lowered code");
+static_assert(operationRow(OperationId::DebugStop).words + MaxWordsPerBodyUnit <= MaxWordsPerDebugBodyUnit,
+              "a debug stop and an operation larger than their unit's share break the bound on debug code");
 static_assert(BranchTableEntryWords <= MaxWordsPerBodyUnit,
               "a br_table record larger than its label's share breaks the bound on lowered code");
 
@@ -526,8 +564,8 @@ struct LoweringStats
     uint64_t observedBodyUnits = 0;
     /// The abstract operand stack entries lowering touched: each push, pop and materialization one, a run
     /// of a block's values pushed at once one too, and each look-up and binding of a branch's label one.
-    /// At most WorkPerBodyUnit per body unit lowered, bodyUnits + observedBodyUnits of them, so lowering's
-    /// time is linear in the module.
+    /// At most WorkPerBodyUnit per body unit lowered, bodyUnits + observedBodyUnits of them, or
+    /// WorkPerDebugBodyUnit per body unit of debug code, so lowering's time is linear in the module.
     uint64_t work = 0;
 
     /// Whether both record the same measures.
@@ -551,8 +589,7 @@ struct LoweredFunction
         operands(resource),
         sites(resource),
         handlers(resource),
-        catches(resource),
-        constants(resource)
+        catches(resource)
     {
     }
 
@@ -568,11 +605,11 @@ struct LoweredFunction
     LoweringVector<Word> code;              ///< Its operations.
     LoweringVector<LocalInitRun> localInit; ///< How its declared locals start, in slot order.
     LoweringVector<OperandNode> operands;   ///< Its operand stack tree, which sites name nodes of.
-    /// Its call and throw sites, in code order: every call that keeps its frame, every throw and throw_ref.
+    /// Its call and throw sites, in code order: every call that keeps its frame, every throw and throw_ref;
+    /// in debug code every DebugStop too.
     LoweringVector<SiteRecord> sites;
     LoweringVector<HandlerRecord> handlers; ///< Its try_tables.
     LoweringVector<CatchRecord> catches;    ///< Their catch clauses, one run per handler.
-    LoweringVector<Word> constants;         ///< The bits of the constants its Constant nodes name.
     /// Its observed body (D10), lowered with an AtomicPoll before every threads instruction but a wait, which
     /// a store with a poll observer runs in its place; null where it has no such instruction, and in an
     /// observed body itself.
@@ -596,7 +633,11 @@ struct LoweredBodies
     /// LoweredFunction's constructor is not.
     /// @param resource The lowering arena.
     explicit LoweredBodies(std::pmr::memory_resource* resource):
-        functions(resource), observed(resource), productionSet(resource), observedSet(resource)
+        functions(resource),
+        observed(resource),
+        productionSet(resource),
+        observedSet(resource),
+        debugStops(resource)
     {
     }
 
@@ -606,12 +647,30 @@ struct LoweredBodies
     /// BodySet::Observed, by code index; empty where no function has an observed body, whose observed set is
     /// the production one.
     LoweringVector<LoweredFunction const*> observedSet;
+    /// The instructions with a DebugStop (runtime::ModuleCode::debugStops()); empty for production code.
+    LoweringVector<uint64_t> debugStops;
 };
 
 /// Builds @p bodies' two body sets from its bodies, and links each function to its observed body, which
 /// @p bodies.observed holds in code order. Throws std::bad_alloc where the arena refuses the sets.
 /// @param bodies The bodies, whose sets are empty.
 void indexBodies(LoweredBodies& bodies);
+
+/// What an interpreter must be made for to run a module's code: a dispatch, and production or debug code. One
+/// value (codeKindOf()), so that the check of every callee resolved through the store is one comparison.
+enum class CodeKind : uint8_t
+{
+};
+
+/// The CodeKind of code for @p dispatch, debug code or not as @p debugCode says.
+/// @param dispatch The dispatch.
+/// @param debugCode Whether it is debug code.
+/// @return Its kind.
+[[nodiscard]] constexpr CodeKind codeKindOf(Dispatch dispatch, runtime::DebugCode debugCode) noexcept
+{
+    static_assert(std::to_underlying(runtime::LastDebugCode) <= 1, "a DebugCode takes one bit of a CodeKind");
+    return static_cast<CodeKind>((std::to_underlying(dispatch) << 1U) | std::to_underlying(debugCode));
+}
 
 /// A module's code as the interpreter runs it: every defined function, lowered once, at load.
 ///
@@ -627,12 +686,14 @@ class LoweredModule final: public runtime::ModuleCode
     /// @param arena The lowering arena every container allocates from.
     /// @param bodies The defined functions' bodies and body sets (indexBodies()).
     /// @param dispatch The dispatch the code's header words are for.
+    /// @param debugCode Whether the bodies are debug bodies.
     /// @param mode The execution mode the code was lowered in.
     /// @param loweredBytes What the arena charged for lowering the module.
     /// @param stats What lowering it took.
     LoweredModule(std::shared_ptr<std::pmr::memory_resource> arena,
                   LoweredBodies bodies,
                   Dispatch dispatch,
+                  runtime::DebugCode debugCode,
                   runtime::ExecutionMode mode,
                   uint64_t loweredBytes,
                   LoweringStats stats);
@@ -665,9 +726,22 @@ class LoweredModule final: public runtime::ModuleCode
         return { _sets[std::to_underlying(set)], _bodies.functions.size() };
     }
 
-    /// The dispatch the code was lowered for. Inline: every invocation checks it.
+    /// The dispatch the code was lowered for.
     /// @return The dispatch.
     [[nodiscard]] Dispatch dispatch() const noexcept { return _dispatch; }
+
+    /// Whether the bodies are debug bodies, one per function, with a DebugStop before every reachable
+    /// instruction.
+    /// @return Emitted for debug bodies.
+    [[nodiscard]] runtime::DebugCode debugCode() const noexcept { return _debugCode; }
+
+    /// What an interpreter must be made for to run the code. Inline: every invocation checks it.
+    /// @return The kind of its dispatch() and debugCode().
+    [[nodiscard]] CodeKind kind() const noexcept { return _kind; }
+
+    /// The instructions with a DebugStop: those lowering found reachable.
+    /// @return One bit per instruction ordinal; empty for production code.
+    [[nodiscard]] std::span<uint64_t const> debugStops() const noexcept override;
 
     /// The execution mode the code was lowered in.
     /// @return The mode.
@@ -689,6 +763,8 @@ class LoweredModule final: public runtime::ModuleCode
     /// one scaled load. Each set holds as many as _bodies.functions, as indexBodies() builds both.
     std::array<LoweredFunction const* const*, 2> _sets;
     Dispatch _dispatch;
+    runtime::DebugCode _debugCode;
+    CodeKind _kind; ///< codeKindOf() the two above, which every invocation compares.
     runtime::ExecutionMode _mode;
     uint64_t _loweredBytes;
     LoweringStats _stats;

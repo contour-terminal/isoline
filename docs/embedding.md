@@ -19,19 +19,33 @@ throws what moving the callable throws), and `Imports::define()` and `Imports::r
 throwing `define()` leaves the definitions as they were. Every other function of the API is `noexcept`;
 see *Out of memory* below for what it does when the host runs out of memory.
 
+A C program, or a binding to another language, embeds Isoline through its C API instead, the standard `wasm.h` and
+`isoline.h` over this contract: [c-api.md](c-api.md).
+
 ## Life cycle
 
+<!-- example: examples/website/life_cycle.cpp#life-cycle -->
 ```cpp
 auto const engine = Engine { EngineConfig { .features = FeatureSet::wasm3() } };
-auto const module = engine.load(bytes);                // std::expected<Module, LoadError>
+auto const module = engine.load(bytes); // std::expected<Module, LoadError>
+if (!module)
+    return fail(describe(module.error()));
 auto allocator = HeapMemoryAllocator {};
-auto store = Store { engine, allocator };              // the limits of engine.config().store
+auto store = Store { engine, allocator }; // the limits of engine.config().store
 auto imports = Imports {};
 auto const i32 = ValueType { .kind = ValueKind::I32 };
-imports.define("env", "log", FuncType { .params = { i32 }, .results = {} }, makeHostFunction(log));
-auto const instance = store.instantiate(*module, imports);  // std::expected<Instance, InstantiateError>
-auto const run = instance->typed<int32_t(int32_t)>("run");  // std::expected<TypedCall<...>, TypedCallError>
-auto const result = run->call(store, 42);                   // std::expected<int32_t, CallError>
+imports.define("env",
+               "log",
+               FuncType { .params = { i32 }, .results = {} },
+               makeTypedHostFunction<void(int32_t)>(&logValue)); // logValue: void(int32_t) noexcept
+auto const instance = store.instantiate(*module, imports); // std::expected<Instance, InstantiateError>
+if (!instance)
+    return fail("cannot instantiate the guest");
+// std::expected<TypedCall<int32_t(int32_t)>, TypedCallError>: the signature checked once
+auto const run = instance->typed<int32_t(int32_t)>("run");
+if (!run)
+    return fail("the guest has no run(i32) -> i32");
+auto const result = run->call(store, 42); // std::expected<int32_t, CallError>
 ```
 
 1. **`Engine`** holds an `EngineConfig`, and the memory its lowered code comes from: the features modules
@@ -126,7 +140,8 @@ first byte past it, never after its peak (*Errors*, below). What a module needs 
 shapes, bodies of call sites among exnref locals, need up to about 56 bytes per body byte, so the default refuses
 such a body above about 4.6 MB, and every less dense one loads. [interpreter.md](interpreter.md) publishes the
 bound (`interpreter::loweringPeakBound()`) and the measurements. An embedder that loads larger modules raises the
-limit; one that shares a process with others lowers it.
+limit; one that shares a process with others lowers it. Debug code (`EngineConfig::debugCode`) needs more
+(*Debugging a guest*, below).
 
 **Production and deterministic agree, for now.** `EngineConfig::mode` is part of the identity, and fixed when a
 module is lowered. Today both modes compute the same results: the interpreter lowers every float operation to the
@@ -146,7 +161,7 @@ hardware choices), as the compiler will; an embedder that needs bit-identical re
   contract violation: a handle's alive-token check (see *Lifetimes*) catches a store destroyed before
   the use, on the unit's thread, and synchronizes nothing.
 - The store's `Interrupter` (`Store::interrupter()`) is the one thing another thread may use while the
-  store runs.
+  store runs, and `Debugger::requestPause()` of its debugger, if it has one (*Debugging a guest*).
 - A host function implementation defined in an `Imports` that several stores use is called on each of
   their threads at once, so it must be thread-safe.
 - A `SharedMemory` (see *Shared memories*) belongs to no store: any thread may use it at any time, while
@@ -169,8 +184,8 @@ hardware choices), as the compiler will; an embedder that needs bit-identical re
 ## Lifetimes
 
 - A `Store` copies its engine's configuration: the `Engine` may be destroyed first.
-- The `IMemoryAllocator` and the `IPollObserver` (`StoreOptions::observer`) given to a `Store` must
-  outlive it.
+- The `IMemoryAllocator`, the `IPollObserver` (`StoreOptions::observer`) and the `debug::Debugger`
+  (`StoreOptions::debugger`) given to a `Store` must outlive it.
 - A `Module` keeps its validated module alive; its descriptions (`ImportDescription`,
   `ExportDescription`, `EngineIdentity`) point into it and are valid while any copy of the module lives.
   The `const&&` overloads are deleted, so a temporary module's descriptions do not compile.
@@ -271,17 +286,22 @@ result are the same in both modes; the spec suite runs in both (`docs/conformanc
 
 **Turning them on.**
 
+<!-- example: examples/website/guard_pages.cpp#guard-pages -->
 ```cpp
 using namespace isoline::api; // every name below is isoline::api's, so `import isoline;` reaches them too
-auto handler = FaultHandler::install(FaultHandlerConfig {}, systemFaultInterception()).value();
+auto const handler = FaultHandler::install(FaultHandlerConfig {}, systemFaultInterception());
+if (!handler)
+    return fail("cannot install the fault handler");
 auto config = EngineConfig {};
 config.engine = ExecutionEngine::Compiled;
-config.cpuFeatures = /* the features the code may use */;
+config.features = compiledFeatures();
+config.cpuFeatures = HostCpuFeatureProbe {}.features(); // the features the code may use
 config.guardPages = GuardPageMode {
-    .layout = layoutOf(LayoutRow::WasmtimeParity, maxMemoryBytes, SystemVirtualMemory {}.pageSize()),
-    .faultHandler = handler,
+    .layout = layoutOf(
+        LayoutRow::WasmtimeParity, StoreLimits {}.maxMemoryBytes, SystemVirtualMemory {}.pageSize()),
+    .faultHandler = *handler,
 };
-auto engine = Engine { config };
+auto const engine = Engine { config };
 ```
 
 - **One handler per process.** `FaultHandler::install()` refuses a second while one lives
@@ -374,7 +394,8 @@ store's form, as `Function::type()` is: a concrete heap names a type of the stor
 
 **A null reference is its hierarchy's bottom.** A null's static type is erased at run time, so every engine
 stores a null as the bottom of its hierarchy, with type index 0: `NoFunc` for a function reference,
-`NoExtern` for an external one, `NoExn` for an exception reference. A null funcref therefore reads back
+`NoExtern` for an external one, `NoExn` for an exception reference, `None` for one of GC's any hierarchy (a
+struct's, an array's, an `i31ref`'s). A null funcref therefore reads back
 with heap `NoFunc`, whether a guest made it (`ref.null func`, `ref.null $t`, a default) or a host passed
 it, from `globalValue()`, `tableGet()`, a call's results and an exception's payload alike. A null a host
 passes in, an argument, a host function's result, a table's, global's or payload's value, may name any
@@ -426,7 +447,10 @@ module's does not: its globals are bounded only by the decoder's limits, so an e
 globals on a guest's behalf bounds them itself. Types are in store form. A type the host may not
 define is refused, with nothing added, as `InvalidType`: `ConcreteTypeIndex` when it names a concrete
 type index (only a module's own types may), `BottomHeap` when it names the bot heap (the validator's
-own type, which no module may declare), `PageSize` for a memory whose page size custom-page-sizes
+own type, which no module may declare), `GarbageCollectionHeap`, the C API's alone, whose type constructors
+refuse a heap of GC's any hierarchy (any, eq, i31, struct, array, none) until P17b while the C++ api defines such
+entities (*Garbage collection*), `ObjectsUnrooted` for a struct or an array type in a store whose engine runs no
+garbage collection (no engine since P20b: the compiled one's frames root no object before it), `PageSize` for a memory whose page size custom-page-sizes
 does not admit (1 byte and 64 KiB are the two it does). Each define adds its entity in one step that
 leaves the store unchanged when the host runs out of memory, which is then `HostMemoryExhausted`; a
 memory's bytes and a table's elements are allocated before that step, and their exhaustion is
@@ -498,30 +522,14 @@ and what each environment's latency is.
 
 ## Calls and re-entrancy
 
-`Store::call(function, args, results)` is the one checked entry into the guest, which
-`Instance::call()` (once it found its store alive) and a host function's `HostContext::invoke()`
-share. It needs no instance: it calls a host function `Store::define()` added as readily as an exported
-one. Arguments are checked against the function's params, and the result
-slots against its results, before any guest code runs (`ArgumentMismatch` otherwise). Calls are
-re-entrant: a host function may call back into this or another instance of the store, within the call
-that called it. A failure in a nested call stays nested unless the host function returns it, and an
-instance stays callable after a trap.
+**Typed calls.** A host calls a guest function whose signature it knows as a C++ function: a `TypedCall`, which checks
+the function's type once:
 
-Every call and every instantiation is an *invocation*, and so is every `HostContext::invoke()` within
-one. `StoreLimits::maxNestedInvocations` bounds how many are in progress at once; one more traps with
-`CallStackExhausted`. A component-model call that crosses from one core instance to another through a
-host adapter takes one invocation per crossing (the adapter's `invoke()`), so a chain of N crossings
-nests N + 1 invocations, within the same limit. The frames of every invocation in progress share one
-stack budget (`maxStackValues`), one call depth (`maxCallDepth`: a Wasm frame a host function's
-`invoke()` reaches is one deeper than the frame that called the host) and one step budget (`maxSteps`,
-opened by the outermost).
-
-**Typed calls.** A host that calls one function many times takes a `TypedCall`, which checks the function's type once:
-
+<!-- example: examples/website/typed_calls.cpp#typed-call -->
 ```cpp
 auto const step = instance.typed<int32_t(int64_t, double)>("step"); // or store.typed<...>(function)
 if (!step)
-    return report(step.error());                // TypedCallError: no such function, or another signature
+    return report(step.error());               // TypedCallError: no such function, or another signature
 auto const result = step->call(store, 7, 0.5); // std::expected<int32_t, CallError>
 ```
 
@@ -544,6 +552,25 @@ x86-64, where reading MXCSR is slow.)
 
 A thread that calls compiled code by turns with another pays the first-call price at each turn: one store's lane serves
 one thread at a time.
+
+**Generic calls.** `Store::call(function, args, results)` takes and returns `Value`s, for a signature known only
+at run time. It is the one checked entry into the guest, which
+`Instance::call()` (once it found its store alive) and a host function's `HostContext::invoke()`
+share. It needs no instance: it calls a host function `Store::define()` added as readily as an exported
+one. Arguments are checked against the function's params, and the result
+slots against its results, before any guest code runs (`ArgumentMismatch` otherwise). Calls are
+re-entrant: a host function may call back into this or another instance of the store, within the call
+that called it. A failure in a nested call stays nested unless the host function returns it, and an
+instance stays callable after a trap.
+
+Every call and every instantiation is an *invocation*, and so is every `HostContext::invoke()` within
+one. `StoreLimits::maxNestedInvocations` bounds how many are in progress at once; one more traps with
+`CallStackExhausted`. A component-model call that crosses from one core instance to another through a
+host adapter takes one invocation per crossing (the adapter's `invoke()`), so a chain of N crossings
+nests N + 1 invocations, within the same limit. The frames of every invocation in progress share one
+stack budget (`maxStackValues`), one call depth (`maxCallDepth`: a Wasm frame a host function's
+`invoke()` reaches is one deeper than the frame that called the host) and one step budget (`maxSteps`,
+opened by the outermost).
 
 **One invocation across calls.** A component call is several core calls: `realloc`, the callee and
 `post-return`. `Store::openInvocation()` returns an `InvocationScope` (move-only) that holds one
@@ -572,8 +599,38 @@ the interrupter, and charges `max(1, bytes / BulkPollBytes)` steps against the i
 whole or not at all (`stepsCharged()`, the `host bulk` row below). It fails as a call would: with
 `Trap { Interrupted }`, else `Trap { StepLimitExceeded }`.
 
-Host functions are `IHostFunction`s, or `makeHostFunction()` of a `noexcept` callable. A host function
-reads its arguments, writes its results, or ends the call abruptly:
+**Typed host functions.** A host function whose signature is known when it is written is a `makeTypedHostFunction()`
+([typed-host-functions.md](design/typed-host-functions.md)): its C++ signature is its type, and compiled code calls it
+natively, its arguments in registers, with none of the generic path's tagged values, virtual call or result check.
+
+<!-- example: examples/website/typed_calls.cpp#typed-host-function -->
+```cpp
+imports.define("env",
+               "add",
+               FuncType { .params = { i32, i32 }, .results = { i32 } },
+               makeTypedHostFunction<int32_t(int32_t, int32_t)>(
+                   [](int32_t a, int32_t b) noexcept { return a + b; }));
+```
+
+- Its types are 32- and 64-bit integers of either sign, `float`, `double` and `V128`; a result is `void`, one of them,
+  or a `std::tuple` of them. A signature with a reference does not compile: such a host function is a
+  `makeHostFunction()`.
+- A callable that takes the arguments alone is a **leaf**: it cannot reach the store, so its call settles nothing and
+  costs about as much as a C++ call through a pointer. One that takes a `HostContext&` first is a **context
+  callable**, with `invoke()`, `addException()`, `callerMemory()` and the rest; its call settles the budget and opens
+  the host call's scope, as a generic one does.
+- Either may return its result, or a `std::expected<Result, Abrupt>` to end the call abruptly, as a generic one does
+  (below). A context callable's `Thrown` must name an exception the store holds, as a generic one's must; a leaf,
+  which cannot add one, throws none: its `Thrown` is a `HostFailure` of `ResultMismatch`.
+- Every engine runs it: an interpreter through its generic call. Its type is checked against the import's at
+  instantiation, as any host function's.
+- A leaf's call leaves the floating-point control as the host left it, as a typed call into the guest does
+  (the owner's ruling for #385 and #416); a context callable's scope restores the defaults, as a generic one's does.
+
+**Generic host functions.** Host functions are `IHostFunction`s; a typed one (above) takes and returns C++
+numbers. The generic `makeHostFunction()` of a `noexcept` callable is for the rest: a signature known only at run
+time, or one with a reference. A generic host function reads its arguments, writes its results, or ends the call
+abruptly; a typed one returns its results, or ends the call abruptly the same way:
 
 - `Trap`: ends the call as a trap. `Trap { TrapCode::HostTrap, subject }` is reserved for the
   embedder (WASI's `proc_exit`, say, with the exit code as subject): every engine hands it back
@@ -585,30 +642,6 @@ Results not of their types, a thrown exception the store never allocated, or a h
 type is a `HostFailure` of `ResultMismatch` or `ArgumentMismatch`. `HostContext` reaches the store
 read-only (`store()`); a host writes only through its checked members: `invoke()`, `addException()`,
 `callerMemory()` (valid until the next grow or invoke) and `markEscaped()`.
-
-**Typed host functions.** A host function whose signature is known when it is written is a `makeTypedHostFunction()`
-([typed-host-functions.md](design/typed-host-functions.md)): its C++ signature is its type, and compiled code calls it
-natively, its arguments in registers, with none of the generic path's tagged values, virtual call or result check.
-
-```cpp
-imports.define("env", "add", FuncType { .params = { i32, i32 }, .results = { i32 } },
-               makeTypedHostFunction<int32_t(int32_t, int32_t)>([](int32_t a, int32_t b) noexcept { return a + b; }));
-```
-
-- Its types are 32- and 64-bit integers of either sign, `float`, `double` and `V128`; a result is `void`, one of them,
-  or a `std::tuple` of them. A signature with a reference does not compile: such a host function is a
-  `makeHostFunction()`.
-- A callable that takes the arguments alone is a **leaf**: it cannot reach the store, so its call settles nothing and
-  costs about as much as a C++ call through a pointer. One that takes a `HostContext&` first is a **context
-  callable**, with `invoke()`, `addException()`, `callerMemory()` and the rest; its call settles the budget and opens
-  the host call's scope, as a generic one does.
-- Either may return its result, or a `std::expected<Result, Abrupt>` to end the call abruptly, as above. A context
-  callable's `Thrown` must name an exception the store holds, as a generic one's must; a leaf, which cannot add one,
-  throws none: its `Thrown` is a `HostFailure` of `ResultMismatch`.
-- Every engine runs it: an interpreter through its generic call. Its type is checked against the import's at
-  instantiation, as any host function's.
-- A leaf's call leaves the floating-point control as the host left it, as a typed call into the guest does
-  (the owner's ruling for #385 and #416); a context callable's scope restores the defaults, as a generic one's does.
 
 **Out of memory.** Where the host runs out of memory before anything is added to the store
 (`Engine::load()`, `Store::instantiate()` while it prepares, `Store::define()` while it reserves, and
@@ -736,9 +769,10 @@ side of a native package").
 A store keeps to the `StoreLimits` of its engine's configuration, or to those its `StoreOptions`
 override them with, fixed at construction:
 
+<!-- example: examples/website/store_limits.cpp#override -->
 ```cpp
-auto limits = engine.config().store;                   // start from the engine's, change what differs
-limits.maxMemoryBytes = uint64_t { 16 } << 20;
+auto limits = engine.config().store; // start from the engine's, change what differs
+limits.maxMemoryBytes = uint64_t { 2 } << 20;
 auto store = Store { engine, allocator, StoreOptions { .limits = limits, .observer = nullptr } };
 ```
 
@@ -763,6 +797,7 @@ come from its input calls it. Mind a small main thread: Windows gives its main t
 `maxNestedInvocations` of 100 does not fit on a debug or MSVC build's interpreters (13 KB a nesting), so
 `Store::create` refuses default limits there with `NativeStackTooSmall`. Ask it to fit them instead:
 
+<!-- example: examples/website/stack_fit.cpp#stack-fit -->
 ```cpp
 auto options = StoreOptions {};
 options.stackFit = StackFit::FitToThisThread;
@@ -817,6 +852,8 @@ instantiation would exceed refuses it with `LimitExceeded`. The defaults:
 - `maxTags` (tags): 1000000 tags
 - `maxSteps` (steps): unlimited
 - `maxFunctionInstances` (functions): 4194304 functions
+- `maxGcHeapBytes` (GC heap bytes): 1073741824 bytes
+- `maxHostRoots` (host roots): 65536 roots
 <!-- limits:end -->
 
 The block is generated from `runtime::LimitTable` and `StoreLimits {}`; `PublishedLimits.docsMatchTables`
@@ -842,6 +879,13 @@ store of an interpreter reserves nothing.
 `LoadLimits` bound loading: `maxModuleBytes` (64 MiB), and the decode limits of
 `binary::DecodeLimits` (function body size, locals, operand height and the rest), so that what loading
 holds is linear in the module's size.
+
+A type's units against `maxTypes` are what it holds (its params and results, its fields, or an array's one
+element type) plus its supertype display: depth + 1 TypeIds, where a type without a declared supertype is at
+depth 0 and a sub type one deeper than its supertype. `DecodeLimits::maxSubtypeDepth` (63, wasm-tools'
+limit) refuses a deeper chain with `SubtypeHierarchyTooDeep`; an embedder may lower it but never raise it,
+as a larger value reads as the ceiling `binary::MaxSubtypeDepth` (63). So a type's display costs at most 64
+units, and the store's displays together at most `maxTypes`.
 
 Validating a body takes time linear in its size times the widest signature it names: an instruction that
 takes or gives a whole signature's operands (a call, a block's params, a branch) costs time in its arity,
@@ -981,6 +1025,11 @@ the linker as it was: a path that is not extern names (`InvalidPath`), one defin
 function, a type not of the linker's arena, a parameter label that is not kebab-case or repeats, a
 resource name not in UTF-8. Once built, a linker is read by any number of stores and threads.
 
+An export is asked for by the same paths (`ComponentInstance::function`, `module`, `resource`, and the typed
+bindings over them) and found by the same rule as an import's definition: the exact name, else the highest
+semver-compatible version of the interface. A host that asks for `wasi:cli/run@0.3.2#run` so runs a guest built
+against 0.3.0.
+
 An import matches the definition of its exact name; else, for an interface name, the highest
 semver-compatible version (from 1.0.0 the major, `0.M.x` the major and minor, `0.0.N` only itself); else,
 for an instance import that `implements` an interface, that interface. An import Wasmtime would check
@@ -988,7 +1037,7 @@ against no definition needs none: a type that is no resource, a resource `eq` to
 bound, or an instance of only such exports and of instances of them, however deep (WIT's `use
 types.{…}`). A defined core module satisfies an import of a module type only as a subtype of it, checked
 when the import links, as Wasmtime checks one: its type is read from the module's descriptions and its
-type section (`api::Module::types()`). Types match by subtyping as
+type section (`api::Module::types()`, `recursionGroups()`). Types match by subtyping as
 wasm-tools decides it, and a mismatch names the import and says why in wasm-tools' words
 (`ImportTypeMismatch`); `Linker::resolve` reports every import's outcome without a store. A function's
 parameter names are part of its type, as the Explainer compares them, so a host function is matched under
@@ -1106,21 +1155,31 @@ of the object, the key and the threat model is [cache.md](cache.md); this is the
 is in `isoline::api` and `isoline::cache` (`#include <isoline/api/Engine.hpp>`,
 `#include <isoline/cache/Cache.hpp>`).
 
+<!-- example: examples/website/precompiled_cache.cpp#key-holder -->
 ```cpp
 // The key holder: look up, or compile and store.
-auto const identity = engine.identity();                      // or api::identityOf(inputs), below
+auto const identity = engine.identity(); // or api::identityOf(inputs), below
 auto const source = cache::CoreModuleSource { .moduleHash = cache::hashModule(bytes) };
-auto found = co_await cache.lookup(cache.keyFor(source, identity));   // VerifiedObject or Miss
+auto found = co_await cache.lookup(cache.keyFor(source, identity)); // VerifiedObject or Miss
 if (auto const* const hit = std::get_if<cache::VerifiedObject>(&found))
     if (auto module = engine.loadPrecompiled(*hit, {}); module)
-        co_return std::move(*module);                         // no compile
-auto precompiled = engine.precompileWithProof(bytes);         // code only, and the proof it validated `bytes`
-auto contents = cache::ObjectContents { .source = source, .identity = identity,
-                                        .moduleBytes = bytes, .payload = std::move(precompiled->payload) };
-auto sealed = cache.seal(std::move(contents));                // the key holder's key, identity and module bytes
-auto module = engine.loadPrecompiled(sealed, precompiled->proof, {}); // load first, without validating again
-if (module)
-    co_await cache.store(std::move(sealed));                  // atomic; a failure is a value, not an exception
+        co_return std::move(*module);                 // no compile
+auto precompiled = engine.precompileWithProof(bytes); // code only, and the proof it validated `bytes`
+if (!precompiled)
+    co_return std::unexpected { precompiled.error() };
+auto contents = cache::ObjectContents { .source = source,
+                                        .identity = identity,
+                                        .moduleBytes = bytes,
+                                        .payload = std::move(precompiled->payload) };
+auto sealed = cache.seal(std::move(contents)); // the key holder's key, identity and module bytes
+// Load first, without validating again; store only an object the engine accepted.
+auto module = engine.loadPrecompiled(sealed, precompiled->proof, {});
+if (!module)
+    co_return module;
+// Atomic; a failure is a value, not an exception, and costs only the cache.
+if (auto const stored = co_await cache.store(std::move(sealed)); !stored)
+    std::println(stderr, "not cached: {}", stored.error().describe());
+co_return module;
 ```
 
 Load first and store only an object the engine accepted: a refused object would otherwise be stored, refused
@@ -1189,7 +1248,8 @@ from it and from the status-line world's types it shares (`src/isoline/component
 
 `tests/component/contour-clock` hosts one of Contour's own extensions the same way: its Rust clock, built for
 `wasm32-wasip1` as Contour builds it and componentized with the preview-1 reactor adapter. Such a component imports a
-narrow part of WASI 0.2 besides its world, which the embedder binds in its own `Linker` (Isoline ships no WASI 0.2);
+narrow part of WASI 0.2 besides its world, which the embedder binds in its own `Linker` (Isoline ships no WASI 0.2
+but D13's exception, [conformance.md](conformance.md#d13s-exception-the-wasi-02-interfaces-wasip3-toolchains-still-link));
 its README lists the interfaces and what the adapter imports of each.
 
 ### Hosting an extension
@@ -1199,13 +1259,24 @@ specializing `Record`, `Enum` and `Flags`, variants as `std::variant`s of `Case`
 `std::expected`, `option` as `std::optional`, and a host resource as a tag type that `Own` and `Borrow`
 name:
 
+<!-- example: examples/website/component_host.cpp#types,record -->
 ```cpp
-struct Size { uint32_t cols = 0; uint32_t rows = 0; };
-template <> struct Record<Size> {
+struct Size
+{
+    uint32_t cols = 0;
+    uint32_t rows = 0;
+};
+using Event =
+    std::variant<Case<"title", std::string>, Case<"timer", Unit>, Case<"reply", std::vector<uint8_t>>>;
+struct Surface // host.surface
+{
+};
+
+template <>
+struct typed::Record<Size>
+{
     static constexpr auto Fields = std::tuple { field("cols", &Size::cols), field("rows", &Size::rows) };
 };
-using Event = std::variant<Case<"title", std::string>, /* … */ Case<"timer", Unit>, Case<"reply", std::vector<uint8_t>>>;
-struct Surface {};                                     // host.surface
 ```
 
 **The host's side.** A `Linker` holds every definition, each under the path of its interface's name and
@@ -1214,31 +1285,40 @@ destructor erasing the host's object; the objects themselves sit in a `HostResou
 handles carry. Each function is `functionType<Signature>()` and `makeTypedHostFunction<Signature>()` over a
 `noexcept` body:
 
+<!-- example: examples/website/component_host.cpp#host -->
 ```cpp
 auto surface = HostResourceType { "surface", std::make_shared<SurfaceDestructor>(surfaces, destroyed) };
 auto resources = ResourceTypes<Surface> { surface };
 if (auto defined = linker.defineResource("isoline-test:extension/host@0.1.0#surface", surface); !defined)
-    return std::unexpected { defined.error() };                     // a LinkerError: the linker is unchanged
+    return fail(defined.error().message()); // a LinkerError: the linker is unchanged
 // A host body fails with a HostFailure whose code says which failure it was.
 auto const failure = [](HostError error) {
-    return HostFailure { .kind = HostFailureKind::Embedder, .code = static_cast<uint32_t>(error), .mismatch = {} };
+    return isoline::api::HostFailure { .kind = isoline::api::HostFailureKind::Embedder,
+                                       .code = static_cast<uint32_t>(error),
+                                       .mismatch = {} };
 };
 auto spec = functionType<Own<Surface>()>(linker, resources);
-spec->maxCallBytes = 64 * 1024;                                     // Contour's maxHostCallBytes
-linker.defineFunction("isoline-test:extension/host@0.1.0#open-surface", *spec,
-    makeTypedHostFunction<Own<Surface>()>(
-        [&](HostComponentContext& context) noexcept -> std::expected<Own<Surface>, HostFailure> {
-            auto const rep = surfaces.insert(SurfaceObject {});
-            if (!rep)
-                return std::unexpected { failure(HostError::SurfaceTableFull) };
-            auto own = hostOwn<Surface>(context.store(), resources, *rep);   // the guest's own, once returned
-            if (!own)
-            {
-                surfaces.erase(*rep);                                // the store holds no own of it
-                return std::unexpected { failure(HostError::OwnRefused) };   // maxHostOwns or maxLiveValueBytes
-            }
-            return std::move(*own);
-        }));
+if (!spec)
+    return fail(spec.error().message());
+spec->maxCallBytes = 64 * 1024; // Contour's maxHostCallBytes
+auto const opened = linker.defineFunction(
+    "isoline-test:extension/host@0.1.0#open-surface",
+    *spec,
+    makeTypedHostFunction<Own<Surface>()>([&](HostComponentContext& context) noexcept
+                                              -> std::expected<Own<Surface>, isoline::api::HostFailure> {
+        auto const rep = surfaces.insert(SurfaceObject {});
+        if (!rep)
+            return std::unexpected { failure(HostError::SurfaceTableFull) };
+        auto own = hostOwn<Surface>(context.store(), resources, *rep); // the guest's own, once returned
+        if (!own)
+        {
+            surfaces.erase(*rep);                                      // the store holds no own of it
+            return std::unexpected { failure(HostError::OwnRefused) }; // maxHostOwns or maxLiveValueBytes
+        }
+        return std::move(*own);
+    }));
+if (!opened)
+    return fail(opened.error().message());
 ```
 
 The functions of `host` are labelled as the WIT names their parameters (`functionType`'s third argument),
@@ -1258,9 +1338,10 @@ fixup). A `Component` is immutable and shared, so it is loaded once and instanti
 
 **Instantiating.** Each instance of an extension gets a store of its own, with an allocator of its own:
 
+<!-- example: examples/website/component_host.cpp#instantiate -->
 ```cpp
 auto store = ComponentStore { engine, allocator, ComponentConfig { .limits = limits } };
-auto instance = store.instantiate(component, linker);
+auto instance = store.instantiate(*component, linker);
 ```
 
 `Linker::resolve(component)` reports how each import resolves without a store. A guest built against
@@ -1270,9 +1351,12 @@ auto instance = store.instantiate(component, linker);
 **Calling.** `TypedFunction<Signature>::bind(instance, "render")` finds an export of that type, or none.
 Each call converts its arguments, lends them, and converts the results back:
 
+<!-- example: examples/website/component_host.cpp#call -->
 ```cpp
-auto render = TypedFunction<std::vector<uint8_t>(uint32_t, uint32_t)>::bind(instance, "render");
-auto const bytes = (*render)(80, 1);   // std::expected<std::vector<uint8_t>, ComponentCallError>
+auto render = TypedFunction<std::vector<uint8_t>(uint32_t, uint32_t)>::bind(*instance, "render");
+if (!render)
+    return fail("the extension has no render(u32, u32) -> list<u8>");
+auto const rendered = (*render)(80, 1); // std::expected<std::vector<uint8_t>, ComponentCallError>
 ```
 
 **Direct calls.** `bind` routes a signature without handles through
@@ -1318,8 +1402,12 @@ one, and refuse a memory with less (`Refusal::Guard`).
 ### Async host functions and the event loop
 
 A host function of an async type (`FunctionTypeSpec::asyncness = Async`) is an `IAsyncHostComponentFunction`,
-defined with `Linker::defineAsyncFunction` (a sync body for an async type, or the reverse, is refused:
-`AsyncnessMismatch`; an import of the other asyncness does not bind it, `ImportTypeMismatch`). Its `start`
+defined with `Linker::defineAsyncFunction` (a sync body for an async type is refused: `AsyncnessMismatch`; an
+import of the other asyncness does not bind it, `ImportTypeMismatch`). An `IAsyncHostComponentFunction` may also
+implement a sync type: a **blocking host function**, which the guest cannot tell from a synchronous one but by its
+wait (WASI 0.2.9's `poll` and `blocking-*` methods, D13's exception). Its wait is a sync lower's of an async-typed
+function: a task of an async-lifted export waits on its own fiber, and the store's turn returns meanwhile; a
+sync-lifted export's call waits on its caller's stack until the host completes it. Its `start`
 takes its arguments by value, the host's to keep, and an `IHostCompletion`, the host's end of the call. A
 guest's sync lower of it blocks the guest's thread until the call completes; an async lower returns a subtask.
 The function sees no difference. As Wasmtime 51's `func_wrap_concurrent`, which also covers its
@@ -1364,7 +1452,10 @@ drives the loop itself uses three calls of `ComponentStore`:
   whoever awaits it.
 - `tick()` is one turn (`Store.tick`): it runs the completions and deferred work posted so far, then resumes
   one ready thread. It never waits: `Ran`, `AwaitingHost` (no thread ready, a host call or deferred work
-  outstanding) or `Idle`.
+  outstanding, or a guest's atomic wait suspended on a fiber) or `Idle`. A notify from another OS thread that
+  ends a suspended wait wakes only a loop parked in `runUntil` (or a waiting call's); an embedder that drives
+  the store with `tick` alone sees it at its next `tick`, which resumes the woken thread: there is no
+  callback into the embedder's event loop for it.
 - `runUntil(pending)` ticks until the call resolved (`Done`), waiting for completions through the waiter of
   the store's wait environment, which its interrupter ends (`Interrupted`). Where `call` traps a deadlock it
   returns `Idle`, the call still running and the store unchanged, as Wasmtime's `run_concurrent` returns
@@ -1399,41 +1490,48 @@ HostFailure>`. `TypedCompletion<R>` is the completion with the result as a C++ v
 Neither the body nor a deferred work may throw, and `resolve()` and `deferToNextTurn()` may (`std::bad_alloc`),
 so each catches it and fails instead:
 
+<!-- example: examples/website/async_host.cpp#out-of-memory,define -->
 ```cpp
 // The failure of a host that ran out of memory.
 [[nodiscard]] HostFailure outOfMemory() noexcept
 {
-    return HostFailure { .kind = HostFailureKind::Embedder, .code = 1 };
+    return HostFailure { .kind = HostFailureKind::Embedder, .code = 1, .mismatch = {} };
 }
 
 auto spec = typed::asyncFunctionType<uint32_t(uint32_t)>(linker);
-linker.defineAsyncFunction("echo-slowly", *spec, typed::makeTypedAsyncHostFunction<uint32_t(uint32_t)>(
-    [](HostComponentContext& context, uint32_t x, typed::TypedCompletion<uint32_t> done) noexcept
-    -> std::expected<void, HostFailure> {
-        try
-        {
-            // Resolve in the store's next turn, as Wasmtime's host yields once (yield_now).
-            auto deferred = context.deferToNextTurn(
-                [x, done](HostComponentContext&) noexcept -> std::expected<void, HostFailure> {
-                    try
-                    {
-                        done.resolve(x);
-                        return {};
-                    }
-                    catch (std::bad_alloc const&)
-                    {
-                        return std::unexpected { outOfMemory() };
-                    }
-                });
-            if (!deferred)
+if (!spec)
+    return EXIT_FAILURE;
+auto const defined = linker.defineAsyncFunction(
+    "echo-slowly",
+    *spec,
+    typed::makeTypedAsyncHostFunction<uint32_t(uint32_t)>(
+        [](HostComponentContext& context,
+           uint32_t x,
+           typed::TypedCompletion<uint32_t> const& done) noexcept -> std::expected<void, HostFailure> {
+            try
+            {
+                // Resolve in the store's next turn, as Wasmtime's host yields once (yield_now).
+                auto deferred = context.deferToNextTurn(
+                    [x, done](HostComponentContext&) noexcept -> std::expected<void, HostFailure> {
+                        try
+                        {
+                            done.resolve(x);
+                            return {};
+                        }
+                        catch (std::bad_alloc const&)
+                        {
+                            return std::unexpected { outOfMemory() };
+                        }
+                    });
+                if (!deferred)
+                    return std::unexpected { outOfMemory() };
+                return {};
+            }
+            catch (std::bad_alloc const&)
+            {
                 return std::unexpected { outOfMemory() };
-            return {};
-        }
-        catch (std::bad_alloc const&)
-        {
-            return std::unexpected { outOfMemory() };
-        }
-    }));
+            }
+        }));
 ```
 
 An embedder whose host code is written in `core::async` coroutines links `isoline::component_async_task`
@@ -1566,6 +1664,142 @@ first, for a copy a pipe found waiting whose serve the store's next turn has not
 copy ends now (D9), `CANCELLED` with what was written by then, or `DROPPED` when it answered `Dropped` (the result
 shape of D11: one `Progress`, not the plan's pair). A `Pending` answer to `Finish::Yes` cancels the copy at once with
 the progress already written (not 0), and a later wake asks nothing more for that copy.
+
+### Host objects and per-store state
+
+A host resource can stand for a C++ object the store keeps on the guest's behalf (`api/HostObjects.hpp`). Make
+its type with `HostResourceType::objectBacked(name)`; `ComponentStore::newObject(type, std::unique_ptr<IHostObject>)`
+keeps the object and gives the host an own of it, which a host function returns to the guest. While an own lives,
+`ComponentStore::object(type, rep)` finds the object (null for another store's, a dropped one, or a type that is
+not object-backed); the last own's drop destroys it, as the store's end does. An own parameter the guest moves to
+the host (`consume-body(this)`) is taken with `ComponentStore::release(type, rep)`: the store holds it no more and
+the host owns the object. An object needing what outlives its handle (a file a stream still reads) holds a share of
+it, never the reverse. One type serves any number of stores, on any threads: each store sees only its own objects.
+
+What an embedder keeps per store (WASI's per-store context) is an `IEmbedderState` handed to the
+`ComponentStore` constructor; host functions reach it through `ComponentStore::embedderState()`, and the store
+destroys it last. Generated bindings (`isoline-wit-generator`) reach both through `typed::HostCall`
+(`api/Bindings.hpp`): `state<T>()`, `adopt()`, `object()` and `release()`, in the typed `Own<R>` and `Borrow<R>`
+handles.
+
+### The WASI host
+
+The WASI 0.3 host (`isoline::wasi`, library `isoline::wasi`) serves `wasi:cli`, `wasi:clocks`, `wasi:random`,
+`wasi:filesystem` and `wasi:sockets` at 0.3.2, and the WASI 0.2.9 interfaces of D13's exception; `wasi:http` is its
+own library (`isoline::wasi_http`, below); [wasi.md](wasi.md) says what it
+implements, what a guest is granted and what it is told on failure. Serving it takes four pieces, each made once
+and fully configured at construction:
+
+- **`WasiServices`** (`wasi/WasiServices.hpp`): everything the host reaches the system through, as references the
+  embedder supplies and keeps alive longer than the host and every store it serves: the `core::net::EventLoop` its
+  host tasks run on (its clock is the monotonic clock), an executor for blocking calls, the descriptor file system
+  that opens the grants and its path policy, the secure and insecure random sources, the wall clock, the standard
+  streams and which of them are terminals, and an optional `ICallRecorder` that sees every bound call. A test
+  supplies doubles; nothing in `isoline::wasi` reads the process's environment, clocks, randomness or files around
+  them.
+- **`makeNativeWasiServices(loop, blocking)`** (`wasi/NativeWasiServices.hpp`) makes the operating system's: the
+  native file system, the system's random source (for both sources), its wall clock and the process's standard
+  streams over `loop` and `blocking` (at least two threads), and the network's policed seams (below), returned as an
+  owning `NativeWasiServices` whose `services()` is the struct above. Its `NativeNetworkOptions` carry the network
+  policy (deny-all by default) and the process-wide lookup cap. It fails (`FileSystemFailed`) only when the native file system cannot be made.
+  An overload takes a file system the caller owns, so that the key-directory guard below compares handles of one
+  file system.
+- **`WasiHost`** (`wasi/WasiHost.hpp`), one per process and shared by every store: `WasiHost { services, limits }`
+  makes the world's resource types once, and `define(linker)` defines every interface of this build on a
+  component `Linker`. Each definition holds the host's implementations by share, so the linker may outlive the
+  host. An import of `wasi:http` stays unsatisfied until `WasiHttp` defines it (below); one of anything else
+  this build lacks too, and instantiation refuses it, naming it.
+- **`WasiContext`** (`wasi/WasiContext.hpp`), one per store: the grants (`wasi::Grants`: arguments, environment,
+  directories, initial working directory), the preopens opened from them, standard input's remainder, the exit the
+  guest asked for and the insecure seed. `co_await WasiContext::create(services, grants, limits, &guard)` opens each
+  granted directory once, checks the limits (`WasiLimits`) and returns the context or a `WasiSetupError` naming the
+  grant or limit. It is P12's per-store **embedder state**: hand the `std::unique_ptr<WasiContext>` to the
+  `ComponentStore` constructor, and the host's functions reach it through `ComponentStore::embedderState()`. After
+  `run` returns or fails, `exitRequest()` holds the status a guest gave `wasi:cli/exit`: a call failing with
+  `WasiHostFailure::ExitRequested` is an exit, not a crash.
+
+**`IPreopenGuard`** is the seam of the permission model: `WasiContext::create` passes each preopen, as opened, to
+`guard.check()` and keeps exactly the descriptor it checked, so nothing can swap the directory between the check
+and the open. `isoline run` passes `policy::KeyDirectoryGuard` (no grant may be, contain or lie beneath the
+directory holding its key); an embedder with a directory of its own to protect writes its own guard, or passes
+null for none. A refusal is `WasiSetupFailure::GrantRefused` with its `GrantRefusal`.
+
+**The network's seams** (`wasi/policy/`, P14b D2, D3). The host never opens a socket or looks a name up itself: it
+goes through two members of `WasiServices`, and wasi:http through a connector, each of which checks the WasiHost's
+one `policy::NetworkPolicy` (connect, bind and listen rows over CIDR prefixes and port ranges, lookup rules over
+ASCII names; `NetworkPolicy::denyAll()`, `allowAll()`, or rows) on the address at the moment of the operation, so
+a refusal never reaches the operating system:
+
+- **`policy::ISocketFactory`** (`WasiServices::sockets`) opens the TCP and UDP sockets; `makePolicedSocketFactory(loop,
+  policy)` checks every bind, connect, listen and send to an explicit remote on the sockets it returns, the implicit
+  bind of an unbound listen by `ImplicitBindRows`. A test supplies a spy.
+- **The policed resolver** (`WasiServices::resolver`, `makePolicedResolver(inner, policy, gate)`) refuses names the
+  lookup rules deny, drops IPv4-mapped answers, and holds each lookup to a `LookupGate`, first in, first out, that
+  the process's resolvers share, so stalled lookups never take the blocking pool file I/O needs.
+- **The policed connector** (`makePolicedConnector(inner, resolver, loop, policy, refusals)`) is wasi:http's: it
+  resolves through the policed resolver, checks `Connect` on each address and dials admitted literals only,
+  recording a denied destination in `DialRefusals`.
+
+The lint `wasi-no-ambient-io` holds `src/isoline/wasi/` to these seams. Since the policy is fixed when the seams are
+built, it is one per WasiHost: an embedder that needs two policies makes two hosts, never one per store.
+
+**wasi:http** (`wasi/http/WasiHttp.hpp`): `WasiHttp { host, WasiHttpServices { connector, refusals, tls, client,
+limits } }` shares the WasiHost's services, limits and resource types, and its one `HostClient` (one connection
+pool per WasiHost, so a pooled connection never crosses policies). `define(linker)` defines `wasi:http/types` and
+`wasi:http/client`; `defineForwardingHandler(linker)` defines a middleware's imported `wasi:http/handler` as the
+client's `send`. `makeClientTls(settings, services)` makes the client TLS context in a build with
+`ISOLINE_WITH_TLS` (null without, and an `https` request is `configuration-error`). To serve a
+`wasi:http/service`, `ComponentHttpHandler` is a `core::http::IHttpHandler` that asks an `IRequestStoreFactory`
+for a fresh store per request, may tie an `IRequestLease` to it (`isoline serve` ties its admission slot and
+deadline), and calls the guest's `handle` export. `src/isoline/cli/ServeVerb.cpp` is the reference;
+`cli::ComponentNetwork` builds the connector seam over a WasiHost's resolver.
+
+`isoline run` (`src/isoline/cli/ComponentRun.cpp`) is the reference: native services over its loop, the key
+guard, a `WasiHost` defined on a linker, a `ComponentStore` holding the context, and `callAsync` of
+`wasi:cli/run@0.3.2#run`, driven by `tick()` from a task of the loop.
+
+#### The store's thread
+
+The host runs its host tasks on the `core::net::EventLoop` of its `WasiServices`, and some of its calls come back
+to the store after a suspension: `wasi:filesystem`'s `open-at` adopts the descriptor it opened on the loop's
+thread. **Drive the store on the loop's thread** (tick it from a task of that loop, as `isoline run` does, or drive
+both in turn on one thread while the loop runs nowhere else): a call that suspends checks it
+(`wasi::requireStoreOnLoopThread()`), and a store driven from another thread while the loop runs ends the process
+there rather than race. This holds until P12 gains a hop back to the store's thread.
+
+### Generating bindings for a world
+
+`isoline-wit-generator` turns a WIT world into C++ host bindings: per interface a header and a source (its types,
+an abstract class per resource, an `IHost` of its functions and a `define(Linker&, ResourceTypes const&,
+std::shared_ptr<IHost> const&, typed::ICallObserver*)`; for an exported interface an `Exports` binder), one
+`ResourceTypes` per world and the `BoundFunctions` manifest.
+
+<!-- command: examples/website/commands/wit-generate.sh#wit-generate -->
+```sh
+isoline-wit-generator --world my:app/host@1.0.0 --namespace my::bindings --include-prefix my/bindings \
+                      --output out/my/bindings wit/my-app wit/deps/wasi-random
+```
+
+Each trailing argument is one WIT package directory (its `.wit` files; subdirectories are not read). A WIT error
+is printed `file:line:column: message: subject` and exits 1; a malformed command line exits 2. `--features a,b`
+enables `@unstable` features. In CMake, `isoline_wit_generate()` (`cmake/IsolineWitGenerate.cmake`) runs the tool
+at build time and compiles the bindings into a target, as Isoline's own test of it does (`GeneratorTool.cmakeFunction`,
+over the toy world of `tests/wit/roundtrip/`):
+
+<!-- example: src/isoline/wit/generator/CMakeLists.txt#wit-generate -->
+```cmake
+isoline_wit_generate(TARGET isoline_wit_generate_test
+                     WIT "${PROJECT_SOURCE_DIR}/tests/wit/roundtrip"
+                     WORLD toy:example/toy@0.1.0
+                     NAMESPACE toy::generated
+                     INCLUDE_PREFIX toy
+                     OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/toy-generated")
+```
+
+The headers land below `OUTPUT/<INCLUDE_PREFIX>` (by default the namespace with `::` as `/`), `OUTPUT` joins the
+target's include path, and the sources are compiled as one joined source (`--single-source`), as their names are
+known only once the tool has run. Isoline's own WASI bindings are generated the same way and checked in
+(`src/isoline/wasi/generated/`; `wasi-bindings-up-to-date` keeps them current).
 
 ### Component limits
 
@@ -1792,7 +2026,8 @@ slices: `Wait.interruptLatencyP99` in [performance.md](performance.md#threads).
 A wake is wait-free, allocates nothing, takes no lock and calls only async-signal-safe functions, so
 `interrupt()` keeps all its guarantees with one. `runtime::StoreServices::waitPolicy` decides what a wait
 does at all: `WaitPolicy::Block` (the default) parks, `WaitPolicy::Trap` traps `WaitNotAllowed` before it
-compares, for a store on a thread that must never park. A memory admits `SharedMemoryOptions::maxWaiters`
+compares, for a store on a thread that must never park, and `WaitPolicy::Suspend` suspends the guest's fiber,
+a component store's core store's, whose wait environment parks fibers ([threads.md](threads.md)). A memory admits `SharedMemoryOptions::maxWaiters`
 waiting agents at once; the next traps `WaiterLimitExceeded`.
 
 Every engine polls at the same Wasm-level places, so a limit cuts off at the same point in each.
@@ -1802,15 +2037,16 @@ its budget runs out, in the same order:
 
 <!-- poll-sites:begin -->
 - **function entry** (one step): every callee entry, before its first instruction: call, call_indirect, call_ref, the tail calls return_call*, host callees, and the embedder's entry; before the call depth and the frame's stack charge are checked, so a call refused for its stack has cost its step, and a spent step budget traps before an exhausted stack.
-- **loop back-edge** (one step): every transfer of control to a loop label, whatever the instruction: br, br_if, br_table, br_on_null, br_on_non_null, and a try_table catch clause.
+- **loop back-edge** (one step): every transfer of control to a loop label, whatever the instruction: br, br_if, br_table, br_on_null, br_on_non_null, br_on_cast, br_on_cast_fail, and a try_table catch clause.
 - **host return** (one step): every return from a host function, whatever it returned; an interrupt, and then a spent step budget, replaces its outcome.
-- **bulk granule** (one step): before every 65536 bytes of memory.fill, memory.copy, memory.init and instantiation's data copies, and every 4096 elements of table.fill, table.copy, table.init and instantiation's element copies and element item evaluation; copies visit their granules backwards when the destination is above the source.
+- **bulk granule** (one step): before every 65536 bytes of memory.fill, memory.copy, memory.init and instantiation's data copies, and every 4096 elements of table.fill, table.copy, table.init and instantiation's element copies and element item evaluation; for the arrays, before every 65536 bytes of numeric or packed elements, or 4096 reference elements, of array.new and array.new_default past one granule, array.new_data, array.new_elem, array.fill, array.copy, array.init_data and array.init_elem; copies visit their granules backwards when the destination is above the source.
 - **instantiation** (one step): on entry to instantiation, and before the start function when the module has one.
 - **unwind** (no step): every 4096 labels, catch clauses and frames an exception unwinds past.
-- **exception sweep** (one step): before every 4096 items an exception sweep visits, the first included, when an exception is allocated on a full arena and no host function is running; the items, in order: each value of the payload being allocated, each global, each slot of each table of exn type, each item of each element segment not dropped, each operand and each local of every active frame (every one, none pruned as dead), each slot of the exception arena (which grows to the high-water mark of slots not Free, reusing the lowest free address first), then each payload value of each exception found reachable, once per exception; a sweep a poll ends reclaims nothing, and the allocation ends with that poll's trap.
-- **host bulk** (a step per 65536 bytes, at least one): where the embedder polls its own bulk work (Store::poll), at least every 65536 bytes of a component call's copies and transcodes; it charges the step budget of the invocation in progress, which an invocation scope (Store::openInvocation) shares between the calls made directly in it, and a charge the budget cannot take whole is refused, charging nothing.
+- **collection** (no step): before every 4096 units of a collection's work, never before its first; a collection runs at an allocation once the bytes allocated since the last real collection reach the bytes live after it (1 MiB at the least) or the heap has no room, when an exception is allocated on a full arena, and when the host asks (Store::collect), under a host function too; its units, in order: each escaped exception, each global, each slot of each table whose element type is in the any, extern or exn hierarchy, each item of each element segment not dropped, each operand and each local of every active frame of every invocation in progress, the earliest first (every one, none pruned as dead), each slot of the host's root table, each value of the object or the payload being allocated; under the null collector, each reference field of each object of the heap; then what those reach: each 64 bytes of each object copied, and each payload value of each exception reached, once per exception; it charges no step, so only an interrupt stops it, before it reclaims anything: the copying collector pauses, and the next access to the heap (an entry into guest code, a host function's return, the host's use of the store) completes it, the null collector abandons it; the allocation, throw or Store::collect ends with Interrupted.
+- **host bulk** (a step per 65536 bytes, at least one): where the embedder polls its own bulk work (Store::poll), at least every 65536 bytes of a component call's copies and transcodes, and before every 65536 bytes of a larger Store::arrayReadBytes or arrayWriteBytes; it charges the step budget of the invocation in progress, which an invocation scope (Store::openInvocation) shares between the calls made directly in it, and a charge the budget cannot take whole is refused, charging nothing.
 - **atomic** (no step): before every atomic instruction other than memory.atomic.wait32 and memory.atomic.wait64, memory.atomic.notify and atomic.fence included, once its operands are popped and before its bounds and alignment checks, so a trapping access polls too; only when the store has a poll observer, so it charges nothing and an unobserved run takes none.
 - **atomic wait** (one step): before every memory.atomic.wait32 and memory.atomic.wait64, after its bounds, alignment and sharing checks and before its wait policy is applied: the only poll a wait takes, so a spin on a wait whose timeout is 0 is metered as a loop is.
+- **allocation** (a step per 64 bytes allocated, rounded up): before every allocation of a GC object (struct.new*, array.new*, a constant expression's), before it bumps, whether or not it then collects; it charges a step per 64 bytes of the object's size, rounded up, the size its type's layout gives, the same in every engine.
 <!-- poll-sites:end -->
 
 The block is generated from `runtime::PollSiteTable`, as the limits are. An `IPollObserver` given to the
@@ -1836,6 +2072,7 @@ module's size but not interruptible midway:
 - a `HeapMemoryAllocator` grow, resizing and zero-filling its vector (bounded by `maxMemoryBytes`); an
   embedder's own allocator decides how long its grow takes;
 - allocating a table, and filling a `table.grow`'s new elements (bounded by `maxTableElements`);
+- filling the array `Store::newArray()` or `newArrayFromBytes()` allocated (bounded by `maxGcHeapBytes`);
 - at instantiation, by the module's size and the decode limits: interning its types (`maxTypes`),
   resolving and checking its imports, allocating its functions and its tags (`maxTags`), evaluating
   its globals' initializers and allocating the globals (up to `DecodeLimits::maxGlobals`, a million),
@@ -1860,6 +2097,365 @@ reference machine, a fifth of the 50 ms Contour gives a guest before it kills th
 measure it: `ctest --preset clang-release-perf` (the other test presets leave the `perf` label out, as it
 asserts wall-clock time) runs `Latency.interruptToReturnP99`, 200 trials of a spinning call that a
 watchdog thread interrupts, and prints the p50, p99 and maximum.
+
+## Debugging a guest
+
+An embedder can stop its guest at any instruction, step it, read and change its state, and call its functions
+while it is paused. The API is in `isoline::debug`, and works for every module: it knows instructions, locals and
+memory, not source lines or variable names. It is a library, not a debugger for users: no Debug Adapter Protocol,
+no command line, no DWARF.
+
+Three things take part:
+
+- an **engine that makes debug code**, `EngineConfig::debugCode = DebugCode::Emitted`, which only the interpreter
+  can (checked). It is part of the engine's identity, so a module loaded by another engine cannot be debugged
+  (`EngineMismatch` at instantiation, `NoDebugCode` for a breakpoint);
+- a **`Debugger`**, given to a store as `StoreOptions::debugger`. It holds the breakpoints and serves one live store
+  at a time. A store cannot have a poll observer beside it (`DebuggerWithObserver`);
+- its client, your **`IDebugHandler`**, whose `onStop()` is called at every stop and answers how the guest goes on.
+
+`examples/website/debug_guest.cpp` is a whole one, shown here in parts. It includes `isoline/debug/CodeMap.hpp`,
+`isoline/debug/Debugger.hpp` and `isoline/debug/PausedGuest.hpp`, and writes `api` for `isoline::api` and `debug` for
+`isoline::debug`. Its helpers are in `examples/website/Guest.hpp`: `website::load()` compiles the text
+(`text::compileText()`) and loads it (`Engine::load()`), `website::start()` is `Store::instantiate()`, and
+`website::fail()` prints a message and ends the program.
+
+The guest calls `$square` twice:
+
+<!-- example: examples/website/debug_guest.cpp#guest -->
+```cpp
+constexpr auto Guest = std::string_view { R"(
+    (module
+      (func $square (param $x i32) (result i32)
+        (i32.mul (local.get $x) (local.get $x)))
+      (func (export "sum_of_squares") (param $a i32) (param $b i32) (result i32)
+        local.get $a
+        call $square     ;; instruction 1: the breakpoint
+        local.get $b     ;; instruction 2: where a step over the call ends
+        call $square
+        i32.add))
+)" };
+constexpr auto Square = uint32_t { 0 };       // Both functions by index,
+constexpr auto SumOfSquares = uint32_t { 1 }; // which a compiler knows of the code it made.
+constexpr auto LocalB = uint32_t { 1 };
+```
+
+The client goes by the reason of the stop. At the breakpoint it steps over the first call. After the step it changes
+a local, asks the guest for a square, and lets it run:
+
+<!-- example: examples/website/debug_guest.cpp#handler -->
+```cpp
+/// The debugger's client: it is asked at every stop how the guest goes on.
+class Client final: public debug::IDebugHandler
+{
+  public:
+    /// No exception may leave it. The output of this one throws where it cannot be written; a debugger that
+    /// must outlive that catches it here.
+    [[nodiscard]] debug::Resume onStop(debug::PausedGuest& guest) override
+    {
+        auto const resume = answer(guest);
+        if (resume)
+            return *resume;
+        std::println(stderr, "the debugger failed: {}", resume.error());
+        return debug::Resume { .kind = debug::ResumeKind::Terminate }; // Ends the call, not the store.
+    }
+
+  private:
+    using Answer = std::expected<debug::Resume, std::string_view>;
+
+    /// Goes by why the guest stopped.
+    [[nodiscard]] static Answer answer(debug::PausedGuest& guest)
+    {
+        switch (guest.reason())
+        {
+            case debug::StopReason::Breakpoint: return atBreakpoint(guest);
+            case debug::StopReason::Step: return afterStep(guest);
+            default: return debug::Resume { .kind = debug::ResumeKind::Continue };
+        }
+    }
+
+    /// The function the guest stands in. At a trap there may be none left, or a host function's.
+    /// @return Its frame; null where it is not one of the guest's.
+    [[nodiscard]] static debug::FrameInfo const* newestFrame(debug::PausedGuest const& guest)
+    {
+        auto const frames = guest.frames();
+        return frames.empty() || frames.front().kind == debug::FrameKind::Host ? nullptr : &frames.front();
+    }
+
+    /// Shows the newest frame's locals, and steps over the call the guest is before.
+    [[nodiscard]] static Answer atBreakpoint(debug::PausedGuest& guest)
+    {
+        auto const* const frame = newestFrame(guest);
+        auto const locals = guest.locals(0);
+        if (frame == nullptr || !locals)
+            return std::unexpected { "no locals" };
+        std::println("breakpoint in function {}", frame->location.function);
+        for (auto const& local: *locals)
+            if (auto const* const value = std::get_if<api::Value>(&local))
+                if (auto const* const number = std::get_if<api::I32>(value))
+                    std::println("  a local is {}", number->bits);
+        return debug::Resume { .kind = debug::ResumeKind::StepOver };
+    }
+
+    /// Makes $b 5, and asks the guest itself what the square of that is.
+    [[nodiscard]] static Answer afterStep(debug::PausedGuest& guest)
+    {
+        auto const* const frame = newestFrame(guest);
+        if (frame == nullptr)
+            return std::unexpected { "no frame" };
+        auto const five = api::Value { api::I32 { 5 } };
+        if (!guest.setLocal(0, LocalB, five))
+            return std::unexpected { "$b was not set" };
+
+        auto const square = guest.function(frame->instance, Square); // It is not exported.
+        if (!square)
+            return std::unexpected { "no function $square" };
+        auto result = std::array<api::Value, 1> {};
+        // At most 1000 steps, so that a call that never ends does not hang the debugger.
+        if (!guest.call(*square, std::span { &five, 1 }, result, debug::StepBudget { .steps = 1000 }))
+            return std::unexpected { "$square failed" };
+        std::println("stepped; $b is 5 now, and its square {}", std::get<api::I32>(result[0]).bits);
+        return debug::Resume { .kind = debug::ResumeKind::Continue };
+    }
+};
+```
+
+The handler must outlive the debugger, and the debugger the store:
+
+<!-- example: examples/website/debug_guest.cpp#attach -->
+```cpp
+// Only an engine that makes debug code has guests that can stop.
+auto const engine = api::Engine { api::EngineConfig { .debugCode = api::DebugCode::Emitted } };
+auto memory = api::HeapMemoryAllocator {};
+auto client = Client {};
+auto debugger = debug::Debugger { client }; // Outlives the store, as its client outlives it.
+auto options = api::StoreOptions {};
+options.debugger = &debugger;
+options.stackFit = api::StackFit::FitToThisThread; // A Windows program's first thread has 1 MiB.
+auto const created = api::Store::create(engine, memory, options);
+if (!created)
+    website::fail("cannot make a store");
+auto& store = **created;
+```
+
+`StackFit::FitToThisThread` matters on Windows, where a program's first thread has a stack of 1 MiB: in a debug or an
+MSVC build the default limits do not fit it, and `Store::create()` refuses them with `NativeStackTooSmall` (*Limits*,
+above). The handler and what it calls run on the same stack, on top of the guest. If it goes deep, raise
+`StoreOptions::reservedStackBytes`.
+
+A breakpoint is set on a module, and stops every instance of it:
+
+<!-- example: examples/website/debug_guest.cpp#breakpoint -->
+```cpp
+auto const module = website::load(engine, Guest);
+auto const map = debug::CodeMap::of(module);
+if (!map)
+    website::fail("the module has no debug code");
+// Set before the module is instantiated, a breakpoint stops its start function too.
+auto const breakpoint = map->locationOf(SumOfSquares, 1).and_then([&](debug::CodeLocation const& where) {
+    return debugger.setBreakpoint(module, where);
+});
+if (!breakpoint)
+    website::fail("the breakpoint was refused");
+```
+
+The guest is then called as ever. The program prints what `examples/website/debug_guest.expected.txt` holds:
+
+<!-- example: examples/website/debug_guest.cpp#run -->
+```cpp
+auto const instance = website::start(store, module);
+auto const sumOfSquares = instance.typed<int32_t(int32_t, int32_t)>("sum_of_squares");
+if (!sumOfSquares)
+    website::fail("the guest has no function sum_of_squares()");
+auto const sum = sumOfSquares->call(store, 3, 4); // The client is called within this call.
+if (!sum)
+    website::fail("sum_of_squares() failed");
+std::println("sum_of_squares(3, 4) = {}", *sum); // 3 * 3 + 5 * 5, not 3 * 3 + 4 * 4.
+```
+
+### While the guest is paused
+
+`onStop()` runs **on the guest's thread, inside the call** that runs the guest, and the guest stays paused until it
+returns. There is no other way to pause: the call never returns to its caller half done. So a debugger with a user
+interface takes one of two shapes:
+
+- **Serve the interface inside the handler.** `onStop()` reads requests and answers them, until one says how to go
+  on. This is the simplest shape, but nobody reads requests while the guest runs, so *Pause* needs a second thread.
+- **Run the guest on a thread of its own.** The interface's thread puts requests into a queue. `onStop()` announces
+  the stop, takes requests from the queue, carries them out, and returns when one resumes the guest. Create the store on
+  that thread too, so that its limits are fitted to the right stack.
+
+Prefer to carry requests out on the guest's thread. While `onStop()` waits for another thread, that one may read and
+write the `PausedGuest` and set and clear breakpoints, but only the guest's thread may call the guest
+(`PausedGuest::call()`) or use the store.
+
+`onStop()` must not throw, which ends the process, and must not destroy the store or the debugger. The `PausedGuest`
+ends as it returns, and so do the object handles and exceptions it gave. Keep numbers, and read the rest again at the
+next stop.
+
+**Pausing a running guest.** `Debugger::requestPause()` may be called from any thread at any time. The guest stops
+before its next instruction, with `StopReason::Pause`. It does not interrupt a host function or an atomic wait the
+guest is in; the stop comes after it. With no guest running, the next call stops at once.
+
+**Breakpoints from another thread.** The debugger locks nothing, so one thread at a time uses it. Another thread than
+the store's may set and clear breakpoints at two times only: while there is no store or it is idle, and while its
+thread waits in `onStop()`. Idle means that no call into the store runs, that nothing is being instantiated, and that
+the store is neither being made nor destroyed. It is not enough that no guest code runs: `Store::instantiate()` and
+the end of the store write the same tables, and a breakpoint set meanwhile is a data race.
+
+A debug adapter gets this right by its order. Breakpoints usually arrive before the program starts. Load the module,
+set them all, and only then let the guest's thread instantiate it: that catches the start function too. A breakpoint
+that arrives later waits in the queue. Call `requestPause()`, carry the request out in the handler, and answer the
+`Pause` stop with `Proceed` if the user asked for none. A mutex or a queue between the two threads gives the order.
+
+**Watchdogs.** A paused guest takes no steps, but the clock goes on. An interrupt raised during a pause ends the
+guest as soon as it goes on, and is final for the store (*Interrupts and poll sites*, above). So stop a wall-clock
+watchdog when `onStop()` begins, and start it again when it returns.
+
+### Why it stopped
+
+`PausedGuest::reason()` says which of these it is:
+
+| `StopReason` | When | More |
+|---|---|---|
+| `Breakpoint` | before an instruction with a breakpoint | `breakpoint()` |
+| `Step` | where the step last asked for ended | |
+| `Pause` | before the next instruction after `requestPause()` | |
+| `Entry` | before the first instruction of an outermost call, with `DebuggerOptions::entry` | |
+| `Throw` | before an instruction that throws, with `DebuggerOptions::throws` | `thrown()`, `thrownPayload()` |
+| `Trap` | after an instruction trapped, with `DebuggerOptions::traps` | `trap()` |
+
+To stop at the start of a program, ask for `StopAtEntry::Yes`. Every later call from the host stops too, and so does a
+start function: answer those with `Proceed`.
+
+At every reason but `Trap` the newest frame is a function of the guest. At a trap look first: `frames()` may begin
+with a host function, or be empty, where a function's last act was a tail call that trapped. The sample's
+`newestFrame()` does.
+
+### Going on
+
+`onStop()` answers with a `Resume`:
+
+| `ResumeKind` | The guest |
+|---|---|
+| `Continue` | runs until something else stops it |
+| `Proceed` | goes on as if it had not stopped here; a step still in progress goes on too |
+| `StepIn` | stops at the next instruction, in whatever function |
+| `StepOver` | stops at the next instruction of this function, or in a caller once it has returned |
+| `StepOut` | stops in the caller, after its call or where it catches an exception |
+| `Terminate` | ends: the outermost call fails with `Trap { Interrupted }`, and the store stays usable |
+
+**Conditions, hit counts and log points** are the client's. Its handler evaluates the condition, counts, or prints,
+and answers `Proceed` where the guest is not to stop. `Continue` would be wrong there: it ends a step in progress, so a
+step over a line with a false condition in it would run away. If several breakpoints are at one instruction,
+`PausedGuest::breakpoint()` names the one set first, and each `Proceed` brings the next.
+
+**A step that was reported is over.** At a `Step` stop `Proceed` does not bring it back: the guest runs on, as after
+`Continue`, unless a pause was asked for meanwhile, which `Proceed` lets it report at once. To pass over a place the
+user should not see, such as code without a line, answer with a new step.
+
+**A step may end without a stop.** It ends with the outermost call at the latest, so a `StepOut` from an exported
+function runs to the end of the call. A user interface must take the call's return as an end of the step, too.
+
+**Stepping by source line.** The API knows no lines, so the client brings a table of its own, from a compiler that
+wrote down which instructions it made for which line. `CodeMap::locationOf(function, instruction)` turns an
+instruction, counted within its function, into the `CodeLocation` the API uses, whose offset is in bytes from the start
+of the module. A function's index counts the imported functions first, here as everywhere. An instruction the function
+does not have is refused with `NoSuchInstruction`; `instructionCount(function)` says how many there are.
+
+To step a line, put its offsets into `Resume::within`. The guest then goes on while the function is within them. A line
+may have several ranges, such as the head and the tail of a loop: give them all. After a function returned, the
+guest stands in the middle of its caller's line; a client that wants to stop at the start of a line steps on from there
+within that line's ranges. Isoline reads no line tables, but gives the bytes of DWARF and of any other custom section
+(`CodeMap::customSections()`), and the place DWARF's offsets count from (`codeSectionOffset()`).
+
+**Just my code.** To step through a library without stopping in it, answer each stop there with a `StepIn` within the
+library function's whole range. The guest then stops when that function calls another, so a callback into the user's
+code is not missed, and when it returns. `PausedGuest::moduleOf()` tells whose code a frame runs. Only the frame the
+step began in is held against the ranges, so one range from 0 to the largest offset covers any function.
+
+**Breakpoints that cannot be.** Only an instruction that can run is a stop. A breakpoint elsewhere is refused with
+`NotAStop`, and `BreakpointError::nextStop` offers the function's next one. A breakpoint after a block that never ends,
+such as an endless loop, may be accepted all the same, and is then never hit.
+
+### Traps and exceptions
+
+A `Debugger` made with `DebuggerOptions { .traps = StopOnTrap::Yes }` stops where the guest traps, before its frames
+are gone. Everything can be read there but the operands of the instruction that trapped. Guest functions can be called,
+though after an interrupt, or with the stack used up, such a call traps as well.
+
+Whatever the handler answers, the trap ends the call into the guest it arose in. If a host function made that call and
+does not pass the trap on, the answer counts for what follows: a step stops in the guest function that goes on, or,
+stepping in, in what that host function calls next, and `Terminate` ends the outermost call.
+
+With `.throws = StopOnThrow::Yes` the guest stops at every `throw` and `throw_ref`, before anything is unwound. To stop
+at some only, look at `PausedGuest::thrown()` and answer the others with `Proceed`:
+
+- its `tag` equals `Tag::address()` of the tag to look for, which `PausedGuest::tag(instance, index)` gives, exported or
+  not;
+- its `instruction` is `ThrowRef` where an exception that was caught is thrown on, as clean-up code does. A client that
+  reported the `throw` lets this one go.
+
+`PausedGuest::thrownPayload()` gives the values. A host function's own throw is not reported. If the guest catches that
+exception and throws it on, the `ThrowRef` is the first the client hears of it, so do not ignore every `ThrowRef`.
+
+### Reading, writing and calling
+
+`frames()` is the call stack, the newest first, over every nested call; a host function between two guest functions is
+one frame without values. `locals(frame)` and `operands(frame)` read a frame, `setLocal()` changes it. Globals,
+tables, memories and tags are reached by `FrameInfo::instance` and their index in the module, exported or not. Every
+refusal is a value, a `DebugError`, so what a user typed can be passed on.
+
+A `DebugValue` is an `api::Value`, or a `BorrowedException` for a reference to an exception, which `exception()` looks
+into. A struct or an array is a handle: `structField()`, `arrayLength()` and `arrayElement()` read it, and
+`Store::structSet()` and `arraySet()` change it. Reading through `PausedGuest` never changes what the guest can notice,
+so use it rather than the store's own functions. Exceptions can be read but not written.
+
+`PausedGuest::call()` runs a guest function, exported or not (`function(instance, index)`). This is how to format a
+value the guest knows best, or to evaluate an expression: compile it into a module, instantiate it through
+`PausedGuest::store()`, and call it. The call:
+
+- stops nowhere, whatever breakpoints and traps it meets;
+- has a step budget of its own, `StepBudget`, so that it cannot hang the debugger nor use up the guest's steps;
+- returns its trap or exception as an error, and the paused guest goes on unharmed;
+- really runs: what it changes in memory, globals and objects stays changed;
+- ends the loan of every exception read before. An exception it returns becomes readable by `borrow()`.
+
+Only the call has a budget of its own. The steps of instantiating a module within `onStop()` are charged to the paused
+call and may end it, and an instance lives as long as the store. So make the module of a condition once, keep its
+function, and call it at every stop.
+
+A client that calls much at one stop opens a `RootScope` around each call, so that handles do not pile up.
+
+**Modules added while the store lives** need nothing special. Load each with the same engine, set its breakpoints
+before instantiating it, and compare `Module::code()` of `PausedGuest::moduleOf()` with that of your modules to find
+which one a frame runs. Its start function stops like any other code, unless the instantiation happens within
+`onStop()`. A breakpoint keeps its module alive, so clear the breakpoints of a module you drop.
+
+**Starting over.** Breakpoints stay with the debugger when its store ends. Give the same debugger to a new store, and
+instantiate the same `Module`s again. A pause that nobody answered ends with the old store, and does not stop the new
+one.
+
+### What it costs, and what is missing
+
+- **Debug code is slower.** With a debugger attached and nothing to stop at, a guest takes on average about 6
+  times the instructions of the production interpreter, and about 3.3 times fewer than the reference interpreter. That
+  counts instructions, not time, and some guests are far from the average
+  ([interpreter.md](interpreter.md#debug-bodies)). Load with an engine without debug code when
+  nobody is debugging.
+- **It is larger.** Lowering it takes more memory, so a large module may exceed `LoadLimits::maxCompileBytes` as debug
+  code alone (`CompileLimitExceeded`). Raise that limit in the engine that debugs.
+- **Stepping over a long call is slow.** Every instruction of the callee is checked meanwhile. A breakpoint after the
+  call and `Continue` is much faster.
+- **Only guests started for it.** The debugger is part of the store from its creation. It cannot be attached to a
+  running store, nor to another process.
+- **Only the interpreter.** Neither compiled code nor the reference interpreter can be debugged.
+- **No components, no suspended fibers.** A component store takes no debugger.
+- **Threads one by one.** Each thread of a guest is a store, with a debugger of its own. Pausing one leaves the others
+  running, and they may change a shared memory while you look at it.
+- **A tail call hides the frame it replaced.** Where a tail call itself traps, by the step limit or an interrupt, say,
+  its function's frame is gone already. `frames()` then begins with the caller, or is empty: a tail-recursive loop that
+  is ended this way may show nothing at all.
 
 ## Bulk operations
 
@@ -1901,9 +2497,9 @@ tag a host imports into two instances is one tag to both.
 **The arena under compiled code.** The compiled engine reports the same roots to the sweep as the interpreters: every
 `exnref` local and operand of every compiled frame, dead ones included, read from the frame's stack map at the call
 it is stopped at, and the rest of its locals and operands counted. A full arena therefore reclaims, and refuses with
-`ExceptionLimitExceeded`, at the same throw in every engine and both modes. As in the interpreters, no sweep runs
-while a host function runs (its own locals are no roots): an `addException()` on a full arena under a host traps
-without reclaiming.
+`ExceptionLimitExceeded`, at the same throw in every engine and both modes. A collection runs under a host function
+too: the host's references are handles (*Garbage collection*), and an exception it borrows is kept alive for its
+call, so an `addException()` on a full arena under a host collects as a guest's throw does.
 
 **Uncaught, in compiled code.** An exception no compiled frame catches leaves the invocation through the entry
 trampoline's trap exit with `Thrown` pending, and the call ends as `UncaughtException`, as it does in the
@@ -1924,6 +2520,132 @@ frame's spill range. The object format is version 4 since these records' loader 
 version is a cache miss, never loaded, and `loadPrecompiled()` refuses records that would make the unwinder or the
 sweep read outside the code, its frames or the module (`PrecompiledRefused{StructureInvalid}`, its `PayloadError`
 naming the record; [cache.md](cache.md#the-payload)).
+
+## Garbage collection
+
+Every engine runs WebAssembly 3.0's garbage collection: both interpreters, and the compiled engine since P20b, in
+both modes. How the collector works, what is a root and what keeps the engines equal is
+[garbage-collection.md](garbage-collection.md); this section is what an embedder does with it.
+
+**The collector** is chosen once, by `EngineConfig::collector`, for every store of the engine:
+`CollectorKind::Copying`, the Cheney semispace collector and the default, or `CollectorKind::None`, which never
+reclaims an object (exceptions it still reclaims) and suits a short-lived store. A store's objects live in its own
+GC heap, which two limits bound (*Limits*):
+
+- `maxGcHeapBytes` bounds the bytes the heap reserves at any instant, **both semispaces included**, so that a
+  collection's peak never exceeds it: **a guest holds at most half of `maxGcHeapBytes` live**, 512 MiB of the
+  default 1 GiB. An allocation no collection made room for traps `AllocationLimitExceeded`; the host's allocator
+  never fails through the heap. The memory comes from the host's allocator, or from an `IHeapMemory`
+  (`runtime::StoreServices::heapMemory`).
+- `maxHostRoots` bounds the handles a host holds at once (below).
+
+Every allocation charges a step per 64 bytes, rounded up, and a collection charges none, so step budgets are the
+same under every collector (*Interrupts and poll sites*).
+
+**Handles.** A host never sees a GC object's heap offset, which the next collection would move. Every object
+reference the api hands out, a `call()` result, a `globalValue()` or `tableGet()`, a field read, a new object, is a
+*handle*: a slot of the store's root table, whose address holds the slot and the store's tag and whose
+`heap.typeIndex` holds the slot's generation. Pass it back as it is: every call, `setGlobal()`, `tableSet()`,
+`define*()` and accessor resolves it where the object lies then. A handle of a released slot is refused
+`RefError::Released`, one of another store `RefError::WrongStore`; neither is ever read, and a slot's generation
+never wraps onto a live slot. Nulls, `i31`s, functions, host objects and exceptions are no objects a collector moves
+and cross as themselves.
+
+A handle is rooted in the innermost open `RootScope` (`isoline/api/Roots.hpp`), and released when the scope ends.
+Scopes are RAII and nest, each ending before the one opened before it (checked; each fiber's stack has its own
+nesting). A handle taken while no scope is open lives as long as the store, so a host that never opens a scope
+fills `maxHostRoots`, after which a read that would make a handle is refused (`HostRootLimit` from `globalValue()`
+and `tableGet()`, `AllocationLimitExceeded` from a call's results, `RefError::LimitExceeded` elsewhere).
+`Store::own(handle)` makes an `OwnedRoot`, move-only, that keeps its object past every scope until it is destroyed,
+charged against `maxHostRoots` meanwhile.
+
+<!-- example: examples/website/gc_roots.cpp#roots -->
+```cpp
+auto const box = store.defineStructType(StructType {
+    .fields = { FieldType { .storage = { .value = isoline::binary::I32 },
+                            .mutability = Mutability::Var } } }); // (struct (field (mut i32)))
+if (!box)
+    return EXIT_FAILURE;
+auto kept = std::optional<OwnedRoot> {};
+{
+    auto const scope = RootScope { store }; // every handle taken below is released at its end
+    auto const object = store.newStruct(*box, std::array { Value { I32 { 7 } } });
+    if (!object)
+        return EXIT_FAILURE;
+    auto const field = store.structGet(*object, 0); // I32 { 7 }
+    auto owned = store.own(*object);                // survives the scope
+    if (!field || !owned)
+        return EXIT_FAILURE;
+    kept.emplace(std::move(*owned));
+}
+```
+
+**The objects' api** (`api::Store`; refusals are `RefError`):
+
+| Call | Returns | Refusals |
+|---|---|---|
+| `defineStructType(type)`, `defineArrayType(type)` | a `StructTypeHandle`, `ArrayTypeHandle`: the type interned as a group of its own, final, with no supertype, so it is the type a module declares that way | `DefineError`: `InvalidType{ConcreteTypeIndex}` for a field naming a concrete heap, `LimitExceeded` (`Types`) |
+| `newStruct(type, fields)`, `newArray(type, length, init)` | a handle to the new object, as `struct.new` and `array.new` make it | `WrongStore`, `TypeMismatch`, `Released`, `LimitExceeded` (the heap or the roots) |
+| `structGet(object, field)`, `structSet(object, field, value)` | the field, a packed one zero-extended; nothing | `NotAnObject`, `TypeMismatch`, `Released`, `WrongStore`, `FieldIndex`, `Immutable`, `LimitExceeded` |
+| `arrayLength(array)`, `arrayGet(array, index)`, `arraySet(array, index, value)` | the length; the element, as `array.get_u` reads it; nothing | as above, `OutOfBounds` for the index |
+| `newArrayFromBytes(type, bytes)` | a handle to a new array whose elements are the bytes | `WrongStore`, `TypeMismatch`, `LimitExceeded` (the heap or the roots, or a poll that stopped the allocation) |
+| `arrayReadBytes(array, first, destination)`, `arrayWriteBytes(array, first, source)` | nothing: the elements from `first` on copied to the buffer, or from it, whose size says how many | as `arrayLength()`, `TypeMismatch` for the elements or the buffer's size, `OutOfBounds` for the range, `Immutable` for a write, `LimitExceeded` for a poll that stopped it |
+| `matches(reference, type)` | whether the reference is of the type, as `ref.test` asks | `Released`, `WrongStore` |
+| `own(reference)` | an `OwnedRoot` | `NotAnObject`, `Released`, `WrongStore`, `LimitExceeded` |
+| `collect()` | nothing: the heap and the exception arena collected now | the `CallError` of an interrupt that paused it |
+
+`newStruct()` and `newArray()` allocate first and resolve the handles among their values after, so a collection the
+allocation runs cannot leave them stale. Outside a call they poll nothing and charge no step. Types are in store
+form: a concrete heap names a `TypeId` (`StructTypeHandle::id()`). A packed field reads back zero-extended, as
+Wasmtime reads it.
+
+**Bytes of an array.** `newArrayFromBytes()`, `arrayReadBytes()` and `arrayWriteBytes()` copy the elements of an
+array of numbers or of a packed type in one call, where `arrayGet()` and `arraySet()` cross once per element.
+
+- The bytes are **little-endian on every host**, a float as its bits, as linear memory and `array.new_data` have
+  them, so a buffer may be a `memoryRange()` view. A single-byte element has no order.
+- Elements that are references are refused `TypeMismatch`, and so are `v128`s, which no bulk copy carries yet, and
+  a buffer whose size is no whole number of elements.
+- The range is checked before anything is copied. An empty one is allowed, at the array's end too.
+- Inside a call, or an open invocation, a read or a write of more than `BulkPollBytes` (65536) bytes polls before
+  every `BulkPollBytes` of them (the `host bulk` row of *Interrupts and poll sites*). A poll that stops it, for an
+  interrupt or a spent step budget, is `LimitExceeded`, and the bytes before it are copied. A shorter copy polls
+  nothing, so a host function that makes many polls for itself (`Store::poll()`).
+- `newArrayFromBytes()` polls and charges as `newArray()` does: once, at its allocation, a step per 64 bytes, and
+  an interrupt or a spent step budget there is `LimitExceeded`, nothing allocated. Its copy is not interruptible
+  midway; `maxGcHeapBytes` bounds it. A buffer larger than the whole of `maxGcHeapBytes` is refused before the
+  allocation, so it polls nothing and charges nothing. One that only exceeds the half that can be live is refused
+  by the allocation, after its poll and its charge.
+- A poll observer calls none of the three (checked): it may run while a collection moves the array.
+
+**Host functions.** Every object argument a host function receives is a handle rooted for the call, in a scope of
+its own, so it may allocate, call back into the guest or `collect()`: collections run under host functions, and
+the guest's frames below are roots. Its object results are handles too, resolved once it has returned. An
+exception it borrows (from `addException()` or `invoke()`) is kept alive for its call. Typed host functions
+(`makeTypedHostFunction`) refuse reference types at compile time, so GC references take the generic path; a
+`TypedCall` whose signature holds a `Ref` takes the checked path, its objects as handles.
+
+**An interrupted collection is paused.** A collection polls every 4,096 units of its work and, when it sees the
+interrupt, pauses where it is and the call returns `Interrupted`; the interrupt's latency does not grow with the
+heap. The next access to the heap completes it first: a call or an instantiation (which, the interrupt being
+final, then traps `Interrupted` before any guest code runs), a host function's return, every accessor above, a
+`RootScope`'s end, `define*()` and `growTable()`. A host access completes it unpolled, so the rest of the
+collection's cost falls on that access, not on the interrupt. `CollectionLatency.interruptP99`
+(`benchmarks/CollectionLatency_test.cpp`) measures the time from `interrupt()` to the call's return inside a
+collection over a large live heap, on both interpreters; the bar is p99 ≤ 10 ms (spec §7).
+
+**Measured on the reference machine** (AMD Ryzen 9 9950X3D, Linux, Release, alone on one core): with 512 MiB
+live and `maxGcHeapBytes` 2 GiB, a full collection takes about 250 ms, and the p99 from `interrupt()` to the
+call's return is **4.2 ms** on the reference interpreter and **4.1 ms** on the fast one, under half the 10 ms bar
+(1,000 interrupts per interpreter at `7bc458f4`; the P20a gate ruled 1,000 rather than 10,000 samples, since
+each sample needs a fresh 512 MiB store).
+
+**Nulls** are stored as their hierarchy's bottom: a null of the any hierarchy, a struct's or an array's included,
+reads back with heap `None` (*Globals, tables, memories and exports*).
+
+**The C API** carries GC references as values of kind `ISOLINE_VALKIND_ANYREF`, each holding an owned root while a C
+reference to it lives; making and reading structs and arrays from C is not in this release ([c-api.md](c-api.md),
+*References*).
 
 ## Floating point
 

@@ -183,9 +183,9 @@ namespace
                              [&](uint64_t offset, uint64_t length) -> std::expected<void, canonical::Trap> {
                                  auto const bytes = chunk.first(static_cast<std::size_t>(length));
                                  if (auto read = source.read(from.pointer() + offset, bytes); !read)
-                                     return read;
+                                     return read; // uncovered(defence)
                                  if (auto written = destination.write(to.pointer() + offset, bytes); !written)
-                                     return written;
+                                     return written; // uncovered(defence)
                                  return polls.copied(source, length);
                              });
             if (!copied)
@@ -684,7 +684,7 @@ std::expected<void, canonical::Trap> End::serveHost()
             || _buffer.get() != buffer)
         {
             if (table->find(hostRef) == host)
-                host->_host->setServe(HostServe::Idle);
+                host->_host->setServe(HostServe::Idle); // uncovered(defence)
             return {};
         }
         auto const woken = host->_host->serve() == HostServe::Woken;
@@ -854,10 +854,10 @@ namespace
                 return std::make_unique<ReadableFutureEnd>(table, ref, type, owner);
             case WaitableKind::WritableFuture:
                 return std::make_unique<WritableFutureEnd>(table, ref, type, owner);
-            case WaitableKind::Subtask: break;
+            case WaitableKind::Subtask: break; // uncovered(not-an-end)
         }
         Require(false); // an end kind (checked by endKindRow())
-        return nullptr;
+        return nullptr; // uncovered(not-an-end)
     }
 } // namespace
 
@@ -952,7 +952,7 @@ void EndTable::free(EndRef ref) noexcept
     auto& slot = _slots[ref.slot];
     // The generation moves on first: the end's destructor runs with its reference already stale.
     if (++slot.generation == 0)
-        slot.generation = 1; // 0 is no end's
+        slot.generation = 1; // uncovered(generation-wrap): 0 is no end's
 
     auto end = std::move(slot.end);
     if (end->_host != nullptr)

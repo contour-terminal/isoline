@@ -95,8 +95,8 @@ feature added as one row, and which probes run with which flags.
   below), so its interface asks every consumer, the tests and an installed package's included, for the
   contract-consumer row's standard: `cxx_std_26`, which enables contracts on GCC 16.2 without a flag. No
   flag and no semantic is asked. On the fallback path the compile feature stays `cxx_std_23`, and consumers
-  compile as C++23. The C API's two libraries, `isoline_c_shared` and `isoline_c_static`, compile with the
-  same flags, but their headers are C: a library whose header set holds headers, none of them a `.hpp`, asks
+  compile as C++23. `isoline_dwarf`, `isoline_json` and `isoline_symbols` compile the same way, though they
+  have no check of their own yet. The C API's two libraries, `isoline_c_shared` and `isoline_c_static`, compile with the same flags, but their headers are C: a library whose header set holds headers, none of them a `.hpp`, asks
   its consumers for no C++ standard (their interface keeps `c_std_11`), which `tests/c/CMakeLists.txt` checks
   at configure through the transitive link interface. The link still asks what it must: a static
   `isoline_c_static` passes `$<LINK_ONLY:stdc++exp>` on, as `isoline_core` does, while the shared library
@@ -153,15 +153,25 @@ by the name at its invocation, so a macro invoked through another macro is not s
 
 | Files | Refused | Why |
 |---|---|---|
-| `src/isoline/**/*.cpp` | a raw `contract_assert` | it bypasses the macros, and their `noexcept` proof |
+| `src/isoline/**/*.{cpp,inc}` | a raw `contract_assert` | it bypasses the macros, and their `noexcept` proof |
 | `src/isoline/**/*.{hpp,def}`, installed or private, except the two seam headers | `ISOLINE_PRECONDITION`, `ISOLINE_INVARIANT`, `contract_assert`, and a `pre`/`post` specifier after a declarator and any qualifiers, ref-qualifiers, `override`, `final` or trailing return type (`) pre(`, `) const & post(`, `) -> T pre(`, `) override pre(`; not a call such as `loop.post(`, nor `ISOLINE_PRE(`) | a contract in a header is `ISOLINE_PRE` or `ISOLINE_POST` on a declaration, whose expansion is fixed per package |
-| `src/**/*.{cpp,def,h}`, `tests/**/*.{cpp,hpp,h,def}` but the header's fixtures, and the seam's headers (`meta/reflection/`, `meta/contracts/`, `meta/fallback/`) | `ISOLINE_PRE`, `ISOLINE_POST` (rule `declaration-contract-unproven`) | the noexcept proof does not read them |
+| `src/**/*.{cpp,inc,def,h}`, `tests/**/*.{cpp,inc,hpp,h,def}` but the header's fixtures, and the seam's headers (`meta/reflection/`, `meta/contracts/`, `meta/fallback/`) | `ISOLINE_PRE`, `ISOLINE_POST` (rule `declaration-contract-unproven`) | the noexcept proof does not read them |
 | `src/isoline/**/*.hpp` | `ISOLINE_PRE`/`ISOLINE_POST` on a declaration that does not end with `;` after them (a body, member initializers, `= default`), or that is `inline`, `constexpr`, `consteval` or a template's, or that sits inside a class template's braces at any depth (rule `declaration-contract-inline`) | its consumers would compile the check under their own semantic |
 | installed headers (every `FILE_SET HEADERS` of `src/isoline/**/CMakeLists.txt`) | `#include <isoline/meta/…>` other than `EnumRows.hpp` | an installed header includes only `meta/EnumRows.hpp` |
-| `src/isoline/**/*.cpp`, tests and `testing/` directories left out | a `Require(` or `Guarantee(` beyond the file's throwing-site rows, fewer than they count, or a row whose file is gone or no longer defines its function (the name before a parameter list a definition's tail follows, not a call) | use `ISOLINE_PRECONDITION`/`ISOLINE_INVARIANT` in a `noexcept` function, or add a row |
+| `src/isoline/**/*.{cpp,inc}` | `ISOLINE_PRECONDITION` or `ISOLINE_INVARIANT` inside a lambda's body, at any depth (rule `contract-in-lambda`): an introducer `[…]` that follows no operand, then optional template parameters and their requires clause, a parameter list, specifiers, `noexcept`, attributes, a requires clause and a trailing return type, then `{` | GCC 16.2 miscompiles a contract inside a lambda (below) |
+| `src/isoline/**/*.{cpp,inc}`, tests and `testing/` directories left out | a `Require(` or `Guarantee(` beyond the file's throwing-site rows, fewer than they count, or a row whose file is gone or no longer defines its function (the name before a parameter list a definition's tail follows, not a call) | use `ISOLINE_PRECONDITION`/`ISOLINE_INVARIANT` in a `noexcept` function, or add a row |
+
+**No contract inside a lambda.** GCC 16.2 miscompiles a native contract assertion inside a lambda: it
+evaluates the check against the closure object instead of the `this` the lambda captured, so a check of
+a member reads a stack word. `CompletionQueue::close()` hit exactly this (#453). The rule
+`contract-in-lambda` keeps every check out of lambdas, including those that read only locals or
+parameters and are safe today: check the value before or after the lambda, or move the check into a plain
+block or a named function (`typeContextOf()` in `validate/Subtyping.cpp`, `frameCostOf()` in
+`execution/Unwinder.cpp`). The canaries under `tests/canary/` keep theirs, which pin the macro's
+behaviour in a lambda on purpose (above).
 
 Comments are never code, and literals are blanked for every pattern but an `#include`. On success the lint
-prints how many `Require()`s the installed headers keep (79, the component layer's among them). They are
+prints how many `Require()`s the installed headers keep (127, the component layer's among them). They are
 inline header code, where a contract would be evaluated under the consumer's semantic, so they stay `Require()`.
 
 ### Declaration contracts
@@ -286,7 +296,7 @@ throwing interface (not declared `noexcept`, a lambda or a virtual override amon
 calls may not throw). The rows were made by spelling every check as a contract and building the native
 lane, whose `static_assert` names each site in a function that may throw.
 
-Forty-nine checks, in thirty-five functions, are contracts. The entry checks: `Engine::Engine`'s three and
+Fifty-two checks, in thirty-eight functions, are contracts. The entry checks: `Engine::Engine`'s three and
 `ThreadPreparation`'s constructor (`api/Engine.cpp`), `StoreLink::owner()`, `Function::type()` and
 `Tag::type()` (`api/Extern.cpp`), `Store::define()` (`api/Store.cpp`), `sectionWriterOf()`'s two, that its
 anchor is neither `BeforeFirst` nor past `LastSectionAnchor` (`binary/Encoder.cpp`), `storeValue()` and
@@ -300,7 +310,8 @@ anchor is neither `BeforeFirst` nor past `LastSectionAnchor` (`binary/Encoder.cp
 maintenance (`platform/InstructionCache.cpp`), and `storeFaultAtomicityOf()`'s architecture, `strategyRuleFor()`,
 `boundsStrategyFor()` and `memoryRequirementsFor()`, that a guard-page layout is well-formed, `requireAccessSize()`'s,
 which the first two call, that an access's size is a power of two of at most 16 bytes, and `layoutOf()`'s three
-(`runtime/MemoryLayout.cpp`), and `ReservedMemoryAllocator`'s constructor, that its layout is well-formed
+(`runtime/MemoryLayout.cpp`), `CodeMap::locationAt()`'s instruction (`debug/CodeMap.cpp`), `Debugger`'s destructor, that no live store has it, and
+`Debugger::Hook::left()`'s invocation, that it was entered (`debug/Debugger.cpp`), and `ReservedMemoryAllocator`'s constructor, that its layout is well-formed
 (`runtime/ReservedMemoryAllocator.cpp`). The others: `Store::call()`'s refusal naming a mismatch
 (`api/Store.cpp`), `throwReferenceFrom()`'s exnref (`interpreter/Interpreter.cpp`), `callHostFunction()`'s
 argument and result counts (`runtime/HostCall.cpp`), `addressOf()`'s value (`runtime/Instantiate.cpp`),
@@ -315,6 +326,18 @@ other 89 keep `Require()` in 68 functions, most of which emit into a buffer and 
 checks in 225 functions keep `Require()`, as do the 41 of the installed headers. The `noexcept` accessors behind installed declarations, `Engine::Engine`, `StoreLink::owner()`,
 `Function::type()` and `Tag::type()`, also carry their entry check on the declaration ("Declaration
 contracts", above).
+
+The compiled engine's sources were swept again once P5's later phases had landed (P19 Task 10): every
+`Require()` of `compiler/` outside a lambda spelled as a contract, and the native lane built. One was in a
+`noexcept` function, `targetRowFor()`'s (`compiler/machine/TargetTable.cpp`), whose row had named the file's
+other function, `createTarget()`: the row counts per file, not per function. It is an `ISOLINE_INVARIANT` now.
+The component model's sources were swept the same way (P19 Task 12): of the 245 checks of `component/` outside a
+lambda, none is in a `noexcept` function. The native lane named 229; the other 16 are in the member functions of
+`canonical/LiftLower.cpp`'s class templates (`Lifter`, `Lowerer`), which the failing translation unit never
+instantiated, and which are not `noexcept` either (read).
+The WIT tools' and the WASI host's (P19 Task 14): their three checks outside a lambda, in
+`Generator::declarationOrder()`, `HostHttpTypes::consumed()` and `parseAddressPattern()`, are in functions that may
+throw, as their rows say.
 
 A condition only reads: no check interns, allocates or advances anything, so that evaluating it once,
 again, or not at all changes nothing but whether the program ends. The compiler does not hold this. A
@@ -507,7 +530,7 @@ runtime picks a row at startup ([compiler.md](compiler.md#bulk-memory)).
 ## The installed headers stay C++23
 
 `isoline_apply_language_features()` records every target it is given, on either path, in the global
-property `ISOLINE_LANGUAGE_FEATURE_TARGETS`. Today those are `isoline_core`, `isoline_text` and the C API's two
+property `ISOLINE_LANGUAGE_FEATURE_TARGETS`. Today those are `isoline_core`, `isoline_text`, `isoline_dwarf`, `isoline_json`, `isoline_symbols` and the C API's two
 libraries (whose C headers the check, which reads `.hpp` files, leaves to `tests/c/`); another library is one
 call.
 After all of them are defined, the top-level `CMakeLists.txt` adds one check over all of them,
@@ -543,16 +566,21 @@ same on both paths. Where reflection is native, two targets exist that the fallb
 (`isoline_add_reflection_check()`, built with the tests):
 
 - `isoline_meta_reflection_test` (label `unit`) tests the checks on fixtures of its own.
-- `isoline_enum_tables_check` and `isoline_component_enum_tables_check` are compile-only: their
-  `static_assert`s are the check, and the build fails when one does. They are one source,
-  `meta/reflection/EnumTablesCheck.cpp`, built once per scope: a row of `src/isoline/CMakeLists.txt`'s
-  `isolineEnumTablesChecks` names the target, its scope header (the discovery root, its namespaces and its
-  registry: `CoreEnumTablesScope.hpp` against `meta/EnumTables.def`, `ComponentEnumTablesScope.hpp` against
-  `component/EnumTables.def`), the libraries whose headers it reads and what it leaves out. A layer is a row.
+- `isoline_enum_tables_check`, `isoline_component_enum_tables_check`, `isoline_wasi_enum_tables_check` and
+  `isoline_wit_enum_tables_check` are compile-only: their `static_assert`s are the check, and the build fails
+  when one does. They are one source, `meta/reflection/EnumTablesCheck.cpp`, built once per scope: a row of
+  `src/isoline/CMakeLists.txt`'s `isolineEnumTablesChecks` names the target, its scope header (the discovery
+  root, its namespaces and its registry: `CoreEnumTablesScope.hpp` against `meta/EnumTables.def`,
+  `ComponentEnumTablesScope.hpp` against `component/EnumTables.def`, `WasiEnumTablesScope.hpp` against
+  `wasi/EnumTables.def`, `WitEnumTablesScope.hpp` against `wit/EnumTables.def`), the libraries whose headers it
+  reads and what it leaves out. A layer is a row. The core scope reaches the other three's namespaces through
+  the command line's WASI host, and skips them by an `ImplicitNamespaces` row each.
 - `isoline_meta_surface_reflection` prints module isoline's reflected surface, which the lint test
   `meta-module-surface.reflection` compares with the export lint's ("The reflected module surface").
 - `isoline_c_api_check`, where the C API is built, is compile-only too: the C API's enum mirrors and struct
   members ("The C API's mirrors and layouts").
+- `isoline_wasi_bindings_reflection_check` is compile-only too: the generated WASI bindings against their
+  descriptors ("The generated bindings").
 
 ### Opcode names
 
@@ -585,6 +613,8 @@ reflection switch checks it once the enum is no longer generated.
 | `ISOLINE_KEYED_TABLE(Table, "reason")` | rows that start with an enum but are keyed by it, not indexed | the row is registered |
 | `ISOLINE_LAST_ENUMERATOR(Last, "reason")` | a `Last` constant no reachable table checks | `Last` is the final enumerator |
 | `ISOLINE_SOURCE_LOCAL_TABLE("file", Table, "reason")` | a table in a source file, out of reflection's reach | nothing: the lint checks the row (below) |
+| `ISOLINE_LAYOUT_TABLE(Record, Table)` | a table of `compiler::ContextLayoutRow`s, also an `ENUM` row, that describes `Record` member by member | which member each row stands for (below) |
+| `ISOLINE_VARIANT_TABLE(Table, Variant, alternative, firstAlternative)` | one row per alternative of the `std::variant` `Variant` from `firstAlternative` on, each naming it in its member `alternative` | which alternative each row stands for (below) |
 
 Each `ENUM` and `SIZED` row restates its table's own C++23 check, which every compiler runs. C++23 can
 check that a table has one row per enumerator 0 through `Last`, at its index, but not that `Last` is
@@ -617,14 +647,56 @@ reflection could only restate. Exactly these are checked:
 
 The CLI's `Refusals`, indexed by `Refusal`, is an `ENUM` row.
 
+### Layouts, member by member
+
+The compiled engine reaches the runtime's records (`ExecutionState`, `InstanceContext`, `PendingAbrupt`, …) at
+offsets its layout tables spell (`compiler/ContextLayout.hpp`). Their C++23 check,
+`compiler::rowsCoverEveryMember()`, counts the record's members by brace initialization
+(`compiler::memberCount()`) and sees that the rows tile the record: one per field in enumerator order, sorted by
+offset, disjoint, with no gap a member could hide in. It cannot see which member a row stands for. Swap two
+same-size members' rows and enumerators together, the offsets left where they were, and every C++23 compiler
+builds it while generated code reads one member for the other. An `ISOLINE_LAYOUT_TABLE` row adds
+`layoutProblem<Record, Table>()` (`meta/reflection/RowReflection.hpp`): row i stands for the record's i-th
+non-static data member, its field enumerator is the member's name with its first letter capitalized, its name is
+the member's, and its offset, size and alignment are the member's (`offset_of`, `size_of`, `alignment_of`); the
+member count equals `compiler::memberCount()`'s where the record is an aggregate (`countedMembers()` of the
+scope header). A private member's leading underscore is not part of its name: `runtime::RefSlot`'s `_word` is
+`RefSlotField::Word`. Every discovered table whose rows are a `LayoutRowTemplates` template
+(`compiler::ContextLayoutRow`, in `CoreEnumTablesScope.hpp`) must have the row. With
+`ResumeTargetField`'s first two enumerators and rows swapped, `gcc-fallback` builds, and `gcc-cxx26` fails:
+
+```text
+error: static assertion failed: EnumTables.def: compiler::ResumeTargetLayout: row 0 (ResumeTargetField::StackPointer) stands where ResumeTarget::framePointer is declared, whose field is ResumeTargetField::FramePointer
+```
+
+### Variant rows, by alternative
+
+The component model's binary format indexes five tables by a `std::variant`'s alternative: `Definition`'s
+section and declaration (`DefinitionSectionTable`, `DefinitionDeclarationTable`), `Attribute`'s byte
+(`NameAttributeTable`), `CoreModuleDeclaration`'s declarator (`CoreModuleDeclarationTable`) and the compound
+`DefinedValueType`s (`DefinedValueTypeTable`, from the alternative after the primitive on). Their C++23 check is
+that the counts agree; two rows swapped, together with what they say, build on every compiler. Each row names its
+alternative (`.alternative = "CoreModuleDefinition"`, once a trailing comment), and an `ISOLINE_VARIANT_TABLE` row
+of `component/EnumTables.def` adds `variantTableProblem<Variant, Table, &Row::alternative, firstAlternative>()`
+(`meta/reflection/RowReflection.hpp`): row i names the alternative `firstAlternative + i`, as
+`display_string_of()` shows its type, or as that text's tail after a `::`. With `DefinitionSectionTable`'s rows
+for `CoreInstanceDefinition` and `CoreTypeDefinition` swapped, names and all, `gcc-fallback` builds, and
+`gcc-cxx26` fails:
+
+```text
+error: static assertion failed: EnumTables.def: component::binary::DefinitionSectionTable: row 1 names CoreTypeDefinition, where alternative 1 is isoline::component::binary::CoreInstanceDefinition
+```
+
 ### Discovery
 
 Each check compiles one generated umbrella header, which includes every `.hpp` of the header sets of its
-scope's libraries (`isoline_core`, `isoline_text` and `isoline_cli` for the core one, `isoline_component` and
-`isoline_component_text` for the component model's; an X-macro `.def` is left out), and every other `.hpp`
+scope's libraries (`isoline_core`, `isoline_text`, `isoline_dwarf`, `isoline_json`, `isoline_symbols` and `isoline_cli` for the core one, `isoline_component` and
+`isoline_component_text` for the component model's, `isoline_wasi` and `isoline_wasi_http` for the WASI host's,
+and the four `isoline_wit*` libraries for the WIT tools'; an X-macro `.def` is left out), and every other `.hpp`
 under their sources: the private headers, but not `testing/`, `meta/reflection/`, or, for the core one,
-`component/`. A table in a new header is therefore reached without a row. Over those headers it asserts,
-from its scope's root down (`isoline`, or `isoline::component`):
+`component/`, `wasi/` and `wit/`. A table in a new header is therefore reached without a row. Over those
+headers it asserts, from its scope's root down (`isoline`, `isoline::component`, `isoline::wasi` or
+`isoline::wit`):
 
 - every namespace-scope `std::array` whose row's first member is a scoped enum, anywhere under
   `isoline`, is a row of `EnumTables.def`. Discovery walks every namespace but a `testing` one, at any
@@ -644,7 +716,7 @@ from its scope's root down (`isoline`, or `isoline::component`):
 
 `DiscoveredNamespaces` is `isoline` and `isoline::api`, `binary`, `c`, `cli`, `compiler` (with its
 `intermediate`, `machine`, `optimization`, `registerallocation`, `translation` and `x86_64`, and that one's
-`emitters` and `requirements`), `config`, `execution`, `interpreter`, `runtime`, `text` and `validate`.
+`emitters` and `requirements`), `config`, `dwarf`, `execution`, `garbagecollection`, `interpreter`, `json`, `runtime`, `symbols`, `text` and `validate`.
 
 Each discovery check builds its message once, as a static string (`std::define_static_string`), which the
 assertion prints as it is. A message built as a `std::string` inside the `static_assert` took GCC 16 past
@@ -689,6 +761,8 @@ and one that deletes a registered table's row, which must fail.
 <!-- source-local-tables:begin -->
 - `c/detail/ErrorRows.hpp`: `Rows`, EnumErrorRows<Enum>'s member, one per error enumeration the C API reports; rowsAreComplete() checks each
 - `c/detail/Convert.cpp`: `TypeRefusalRows`, indexed by TypeRefusal (c/detail/Convert.hpp); its rows hold the messages only the file's typeRefusalError() reads
+- `c/Cache.cpp`: `DriveErrorTexts`, indexed by DriveError (c/detail/SynchronousDrive.hpp); what CACHE_STORAGE says of a drive that gave up, read by the file's driveError() alone
+- `interpreter/AggregateOperations.hpp`: `kinds`, CastKinds's scratch array, built at compile time from runtime::CastTable (whose rows this file checks): a bitmask of RefKinds per AbstractHeapType, no rows of its own
 - `cache/Cache.cpp`: `MissReasons`, indexed by MissReason; whether a miss removes the entry, read by the file's lookup() alone
 - `cache/Cache.cpp`: `ObjectErrorMisses`, indexed by ObjectError; the miss each verification refusal is, and what becomes of its entry, read by the file's lookup() alone
 - `cache/Cache.cpp`: `StorageErrorMisses`, indexed by StorageErrorCode; the miss each failed read is, and what becomes of its entry, read by the file's lookup() alone
@@ -696,16 +770,18 @@ and one that deletes a registered table's row, which must fail.
 - `cache/DirectoryCacheStorage.cpp`: `DirectoryRefusals`, indexed by detail::DirectoryRefusal; maps the shared walk's refusals to the storage's errors, read by the file alone
 - `cache/IdentityEncoding.cpp`: `IdentityFields`, indexed by FieldId, the encoding's own field ids; each row writes and reads one field, read by the file's encodeIdentity() and decodeIdentity() alone
 - `cache/KeyCustody.cpp`: `DirectoryRefusals`, indexed by detail::DirectoryRefusal; maps the shared walk's refusals to key errors, read by the file alone
+- `dwarf/Unit.cpp`: `IndexTables`, keyed by the attribute of a unit's root that gives its base, a subset of At; where each offset table lies and what it holds, read by the file's Unit members alone
 - `object/Structure.cpp`: `ArchitectureRows`, indexed by compiler::machine::Architecture; the signing and unwind-blob reading only the structure checks ask of an architecture
 - `object/Structure.cpp`: `OperationRegisters`, indexed by compiler::UnwindOperation; the registers a record names and where it saves them, which only the structure checks read
 - `object/Structure.cpp`: `LandingPadEntries`, indexed by compiler::machine::Architecture; the instruction a landing pad starts with, which only the structure checks read
 - `object/Structure.cpp`: `CountdownRows`, indexed by compiler::machine::FaultSiteLocationKind; where the fault handler may read a step countdown, which only the structure checks ask
 - `cli/FileAccess.cpp`: `OpenErrors`, keyed by core::fs::FsErrorCode, a subset; what opening an input failed with, read by SystemFileAccess::read alone
+- `component/runtime/ComponentPlan.cpp`: `StoredImmediates`, keyed by Immediate, a subset: the immediates a decoded built-in stores, read only by the file's isStoredImmediate()
 - `component/runtime/Forwarding.cpp`: `SortsOfKinds`, the two core kinds a forwarded import follows (its function, its table), read only by the file's followed()
+- `reference/Aggregates.cpp`: `AggregateTable`, one row per GC instruction, a subset of Opcode keyed by opcode; its rows hold the reference interpreter's own executions, which only the file's executeAggregate() reads
 - `runtime/Forwarders.cpp`: `TableWrites`, the table instructions that change a table and where they name it, read only by the file's writtenTable()
 - `component/api/Linker.cpp`: `EntityWords`, indexed by EntityWord; its rows hold the words only the file's linker messages read
 - `component/binary/Decoder.cpp`: `CoreReadErrors`, keyed by the core ByteReader's errors; its rows hold the component decoder's error for each, read by the file's reader alone
-- `component/binary/Encoder.cpp`: `AbstractHeapCodes`, keyed by AbstractHeapType, a subset: the heaps a decoded core type names; its rows hold the codes only the file's core type writer reads
 - `component/binary/Encoder.cpp`: `CoreNumberTypes`, keyed by the core number and vector types, a subset of ValueType; its rows hold the codes only the file's core type writer reads
 - `component/canonical/Layout.cpp`: `LayoutRuleTable`, indexed by ValueKind; its rows hold the layout rules only the file's LayoutBuilder reads
 - `component/canonical/LiftLower.cpp`: `CoreKindTable`, indexed by CoreValueKind; its rows hold what only the file's flat lifting and lowering read
@@ -750,13 +826,18 @@ and one that deletes a registered table's row, which must fail.
 - `interpreter/Lowering.cpp`: `operands`, not a table: lowerSimdKernel()'s buffer of up to three popped operand entries, whose first member is their kind
 - `interpreter/LoweringTable.hpp`: `table`, the working copy of a consteval spread (spreadLoweringRows(), spreadTerminators()) that becomes LoweringTable or the continuation table
 - `runtime/ConstantExpression.cpp`: `ArithmeticTable`, keyed by Opcode, a subset: extended-const's six operations, whose bit-level evaluators only the file runs
+- `runtime/ConstantExpression.cpp`: `AllocationTable`, keyed by Opcode, a subset: the five GC instructions a constant expression allocates with, whose allocations only the file runs
 - `runtime/Store.cpp`: `claims`, keyed by Limit, a subset in Limit order; local to Store::checkInstanceDemand(), its rows hold the demand computed per call
 - `runtime/Store.cpp`: `Usages`, indexed by Limit; local to Store::used(), whose accessors its rows name
 - `text/Annotations.cpp`: `AnnotationReaders`, one reader per AnnotationKind, no row struct; it names the file's readers
 - `text/Annotations.cpp`: `MultipleNameErrors`, one TextErrorCode per NameShape, no row struct; read by the file's name reader alone
+- `text/InstructionReader.cpp`: `ImmediateReaders`, indexed by ImmediateKind; local to InstructionReader::readImmediates(), whose readers its rows name
 - `text/InstructionReader.cpp`: `ConstantRows`, keyed by ImmediateKind, a subset; its rows name the file's literal parsers
 - `validate/Validator.cpp`: `ConstantTable`, keyed by Opcode, a subset: the constant instructions, read by the validator alone
 - `validate/Validator.cpp`: `LaneTable`, keyed by Opcode, a subset: the lane instructions, read by the validator alone
+- `validate/Validator.cpp`: `FixedReferenceTable`, keyed by Opcode, a subset: the GC instructions of a fixed type, read by the validator alone
+- `validate/Validator.cpp`: `ConversionTable`, keyed by Opcode, a subset: any.convert_extern and extern.convert_any, read by the validator alone
+- `validate/Validator.cpp`: `ReadTable`, keyed by Opcode, a subset: struct.get and array.get with their extending forms, read by the validator alone
 - `compiler/CodeDump.cpp`: `DisassemblerRows`, keyed by Architecture, one row per architecture with a disassembler; its rows name each one's entry point, which only the file's dump calls
 - `compiler/FeatureSupport.cpp`: `PositionFeatureTable`, indexed by Position, whose rows name the feature a module holding it needs; read by the file's feature check alone
 - `compiler/FeatureSupport.cpp`: `TypeFeatureTable`, keyed by ValueKind, a subset in the order checkValueType() tries them; read by the file's feature check alone
@@ -818,6 +899,18 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/arm64/Selector.hpp`: `ranges`, the working copy of a constexpr grouping that becomes rowsByOperation()'s result
 - `compiler/arm64/Target.cpp`: `RegisterCopies`, a set of Mnemonic, not indexed by it: the forms only Arm64Target::copiesRegister() reads
 - `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take
+- `debug/PausedGuest.cpp`: `RefusalOf`, one DebugError per runtime::RefError, no row struct; read by the file's debugErrorOf() alone
+- `dwarf/Expression.cpp`: `Convertibles`, a set of Encoding with a sign each, not a table by enumerator: the integer types DW_OP_convert is followed to, read by the file alone
+- `symbols/detail/PathCover.cpp`: `IdleInstructions`, keyed by binary::Opcode, a subset: the instructions that do no work, which a line may have again without being copied, read by the file alone
+- `symbols/detail/Place.cpp`: `MissingTable`, indexed by Missing, which the file asserts; the words for a value that cannot be read, read by the file's textOf() alone
+- `symbols/detail/Type.cpp`: `Encodings`, keyed by dwarf::Encoding, a subset: the TypeKind of a base type, read by the file alone
+- `symbols/detail/Type.cpp`: `Wrappers`, a set of dwarf::Tag, no row struct: the types that only wrap another, which the file looks through
+- `symbols/detail/UnitIndex.cpp`: `ScopeTable`, keyed by dwarf::Tag, a subset: what names below an entry belong to it, read by the file alone
+- `symbols/detail/UnitIndex.cpp`: `NamedTags`, a set of dwarf::Tag, no row struct: entries whose scope the index keeps
+- `symbols/detail/UnitIndex.cpp`: `OtherTypeTags`, a set of dwarf::Tag, no row struct: types beside those of ScopeTable that have a name
+- `symbols/detail/Names.cpp`: `Modifiers`, keyed by dwarf::Tag, a subset: what each writes into a declarator, read by the file alone
+- `symbols/detail/Names.cpp`: `Nameless`, keyed by dwarf::Tag, a subset: what a thing without a name is called, read by the file alone
+- `symbols/detail/DwarfValue.cpp`: `FixedForms`, keyed by dwarf::Form, a subset: the sizes of numbers of a fixed one, read by the file alone
 - `interpreter/Interpreter.cpp`: `Runners`, indexed by Dispatch, no row struct; the file's own runner functions
 - `interpreter/Lowering.cpp`: `RefusalFailures`, indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports
 - `interpreter/LoweringTable.hpp`: `seen`, not a table: loweringRowsAreUnique()'s consteval scratch, which opcodes it has met
@@ -832,6 +925,13 @@ and one that deletes a registered table's row, which must fail.
 - `compiler/x86_64/Selector.cpp`: `barrier`, not a table: the selection's per-block working copy of the last barrier position per fold rule, local to its walk
 - `execution/FaultHandler.cpp`: `InstallErrorTable`, one FaultHandlerError per InterceptionError, no row struct; read by the file's install() alone
 - `compiler/WindowsUnwind.cpp`: `WindowsUnwindFormats`, keyed by platform::Architecture; its rows name the file's per-architecture blob encoders, which only encodeWindowsUnwindInfo() reads
+- `cli/ComponentSupport.cpp`: `GrantRefusalRows`, keyed by wasi::GrantRefusal; the words of the run's diagnostic for a refused grant, read by the file's wordsOf() alone
+- `wasi/CallRecorder.cpp`: `DirectionWords`, indexed by component::api::typed::BindingDirection; the word of each direction in a --wasi-call-log line, read by CallLog::lines() alone
+- `wit/Resolver.cpp`: `DefinitionRows`, keyed by ast::TypeDefinitionKind; the TypeKind each definition's syntax resolves to, read by the resolver alone
+- `wit/Resolver.cpp`: `ExpressionRows`, keyed by ast::TypeExpressionKind, for the expressions that are not names; the TypeKind each resolves to, read by the resolver alone
+- `wit/Resolver.cpp`: `MapKeyKinds`, a set of TypeKind, not a table by enumerator: the kinds a map's key may be, read by the resolver's map check alone
+- `wit/generator/main.cpp`: `WriteFailureRows`, keyed by the tool's WriteFailure; what each failure to write the generated files is reported as, read by the tool's describe() alone
+- `wit/component/ComponentTypes.cpp`: `KindRows`, keyed by wit::TypeKind, for the kinds that are value kinds of their own; the component ValueKind each is, read by the file alone
 <!-- source-local-tables:end -->
 
 `interpreter/Simd.cpp`'s `Evaluator` is a variant with one alternative per `SimdShape`, not a table;
@@ -923,6 +1023,30 @@ the rows: the heaps' by the `Expected` table of `Types_test.cpp` (`Types.referen
 heap, its kind and its C heap), the error details' by `ErrorDetails_test.cpp`. The extern kinds', the
 mutabilities' and the value kinds' tests read the rows they check, so a swap there is a review question
 (below).
+
+### The generated bindings
+
+`isoline-wit-generator` writes, beside each record, enum, flags and variant it generates, its descriptor:
+`inline constexpr auto <Type>Fields = std::array<std::string_view, N> { … };`, the C++ names of its members,
+enumerators or flags, or its cases' labels, in WIT order (`DescriptorStatFields` beside `DescriptorStat`). The name
+is claimed in the interface's scope as the type's is, so a WIT type named as another's descriptor
+(`point-fields` beside `point`) is a name collision. `isoline_wasi_bindings_reflection_check`
+(`meta/reflection/WitBindingsCheck.cpp`) reads every header of `src/isoline/wasi/generated/` and asserts
+`generatedBindingsProblem<^^wasi::generated>()` (`meta/reflection/BindingsReflection.hpp`): in each namespace
+under it, every descriptor describes the type beside it, a record by its non-static data members, an enum by its
+enumerators, flags by their constants (constant i bit i, and `bits` the one member) and a variant by its
+alternatives, each a `typed::Case` whose label is the entry; and every enum and every class `typed::Record` or
+`typed::Flags` is specialized for has its descriptor. A variant is an alias, which an alias of one cannot be told
+from, so it is checked from its descriptor alone.
+
+The checked-in bindings are the generator's output, held by `wasi-bindings-up-to-date`, which regenerates them
+and fails on any difference: that test is the fallback, on every compiler, but it runs as a lint, after the build.
+Reflection fails the build itself where it is native. With `DescriptorStat`'s `linkCount` and `size` members
+swapped by hand, everything builds on `gcc-fallback`, and `gcc-cxx26` fails:
+
+```text
+error: static assertion failed: isoline::wasi::generated::filesystem::types::DescriptorStat's member 1 is size, where its descriptor names linkCount
+```
 
 ### What stays a review question
 

@@ -1,0 +1,8 @@
+// The wo Ie:host;
+
+world w {
+    include wasi:cli/commdna@5.3.2;
+ flags t29 { a, b, c, }
+  variant t30 { a }
+  variant t31 { a, b }
+  variant t32&a {  b, {}'

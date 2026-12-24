@@ -1,0 +1,11 @@
+package foo:maps;
+
+interface maps {
+
+ type t17 = result<char, string>;
+}
+
+world ma {
+  import maps;
+  export maps;
+}

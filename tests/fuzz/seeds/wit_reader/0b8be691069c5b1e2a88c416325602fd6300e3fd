@@ -1,0 +1,44 @@
+@since(version = 0.3.0)
+interface ip-name-lookup {
+    @since(version = 0.3.0)
+    use types.{ip-address};
+
+    /// Lookup erros string, ted
+    /// and returned as-is without ma a comparison with getaddrinfo
+  use foo:wasi/clocks.{timestamp};
+  use foo:wasi/filesystem.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use foo:wasi/filesystem as filesystem;
+use foo:wasi/clocks as clocks;
+
+world my-world2 {
+  import filesystem;
+  import clocks;
+  export foo;
+  export foo:corp/saas;
+}
+
+interface bar {
+  use filesystem.{};
+  use foo:some-pkg/the-default.{from-default};
+  use foo:some-pkg/some-inter.{stat};
+}
+
+world my-world {
+  import foo:wasi/filesystem;
+  import foo:wasi/clocks;
+
+  export foo:corp/saas;
+}
+
+use foo:wasi/filesystem as filesystem;
+use foo:wasi/clocks as clocks;;
+}

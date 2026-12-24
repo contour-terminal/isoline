@@ -1,0 +1,5 @@
+package test:bad;
+
+interface i {
+    type t = foo;
+}

@@ -1,0 +1,6 @@
+package jjjjjjjjjjjjjfoo:foo;
+
+world foo { import a: func(); }
+world bar { import a: func(); }
+world baz {
+}

@@ -172,6 +172,53 @@ namespace
         return (module.*Field).has_value();
     }
 
+    /// Writes a struct field's or an array element's type: its storage type, then its mutability.
+    void writeFieldType(Bytes& out, FieldType const& field)
+    {
+        if (field.storage.packed == PackedType::None)
+            writeValueType(out, field.storage.value);
+        else
+            // Every packed type has a row (Encodings.hpp).
+            writeByte(
+                out,
+                std::ranges::find(PackedTypeEncodings, field.storage.packed, &PackedTypeEncoding::packed)
+                    ->byte);
+        writeByte(out, field.mutability == Mutability::Var ? MutableGlobal : ImmutableGlobal);
+    }
+
+    /// Writes a type of the type section: a final type without a supertype in the short form, its
+    /// composite type alone; any other with its finality and supertype first.
+    void writeSubType(Bytes& out, SubType const& type)
+    {
+        if (type.finality != Finality::Final || type.supertype)
+        {
+            writeByte(out, type.finality == Finality::Final ? FinalSubTypeForm : OpenSubTypeForm);
+            auto supertypes = std::vector<uint32_t> {};
+            forEachSupertype(type, [&](uint32_t supertype) { supertypes.push_back(supertype); });
+            writeVector(out, std::span<uint32_t const> { supertypes }, [&](uint32_t supertype) {
+                writeUnsigned(out, supertype);
+            });
+        }
+        if (auto const* const function = std::get_if<FuncType>(&type.composite))
+        {
+            writeByte(out, FuncTypeForm);
+            writeValueTypes(out, function->params);
+            writeValueTypes(out, function->results);
+        }
+        else if (auto const* const structure = std::get_if<StructType>(&type.composite))
+        {
+            writeByte(out, StructTypeForm);
+            writeVector(out, std::span { structure->fields }, [&](FieldType const& field) {
+                writeFieldType(out, field);
+            });
+        }
+        else
+        {
+            writeByte(out, ArrayTypeForm);
+            writeFieldType(out, std::get<ArrayType>(type.composite).element);
+        }
+    }
+
     /// Encodes one module front to back, as decodeModule reads it.
     class ModuleEncoder
     {
@@ -235,6 +282,8 @@ namespace
         void writeInstruction(Bytes& out, Instruction const& instruction, Function const* function) const;
         void writeImmediates(Bytes& out, Instruction const& instruction, Function const* function) const;
         void writeBlockType(Bytes& out, Instruction const& instruction) const;
+        /// Writes br_on_cast's or br_on_cast_fail's flags byte, label and heap types.
+        void writeCastBranch(Bytes& out, Instruction const& instruction) const;
         void writeMemArg(Bytes& out, Instruction const& instruction) const;
         void writeImport(Bytes& out, Import const& import) const;
         void writeElementSegment(Bytes& out, ElementSegment const& segment) const;
@@ -576,8 +625,32 @@ namespace
             case ImmediateKind::I64Const: writeSigned(out, static_cast<int64_t>(instruction.c)); return;
             case ImmediateKind::F32Const: writeFixed(out, instruction.c, sizeof(uint32_t)); return;
             case ImmediateKind::F64Const: writeFixed(out, instruction.c, sizeof(uint64_t)); return;
-            case ImmediateKind::HeapType: writeHeapType(out, instruction.type.heap); return;
+            case ImmediateKind::TypeField:
+            case ImmediateKind::TypeLength:
+            case ImmediateKind::TypeData:
+            case ImmediateKind::TypeElement:
+            case ImmediateKind::TypeType:
+                writeUnsigned(out, instruction.a);
+                writeUnsigned(out, instruction.b);
+                return;
+            case ImmediateKind::CastBranch: writeCastBranch(out, instruction); return;
+            case ImmediateKind::HeapType:
+            case ImmediateKind::HeapTypeNullable:
+            case ImmediateKind::HeapTypeNonNull: writeHeapType(out, instruction.type.heap); return;
         }
+    }
+
+    void ModuleEncoder::writeCastBranch(Bytes& out, Instruction const& instruction) const
+    {
+        auto const source = instruction.castSource();
+        auto const row = std::ranges::find_if(CastFlagsEncodings, [&](CastFlagsEncoding const& candidate) {
+            return candidate.source == source.nullable && candidate.target == instruction.type.nullable;
+        });
+        Require(row != CastFlagsEncodings.end()); // Every pair of Nullable enumerators has a row.
+        writeByte(out, row->flags);
+        writeUnsigned(out, instruction.a);
+        writeHeapType(out, source.heap);
+        writeHeapType(out, instruction.type.heap);
     }
 
     void ModuleEncoder::writeBlockType(Bytes& out, Instruction const& instruction) const
@@ -662,10 +735,16 @@ namespace
 
     void ModuleEncoder::typeSection(Bytes& out) const
     {
-        writeVector(out, std::span { _module.types }, [&](FuncType const& type) {
-            writeByte(out, FuncTypeForm);
-            writeValueTypes(out, type.params);
-            writeValueTypes(out, type.results);
+        // One entry per recursion group, a group of one in the short form.
+        Require(partitionsTypes(_module.recursionGroups, _module.types.size()));
+        writeVector(out, std::span { _module.recursionGroups }, [&](RecursionGroup const& group) {
+            if (group.count != 1)
+            {
+                writeByte(out, RecursionGroupForm);
+                writeLength(out, group.count);
+            }
+            for (auto const& type: std::span { _module.types }.subspan(group.first, group.count))
+                writeSubType(out, type);
         });
     }
 

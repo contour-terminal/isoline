@@ -7,6 +7,7 @@
 #include <utility>
 
 #include <isoline/meta/EnumRows.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/ExecutionEngine.hpp>
 
 /// What each runtime::ExecutionEngine's code depends on, one row each: data both the engine (its rows in
@@ -31,25 +32,36 @@ enum class CompileUse : uint8_t
     Compiled, ///< It compiles with them: part of its identity.
 };
 
+/// Whether an engine's code depends on whether it is debug code (runtime::DebugCode).
+enum class DebugCodeUse : uint8_t
+{
+    None = 0, ///< It makes no debug code.
+    Lowered,  ///< It lowers debug code where asked: part of its identity.
+};
+
 /// One engine's dependencies: a row of EngineUseTable.
 struct EngineUseRow
 {
     runtime::ExecutionEngine engine = runtime::ExecutionEngine::Reference; ///< The engine.
-    DispatchUse dispatch = DispatchUse::None; ///< Whether its code depends on the dispatch.
-    CompileUse compile = CompileUse::None;    ///< Whether its code depends on the compile configuration.
+    DispatchUse dispatch = DispatchUse::None;    ///< Whether its code depends on the dispatch.
+    CompileUse compile = CompileUse::None;       ///< Whether its code depends on the compile configuration.
+    DebugCodeUse debugCode = DebugCodeUse::None; ///< Whether its code depends on runtime::DebugCode.
 };
 
 /// Every runtime::ExecutionEngine, at its enumerator's index.
 inline constexpr auto EngineUseTable = std::to_array<EngineUseRow>({
     { .engine = runtime::ExecutionEngine::Reference,
       .dispatch = DispatchUse::None,
-      .compile = CompileUse::None },
+      .compile = CompileUse::None,
+      .debugCode = DebugCodeUse::None },
     { .engine = runtime::ExecutionEngine::Interpreter,
       .dispatch = DispatchUse::Lowered,
-      .compile = CompileUse::None },
+      .compile = CompileUse::None,
+      .debugCode = DebugCodeUse::Lowered },
     { .engine = runtime::ExecutionEngine::Compiled,
       .dispatch = DispatchUse::None,
-      .compile = CompileUse::Compiled },
+      .compile = CompileUse::Compiled,
+      .debugCode = DebugCodeUse::None },
 });
 
 static_assert(meta::firstMisplacedRow<runtime::LastExecutionEngine>(EngineUseTable, &EngineUseRow::engine)
@@ -58,11 +70,22 @@ static_assert(meta::firstMisplacedRow<runtime::LastExecutionEngine>(EngineUseTab
 
 /// What @p engine's code depends on.
 /// @param engine Any value of the type.
-/// @return Its row; for a value that is no enumerator, a row that depends on neither.
+/// @return Its row; for a value that is no enumerator, a row that depends on none of it.
 [[nodiscard]] constexpr EngineUseRow engineUseOf(runtime::ExecutionEngine engine) noexcept
 {
     auto const index = static_cast<std::size_t>(std::to_underlying(engine));
     return index < EngineUseTable.size() ? EngineUseTable[index] : EngineUseRow { .engine = engine };
+}
+
+/// Whether @p engine makes code as @p debugCode asks: every engine makes production code, only one that
+/// lowers debug code makes that.
+/// @param engine Any value of the type.
+/// @param debugCode Whether debug code is asked for.
+/// @return Whether it does.
+[[nodiscard]] constexpr bool admitsDebugCode(runtime::ExecutionEngine engine,
+                                             runtime::DebugCode debugCode) noexcept
+{
+    return debugCode == runtime::DebugCode::Omitted || engineUseOf(engine).debugCode == DebugCodeUse::Lowered;
 }
 
 } // namespace isoline::api::engines

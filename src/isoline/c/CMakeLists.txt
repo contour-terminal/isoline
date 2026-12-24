@@ -37,17 +37,56 @@ endif()
 
 set(isolineCSources
     Abi.cpp
+    Cache.cpp
+    Engine.cpp
     Error.cpp
+    Extern.cpp
+    Func.cpp
+    Instance.cpp
+    Module.cpp
+    Store.cpp
+    WasmEngine.cpp
+    WasmExtern.cpp
+    WasmFunc.cpp
+    WasmGlobal.cpp
+    WasmInstance.cpp
+    WasmMemory.cpp
+    WasmModule.cpp
+    WasmRefs.cpp
+    WasmSerialize.cpp
+    WasmStore.cpp
+    WasmTable.cpp
+    WasmTrap.cpp
     WasmTypes.cpp
+    WasmValues.cpp
     WasmVectors.cpp
-    detail/Convert.cpp)
+    detail/Call.cpp
+    detail/CallbackHostFunction.cpp
+    detail/Convert.cpp
+    detail/ExternAccess.cpp
+    detail/Refs.cpp
+    detail/StoreContext.cpp
+    detail/SynchronousDrive.cpp
+    detail/Values.cpp)
 set(isolineCHeaders
     abi.h
+    cache.h
+    engine.h
     error.h
     export.h
+    extern.h
+    func.h
+    instance.h
     isoline.h
+    module.h
+    store.h
     val.h)
 set(isolineWasmHeader "${PROJECT_SOURCE_DIR}/vendor/wasm-c-api/include/wasm.h")
+
+# The queue the AOT cache's coroutines run on resumes them (detail/SynchronousDrive.cpp): its resumptions are switch
+# sites (scripts/check-thread-local.py's SWITCH_SITES), never inlined.
+set_property(SOURCE detail/SynchronousDrive.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             "${ISOLINE_FIBER_SWITCH_SITE_DEFINITION}")
 
 ## @brief Creates the C API library @p target of @p type (SHARED or STATIC) from the C API's sources, over
 ## the C++ API library @p core.
@@ -271,6 +310,8 @@ if(ISOLINE_TESTING)
     # The cases out of host memory replace the global operator new, which is the whole program's: their
     # binary is isoline_c_memory_test, below.
     set(isolineCHostMemoryTestSources "${CMAKE_CURRENT_SOURCE_DIR}/ErrorHostMemory_test.cpp"
+                                       "${CMAKE_CURRENT_SOURCE_DIR}/ModuleHostMemory_test.cpp"
+                                       "${CMAKE_CURRENT_SOURCE_DIR}/StoreHostMemory_test.cpp"
                                        "${CMAKE_CURRENT_SOURCE_DIR}/TypesHostMemory_test.cpp"
                                        "${CMAKE_CURRENT_SOURCE_DIR}/VectorHostMemory_test.cpp")
     list(REMOVE_ITEM isolineCTestSources ${isolineCHostMemoryTestSources})

@@ -31,7 +31,7 @@ import re
 import sys
 
 SOURCES = pathlib.PurePosixPath("src/isoline")
-SUFFIXES = (".cpp", ".hpp", ".h", ".ipp", ".cppm", ".in")
+SUFFIXES = (".cpp", ".hpp", ".h", ".ipp", ".inc", ".cppm", ".in")
 EXEMPT = (re.compile(r"_test\.cpp$"), re.compile(r"(^|/)testing/"))
 
 # The calls that switch a fiber: the assembly's entries, the C library's and the OS's switches the UContext and
@@ -47,6 +47,7 @@ SWITCH_SITE_MARK = "ISOLINE_FIBER_SWITCH_SITE"
 # row here, which review sees.
 SWITCH_SITES = {
     "api/Store.cpp": {"resumeFiber"},
+    "c/detail/SynchronousDrive.cpp": {"runOne", "startTask"},
     "component/runtime/AsyncBuiltins.cpp": {"threadSwitch"},
     "component/runtime/Calls.cpp": {"liftCall", "requestCancellation"},
     "component/runtime/Scheduler.cpp": {"resumeWith"},

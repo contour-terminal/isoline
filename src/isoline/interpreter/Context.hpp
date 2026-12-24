@@ -1,19 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <limits>
 #include <optional>
 #include <type_traits>
 #include <utility>
 
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/Heap.hpp>
 #include <isoline/interpreter/Code.hpp>
 #include <isoline/interpreter/DispatchAvailability.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/PollGate.hpp>
+#include <isoline/runtime/SharedLinearMemory.hpp>
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Trap.hpp>
+#include <isoline/runtime/Waiting.hpp>
 
 // What the dispatch backends and the executor share while lowered code runs: the handler signature,
 // the registers an operation works on, the cold state behind them, and the executor's entry points that
@@ -106,7 +113,12 @@ struct Context
     /// @param store The store; must outlive the context.
     /// @param invocation The invocation's frames; must outlive the context.
     Context(runtime::Store& store, Invocation& invocation) noexcept:
-        store { store }, gate { store }, invocation { invocation }
+        store { store },
+        gate { store },
+        invocation { invocation },
+        heap { store.heapWindow() },
+        barrier { store.collectorBarrier() },
+        displays { store.displayIndex() }
     {
     }
 
@@ -129,6 +141,59 @@ struct Context
     /// How execution ended abruptly (Exit::Trapped): a trap, an uncaught exception, or a host function's
     /// failure.
     std::optional<runtime::Abrupt> abrupt;
+
+    /// The store's GC heap as the GC operations reach objects through it: read again after every safepoint
+    /// that may move the heap (an allocation, a host call, a throw, a wait; reloadHeap()), as the registers'
+    /// memory 0 is after a grow. The frames of an invocation share it, so a callee's allocation leaves it
+    /// current for its caller.
+    garbagecollection::HeapWindow heap;
+
+    /// The store's write barrier (garbagecollection::CollectorTraits::barrier), fixed with its collector: a
+    /// reference store is told to the store only where it is not BarrierKind::None (D4).
+    garbagecollection::BarrierKind barrier;
+
+    /// The store's supertype displays by TypeId (D11), which casts to a defined type and call_indirect's
+    /// subtype check read: read again with the heap window (reloadHeap()), since a host function may intern
+    /// types, which may move the index (never a display).
+    runtime::DisplayIndex displays;
+
+    /// The debug stop the invocation's code ran last: debug code alone writes and reads it.
+    Word const* lastStop = nullptr;
+
+    /// The invocation as a debugger sees it, in a store that has one; null otherwise.
+    runtime::IDebuggedInvocation* debugged = nullptr;
+};
+
+/// Reads the store's heap window and its display index into @p context again (Context::heap,
+/// Context::displays): what every safepoint that may move the heap, or intern types, does before guest code
+/// reads an object or a display (Review Focus 2, 10).
+/// @param context The invocation.
+inline void reloadHeap(Context& context) noexcept
+{
+    context.heap = context.store.heapWindow();
+    context.displays = context.store.displayIndex();
+}
+
+/// The first byte of the object at @p offset, through @p heap: valid until the next safepoint. In a debug
+/// build the offset is checked against the window's bound (D12); it comes from the runtime, never from a
+/// guest.
+/// @param heap The heap window, current (reloadHeap()).
+/// @param offset A struct's or an array's Ref::address.
+/// @return The object's first byte.
+[[nodiscard]] inline std::byte* objectIn(garbagecollection::HeapWindow const& heap,
+                                         garbagecollection::HeapOffset offset) noexcept
+{
+    assert(uint64_t { offset - heap.start } < heap.bound);
+    return heap.base + (offset - heap.start);
+}
+
+/// What an allocating GC operation asks allocateObject() for: an object of one type, every field or element
+/// its default, which the operation then writes from its operands' slots.
+struct ObjectRequest
+{
+    runtime::TypeId type = 0; ///< The struct or array type, as the store names it.
+    /// The array's element count; 0 and unread for a struct.
+    uint32_t length = 0;
 };
 
 /// One call, as its operation names it (CallTable).
@@ -195,6 +260,30 @@ template <typename Step, typename... Arguments>
                               uint32_t deltaSlot,
                               uint32_t memory) noexcept;
 
+/// A memory.atomic.wait its operation has checked and polled: what the store waits on.
+struct AtomicWaitRequest
+{
+    runtime::SharedLinearMemory const* memory = nullptr; ///< The shared memory waited on.
+    /// The effective address, checked against @ref checkedLength but not masked: waitOnStore() masks it
+    /// itself, right where the store's wait reads it (runtime::maskedAtomicAddress()), so that the mask
+    /// feeds the wait's address directly and check-spectre-select sees it do so, rather than through a field.
+    uint64_t effective = 0;
+    uint64_t checkedLength = 0;         ///< The memory's length as the address's check read it.
+    runtime::ExpectedValue expected {}; ///< The value expected, and how wide.
+    int64_t timeoutNanoseconds = 0;     ///< The timeout; negative waits forever.
+};
+
+/// Runs a checked and polled wait (@p request) through the store, out of line, from the current frame, whose
+/// wait operation is at the pc: its frame stands at the wait's site meanwhile, so that a sweep another fiber
+/// of the store runs while the wait suspends this one reads it there, as across a host call; the countdown is
+/// the store's again meanwhile; and memory 0 is read into the registers again where a memory grew meanwhile.
+/// Writes the wait's result code to slot @p resultSlot; the pc stays at the operation.
+/// @param state The registers.
+/// @param resultSlot The slot of the result.
+/// @param request The wait.
+/// @return Flow::Continue, or how execution stops: the wait's trap.
+[[nodiscard]] Flow waitOnStore(State& state, uint32_t resultSlot, AtomicWaitRequest const& request) noexcept;
+
 /// Runs throw, out of line: allocates an exception of tag @p tag of the current frame's instance, its payload
 /// the tag's params' values from slot @p payloadSlot on, through runtime::Store::addException() with the
 /// countdown committed before and reloaded after (a full arena sweeps, which polls), then unwinds it from the
@@ -215,6 +304,28 @@ template <typename Step, typename... Arguments>
 /// @param referenceSlot The first slot of the exnref.
 /// @return Flow::Continue, or how execution stops.
 [[nodiscard]] Flow throwReference(State& state, uint32_t referenceSlot) noexcept;
+
+/// Allocates the object @p request names, out of line, from the current frame, whose allocating operation is
+/// at the pc and is a site: the frame stands at it while the store allocates (runtime::Store::
+/// allocateDefaultStruct(), runtime::Store::allocateArray()), so a collection the allocation runs reads, and
+/// rewrites in place, the frame's locals and the operands its site names, the operation's own included. The
+/// countdown is committed before and reloaded after (the allocation polls), and the heap window is read again
+/// (reloadHeap()). The pc stays at the operation.
+/// @param state The registers.
+/// @param request The object: a struct type's, or an array type's and its length.
+/// @return The new object; or its trap: AllocationLimitExceeded, or a poll's.
+[[nodiscard]] std::expected<runtime::Ref, runtime::Trap> allocateObject(
+    State& state, ObjectRequest const& request) noexcept;
+
+/// Hands a debug stop to the store's debugger, out of line: the frame stands at the stop's site meanwhile,
+/// the countdown is the store's, and the floating-point defaults are established again after, as across a
+/// host call. A collection paused meanwhile is completed, polling, and memory 0 and the heap window are read
+/// again, as the debugger may have changed either. The pc stays at the operation. Precondition: the store has
+/// a debugger, and the invocation is one it was told of (Context::debugged).
+/// @param state The registers.
+/// @return Flow::Continue, or how execution stops: Trap{Interrupted} where the debugger ends the invocation,
+///         or where a paused collection paused again.
+[[nodiscard]] Flow debugStop(State& state) noexcept;
 
 /// Drops data segment @p segment of the current frame's instance, as data.drop does, out of line: the
 /// instance is the store's to change, which the registers reach only as const.

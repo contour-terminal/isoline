@@ -22,6 +22,7 @@ Needs the host's clang-cl, lld-link, llvm-lib, llvm-rc and llvm-mt (Fedora: `cla
 and the MSVC toolset plus Windows SDK as [msvc-wine](https://github.com/mstorsjo/msvc-wine) installs
 them:
 
+<!-- command: examples/website/commands/cross-compiling.sh#msvc-wine-script -->
 ```sh
 scripts/install-msvc-wine.sh                 # CI's MSVC 14.52 and SDK 10.0.26100, into ~/.local/share/msvc-wine
 export MSVC_WINE_ROOT=~/.local/share/msvc-wine
@@ -30,6 +31,7 @@ export MSVC_WINE_ROOT=~/.local/share/msvc-wine
 The script pins msvc-wine's commit and the versions CI's Windows MSVC job compiles with, needs no root, and accepts
 Microsoft's Visual Studio license for you (read it first). By hand, the same is:
 
+<!-- command: examples/website/commands/cross-compiling.sh#msvc-wine-by-hand -->
 ```sh
 git clone https://github.com/mstorsjo/msvc-wine && cd msvc-wine
 ./vsdownload.py --accept-license --major 18 --msvc-version 14.52 --sdk-version 10.0.26100 \
@@ -41,6 +43,7 @@ The install is found at `MSVC_WINE_ROOT` (cache or environment variable, default
 newest toolset and SDK in it are used unless `MSVC_WINE_TOOLSET_VERSION` / `MSVC_WINE_SDK_VERSION` name
 one. The system headers are passed as `/imsvc`, so the warning set and `/WX` apply to Isoline's code only.
 
+<!-- command: examples/website/commands/cross-compiling.sh#clangcl -->
 ```sh
 cmake --preset clangcl-cross-debug
 cmake --build --preset clangcl-cross-debug
@@ -75,6 +78,7 @@ under wine with Ninja. `msvc-wine-debug` is the plain build; `msvc-wine-modules`
 `ISOLINE_MODULES`, the module lane. Both need the same msvc-wine install as clang-cl, including the
 wrappers its `install.sh` writes into `<MSVC_WINE_ROOT>/bin/x64/`:
 
+<!-- command: examples/website/commands/cross-compiling.sh#msvc-wine -->
 ```sh
 cmake --preset msvc-wine-debug      # or msvc-wine-modules
 cmake --build --preset msvc-wine-debug
@@ -102,6 +106,7 @@ Windows passes before it merges, now that Windows MSVC is no required check: [do
 Needs the host's clang and lld, `qemu-user-static-aarch64` (it also registers the binfmt handler that
 running an arm64 container needs), and podman to create the sysroot once:
 
+<!-- command: examples/website/commands/cross-compiling.sh#aarch64 -->
 ```sh
 scripts/make-aarch64-sysroot.sh            # a no-op when the sysroot is complete; --refresh recreates it
 cmake --preset clang-aarch64-cross
@@ -121,6 +126,7 @@ two runs cover both sides of any feature detection.
 
 `scripts/arm64-cross.sh` does all of that in one step, for one CPU at a time:
 
+<!-- command: examples/website/commands/cross-compiling.sh#arm64-cross -->
 ```sh
 scripts/arm64-cross.sh --cpu max -- -L unit          # QEMU_CPU=max,pauth-impdef=on
 scripts/arm64-cross.sh --cpu cortex-a53 -- -L unit   # QEMU_CPU=cortex-a53
@@ -145,6 +151,7 @@ To see what an emulated CPU reports without configuring or building anything, `-
 lines (qemu version, `QEMU_CPU`, `AT_HWCAP`, `AT_HWCAP2`) and exits. It needs qemu and the sysroot, not the
 binfmt registration:
 
+<!-- command: examples/website/commands/cross-compiling.sh#arm64-probe -->
 ```sh
 scripts/arm64-cross.sh --cpu max --probe
 ```
@@ -166,13 +173,14 @@ the `FEAT_LSE` control, but no CI Mac has CSSC, so the name itself is confirmed 
 architectures), which proves the reader; that FreeBSD sets Linux's bit for CSSC is proven only by a VM whose CPU
 has it.
 
-**Label filters.** A test preset excludes the labels `perf|differential`, and a `-LE` on the command line
-**replaces** that exclusion rather than adding to it: `ctest --preset clang-aarch64-cross -LE oracle` runs the
-corpus shards and the perf tests again. Repeated `-L` or `-LE` options are **AND-combined**: `-L unit -L lint`
-selects the tests carrying both labels, none, and `-LE perf -LE differential` excludes only the tests carrying
-both, none either. One regular expression per option says what is meant (`-LE 'perf|differential|oracle'`).
-So every gate names its labels explicitly, with `-L unit` for the unit suites (`-L lint` runs the script and
-Python checks).
+**Label filters.** A test preset excludes the labels that are not for every run
+(`perf|large|differential|oracle-nightly|debug-nightly|guest` in `CMakePresets.json`), and a `-LE` on the command line
+**replaces** that exclusion rather than adding to it: `ctest --preset clang-aarch64-cross -LE oracle` runs the corpus
+shards, the perf tests and the nightly rows (`debug-nightly`) again. Repeated `-L` or `-LE` options are
+**AND-combined**: `-L unit -L lint` selects the tests carrying both labels, none, and `-LE perf -LE differential`
+excludes only the tests carrying both, none either. One regular expression per option says what is meant
+(`-LE 'perf|large|differential|debug-nightly|guest|oracle'`). So every gate names its labels explicitly, with
+`-L unit` for the unit suites (`-L lint` runs the script and Python checks).
 
 `scripts/arm64-podman.sh [--cpu max|cortex-a53] [-- <ctest arguments>]` is the fallback when the host's
 cross toolchain is unavailable or suspected: it builds natively with GCC 14 inside the sysroot's pinned
@@ -188,6 +196,7 @@ little-endian too; a read that only works in the host's order fails. It needs th
 Debian/Ubuntu cross compiler `g++-14-s390x-linux-gnu` (its target libraries in `/usr/s390x-linux-gnu`,
 `ISOLINE_S390X_PREFIX`) and `qemu-user`, as CI's `linux-gcc-s390x-qemu` job installs them:
 
+<!-- command: examples/website/commands/cross-compiling.sh#s390x -->
 ```sh
 cmake --preset gcc-s390x
 cmake --build --preset gcc-s390x

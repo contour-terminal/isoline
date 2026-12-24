@@ -8,6 +8,7 @@
 #include <expected>
 #include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -15,6 +16,7 @@
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/Features.hpp>
@@ -99,12 +101,12 @@ std::optional<ValidationErrorCode> errorOf(ModuleBuilder const& builder,
 }
 
 /// A module of one function of type @p type, with @p locals, whose body is @p body.
-ModuleBuilder functionOf(FuncType type,
+ModuleBuilder functionOf(FuncType const& type,
                          std::vector<uint8_t> body,
                          std::vector<isoline::binary::ValueType> locals = {})
 {
     auto builder = ModuleBuilder {};
-    builder.type(std::move(type)).function(0, std::move(locals), std::move(body));
+    builder.type(type).function(0, std::move(locals), std::move(body));
     return builder;
 }
 
@@ -530,17 +532,19 @@ TEST_CASE("Validator.operandStackSlackCoversWideLabels")
 TEST_CASE("Validator.implementationLimitsAreDistinguishable")
 {
     // Over a limit the embedder may raise, or invalid whatever the limits: only the operand stack
-    // cap is the former.
+    // cap and the subtype depth are the former.
     for (auto const& row: isoline::validate::ValidationErrorTable)
     {
         INFO("error: " << row.specMessage);
         CHECK(isImplementationLimit(row.code)
-              == (row.code == ValidationErrorCode::OperandStackLimitExceeded));
+              == (row.code == ValidationErrorCode::OperandStackLimitExceeded
+                  || row.code == ValidationErrorCode::SubtypeHierarchyTooDeep));
         // A valid module of a proposal no engine runs yet is neither invalid nor past a limit.
         auto const unsupported = row.code == ValidationErrorCode::UnsupportedProposal;
         CHECK(isoline::validate::isUnsupported(row.code) == unsupported);
         CHECK((row.kind == isoline::validate::ValidationErrorKind::Invalid)
-              == (!unsupported && row.code != ValidationErrorCode::OperandStackLimitExceeded));
+              == (!unsupported && row.code != ValidationErrorCode::OperandStackLimitExceeded
+                  && row.code != ValidationErrorCode::SubtypeHierarchyTooDeep));
     }
     auto const two = validated(multiValueCalls(2), FeatureSet::wasm3());
     REQUIRE_FALSE(two.has_value());
@@ -1313,6 +1317,9 @@ TEST_CASE("Validator.resultArity")
     builder.type(FuncType { .params = {}, .results = { I32, I32 } });
     CHECK(errorOf(builder, FeatureSet::none()) == ValidationErrorCode::InvalidResultArity);
     CHECK(errorOf(builder) == std::nullopt);
+    auto single = ModuleBuilder {};
+    single.type(FuncType { .params = {}, .results = { I32 } });
+    CHECK(errorOf(single, FeatureSet::none()) == std::nullopt);
 }
 
 TEST_CASE("Validator.errorPosition")
@@ -1593,15 +1600,18 @@ constexpr auto NonNullFunc = isoline::binary::ValueType {
 
 } // namespace
 
-TEST_CASE("Validator.selfReferenceIsUnknownType")
+TEST_CASE("Validator.functionTypeSelfReference")
 {
     auto const wasm3 = FeatureSet::wasm3();
-    // Without rec groups a type may only name the types before it.
+    // With GC a type names the types of its own recursion group and those before it: a type names
+    // itself.
     auto self = ModuleBuilder {};
     self.type(FuncType { .params = { refNullTo(0) }, .results = {} });
-    auto const result = validated(self, wasm3);
-    REQUIRE_FALSE(result.has_value());
-    CHECK(result.error()
+    CHECK(errorOf(self, wasm3) == std::nullopt);
+    // Without GC a type names only the types before it: itself is an unknown type, as valid.ml says.
+    auto const withoutGc = validated(self, wasm3.without(Feature::GarbageCollection));
+    REQUIRE_FALSE(withoutGc.has_value());
+    CHECK(withoutGc.error()
           == ValidationError { ValidationErrorCode::UnknownType, NoFunction, NoInstruction, 0 });
     auto forward = ModuleBuilder {};
     forward.type(FuncType { .params = {}, .results = { refTo(1) } }).type(FuncType {});
@@ -1863,14 +1873,14 @@ namespace
 
 /// A module whose type 0 is [] -> [i32], type 1 [i32] -> [] and type 2 @p type, and whose one
 /// function, of type 2, has @p locals and the body @p body, validated under WebAssembly 3.0.
-std::optional<ValidationErrorCode> typedReferenceCheck(FuncType type,
+std::optional<ValidationErrorCode> typedReferenceCheck(FuncType const& type,
                                                        std::vector<uint8_t> body,
                                                        std::vector<isoline::binary::ValueType> locals = {})
 {
     auto builder = ModuleBuilder {};
     builder.type(FuncType { .params = {}, .results = { I32 } })
         .type(FuncType { .params = { I32 }, .results = {} })
-        .type(std::move(type))
+        .type(type)
         .function(2, std::move(locals), std::move(body));
     return errorOf(builder, FeatureSet::wasm3());
 }
@@ -2442,6 +2452,1049 @@ TEST_CASE("Validator.branchCostIsLinear")
     CHECK(tables <= (Tables * PerTable) + (Blocks * 2 * Arity));
 }
 
+namespace
+{
+
+/// @p builder's module decoded, with a struct type appended to its type section in a group of its own:
+/// what GC's decoding will produce, which no module decodes to yet.
+isoline::binary::Module withStructType(ModuleBuilder const& builder, FeatureSet const& features)
+{
+    auto const bytes = builder.build();
+    auto decoded = decodeModule(bytes, features);
+    REQUIRE(decoded.has_value());
+    auto const index = static_cast<uint32_t>(decoded->types.size());
+    decoded->types.push_back(isoline::binary::SubType { .composite = isoline::binary::StructType {} });
+    decoded->recursionGroups.push_back(isoline::binary::RecursionGroup { .first = index, .count = 1 });
+    return std::move(*decoded);
+}
+
+} // namespace
+
+TEST_CASE("Validator.structTypesAreSkippedWhereAnyTypeMay")
+{
+    // A struct type where no function type is required: the type section, multi-value's result scan
+    // and canonicalization visit it, and the module is valid.
+    for (auto const& features: { FeatureSet::wasm3(), FeatureSet::wasm2().without(Feature::MultiValue) })
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).function(0, {}, {});
+        auto const module = withStructType(builder, features);
+        CHECK(validateModule(module, features).has_value());
+    }
+    // Its fields may name the types of its own group and those before it, no type past its group.
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType {});
+    auto module = withStructType(builder, FeatureSet::wasm3());
+    auto& structure = std::get<isoline::binary::StructType>(module.types[1].composite);
+    structure.fields.push_back(isoline::binary::FieldType {
+        .storage = { .packed = isoline::binary::PackedType::None,
+                     .value = isoline::binary::concreteRef(2, isoline::binary::Nullable::Yes) },
+        .mutability = Mutability::Var });
+    auto const forward = validateModule(module, FeatureSet::wasm3());
+    REQUIRE_FALSE(forward.has_value());
+    CHECK(forward.error()
+          == ValidationError { ValidationErrorCode::UnknownType, NoFunction, NoInstruction, 2 });
+    // The first index it may not see is the one named, though a field it may see follows it.
+    structure.fields.push_back(isoline::binary::FieldType {
+        .storage = { .packed = isoline::binary::PackedType::None,
+                     .value = isoline::binary::concreteRef(0, isoline::binary::Nullable::Yes) },
+        .mutability = Mutability::Var });
+    auto const followed = validateModule(module, FeatureSet::wasm3());
+    REQUIRE_FALSE(followed.has_value());
+    CHECK(followed.error()
+          == ValidationError { ValidationErrorCode::UnknownType, NoFunction, NoInstruction, 2 });
+}
+
+TEST_CASE("Validator.nonFunctionTypeIsRefused")
+{
+    // Every place that takes a type index requires a function type: given the struct type at index 1, each
+    // is refused with valid.ml's non-function type, never a failed check.
+    auto const features = FeatureSet::wasm3();
+    auto const refusal = [&](isoline::binary::Module const& module) {
+        auto const result = validateModule(module, features);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code == ValidationErrorCode::NonFunctionType);
+        CHECK(result.error().subject == 1);
+        return result.error();
+    };
+
+    SECTION("function")
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).function(0, {}, {});
+        auto module = withStructType(builder, features);
+        module.functions[0] = 1;
+        CHECK(specMessage(refusal(module)) == "non-function type 1");
+    }
+    SECTION("imported function")
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).importFunction("m", "f", 0);
+        auto module = withStructType(builder, features);
+        module.imports[0].typeIndex = 1;
+        std::ignore = refusal(module);
+    }
+    SECTION("tag")
+    {
+        auto builder = ModuleBuilder {};
+        builder.type(FuncType {}).tag(0);
+        auto module = withStructType(builder, features);
+        module.tags[0].typeIndex = 1;
+        std::ignore = refusal(module);
+    }
+    SECTION("instructions")
+    {
+        // block (type 1), call_indirect 1 0, return_call_indirect 1 0, call_ref 1, return_call_ref 1.
+        for (auto const& body: std::to_array<std::vector<uint8_t>>({
+                 { 0x02, 0x01, 0x0B },
+                 { 0x41, 0x00, 0x11, 0x01, 0x00 },
+                 { 0x41, 0x00, 0x13, 0x01, 0x00 },
+                 { 0x14, 0x01 },
+                 { 0x15, 0x01 },
+             }))
+        {
+            CAPTURE(body);
+            auto builder = ModuleBuilder {};
+            builder.type(FuncType {})
+                .table(TableType { .element = FuncRef, .limits = atLeast(1) })
+                .function(0, {}, body);
+            auto const error = refusal(withStructType(builder, features));
+            CHECK(error.function == 0);
+        }
+    }
+}
+
+TEST_CASE("Validator.recursionGroupReferencesValidate")
+{
+    auto const features = FeatureSet::wasm3();
+    // (type $l (struct (field (ref null $l)))): a type naming itself, in its group of one.
+    auto selfNamed = ModuleBuilder {};
+    selfNamed.typeEntry({ 0x5F, 0x01, 0x63, 0x00, 0x00 });
+    CHECK(validated(selfNamed, features).has_value());
+    // (rec (type $a (struct (field (ref $b)))) (type $b (array (ref null $a)))): forward and back.
+    auto group = ModuleBuilder {};
+    group.typeEntry({ 0x4E, 0x02, 0x5F, 0x01, 0x64, 0x01, 0x00, 0x5E, 0x63, 0x00, 0x00 });
+    CHECK(validated(group, features).has_value());
+
+    auto const refusal = [&](ModuleBuilder const& builder) {
+        auto const result = validated(builder, features);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code == ValidationErrorCode::UnknownType);
+        CHECK(result.error().function == NoFunction);
+        return result.error().subject;
+    };
+    // (type (struct (field (ref 1)))) (type (struct)): type 1 lies past the first's group.
+    auto pastGroup = ModuleBuilder {};
+    pastGroup.typeEntry({ 0x5F, 0x01, 0x64, 0x01, 0x00 }).typeEntry({ 0x5F, 0x00 });
+    CHECK(refusal(pastGroup) == 1);
+    // A supertype past its group is unknown: (type (sub 1 (struct))) (type (struct)).
+    auto pastGroupSupertype = ModuleBuilder {};
+    pastGroupSupertype.typeEntry({ 0x50, 0x01, 0x01, 0x5F, 0x00 }).typeEntry({ 0x5F, 0x00 });
+    CHECK(refusal(pastGroupSupertype) == 1);
+}
+
+TEST_CASE("Validator.subtypeDeclarationsAreChecked")
+{
+    auto const features = FeatureSet::wasm3();
+    auto const refusal = [&](ModuleBuilder const& builder, DecodeLimits const& limits = {}) {
+        auto const result = validated(builder, features, limits);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().function == NoFunction);
+        return result.error();
+    };
+    // A supertype names only the types before its own, within its group too: (rec (type (sub 1
+    // (struct))) (type (sub (struct)))), and (type (sub 0 (struct))). valid.ml: "forward use of type".
+    auto forwardSupertype = ModuleBuilder {};
+    forwardSupertype.typeEntry({ 0x4E, 0x02, 0x50, 0x01, 0x01, 0x5F, 0x00, 0x50, 0x00, 0x5F, 0x00 });
+    auto const forward = refusal(forwardSupertype);
+    CHECK(forward.code == ValidationErrorCode::ForwardSupertype);
+    CHECK(forward.subject == 1U);
+    CHECK(specMessage(forward) == "forward use of type 1");
+    auto ownSupertype = ModuleBuilder {};
+    ownSupertype.typeEntry({ 0x50, 0x01, 0x00, 0x5F, 0x00 });
+    CHECK(refusal(ownSupertype).code == ValidationErrorCode::ForwardSupertype);
+    // A second supertype is refused, whatever it names: (type (sub (struct))) (type (sub 0 0 (struct))),
+    // and one naming no type at all.
+    for (auto const second: { uint8_t { 0x00 }, uint8_t { 0x05 } })
+    {
+        CAPTURE(second);
+        auto furtherSupertype = ModuleBuilder {};
+        furtherSupertype.typeEntry({ 0x50, 0x00, 0x5F, 0x00 })
+            .typeEntry({ 0x50, 0x02, 0x00, second, 0x5F, 0x00 });
+        auto const multiple = refusal(furtherSupertype);
+        CHECK(multiple.code == ValidationErrorCode::MultipleSupertypes);
+        CHECK(specMessage(multiple) == "multiple supertypes");
+    }
+    // A final supertype: (type (struct)) (type (sub 0 (struct))), worded as valid.ml's check_subtype_sub.
+    auto finalSupertype = ModuleBuilder {};
+    finalSupertype.typeEntry({ 0x5F, 0x00 }).typeEntry({ 0x50, 0x01, 0x00, 0x5F, 0x00 });
+    auto const sealed = refusal(finalSupertype);
+    CHECK(sealed.code == ValidationErrorCode::FinalSupertype);
+    CHECK(specMessage(sealed) == "sub type 1 has final super type 0");
+    // Another composite kind: (type (sub (struct))) (type (sub 0 (array i32))).
+    auto otherKind = ModuleBuilder {};
+    otherKind.typeEntry({ 0x50, 0x00, 0x5F, 0x00 }).typeEntry({ 0x50, 0x01, 0x00, 0x5E, 0x7F, 0x00 });
+    auto const mismatch = refusal(otherKind);
+    CHECK(mismatch.code == ValidationErrorCode::SubtypeMismatch);
+    CHECK(mismatch.subject == 1U);
+    CHECK(mismatch.supertype == 0U);
+    // The suite asserts "sub type 1 does not match super type" (gc/type-subtyping.wast).
+    CHECK(specMessage(mismatch) == "sub type 1 does not match super type 0");
+    // A field naming a later type of its group, compared by declared subtyping: (rec (type $a (sub
+    // (struct (field (ref null $c))))) (type $b (sub $a (struct (field (ref null $d))))) (type $c (sub
+    // (struct))) (type $d (sub $c (struct)))): $b's field narrows $a's, as $d lies below $c.
+    auto laterField = ModuleBuilder {};
+    laterField.typeEntry({ 0x4E, 0x04, 0x50, 0x00, 0x5F, 0x01, 0x63, 0x02, 0x00, 0x50, 0x01, 0x00, 0x5F,
+                           0x01, 0x63, 0x03, 0x00, 0x50, 0x00, 0x5F, 0x00, 0x50, 0x01, 0x02, 0x5F, 0x00 });
+    CHECK(validated(laterField, features).has_value());
+
+    // A chain of types, each (sub <previous> (struct)): 64 types reach depth 63, accepted; 65 are refused.
+    auto const chainOf = [](uint32_t count) {
+        auto builder = ModuleBuilder {};
+        builder.typeEntry({ 0x50, 0x00, 0x5F, 0x00 });
+        for (auto const index: std::views::iota(uint32_t { 1 }, count))
+            builder.typeEntry({ 0x50, 0x01, static_cast<uint8_t>(index - 1), 0x5F, 0x00 });
+        return builder;
+    };
+    CHECK(validated(chainOf(64), features).has_value());
+    auto const tooDeep = refusal(chainOf(65));
+    CHECK(tooDeep.code == ValidationErrorCode::SubtypeHierarchyTooDeep);
+    CHECK(specMessage(tooDeep) == "sub type hierarchy too deep");
+    CHECK(isImplementationLimit(tooDeep.code));
+    // The limit is DecodeLimits::maxSubtypeDepth's, which an embedder may lower, never raise: past the
+    // ceiling it counts as 63 (D10).
+    auto lowered = DecodeLimits {};
+    lowered.maxSubtypeDepth = 10;
+    CHECK(validated(chainOf(11), features, lowered).has_value());
+    CHECK(refusal(chainOf(12), lowered).code == ValidationErrorCode::SubtypeHierarchyTooDeep);
+    auto raised = DecodeLimits {};
+    raised.maxSubtypeDepth = 64;
+    CHECK(refusal(chainOf(65), raised).code == ValidationErrorCode::SubtypeHierarchyTooDeep);
+    raised.maxSubtypeDepth = std::numeric_limits<uint32_t>::max();
+    CHECK(refusal(chainOf(65), raised).code == ValidationErrorCode::SubtypeHierarchyTooDeep);
+    CHECK(validated(chainOf(64), features, raised).has_value());
+
+    // Every depth is checked before any declaration: in (rec A B t0 … t64), with A (sub (struct (field (ref
+    // t0)))) and B (sub A (struct (field (ref t64)))), B's field compares t64 with t0 by a walk that stops at
+    // the limit, so it would read as a mismatch; t64's depth is the fault.
+    auto entry = std::vector<uint8_t> { 0x4E, 67, 0x50, 0x00, 0x5F, 0x01, 0x64, 0x02, 0x00 };
+    entry.insert(entry.end(), { 0x50, 0x01, 0x00, 0x5F, 0x01, 0x64, 0xC2, 0x00, 0x00 });
+    entry.insert(entry.end(), { 0x50, 0x00, 0x5F, 0x00 });
+    for (auto const index: std::views::iota(uint8_t { 3 }, uint8_t { 67 }))
+        entry.insert(entry.end(), { 0x50, 0x01, static_cast<uint8_t>(index - 1), 0x5F, 0x00 });
+    auto deepField = ModuleBuilder {};
+    deepField.typeEntry(entry);
+    CHECK(refusal(deepField).code == ValidationErrorCode::SubtypeHierarchyTooDeep);
+}
+
+TEST_CASE("Contract.ValidationError.subtypeDeclarationNamesItsSupertype", "[.contract]")
+{
+    // A sub type declaration error names both of its types (Subtyping.cpp's declarationError()); one naming
+    // only the sub type is refused rather than worded short of its supertype.
+    isoline::runtime::testing::endAtContractViolation();
+    std::ignore =
+        specMessage(ValidationError { ValidationErrorCode::SubtypeMismatch, NoFunction, NoInstruction, 3 });
+    FAIL("SURVIVED: a sub type declaration error without its supertype was worded");
+}
+
+TEST_CASE("Validator.functionTypesNameEveryCompositeKind")
+{
+    // A function type may name a struct or array type, of its own recursion group or of those before it,
+    // as concrete types have their hierarchy by composite kind.
+    auto const features = FeatureSet::wasm3();
+    auto const outcome = [&](ModuleBuilder const& builder) -> std::optional<ValidationErrorCode> {
+        auto const result = validated(builder, features);
+        if (result)
+            return std::nullopt;
+        CHECK(result.error().function == NoFunction);
+        return result.error().code;
+    };
+    // (type $s (struct)) (type (func (param (ref null $s)))): a struct type.
+    auto namesStruct = ModuleBuilder {};
+    namesStruct.typeEntry({ 0x5F, 0x00 }).typeEntry({ 0x60, 0x01, 0x63, 0x00, 0x00 });
+    CHECK_FALSE(outcome(namesStruct).has_value());
+    // (rec (type (func (result (ref 1)))) (type (array i32))): an array type of its own group.
+    auto namesArraySibling = ModuleBuilder {};
+    namesArraySibling.typeEntry({ 0x4E, 0x02, 0x60, 0x00, 0x01, 0x64, 0x01, 0x5E, 0x7F, 0x00 });
+    CHECK_FALSE(outcome(namesArraySibling).has_value());
+    // (type $f (func (param (ref null $f)))): itself, which the store interns with its group.
+    auto namesItself = ModuleBuilder {};
+    namesItself.typeEntry({ 0x60, 0x01, 0x63, 0x00, 0x00 });
+    CHECK_FALSE(outcome(namesItself).has_value());
+    // (rec (type (func (result (ref 1)))) (type (func))): a later type of its group.
+    auto namesSibling = ModuleBuilder {};
+    namesSibling.typeEntry({ 0x4E, 0x02, 0x60, 0x00, 0x01, 0x64, 0x01, 0x60, 0x00, 0x00 });
+    CHECK_FALSE(outcome(namesSibling).has_value());
+    // (type $g (func)) (type (func (param (ref $g)))) (type (struct (field (ref null $g)))): valid.
+    auto namesEarlierFunction = ModuleBuilder {};
+    namesEarlierFunction.type(FuncType {})
+        .typeEntry({ 0x60, 0x01, 0x64, 0x00, 0x00 })
+        .typeEntry({ 0x5F, 0x01, 0x63, 0x00, 0x00 });
+    CHECK_FALSE(outcome(namesEarlierFunction).has_value());
+}
+
+namespace
+{
+
+/// GC's tests' types, by index: 0 (struct (field (mut i8)) (field i32) (field (mut i64))); 1 (array (mut
+/// i8)); 2 (array (mut i32)); 3 (array i32); 4 (array (mut funcref)); 5 (struct (field (ref 0))); 6 (array
+/// (mut (ref 0))); 7 (func); 8 (sub (struct)); 9 (sub 8 (struct)); 10 (array (mut (ref null 8))); 11 (array
+/// (mut (ref null 9))).
+constexpr auto GarbageCollectionTypeCount = uint32_t { 12 };
+
+/// A module of GC's tests' types, one function of @p type with @p locals whose body is @p body, one passive
+/// data segment of 4 bytes, and two passive element segments: 0 of funcref, 1 of (ref null 0).
+ModuleBuilder garbageCollectionModule(FuncType const& type,
+                                      std::vector<uint8_t> body,
+                                      std::vector<isoline::binary::ValueType> locals = {})
+{
+    auto builder = ModuleBuilder {};
+    builder.typeEntry({ 0x5F, 0x03, 0x78, 0x01, 0x7F, 0x00, 0x7E, 0x01 })
+        .typeEntry({ 0x5E, 0x78, 0x01 })
+        .typeEntry({ 0x5E, 0x7F, 0x01 })
+        .typeEntry({ 0x5E, 0x7F, 0x00 })
+        .typeEntry({ 0x5E, 0x70, 0x01 })
+        .typeEntry({ 0x5F, 0x01, 0x64, 0x00, 0x00 })
+        .typeEntry({ 0x5E, 0x64, 0x00, 0x01 })
+        .typeEntry({ 0x60, 0x00, 0x00 })
+        .typeEntry({ 0x50, 0x00, 0x5F, 0x00 })
+        .typeEntry({ 0x50, 0x01, 0x08, 0x5F, 0x00 })
+        .typeEntry({ 0x5E, 0x63, 0x08, 0x01 })
+        .typeEntry({ 0x5E, 0x63, 0x09, 0x01 })
+        .type(type)
+        .function(GarbageCollectionTypeCount, std::move(locals), std::move(body))
+        .element({ 0x05, 0x70, 0x01, 0xD0, 0x70, 0x0B })
+        .element({ 0x05, 0x63, 0x00, 0x01, 0xD0, 0x00, 0x0B })
+        .dataCount(1)
+        .data({ 0x01, 0x04, 0x01, 0x02, 0x03, 0x04 });
+    return builder;
+}
+
+/// The error validating garbageCollectionModule() under WebAssembly 3.0 reports, or nullopt when it is valid:
+/// validated for an engine that runs garbage collection (the reference interpreter's row), as the default,
+/// UnrunnableProposals, refuses a valid body's GC instruction as unsupported.
+std::optional<ValidationErrorCode> garbageCollectionErrorOf(
+    FuncType const& type, std::vector<uint8_t> body, std::vector<isoline::binary::ValueType> locals = {})
+{
+    auto const bytes = garbageCollectionModule(type, std::move(body), std::move(locals)).build();
+    auto const module = decodeModule(bytes, FeatureSet::wasm3());
+    REQUIRE(module.has_value());
+    auto const result = validateModule(*module,
+                                       FeatureSet::wasm3(),
+                                       DecodeLimits {},
+                                       isoline::validate::BodyOrder::InSectionOrder,
+                                       FeatureSet::none());
+    if (result)
+        return std::nullopt;
+    return result.error().code;
+}
+
+/// The bytes of GC instruction @p code (0xFB @p code) and its @p immediates, each below 128.
+std::vector<uint8_t> gcInstruction(uint8_t code, std::initializer_list<uint8_t> immediates = {})
+{
+    auto bytes = std::vector<uint8_t> { 0xFB, code };
+    bytes.insert(bytes.end(), immediates);
+    return bytes;
+}
+
+/// @p parts, one after the other.
+std::vector<uint8_t> joined(std::initializer_list<std::vector<uint8_t>> parts)
+{
+    auto bytes = std::vector<uint8_t> {};
+    for (auto const& part: parts)
+        bytes.insert(bytes.end(), part.begin(), part.end());
+    return bytes;
+}
+
+/// A reference to the type @p index names.
+isoline::binary::ValueType concrete(uint32_t index, isoline::binary::Nullable nullable)
+{
+    return isoline::binary::concreteRef(index, nullable);
+}
+
+/// A reference to the abstract heap @p kind.
+isoline::binary::ValueType abstract(isoline::binary::AbstractHeapType kind,
+                                    isoline::binary::Nullable nullable)
+{
+    return isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                        .nullable = nullable,
+                                        .heap = { .kind = kind } };
+}
+
+using isoline::binary::AbstractHeapType;
+using isoline::binary::Nullable;
+
+} // namespace
+
+TEST_CASE("Validator.structGetOnPackedRefused")
+{
+    // Field 0 of type 0 is an i8, field 1 an i32: struct.get reads only the unpacked one, the extending
+    // forms only the packed one. The same for arrays: type 1 is of i8, type 2 of i32.
+    auto const readStruct = [](std::vector<uint8_t> const& read) {
+        return garbageCollectionErrorOf(
+            FuncType { .params = { concrete(0, Nullable::Yes) }, .results = { I32 } },
+            joined({ { 0x20, 0x00 }, read }));
+    };
+    CHECK(readStruct(gcInstruction(0x02, { 0x00, 0x00 })) == ValidationErrorCode::PackedField);
+    CHECK(readStruct(gcInstruction(0x03, { 0x00, 0x00 })) == std::nullopt);
+    CHECK(readStruct(gcInstruction(0x04, { 0x00, 0x00 })) == std::nullopt);
+    CHECK(readStruct(gcInstruction(0x02, { 0x00, 0x01 })) == std::nullopt);
+    CHECK(readStruct(gcInstruction(0x03, { 0x00, 0x01 })) == ValidationErrorCode::UnpackedField);
+    CHECK(readStruct(gcInstruction(0x04, { 0x00, 0x01 })) == ValidationErrorCode::UnpackedField);
+    CHECK(readStruct(gcInstruction(0x02, { 0x00, 0x03 })) == ValidationErrorCode::UnknownField);
+    // An array type where a struct type is required, and an operand of the wrong type.
+    CHECK(readStruct(gcInstruction(0x02, { 0x02, 0x00 })) == ValidationErrorCode::NonStructType);
+    CHECK(readStruct(gcInstruction(0x02, { 0x05, 0x00 })) == ValidationErrorCode::TypeMismatch);
+
+    auto const readArray = [](uint8_t type, uint8_t code) {
+        return garbageCollectionErrorOf(
+            FuncType { .params = { concrete(type, Nullable::Yes) }, .results = { I32 } },
+            joined({ { 0x20, 0x00, 0x41, 0x00 }, gcInstruction(code, { type }) }));
+    };
+    CHECK(readArray(1, 0x0B) == ValidationErrorCode::PackedArray);
+    CHECK(readArray(1, 0x0C) == std::nullopt);
+    CHECK(readArray(1, 0x0D) == std::nullopt);
+    CHECK(readArray(2, 0x0B) == std::nullopt);
+    CHECK(readArray(2, 0x0C) == ValidationErrorCode::UnpackedArray);
+    CHECK(readArray(0, 0x0B) == ValidationErrorCode::NonArrayType);
+
+    // The subject of an unknown field is its index.
+    auto const unknown = validated(
+        garbageCollectionModule(FuncType { .params = { concrete(0, Nullable::Yes) }, .results = { I32 } },
+                                joined({ { 0x20, 0x00 }, gcInstruction(0x02, { 0x00, 0x07 }) })),
+        FeatureSet::wasm3());
+    REQUIRE_FALSE(unknown.has_value());
+    CHECK(specMessage(unknown.error()) == "unknown field 7");
+}
+
+TEST_CASE("Validator.structSetImmutableRefused")
+{
+    // struct.set writes a mutable field only: field 0 (mut i8) takes an i32, field 2 (mut i64) an i64,
+    // field 1 is immutable.
+    auto const write = [](std::vector<uint8_t> const& value, uint8_t field) {
+        return garbageCollectionErrorOf(
+            FuncType { .params = { concrete(0, Nullable::Yes) }, .results = {} },
+            joined({ { 0x20, 0x00 }, value, gcInstruction(0x05, { 0x00, field }) }));
+    };
+    CHECK(write({ 0x41, 0x07 }, 0) == std::nullopt);
+    CHECK(write({ 0x42, 0x07 }, 2) == std::nullopt);
+    CHECK(write({ 0x41, 0x07 }, 1) == ValidationErrorCode::ImmutableField);
+    CHECK(write({ 0x42, 0x07 }, 0) == ValidationErrorCode::TypeMismatch);
+    CHECK(write({ 0x41, 0x07 }, 3) == ValidationErrorCode::UnknownField);
+    // array.set, array.fill and array.init_* write a mutable array only: type 3 is (array i32).
+    auto const writeArray = [](uint8_t type, std::vector<uint8_t> const& instruction) {
+        return garbageCollectionErrorOf(
+            FuncType { .params = { concrete(type, Nullable::Yes) }, .results = {} },
+            joined({ { 0x20, 0x00, 0x41, 0x00, 0x41, 0x00, 0x41, 0x00 }, instruction }));
+    };
+    CHECK(writeArray(2, gcInstruction(0x0E, { 0x02 }))
+          == ValidationErrorCode::TypeMismatch); // one i32 too many
+    CHECK(writeArray(2, gcInstruction(0x10, { 0x02 })) == std::nullopt);
+    CHECK(writeArray(3, gcInstruction(0x10, { 0x03 })) == ValidationErrorCode::ImmutableArray);
+    CHECK(writeArray(2, gcInstruction(0x12, { 0x02, 0x00 })) == std::nullopt);
+    CHECK(writeArray(3, gcInstruction(0x12, { 0x03, 0x00 })) == ValidationErrorCode::ImmutableArray);
+    CHECK(writeArray(4, gcInstruction(0x13, { 0x04, 0x00 })) == std::nullopt);
+    auto const set = [](uint8_t type) {
+        return garbageCollectionErrorOf(
+            FuncType { .params = { concrete(type, Nullable::Yes) }, .results = {} },
+            joined({ { 0x20, 0x00, 0x41, 0x00, 0x41, 0x00 }, gcInstruction(0x0E, { type }) }));
+    };
+    CHECK(set(2) == std::nullopt);
+    CHECK(set(3) == ValidationErrorCode::ImmutableArray);
+}
+
+TEST_CASE("Validator.structNewDefaultNeedsDefaultableFields")
+{
+    auto const make = [](std::vector<uint8_t> const& body) {
+        return garbageCollectionErrorOf(FuncType {}, joined({ body, { 0x1A } }));
+    };
+    // Type 0's fields all have defaults; type 5's one field is a (ref 0), which has none.
+    CHECK(make(gcInstruction(0x01, { 0x00 })) == std::nullopt);
+    CHECK(make(gcInstruction(0x01, { 0x05 })) == ValidationErrorCode::NonDefaultableField);
+    // struct.new takes every field's value, the last on top, an i8 as an i32.
+    CHECK(make(joined({ { 0x41, 0x01, 0x41, 0x02, 0x42, 0x03 }, gcInstruction(0x00, { 0x00 }) }))
+          == std::nullopt);
+    CHECK(make(joined({ { 0x41, 0x01, 0x42, 0x03, 0x41, 0x02 }, gcInstruction(0x00, { 0x00 }) }))
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(make(joined({ gcInstruction(0x01, { 0x00 }), gcInstruction(0x00, { 0x05 }) })) == std::nullopt);
+    // The same for arrays: type 2's i32 has a default, type 6's (ref 0) none.
+    CHECK(make(joined({ { 0x41, 0x04 }, gcInstruction(0x07, { 0x02 }) })) == std::nullopt);
+    CHECK(make(joined({ { 0x41, 0x04 }, gcInstruction(0x07, { 0x06 }) }))
+          == ValidationErrorCode::NonDefaultableArray);
+    CHECK(make(joined({ gcInstruction(0x01, { 0x00 }), { 0x41, 0x04 }, gcInstruction(0x06, { 0x06 }) }))
+          == std::nullopt);
+    // struct.new_default of an array type, array.new_default of a struct type.
+    CHECK(make(gcInstruction(0x01, { 0x02 })) == ValidationErrorCode::NonStructType);
+    CHECK(make(joined({ { 0x41, 0x04 }, gcInstruction(0x07, { 0x00 }) }))
+          == ValidationErrorCode::NonArrayType);
+}
+
+TEST_CASE("Validator.arrayNewDataRefusesReferenceElements")
+{
+    auto const make = [](std::vector<uint8_t> const& instruction) {
+        return garbageCollectionErrorOf(FuncType {},
+                                        joined({ { 0x41, 0x00, 0x41, 0x04 }, instruction, { 0x1A } }));
+    };
+    // Bytes make numbers, packed ones included, never references: type 4 is of funcref.
+    CHECK(make(gcInstruction(0x09, { 0x01, 0x00 })) == std::nullopt);
+    CHECK(make(gcInstruction(0x09, { 0x02, 0x00 })) == std::nullopt);
+    CHECK(make(gcInstruction(0x09, { 0x04, 0x00 })) == ValidationErrorCode::NonNumericArray);
+    CHECK(make(gcInstruction(0x09, { 0x02, 0x01 })) == ValidationErrorCode::UnknownDataSegment);
+    // An element segment fills an array whose elements its type matches: segment 0 is of funcref, 1 of
+    // (ref null 0).
+    CHECK(make(gcInstruction(0x0A, { 0x04, 0x00 })) == std::nullopt);
+    CHECK(make(gcInstruction(0x0A, { 0x04, 0x01 })) == ValidationErrorCode::TypeMismatch);
+    CHECK(make(gcInstruction(0x0A, { 0x02, 0x00 })) == ValidationErrorCode::TypeMismatch);
+    CHECK(make(gcInstruction(0x0A, { 0x04, 0x02 })) == ValidationErrorCode::UnknownElemSegment);
+    // array.init_data the same, into a mutable array.
+    auto const initialize = [](uint8_t type) {
+        return garbageCollectionErrorOf(
+            FuncType { .params = { concrete(type, Nullable::Yes) }, .results = {} },
+            joined(
+                { { 0x20, 0x00, 0x41, 0x00, 0x41, 0x00, 0x41, 0x00 }, gcInstruction(0x12, { type, 0x00 }) }));
+    };
+    CHECK(initialize(1) == std::nullopt);
+    CHECK(initialize(4) == ValidationErrorCode::NonNumericArray);
+}
+
+TEST_CASE("Validator.arrayCopyNeedsSubtypeElements")
+{
+    auto const copy = [](uint8_t destination, uint8_t source) {
+        return garbageCollectionErrorOf(
+            FuncType {},
+            joined({ { 0xD0, destination, 0x41, 0x00, 0xD0, source, 0x41, 0x00, 0x41, 0x00 },
+                     gcInstruction(0x11, { destination, source }) }));
+    };
+    // An immutable array may be the source, never the destination.
+    CHECK(copy(2, 3) == std::nullopt);
+    CHECK(copy(3, 2) == ValidationErrorCode::ImmutableArray);
+    // A packed type matches only itself.
+    CHECK(copy(1, 1) == std::nullopt);
+    CHECK(copy(2, 1) == ValidationErrorCode::ArrayTypesDoNotMatch);
+    CHECK(copy(1, 2) == ValidationErrorCode::ArrayTypesDoNotMatch);
+    // Type 11's elements are (ref null 9), a subtype of type 10's (ref null 8): copied from 11 into 10 only.
+    CHECK(copy(10, 11) == std::nullopt);
+    CHECK(copy(11, 10) == ValidationErrorCode::ArrayTypesDoNotMatch);
+    CHECK(copy(10, 0) == ValidationErrorCode::NonArrayType);
+}
+
+TEST_CASE("Validator.brOnCastTargetMustBeSubtypeOfSource")
+{
+    // block (result (ref null struct)) (ref.null any) br_on_cast 0 <source> <target> drop (ref.null struct)
+    // end drop. Flags 3: both nullable.
+    auto const branch = [](uint8_t source, uint8_t target, uint8_t sourceOnStack) {
+        return garbageCollectionErrorOf(FuncType {},
+                                        joined({ { 0x02, 0x63, 0x6B, 0xD0, sourceOnStack },
+                                                 gcInstruction(0x18, { 0x03, 0x00, source, target }),
+                                                 { 0x1A, 0xD0, 0x6B, 0x0B, 0x1A } }));
+    };
+    CHECK(branch(0x6E, 0x6B, 0x6E) == std::nullopt);
+    CHECK(branch(0x6E, 0x08, 0x6E) == std::nullopt);                      // (ref null 8) lies below struct
+    CHECK(branch(0x6B, 0x6E, 0x6B) == ValidationErrorCode::TypeMismatch); // any is no subtype of struct
+    CHECK(branch(0x6E, 0x70, 0x6E) == ValidationErrorCode::TypeMismatch); // nor func of any
+    CHECK(branch(0x08, 0x09, 0x08) == std::nullopt);
+    CHECK(branch(0x09, 0x08, 0x09) == ValidationErrorCode::TypeMismatch);
+    // The operand must match the source; the label must take the target.
+    CHECK(branch(0x6B, 0x6B, 0x6E) == ValidationErrorCode::TypeMismatch);
+    CHECK(branch(0x6E, 0x6C, 0x6E) == ValidationErrorCode::TypeMismatch); // (ref null i31) is no struct
+    // An unknown label.
+    CHECK(garbageCollectionErrorOf(
+              FuncType {},
+              joined({ { 0xD0, 0x6E }, gcInstruction(0x18, { 0x03, 0x01, 0x6E, 0x6B }), { 0x1A } }))
+          == ValidationErrorCode::UnknownLabel);
+    // Flags 2, a non-null source and a nullable target: the target must be a subtype of the source, and
+    // (ref null struct) is none of (ref any).
+    auto const flagged = [](uint8_t flags) {
+        return garbageCollectionErrorOf(FuncType {},
+                                        joined({ { 0x02, 0x63, 0x6B, 0xD0, 0x6E, 0xD4 },
+                                                 gcInstruction(0x18, { flags, 0x00, 0x6E, 0x6B }),
+                                                 { 0x1A, 0xD0, 0x6B, 0x0B, 0x1A } }));
+    };
+    CHECK(flagged(0x02) == ValidationErrorCode::TypeMismatch);
+    CHECK(flagged(0x03) == std::nullopt);
+    // A label of no types has none for the target to take.
+    CHECK(garbageCollectionErrorOf(FuncType {},
+                                   joined({ { 0x02, 0x40, 0xD0, 0x6E },
+                                            gcInstruction(0x18, { 0x03, 0x00, 0x6E, 0x6B }),
+                                            { 0x1A, 0x0B } }))
+          == ValidationErrorCode::TypeMismatch);
+}
+
+TEST_CASE("Validator.brOnCastFailLabelGetsDifferenceType")
+{
+    // block (result <label>) (ref.null any) br_on_cast_fail 0 <flags> any struct, its fallthrough stored
+    // in a local of (ref null struct), then (ref.i31 (i32.const 0)) end drop. A null passes a cast to a
+    // nullable target, so the failing branch never carries one: flags 3 (both nullable) give the label
+    // (ref any), flags 1 (the target non-null) (ref null any).
+    auto const branch = [](uint8_t flags, std::vector<uint8_t> const& label) {
+        return garbageCollectionErrorOf(FuncType {},
+                                        joined({ { 0x02 },
+                                                 label,
+                                                 { 0xD0, 0x6E },
+                                                 gcInstruction(0x19, { flags, 0x00, 0x6E, 0x6B }),
+                                                 { 0x21, 0x00, 0x41, 0x00 },
+                                                 gcInstruction(0x1C),
+                                                 { 0x0B, 0x1A } }),
+                                        { abstract(AbstractHeapType::Struct, Nullable::Yes) });
+    };
+    CHECK(branch(0x03, { 0x64, 0x6E }) == std::nullopt);
+    CHECK(branch(0x01, { 0x64, 0x6E }) == ValidationErrorCode::TypeMismatch);
+    CHECK(branch(0x01, { 0x63, 0x6E }) == std::nullopt);
+    // br_on_cast is the other way about: its label gets the target, its fallthrough the difference.
+    auto const success = [](uint8_t flags,
+                            std::vector<uint8_t> const& label,
+                            std::vector<uint8_t> const& fallthrough) {
+        return garbageCollectionErrorOf(
+            FuncType {},
+            joined({ { 0x02 },
+                     label,
+                     { 0xD0, 0x6E },
+                     gcInstruction(0x18, { flags, 0x00, 0x6E, 0x6B }),
+                     { 0x21, 0x00, 0xD0, 0x6B, 0x0B, 0x1A } }),
+            { isoline::binary::ValueType { .kind = isoline::binary::ValueKind::Ref,
+                                           .nullable = fallthrough[0] == 0x63 ? Nullable::Yes : Nullable::No,
+                                           .heap = { .kind = AbstractHeapType::Any } } });
+    };
+    CHECK(success(0x03, { 0x63, 0x6B }, { 0x64 }) == std::nullopt);
+    CHECK(success(0x01, { 0x63, 0x6B }, { 0x63 }) == std::nullopt);
+    CHECK(success(0x01, { 0x63, 0x6B }, { 0x64 }) == ValidationErrorCode::TypeMismatch);
+}
+
+TEST_CASE("Validator.refEqNeedsEq")
+{
+    auto const compare = [](isoline::binary::ValueType const& type) {
+        return garbageCollectionErrorOf(FuncType { .params = { type, type }, .results = { I32 } },
+                                        { 0x20, 0x00, 0x20, 0x01, 0xD3 });
+    };
+    CHECK(compare(abstract(AbstractHeapType::Eq, Nullable::Yes)) == std::nullopt);
+    CHECK(compare(abstract(AbstractHeapType::I31, Nullable::No)) == std::nullopt);
+    CHECK(compare(abstract(AbstractHeapType::None, Nullable::Yes)) == std::nullopt);
+    CHECK(compare(concrete(0, Nullable::Yes)) == std::nullopt);
+    CHECK(compare(abstract(AbstractHeapType::Any, Nullable::Yes)) == ValidationErrorCode::TypeMismatch);
+    CHECK(compare(FuncRef) == ValidationErrorCode::TypeMismatch);
+    CHECK(compare(concrete(7, Nullable::Yes)) == ValidationErrorCode::TypeMismatch);
+    // Both operands are eqrefs, the lower one as much as the top one.
+    auto const anyRef = abstract(AbstractHeapType::Any, Nullable::Yes);
+    auto const eqRef = abstract(AbstractHeapType::Eq, Nullable::Yes);
+    CHECK(garbageCollectionErrorOf(FuncType { .params = { anyRef, eqRef }, .results = { I32 } },
+                                   { 0x20, 0x00, 0x20, 0x01, 0xD3 })
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(garbageCollectionErrorOf(FuncType { .params = { eqRef, anyRef }, .results = { I32 } },
+                                   { 0x20, 0x00, 0x20, 0x01, 0xD3 })
+          == ValidationErrorCode::TypeMismatch);
+}
+
+TEST_CASE("Validator.convertsKeepNullability")
+{
+    // any.convert_extern and extern.convert_any keep their operand's nullability, and an unknown operand's
+    // (ref bot) gives a non-null result.
+    auto const convert =
+        [](isoline::binary::ValueType const& param, isoline::binary::ValueType const& result, uint8_t code) {
+            return garbageCollectionErrorOf(FuncType { .params = { param }, .results = { result } },
+                                            joined({ { 0x20, 0x00 }, gcInstruction(code) }));
+        };
+    using enum AbstractHeapType;
+    CHECK(convert(abstract(Extern, Nullable::No), abstract(Any, Nullable::No), 0x1A) == std::nullopt);
+    CHECK(convert(abstract(Extern, Nullable::Yes), abstract(Any, Nullable::Yes), 0x1A) == std::nullopt);
+    CHECK(convert(abstract(Extern, Nullable::Yes), abstract(Any, Nullable::No), 0x1A)
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(convert(abstract(Any, Nullable::No), abstract(Extern, Nullable::No), 0x1B) == std::nullopt);
+    CHECK(convert(concrete(0, Nullable::No), abstract(Extern, Nullable::No), 0x1B) == std::nullopt);
+    CHECK(convert(abstract(Any, Nullable::Yes), abstract(Extern, Nullable::No), 0x1B)
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(convert(abstract(Extern, Nullable::No), abstract(Extern, Nullable::No), 0x1B)
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(convert(FuncRef, abstract(Any, Nullable::Yes), 0x1A) == ValidationErrorCode::TypeMismatch);
+    CHECK(garbageCollectionErrorOf(FuncType { .params = {}, .results = { abstract(Any, Nullable::No) } },
+                                   joined({ { 0x00 }, gcInstruction(0x1A) }))
+          == std::nullopt);
+}
+
+TEST_CASE("Validator.castsTakeTheirTargetsHierarchy")
+{
+    // ref.test and ref.cast take any reference of their target's hierarchy, admitting null, whatever the
+    // target's nullability: ref.cast's result has the target's.
+    auto const cast = [](isoline::binary::ValueType const& param,
+                         std::vector<uint8_t> const& instruction,
+                         isoline::binary::ValueType const& result) {
+        return garbageCollectionErrorOf(FuncType { .params = { param }, .results = { result } },
+                                        joined({ { 0x20, 0x00 }, instruction }));
+    };
+    auto const anyRef = abstract(AbstractHeapType::Any, Nullable::Yes);
+    CHECK(cast(anyRef, gcInstruction(0x14, { 0x00 }), I32) == std::nullopt);
+    CHECK(cast(anyRef, gcInstruction(0x15, { 0x6C }), I32) == std::nullopt);
+    CHECK(cast(anyRef, gcInstruction(0x16, { 0x09 }), concrete(9, Nullable::No)) == std::nullopt);
+    CHECK(cast(anyRef, gcInstruction(0x17, { 0x09 }), concrete(9, Nullable::No))
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(cast(anyRef, gcInstruction(0x17, { 0x09 }), concrete(8, Nullable::Yes)) == std::nullopt);
+    CHECK(cast(FuncRef, gcInstruction(0x14, { 0x00 }), I32) == ValidationErrorCode::TypeMismatch);
+    CHECK(cast(FuncRef, gcInstruction(0x14, { 0x07 }), I32) == std::nullopt);
+    CHECK(cast(anyRef, gcInstruction(0x14, { 0x30 }), I32) == ValidationErrorCode::UnknownType);
+}
+
+TEST_CASE("Validator.arrayNewFixedCountCostsWhatTheStackHolds")
+{
+    // array.new_fixed pops as many operands as it names: in unreachable code the polymorphic stack supplies
+    // them, so 2^32 - 1 of them validate at once; in reachable code they must be there.
+    auto const make = [](std::vector<uint8_t> const& operands, std::vector<uint8_t> const& count) {
+        auto instruction = std::vector<uint8_t> { 0xFB, 0x08, 0x02 };
+        instruction.insert(instruction.end(), count.begin(), count.end());
+        return garbageCollectionErrorOf(FuncType {}, joined({ operands, instruction, { 0x1A } }));
+    };
+    auto const most = std::vector<uint8_t> { 0xFF, 0xFF, 0xFF, 0xFF, 0x0F };
+    CHECK(make({ 0x00 }, most) == std::nullopt);
+    CHECK(make({ 0x00, 0x41, 0x01 }, most) == std::nullopt);
+    CHECK(make({ 0x00, 0x42, 0x01 }, most) == ValidationErrorCode::TypeMismatch);
+    CHECK(make({ 0x41, 0x01 }, most) == ValidationErrorCode::TypeMismatch);
+    CHECK(make({ 0x41, 0x01, 0x41, 0x02 }, { 0x02 }) == std::nullopt);
+    CHECK(make({ 0x41, 0x01, 0x41, 0x02 }, { 0x03 }) == ValidationErrorCode::TypeMismatch);
+    CHECK(make({}, { 0x00 }) == std::nullopt);
+    // An operand of the enclosing block is none of a block's: below its floor nothing is popped.
+    CHECK(garbageCollectionErrorOf(FuncType {},
+                                   { 0x41, 0x01, 0x02, 0x40, 0xFB, 0x08, 0x02, 0x01, 0x00, 0x0B, 0x1A })
+          == ValidationErrorCode::TypeMismatch);
+    // An unknown operand, as select pushes at an unreachable frame's floor, is of any element type.
+    CHECK(make({ 0x00, 0x1B }, { 0x01 }) == std::nullopt);
+}
+
+TEST_CASE("Validator.constantStructNew")
+{
+    // GC's constant instructions build objects in a global's initializer: struct.new, struct.new_default,
+    // array.new, array.new_default, array.new_fixed, ref.i31 and the conversions.
+    auto const global = [](isoline::binary::ValueType const& type, std::vector<uint8_t> init) {
+        auto builder = garbageCollectionModule(FuncType {}, {});
+        builder.global(GlobalType { .type = type, .mutability = Mutability::Const }, std::move(init));
+        return errorOf(builder, FeatureSet::wasm3());
+    };
+    CHECK(global(concrete(0, Nullable::No),
+                 joined({ { 0x41, 0x01, 0x41, 0x02, 0x42, 0x03 }, gcInstruction(0x00, { 0x00 }) }))
+          == std::nullopt);
+    CHECK(global(concrete(5, Nullable::No),
+                 joined({ gcInstruction(0x01, { 0x00 }), gcInstruction(0x00, { 0x05 }) }))
+          == std::nullopt);
+    CHECK(global(concrete(2, Nullable::No),
+                 joined({ { 0x41, 0x01, 0x41, 0x02 }, gcInstruction(0x08, { 0x02, 0x02 }) }))
+          == std::nullopt);
+    CHECK(global(concrete(2, Nullable::No),
+                 joined({ { 0x41, 0x07, 0x41, 0x02 }, gcInstruction(0x06, { 0x02 }) }))
+          == std::nullopt);
+    CHECK(global(concrete(2, Nullable::No), joined({ { 0x41, 0x02 }, gcInstruction(0x07, { 0x02 }) }))
+          == std::nullopt);
+    CHECK(
+        global(abstract(AbstractHeapType::I31, Nullable::No), joined({ { 0x41, 0x02 }, gcInstruction(0x1C) }))
+        == std::nullopt);
+    // Typed: a struct.new of the wrong fields, and of another type than the global's.
+    CHECK(global(concrete(0, Nullable::No),
+                 joined({ { 0x41, 0x01, 0x41, 0x02 }, gcInstruction(0x00, { 0x00 }) }))
+          == ValidationErrorCode::TypeMismatch);
+    CHECK(global(concrete(5, Nullable::No), gcInstruction(0x01, { 0x00 }))
+          == ValidationErrorCode::TypeMismatch);
+    // Instructions that read or write an object are no constant ones.
+    CHECK(global(I32, joined({ { 0xD0, 0x00 }, gcInstruction(0x02, { 0x00, 0x01 }) }))
+          == ValidationErrorCode::ConstantExpressionRequired);
+    CHECK(global(I32, joined({ { 0xD0, 0x02 }, gcInstruction(0x0F) }))
+          == ValidationErrorCode::ConstantExpressionRequired);
+}
+
+TEST_CASE("Validator.constantGlobalGetSeesEarlierGlobals")
+{
+    // With GC, a global's initializer may read an immutable global defined before it, and a segment's
+    // constant expressions any global; a table's initializer, checked before the globals, the imported
+    // ones only. Without GC every constant expression sees the imported globals only, and reading a
+    // defined one names GC as what would admit it.
+    auto const constant = [](isoline::binary::ValueType const& type,
+                             Mutability mutability = Mutability::Const) {
+        return GlobalType { .type = type, .mutability = mutability };
+    };
+    auto const globals =
+        [&](std::vector<uint8_t> secondInit, Mutability firstMutability, FeatureSet features) {
+            auto builder = ModuleBuilder {};
+            builder.global(constant(I32, firstMutability), { 0x41, 0x05 })
+                .global(constant(I32), std::move(secondInit));
+            return validated(builder, features);
+        };
+    CHECK(globals({ 0x23, 0x00 }, Mutability::Const, FeatureSet::wasm3()).has_value());
+    CHECK(globals({ 0x23, 0x00, 0x41, 0x01, 0x6A }, Mutability::Const, FeatureSet::wasm3()).has_value());
+    auto const mutableFirst = globals({ 0x23, 0x00 }, Mutability::Var, FeatureSet::wasm3());
+    REQUIRE_FALSE(mutableFirst.has_value());
+    CHECK(mutableFirst.error().code == ValidationErrorCode::ConstantExpressionRequired);
+    auto const itself = globals({ 0x23, 0x01 }, Mutability::Const, FeatureSet::wasm3());
+    REQUIRE_FALSE(itself.has_value());
+    CHECK(itself.error()
+          == ValidationError { ValidationErrorCode::UnknownGlobal, NoFunction, NoInstruction, 1 });
+    auto const withoutGarbageCollection =
+        globals({ 0x23, 0x00 }, Mutability::Const, FeatureSet::wasm3().without(Feature::GarbageCollection));
+    REQUIRE_FALSE(withoutGarbageCollection.has_value());
+    CHECK(withoutGarbageCollection.error()
+          == ValidationError { ValidationErrorCode::UnknownGlobal,
+                               NoFunction,
+                               NoInstruction,
+                               0,
+                               std::nullopt,
+                               Feature::GarbageCollection });
+    // A mutable one GC would refuse as well, so GC is not named.
+    auto const mutableWithoutGarbageCollection =
+        globals({ 0x23, 0x00 }, Mutability::Var, FeatureSet::wasm3().without(Feature::GarbageCollection));
+    REQUIRE_FALSE(mutableWithoutGarbageCollection.has_value());
+    CHECK(mutableWithoutGarbageCollection.error()
+          == ValidationError { ValidationErrorCode::UnknownGlobal, NoFunction, NoInstruction, 0 });
+
+    // A data segment's offset reads a defined global with GC only.
+    auto data = ModuleBuilder {};
+    data.memory(atLeast(1)).global(constant(I32), { 0x41, 0x00 }).data({ 0x00, 0x23, 0x00, 0x0B, 0x00 });
+    CHECK(errorOf(data, FeatureSet::wasm3()) == std::nullopt);
+    CHECK(errorOf(data, FeatureSet::wasm3().without(Feature::GarbageCollection))
+          == ValidationErrorCode::UnknownGlobal);
+    // A table's initializer reads the imported globals only, with GC too.
+    auto const table = [&](bool imported) {
+        auto builder = ModuleBuilder {};
+        if (imported)
+            builder.importGlobal("host", "g", constant(FuncRef));
+        else
+            builder.global(constant(FuncRef), { 0xD0, 0x70 });
+        builder.table(TableType { .element = FuncRef, .limits = atLeast(1) }, { 0x23, 0x00 });
+        return validated(builder, FeatureSet::wasm3());
+    };
+    CHECK(table(true).has_value());
+    auto const definedForTable = table(false);
+    REQUIRE_FALSE(definedForTable.has_value());
+    CHECK(definedForTable.error()
+          == ValidationError { ValidationErrorCode::UnknownGlobal, NoFunction, NoInstruction, 0 });
+}
+
+TEST_CASE("Validator.importMatchesBySubtype")
+{
+    // An imported global of a subtype stands where its supertype is required, in a constant expression and
+    // in a body, never the other way about: type 9 is declared below type 8. (Linking an export to an import
+    // by subtype is Instantiate.importsMatchDeclaredSubtypes'.)
+    auto const module = [](uint8_t imported, uint8_t required) {
+        auto builder = garbageCollectionModule(
+            FuncType { .params = {}, .results = { concrete(required, Nullable::Yes) } }, { 0x23, 0x00 });
+        builder
+            .importGlobal(
+                "host",
+                "g",
+                GlobalType { .type = concrete(imported, Nullable::Yes), .mutability = Mutability::Const })
+            .global(GlobalType { .type = concrete(required, Nullable::Yes), .mutability = Mutability::Const },
+                    { 0x23, 0x00 });
+        return errorOf(builder, FeatureSet::wasm3());
+    };
+    CHECK(module(9, 8) == std::nullopt);
+    CHECK(module(8, 8) == std::nullopt);
+    CHECK(module(8, 9) == ValidationErrorCode::TypeMismatch);
+    CHECK(module(0, 8) == ValidationErrorCode::TypeMismatch);
+    // An imported function of the subtype is called through its own type, its result a subtype.
+    auto calling = ModuleBuilder {};
+    calling.typeEntry({ 0x50, 0x00, 0x5F, 0x00 })
+        .typeEntry({ 0x50, 0x01, 0x00, 0x5F, 0x00 })
+        .type(FuncType { .params = {}, .results = { concrete(1, Nullable::Yes) } })
+        .type(FuncType { .params = {}, .results = { concrete(0, Nullable::Yes) } })
+        .importFunction("host", "f", 2)
+        .function(3, {}, { 0x10, 0x00 });
+    CHECK(errorOf(calling, FeatureSet::wasm3()) == std::nullopt);
+}
+
+TEST_CASE("Validator.everyGcOpcodeRowHasARule")
+{
+    // Every GC row of OpcodeTable has its typing rule: one valid body per row, each leaving nothing behind,
+    // in a function taking a (ref null 0), a (ref null 2) and an i32.
+    using isoline::binary::Opcode;
+    auto const struct0 = std::vector<uint8_t> { 0x20, 0x00 };
+    auto const array2 = std::vector<uint8_t> { 0x20, 0x01 };
+    auto const i32 = std::vector<uint8_t> { 0x20, 0x02 };
+    auto const bodies = std::to_array<std::pair<Opcode, std::vector<uint8_t>>>({
+        { Opcode::RefEq, joined({ struct0, struct0, { 0xD3, 0x1A } }) },
+        { Opcode::StructNew, joined({ i32, i32, { 0x42, 0x00 }, gcInstruction(0x00, { 0x00 }), { 0x1A } }) },
+        { Opcode::StructNewDefault, joined({ gcInstruction(0x01, { 0x00 }), { 0x1A } }) },
+        { Opcode::StructGet, joined({ struct0, gcInstruction(0x02, { 0x00, 0x01 }), { 0x1A } }) },
+        { Opcode::StructGetS, joined({ struct0, gcInstruction(0x03, { 0x00, 0x00 }), { 0x1A } }) },
+        { Opcode::StructGetU, joined({ struct0, gcInstruction(0x04, { 0x00, 0x00 }), { 0x1A } }) },
+        { Opcode::StructSet, joined({ struct0, i32, gcInstruction(0x05, { 0x00, 0x00 }) }) },
+        { Opcode::ArrayNew, joined({ i32, i32, gcInstruction(0x06, { 0x02 }), { 0x1A } }) },
+        { Opcode::ArrayNewDefault, joined({ i32, gcInstruction(0x07, { 0x02 }), { 0x1A } }) },
+        { Opcode::ArrayNewFixed, joined({ i32, i32, gcInstruction(0x08, { 0x02, 0x02 }), { 0x1A } }) },
+        { Opcode::ArrayNewData, joined({ i32, i32, gcInstruction(0x09, { 0x02, 0x00 }), { 0x1A } }) },
+        { Opcode::ArrayNewElem, joined({ i32, i32, gcInstruction(0x0A, { 0x04, 0x00 }), { 0x1A } }) },
+        { Opcode::ArrayGet, joined({ array2, i32, gcInstruction(0x0B, { 0x02 }), { 0x1A } }) },
+        { Opcode::ArrayGetS, joined({ { 0xD0, 0x01 }, i32, gcInstruction(0x0C, { 0x01 }), { 0x1A } }) },
+        { Opcode::ArrayGetU, joined({ { 0xD0, 0x01 }, i32, gcInstruction(0x0D, { 0x01 }), { 0x1A } }) },
+        { Opcode::ArraySet, joined({ array2, i32, i32, gcInstruction(0x0E, { 0x02 }) }) },
+        { Opcode::ArrayLen, joined({ array2, gcInstruction(0x0F), { 0x1A } }) },
+        { Opcode::ArrayFill, joined({ array2, i32, i32, i32, gcInstruction(0x10, { 0x02 }) }) },
+        { Opcode::ArrayCopy,
+          joined({ array2, i32, { 0xD0, 0x03 }, i32, i32, gcInstruction(0x11, { 0x02, 0x03 }) }) },
+        { Opcode::ArrayInitData, joined({ array2, i32, i32, i32, gcInstruction(0x12, { 0x02, 0x00 }) }) },
+        { Opcode::ArrayInitElem,
+          joined({ { 0xD0, 0x04 }, i32, i32, i32, gcInstruction(0x13, { 0x04, 0x00 }) }) },
+        { Opcode::RefTest, joined({ struct0, gcInstruction(0x14, { 0x6B }), { 0x1A } }) },
+        { Opcode::RefTestNull, joined({ struct0, gcInstruction(0x15, { 0x6D }), { 0x1A } }) },
+        { Opcode::RefCast, joined({ struct0, gcInstruction(0x16, { 0x00 }), { 0x1A } }) },
+        { Opcode::RefCastNull, joined({ struct0, gcInstruction(0x17, { 0x6E }), { 0x1A } }) },
+        { Opcode::BrOnCast,
+          joined({ { 0x02, 0x63, 0x00 },
+                   struct0,
+                   gcInstruction(0x18, { 0x03, 0x00, 0x6B, 0x00 }),
+                   { 0x1A, 0xD0, 0x00, 0x0B, 0x1A } }) },
+        { Opcode::BrOnCastFail,
+          joined({ { 0x02, 0x63, 0x6B },
+                   struct0,
+                   gcInstruction(0x19, { 0x01, 0x00, 0x6B, 0x00 }),
+                   { 0x0B, 0x1A } }) },
+        { Opcode::AnyConvertExtern, joined({ { 0xD0, 0x6F }, gcInstruction(0x1A), { 0x1A } }) },
+        { Opcode::ExternConvertAny, joined({ struct0, gcInstruction(0x1B), { 0x1A } }) },
+        { Opcode::RefI31, joined({ i32, gcInstruction(0x1C), { 0x1A } }) },
+        { Opcode::I31GetS, joined({ i32, gcInstruction(0x1C), gcInstruction(0x1D), { 0x1A } }) },
+        { Opcode::I31GetU, joined({ i32, gcInstruction(0x1C), gcInstruction(0x1E), { 0x1A } }) },
+    });
+    auto const type =
+        FuncType { .params = { concrete(0, Nullable::Yes), concrete(2, Nullable::Yes), I32 }, .results = {} };
+    auto rows = 0;
+    for (auto const& row: isoline::binary::OpcodeTable)
+    {
+        if (row.proposal != Feature::GarbageCollection)
+            continue;
+        INFO(row.text);
+        ++rows;
+        auto const body =
+            std::ranges::find(bodies, row.opcode, [](auto const& entry) { return entry.first; });
+        REQUIRE(body != bodies.end());
+        CHECK(garbageCollectionErrorOf(type, body->second) == std::nullopt);
+    }
+    CHECK(rows == 32);
+    CHECK(bodies.size() == 32);
+}
+
+TEST_CASE("Validator.valueTypesNamingStructTypesFollowTheirHierarchy")
+{
+    // A struct type lies under struct, eq and any, never under func: every value type outside the type
+    // section may name one, and is checked by that hierarchy. Type 0 is (struct), type 1 (func), type 2
+    // (func (result funcref)).
+    auto const features = FeatureSet::wasm3();
+    auto const structRef = refNullTo(0);
+    auto const withTypes = [] {
+        auto builder = ModuleBuilder {};
+        builder.typeEntry({ 0x5F, 0x00 })
+            .type(FuncType {})
+            .type(FuncType { .params = {}, .results = { FuncRef } });
+        return builder;
+    };
+    auto const mismatched = [&](ModuleBuilder const& builder) {
+        CHECK(errorOf(builder, features) == ValidationErrorCode::TypeMismatch);
+    };
+    auto const valid = [&](ModuleBuilder const& builder) {
+        CHECK(errorOf(builder, features) == std::nullopt);
+    };
+
+    SECTION("a (ref null $s) local returned as funcref")
+    {
+        auto builder = withTypes();
+        builder.function(2, { structRef }, { 0x20, 0x00 });
+        mismatched(builder);
+    }
+    SECTION("ref.null nofunc where (ref null $s) is expected, and ref.null none")
+    {
+        auto global = withTypes();
+        global.global(GlobalType { .type = structRef, .mutability = Mutability::Const }, { 0xD0, 0x73 });
+        mismatched(global);
+        auto local = withTypes();
+        local.function(1, { structRef }, { 0xD0, 0x73, 0x21, 0x00 });
+        mismatched(local);
+        auto none = withTypes();
+        none.global(GlobalType { .type = structRef, .mutability = Mutability::Const }, { 0xD0, 0x71 })
+            .function(1, { structRef }, { 0xD0, 0x71, 0x21, 0x00 });
+        valid(none);
+    }
+    SECTION("a (ref null $s) table used by call_indirect")
+    {
+        auto builder = withTypes();
+        builder.table(TableType { .element = structRef, .limits = atLeast(1) })
+            .function(1, {}, { 0x41, 0x00, 0x11, 0x01, 0x00 });
+        mismatched(builder);
+    }
+    SECTION("imports")
+    {
+        auto global = withTypes();
+        global.importGlobal("m", "g", GlobalType { .type = structRef, .mutability = Mutability::Const });
+        valid(global);
+        auto table = withTypes();
+        table.importTable("m", "t", TableType { .element = structRef, .limits = atLeast(1) });
+        valid(table);
+    }
+    SECTION("an element segment")
+    {
+        // A passive segment of type (ref null 0) and no items.
+        auto builder = withTypes();
+        builder.element({ 0x05, 0x63, 0x00, 0x00 });
+        valid(builder);
+    }
+    SECTION("instructions")
+    {
+        // block (result (ref null 0)) ref.null none end drop; ref.null 0 drop; ref.null 0 ref.null none
+        // i32.const 0 select (result (ref null 0)) drop.
+        for (auto const& body: std::to_array<std::vector<uint8_t>>({
+                 { 0x02, 0x63, 0x00, 0xD0, 0x71, 0x0B, 0x1A },
+                 { 0xD0, 0x00, 0x1A },
+                 { 0xD0, 0x00, 0xD0, 0x71, 0x41, 0x00, 0x1C, 0x01, 0x63, 0x00, 0x1A },
+             }))
+        {
+            CAPTURE(body);
+            auto builder = withTypes();
+            builder.function(1, {}, body);
+            valid(builder);
+        }
+    }
+    SECTION("the same places naming a function type stay valid")
+    {
+        auto const functionRef = refNullTo(1);
+        auto builder = withTypes();
+        builder.importGlobal("m", "g", GlobalType { .type = functionRef, .mutability = Mutability::Const })
+            .table(TableType { .element = functionRef, .limits = atLeast(1) })
+            .global(GlobalType { .type = functionRef, .mutability = Mutability::Const }, { 0xD0, 0x73 })
+            .element({ 0x05, 0x63, 0x01, 0x00 })
+            .function(2, { functionRef }, { 0x20, 0x00 })
+            .function(1, {}, { 0x41, 0x00, 0x11, 0x01, 0x00, 0xD0, 0x01, 0x1A });
+        CHECK(errorOf(builder, features) == std::nullopt);
+    }
+}
+
+TEST_CASE("Validator.garbageCollectionConstantsAreTyped")
+{
+    // GC's constant instructions are constant, and a constant expression holding one is typed as a body is.
+    // Type 0 is (struct), type 1 (array (mut i32)).
+    auto const features = FeatureSet::wasm3();
+    auto const anyRef = isoline::binary::ValueType {
+        .kind = isoline::binary::ValueKind::Ref,
+        .nullable = isoline::binary::Nullable::Yes,
+        .heap = { .kind = isoline::binary::AbstractHeapType::Any },
+    };
+    auto const errorOfGlobal = [&](std::vector<uint8_t> init) {
+        auto builder = ModuleBuilder {};
+        builder.typeEntry({ 0x5F, 0x00 })
+            .typeEntry({ 0x5E, 0x7F, 0x01 })
+            .global(GlobalType { .type = anyRef, .mutability = Mutability::Const }, std::move(init));
+        return errorOf(builder, features);
+    };
+    // struct.new 0, struct.new_default 0, array.new 1, array.new_default 1, array.new_fixed 1 0, ref.i31 and
+    // any.convert_extern make an anyref; extern.convert_any an externref, which is no anyref.
+    for (auto const& init: std::to_array<std::vector<uint8_t>>({
+             { 0xFB, 0x00, 0x00 },
+             { 0xFB, 0x01, 0x00 },
+             { 0x41, 0x00, 0x41, 0x00, 0xFB, 0x06, 0x01 },
+             { 0x41, 0x00, 0xFB, 0x07, 0x01 },
+             { 0xFB, 0x08, 0x01, 0x00 },
+             { 0x41, 0x00, 0xFB, 0x1C },
+             { 0xD0, 0x6F, 0xFB, 0x1A },
+         }))
+    {
+        CAPTURE(init);
+        CHECK(errorOfGlobal(init) == std::nullopt);
+    }
+    CHECK(errorOfGlobal({ 0xD0, 0x6E, 0xFB, 0x1B }) == ValidationErrorCode::TypeMismatch);
+    // A GC instruction that is not constant stays refused as one: ref.null 0, struct.get 0 0.
+    CHECK(errorOfGlobal({ 0xD0, 0x00, 0xFB, 0x02, 0x00, 0x00 })
+          == ValidationErrorCode::ConstantExpressionRequired);
+}
+
 TEST_CASE("Validator.threadsInstructionsAreUnsupported")
 {
     // Every threads instruction decodes under all(), and validation refuses it once the module is typed,
@@ -2475,7 +3528,8 @@ TEST_CASE("Validator.threadsInstructionsAreUnsupported")
         ++refused;
     }
     CHECK(refused == 67);
-    CHECK(isoline::validate::UnrunnableProposals == FeatureSet::none().with(Feature::Threads));
+    CHECK(isoline::validate::UnrunnableProposals
+          == FeatureSet::none().with(Feature::Threads).with(Feature::GarbageCollection));
 }
 
 TEST_CASE("Validator.otherProposalsStayRunnable")

@@ -18,6 +18,7 @@
 #include <expected>
 #include <future>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -42,6 +43,7 @@
 #include <isoline/compiler/ObserverPolls.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
 #include <isoline/runtime/Waiting.hpp>
+#include <isoline/runtime/testing/ContractViolation.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -616,12 +618,13 @@ TEST_CASE("SharedMemory.unalignedAtomicLoadRefused", "[atomics]")
     CHECK(bytes == std::array { std::byte { 0x07 }, std::byte { 0x06 }, std::byte { 0x05 } });
     REQUIRE(memory.write(End - 3, bytes).has_value());
     CHECK(memory.write(End - 2, bytes) == std::unexpected { MemoryAccessError::OutOfBounds });
-    CHECK(memory.read(End + 1, std::span<std::byte> {})
-          == std::unexpected { MemoryAccessError::OutOfBounds });
-    CHECK(memory.read(End, std::span<std::byte> {}).has_value());
-    CHECK(memory.write(End + 1, std::span<std::byte const> {})
-          == std::unexpected { MemoryAccessError::OutOfBounds });
-    CHECK(memory.write(End, std::span<std::byte const> {}).has_value());
+    CHECK(memory.read(End - 2, bytes) == std::unexpected { MemoryAccessError::OutOfBounds });
+    // No byte at any offset is no byte outside, as for Store::memoryRange().
+    for (auto const offset: { End, End + 1, std::numeric_limits<uint64_t>::max() })
+    {
+        CHECK(memory.read(offset, std::span<std::byte> {}).has_value());
+        CHECK(memory.write(offset, std::span<std::byte const> {}).has_value());
+    }
 }
 
 TEST_CASE("Store.memoryRangeRefusesShared", "[atomics]")
@@ -652,10 +655,10 @@ TEST_CASE("Store.memoryRangeRefusesShared", "[atomics]")
 TEST_CASE("Store.blockPolicyDefault", "[atomics]")
 {
     // A store such as this one waits by blocking its thread unless told to trap (D8): Block is the default,
-    // and there is no Suspend before a fiber exists to suspend. A wait of timeout 0 reaches the comparison
-    // under Block and traps before it under Trap.
+    // and Suspend is a component store's, which has fibers to suspend. A wait of timeout 0 reaches the
+    // comparison under Block and traps before it under Trap.
     STATIC_CHECK(StoreOptions {}.waitPolicy == WaitPolicy::Block);
-    STATIC_CHECK(isoline::runtime::LastWaitPolicy == WaitPolicy::Trap);
+    STATIC_CHECK(isoline::runtime::LastWaitPolicy == WaitPolicy::Suspend);
     CHECK(EngineConfig {}.waitInterruptSlice == isoline::api::DefaultWaitInterruptSlice);
     auto const engine = threadsEngine();
     auto memory = sharedMemoryOf(engine);
@@ -673,6 +676,62 @@ TEST_CASE("Store.blockPolicyDefault", "[atomics]")
     auto const trapped = trapping.instantiate(module, imports);
     REQUIRE(trapped.has_value());
     CHECK(waitOn(*trapped, 0, 0, 0) == WaitResult { TrapCode::WaitNotAllowed });
+}
+
+namespace
+{
+
+/// The process's environment, claiming to park fibers: what only a component store's may
+/// (WaitPolicy::Suspend).
+class FiberClaimingEnvironment final: public isoline::runtime::IWaitEnvironment
+{
+  public:
+    [[nodiscard]] isoline::runtime::ParkTarget parkTarget() const noexcept override
+    {
+        return isoline::runtime::ParkTarget::Fiber;
+    }
+    [[nodiscard]] isoline::runtime::IAtomicWaiter& waiter() noexcept override
+    {
+        return isoline::runtime::systemWaitEnvironment().waiter();
+    }
+    [[nodiscard]] isoline::runtime::IMonotonicClock const& clock() const noexcept override
+    {
+        return isoline::runtime::systemWaitEnvironment().clock();
+    }
+    [[nodiscard]] std::shared_ptr<isoline::runtime::IInterruptWake> interruptWake() const noexcept override
+    {
+        return nullptr;
+    }
+};
+
+} // namespace
+
+// The contract tests below end the process at a failed Require, so they are hidden from the unit run:
+// tests/CMakeLists.txt runs each in a process of its own and expects the Require's text.
+
+TEST_CASE("Contract.Store.suspendNeedsAFiberWaiter", "[.contract]")
+{
+    // A store of its options alone has no fiber to suspend (D8): Suspend needs a fiber-parking environment.
+    isoline::runtime::testing::endAtContractViolation();
+    auto const engine = threadsEngine();
+    auto allocator = HeapMemoryAllocator {};
+    auto options = StoreOptions {};
+    options.waitPolicy = WaitPolicy::Suspend;
+    std::ignore = Store { engine, allocator, options };
+    FAIL("SURVIVED: a store suspending waits with no fiber to suspend was made");
+}
+
+TEST_CASE("Contract.Store.aFiberWaiterNeedsSuspend", "[.contract]")
+{
+    // A waiter that suspends fibers never parks a thread: it comes with Suspend only.
+    isoline::runtime::testing::endAtContractViolation();
+    auto const engine = threadsEngine();
+    auto allocator = HeapMemoryAllocator {};
+    auto environment = FiberClaimingEnvironment {};
+    auto options = StoreOptions {};
+    options.waitEnvironment = &environment;
+    std::ignore = Store { engine, allocator, options };
+    FAIL("SURVIVED: a blocking store parking through a fiber waiter was made");
 }
 
 TEST_CASE("SharedMemory.handlesCompareByMemory", "[atomics]")
@@ -939,6 +998,8 @@ TEST_CASE("Threads.onlyAStoreWithThreadsMakesAFutex")
     options.waitEnvironment = &given;
     auto const givenStore = Store { threads, allocator, options };
     CHECK(isoline::api::testing::RuntimeAccess::futexWaitEnvironmentOf(givenStore) == nullptr);
+    // What the component runtime's event loops wait through: the environment the store was given.
+    CHECK(&givenStore.waitEnvironment(isoline::api::testing::RuntimeAccess::executionContextKey()) == &given);
 }
 
 TEST_CASE("Threads.storesFutexSpinsAsTheEngineSays")

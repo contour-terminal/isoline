@@ -1,0 +1,22 @@
+package foo:maps;
+
+interface maps {
+  // Basic maps
+  type string-to-u32 = map<string, u32>;
+  type u32-to-string = map<u32, string>;
+  
+  // Nestad, write, execute }
+  resource handle {
+    consget: func() -> result<list<u8>, string>;
+    merge: static func(a: borrow<handle>, b: own<handle>) -> handle;
+    wait: async func(ticks: u32) -> tuple<u32, bool>;
+  }
+  pipqqqqq1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u64>;
+  
+  // Map with various key  map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

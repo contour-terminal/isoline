@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <map>
 #include <optional>
 #include <span>
@@ -18,8 +19,10 @@
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Instantiate.hpp>
+#include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Store.hpp>
+#include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::differential
@@ -70,6 +73,11 @@ namespace isoline::differential
 /// @param thrown The exception.
 /// @return The text.
 [[nodiscard]] std::string describe(std::optional<ThrownException> const& thrown);
+
+/// Observed references as text: each one's kind, view, payload, type and graph digests, and walk.
+/// @param references The references.
+/// @return The text.
+[[nodiscard]] std::string describe(std::span<ObservedReference const> references);
 
 /// Each table's elements as text.
 /// @param tables The tables.
@@ -152,6 +160,32 @@ class FloatStoreWords final: public reference::IMemoryWriteObserver
                                          std::span<std::vector<std::byte> const> actual,
                                          FloatWordTags const& floatWords) noexcept;
 
+/// Whether a field depends on when collections run: what a participant under another collector observes
+/// otherwise (ParticipantCollector), and so not compared with it.
+enum class CollectorDependence : uint8_t
+{
+    Independent, ///< Equal under every collector: results, steps (D5), the state a call leaves.
+    Dependent,   ///< The collections, and the bytes the heap holds after them.
+};
+
+/// Whether a comparison reads the collector-dependent fields.
+enum class CollectorComparison : uint8_t
+{
+    SameCollector,      ///< Both participants collect alike: every field.
+    DifferentCollector, ///< They do not: the CollectorDependence::Dependent fields are left out.
+};
+
+/// @p observation's polls but those of PollSite::Collection, which count a collection's work: what the
+/// field "polls" compares, and "collectionPolls" the rest, which depends on the collector.
+/// @param observation The observation.
+/// @return Its polls, the collection site's zero.
+[[nodiscard]] constexpr auto pollsBesideCollections(Observation const& observation) noexcept
+{
+    auto polls = observation.polls;
+    polls[std::to_underlying(runtime::PollSite::Collection)] = 0;
+    return polls;
+}
+
 /// One field of an Observation, as the comparison reads it: a row of ObservationFields.
 struct ObservationField
 {
@@ -164,6 +198,10 @@ struct ObservationField
     /// float values (results, globals); null for every other field, which NanRule::NanValuesTolerated
     /// compares exactly too.
     bool (*agreeUpToNans)(Observation const& expected, Observation const& actual) = nullptr;
+    /// Whether it depends on when collections run, and so on what they keep alive: left out between
+    /// collectors (CollectorComparison::DifferentCollector), and between participants rooting different
+    /// references (RootRule::FewerRootsMaySucceed, P20 D6).
+    CollectorDependence collector = CollectorDependence::Independent;
 };
 
 /// Every field of an Observation but its export's name (the runner's, the same in every participant), in
@@ -188,14 +226,44 @@ inline constexpr auto ObservationFields = std::to_array<ObservationField>({
                   return expected.outcome == actual.outcome;
               return agreeUpToNanValues(*expectedResults, *actualResults);
           } },
+    { .name = "gcLiveBytes",
+      .agree = [](Observation const& expected,
+                  Observation const& actual) { return expected.gcLiveBytes == actual.gcLiveBytes; },
+      .show = [](Observation const& observation) { return std::to_string(observation.gcLiveBytes); },
+      .agreeUpToNans = nullptr,
+      .collector = CollectorDependence::Dependent },
     { .name = "steps",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.steps == actual.steps; },
       .show = [](Observation const& observation) { return std::to_string(observation.steps); } },
     { .name = "polls",
-      .agree = [](Observation const& expected,
-                  Observation const& actual) { return expected.polls == actual.polls; },
+      .agree =
+          [](Observation const& expected, Observation const& actual) {
+              return pollsBesideCollections(expected) == pollsBesideCollections(actual);
+          },
       .show = [](Observation const& observation) { return describePolls(observation.polls); } },
+    { .name = "collectionPolls",
+      .agree =
+          [](Observation const& expected, Observation const& actual) {
+              return expected.polls[std::to_underlying(runtime::PollSite::Collection)]
+                     == actual.polls[std::to_underlying(runtime::PollSite::Collection)];
+          },
+      .show =
+          [](Observation const& observation) {
+              return std::to_string(observation.polls[std::to_underlying(runtime::PollSite::Collection)]);
+          },
+      .agreeUpToNans = nullptr,
+      .collector = CollectorDependence::Dependent },
+    { .name = "collections",
+      .agree = [](Observation const& expected,
+                  Observation const& actual) { return expected.collections == actual.collections; },
+      .show = [](Observation const& observation) { return std::to_string(observation.collections); },
+      .agreeUpToNans = nullptr,
+      .collector = CollectorDependence::Dependent },
+    { .name = "references",
+      .agree = [](Observation const& expected,
+                  Observation const& actual) { return expected.references == actual.references; },
+      .show = [](Observation const& observation) { return describe(observation.references); } },
     { .name = "memoryHashes",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.memoryHashes == actual.memoryHashes; },
@@ -231,7 +299,10 @@ inline constexpr auto ObservationFields = std::to_array<ObservationField>({
       .show =
           [](Observation const& observation) {
               return describe(std::span<LiveException const> { observation.exceptions });
-          } },
+          },
+      .agreeUpToNans = nullptr,
+      // Garbage exceptions stay until a collection sweeps them: when depends on the collector.
+      .collector = CollectorDependence::Dependent },
     { .name = "segments",
       .agree = [](Observation const& expected,
                   Observation const& actual) { return expected.segments == actual.segments; },
@@ -252,6 +323,19 @@ inline constexpr auto ObservationFields = std::to_array<ObservationField>({
       .show =
           [](Observation const& observation) {
               return describe(std::span<std::string const> { observation.hostTrace });
+          } },
+    { .name = "states",
+      .agree =
+          [](Observation const& expected, Observation const& actual) {
+              // One without a trace says nothing of them.
+              return !expected.states || !actual.states || expected.states == actual.states;
+          },
+      .show =
+          [](Observation const& observation) {
+              return observation.states ? std::format("{} states of digest {:#x}",
+                                                      observation.states->count,
+                                                      observation.states->digest)
+                                        : std::string { "not traced" };
           } },
 });
 
@@ -316,6 +400,62 @@ static_assert(
     }(),
     "LaneRules holds one row per lane and ModuleNans, lane-major, in enumerator order");
 
+/// What a lane makes of a call at which the first participant ran out of GC heap and another did not.
+enum class RootRule : uint8_t
+{
+    Exact, ///< Nothing: it is a difference like any other, and every call is compared.
+    /// Lane 2's verdict (P20 D6): compiled code in Production roots only the live references
+    /// (RootPolicy::Live), a subset of the abstract stack the first participant roots, so it may only succeed
+    /// more. Where the first call that differs is one at which the first participant stopped on a limit its
+    /// roots decide (RootDecidedTraps), the verdict is FewerRootsSucceeded and no later call is compared, the
+    /// two instances' states having legitimately diverged; any other first difference is a finding, the
+    /// reverse direction (the other participant out of heap where the first was not) among them.
+    FewerRootsMaySucceed,
+};
+
+/// The traps whether a call meets depends on what its collections keep alive (P20 D6, D8): the GC heap's
+/// limit, and the exception arena's, which one collection traces with the heap, so that a dead exnref
+/// Production code drops frees its exception as a dead object's reference frees the object. Where the first
+/// participant ends a call on one of these, a participant rooting fewer references may not
+/// (RootRule::FewerRootsMaySucceed).
+inline constexpr auto RootDecidedTraps = std::to_array({
+    runtime::TrapCode::AllocationLimitExceeded,
+    runtime::TrapCode::ExceptionLimitExceeded,
+});
+
+/// One row of LaneRootRules: how @p lane takes a call at which only the first participant ran out of heap.
+struct LaneRootRow
+{
+    Lane lane;     ///< The lane.
+    RootRule rule; ///< How it takes it.
+};
+
+/// How each lane takes a GC heap limit only its first participant met: lane 1 exactly, since compiled code in
+/// Deterministic mode roots the abstract stack as the interpreters do (RootPolicy::AbstractStack); lane 2 by
+/// D6's verdict.
+inline constexpr auto LaneRootRules = std::to_array<LaneRootRow>({
+    { .lane = Lane::Deterministic, .rule = RootRule::Exact },
+    { .lane = Lane::Production, .rule = RootRule::FewerRootsMaySucceed },
+});
+
+static_assert(
+    [] {
+        auto index = std::size_t { 0 };
+        for (auto const& row: LaneRootRules)
+            if (std::to_underlying(row.lane) != index++)
+                return false;
+        return index == 2;
+    }(),
+    "LaneRootRules holds one row per lane, in enumerator order");
+
+/// The rule @p lane takes a heap limit only its first participant met by: its LaneRootRules row.
+/// @param lane The lane.
+/// @return The rule.
+[[nodiscard]] constexpr RootRule rootRuleOf(Lane lane) noexcept
+{
+    return LaneRootRules[std::to_underlying(lane)].rule;
+}
+
 /// The rule @p lane compares a module of @p nans by: its LaneRules row.
 /// @param lane The lane.
 /// @param nans What the module's floats may carry.
@@ -327,11 +467,18 @@ static_assert(
 /// @param expected The first participant's observation.
 /// @param actual Another participant's observation of the same module, lane and observation mode.
 /// @param rule How: exactly, or up to the NaN values of the fields with an agreeUpToNans row.
+/// @param roots What a first difference at a call where only @p expected ran out of GC heap is; under
+///              RootRule::FewerRootsMaySucceed the collector-dependent fields are left out too.
+/// @param collectors Whether both collect alike: when not, the collector-dependent fields are left out.
 /// @return Agree when every field is equal; NanPayload when the only differences are ones @p rule
-///         tolerates; or the first difference it does not.
-[[nodiscard]] std::expected<Verdict, FieldDifference> compare(ModuleObservation const& expected,
-                                                              ModuleObservation const& actual,
-                                                              NanRule rule);
+///         tolerates; FewerRootsSucceeded when the first other one is at a call @p roots tolerates, nothing
+///         after it compared; or the first difference neither tolerates.
+[[nodiscard]] std::expected<Verdict, FieldDifference> compare(
+    ModuleObservation const& expected,
+    ModuleObservation const& actual,
+    NanRule rule,
+    RootRule roots,
+    CollectorComparison collectors = CollectorComparison::SameCollector);
 
 /// An observation as text, one field per line: what isoline-differential-replay prints.
 /// @param observation The observation.

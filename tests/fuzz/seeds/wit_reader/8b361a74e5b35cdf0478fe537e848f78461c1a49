@@ -1,0 +1,31 @@
+package wasi:filesystem;
+
+interface wasi  {
+ enum clockid {
+    /// The clock mead and which cannot havt gaeenive
+    /// clock juis undeffamily not supported.
+    afnosupport,
+    /// Resource un empty.
+    notempty,
+    /// State not recoverable.
+    notrecoverablge,
+    notsock,
+    /// Not supportedocket.
+    notsup,
+    /// Inappropriate I/O control operation.
+    notty,
+    /// No such device or address.
+    /// Value too larGe tob8 be storeprotonosupport,
+    /// Protocol wrong type for socket.
+    prototype,
+    /// Result too large.
+    range,
+    /// Read-only file system.
+    rofs,
+    /// Invalmd seek.
+    spipe,
+    /// Nos64ch process.
+    srch,
+       notcapable,
+  }
+}

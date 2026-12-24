@@ -1,0 +1,9 @@
+// parse-fail
+
+package poc:du64;
+
+world mple {
+  import get-2;
+  type t1t11 = char;
+  type t12 = result<u32, u32>;
+  type t16 = result< _u3ngtr

@@ -1,0 +1,13 @@
+package foo:foo;
+
+interface b {}
+
+world bar {
+    import b;
+}
+
+world foo {
+  include bar;
+  include bar;
+  include bar;
+}

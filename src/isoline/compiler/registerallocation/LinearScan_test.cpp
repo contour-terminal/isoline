@@ -1353,13 +1353,23 @@ class SplitMix
     uint64_t _state;
 };
 
+/// Whether a RandomFunction's calls list roots.
+enum class RootListings : uint8_t
+{
+    None,   ///< No call is a safepoint.
+    Random, ///< Each call is a safepoint, listing a random few of the values in scope defined once.
+};
+
 /// A generator of random, well-formed FakeTarget functions: straight runs of every kind of instruction
 /// (fixed, tied, early, calls, polls, memory), diamonds whose arms pass arguments to the join, and loops
 /// whose back edges pass arguments to the header, nested, over a pool of values long enough to spill.
 class RandomFunction
 {
   public:
-    RandomFunction(Builder& builder, uint64_t seed): _b { builder }, _random { seed } {}
+    RandomFunction(Builder& builder, uint64_t seed, RootListings listings = RootListings::None):
+        _b { builder }, _random { seed }, _listings { listings }
+    {
+    }
 
     void build()
     {
@@ -1438,6 +1448,7 @@ class RandomFunction
                 case 3:
                     _b.append(_current, FakeOpcode::Copy, { def(f, result), use(f, pick(values)) });
                     _b.append(_current, FakeOpcode::Shift, { useDef(f, result), use(f, pick(values)) });
+                    _writtenTwice.push_back(result);
                     break;
                 case 4:
                     _b.append(_current, FakeOpcode::EarlyClobber, { early(f, result), use(f, pick(values)) });
@@ -1445,9 +1456,10 @@ class RandomFunction
                 case 5:
                     _b.append(_current, FakeOpcode::Copy, { def(f, result), use(f, pick(values)) });
                     _b.append(_current, FakeOpcode::AddTied, { useDef(f, result), use(f, pick(values)) });
+                    _writtenTwice.push_back(result);
                     break;
                 case 6:
-                    _b.call(_current);
+                    listRoots(_b.call(_current), values);
                     _b.load(_current, result);
                     break;
                 case 7:
@@ -1474,6 +1486,21 @@ class RandomFunction
             }
             values.push_back(result);
         }
+    }
+
+    /// Makes the call at @p call a safepoint listing about a third of @p values, each once, as RootListings
+    /// has it: a root is defined once (verifyRootCells()), so none written twice.
+    void listRoots(uint32_t call, std::vector<VirtualRegister> const& values)
+    {
+        if (_listings == RootListings::None)
+            return;
+        auto roots = std::vector<VirtualRegister> {};
+        for (auto const value: values)
+            if (!std::ranges::contains(_writtenTwice, value) && !std::ranges::contains(roots, value)
+                && _random.below(3) == 0)
+                roots.push_back(value);
+        _b.function().addSafepoint(isoline::compiler::machine::MachineSafepoint { .instruction = call },
+                                   std::span<VirtualRegister const> { roots });
     }
 
     /// The arguments an edge passes: two General values and one Float, picked from @p pool.
@@ -1534,6 +1561,8 @@ class RandomFunction
 
     Builder& _b;
     SplitMix _random;
+    RootListings _listings;
+    std::vector<VirtualRegister> _writtenTwice; ///< The values a copy and a tied instruction write.
     BlockId _current {};
 };
 
@@ -3219,6 +3248,478 @@ TEST_CASE("LinearScan.rootCopiedOutIntoItsCellIsStoredOnce")
 namespace
 {
 
+/// An allocation of @p build on @p target in a function whose safepoint roots are @p roots, checked with the
+/// AssignmentChecker.
+Allocation allocateRooted(Build const& build,
+                          std::pmr::memory_resource& memory,
+                          isoline::compiler::SafepointRoots roots,
+                          isoline::compiler::machine::ITarget const& target,
+                          uint64_t frameCost = 64)
+{
+    auto const functionOf = [&] {
+        return MachineFunction { memory,
+                                 isoline::compiler::machine::ContextReload::None,
+                                 isoline::compiler::machine::contextSlotOf(
+                                     isoline::compiler::machine::ContextReload::None),
+                                 isoline::compiler::SpeculationBarrier::None,
+                                 isoline::compiler::RowContextEntry::SameInstanceKept,
+                                 roots };
+    };
+    auto result = Allocation { .before = functionOf(), .after = functionOf(), .frame = {} };
+    auto beforeBuilder = Builder { result.before, target };
+    build(beforeBuilder);
+    auto afterBuilder = Builder { result.after, target };
+    build(afterBuilder);
+    auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+    result.frame =
+        LinearScanAllocator { CompileLimits {} }.allocate(result.after,
+                                                          target,
+                                                          frameCost,
+                                                          CancellationInterruption { CompileCancellation {} },
+                                                          *allocationArena);
+    if (!result.frame)
+        UNSCOPED_INFO(isoline::compiler::describe(result.frame.error()));
+    REQUIRE(result.frame.has_value());
+    auto const checked =
+        checkAssignment(result.before, result.after, target, *result.frame, frameCost, memory);
+    CHECK(checked.has_value());
+    return result;
+}
+
+/// A root live across an ordinary call, read after it: the shape of a reference a callee may move.
+/// @param root Where the root's register goes.
+/// @param call Where the call's index goes.
+/// @param use Where the index of the instruction that reads the root after the call goes.
+[[nodiscard]] Build rootAcrossACall(VirtualRegister& root, uint32_t& call, uint32_t& use)
+{
+    return [&root, &call, &use](Builder& b) {
+        auto& f = b.function();
+        auto const block = f.createBlock(Hotness::Normal);
+        root = b.general();
+        b.constant(block, root, 1);
+        call = b.call(block);
+        f.addSafepoint(isoline::compiler::machine::MachineSafepoint { .instruction = call },
+                       std::array { root });
+        auto const y = b.general();
+        use = b.add(block, y, root, root);
+        b.ret(block, y);
+    };
+}
+
+} // namespace
+
+TEST_CASE("CompiledGc.calleeSavedHoldsNoReference")
+{
+    // A root live across a call its convention preserves g1 through (P20b Task 22). An exnref, which no
+    // collection moves (SafepointRoots::Fixed, P5b's), may stay in g1 across it, and the frame saves g1. A
+    // reference to an object, which the callee may collect and move (Moving under either root policy), may
+    // not: past the call its value is its root cell's, which the collection updated, so it is reloaded from
+    // the cell before the read, no register holds it across the call, and the frame saves no g1.
+    auto const target = FakeTarget { FakeFrameRule, FakeSaves::SecondGeneral };
+    auto const g1 = PhysicalRegister { .registerClass = RegisterClass::General, .number = 1 };
+    auto const allocated = [&](isoline::compiler::SafepointRoots roots, std::pmr::memory_resource& memory) {
+        auto root = VirtualRegister {};
+        auto call = uint32_t { 0 };
+        auto use = uint32_t { 0 };
+        auto allocation = allocateRooted(rootAcrossACall(root, call, use), memory, roots, target);
+        auto const cell = allocation.after.rootCell(root);
+        REQUIRE(cell != isoline::compiler::machine::NoRootCell);
+        // A reload from the cell between the call and the read.
+        auto reloads = false;
+        for (auto const index: std::views::iota(call + 1, use + 1))
+            for (auto const& move: allocation.after.movesBefore(index))
+                reloads = reloads || (move.from.kind == LocationKind::Slot && move.from.index == cell);
+        return std::pair { allocation.frame->calleeSaved.contains(g1), reloads };
+    };
+    {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const [savesG1, reloads] = allocated(isoline::compiler::SafepointRoots::Fixed, memory);
+        CHECK(savesG1);
+        CHECK_FALSE(reloads);
+    }
+    for (auto const roots:
+         { isoline::compiler::SafepointRoots::MovingLive, isoline::compiler::SafepointRoots::MovingEvery })
+    {
+        INFO(isoline::compiler::safepointRootsRow(roots).name);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const [savesG1, reloads] = allocated(roots, memory);
+        CHECK_FALSE(savesG1);
+        CHECK(reloads);
+    }
+}
+
+TEST_CASE("LinearScan.liveRootPolicyCountsTheDeadRoots")
+{
+    // Two roots of one call, one read after it and one dead past it (P20 Decision D6). MovingEvery, the
+    // abstract stack, keeps both in the call's map and a cell each; MovingLive keeps the live one alone and
+    // counts the dead one among the opaque items, which keeps the logical root count; the dead one then needs
+    // no cell, so nothing stores it.
+    auto const target = FakeTarget { FakeFrameRule, FakeSaves::SecondGeneral };
+    auto const allocated = [&](isoline::compiler::SafepointRoots roots, std::pmr::memory_resource& memory) {
+        auto live = VirtualRegister {};
+        auto dead = VirtualRegister {};
+        auto allocation = allocateRooted(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const block = f.createBlock(Hotness::Normal);
+                live = b.general();
+                b.constant(block, live, 1);
+                dead = b.general();
+                b.constant(block, dead, 2);
+                auto const call = b.call(block);
+                f.addSafepoint(
+                    isoline::compiler::machine::MachineSafepoint { .instruction = call, .opaqueCount = 3 },
+                    std::array { dead, live });
+                auto const y = b.general();
+                b.add(block, y, live, live);
+                b.ret(block, y);
+            },
+            memory,
+            roots,
+            target);
+        auto const& safepoint = allocation.after.safepoints().front();
+        auto const kept = allocation.after.roots(safepoint);
+        return std::tuple { std::vector<VirtualRegister>(kept.begin(), kept.end()),
+                            safepoint.opaqueCount,
+                            allocation.after.rootCell(dead) != isoline::compiler::machine::NoRootCell,
+                            live,
+                            dead };
+    };
+    {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const [kept, opaque, deadHasACell, live, dead] =
+            allocated(isoline::compiler::SafepointRoots::MovingEvery, memory);
+        CHECK(kept == std::vector { dead, live });
+        CHECK(opaque == 3);
+        CHECK(deadHasACell);
+    }
+    {
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const [kept, opaque, deadHasACell, live, dead] =
+            allocated(isoline::compiler::SafepointRoots::MovingLive, memory);
+        CHECK(kept == std::vector { live });
+        CHECK(opaque == 4);
+        CHECK_FALSE(deadHasACell);
+    }
+}
+
+namespace
+{
+
+/// The root cells of @p roots in @p function, in order.
+[[nodiscard]] std::vector<uint32_t> cellsOf(MachineFunction const& function,
+                                            std::span<VirtualRegister const> roots)
+{
+    auto cells = std::vector<uint32_t> {};
+    for (auto const root: roots)
+        cells.push_back(function.rootCell(root));
+    return cells;
+}
+
+/// The safepoint of a call in @p block that lists @p roots, a reference's whole root set.
+void callListing(Builder& b, BlockId block, std::initializer_list<VirtualRegister> roots)
+{
+    auto const call = b.call(block);
+    b.function().addSafepoint(
+        isoline::compiler::machine::MachineSafepoint { .instruction = call, .opaqueCount = 0 },
+        std::span { roots.begin(), roots.size() });
+}
+
+} // namespace
+
+TEST_CASE("LinearScan.rootsOneAfterAnotherShareACell")
+{
+    // A reference made, listed by the one call after it and dead from there, then the next: the shape of a
+    // loop of struct.new into one local, translated without the loop. Each root keeps its cell from its
+    // definition to the last safepoint that lists it, and no longer, so the roots take turns in one cell
+    // rather than a cell each: the roots' cells grow with the roots alive together, not with the definitions,
+    // which kept a frame of many short-lived references past its frame rule (P20b's campaign, FrameTooLarge
+    // where the reference ran the module). The checker sees each root in its cell at every call that lists
+    // it, in either way of keeping dead roots in the maps.
+    constexpr auto Roots = 16;
+    for (auto const kind:
+         { isoline::compiler::SafepointRoots::Fixed, isoline::compiler::SafepointRoots::MovingEvery })
+    {
+        INFO(isoline::compiler::safepointRootsRow(kind).name);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto roots = std::vector<VirtualRegister> {};
+        auto const allocation = allocateRooted(
+            [&](Builder& b) {
+                roots.clear();
+                auto const block = b.function().createBlock(Hotness::Normal);
+                for (auto const index: std::views::iota(0, Roots))
+                {
+                    roots.push_back(b.general());
+                    b.constant(block, roots.back(), index);
+                    callListing(b, block, { roots.back() });
+                }
+                auto const result = b.general();
+                b.constant(block, result, 0);
+                b.ret(block, result);
+            },
+            memory,
+            kind,
+            FakeTarget {});
+        auto const cells = cellsOf(allocation.after, roots);
+        CHECK(std::ranges::none_of(
+            cells, [](uint32_t cell) { return cell == isoline::compiler::machine::NoRootCell; }));
+        CHECK(std::ranges::all_of(cells, [&](uint32_t cell) { return cell == cells.front(); }));
+        CHECK(allocation.frame->spillBytes <= 16);
+    }
+}
+
+TEST_CASE("LinearScan.rootListedLaterInItsBlockKeepsItsCell")
+{
+    // Two dead roots made one after the other in one block, the second listed by the call after both, the
+    // first by a call after that: the first's cell must hold it from its definition to its listing, so the
+    // second, whose span in the layout lies between them, may not take it, or its store overwrites the first
+    // before the call that lists the first (DeadRoots::Kept: the exnrefs' maps and the abstract stack's).
+    for (auto const kind:
+         { isoline::compiler::SafepointRoots::Fixed, isoline::compiler::SafepointRoots::MovingEvery })
+    {
+        INFO(isoline::compiler::safepointRootsRow(kind).name);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto first = VirtualRegister {};
+        auto second = VirtualRegister {};
+        auto const allocation = allocateRooted(
+            [&](Builder& b) {
+                auto const block = b.function().createBlock(Hotness::Normal);
+                first = b.general();
+                b.constant(block, first, 1);
+                second = b.general();
+                b.constant(block, second, 2);
+                callListing(b, block, { second });
+                callListing(b, block, { first });
+                auto const result = b.general();
+                b.constant(block, result, 0);
+                b.ret(block, result);
+            },
+            memory,
+            kind,
+            FakeTarget {});
+        CHECK(allocation.after.rootCell(first) != allocation.after.rootCell(second));
+    }
+}
+
+TEST_CASE("LinearScan.rootKeptAroundALoopKeepsItsCell")
+{
+    // A dead root made before a loop and listed by a call in it (DeadRoots::Kept: the abstract stack keeps a
+    // local the loop never writes): its cell must hold it on every iteration, so a root made in the loop past
+    // that call, which the next iteration's call comes back to, may not take it, though in the layout the
+    // later root's span starts past the earlier root's last listing.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto kept = VirtualRegister {};
+    auto made = VirtualRegister {};
+    auto const allocation = allocateRooted(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const entry = f.createBlock(Hotness::Normal);
+            auto const header = f.createBlock(Hotness::Normal);
+            auto const body = f.createBlock(Hotness::Normal);
+            auto const exit = f.createBlock(Hotness::Normal);
+            kept = b.general();
+            b.constant(entry, kept, 1);
+            auto const i0 = b.general();
+            b.constant(entry, i0, 10);
+            b.jump(entry, header, { i0 });
+            auto const i = b.general();
+            f.setParameters(header, std::to_array({ i }));
+            b.branch(header, i, body, exit);
+            callListing(b, body, { kept });
+            made = b.general();
+            b.constant(body, made, 2);
+            callListing(b, body, { made });
+            auto const next = b.general();
+            b.add(body, next, i, i);
+            b.jump(body, header, { next });
+            b.ret(exit, i);
+        },
+        memory,
+        isoline::compiler::SafepointRoots::MovingEvery,
+        FakeTarget {});
+    CHECK(allocation.after.rootCell(kept) != allocation.after.rootCell(made));
+}
+
+TEST_CASE("LinearScan.rootKeptPastAColdBlockKeepsItsCell")
+{
+    // A dead root listed by a call after a join, where one way to the join runs through a cold block that
+    // linearize() lays out after the join: a root made and listed in that block, whose span in the layout
+    // lies wholly past the first root's last listing, still runs between the first root's definition and
+    // that listing, so the two may not share a cell.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto kept = VirtualRegister {};
+    auto made = VirtualRegister {};
+    auto const allocation = allocateRooted(
+        [&](Builder& b) {
+            auto& f = b.function();
+            auto const entry = f.createBlock(Hotness::Normal);
+            auto const cold = f.createBlock(Hotness::Cold);
+            auto const hot = f.createBlock(Hotness::Normal);
+            auto const join = f.createBlock(Hotness::Normal);
+            kept = b.general();
+            b.constant(entry, kept, 1);
+            auto const condition = b.general();
+            b.constant(entry, condition, 0);
+            b.branch(entry, condition, cold, hot);
+            b.jump(hot, join);
+            made = b.general();
+            b.constant(cold, made, 2);
+            callListing(b, cold, { made });
+            b.jump(cold, join);
+            callListing(b, join, { kept });
+            auto const result = b.general();
+            b.constant(join, result, 0);
+            b.ret(join, result);
+        },
+        memory,
+        isoline::compiler::SafepointRoots::MovingEvery,
+        FakeTarget {});
+    CHECK(allocation.after.rootCell(kept) != allocation.after.rootCell(made));
+}
+
+TEST_CASE("LinearScan.randomRootedFunctionsCheck")
+{
+    // randomFunctionsCheck's functions with roots: each call lists a random few of the values in scope,
+    // across diamonds, loops and their parameters. Under every SafepointRoots, each seed's function is
+    // allocated, every root's cell written at its definition alone (verifyRootCells()), and the checker finds
+    // each root in its cell at every call that lists it, though roots share cells.
+    for (auto const kind: { isoline::compiler::SafepointRoots::Fixed,
+                            isoline::compiler::SafepointRoots::MovingEvery,
+                            isoline::compiler::SafepointRoots::MovingLive })
+        for (auto const seed: std::views::iota(uint64_t { 1 }, uint64_t { 101 }))
+        {
+            INFO(isoline::compiler::safepointRootsRow(kind).name << " seed " << seed);
+            auto memory = std::pmr::monotonic_buffer_resource {};
+            std::ignore = allocateRooted(
+                [seed](Builder& b) { RandomFunction { b, seed, RootListings::Random }.build(); },
+                memory,
+                kind,
+                FakeTarget {},
+                100'000);
+        }
+}
+
+TEST_CASE("LinearScan.unreachableBlocksRootsTakeNoCell")
+{
+    // A block no edge reaches, whose parameter a call in it lists: linearize() leaves the block out, so the
+    // listing never runs and no edge delivers the parameter to a cell. Its safepoint keeps no root under any
+    // SafepointRoots, as RootPolicy::Live's narrowing already had it, and the root takes no cell; keeping it,
+    // as the abstract stack's and the exnrefs' maps did, gave it a cell nothing wrote, which
+    // verifyRootCells() refused (InternalVerificationFailed). Selection lays out every block it makes, so
+    // only a function built by hand has one.
+    for (auto const kind: { isoline::compiler::SafepointRoots::Fixed,
+                            isoline::compiler::SafepointRoots::MovingEvery,
+                            isoline::compiler::SafepointRoots::MovingLive })
+    {
+        INFO(isoline::compiler::safepointRootsRow(kind).name);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto parameter = VirtualRegister {};
+        auto const allocation = allocateRooted(
+            [&](Builder& b) {
+                auto& f = b.function();
+                auto const entry = f.createBlock(Hotness::Normal);
+                auto const unreached = f.createBlock(Hotness::Normal);
+                auto const result = b.general();
+                b.constant(entry, result, 0);
+                b.ret(entry, result);
+                parameter = b.general();
+                f.setParameters(unreached, std::to_array({ parameter }));
+                callListing(b, unreached, { parameter });
+                b.ret(unreached, parameter);
+            },
+            memory,
+            kind,
+            FakeTarget {});
+        CHECK(allocation.after.roots(allocation.after.safepoints().front()).empty());
+        CHECK(allocation.after.rootCell(parameter) == isoline::compiler::machine::NoRootCell);
+    }
+}
+
+TEST_CASE("LinearScan.rootDefinedNowhereIsRefused")
+{
+    // A root a laid-out call lists that no instruction defines and no block takes as a parameter: ill-formed,
+    // with no store to write its cell. Where the maps keep the dead roots, the allocation refuses it
+    // (InternalVerificationFailed) as it gathers the roots' cells; RootPolicy::Live's narrowing drops it as
+    // dead, and the allocation goes on without it.
+    for (auto const kind: { isoline::compiler::SafepointRoots::Fixed,
+                            isoline::compiler::SafepointRoots::MovingEvery,
+                            isoline::compiler::SafepointRoots::MovingLive })
+    {
+        INFO(isoline::compiler::safepointRootsRow(kind).name);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const build = [](Builder& b) {
+            auto const block = b.function().createBlock(Hotness::Normal);
+            callListing(b, block, { b.general() });
+            auto const result = b.general();
+            b.constant(block, result, 0);
+            b.ret(block, result);
+        };
+        auto function = MachineFunction { memory,
+                                          isoline::compiler::machine::ContextReload::None,
+                                          isoline::compiler::machine::contextSlotOf(
+                                              isoline::compiler::machine::ContextReload::None),
+                                          isoline::compiler::SpeculationBarrier::None,
+                                          isoline::compiler::RowContextEntry::SameInstanceKept,
+                                          kind };
+        auto builder = Builder { function, defaultTarget };
+        build(builder);
+        auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+        auto const frame = LinearScanAllocator { CompileLimits {} }.allocate(
+            function,
+            defaultTarget,
+            64,
+            CancellationInterruption { CompileCancellation {} },
+            *allocationArena);
+        if (isoline::compiler::safepointRootsRow(kind).deadRoots == isoline::compiler::DeadRoots::Kept)
+        {
+            REQUIRE_FALSE(frame.has_value());
+            CHECK(frame.error().code == CompileErrorCode::InternalVerificationFailed);
+            CHECK(frame.error().pass == "register-allocation");
+        }
+        else
+            CHECK(frame.has_value());
+    }
+}
+
+TEST_CASE("LinearScan.checkerFindsARootInAnotherRootsCell")
+{
+    // Two roots of one call, each in its cell; one named the other's cell: the stack map would read the other
+    // root as it, which the checker reports at that call.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto first = VirtualRegister {};
+    auto second = VirtualRegister {};
+    auto call = uint32_t { 0 };
+    auto allocation = allocateRooted(
+        [&](Builder& b) {
+            auto const block = b.function().createBlock(Hotness::Normal);
+            first = b.general();
+            b.constant(block, first, 1);
+            second = b.general();
+            b.constant(block, second, 2);
+            call = b.call(block);
+            b.function().addSafepoint(
+                isoline::compiler::machine::MachineSafepoint { .instruction = call, .opaqueCount = 0 },
+                std::array { first, second });
+            auto const result = b.general();
+            b.constant(block, result, 0);
+            b.ret(block, result);
+        },
+        memory,
+        isoline::compiler::SafepointRoots::MovingEvery,
+        FakeTarget {});
+    auto& after = allocation.after;
+    REQUIRE(after.rootCell(first) != after.rootCell(second));
+    after.setRootCell(second, after.rootCell(first));
+    auto const checked =
+        checkAssignment(allocation.before, after, FakeTarget {}, *allocation.frame, 64, memory);
+    REQUIRE_FALSE(checked.has_value());
+    CHECK(checked.error().kind == AssignmentFaultKind::RootCellLost);
+    CHECK(checked.error().instruction == call);
+}
+
+namespace
+{
+
 /// FakeConvention, but preserving f1 in part (AAPCS64's low 64 bits of v8–v15, PreservedWidth::Low64): the
 /// shape of arm64's WasmInternal row on the two-register file, which no x86-64 row has (#210's review, S4).
 inline constexpr auto LowHalfConvention = [] {
@@ -3493,4 +3994,113 @@ TEST_CASE("LinearScan.spilledConstantsAreEmittedAgainNotStored")
                                     [](Move const& move) { return move.from.kind == LocationKind::Constant; })
               == row.constantMoves);
     }
+}
+
+namespace
+{
+
+/// An allocation of @p build on FakeTarget in a function whose safepoint roots are @p roots, asking
+/// @p interruption; unchecked.
+Allocation allocateRootedAsking(Build const& build,
+                                isoline::compiler::SafepointRoots roots,
+                                std::pmr::memory_resource& memory,
+                                isoline::compiler::intermediate::IInterruption const& interruption)
+{
+    auto const functionOf = [&] {
+        return MachineFunction { memory,
+                                 isoline::compiler::machine::ContextReload::None,
+                                 isoline::compiler::machine::contextSlotOf(
+                                     isoline::compiler::machine::ContextReload::None),
+                                 isoline::compiler::SpeculationBarrier::None,
+                                 isoline::compiler::RowContextEntry::SameInstanceKept,
+                                 roots };
+    };
+    auto result = Allocation { .before = functionOf(), .after = functionOf(), .frame = {} };
+    auto beforeBuilder = Builder { result.before, defaultTarget };
+    build(beforeBuilder);
+    auto afterBuilder = Builder { result.after, defaultTarget };
+    build(afterBuilder);
+    auto allocationArena = isoline::compiler::testing::AllocationArena { memory };
+    result.frame = LinearScanAllocator { CompileLimits {} }.allocate(
+        result.after, defaultTarget, 64, interruption, *allocationArena);
+    return result;
+}
+
+/// A loop whose roots a collection may move: one defined before the loop and listed at the calls in it and
+/// before it, read by the last of those (an indirect call's target) in the gap it starts in after the first;
+/// one a loop header's parameter; one dead past its call. A block no path reaches passes its own parameter,
+/// a root defined nowhere laid out, to the header.
+void movingRootsLoop(Builder& b)
+{
+    using isoline::compiler::machine::MachineSafepoint;
+    auto& f = b.function();
+    auto const entry = f.createBlock(Hotness::Normal);
+    auto const header = f.createBlock(Hotness::Normal);
+    auto const body = f.createBlock(Hotness::Normal);
+    auto const exit = f.createBlock(Hotness::Normal);
+    auto const orphan = f.createBlock(Hotness::Normal);
+    auto const outer = b.general();
+    b.constant(entry, outer, 7);
+    auto const target = b.general();
+    b.constant(entry, target, 11);
+    auto const first = b.call(entry);
+    f.addSafepoint(MachineSafepoint { .instruction = first }, std::array { outer, target });
+    auto const called = b.general();
+    auto const indirect = b.callIndirect(entry, target, called);
+    f.addSafepoint(MachineSafepoint { .instruction = indirect }, std::array { outer, target });
+    b.jump(entry, header, { called });
+    auto const looped = b.general();
+    f.setParameters(header, std::array { looped });
+    b.branch(header, looped, body, exit);
+    auto const dead = b.general();
+    b.constant(body, dead, 1);
+    auto const call = b.call(body);
+    f.addSafepoint(MachineSafepoint { .instruction = call }, std::array { looped, outer, dead });
+    auto const next = b.general();
+    b.add(body, next, looped, outer);
+    b.jump(body, header, { next });
+    b.ret(exit, b.sum(exit, std::array { outer, looped, target }));
+    auto const ghost = b.general();
+    f.setParameters(orphan, std::array { ghost });
+    auto const unreached = b.call(orphan);
+    f.addSafepoint(MachineSafepoint { .instruction = unreached }, std::array { ghost });
+    b.jump(orphan, header, { ghost });
+}
+
+} // namespace
+
+TEST_CASE("LinearScan.stopsAtEveryPollOfMovingRoots")
+{
+    // As stopsAtEveryPollOfARootsStores, where a collection may move what the roots refer to and the maps
+    // keep the live ones alone (SafepointRoots::MovingLive, P20b), over movingRootsLoop(): the edges into a
+    // root parameter's block covered, a listing walked back to its root's definition, two roots placed in
+    // the cells, the safepoints' roots narrowed and read by position. A Stop lands at every poll of the
+    // allocation, and the run no answer stops allocates.
+    for (auto const continues: std::views::iota(uint64_t { 0 }))
+    {
+        INFO("stopped at question " << continues + 1);
+        REQUIRE(continues < 100'000);
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto const interruption =
+            isoline::compiler::intermediate::testing::StoppingInterruption { continues, 1 };
+        auto const allocation = allocateRootedAsking(
+            movingRootsLoop, isoline::compiler::SafepointRoots::MovingLive, memory, interruption);
+        if (allocation.frame.has_value())
+        {
+            CHECK(continues > 10);
+            break;
+        }
+        CHECK(allocation.frame.error().code == CompileErrorCode::Cancelled);
+        CHECK(interruption.questions() == continues + 1);
+    }
+}
+
+TEST_CASE("LinearScan.movingRootsLoopChecks")
+{
+    // movingRootsLoop() allocated whole where the maps keep the live roots alone
+    // (SafepointRoots::MovingLive), and re-simulated by the AssignmentChecker: every read finds its value,
+    // the moved roots reloaded from their cells.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    std::ignore =
+        allocateRooted(movingRootsLoop, memory, isoline::compiler::SafepointRoots::MovingLive, defaultTarget);
 }

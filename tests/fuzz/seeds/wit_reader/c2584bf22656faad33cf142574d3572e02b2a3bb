@@ -1,0 +1,17 @@
+package foo:maps;
+
+interface maps {
+  // Basic pam type nes=ery.
+    get-path-with-query: func() -> option<string>;
+    /// Set the combinatiis represents an empty  e
+    set-path-with-query: func(path-with-query: option<string>) -> result;
+
+    // key types
+  type int-key-map = map<u32, string>;
+  type cap = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

@@ -36,6 +36,7 @@
 #include <isoline/runtime/AtomicExecution.hpp>
 #include <isoline/runtime/AtomicKernels.hpp>
 #include <isoline/runtime/AtomicTrapOrder.hpp>
+#include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Segment.hpp>
 #include <isoline/runtime/Store.hpp>
@@ -1586,14 +1587,18 @@ template <OperationId Id>
     // The wait's checks trap on an unshared memory before this, so it has a shared one.
     static_assert(runtime::checksAddress(runtime::AtomicAddressUse::Wait, runtime::AtomicCheck::Sharing),
                   "memory.atomic.wait checks sharing, so that it never waits on an unshared memory");
-    auto const outcome = state.context->store.atomicWait(
-        *memory.shared(),
-        runtime::maskedAtomicAddress(*effective, view, width),
-        runtime::ExpectedValue { .value = fp[base + 1], .widthBytes = static_cast<uint8_t>(width) },
-        static_cast<int64_t>(fp[base + 2]));
-    if (!outcome) [[unlikely]]
-        return leaveTrapped(*state.context, state.stepsLeft, outcome.error());
-    fp[base] = runtime::WaitOutcomeTable[std::to_underlying(*outcome)].resultCode;
+    auto const flow = runStep(
+        state,
+        waitOnStore,
+        base,
+        AtomicWaitRequest { .memory = memory.shared().get(),
+                            .effective = *effective,
+                            .checkedLength = view.length,
+                            .expected = runtime::ExpectedValue { .value = fp[base + 1],
+                                                                 .widthBytes = static_cast<uint8_t>(width) },
+                            .timeoutNanoseconds = static_cast<int64_t>(fp[base + 2]) });
+    if (flow != Flow::Continue) [[unlikely]]
+        return flow;
     return next<Id>(state);
 }
 
@@ -1734,6 +1739,36 @@ template <OperationId Id>
     }
 }
 
+/// Whether the debug stop at @p pc goes to the debugger: the running instance has one, and every stop does or
+/// that one.
+/// @param context The invocation.
+/// @param pc The debug stop.
+/// @return Whether it does.
+[[nodiscard]] ISOLINE_INTERPRETER_BODY bool isStopAskedFor(Context const& context, Word const* pc) noexcept
+{
+    constexpr auto Bits = uint32_t { std::numeric_limits<uint64_t>::digits };
+    auto const* const debug = context.instance->debug;
+    if (debug == nullptr)
+        return false;
+    auto const ordinal = secondIndexOf(immediateOperand<OperationId::DebugStop, 0>(pc));
+    return debug->attention->load(std::memory_order_relaxed) != 0
+           || ((debug->breakpoints[ordinal / Bits] >> (ordinal % Bits)) & 1U) != 0;
+}
+
+/// The debug stop: notes where the invocation is, and goes to the debugger where that asked for it. Neither a
+/// poll nor a step, so that debug code takes the steps production code does.
+/// @param state The registers; pc is left at the instruction it precedes.
+/// @return Flow::Continue to go on, or how execution stops.
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow stopBeforeInstruction(State& state) noexcept
+{
+    constexpr auto Id = OperationId::DebugStop;
+    state.context->lastStop = state.pc;
+    if (isStopAskedFor(*state.context, state.pc)) [[unlikely]]
+        if (auto const flow = runStep(state, debugStop); flow != Flow::Continue)
+            return flow;
+    return next<Id>(state);
+}
+
 /// The operations of a body of their own: control without operands, moves, constants, selects, globals,
 /// the accesses of memories other than memory 0, memory.size and memory.grow, the bulk operations, the table
 /// operations, the drops, the reference operations, unconditional branches, if, br_table, return, throw and
@@ -1747,6 +1782,8 @@ template <OperationId Id>
         return trapFlow(runtime::TrapCode::Unreachable);
     else if constexpr (Id == OperationId::Nop)
         return next<Id>(state);
+    else if constexpr (Id == OperationId::DebugStop)
+        return stopBeforeInstruction(state);
     else if constexpr (Id == OperationId::Move64)
     {
         fp[slotOperand<0>(pc)] = fp[slotOperand<1>(pc)];
@@ -1860,6 +1897,13 @@ template <OperationId Id>
         static_assert(detail::NoOperation<Id>, "every operation of Operations.def has a body");
 }
 
+/// Runs GC operation @p Id (OperationFamily::Aggregates), defined in AggregateOperations.hpp, which every
+/// translation unit that runs the family includes (SwitchDispatchCold.cpp, TailCallAggregates.cpp).
+/// @param state The registers; pc is left at the operation that runs next.
+/// @return Flow::Continue to go on, or how execution stops.
+template <OperationId Id>
+[[nodiscard]] ISOLINE_INTERPRETER_BODY Flow aggregateOperation(State& state) noexcept;
+
 /// Runs operation @p Id at State::pc: its body, chosen by its row.
 /// @param state The registers; pc is left at the operation that runs next.
 /// @return Flow::Continue to go on, or how execution stops.
@@ -1889,6 +1933,8 @@ template <OperationId Id>
         return inlineAtomicAccess<Id>(state);
     else if constexpr (operationRow(Id).family == OperationFamily::Atomics)
         return atomicOperation<Id>(state);
+    else if constexpr (operationRow(Id).family == OperationFamily::Aggregates)
+        return aggregateOperation<Id>(state);
     else
         return specialOperation<Id>(state);
 }

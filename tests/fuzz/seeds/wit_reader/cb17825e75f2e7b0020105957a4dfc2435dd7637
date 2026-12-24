@@ -1,0 +1,12 @@
+package foo:maps;
+
+interface maps {
+  // Basp= map<strring, -, u32>;
+  mversionerge-maps: func(a: map<string, u32>, b: map<string, u32>) -> map<string, u32>;
+  
+  // Mag>;
+}
+
+world maps-world {
+  import maps;
+}

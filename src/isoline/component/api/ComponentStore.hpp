@@ -23,6 +23,7 @@
 #include <isoline/component/api/AsyncHost.hpp>
 #include <isoline/component/api/CallError.hpp>
 #include <isoline/component/api/Component.hpp>
+#include <isoline/component/api/HostObjects.hpp>
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/Calls.hpp>
@@ -56,6 +57,17 @@ class HostResourceType
     /// @throws std::bad_alloc When the identity cannot be stored.
     HostResourceType(std::string name, std::shared_ptr<IHostResourceDestructor> destructor);
 
+    /// A fresh object-backed resource type (P14a D6): each resource is a host object a store holds
+    /// (ComponentStore::newObject()), destroyed when its last own drops. Every copy shares its one object
+    /// table.
+    /// @param name Its name, for messages.
+    /// @return The type.
+    /// @throws std::bad_alloc When the identity or the table cannot be stored.
+    [[nodiscard]] static HostResourceType objectBacked(std::string name);
+
+    /// Its object table; null unless it is object-backed (objectBacked()).
+    [[nodiscard]] std::shared_ptr<HostObjectTable> const& objects() const noexcept { return _objects; }
+
     /// Its name.
     [[nodiscard]] std::string const& name() const noexcept { return _identity->name; }
 
@@ -88,6 +100,22 @@ class HostResourceType
 
     std::shared_ptr<HostResourceIdentity const> _identity;
     std::shared_ptr<IHostResourceDestructor> _destructor;
+    std::shared_ptr<HostObjectTable> _objects {}; ///< Its objects, for an object-backed type; else null.
+};
+
+/// What an embedder keeps per store (P14a D8: WASI's per-store context), which host functions reach through
+/// ComponentStore::embedderState(). The store owns it and destroys it last, after every host object and own.
+class IEmbedderState
+{
+  public:
+    virtual ~IEmbedderState() = default;
+
+  protected:
+    IEmbedderState() = default;
+    IEmbedderState(IEmbedderState const&) = default;
+    IEmbedderState& operator=(IEmbedderState const&) = default;
+    IEmbedderState(IEmbedderState&&) = default;
+    IEmbedderState& operator=(IEmbedderState&&) = default;
 };
 
 /// The permit to make a HostComponentContext from a store's state: only ComponentStore and
@@ -283,7 +311,9 @@ class ComponentInstance
 {
   public:
     /// The function exported at @p path: export names joined by `#` (`api#run` for the export `run` of
-    /// the instance the root exports as `api`).
+    /// the instance the root exports as `api`). As a Linker matches an import, a name finds the export of
+    /// that exact name; else, for an interface name with a version, the highest semver-compatible version
+    /// exported (`wasi:cli/run@0.3.2#run` finds the `run` of a guest built against 0.3.0).
     /// @param path The path.
     /// @return The function: one the instance lifts, or a host function it re-exports from its imports,
     ///         typed as the instance exports it; none for no such export or an export of another sort; or
@@ -512,6 +542,9 @@ struct StoreState final: runtime::IHostOwnSink
     /// whether their lowering failed or the callee never started.
     void returned(std::span<canonical::ResourceValue const> owns) noexcept override;
 
+    /// The embedder's state of the store (ComponentStore::embedderState()); null for none. Declared first, so
+    /// that it is destroyed last: after the runtime store and every object an own of it held.
+    std::unique_ptr<IEmbedderState> embedderState {};
     runtime::ComponentStore runtime;     ///< The runtime store.
     ComponentStore* owner = nullptr;     ///< The ComponentStore holding it: re-pointed when it moves.
     uint64_t serial = 0;                 ///< Unique in the process: what tells its handles apart.
@@ -570,6 +603,15 @@ class ComponentStore
                    ComponentConfig const& config,
                    isoline::api::IPollObserver* observer = nullptr);
 
+    /// An empty, live store holding @p embedderState, as the constructor above.
+    /// @param embedderState What the embedder keeps per store (embedderState()); destroyed last, with the
+    /// store.
+    ComponentStore(isoline::api::Engine const& engine,
+                   isoline::api::IMemoryAllocator& allocator,
+                   ComponentConfig const& config,
+                   std::unique_ptr<IEmbedderState> embedderState,
+                   isoline::api::IPollObserver* observer = nullptr);
+
     ComponentStore(ComponentStore const&) = delete;
     ComponentStore& operator=(ComponentStore const&) = delete;
     /// Takes @p other's state; @p other is left empty, for destruction or assignment only. Precondition
@@ -621,6 +663,42 @@ class ComponentStore
                                                                              uint32_t rep,
                                                                              canonical::Ownership ownership);
 
+    /// The embedder's state of the store, given at construction.
+    /// @return It; null for none, or for a moved-from store.
+    [[nodiscard]] IEmbedderState* embedderState() noexcept
+    {
+        return _state == nullptr ? nullptr : _state->embedderState.get();
+    }
+
+    /// Keeps @p object as a resource of the object-backed @p type (P14a D6) and gives the host an own of it,
+    /// which it hands to the guest (a host function's result) or drops; the object is destroyed when its last
+    /// own drops.
+    /// @param type An object-backed type (checked: HostResourceType::objectBacked()), one the store's
+    ///             instantiations imported.
+    /// @param object The object (checked: not null).
+    /// @return The own; or WrongResource when no instantiation imported @p type, ResourceExhausted past
+    ///         ComponentLimits::maxHostOwns: the object is destroyed.
+    /// @throws std::bad_alloc When the object or the own cannot be stored: the object is destroyed.
+    [[nodiscard]] std::expected<ResourceValue, canonical::Trap> newObject(
+        HostResourceType const& type, std::unique_ptr<IHostObject> object);
+
+    /// The object a resource of the object-backed @p type stands for in this store: what a borrow, or an own
+    /// the host holds, names by its representation.
+    /// @return It; or null when @p type is not object-backed, the representation names no live object of this
+    ///         store (another store's, a dropped one's), or the store is gone.
+    [[nodiscard]] IHostObject* object(HostResourceType const& type, uint32_t rep) noexcept;
+
+    /// Takes the object of an own the host holds out of the store (P14a D6): an own parameter moved to the
+    /// host
+    /// (`consume-body(this)`). The store holds the own no more and destroys nothing; the host owns the
+    /// object.
+    /// @param type An object-backed type (checked).
+    /// @param rep The own's representation.
+    /// @return The object; or StoreDeleted, or WrongResource when the store has no such type, or
+    ///         UnknownHandle when the host holds no own of it: nothing changed.
+    [[nodiscard]] std::expected<std::unique_ptr<IHostObject>, canonical::Trap> release(
+        HostResourceType const& type, uint32_t rep);
+
     /// How many owns of @p own's resource (its type and rep) the host holds: what a drop or a call may
     /// still take.
     /// @return The count; 0 for a moved-from store.
@@ -654,8 +732,16 @@ class ComponentStore
     /// the reference ticks only at nesting depth 0. Contour's model, one store per extension driven from its
     /// own event loop, calls it whenever the extension's completions may have arrived.
     /// @return Ran when it resumed a thread; AwaitingHost when none is ready and a host call or deferred work
-    ///         is outstanding; Idle when nothing can change; or LockedDown, LoopReentered, StoreDeleted; or a
-    ///         thread's or a completion's failure, which locks the store down.
+    ///         is outstanding, or a guest's atomic wait is suspended on a fiber (WaitPolicy::Suspend), which
+    ///         a notify from another thread, an interrupt or its timeout ends; Idle when nothing can change;
+    ///         or LockedDown, LoopReentered, StoreDeleted; or a thread's or a completion's failure, which
+    ///         locks the store down.
+    ///
+    /// An embedder that drives the store with tick() alone gets no wake-up for a suspended atomic wait:
+    /// while tick() returns AwaitingHost with a guest's wait suspended, a notify from another OS thread wakes
+    /// only a loop parked in runUntil() (or a waiting call's loop); otherwise it is seen by the next tick(),
+    /// which resumes the woken thread. Such an embedder ticks again when its own event loop next turns, or
+    /// waits in runUntil().
     [[nodiscard]] std::expected<TickResult, ComponentCallError> tick() noexcept;
 
     /// Runs the store's loop until @p call resolved, waiting for the host's completions while no thread is

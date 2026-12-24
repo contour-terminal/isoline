@@ -459,3 +459,18 @@ TEST_CASE("AsyncTask.lockdownStopsATaskParkedOnAnotherThread")
     CHECK(token->stop_requested());
     CHECK(pending.state() == PendingState::Failed);
 }
+
+TEST_CASE("AsyncTask.failedTaskYieldsItsFailureAtOnce")
+{
+    // What a generated asynchronous binding returns when a handle names no host object: no body runs.
+    auto const failure = isoline::api::HostFailure { .kind = isoline::api::HostFailureKind::Embedder,
+                                                     .code = 0xB1,
+                                                     .mismatch = std::nullopt };
+    auto task = isoline::component::api::typed::failedTask<uint32_t>(failure);
+    task.handle().resume();
+    REQUIRE(task.done());
+    auto const result = task.result();
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().kind == failure.kind);
+    CHECK(result.error().code == failure.code);
+}

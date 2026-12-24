@@ -1,0 +1,6 @@
+
+world foo { import u32a: func(); }
+world bar {include foo with { b2 as b2 }
+    include bao with { b2 as b2 }
+    include bauuuuuuuuuuuuuuuuuuuuuuuuuuuuufoo with { b2 as buu}
+}

@@ -1,0 +1,36 @@
+package a:b@1.0.1;
+
+@since(version = 1.0.0)
+interface foo1 {}
+
+@since(version = 1.0.0)
+interface foo2 {
+  @since(version = 1.0.0)
+  resource r2 {}
+
+  @since(version = 1.0.0)
+  type t1 = u32;
+  @since(version = 1.0.0)
+  record t2 { a: u32 }
+  @since(version = 1.0.0)
+  enum t3 { a }
+  @since(version = 1.0.0)
+  flags t4 { a }
+  @since(version = 1.0.0)
+  variant t5 { a }
+
+  @since(version = 1.0.0)
+  resource t7 {
+    @since(version = 1.0.0)
+    constructor();
+  }
+}
+
+interface deprecated1 {
+  @since(version = 1.0.0)
+  @deprecated(version = 1.0.1)
+  type t1 = u32;
+
+ @unstable(feature = foo)
+  type t4 = u32;
+}

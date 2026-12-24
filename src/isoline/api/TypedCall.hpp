@@ -51,6 +51,8 @@ struct TypedCallError
     std::optional<FuncType> found {}; ///< SignatureMismatch: the type the function has.
 };
 
+/// A guest function called as a C++ function of @p Signature, a function type R(Args...): only the
+/// specialization below is defined.
 template <typename Signature>
 class TypedCall;
 
@@ -99,11 +101,20 @@ class TypedCall<R(Args...)>
     using Results = detail::TypedResults<R>::List;
     static constexpr auto ResultCount = std::tuple_size_v<Results>;
 
+    /// Whether the types of @p List (a std::tuple) include a reference. A trait, not a lambda called in a
+    /// constant expression: no code of it is left for a run to reach.
+    template <typename List>
+    struct HoldsReference: std::false_type
+    {
+    };
+    template <typename... Ts>
+    struct HoldsReference<std::tuple<Ts...>>: std::bool_constant<(std::is_same_v<Ts, Ref> || ...)>
+    {
+    };
+
     /// Whether the signature has a reference, which only the checked path takes.
     static constexpr auto HasReference =
-        (std::is_same_v<Args, Ref> || ...) || []<typename... Rs>(std::type_identity<std::tuple<Rs...>>) {
-            return (std::is_same_v<Rs, Ref> || ...);
-        }(std::type_identity<Results> {});
+        HoldsReference<std::tuple<Args...>>::value || HoldsReference<Results>::value;
 
     /// The one result of a function that has one, else void.
     template <typename List>

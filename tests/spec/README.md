@@ -2,8 +2,8 @@
 
 `isoline_spectest` runs the imported suites: the core specification's (`tests/spec/files.txt`) and the
 component model's three (`tests/component-files.txt`), each file beside the `.oracle` manifest
-`scripts/import-spec-tests.py` wrote for it. `docs/conformance.md` lists what each suite skips and why;
-this file names where the runner itself checks otherwise than a suite's own runner would.
+`scripts/import-spec-tests.py` wrote for it. `docs/conformance.md` lists what each suite skips and leaves
+pending, and why; this file names where the runner itself checks otherwise than a suite's own runner would.
 
 ## Declared deviations
 

@@ -142,12 +142,14 @@ BADGES = (
           evidence=(Evidence("Apache-2.0", "LICENSE", r"^ +Apache License\n +Version 2\.0, January 2004$"),)),
     Badge("basics", "cxx", "C++", "static", message="23", link=repoLink("CMakeLists.txt"),
           evidence=(Evidence("C++23", "CMakeLists.txt", r"^set\(CMAKE_CXX_STANDARD 23\)$"),)),
-    # core-cpp is first-party (contour-terminal/core-cpp, vendored). Catch2, third-party, is allowed only where
+    # core-cpp is first-party (contour-terminal/core-cpp, vendored), and so is libunicode
+    # (contour-terminal/libunicode), which core-cpp's core::text brings and IsolineDependencies.cmake looks for
+    # before core-cpp fetches it. Catch2, third-party, is allowed only where
     # it is test-only: in an ISOLINE_TESTING block, or under tests/. vendor/wasm-c-api is the standard
     # WebAssembly C API's headers, which Isoline implements, not a dependency it links.
     Badge("basics", "dependencies", "third-party runtime dependencies", "static", message="none",
           color="brightgreen", link=repoLink("cmake/IsolineDependencies.cmake"),
-          evidence=(*(Evidence("none", path, dependencyCall(), absent=True, strip=TEST_ONLY_BLOCK)
+          evidence=(*(Evidence("none", path, dependencyCall("libunicode "), absent=True, strip=TEST_ONLY_BLOCK)
                       for path in CMAKE_FILES),
                     *(Evidence("none", path, dependencyCall("Catch2 ", "NAME Catch2 "), absent=True)
                       for path in TEST_CMAKE_FILES))),

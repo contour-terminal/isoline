@@ -1,0 +1,7 @@
+package foo:bar;
+
+interface fo {
+  resource b;
+  resource a {   constructor() -> result<b, string>;
+  }
+}

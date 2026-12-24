@@ -1,0 +1,25 @@
+// The world Isoline's WASI host bindings are generated from (src/isoline/wasi/generated/): the union of the worlds
+// it serves, so that every interface they share is generated once. No plain name clashes between them.
+package isoline:host;
+
+world wasi {
+    include wasi:cli/command@0.3.2;
+    include wasi:http/middleware@0.3.2;
+
+    // The WASI 0.2.9 interfaces wasip3 toolchains still link (D13's exception, docs/conformance.md): served
+    // from the 0.3 host, one import per row, so the list shrinks to nothing once they stop linking them.
+    import wasi:io/error@0.2.9;
+    import wasi:io/poll@0.2.9;
+    import wasi:io/streams@0.2.9;
+    import wasi:clocks/monotonic-clock@0.2.9;
+    import wasi:cli/environment@0.2.9;
+    import wasi:cli/exit@0.2.9;
+    import wasi:cli/stdin@0.2.9;
+    import wasi:cli/stdout@0.2.9;
+    import wasi:cli/stderr@0.2.9;
+    import wasi:cli/terminal-input@0.2.9;
+    import wasi:cli/terminal-output@0.2.9;
+    import wasi:cli/terminal-stdin@0.2.9;
+    import wasi:cli/terminal-stdout@0.2.9;
+    import wasi:cli/terminal-stderr@0.2.9;
+}

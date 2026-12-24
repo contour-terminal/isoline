@@ -1,0 +1,1368 @@
+@since(version = 0.3.0)
+interface types {
+    @since(version = 0.3.0)
+    use wasi:clocks/types@0.3.2.{duration};
+
+    /// Error codes.
+    ///
+    /// In theory, every API can return any error code.
+    /// In practice, API's typically only return the errors documented per API
+    /// combined with a couple of errors that are always possible:
+    /// - `other`
+    /// - `access-denied`
+    /// - `not-supported`
+    /// - `out-of-memory`
+    ///
+    /// See each individual API for what the POSIX equivalents are. They sometimes differ per API.
+    @since(version = 0.3.0)
+    variant error-code {
+        /// Access denied.
+        ///
+        /// POSIX equivalent: EACCES, EPERM
+        access-denied,
+
+        /// The operation is not supported.
+        ///
+        /// POSIX equivalent: EOPNOTSUPP, ENOPROTOOPT, EPFNOSUPPORT, EPROTONOSUPPORT, ESOCKTNOSUPPORT
+        not-supported,
+
+        /// One of the arguments is invalid.
+        ///
+        /// POSIX equivalent: EINVAL, EDESTADDRREQ, EAFNOSUPPORT
+        invalid-argument,
+
+        /// Not enough memory to complete the operation.
+        ///
+        /// POSIX equivalent: ENOMEM, ENOBUFS
+        out-of-memory,
+        
+        /// The operation timed out before it could finish completely.
+        ///
+        /// POSIX equivalent: ETIMEDOUT
+        timeout,
+        
+        /// The operation is not valid in the socket's current state.
+        invalid-state,
+        
+        /// The local address is not available.
+        ///
+        /// POSIX equivalent: EADDRNOTAVAIL
+        address-not-bindable,
+        
+        /// A bind operation failed because the provided address is already in
+        /// use or because there are no ephemeral ports available.
+        ///
+        /// POSIX equivalent: EADDRINUSE
+        address-in-use,
+        
+        /// The remote address is not reachable.
+        ///
+        /// POSIX equivalent: EHOSTUNREACH, EHOSTDOWN, ENETDOWN, ENETUNREACH, ENONET
+        remote-unreachable,
+
+        /// The connection was forcefully rejected.
+        ///
+        /// POSIX equivalent: ECONNREFUSED
+        connection-refused,
+
+        /// A write failed because the connection was broken.
+        ///
+        /// POSIX equivalent: EPIPE
+        connection-broken,
+
+        /// The connection was reset.
+        ///
+        /// POSIX equivalent: ECONNRESET
+        connection-reset,
+        
+        /// The connection was aborted.
+        ///
+        /// POSIX equivalent: ECONNABORTED
+        connection-aborted,
+
+        /// The size of a datagram sent to a UDP socket exceeded the maximum
+        /// supported size.
+        ///
+        /// POSIX equivalent: EMSGSIZE
+        datagram-too-large,
+
+        /// A catch-all for errors not captured by the existing variants.
+        /// Implementations can use this to extend the error type without
+        /// breaking existing code.
+        other(option<string>),
+    }
+
+    @since(version = 0.3.0)
+    enum ip-address-family {
+        /// Similar to `AF_INET` in POSIX.
+        ipv4,
+
+        /// Similar to `AF_INET6` in POSIX.
+        ipv6,
+    }
+
+    @since(version = 0.3.0)
+    type ipv4-address = tuple<u8, u8, u8, u8>;
+    @since(version = 0.3.0)
+    type ipv6-address = tuple<u16, u16, u16, u16, u16, u16, u16, u16>;
+
+    @since(version = 0.3.0)
+    variant ip-address {
+        ipv4(ipv4-address),
+        ipv6(ipv6-address),
+    }
+
+    @since(version = 0.3.0)
+    record ipv4-socket-address {
+        /// sin_port
+        port: u16,
+        /// sin_addr
+        address: ipv4-address,
+    }
+
+    @since(version = 0.3.0)
+    record ipv6-socket-address {
+        /// sin6_port
+        port: u16,
+        /// sin6_flowinfo
+        flow-info: u32,
+        /// sin6_addr
+        address: ipv6-address,
+        /// sin6_scope_id
+        scope-id: u32,
+    }
+
+    @since(version = 0.3.0)
+    variant ip-socket-address {
+        ipv4(ipv4-socket-address),
+        ipv6(ipv6-socket-address),
+    }
+
+    /// A TCP socket resource.
+    ///
+    /// The socket can be in one of the following states:
+    /// - `unbound`
+    /// - `bound` (See note below)
+    /// - `listening`
+    /// - `connecting`
+    /// - `connected`
+    /// - `closed`
+    /// See <https://github.com/WebAssembly/WASI/blob/main/proposals/sockets/TcpSocketOperationalSemantics-0.3.0.md>
+    /// for more information.
+    ///
+    /// Note: Except where explicitly mentioned, whenever this documentation uses
+    /// the term "bound" without backticks it actually means: in the `bound` state *or higher*.
+    /// (i.e. `bound`, `listening`, `connecting` or `connected`)
+    ///
+    /// WASI uses shared ownership semantics: the `tcp-socket` handle and all
+    /// derived `stream` and `future` values reference a single underlying OS
+    /// socket:
+    /// - Send/receive streams remain functional after the original `tcp-socket`
+    ///   handle is dropped.
+    /// - The stream returned by `listen` behaves similarly.
+    /// - Client sockets returned by `tcp-socket::listen` are independent and do
+    ///   not keep the listening socket alive.
+    ///
+    /// The OS socket is closed only after the last handle is dropped. This
+    /// model has observable effects; for examprned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send beforeepubs/9699919799/functions/getsockname.html>
+        /// - <https://man7.org/linux/man-pages/man2/getsockname.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getsockname>
+        /// - <https://man.freebsd.org/cgi/man.cgi?getsockname>
+        @since(version = 0.3.0)
+        get-local-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Get the remote address.
+        ///
+        /// # Typical errors
+        /// - `invalid-state`: The socket is not connected to a remote address. (ENOTCONN)
+        ///
+        /// # References
+        /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/getpeername.html>
+        /// - <https://man7.org/linux/man-pages/man2/getpeername.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getpeername>
+        /// - <https://man.freebsd.org/cgi/man.cgi?query=getpeername&sektion=2&n=1>
+        @since(version = 0.3.0)
+        get-remote-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Whether the socket is in the `listening` state.
+        ///
+        /// Equivalent to the SO_ACCEPTCONN socket option.
+        @since(version = 0.3.0)
+        get-is-listening: func() -> bool;
+
+        /// Whether }}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}      /// - `keep-alive-count`
+        /// - `hop-limit`
+        /// - `receive-buffer-size`
+        /// - `send-buffer-size`
+        ///
+        /// # Typical errors
+        /// - `invalid-state`:             The socket is already in the `connected` state. (EISCONN, EINVAL on BSD)
+        /// - `invalid-state`:             The socket is already in the `listening` state.
+        /// - `address-in-use`:            Tried to perform an implicit bind, but there were no ephemeral ports available. (EADDRINUSE)
+        ///
+        /// # Implementors note
+        /// This method returns a single perpetual stream that should only close
+        /// on fatal errors (
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send beforeepubs/9699919799/functions/getsockname.html>
+        /// - <https://man7.org/linux/man-pages/man2/getsockname.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getsockname>
+        /// - <https://man.freebsd.org/cgi/man.cgi?getsockname>
+        @since(version = 0.3.0)
+        get-local-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Get the remote address.
+        ///
+        /// # Typical errors
+        /// - `invalid-state`: The socket is not connected to a remote address. (ENOTCONN)
+        ///
+        /// # References
+        /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/getpeername.html>
+        /// - <https://man7.org/linux/man-pages/man2/getpeername.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getpeername>
+        /// - <https://man.freebsd.org/cgi/man.cgi?query=getpeername&sektion=2&n=1>
+        @since(version = 0.3.0)
+        get-remote-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Whether the socket is in the `listening` state.
+        ///
+        /// Equivalent to the SO_ACCEPTCONN socket option.
+        @since(version = 0.3.0)
+        get-is-listening: func() -> bool;
+
+        /// Whether this is a IPv4 or IPv6 socket.
+        ///
+        /// This is the value passed to the constructor.
+        ///
+        /// Equivalent to the SO_DOMAIN socket option.
+        @since(version = 0.3.0)
+        get-address-family: func() -> ip-address-family;
+
+        /// Hints the desired listen queue size. Implementations are free to
+        /// ignore this.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// Any other value will never cause an error, but it might be silently
+        /// clamped and/or rounded.
+        ///
+        /// # Typical errors
+        /// - `not-supported`:        (set) The platform does not support changing the backlog size after the initial listen.
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        /// - `invalid-state`:        (set) The socket is in the `connecting` or `connected` state.
+        @since(version = 0.3.0)
+        set-listen-backlog-size: func(value: u64) -> result<_, error-code>;
+
+        /// Enables or disables keepalive.
+        ///
+        /// The keepalive behavior can be adjusted using:
+        /// - `keep-alive-idle-time`
+        /// - `keep-alive-interval`
+        /// - `keep-alive-count`
+        /// These properties can be configured while `keep-alive-enabled` is
+        /// false, but only come into effect when `keep-alive-enabled` is true.
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalide provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send beforeepubs/9699919799/functions/getsockname.html>
+        /// - <https://man7.org/linux/man-pages/man2/getsockname.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getsockname>
+        /// - <https://man.freebsd.org/cgi/man.cgi?getsockname>
+        @since(version = 0.3.0)
+        get-local-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Get the remote address.
+        ///
+        /// # Typical errors
+        /// - `invalid-state`: The socket is not connected to a remote address. (ENOTCONN)
+        ///
+        /// # References
+        /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/getpeername.html>
+        /// - <https://man7.org/linux/man-pages/man2/getpeername.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getpeername>
+        /// - <https://man.freebsd.org/cgi/man.cgi?query=getpeername&sektion=2&n=1>
+        @since(version = 0.3.0)
+        get-remote-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Whether the socket is in the `listening` state.
+        ///
+        /// Equivalent to the SO_ACCEPTCONN socket option.
+        @since(version = 0.3.0)
+        get-is-listening: func() -> bool;
+
+        /// Whether this is a IPv4 or IPv6 socket.
+        ///
+        /// This is the value passed to the constructor.
+        ///
+        /// Equivalent to the SO_DOMAIN socket option.
+        @since(version = 0.3.0)
+        get-address-family: func() -> ip-address-family;
+
+        /// Hints the desired listen queue size. Implementations are free to
+        /// ignore this.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// Any other value will never cause an error, but it might be silently
+        /// clamped and/or rounded.
+        ///
+        /// # Typical errors
+        /// - `not-supported`:        (set) The platform does not support changing the backlog size after the initial listen.
+        /// - `invalid-argumepnt`:     (set) The provided value was 0.
+        /// - `invalid-state`:        (set) The socket is in the `connecting` or `connected` state.
+        @since(version = 0.3.0)
+        set-listen-backlog-size: func(value: u64) -> result<_, error-code>;
+
+        /// Enables or disables keepalive.
+        ///
+        /// The keepalive behavior can be adjusted using:
+        /// - `keep-alive-idle-time`
+        /// - `keep-alive-interval`
+        /// - `keep-alive-count`
+        /// These properties can be configured while `keep-alive-enabled` is
+        /// false, but only come into effect when `keep-alive-enabled` is true.
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send before
+        /// aborting the connection.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPCNT socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-count: func() -> result<u32, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-count: func(value: u32) -> result<_, error-code>;
+
+        /// Equivalent to the IP_licitly bind the socket to a random free port.
+        ///
+        /// Normally, the returned sockets are bound, in the `connected` state
+        /// and immediately ready for I/O. Though, depending on exact timing and
+        /// circumstances, a newly accepted connection ma       /// This is the value passed to the constructor.
+        ///
+        /// Equivalent to the SO_DOMAIN socket option.
+        @since(version = 0.3.0)
+        get-address-family: func() -> ip-address-family;
+
+        /// Hints the desired listen queue size. Implementations are free to
+        /// ignore this.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// Any other value will never cause an error, but it might be silently
+        /// clamped and/or rounded.
+        ///
+        /// # Typical errors
+        /// - `not-supported`:        (set) The platform does not support changing the backlog size after the initial listen.
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        /// - `invalid-state`:        (set) The socket is in the `connecting` or `connected` state.
+        @since(version = 0.3.0)
+        set-listen-backlog-size: func(value: u64) -> result<_, error-code>;
+
+        /// Enables or disables keepalive.
+        ///
+        /// The keepalive behavior can be adjusted using:
+        /// - `keep-alive-idle-time`
+        /// - `keep-alive-interval`
+        /// - `keep-alive-count`
+        /// These properties can be configured while `keep-alive-enabled` is
+        /// false, but only come into effect when `keep-alive-enabled` is true.
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send before
+        /// aborting the connection.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPCNT socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-count: func() -> result<u32, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-count: func(value: u32) -> result<_, error-code>;
+
+        /// Equivalent to the IP_licitly bind the socket to a random free port.
+        ///
+        /// Normally, the returned sockets are bound, in the `connected` state
+        /// and immediately ready for I/O. Though, depending on exact timing and
+        /// circumstances, a newly accepted connection may already be `closed`
+        /// by the time the server attempts to perform its first I/O on it. This
+        /// is true regardless of whether the WASI implementation uses
+        /// "synthesized" sockets or not (see Implementors Notes below).
+        ///
+        /// The following properties are inherited from the listener socket:
+        /// - `address-family`
+        /// - `keep-alive-enabled`
+        /// - `keep-alive-idle-time`
+        /// - `keep-alive-interval`
+        /// - `keep-alive-count`
+        /// - `hop-limit`
+        /// - `receive-buffer-size`
+        /// - `send-buffer-size`
+        ///
+        /// # Typical errors
+        /// - `invalid-state`:             The socket is already in the `connected` state. (EISCONN, EINVAL on BSD)
+        /// - `invalid-state`:             The socket is already in the `listening` state.
+        /// - `address-in-use`:            Tried to perform an implicit bind, but there were no ephemeral ports available. (EADDRINUSE)
+        ///
+        /// # Implementors note
+        /// This method returns a single perpetual stream that should only close
+        /// on fatal errors (
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send beforeepubs/9699919799/functions/getsockname.html>
+        /// - <https://man7.org/linux/man-pages/man2/getsockname.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getsockname>
+        /// - <https://man.freebsd.org/cgi/man.cgi?getsockname>
+        @since(version = 0.3.0)
+        get-local-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Get the remote address.
+        ///
+        /// # Typical errors
+        /// - `invalid-state`: The socket is not connected to a remote address. (ENOTCONN)
+        ///
+        /// # References
+        /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/getpeername.html>
+        /// - <https://man7.org/linux/man-pages/man2/getpeername.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getpeername>
+        /// - <https://man.freebsd.org/cgi/man.cgi?query=getpeername&sektion=2&n=1>
+        @since(version = 0.3.0)
+        get-remote-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Whether the socket is in the `listening` state.
+        ///
+        /// Equivalent to the SO_ACCEPTCONN socket option.
+        @since(version = 0.3.0)
+        get-is-listening: func() -> bool;
+
+        /// Whether }}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}      /// - `keep-alive-count`
+        /// - `hop-limit`
+        /// - `receive-buffer-size`
+        /// - `send-buffer-size`
+        ///
+        /// # Typical errors
+        /// - `invalid-state`:             The socket is already in the `connected` state. (EISCONN, EINVAL on BSD)
+        /// - `invalid-state`:             The socket is already in the `listening` state.
+        /// - `address-in-use`:            Tried to perform an implicit bind, but there were no ephemeral ports available. (EADDRINUSE)
+        ///
+        /// # Implementors note
+        /// This method returns a single perpetual stream that should only close
+        /// on fatal errors (
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send beforeepubs/9699919799/functions/getsockname.html>
+        /// - <https://man7.org/linux/man-pages/man2/getsockname.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getsockname>
+        /// - <https://man.freebsd.org/cgi/man.cgi?getsockname>
+        @since(version = 0.3.0)
+        get-local-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Get the remote address.
+        ///
+        /// # Typical errors
+        /// - `invalid-state`: The socket is not connected to a remote address. (ENOTCONN)
+        ///
+        /// # References
+        /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/getpeername.html>
+        /// - <https://man7.org/linux/man-pages/man2/getpeername.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getpeername>
+        /// - <https://man.freebsd.org/cgi/man.cgi?query=getpeername&sektion=2&n=1>
+        @since(version = 0.3.0)
+        get-remote-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Whether the socket is in the `listening` state.
+        ///
+        /// Equivalent to the SO_ACCEPTCONN socket option.
+        @since(version = 0.3.0)
+        get-is-listening: func() -> bool;
+
+        /// Whether this is a IPv4 or IPv6 socket.
+        ///
+        /// This is the value passed to the constructor.
+        ///
+        /// Equivalent to the SO_DOMAIN socket option.
+        @since(version = 0.3.0)
+        get-address-family: func() -> ip-address-family;
+
+        /// Hints the desired listen queue size. Implementations are free to
+        /// ignore this.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// Any other value will never cause an error, but it might be silently
+        /// clamped and/or rounded.
+        ///
+        /// # Typical errors
+        /// - `not-supported`:        (set) The platform does not support changing the backlog size after the initial listen.
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        /// - `invalid-state`:        (set) The socket is in the `connecting` or `connected` state.
+        @since(version = 0.3.0)
+        set-listen-backlog-size: func(value: u64) -> result<_, error-code>;
+
+        /// Enables or disables keepalive.
+        ///
+        /// The keepalive behavior can be adjusted using:
+        /// - `keep-alive-idle-time`
+        /// - `keep-alive-interval`
+        /// - `keep-alive-count`
+        /// These properties can be configured while `keep-alive-enabled` is
+        /// false, but only come into effect when `keep-alive-enabled` is true.
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted witahout error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send before
+        /// aborting the connection.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPCNT socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-count: func() -> result<u32, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-count: func(value: u32) -> result<_, error-code>;
+
+        /// Equivalent to the IP_licitly bind the socket to a random free port.
+        ///
+        /// Normally, the returned sockets are bound, in the `connected` state
+        /// and immediately ready for I/O. Though, depending on exact timing and
+        /// circumstances, a newly accepted connection ma       /// This is the value passed to the constructor.
+        ///
+        /// Equivalent to the SO_DOMAIN socket option.
+        @since(version = 0.3.0)
+        get-address-family: func() -> ip-address-family;
+
+        /// Hints the desired listen queue size. Implementations are free to
+        /// ignore this.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// Any other value will never cause an error, but it might be silently
+        /// clamped and/or rounded.
+        ///
+        /// # Typical errors
+        /// - `not-supported`:        (set) The platform does not support changing the backlog size after the initial listen.
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        /// - `invalid-state`:        (set) The so919799/functions/getpeername.html>
+        /// - <https://man7.org/linux/man-pages/man2/getpeername.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getpeername>
+        /// - <https://man.freebsd.org/cgi/man.cgi?query=getpeername&sektion=2&n=1>
+        @since(version = 0.3.0)
+        get-remote-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Whether the socket is in the `listening` state.
+        ///
+        /// Equivalent to the SO_ACCEPTCONN socket option.
+        @since(version = 0.3.0)
+        get-is-listening: func() -> bool;
+
+        /// Whether this is a IPv4 or IPv6 socket.
+        ///
+        /// This is the value passed to the constructor.
+        ///
+        /// Equivalent to the SO_DOMAIN socket option.
+        @since(version = 0.3.0)
+        get-address-family: func() -> ip-address-family;
+
+        /// Hints the desired listen queue size. Implementations are free to
+        /// ignore this.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// Any other value will never cause an error, but it might be silently
+        /// clamped and/or rounded.
+        ///
+        /// # Typical errors
+        /// - `not-supported`:        (set) The platform does not support changing the backlog size after the initial listen.
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        /// - `invalid-state`:        (set) The socket is in the `connecting` or `connected` state.
+        @since(version = 0.3.0)
+        set-listen-backlog-size: func(value: u64) -> result<_, error-code>;
+
+        /// Enables or disables keepalive.
+        ///
+        /// The keepalive behavior can be adjusted using:
+        /// - `keep-alive-idle-time`
+        /// - `keep-alive-interval`
+        /// - `keep-alive-count`
+        /// These properties can be configured while `keep-alive-enabled` is
+        /// false, but only come into effect when `keep-alive-enabled` is true.
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send before
+        /// aborting the connection.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPCNT socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-count: func() -> result<u32, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-count: func(value: u32) -> result<_, error-code>;
+
+        /// Equivalent to the IP_licitly bind the socket to a random free port.
+        ///
+        /// Normally, the returned sockets are bound, in the `connected` state
+        /// and immediately ready for I/O. Though, depending on exact timing and
+        /// circumstances, a newly accepted connection ma       /// This is the value passed to the constructor.
+        ///
+        /// Equivalent to the SO_DOMAIN socket option.
+        @since(version = 0.3.0)
+        get-address-family: func() -> ip-address-family;
+
+        /// Hints the desired listen queue size. Implementations are free to
+        /// ignore this.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// Any other value will never cause an error, but it might be silently
+        /// clamped and/or rounded.
+        ///
+        /// # Typical errors
+        /// - `not-supported`:        (set) The platform does not support changing the backlog size after the initial listen.
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        /// - `invalid-state`:        (set) The socket is in the `connecting` or `connected` state.
+        @since(version = 0.3.0)
+        set-listen-backlog-size: func(value: u64) -> result<_, error-code>;
+
+        /// Enables or disables keepalive.
+        ///
+        /// The keepalive behavior can be adjusted using:
+        /// - `keep-alive-idle-time`
+        /// - `keep-alive-interval`
+        /// - `keep-alive-count`
+        /// These properties can be configured while `keep-alive-enabled` is
+        /// false, but only come into effect when `keep-alive-enabled` is true.
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send before
+        /// aborting the connection.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPCNT socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-count: func() -> result<u32, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-count: func(value: u32) -> result<_, error-code>;
+
+        /// Equivalent to the IP_licitly bind the socket to a random free port.
+        ///
+        /// Normally, the returned sockets are bound, in the `connected` state
+        /// and immediately ready for I/O. Though, depending on exact timing and
+        /// circumstances, a newly accepted connection may already be `closed`
+        /// by the time the server attempts to perform its first I/O on it. This
+        /// is true regardless of whether the WASI implementation uses
+        /// "synthesized" sockets or not (see Implementors Notes below).
+        ///
+        /// The following properties are inherited from the listener socket:
+        /// - `address-family`
+        /// - `keep-alive-enabled`
+        /// - `keep-alive-idle-time`
+        /// - `keep-alive-interval`
+        /// - `keep-alive-count`
+        /// - `hop-limit`
+        /// - `receive-buffer-size`
+        /// - `send-buffer-size`
+        ///
+        /// # Typical errors
+        /// - `invalid-state`:             The socket is already in the `connected` state. (EISCONN, EINVAL on BSD)
+        /// - `invalid-state`:             The socket is already in the `listening` state.
+        /// - `address-in-use`:            Tried to perform an implicit bind, but there were no ephemeral ports available. (EADDRINUSE)
+        ///
+        /// # Implementors note
+        /// This method returns a single perpetual stream that should only close
+        /// on fatal errors (
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send beforeepubs/9699919799/functions/getsockname.html>
+        /// - <https://man7.org/linux/man-pages/man2/getsockname.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getsockname>
+        /// - <https://man.freebsd.org/cgi/man.cgi?getsockname>
+        @since(version = 0.3.0)
+        get-local-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Get the remote address.
+        ///
+        /// # Typical errors
+        /// - `invalid-state`: The socket is not connected to a remote address. (ENOTCONN)
+        ///
+        /// # References
+        /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/getpeername.html>
+        /// - <https://man7.org/linux/man-pages/man2/getpeername.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getpeername>
+        /// - <https://man.freebsd.org/cgi/man.cgi?query=getpeername&sektion=2&n=1>
+        @since(version = 0.3.0)
+        get-remote-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Whether the socket is in the `listening` state.
+        ///
+        /// Equivalent to the SO_ACCEPTCONN socket option.
+        @since(version = 0.3.0)
+        get-is-listening: func() -> bool;
+
+        /// Whether }}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}      /// - `keep-alive-count`
+        /// - `hop-limit`
+        /// - `receive-buffer-size`
+        /// - `send-buffer-size`
+        ///
+        /// # Typical errors
+        /// - `invalid-state`:             The socket is already in the `connected` state. (EISCONN, EINVAL on BSD)
+        /// - `invalid-state`:             The socket is already in the `listening` state.
+        /// - `address-in-use`:            Tried to perform an implicit bind, but there were no ephemeral ports available. (EADDRINUSE)
+        ///
+        /// # Implementors note
+        /// This method returns a single perpetual stream that should only close
+        /// on fatal errors (
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send beforeepubs/9699919799/functions/getsockname.html>
+        /// - <https://man7.org/linux/man-pages/man2/getsockname.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getsockname>
+        /// - <https://man.freebsd.org/cgi/man.cgi?getsockname>
+        @since(version = 0.3.0)
+        get-local-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Get the remote address.
+        ///
+        /// # Typical errors
+        /// - `invalid-state`: The socket is not connected to a remote address. (ENOTCONN)
+        ///
+        /// # References
+        /// - <https://pubs.opengroup.org/onlinepubs/9699919799/functions/getpeername.html>
+        /// - <https://man7.org/linux/man-pages/man2/getpeername.2.html>
+        /// - <https://learn.microsoft.com/en-us/windows/win32/api/winsock/nf-winsock-getpeername>
+        /// - <https://man.freebsd.org/cgi/man.cgi?query=getpeername&sektion=2&n=1>
+        @since(version = 0.3.0)
+        get-remote-address: func() -> result<ip-socket-address, error-code>;
+
+        /// Whether the socket is in the `listening` state.
+        ///
+        /// Equivalent to the SO_ACCEPTCONN socket option.
+        @since(version = 0.3.0)
+        get-is-listening: func() -> bool;
+
+        /// Whether this is a IPv4 or IPv6 socket.
+        ///
+        /// This is the value passed to the constructor.
+        ///
+        /// Equivalent to the SO_DOMAIN socket option.
+        @since(version = 0.3.0)
+        get-address-family: func() -> ip-address-family;
+
+        /// Hints the desired listen queue size. Implementations are free to
+        /// ignore this.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// Any other value will never cause an error, but it might be silently
+        /// clamped and/or rounded.
+        ///
+        /// # Typical errors
+        /// - `not-supported`:        (set) The platform does not support changing the backlog size after the initial listen.
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        /// - `invalid-state`:        (set) The socket is in the `connecting` or `connected` state.
+        @since(version = 0.3.0)
+        set-listen-backlog-size: func(value: u64) -> result<_, error-code>;
+
+        /// Enables or disables keepalive.
+        ///
+        /// The keepalive behavior can be adjusted using:
+        /// - `keep-alive-idle-time`
+        /// - `keep-alive-interval`
+        /// - `keep-alive-count`
+        /// These properties can be configured while `keep-alive-enabled` is
+        /// false, but only come into effect when `keep-alive-enabled` is true.
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// The maximum amount of keepalive packets TCP should send before
+        /// aborting the connection.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPCNT socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-count: func() -> result<u32, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-count: func(value: u32) -> result<_, error-code>;
+
+        /// Equivalent to the IP_licitly bind the socket to a random free port.
+        ///
+        /// Normally, the returned sockets are bound, in the `connected` state
+        /// and immediately ready for I/O. Though, depending on exact timing and
+        /// circumstances, a newly accepted connection ma       /// This is the value passed to the constructor.
+        ///
+        /// Equivalent to the SO_DOMAIN socket option.
+        @since(version = 0.3.0)
+        get-address-family: func() -> ip-address-family;
+
+        /// Hints the desired listen queue size. Implementations are free to
+        /// ignore this.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// Any other value will never cause an error, but it might be silently
+        /// clamped and/or rounded.
+        ///
+        /// # Typical errors
+        /// - `not-supported`:        (set) The platform does not support changing the backlog size after the initial listen.
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        /// - `invalid-state`:        (set) The socket is in the `connecting` or `connected` state.
+        @since(version = 0.3.0)
+        set-listen-backlog-size: func(value: u64) -> result<_, error-code>;
+
+        /// Enables or disables keepalive.
+        ///
+        /// The keepalive behavior can be adjusted using:
+        /// - `keep-alive-idle-time`
+        /// - `keep-alive-interval`
+        /// - `keep-alive-count`
+        /// These properties can be configured while `keep-alive-enabled` is
+        /// false, but only come into effect when `keep-alive-enabled` is true.
+        ///
+        /// Equivalent to the SO_KEEPALIVE socket option.
+        @since(version = 0.3.0)
+        get-keep-alive-enabled: func() -> result<bool, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-enabled: func(value: bool) -> result<_, error-code>;
+
+        /// Amount of time the connection has to be idle before TCP starts
+        /// sending keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+        /// thisckage a:b999999999999999;
+
+world a {
+  import xeeeeeeeeeee setting may differ from the value thateeeeeeeeeeee: async fun was set.
+        ///
+        /// Equivalent to the TCP_KEEPIDLE socket option. (TCP_KEEPALIVE on MacOS)
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-idle-time: func() -> result<duration, error-code>;
+        @since(version = 0.3.0)
+        set-keep-alive-idle-time: func(value: duration) -> result<_, error-code>;
+
+        /// The time between keepalive packets.
+        ///
+        /// If the provided value is 0, an `invalid-argument` error is returned.
+        /// All other values are c();
+}
+
+accepted without error, but may be
+        /// clamped or rounded. As a result, the value read back from
+    world b {
+  include a;
+  impo    /// this setting may differ from the value that was set.
+        ///
+        /// Equivalent to the TCP_KEEPINTVL socket option.
+        ///
+        /// # Typical errors
+        /// - `invalid-argument`:     (set) The provided value was 0.
+        @since(version = 0.3.0)
+        get-keep-alive-interval: func() -> result<duration, error-code>;
+     rt x: fun   @since(version = 0.3.0)
+        set-keep-alive-interval: func(value: duration) -> result<_, error-code>;
+
+        /// Thec ();
+}
+
+maxim

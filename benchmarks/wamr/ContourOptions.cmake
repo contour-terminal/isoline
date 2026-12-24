@@ -53,3 +53,13 @@ list(TRANSFORM ISOLINE_WAMR_CONTOUR_OPTIONS REPLACE "^WAMR_BUILD_SHARED_MEMORY 0
 if(ISOLINE_WAMR_THREADS_OPTIONS STREQUAL ISOLINE_WAMR_CONTOUR_OPTIONS)
     message(FATAL_ERROR "wamr-threads: Contour's WAMR options have no \"WAMR_BUILD_SHARED_MEMORY 0\" row to turn on")
 endif()
+
+# The GC benchmarks' WAMR (P20 D13, the interpreter bar): Contour's, with GC on (P20 Task 0's pin,
+# `wamr.gc.options`), the one row it differs by; WAMR_BUILD_GC forces reference types on, which Contour's are.
+# Its fast interpreter runs GC (Task 0: wasm_interp_fast.c handles every GC opcode but array.init_data and
+# array.init_elem, which no GC kernel uses). The runner sets its GC heap (RuntimeInitArgs::gc_heap_size).
+list(TRANSFORM ISOLINE_WAMR_CONTOUR_OPTIONS REPLACE "^WAMR_BUILD_GC 0$" "WAMR_BUILD_GC 1"
+     OUTPUT_VARIABLE ISOLINE_WAMR_GC_OPTIONS)
+if(ISOLINE_WAMR_GC_OPTIONS STREQUAL ISOLINE_WAMR_CONTOUR_OPTIONS)
+    message(FATAL_ERROR "wamr-gc: Contour's WAMR options have no \"WAMR_BUILD_GC 0\" row to turn on")
+endif()

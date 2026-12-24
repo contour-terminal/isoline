@@ -1,0 +1,46 @@
+package a:b@1.0.1;
+
+@since(version = 1.0.0)
+interface foo1 {}
+
+@since(version = 1.0.0)
+interface foo2 {}
+
+@since(version = 2.0.0)
+interface foo3 {}
+
+@unstable(feature = foo2)
+interface foo4 {}
+
+@since(version = 1.0.1)
+world w1 {}
+
+@since(version = 1.0.0)
+world w2 {}
+
+interface in-an-interface {
+  @since(version = 1.0.0)
+  foo: func();
+  @since(version = 1.0.0)
+  resource r1;
+  @since(version = 1.0.0)
+  resource r2 {}
+
+  @since(version = 1.0.0)
+  type t1 = u32;
+  @since(version = 1.0.0)
+  record t2 { a: u32 }
+  @since(version = 1.0.0)
+  enum t3 { a }
+  @since(version = 1.0.0)
+  flags t4 { a }
+  @since(version = 1.0.0)
+  variant t5 { a }
+
+  @since(version = 1.0.0)
+  resource r3 {
+    @since(version = 1.0.0)
+    #constructor();
+
+  resource t7
+}

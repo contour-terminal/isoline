@@ -34,6 +34,7 @@
 #include <isoline/component/runtime/Completions.hpp>
 #include <isoline/component/runtime/ComponentPlan.hpp>
 #include <isoline/component/runtime/ElementTypes.hpp>
+#include <isoline/component/runtime/FiberWaiting.hpp>
 #include <isoline/component/runtime/Forwarding.hpp>
 #include <isoline/component/runtime/HostCalls.hpp>
 #include <isoline/component/runtime/PassedValues.hpp>
@@ -47,6 +48,7 @@
 #include <isoline/fiber/FiberStack.hpp>
 #include <isoline/fiber/FiberStackAllocator.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
+#include <isoline/runtime/Waiting.hpp>
 
 namespace isoline::component::runtime
 {
@@ -444,7 +446,9 @@ class StoreCompletions final: public IHostCompletions
     /// @copydoc IHostCompletions::outstandingOf
     [[nodiscard]] uint32_t outstandingOf(uint32_t instance) const noexcept override;
     /// @copydoc IHostCompletions::wait
-    [[nodiscard]] std::expected<void, CallError> wait() override;
+    [[nodiscard]] std::expected<void, CallError> wait(SuspendedWaits const& suspended) override;
+    /// @copydoc IHostCompletions::wake
+    void wake() noexcept override;
 
   private:
     ComponentStore* _store;
@@ -460,6 +464,37 @@ class StoreCompletions final: public IHostCompletions
 [[nodiscard]] fiber::IFiberStackAllocator& systemFiberStacks();
 
 /// What a ComponentStore is made with besides its engine and its allocator: all of it fixed at construction.
+namespace testing
+{
+    struct CollectorAccess;
+} // namespace testing
+
+/// The collector of a component store's core store: its engine's (EngineConfig::collector), unless a test
+/// chose another through testing::CollectorAccess, in a header Isoline does not install, as the fiber-root
+/// tests put a store under the stress collector; an embedder chooses its collector by its engine.
+class CoreCollector
+{
+  public:
+    /// Its engine's.
+    constexpr CoreCollector() noexcept = default;
+
+    /// What builds it in place of its engine's; null for its engine's.
+    [[nodiscard]] constexpr isoline::api::Store::CollectorFactory factory() const noexcept
+    {
+        return _factory;
+    }
+
+  private:
+    friend struct testing::CollectorAccess;
+
+    constexpr explicit CoreCollector(isoline::api::Store::CollectorFactory factory) noexcept:
+        _factory { factory }
+    {
+    }
+
+    isoline::api::Store::CollectorFactory _factory = nullptr; ///< Builds it; null for its engine's.
+};
+
 struct ComponentStoreConfig
 {
     /// The component caps it enforces; checkStoreLimits() must accept them (checked).
@@ -475,6 +510,8 @@ struct ComponentStoreConfig
     /// When its calls run on a fiber, and the order its ticks pick ready threads in: the embedder's default,
     /// or a test's (ConcurrencyTestingKey).
     ConcurrencyConfig concurrency {};
+    /// The collector of its core store: its engine's, or a test's (CoreCollector).
+    CoreCollector collector {};
 };
 
 /// A component store (D2): one api::Store holding every core instance of every component instance,
@@ -562,6 +599,20 @@ class ComponentStore final: public IBuiltinHost
 
     /// The completions of its host calls: what a host completion posts from any thread, and its loops drain.
     [[nodiscard]] CompletionQueue& completions() noexcept { return *_completions; }
+
+    /// What the store's loop parks through for the host's completions (StoreCompletions::wait()): the
+    /// environment its core store's fiber environment wraps, whose clock every suspended wait's deadline is
+    /// measured on and whose interrupt wake the core store's interrupter shares.
+    /// @return It; as long-lived as the store.
+    [[nodiscard]] isoline::runtime::IWaitEnvironment& loopWaitEnvironment() noexcept
+    {
+        return _fiberWait.loop();
+    }
+
+    /// What its core store's waits park through (WaitPolicy::Suspend): they suspend the current thread's
+    /// fiber.
+    /// @return It; as long-lived as the store.
+    [[nodiscard]] FiberWaitEnvironment& fiberWaitEnvironment() noexcept { return _fiberWait; }
 
     /// Its asynchronous host calls in progress.
     [[nodiscard]] HostCallTable& hostCalls() noexcept { return _hostCalls; }
@@ -718,6 +769,14 @@ class ComponentStore final: public IBuiltinHost
     ComponentLimits _limits;
     IHostOwnSink* _hostOwns;
     isoline::api::EngineIdentity _identity;
+    /// What its loop parks through where its engine runs threads and the host has the futex row (as an
+    /// api::Store makes for itself: SystemWaitEnvironment::futexForOneStore()); null otherwise.
+    std::unique_ptr<isoline::runtime::SystemWaitEnvironment> _futexWait;
+    /// What its loop parks through otherwise: slices of its engine's waitInterruptSlice.
+    isoline::runtime::SystemWaitEnvironment _slicedWait;
+    /// What its core store's waits park through (WaitPolicy::Suspend), wrapping the loop's environment.
+    /// Before _store, which refers to it from its construction on, and outlives it.
+    FiberWaitEnvironment _fiberWait;
     std::unique_ptr<isoline::api::Store> _store;
     ResourceStore _resources;
     std::shared_ptr<canonical::LiveBytesBudget> _liveBytes;

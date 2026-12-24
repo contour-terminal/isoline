@@ -39,6 +39,7 @@
 #include <isoline/component/runtime/testing/Watchdog.hpp>
 #include <isoline/component/text/Forms.hpp>
 #include <isoline/component/types/TypeArena.hpp>
+#include <isoline/fiber/testing/SystemFiberStacks.hpp>
 #include <isoline/runtime/testing/ReportedContractChecks.hpp>
 #include <isoline/testing/JoiningThread.hpp>
 #include <isoline/text/TextLimits.hpp>
@@ -71,6 +72,7 @@ using isoline::component::api::testing::lookup;
 using isoline::component::api::testing::require;
 using isoline::component::api::typed::TypeOf;
 using isoline::component::api::typed::Unit;
+using isoline::component::canonical::TrapCode;
 using isoline::component::canonical::ValueBuilder;
 using isoline::component::canonical::Values;
 using isoline::component::types::DefinedType;
@@ -462,6 +464,16 @@ enum class Route : uint8_t
     Values, ///< By the Values route: `get` writes what Rig::makeStream makes.
     Typed,  ///< As typed host functions returning HostStream<uint8_t> and HostFuture<Unit>.
 };
+
+/// Charges @p store's live bytes until @p room are left.
+/// @return What it charged, to release again.
+[[nodiscard]] uint64_t fillBudget(ComponentStore& store, uint64_t room)
+{
+    auto& budget = *store.runtime().liveBytes();
+    auto const taken = budget.available() - std::min(budget.available(), room);
+    REQUIRE(budget.charge(taken).has_value());
+    return taken;
+}
 
 /// The failure an embedder's host function reports in the rigs: @p code.
 [[nodiscard]] HostFailure embedderFailure(uint32_t code)
@@ -1507,11 +1519,19 @@ class ListProducer final: public IStreamProducer<T>
                                                                Finish,
                                                                Waker const&) noexcept override
     {
-        std::ignore = destination.write(std::span { elements });
+        if (beforeWrite)
+            beforeWrite();
+        wrote = destination.write(std::span { elements });
+        if (afterWrite)
+            afterWrite();
         return Progress::Completed;
     }
 
-    std::vector<T> elements {}; ///< What it writes; an Own the guest took is left empty.
+    std::vector<T> elements {};           ///< What it writes; an Own the guest took is left empty.
+    std::function<void()> beforeWrite {}; ///< Runs as it is asked, before it writes.
+    std::function<void()> afterWrite {};  ///< Runs once it wrote.
+    /// What its last write answered.
+    std::optional<std::expected<uint32_t, isoline::component::canonical::Trap>> wrote {};
 };
 
 /// A consumer that keeps every element it reads.
@@ -1524,14 +1544,22 @@ class ListConsumer final: public IStreamConsumer<T>
                                                                Finish,
                                                                Waker const&) noexcept override
     {
+        if (beforeRead)
+            beforeRead();
         auto read = source.read(source.remaining());
         if (read)
             for (auto& element: *read)
                 received.push_back(std::move(element));
+        failure = source.failure();
+        if (afterRead)
+            afterRead();
         return Progress::Completed;
     }
 
-    std::vector<T> received {}; ///< What it read.
+    std::vector<T> received {};                                    ///< What it read.
+    std::function<void()> beforeRead {};                           ///< Runs as it is asked, before it reads.
+    std::function<void()> afterRead {};                            ///< Runs once it read.
+    std::optional<isoline::component::canonical::Trap> failure {}; ///< The trap its last read ended in.
 };
 
 /// A store of ElementGuest: `get-owns` and `get-wrong` hand out streams of the owns producer (made by
@@ -1724,6 +1752,250 @@ TEST_CASE("HostStreams.nonIntegerUsesLiftLower")
     // The strings go to the guest by lowering (its realloc) and come back by lifting.
     CHECK(rig.call("relay-strings", { 3 }) == payload(0, 3));
     CHECK(rig.stringsConsumer->received == std::vector<std::string> { "ab", "", "cde" });
+}
+
+TEST_CASE("HostStreams.writeOfNothingWritesNothing")
+{
+    auto rig = ElementRig {};
+    rig.stringsProducer->elements = {};
+    std::ignore = rig.call("relay-strings", { 1 });
+    REQUIRE(rig.stringsProducer->wrote.has_value());
+    CHECK(*rig.stringsProducer->wrote == 0U);
+
+    auto owns = ElementRig {};
+    owns.ownsProducer->beforeWrite = [&] {
+        owns.ownsProducer->elements.clear();
+    };
+    std::ignore = owns.call("read", { 1 });
+    REQUIRE(owns.ownsProducer->wrote.has_value());
+    CHECK(*owns.ownsProducer->wrote == 0U);
+}
+
+TEST_CASE("HostStreams.writeOfAnEmptyOwnTraps")
+{
+    // An own taken already is none to write: the copy traps, and the elements beside it stay the host's.
+    auto rig = ElementRig {};
+    rig.ownsProducer->beforeWrite = [&] {
+        rig.ownsProducer->elements[1] = ElementRig::OwnPane {};
+    };
+    CHECK_FALSE(rig.call("read", { 3 }).has_value());
+    REQUIRE(rig.ownsProducer->wrote.has_value());
+    REQUIRE_FALSE(rig.ownsProducer->wrote->has_value());
+    CHECK(rig.ownsProducer->wrote->error().code == TrapCode::HostEndFailed);
+    CHECK_FALSE(rig.ownsProducer->elements.front().isEmpty());
+}
+
+TEST_CASE("HostStreams.writeWithoutRoomForTheElementsTraps")
+{
+    // The elements' values are charged to the store's live bytes: with no room for them, none is written.
+    auto rig = ElementRig {};
+
+    SECTION("strings")
+    {
+        auto taken = uint64_t { 0 };
+        rig.stringsProducer->elements = { std::string(4096, 'x') };
+        rig.stringsProducer->beforeWrite = [&] {
+            taken = fillBudget(*rig.store, 16);
+        };
+        rig.stringsProducer->afterWrite = [&] {
+            rig.store->runtime().liveBytes()->release(taken);
+        };
+        CHECK_FALSE(rig.call("relay-strings", { 1 }).has_value());
+        REQUIRE(rig.stringsProducer->wrote.has_value());
+        REQUIRE_FALSE(rig.stringsProducer->wrote->has_value());
+        CHECK(rig.stringsProducer->wrote->error().code == TrapCode::HostEndFailed);
+    }
+
+    SECTION("owns, which the host keeps")
+    {
+        auto taken = uint64_t { 0 };
+        rig.ownsProducer->beforeWrite = [&] {
+            taken = fillBudget(*rig.store, 0);
+        };
+        rig.ownsProducer->afterWrite = [&] {
+            rig.store->runtime().liveBytes()->release(taken);
+        };
+        CHECK_FALSE(rig.call("read", { 3 }).has_value());
+        REQUIRE(rig.ownsProducer->wrote.has_value());
+        REQUIRE_FALSE(rig.ownsProducer->wrote->has_value());
+        CHECK(rig.ownsProducer->wrote->error().code == TrapCode::HostEndFailed);
+        CHECK_FALSE(rig.ownsProducer->elements.front().isEmpty());
+    }
+}
+
+TEST_CASE("HostStreams.writeOfAnOwnTheHostDroppedTraps")
+{
+    // The producer's handle still names the own, but the host let go of it: there is none to hand over.
+    auto rig = ElementRig {};
+    rig.ownsProducer->beforeWrite = [&] {
+        using isoline::component::api::typed::detail::HandleAccess;
+        auto const own = rig.store->hostResource(rig.pane, 9, isoline::component::canonical::Ownership::Own);
+        REQUIRE(own.has_value());
+        rig.ownsProducer->elements.front() = HandleAccess::own<Pane>(*own);
+        REQUIRE(rig.store->drop(*own).has_value());
+    };
+    CHECK_FALSE(rig.call("read", { 1 }).has_value());
+    REQUIRE(rig.ownsProducer->wrote.has_value());
+    REQUIRE_FALSE(rig.ownsProducer->wrote->has_value());
+    CHECK(rig.ownsProducer->wrote->error().code == TrapCode::HostEndFailed);
+    CHECK(rig.destructor->destroyed == std::map<uint32_t, uint32_t> { { 9, 1 } });
+}
+
+TEST_CASE("HostStreams.readWithoutRoomForTheElementsTraps")
+{
+    auto rig = ElementRig {};
+    auto taken = uint64_t { 0 };
+    rig.stringsProducer->elements = { std::string(4096, 'x') };
+    rig.stringsConsumer->beforeRead = [&] {
+        taken = fillBudget(*rig.store, 16);
+    };
+    rig.stringsConsumer->afterRead = [&] {
+        rig.store->runtime().liveBytes()->release(taken);
+    };
+    CHECK_FALSE(rig.call("relay-strings", { 1 }).has_value());
+    CHECK(rig.stringsConsumer->received.empty());
+    REQUIRE(rig.stringsConsumer->failure.has_value());
+    CHECK(rig.stringsConsumer->failure->code == TrapCode::LiveValueBytes);
+}
+
+TEST_CASE("HostStreams.readOwnsPastMaxHostOwnsTrap")
+{
+    // The owns a consumer reads join the host's: past its cap the read traps, and the store, locked down,
+    // destroys them, once each.
+    auto rig = ElementRig { isoline::component::ComponentLimits { .maxHostOwns = 4 } };
+    rig.ownsConsumer->beforeRead = [&] {
+        for (auto const rep: std::views::iota(10U, 20U))
+            if (!rig.store->hostResource(rig.pane, rep, isoline::component::canonical::Ownership::Own))
+                return;
+    };
+    CHECK_FALSE(rig.call("relay", { 2 }).has_value());
+    CHECK(rig.ownsConsumer->received.empty());
+    REQUIRE(rig.ownsConsumer->failure.has_value());
+    CHECK(rig.ownsConsumer->failure->code == TrapCode::HostOwns);
+    CHECK(rig.store->isLockedDown());
+    rig.endStore();
+    for (auto const rep: { 1U, 2U, 3U })
+        CHECK(rig.destructor->destroyed[rep] == 1);
+}
+
+TEST_CASE("HostStreams.aStoreGoneOrLockedDownRefusesEachOperation")
+{
+    auto rig = Rig { [](Destination<uint8_t>&, Finish, Waker const&) -> std::expected<Progress, HostFailure> {
+        return Progress::Completed;
+    } };
+    auto stream = HostStream<uint8_t>::create(*rig.store, rig.producer);
+    REQUIRE(stream.has_value());
+    auto const end = stream->end();
+
+    SECTION("locked down")
+    {
+        rig.store->runtime().lockDown();
+        auto const failures = std::vector {
+            HostStream<uint8_t>::create(*rig.store, rig.producer).error().failure,
+            HostStream<uint8_t>::adopt(*rig.store, end).error().failure,
+            HostStream<uint8_t>::pipe(*stream, rig.consumer).error().failure,
+            stream->close().error().failure,
+        };
+        CHECK(failures == std::vector(4, ComponentCallFailure::LockedDown));
+    }
+
+    SECTION("moved from")
+    {
+        auto const moved = ComponentStore { std::move(*rig.store) };
+        CHECK(HostStream<uint8_t>::create(*rig.store, rig.producer).error().failure
+              == ComponentCallFailure::StoreDeleted);
+        CHECK(HostStream<uint8_t>::adopt(*rig.store, end).error().failure
+              == ComponentCallFailure::StoreDeleted);
+        // The untyped half, which the templates above call with a store they checked, checks it too.
+        using isoline::component::api::HostEndAccess;
+        using isoline::component::runtime::WaitableKind;
+        CHECK(HostEndAccess::adopt(*rig.store, end, WaitableKind::ReadableStream).error().failure
+              == ComponentCallFailure::StoreDeleted);
+    }
+
+    SECTION("gone")
+    {
+        rig.store.reset();
+        CHECK(HostStream<uint8_t>::pipe(*stream, rig.consumer).error().failure
+              == ComponentCallFailure::StoreDeleted);
+        // Written to a value, the handle still names its end, though no store holds it.
+        CHECK(isoline::component::api::HostEndAccess::handOverOf(*stream) == end);
+    }
+}
+
+TEST_CASE("HostStreams.onlyAHeldEndIsAdoptedOrPiped")
+{
+    auto rig = Rig { [](Destination<uint8_t>&, Finish, Waker const&) -> std::expected<Progress, HostFailure> {
+        return Progress::Completed;
+    } };
+    auto stream = HostStream<uint8_t>::create(*rig.store, rig.producer);
+    REQUIRE(stream.has_value());
+    // A handle holds the end: no second one adopts it.
+    CHECK(HostStream<uint8_t>::adopt(*rig.store, stream->end()).error().failure
+          == ComponentCallFailure::ArgumentMismatch);
+    REQUIRE(stream->close().has_value());
+    CHECK(HostStream<uint8_t>::pipe(*stream, rig.consumer).error().failure
+          == ComponentCallFailure::ArgumentMismatch);
+}
+
+TEST_CASE("HostStreams.createWithoutRoomMakesNothing")
+{
+    // Whichever charge of the pair and its host side finds the budget full, nothing stays made.
+    auto rig = Rig { [](Destination<uint8_t>&, Finish, Waker const&) -> std::expected<Progress, HostFailure> {
+        return Progress::Completed;
+    } };
+    auto& budget = *rig.store->runtime().liveBytes();
+    auto refusals = 0;
+    for (auto const room: std::views::iota(uint64_t { 0 }, uint64_t { 128 }))
+    {
+        auto const taken = fillBudget(*rig.store, room * 8);
+        auto const before = budget.live();
+        auto made = HostStream<uint8_t>::create(*rig.store, rig.producer);
+        if (!made)
+        {
+            ++refusals;
+            CHECK(made.error().failure == ComponentCallFailure::ResourceExhausted);
+            CHECK(budget.live() == before);
+        }
+        budget.release(taken);
+        if (made)
+            break;
+    }
+    CHECK(refusals > 1);
+    CHECK(HostStream<uint8_t>::create(*rig.store, rig.producer).has_value());
+    CHECK_FALSE(rig.store->isLockedDown());
+}
+
+TEST_CASE("HostStreams.pipeWithoutRoomLeavesTheEndHeld")
+{
+    isoline::fiber::testing::requireFiberBackends();
+    auto rig = Rig { [](Destination<uint8_t>&, Finish, Waker const&) -> std::expected<Progress, HostFailure> {
+        return Progress::Completed;
+    } };
+    auto refused = std::optional<ComponentCallFailure> {};
+    auto heldStill = false;
+    auto piped = false;
+    rig.asyncIgnore =
+        [&](HostComponentContext& context,
+            Values args,
+            std::shared_ptr<IHostCompletion> const& completion) -> std::expected<void, HostFailure> {
+        auto taken = HostStream<uint8_t>::adopt(context.store(), args.root(0).endValue());
+        if (!taken)
+            return std::unexpected { embedderFailure(2) };
+        auto const filled = fillBudget(context.store(), 0);
+        auto const first = HostStream<uint8_t>::pipe(*taken, rig.consumer);
+        context.store().runtime().liveBytes()->release(filled);
+        if (!first)
+            refused = first.error().failure;
+        heldStill = !taken->isEmpty();
+        piped = HostStream<uint8_t>::pipe(*taken, rig.consumer).has_value();
+        completion->resolve([](ValueBuilder&) -> std::expected<void, HostFailure> { return {}; });
+        return {};
+    };
+    CHECK(rig.call("write-ignored-async") == payload(0, 3));
+    CHECK(refused == ComponentCallFailure::ResourceExhausted);
+    CHECK(heldStill);
+    CHECK(piped);
 }
 
 TEST_CASE("HostStreams.staleEndsDoNotCountAgainstHostOwns")
@@ -2034,7 +2306,13 @@ TEST_CASE("HostStreams.exportResultEndCountsAgainstMaxHostOwns")
     auto readable = HostStream<uint8_t>::adopt(*rig.store, made->root(0).endValue());
     REQUIRE(readable.has_value());
     REQUIRE(readable->close().has_value());
-    CHECK(HostStream<uint8_t>::create(*rig.store, rig.producer).has_value());
+    auto const own = HostStream<uint8_t>::create(*rig.store, rig.producer);
+    CHECK(own.has_value());
+    // The place taken, a call that returns an end fails, and locks the store down.
+    auto const past = rig.call("make");
+    REQUIRE_FALSE(past.has_value());
+    CHECK(past.error().failure == ComponentCallFailure::ResourceExhausted);
+    CHECK(rig.store->isLockedDown());
 }
 
 TEST_CASE("HostStreams.exportResultStreamHeldThroughTakeResults")

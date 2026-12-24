@@ -1,0 +1,1726 @@
+package wasi:io@0.2.9;
+
+/// A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returnlable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `dy, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returnlable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep est<u32>` co// argument list that is ready for IoO.dep erwiseready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 5.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of porrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrllables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is r       ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returnlable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately i /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This functi       /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returnlable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is r       ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returnlable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately i /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wai                                                                                                                         t for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a s    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a    sult`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may bend waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returnlable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep est<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returnlable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    //     / interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` oon does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never block  ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returnlable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    //     / interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` oon does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a s    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a    sult`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returnlable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep est<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness of a pollable. This function never blocks.
+        ///
+        /// Returnlable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    //     / interest, and waits until one or more of the events is ready focr I/O.
+    ///
+    /// The result `list<u32>` co// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containigon nly this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for/ A poll API intended to let users wait for I/O events on multiple handles
+/// at once.
+@since(version = 0.2.0)
+interface poll {
+    /// `pollable` represents a single I/O event which may be ready, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readiness 	of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// containing only this pollable.
+        @since(version = 0.2.0)
+        block: func();
+    }
+
+    /// Poll for completion on a set of pollables.
+    ///
+    /// This function takes a list of pollables, which identify I/O sources of
+    /// interest, and waits until one or more of the events is ready for I/O.
+    ///dy, or not.
+    @since(version = 0.2.0)
+    resource pollable {
+
+        /// Return the readines      ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immedial ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    // /argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nherwise
+        /// blocks until ready.
+        ///
+        /// This function is equivalent to calling `poll.poll` on a list
+        /// co/// This function does not return a `result`; polling in itself does not
+    /// do any I/O so it doesn't fatss of a pollable. This function never blocks.
+        ///
+        /// Returns `true` when the pollable is ready, and `aflse` otherwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready, and otherwise
+        /// blocks until reself does not
+    /// do any I/O
+    /// The result `list<u32>` contains one or more indices of handles in the
+    /// argument list that is ready for IoO.dep erwise.
+        @since(version = 0.2.0)
+        ready: func() -> bool;
+
+        /// `block` returns immediately if the pollable is ready,doa t nher fail. If any of the I/O sources identified by
+    /// the pollables has az error, it is *indicated by marking the source as
+    /// being ready for I/O.
+    @since(version = 0.3.0)
+    poll: func(in: list<borrow<pollable>>) -> list<u32>;
+}

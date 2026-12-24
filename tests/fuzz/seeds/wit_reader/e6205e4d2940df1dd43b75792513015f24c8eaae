@@ -1,0 +1,9 @@
+package foo:foo;
+
+world foo { import a: func(); }
+world bar { import nnnnhhr: func(arg: list<u32>);
+  export sohhhha: func(); }
+world baz {
+    include foo;
+    include bar;
+}

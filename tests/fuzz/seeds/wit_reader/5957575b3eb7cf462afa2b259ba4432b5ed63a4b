@@ -1,0 +1,28 @@
+// p:foo;
+
+interface foo {
+  type t =
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list<
+    list
+<    list<
+    list<
+    li>>>>>>>>>>>>>>>;
+}

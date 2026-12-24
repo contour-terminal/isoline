@@ -1,0 +1,4 @@
+package foo:foo;
+
+interface foo {
+  use ba.{tthe-resouretype as tese

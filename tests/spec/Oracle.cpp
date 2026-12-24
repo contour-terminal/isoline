@@ -54,7 +54,7 @@ namespace
     }
 
     /// Whether a command loads a module the suite expects valid: the only modules loaded only, whose
-    /// proposal no engine runs yet (the importer's CUT_EXPECTATIONS).
+    /// proposal no engine runs yet (the importer's UNRUNNABLE rows).
     [[nodiscard]] bool expectsValidModule(Command const& command) noexcept
     {
         switch (command.kind)

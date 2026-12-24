@@ -1,11 +1,12 @@
 # Conformance
 
-Isoline implements the WebAssembly core language of the 3.0 release without garbage collection, plus four
-proposals beyond 3.0: wide arithmetic, custom page sizes, the compact import section and threads, which every
-engine runs, the compiled one included. This page pins, for each feature, the proposal
-and specification revision it follows and the spec test suite that proves it. The suites are imported by
-`scripts/import-spec-tests.py` into `tests/spec/<source>/<path>/` and run by CTest (label `spec`), one test per
-file; `tests/spec/files.txt` names every imported file and pins its skip count.
+Isoline implements the WebAssembly core language of the 3.0 release, plus four proposals beyond 3.0: wide
+arithmetic, custom page sizes, the compact import section and threads, which every engine runs, the compiled one
+included; garbage collection it decodes, validates, reads the text of and executes on every engine: both
+interpreters (P20a) and the compiled engine (P20b, below). This page pins, for each feature, the proposal and specification revision it follows and the
+spec test suite that proves it. The suites are imported by `scripts/import-spec-tests.py` into
+`tests/spec/<source>/<path>/` and run by CTest (label `spec`), one test per file and engine;
+`tests/spec/files.txt` names every imported file and pins its skip and pending counts.
 
 ## The runner
 
@@ -43,10 +44,11 @@ command runs, rather than checking one command against another's binary. The kin
 
 - `wasm`: the oracle's binary, `<name>.<ordinal>.wasm`, of a command whose module is given as text. A
   module given as bytes (`module binary`) has none: the runner takes its bytes from the script.
-- `skip`: a command that is never compiled nor run, with its reason. Only the GC cut and the pending
-  proposals (below) write them; each file pins its count in `tests/spec/files.txt`, which CTest passes
-  the runner.
-- `unrunnable`: a module of a pending proposal (below), loaded only, with its reason: its parity is
+- `skip`: a command that is never compiled nor run, with its reason. Only the unrunnable proposals (below)
+  write them, and none is today: the importer checks the module of every command against the oracle (below)
+  and fails on a disagreement, so nothing is cut. Each file pins its count, 0 today, in `tests/spec/files.txt`,
+  which CTest passes the runner.
+- `unrunnable`: a module of an unrunnable proposal (below), loaded only, with its reason: its parity is
   checked, it is decoded and typed, and validation must refuse it as an unsupported proposal after typing.
   It is never instantiated.
 - `message` and `parity`: the divergences `tests/spec/divergences.txt` records (below).
@@ -69,7 +71,7 @@ that do not change a module's meaning:
 - a branch hint section the decoder read whole, which is dropped and written again from the hints at the
   offsets the encoding gives the hinted instructions (one it refused stays verbatim);
 - a name section that decodes, which is written again in subsection order, by ascending index, without
-  what the codec skips (the GC proposal's field names, unknown, out-of-order and repeated subsections)
+  what the codec skips (unknown, out-of-order and repeated subsections)
   and without empty subsections; one that does not decode is compared byte for byte.
 
 Two binaries that do not decode are compared byte for byte; one that decodes and one that does not
@@ -141,17 +143,32 @@ interpreter (`spec.threads.<path>`) and on the fast interpreter under each dispa
 other suite is (`spec.compiled.<production|deterministic>.threads.<path>`, on guard pages of each layout and
 through sealed objects besides), 153 more; every one of them passes `--seeds 64`, so a script that starts
 threads runs on real threads and then under the scheduler (above), whose seeded runs compile the observer's
-poll sites in (P21 D10). A thread runs compiled code on a stack that holds its executor's native grant too:
-in the deterministic mode, what the default limits' deepest call needs. [threads.md](threads.md) says what the
+poll sites in (P21 D10). The fast interpreter runs the whole suite once more on debug code
+(`spec.interpreter-debug.<switch|threaded|tailcall>.*`), the threads files among it on real threads alone: the
+scheduler observes polls, and debug code has no observer-only poll sites. Debug code runs it twice more, stopping
+at every instruction. `spec.debug-compare.*` compares the call stack and every local and operand there with the
+reference interpreter's (`tests/spec/StateTrace.hpp`); the scripts that start threads are skipped, since no two
+engines interleave them alike. `spec.debug-step-stress.*` steps through every script under a debugger that reads
+all of that, and compares results, traps, steps, memories, tables and globals with a run without one, and the
+number of stops, throws and traps the debugger reports with what the engine itself tells. It runs on one
+dispatch, under the stress collector, collecting at every stop; the comparison does so there
+(`spec.debug-compare-stress.*`), and runs plainly on the others. These runs are the ASan build's, and read every
+stop of a script's first million (fewer where the frames hold thousands of values), then every 64th, and their
+count line names the bound; every build compares the first 4096 states and every 64th after
+(`spec.debug-sample.*`), and the nightly differential run compares and steps at every stop
+(`spec.debug-nightly-*`), one dispatch a night in turn. A thread runs compiled code on a stack that holds its
+executor's native grant too: in the deterministic mode, what the default limits' deepest call needs.
+[threads.md](threads.md) says what the
 suite holds the engines to.
 
 Every `.wast` file of the pinned `wasm3` `test/core` and `test/custom` trees has a row in
-`tests/spec/files.txt`: a row that imports it, or an `exclude` row with its reason. Checked against a
-checkout of `WebAssembly/spec` (any commit containing the pinned one), in a scratch directory, where
-`comm` printing nothing means the two lists are equal:
+`tests/spec/files.txt`: a row that imports it, or an `exclude` row with its reason. Checked from this checkout,
+against a checkout of `WebAssembly/spec` beside it in `../spec` (any commit containing the pinned one), in a scratch
+directory, where `comm` printing nothing means the two lists are equal:
 
+<!-- command: examples/website/commands/conformance.sh#spec-files -->
 ```sh
-cd "$(mktemp -d)" && repo=<this checkout> && spec=<spec checkout>   # absolute paths
+repo="$PWD" && spec="$(cd ../spec && pwd)" && cd "$(mktemp -d)"
 git -C "$spec" ls-tree -r --name-only 9d36019973201a19f9c9ebb0f10828b2fe2374aa test/core test/custom \
   | sed -n 's|^test/\(.*\)\.wast$|\1|p' | LC_ALL=C sort > pinned.txt
 awk '$1 == "wasm3" { print $2 }' "$repo/tests/spec/files.txt" | LC_ALL=C sort > listed.txt
@@ -161,12 +178,152 @@ comm -3 pinned.txt listed.txt
 ### WASI
 
 Isoline's WASI host interfaces target WASI 0.3, pinned to one tag of its WIT definitions. The core-cpp
-services that will serve them (`core::fs`, `core::net`, `core::http`, vendored from core-cpp, v0.25.1 and later)
-were mapped function by function against that tag.
+services that will serve them (`core::fs`, `core::net`, `core::http`, vendored from core-cpp v0.27.0)
+were mapped function by function against that tag. wasi:sockets' name lookup makes a host name ASCII with
+`core::text::toAsciiDomainName` under its `wasi` profile (UTS #46 Nontransitional, libunicode 0.10.0).
 
 | Interface | Repository | Tag | Commit |
 |---|---|---|---|
 | WASI 0.3 WIT (`proposals/<package>/wit/*.wit`, every package `@0.3.2`) | [WebAssembly/WASI](https://github.com/WebAssembly/WASI) | `v0.3.2` | `bdadbbb8cadd287cc5014c4b5a0bf76efc60291c` |
+| WASI 0.2.9 WIT, narrowed to D13's exception (below) | [WebAssembly/WASI](https://github.com/WebAssembly/WASI) | `v0.2.9` | `34c0258951fbd31b2e7591c5d4cdc5ebc760bcfc` |
+| wasi-testsuite sources (the runner) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `main`) | `a7b7e2a67db7db64cd012701642c8bcf388be255` |
+| wasi-testsuite prebuilt guests (`tests/rust/testsuite/wasm32-wasip3/`, 55 guests) | [WebAssembly/wasi-testsuite](https://github.com/WebAssembly/wasi-testsuite) | (none; `prod/testsuite-base`) | `de056c60895ff589996da758c91200cda41feebe` |
+
+**Scope: all of WASI 0.3.** This build implements every package of WASI 0.3.2, `wasi:cli`, `wasi:clocks`,
+`wasi:random`, `wasi:filesystem` (P14a), `wasi:sockets` and `wasi:http` (P14b: the client, the `wasi:http/service`
+world through `isoline serve`, and the middleware world's imported handler), whole but for `wasi:clocks/timezone`
+(`@unstable(feature = clocks-timezone)`, excluded: WIT's unstable items are dropped unless their feature is
+enabled), and the fourteen WASI 0.2.9 interfaces of D13's exception (below); every network operation is denied
+unless the command line grants it. **The claim** is D11's: every one of the 128 bound functions is reached by the
+pinned wasi-testsuite or covered by a named test that passed over native services, on Linux, macOS and Windows,
+in the TLS build (`ISOLINE_WITH_TLS`), as `.github/workflows/wasi-coverage.yml` merges them; a build without TLS
+answers `https` with `configuration-error` and is not what the claim covers. [wasi.md](wasi.md) has what each interface does, the grants and the permission
+model, and the error mappings.
+
+The WIT is vendored verbatim into `wit/wasi/<release>/<package>/` by `scripts/vendor-wasi-wit.py`, which reads
+GitHub's archive of the pinned commit only when its SHA-256 is the one `scripts/tools.lock` records; each release's
+`MANIFEST` lists every file's SHA-256, and the CTest `wasi-wit-vendored-copy` (label `lint`) holds the trees to them.
+Of 0.2.9 only the files of the exception's interfaces are taken, and `cli/package.wit`, which the script writes: the
+package declaration alone, as upstream declares `wasi:cli@0.2.9` only in files whose worlds name packages not taken. The
+wasi-testsuite is fetched into the build tree, never committed, by the target `wasi-testsuite-fetch`
+(`scripts/fetch-wasi-testsuite.py`): each archive by its commit and SHA-256, then each guest by its own SHA-256, and
+the runner's Python packages by the hashes of `tests/wasi/requirements.lock`; `wasi-testsuite-lock` (label `lint`)
+checks those pins offline. `tests/wasi/README.md` records what each pinned guest imports.
+
+`tests/wasi/run-wasi-testsuite.py` runs the pinned guests against `isoline run`, and those of the
+`wasi:http/service` world against `isoline serve --listen 127.0.0.1:0`, one CTest per group (label `wasi-suite`):
+`wasi-suite-cli`, `-clocks`, `-random`, `-filesystem`, `-sockets` and `-http`. The adapter grants the network by
+proposal, as the reference adapter does: `sockets` tests get `--inherit-network`, `http` tests may connect to the
+runner's loopback servers (`--allow-connect 127.0.0.1:*`, `[::1]:*`) and look up `localhost`, and receive the
+runner's `HTTP_SERVER_*` through `--env`. It stages one suite directory per group from `tests/wasi/SuiteGroups.py` (every guest listed exactly once,
+`SuiteGroups.complete`), loads each guest once with `isoline run --prepare-only`, and runs the upstream runner from
+the fetched venv with `tests/wasi/isoline_adapter.py`, its per-test timeout 30 s times
+`ISOLINE_WASI_SUITE_TIMEOUT_SCALE` (4 sanitized, 10 cross). Without a fetched suite each test skips with
+`wasi-testsuite not fetched`. A group test fails on any failed test; a test blocked by a reason of
+`SuiteGroups.SKIP_REASONS` is reported as that skip, and `wasi-suite-skips-are-zero` fails on any skip.
+Every pinned guest also imports 14 WASI 0.2.9 interfaces and exports `wasi:cli/run@0.2.0` (Rust's `wasm32-wasip3`
+standard library), which D13's exception below serves; `NeedsWasi029Layer` is the skip of a guest stopped at a 0.2
+import outside it.
+
+At the pin (clang-asan, Linux, 2026-12-20) no guest is skipped: `wasi-suite-cli` passes 7 of 7, `-clocks` 3 of 3,
+`-random` 1 of 1, and `-filesystem` 14 of 14; with P14b (macOS arm64, TLS off, 2026-12-21) `-sockets` passes 12 of
+12 and `-http` 18 of 18, `http-client-path-none` and `http-service-uri` among them, which Wasmtime expects to fail. Each guest runs in a directory of its own with its own copy of its root:
+the upstream runner shares a root between the guests of a directory and its cleanup leaves the `*.cleanup` symbolic
+links they make, so one guest's `parent.cleanup` was the next one's unexpected entry (`filesystem-read-directory`).
+Where the WIT says an operation "is similar to" a POSIX call and is silent on an error, the host answers that call's:
+`open-at` with neither `read` nor `write` reads (`openat`'s `O_RDONLY` is zero; a directory opened with
+`mutate-directory` alone still opens what lies beneath it), `set-size` on a descriptor not open for writing is
+`bad-descriptor` (`ftruncate`'s `EBADF`), a read at an offset no signed 64-bit offset holds is `invalid` (`pread`'s
+`EINVAL`), and `advise` on a directory, which has no file data to advise on, is `bad-descriptor`. One answer follows
+Wasmtime where the WIT is silent and POSIX differs, by the coordinator's ruling: a file opened with `create` is opened
+for writing too (`open-at` with `create` and `read`, or with no flags, reports `read | write`; with `create` and
+`write`, `write`), as `filesystem-flags-and-type` expects. POSIX's `O_CREAT` grants no access mode, but the grant is no
+wider: `create` needs the base's `mutate-directory`, which is all an explicit `write` open needs
+(`Paths.createImpliesWrite`). A `directory` open is left as asked. A descriptor not open for writing answers two ways,
+by the coordinator's second ruling: `set-size` is `bad-descriptor` (`ftruncate`'s `EBADF`, which the suite's
+`filesystem-set-size` checks; `Descriptor.setSizeReadOnlyIsBadDescriptor`), while `write-via-stream` and
+`append-via-stream` keep P13 D10's `not-permitted` (`Descriptor.readOnlyRefusesWrite`), though `pwrite`'s answer would
+be `EBADF` too. `set-size` is a call on the descriptor, answered as the POSIX call it names; a stream's write is refused
+by the rights check core-cpp's descriptor makes for every operation a right it lacks (`fs::checkOpenRights`, P13 D10),
+whose answer is `not-permitted` everywhere, and the stream reports it through its future. No pinned guest expects
+otherwise: the filesystem group passes 14 of 14.
+
+#### The mechanical 100% check (D11)
+
+Every bound function is an obligation, one per (path, direction): `Coverage.witEqualsBound` holds the generator's
+`BoundFunctions` equal to the vendored WIT's, and `scripts/wasi-coverage.py` (CTest `wasi-coverage`, label `wasi-suite`)
+requires each to be reached by the suite's run (its `--wasi-call-log`) or covered by a row of
+`tests/wasi/Substitutes.hpp` whose test passed in that OS's JUnit report, over native services where
+`ServiceRequirementRows` says the function touches the host (every `wasi:filesystem`, standard-stream, terminal,
+`wasi:sockets` and `wasi:http` one). The obligations are two tables, never one count: WASI 0.3.2's, all six packages in
+scope since P14b Task 18 (`--scope all`, the default; 128 obligations: `wasi:cli` 12, `wasi:clocks` 6, `wasi:filesystem`
+26, `wasi:http` 38, `wasi:random` 5, `wasi:sockets` 41, `wasi:http/handler#handle` counted as export and import), and the
+33 functions of D13's 14 interfaces (12 of them have functions; `terminal-input` and `terminal-output` hold only a
+resource). At the P14a pin (clang-asan, Linux, 2026-12-20) P14a's 49 were whole (47 reached, `exit-with-code` and
+`readlink-at` substituted), and the 0.2.9 layer 33 of 33, every one substituted. With P14b (macOS arm64, 2026-12-21)
+both are whole again: 128 of 128 and 33 of 33. P14b's 79 are reached by the
+`sockets` and `http` groups but for five, substituted over native services: `resolve-addresses` (the sockets guests
+connect to literal addresses; `NameLookup.localhostLoopback` resolves through the system), TCP `get-is-listening` and
+`get-remote-address` (`Tcp.bindConnectListenAccept`), UDP `get-address-family` (`Udp.addressFamilyIsTheCreatedOne`),
+and `wasi:http/handler#handle` as an import, which only a `wasi:http/middleware` has (`Middleware.forwardsThroughClient`,
+in `isoline_wasi_http_test`: a row's `binary` names the test binary, each binary checks its own rows' names, and the
+CTest reads both binaries' JUnit reports from one directory per OS). P14a's pinned guests reach the layer only to report a
+panic (its message through `get-stderr`, `check-write`, `write` and `blocking-flush`, and `get-environment` for
+`RUST_BACKTRACE`), so a run in which every guest passes reaches none of it; P14b's `sockets-echo` prints through
+`wasi:cli/stdout@0.2.9`, so `get-stdout`, `check-write`, `write` and `blocking-flush` are the suite's since then and
+their substitutes are gone (`wasi-coverage` fails on a substitute the suite reaches on every OS). The `Wasi029Layer.*` cases call the layer's
+own hosts: wasi:io's streams and error and the standard-stream and terminal getters over core-cpp's native streams on
+files of a temporary directory (`testing/NativeStandardStreams.hpp`; a file is a blocking handle on every OS, its reads
+and writes run on the fixture's loop, and a standard output opened for reading only gives the OS's own write failure),
+and the monotonic clock and the environment over the fixture's doubles. Three dummy worlds (`tests/wasi/worlds/dummy.wit`:
+P14a's WASI 0.3.2 packages without `wasi:sockets`, P14b's `wasi:sockets` and `wasi:http` imports, and the 14 interfaces
+of the 0.2.9 layer) are checked in as components made by the pinned wasm-tools (`tests/wasi/worlds/make-dummy-worlds.sh`,
+reproducible byte for byte), and `Coverage.linkerSatisfiesEveryImport` (P14a's and the layer's) and
+`CoverageHttp.linkerSatisfiesEveryImport` (P14b's, its linker with wasi:http and the forwarding handler a middleware imports defined too) hold the host's linker to
+satisfying every import of each. Across operating
+systems, the workflow `.github/workflows/wasi-coverage.yml` builds with TLS (`ISOLINE_WITH_TLS`), runs the groups,
+`isoline_wasi_test` and `isoline_wasi_http_test` on Linux, macOS and Windows, uploads each OS's call logs and JUnit
+reports, and merges them with `wasi-coverage.py`, which fails on a
+function some OS neither reached nor covered by a passed substitute. The merged table, `docs/wasi-coverage.md`, is that
+job's artifact and is not checked in: a local run holds one OS's results, and a copy in the tree would go stale with
+every test renamed or row added, with no gate to notice; the CTest writes this OS's table to
+`out/<preset>/wasi-suite/wasi-coverage.md`.
+
+#### D13's exception: the WASI 0.2 interfaces wasip3 toolchains still link
+
+**WASI 0.2 is never supported, except the interfaces that wasip3 toolchains still link (this list), served from the
+0.3 host** (P14a D13, the owner's ruling on #437). Rust's `wasm32-wasip3` target reaches its standard library through
+WASI 0.2 (its stdout, `std::process::exit`, `std::env`, `std::thread::sleep`), so every guest it builds imports these
+besides its WASI 0.3 interfaces. They are not general WASI 0.2 support: no other 0.2 interface is defined, a component
+importing one is refused at instantiation naming it, and a 0.2 command (one exporting only `wasi:cli/run@0.2.x`) is
+not a command to `isoline run`. Each interface is one row of `compat::wasi029Rows()`
+(`src/isoline/wasi/compat/Wasi029.cpp`; `Wasi029Rows.exactlyTheLinkedInterfaces` holds the table to this list), so
+the exception shrinks row by row, to nothing, once the toolchains stop linking them.
+
+| Interface (`@0.2.9`) | Served from the 0.3 host by |
+|---|---|
+| `wasi:io/error` | an error resource carrying the failure's description (`to-debug-string`) |
+| `wasi:io/poll` | `pollable` over what it waits for (a deadline on the loop, room in an output, standard input); `poll` and `block` wait on the guest's thread |
+| `wasi:io/streams` | `output-stream` over the context's ordered standard output or error, which `wasi:cli/stdout@0.3.2`'s pumps share (one order, one write in flight); `input-stream` over standard input's claim and remainder, which `wasi:cli/stdin@0.3.2`'s streams share |
+| `wasi:clocks/monotonic-clock` | 0.3's clock (the loop's); `subscribe-instant`/`-duration` are pollables over its deadlines |
+| `wasi:cli/environment` | 0.3's: the granted arguments, environment and working directory |
+| `wasi:cli/exit` | 0.3's: the context's exit request |
+| `wasi:cli/stdin`, `stdout`, `stderr` | the streams above, over the context's standard streams |
+| `wasi:cli/terminal-input`, `terminal-output` | 0.2.9's own handle types |
+| `wasi:cli/terminal-stdin`, `terminal-stdout`, `terminal-stderr` | 0.3's terminal presence |
+
+What blocks in WASI 0.2 (`poll`, `pollable.block`, the `blocking-*` methods) is a task over a synchronous type, which
+the bindings generate from the `--blocking` rows of `tests/wasi/WasiBindings_test.cmake`: the linker takes an
+asynchronous body for a sync type (a blocking host function), whose wait is a sync lower's of an async-typed function:
+the guest's task (`wasi:cli/run@0.3.2#run` is async-lifted) waits on its own fiber, never the store or the loop. Writes are queued and never
+block (`check-write` permits `WasiLimits::maxOutputBacklog` bytes queued); a write past the permit, a blocking write
+of more than 4096 bytes and a `poll` of nothing trap, as the WIT says (`WasiHostFailure::IoContractBroken`).
+
+**`wasi:cli/run@0.2.0`.** `isoline run` calls `wasi:cli/run@0.3.2#run` and nothing else: a guest exporting both is
+run through 0.3.2, its 0.2.0 export never called, and a guest exporting only 0.2.0 is refused as no
+`wasi:cli/command@0.3.2` component. The 0.2.0 export is the same program's entry point for a WASI 0.2 host, so calling
+it as well would run the program twice; and a component that only a 0.2 host can start is a WASI 0.2 command, which
+the exception does not cover.
 
 ## The component suites
 
@@ -192,9 +349,10 @@ only for a reason of `SkipReasons` (`tests/spec/SpecCheck.hpp`), which the runne
 - a rule of the importer's `FILE_SKIPS` skips a whole file: `gated <emoji>` for a gate Isoline refuses
   (🧵②, 📝, 🪙), `core feature cut <name>` for GC and custom descriptors, `legacy text indices` for the
   legacy text syntax;
-- the component cut (`component.cut.features` in `scripts/tools.lock`: the core cut less shared memories,
-  with the component model and the gates Isoline implements) changes a command's verdict: it is skipped
-  for the gate or core feature that gives the suite's verdict back, as wasm-tools validates it;
+- the component cut (`component.cut.features` in `scripts/tools.lock`: the oracle's features less GC,
+  threads included, with the component model and the gates Isoline implements) changes a command's
+  verdict: it is skipped for the gate or core feature that gives the suite's verdict back, as wasm-tools
+  validates it;
 - the pinned wasm-tools fails the directive: `upstream nyi.txt` in a file the suite's `nyi.txt` lists,
   else `oracle unavailable since <commit>`, recorded in `tests/component-skips.txt` with the suite's commit
   that introduced the expectation;
@@ -233,7 +391,6 @@ Skips by file and reason:
 ```text
 component-model binary/binary: 3 × core feature cut gc
 component-model binary/binary: 11 × upstream nyi.txt
-component-model validation/instantiation: 1 × core feature cut threads
 component-model validation/kebab: 1 × upstream nyi.txt
 component-wasm-tools attribute-order: 5 × gated 🔗
 component-wasm-tools canon-names: 21 × gated 🔗
@@ -255,14 +412,11 @@ component-wasm-tools gc/result-types: 6 × core feature cut gc
 component-wasm-tools gc/tuple-types: 4 × core feature cut gc
 component-wasm-tools gc/variant-types: 6 × core feature cut gc
 component-wasm-tools implements-version-suffix: 7 × gated 🔗
-component-wasm-tools instance-type: 2 × core feature cut threads
-component-wasm-tools instantiate: 1 × core feature cut threads
 component-wasm-tools legacy-indices: 8 × legacy text indices
 component-wasm-tools map: 1 × gated 📝
 component-wasm-tools memory64/async: 2 × gated 📝
 component-wasm-tools naming: 24 × gated 📡
 component-wasm-tools nested-names: 1 × gated 🪺
-component-wasm-tools options: 1 × core feature cut threads
 component-wasm-tools shared-everything-threads/globals: 3 × gated 🧵②
 component-wasm-tools shared-everything-threads/not-accepted: 3 × gated 🧵②
 component-wasm-tools tags: 3 × core feature cut gc
@@ -364,6 +518,7 @@ Suite paths are relative to the source's `test/` directory.
 | Typed function references | [function-references](https://github.com/WebAssembly/function-references) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/call_ref.wast`, `core/br_on_*null.wast`, `core/ref_as_non_null.wast`, `core/local_init.wast`, `core/type-equivalence.wast`, … |
 | Multiple memories | [multi-memory](https://github.com/WebAssembly/multi-memory) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/multi-memory/*.wast` |
 | Relaxed SIMD | [relaxed-simd](https://github.com/WebAssembly/relaxed-simd) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/relaxed-simd/*.wast` |
+| Garbage collection | [gc](https://github.com/WebAssembly/gc) | WebAssembly 3.0 (`wg-3.0`): decoding, validation and text; executed by both interpreters and the compiled engine (P20b) | `wasm3` | `core/gc/*.wast`, `core/ref_null.wast`, `core/type-canon.wast`, `core/type-rec.wast`, `core/type-equivalence.wast` |
 | Exception handling (`exnref`) | [exception-handling](https://github.com/WebAssembly/exception-handling) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/exceptions/*.wast` |
 | memory64 and table64 | [memory64](https://github.com/WebAssembly/memory64) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `core/memory64/*.wast` |
 | Branch hinting | [branch-hinting](https://github.com/WebAssembly/branch-hinting) | WebAssembly 3.0 (`wg-3.0`) | `wasm3` | `custom/metadata.code.branch_hint/branch_hint.wast` |
@@ -371,7 +526,7 @@ Suite paths are relative to the source's `test/` directory.
 | Wide arithmetic | [wide-arithmetic](https://github.com/WebAssembly/wide-arithmetic) (phase 4) | the proposal at the pinned commit | `wide-arithmetic` | `core/wide-arithmetic.wast` |
 | Custom page sizes | [custom-page-sizes](https://github.com/WebAssembly/custom-page-sizes) (phase 3) | the proposal at the pinned commit | `custom-page-sizes` | `core/custom-page-sizes/*.wast` |
 | Compact import section | [compact-import-section](https://github.com/WebAssembly/compact-import-section) (phase 4) | the proposal at the pinned commit | `compact-imports` | `core/compact-import-section/*.wast` |
-| Threads (every engine) | [threads](https://github.com/WebAssembly/threads) (phase 4) | the proposal at the pinned commit | `threads` | `core/threads/*.wast`, the threads cases of `core/binary.wast`, `core/memory.wast`, `core/exports.wast`, and `core/ref_null.wast` (its 3.0 successor is excluded for GC) |
+| Threads (every engine) | [threads](https://github.com/WebAssembly/threads) (phase 4) | the proposal at the pinned commit | `threads` | `core/threads/*.wast`, the threads cases of `core/binary.wast`, `core/memory.wast`, `core/exports.wast`, and `core/ref_null.wast` (imported beside its 3.0 successor) |
 
 ## The compiled engine
 
@@ -383,7 +538,9 @@ with a compiled backend (an `isolineCompiledArchitectures` row of `src/isoline/C
 whose compiled engine refuses every load: `docs/embedding.md`, *Floating point*). The
 runner drives the compiler below the API, so the compiler refuses a module by its use of a feature, not by
 the feature set it was validated with: a module it refuses `UnsupportedFeature`, and every command on it or on
-a module importing from it, is skipped with the reason `compiler: <feature> deferred to P5b` (none is since P5b-c's gate).
+a module importing from it, is skipped with the reason `compiler: <feature> deferred to <plan>`, the plan
+being the feature's `compiler::CompilerFeatureTable` row's: P5b, or P20b for garbage collection; none is since
+P20b compiled garbage collection (Task 26), so nothing skips as deferred.
 `tests/spec/compiled-skips.txt` pins those skips per file beside `files.txt`'s; every other refusal, and every
 failed command, fails the file. A row of it may name an architecture (`X64` or `Arm64`, as
 `compiler::machine::Architecture` spells them), and then counts on that target alone: a feature P5b stages for
@@ -393,14 +550,18 @@ the other. CMake refuses an architecture it does not know at configure time (`sp
 `requiredNativeStack()` of the default store limits and runs the script on a thread that holds it.
 
 **Implementation limits.** The compiled engine compiles the subset `compiler::compiledFeatures()` names: every
-feature of the table above, the GC cut aside, as roadmap row P5b completed it (tail calls, typed function references
-and wide arithmetic are compiled since P5b-a's gate, Task 9, exception handling since P5b-b's, Task 17, and 128-bit
-SIMD and relaxed SIMD since P5b-c's, Task 28). Every row of `compiler::CompilerFeatureTable` is `Compiled`, so the
-compiled engine deviates from the interpreters in no feature: `tests/spec/compiled-skips.txt` holds no row, and
-threads, compiled since P21b, runs its suite on compiled code as every other source does. The one language cut left
-is the GC cut below, which every engine shares. An embedder's `api::Engine` of the compiled
-engine is constructed with features within that subset (checked), so it decodes and validates exactly the
-modules the other engines do with those features. Its own caps are `compiler::CompileLimits`, each refused with
+feature of the table above, as roadmap row P5b completed it (tail calls, typed function references and wide
+arithmetic are compiled since P5b-a's gate, Task 9, exception handling since P5b-b's, Task 17, and 128-bit SIMD and
+relaxed SIMD since P5b-c's, Task 28), threads since P21b and garbage collection since P20b (Task 26). Every row of
+`compiler::CompilerFeatureTable` is `Compiled`, so the compiled engine deviates from the interpreters in no
+feature: `tests/spec/compiled-skips.txt` holds no row, and `tests/spec/object-outside.txt` none either, its last
+rows having been the modules that needed GC's validation rules alone (a constant expression reading a defined
+global, a recursion group), which an engine whose identity named the compiled part without GC could not decode. An
+embedder's `api::Engine` of the compiled engine is constructed with features within that subset or a `Deferred`
+row's (`compiler::admittedFeatures()`, checked), so it decodes and validates exactly the modules the other engines
+do with those features. Compiled GC code roots the abstract stack in Deterministic mode and the live references
+alone in Production (P20 D6), so Production may succeed where Deterministic runs out of GC heap, never the
+reverse; the step counts are the same. Its own caps are `compiler::CompileLimits`, each refused with
 a named `CompileRefused`: `maxFunctionInstructions` of 4'000'000 IR instructions per function, the block
 parameter, branch argument, pool and live-in caps (`maxLiveInEntries`, 2^24 values live into blocks), and the
 per-function code cap, derived from the function's shape (its body units, parameters, results and declared
@@ -411,15 +572,15 @@ A function's compile memory is its units' weights by class plus 187'854 bytes (`
 `LoadLimits::maxCompileBytes`: the default 256 MiB compiles a function of about 270'400 plain units, or of 50'000
 units of calls, and refuses a larger one `BudgetExceeded` before any of its work.
 
-**Pinned totals**, per target and mode, over the 248 imported files (a row naming both targets pins each of
+**Pinned totals**, per target and mode, over the 285 imported files (a row naming both targets pins each of
 them):
 
-| Targets | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed |
+| Targets | Mode | Commands passed | Skipped: pinned in files.txt | Skipped: deferred | Failed |
 |---|---|---|---|---|---|
-| x86-64 | Production | 64'644 | 36 | 0 | 0 |
-| x86-64 | Deterministic | 64'644 | 36 | 0 | 0 |
-| arm64 | Production | 64'644 | 36 | 0 | 0 |
-| arm64 | Deterministic | 64'644 | 36 | 0 | 0 |
+| x86-64 | Production | 66'053 | 0 | 0 | 0 |
+| x86-64 | Deterministic | 66'053 | 0 | 0 | 0 |
+| arm64 | Production | 66'053 | 0 | 0 | 0 |
+| arm64 | Deterministic | 66'053 | 0 | 0 | 0 |
 
 **On guard pages.** The compiled engine runs the whole suite, the derived scripts included, with its bounds
 checks left to guard pages too (spec §7, opt-in): CTest registers
@@ -433,16 +594,16 @@ custom-page memory stays explicitly checked in either. Every out-of-bounds acces
 leaves to the guard faults, and the handler turns it into the trap the explicit check would have raised, with
 the same steps; the totals are the explicit run's, command for command, with no skip of its own:
 
-| Layout | Targets | Mode | Commands passed | Skipped: the GC cut's | Skipped: deferred to P5b | Failed | Derived commands |
+| Layout | Targets | Mode | Commands passed | Skipped: pinned in files.txt | Skipped: deferred | Failed | Derived commands |
 |---|---|---|---|---|---|---|---|
-| `parity` | x86-64 | Production | 64'644 | 36 | 0 | 0 | 0 |
-| `parity` | x86-64 | Deterministic | 64'644 | 36 | 0 | 0 | 0 |
-| `parity` | arm64 | Production | 64'644 | 36 | 0 | 0 | 0 |
-| `parity` | arm64 | Deterministic | 64'644 | 36 | 0 | 0 | 0 |
-| `capped` | x86-64 | Production | 64'644 | 36 | 0 | 0 | 0 |
-| `capped` | x86-64 | Deterministic | 64'644 | 36 | 0 | 0 | 0 |
-| `capped` | arm64 | Production | 64'644 | 36 | 0 | 0 | 0 |
-| `capped` | arm64 | Deterministic | 64'644 | 36 | 0 | 0 | 0 |
+| `parity` | x86-64 | Production | 66'053 | 0 | 0 | 0 | 0 |
+| `parity` | x86-64 | Deterministic | 66'053 | 0 | 0 | 0 | 0 |
+| `parity` | arm64 | Production | 66'053 | 0 | 0 | 0 | 0 |
+| `parity` | arm64 | Deterministic | 66'053 | 0 | 0 | 0 | 0 |
+| `capped` | x86-64 | Production | 66'053 | 0 | 0 | 0 | 0 |
+| `capped` | x86-64 | Deterministic | 66'053 | 0 | 0 | 0 | 0 |
+| `capped` | arm64 | Production | 66'053 | 0 | 0 | 0 | 0 |
+| `capped` | arm64 | Deterministic | 66'053 | 0 | 0 | 0 | 0 |
 
 ThreadSanitizer's run excludes the `guardpages` label (sanitizer jobs do not run guard mode); AddressSanitizer's
 runs them with Isoline's handler allowed over its own. The guard rows run wherever the suite runs compiled code
@@ -517,31 +678,57 @@ code (`StagedFeatures.*`). P5b's gates flipped typed function references, tail c
 exception handling (Task 17) and SIMD with relaxed SIMD (Task 28), the last staged rows, so the file pins no module:
 every module of every object-route run goes through the object.
 
-## The GC cut
+## The oracle
 
-Isoline has typed function references but no garbage collection. The language it accepts is exactly
-what the pinned oracle accepts:
+The language Isoline accepts is exactly what the pinned oracle accepts:
 
+<!-- command: examples/website/commands/conformance.sh#oracle -->
 ```sh
-wasm-tools validate --features=wasm3,-gc,threads,wide-arithmetic,compact-imports,custom-page-sizes <module.wasm>
+wasm-tools validate --features=wasm3,threads,wide-arithmetic,compact-imports,custom-page-sizes <module.wasm>
 ```
 
-with `wasm-tools` at the version `scripts/tools.lock` pins, and the features its `cut.features` names.
-wasm-tools' `wasm3` group includes threads, and the cut names `threads` explicitly: the threads suite is
-imported, and Isoline validates shared memories and atomic instructions.
-The importer runs the oracle on the module of every command of every suite source, a quote module's
-included. A module it rejects with a message of GC's becomes a `gc:` skip entry, together with every
-command that uses that module, and a whole file is excluded where all of it is about GC. Any other
-disagreement between the oracle and the suite fails the import, so the cut never hides a difference
-that is not GC's. These are the only skips besides the pending proposals' (below): every module the
-suites give as text is read, and every
+with `wasm-tools` at the version `scripts/tools.lock` pins, and the features its `oracle.features` names:
+the whole 3.0 release, garbage collection included, and threads. wasm-tools' `wasm3` group includes threads,
+and the oracle names `threads` explicitly: the threads suite is imported, and Isoline validates shared
+memories and atomic instructions. The importer runs the oracle on the module of every command of every suite
+source, a quote module's included, and any disagreement between the oracle and the suite fails the import.
+Nothing is cut, and nothing is skipped but the unrunnable proposals' (below): every module the suites give as
+text is read, and every
 assertion about text (`assert_malformed` of a quote module, `assert_malformed_custom`, the annotations
 of `annotations.wast`, `custom_annot.wast`, `name_annot.wast` and `branch_hint.wast`) runs.
 
-## Pending proposals
+## Pending
 
-A proposal the cut admits that Isoline's engines do not run yet is a row of the importer's `UNRUNNABLE`
-table, with the task that makes it run. A module the suite expects valid that the cut without the
+While P20 gave the engines garbage collection, an engine that did not execute it yet refused a valid module
+that holds a GC instruction in a function body, as a proposal its row leaves unrunnable
+(`ValidationErrorCode::UnsupportedProposal` naming garbage collection, `validate::UnrunnableProposals`). Every
+engine executes GC now: the reference interpreter since P20 Task 12, the fast one since Task 16 and the compiled
+engine since P20b Task 26. Every command of the suite runs on each of them, under the copying collector and again
+under the stress collector (`spec.reference-stress.*`, `spec.interpreter-stress.<dispatch>.*` on every dispatch,
+and `spec.compiled-stress.<mode>.*` in both compiled modes), which collects and moves every object at every
+safepoint. A GC instruction in a constant expression the runtime evaluates, allocating in the store's GC heap. The
+runner reported such a module as
+pending, and every command that uses it: an action on it, its registration, an instance of its
+definition, and a module or assertion importing from its registration. Each was pending for its engine,
+`pending: <engine> (<task>)`, one row of `PendingRows` (`tests/spec/SpecCheck.hpp`) each; Tasks 12 and 17
+deleted the two rows, so none is left. A refusal
+never answers an
+assertion that a module is malformed or invalid: it comes after validation, so such an assertion fails.
+Each file pins its count per engine in `tests/spec/files.txt`, `pending reference:<n> interpreter:<n>`,
+which CTest passes the runner, so a pending command never appears or goes unnoticed; the task that does
+the work deletes its rows and the counts go to 0, and `scripts/check-conformance.py --gate`, run by P20
+Task 19's gate, refuses any count left. Generated and checked as the exclusions are,
+`<source> <path>: reference <n>, interpreter <n>`:
+
+<!-- pending:begin -->
+```text
+```
+<!-- pending:end -->
+
+## Unrunnable proposals
+
+A proposal the oracle admits that Isoline's engines do not run yet is a row of the importer's `UNRUNNABLE`
+table, with the task that makes it run. A module the suite expects valid that the oracle without the
 proposal's feature rejects is loaded only, an `unrunnable` entry `<feature>: runs from <task>: <oracle
 message>`: its parity against the oracle's binary is checked, it is decoded and typed in full, and validation
 must refuse it as an unsupported proposal, so the encoder, the decoder and the validator are held to every
@@ -552,12 +739,12 @@ thread modules are held to the same checks. Lifting the row turns both into comm
 counts of its files fall with it. Generated by `scripts/check-conformance.py --update`, one line per file
 and row, `<source> <path>: <n> skipped, <m> loaded only, <feature>: runs from <task>`.
 
-None is pending today: threads, the last row, runs on both interpreters.
+None is unrunnable today: threads, the last row, runs on every engine.
 
-<!-- pending:begin -->
+<!-- unrunnable:begin -->
 ```text
 ```
-<!-- pending:end -->
+<!-- unrunnable:end -->
 
 ## Selections
 
@@ -576,11 +763,9 @@ threads core/memory: lines 9 10 12
 ## Exclusions
 
 Generated by `scripts/check-conformance.py --update` from the `exclude` rows of
-`tests/spec/files.txt` and the `skip` entries of the imported oracles, all of them the cut's (any other
-fails the check); the CTest test
-`conformance-doc-current` fails when it is not current. Each line is an excluded file,
-`<source> <path>: <reason>`, or an assertion the cut skips, `<source> <path>:<wast line>: <oracle
-message>`; a command skipped because it uses a cut module names its root, `(root wast line N)`.
+`tests/spec/files.txt` (a `skip` entry of an imported oracle fails the check, as the importer writes
+none); the CTest test `conformance-doc-current` fails when it is not current. Each line is an excluded
+file, `<source> <path>: <reason>`.
 
 <!-- exclusions:begin -->
 ```text
@@ -727,62 +912,6 @@ threads core/utf8-custom-section-id: superseded by wasm3 core/utf8-custom-sectio
 threads core/utf8-import-field: superseded by wasm3 core/utf8-import-field
 threads core/utf8-import-module: superseded by wasm3 core/utf8-import-module
 threads core/utf8-invalid-encoding: superseded by wasm3 core/utf8-invalid-encoding
-wasm3 core/data:89: constant expression required: global.get of locally defined global
-wasm3 core/data:90: constant expression required: global.get of locally defined global
-wasm3 core/elem:178: constant expression required: global.get of locally defined global
-wasm3 core/elem:182: constant expression required: global.get of locally defined global
-wasm3 core/exceptions/tag:30: rec group usage requires `gc` proposal to be enabled
-wasm3 core/exceptions/tag:38: rec group usage requires `gc` proposal to be enabled (root wast line 30)
-wasm3 core/exceptions/tag:40: rec group usage requires `gc` proposal to be enabled (root wast line 30)
-wasm3 core/exceptions/tag:49: rec group usage requires `gc` proposal to be enabled (root wast line 30)
-wasm3 core/exceptions/tag:60: rec group usage requires `gc` proposal to be enabled (root wast line 30)
-wasm3 core/gc/array: GC: the GC proposal's own tests
-wasm3 core/gc/array_copy: GC: the GC proposal's own tests
-wasm3 core/gc/array_fill: GC: the GC proposal's own tests
-wasm3 core/gc/array_init_data: GC: the GC proposal's own tests
-wasm3 core/gc/array_init_elem: GC: the GC proposal's own tests
-wasm3 core/gc/array_new_data: GC: the GC proposal's own tests
-wasm3 core/gc/array_new_elem: GC: the GC proposal's own tests
-wasm3 core/gc/binary-gc: GC: the GC proposal's own tests
-wasm3 core/gc/br_on_cast: GC: the GC proposal's own tests
-wasm3 core/gc/br_on_cast_fail: GC: the GC proposal's own tests
-wasm3 core/gc/extern: GC: the GC proposal's own tests
-wasm3 core/gc/i31: GC: the GC proposal's own tests
-wasm3 core/gc/ref_cast: GC: the GC proposal's own tests
-wasm3 core/gc/ref_eq: GC: the GC proposal's own tests
-wasm3 core/gc/ref_test: GC: the GC proposal's own tests
-wasm3 core/gc/struct: GC: the GC proposal's own tests
-wasm3 core/gc/type-subtyping: GC: the GC proposal's own tests
-wasm3 core/global:373: constant expression required: global.get of locally defined global
-wasm3 core/global:374: constant expression required: global.get of locally defined global
-wasm3 core/global:634: constant expression required: global.get of locally defined global
-wasm3 core/global:659: constant expression required: global.get of locally defined global (root wast line 634)
-wasm3 core/global:660: constant expression required: global.get of locally defined global (root wast line 634)
-wasm3 core/global:661: constant expression required: global.get of locally defined global (root wast line 634)
-wasm3 core/global:663: constant expression required: global.get of locally defined global (root wast line 634)
-wasm3 core/global:664: constant expression required: global.get of locally defined global (root wast line 634)
-wasm3 core/ref_null: GC: the nulls of GC's heap types and anyref
-wasm3 core/type-canon: GC: canonicalization of recursive type groups
-wasm3 core/type-equivalence:30: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:38: unknown type 0: type index out of bounds because the GC proposal is disabled
-wasm3 core/type-equivalence:49: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:136: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:156: rec group usage requires `gc` proposal to be enabled (root wast line 136)
-wasm3 core/type-equivalence:161: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:188: rec group usage requires `gc` proposal to be enabled (root wast line 161)
-wasm3 core/type-equivalence:233: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:237: rec group usage requires `gc` proposal to be enabled (root wast line 233)
-wasm3 core/type-equivalence:238: rec group usage requires `gc` proposal to be enabled (root wast line 233)
-wasm3 core/type-equivalence:246: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:256: rec group usage requires `gc` proposal to be enabled (root wast line 246)
-wasm3 core/type-equivalence:257: rec group usage requires `gc` proposal to be enabled (root wast line 246)
-wasm3 core/type-equivalence:268: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:278: rec group usage requires `gc` proposal to be enabled (root wast line 268)
-wasm3 core/type-equivalence:279: rec group usage requires `gc` proposal to be enabled (root wast line 268)
-wasm3 core/type-equivalence:290: rec group usage requires `gc` proposal to be enabled
-wasm3 core/type-equivalence:307: rec group usage requires `gc` proposal to be enabled (root wast line 290)
-wasm3 core/type-equivalence:308: rec group usage requires `gc` proposal to be enabled (root wast line 290)
-wasm3 core/type-rec: GC: recursive type groups
 ```
 <!-- exclusions:end -->
 
@@ -818,6 +947,11 @@ sha256:<digest> <reason>`.
 
 <!-- parity-divergences:begin -->
 ```text
+wasm3 core/gc/type-subtyping:290: 0x18 sha256:b45171669dba4808fd0caea5d13b6fbf5e55d494c9c2227134cf8757aae1a489 wasm-tools takes the open (sub (func)) $t1 as an implicit type; the reference parser's inline_functype takes only a final one, $t2
+wasm3 core/gc/type-subtyping:319: 0x24 sha256:d6c5605c0bae65a39c291b26feface6da6fae9f12f0f845f5ae6175f531a8fd4 wasm-tools takes the open (sub (func)) $t1 as an implicit type; the reference parser's inline_functype takes only a final one, $t4
+wasm3 core/type-rec:45: 0x9 sha256:f42d91f12f80836a8e2d8ca253dcb1231f54d64a8bbabe338adde402ac811711 wasm-tools never takes a type written in (rec …) as a function's implicit type; the reference parser's inline_functype takes the first final function type alone in its group, $ft
+wasm3 core/type-rec:185: 0x9 sha256:6a1e443ba9cbe7844b86d121207b766e28d7dc5fc13b8537bf5f0f5244d4e18b wasm-tools never takes a type written in (rec …) as a function's implicit type; the reference parser's inline_functype takes the first final function type alone in its group, $f2
+wasm3 core/type-rec:197: 0x9 sha256:da5252406cfe8cc3f7b57689ee2126eb59cd6f7e124e04a027eb414e5b3f0aca wasm-tools never takes a type written in (rec …) as a function's implicit type; the reference parser's inline_functype takes the first final function type alone in its group, $t
 ```
 <!-- parity-divergences:end -->
 

@@ -1,0 +1,11 @@
+package foo:foo;
+
+world foo { import a: func(); }
+world bar { import nnnnnnnnnnnnnnnnnnnhhnnnnhhhh: func();
+
+  import abb: func(arg: list<u64>);
+  export some-nahhhhhhhhhhhhhha: func(); }
+world baz {
+    include foo;
+    include bar;
+}

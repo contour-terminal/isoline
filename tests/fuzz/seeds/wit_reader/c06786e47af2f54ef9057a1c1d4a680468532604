@@ -1,0 +1,9 @@
+package foo:stasrand-futures;
+
+interface ss-aes {
+  type t0 = stream;
+  type t4 = future<
+stream;
+
+(
+str}

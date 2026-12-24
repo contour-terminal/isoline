@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/interpreter/Lowering.hpp>
 
+#include <core/Assert.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -16,14 +18,19 @@
 #include <ranges>
 #include <span>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/binary/AtomicAccess.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/garbagecollection/StorageTypes.hpp>
+#include <isoline/interpreter/AggregateTable.hpp>
 #include <isoline/interpreter/LoweringTable.hpp>
 #include <isoline/interpreter/SlotCodec.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/numerics/SimdKernels.hpp>
 #include <isoline/numerics/SimdShape.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/Value.hpp>
 
 namespace isoline::interpreter
@@ -150,9 +157,11 @@ namespace
         uint32_t baseHeight = 0;                          ///< The values below its params.
         uint32_t baseSlot = 0;                            ///< The slot its params and its results start at.
         uint32_t loopStart = 0;                           ///< Loop: the code offset its label continues at.
-        uint32_t pending = NoPending;  ///< The newest branch waiting for its end, linked to the older.
-        uint32_t ifTarget = NoPending; ///< If: the word of the if's target, its else or end.
-        uint32_t deadEnd = 0;          ///< The body index of its end, where dead code inside it runs to.
+        uint32_t pending = NoPending; ///< The newest branch waiting for its end, linked to the older.
+        /// If: the word of the if's target, its else or end. Else, in a debug body: the word of the then
+        /// branch's jump, which executes the end.
+        uint32_t ifTarget = NoPending;
+        uint32_t deadEnd = 0; ///< The body index of its end, where dead code inside it runs to.
         /// The newest catch clause waiting for its end, linked to the older through CatchRecord::target.
         uint32_t pendingCatches = NoPending;
         uint32_t outerHandler = NoHandler; ///< TryTable: the try_table around it, current again at its end.
@@ -219,6 +228,15 @@ namespace
         std::span<binary::MemoryType const> memoryTypes;
         std::span<binary::TableType const> tables; ///< The type of each table, the imported ones first.
         std::span<uint32_t const> importedTags;    ///< The type indices of its imported tags, in order.
+        /// By type index, where its fields' words begin in fieldWords (fieldTableOf()).
+        std::span<uint64_t const> firstField;
+        std::span<Word const> fieldWords; ///< Every struct type's fields' words (fieldWord()), type by type.
+
+        /// The word of field @p field of the struct type @p type (fieldWord()): its offset and storage kind.
+        [[nodiscard]] Word fieldWordOf(uint32_t type, uint32_t field) const
+        {
+            return fieldWords[static_cast<std::size_t>(firstField[type] + field)];
+        }
 
         /// The type index of a tag, whose params are its payload's types.
         /// @param index The tag's index, the imported ones first.
@@ -256,7 +274,8 @@ namespace
     };
 
     /// The slots of the params and results of each of @p module's types, allocated from @p resource: what
-    /// a block of the type keeps on the stack, computed once for every function.
+    /// a block of the type keeps on the stack, computed once for every function. A struct or array type,
+    /// which no block or call may name, has none.
     [[nodiscard]] LoweringVector<TypeSlots> typeSlotsOf(binary::Module const& module,
                                                         std::pmr::memory_resource* resource)
     {
@@ -269,8 +288,55 @@ namespace
         auto slots = LoweringVector<TypeSlots>(resource);
         slots.reserve(module.types.size());
         for (auto const& type: module.types)
-            slots.push_back(TypeSlots { .params = slotsOf(type.params), .results = slotsOf(type.results) });
+        {
+            auto const* const function = binary::asFuncType(type);
+            slots.push_back(function == nullptr ? TypeSlots { .params = 0, .results = 0 }
+                                                : TypeSlots { .params = slotsOf(function->params),
+                                                              .results = slotsOf(function->results) });
+        }
         return slots;
+    }
+
+    /// Every struct field's word of a module (fieldWord()), by type: computed once for every function, so
+    /// that a struct.get or a struct.set names its field in O(1), whatever the struct's width.
+    struct FieldTable
+    {
+        LoweringVector<uint64_t> firstField; ///< By type index, where its fields' words begin in words.
+        LoweringVector<Word> words;          ///< Every struct type's fields' words, type by type.
+    };
+
+    /// The fields of every struct type of @p module, counted: what fieldTableOf() holds a word for.
+    [[nodiscard]] uint64_t structFieldsOf(binary::Module const& module) noexcept
+    {
+        auto fields = uint64_t { 0 };
+        for (auto const& type: module.types)
+            if (auto const* const structure = std::get_if<binary::StructType>(&type.composite))
+                fields += structure->fields.size();
+        return fields;
+    }
+
+    /// The field table of @p module, allocated from @p resource: each struct field's offset from its object's
+    /// start (D3, garbagecollection::FieldOffsets) and storage kind.
+    [[nodiscard]] FieldTable fieldTableOf(binary::Module const& module, std::pmr::memory_resource* resource)
+    {
+        auto table = FieldTable { .firstField = LoweringVector<uint64_t>(resource),
+                                  .words = LoweringVector<Word>(resource) };
+        table.firstField.reserve(module.types.size());
+        table.words.reserve(structFieldsOf(module));
+        for (auto const& type: module.types)
+        {
+            table.firstField.push_back(table.words.size());
+            auto const* const structure = std::get_if<binary::StructType>(&type.composite);
+            if (structure == nullptr)
+                continue;
+            auto offsets = garbagecollection::FieldOffsets {};
+            for (auto const& field: structure->fields)
+            {
+                auto const kind = garbagecollection::storageKindOf(field.storage);
+                table.words.push_back(fieldWord(offsets.next(kind), kind));
+            }
+        }
+        return table;
     }
 
     /// The type of each of @p module's memories, the imported ones first, allocated from @p resource: which
@@ -329,13 +395,18 @@ namespace
         return types;
     }
 
-    /// Whether values of @p type may be exnrefs: what lowering never forwards, so that the exception roots
-    /// read every exnref where it is.
-    [[nodiscard]] bool holdsExceptions(ValueType const& type) noexcept
+    /// Whether values of @p type may be references a collection traces (an exnref, a GC object, an
+    /// externalized one): what no operand node reads from a local (materializeTracedForwarders()), so that a
+    /// collection reads, and updates, every such reference where it is. Every reference outside func's
+    /// hierarchy may be one.
+    /// @param type A value type, in module form.
+    /// @param types The module's type section, which names a concrete heap's composite kind.
+    [[nodiscard]] bool holdsTracedReferences(ValueType const& type,
+                                             std::span<binary::SubType const> types) noexcept
     {
         return type.kind == binary::ValueKind::Ref
-               && (type.heap.kind == binary::AbstractHeapType::Exn
-                   || type.heap.kind == binary::AbstractHeapType::NoExn);
+               && runtime::bottomOf(type.heap, runtime::SectionKinds { types }).kind
+                      != binary::AbstractHeapType::NoFunc;
     }
 
     /// Every local's chain head, by local index, NoEntry for one nobody forwards: an O(1) look-up whatever
@@ -347,6 +418,14 @@ namespace
     {
         LoweringVector<uint32_t> heads; ///< Each local's newest forwarder.
     };
+
+    /// The bytes of a module table of @p entries entries, each of the element type of @p Table: the member of
+    /// ModuleContext or ChainTable that holds it, so that the table is counted as what it is allocated as.
+    template <typename Table>
+    [[nodiscard]] constexpr uint64_t tableBytes(uint64_t entries) noexcept
+    {
+        return entries * sizeof(typename Table::value_type);
+    }
 
     /// The instructions of @p function that may start a forwarding chain: its local.gets and local.tees, and
     /// its br_on_nulls, which pop their reference, a forwarded local's chain ending with it, and push it
@@ -369,6 +448,13 @@ namespace
         return locals;
     }
 
+    /// The DebugStops of one function, in a debug body.
+    struct FunctionStops
+    {
+        uint32_t firstOrdinal = 0;   ///< The ordinal of its first instruction.
+        std::span<uint64_t> bits {}; ///< The module's set of stops, one bit per ordinal (debugStops()).
+    };
+
     /// The lowering of one function's body: one forward pass over its instructions with an abstract
     /// operand stack whose entries are slots, forwarded locals, constants or runs of a block's values.
     ///
@@ -384,6 +470,12 @@ namespace
     /// which resolves them when it is lowered. Dead code after a terminator is skipped up to its block's else
     /// or end. Every container allocates from the lowering arena; the code's capacity is the function's
     /// bound, reserved beforehand.
+    ///
+    /// A debug body (BodyForm::Debug) has a DebugStop before every reachable instruction, ahead of which
+    /// every entry is materialized; nothing is merged across one, so an entry not in its slot lives only from
+    /// the local.get or constant that pushes it to the next stop. Its stops are those the reference
+    /// interpreter executes, in its order: a branch to a block goes on after its end's stop, and only what
+    /// runs into an end, the then branch's jump at an else and an if without an else among it, executes it.
     class FunctionLowering
     {
       public:
@@ -393,22 +485,24 @@ namespace
         /// @param validated The validated module, for the function's frame shape and cost.
         /// @param codeIndex The function's index in the code section.
         /// @param function Where its code goes.
-        /// @param body Which of its bodies it is: an observed body has an AtomicPoll before every threads
-        /// instruction but a wait (D10).
+        /// @param form Which form of its body it is.
+        /// @param stops Where a debug body's stops are recorded; no other form has any.
         /// @param chains The module's chain table, every head NoEntry; run() leaves it so again.
         /// @param resource The lowering arena.
         FunctionLowering(ModuleContext const& context,
                          validate::ValidatedModule const& validated,
                          uint32_t codeIndex,
                          LoweredFunction& function,
-                         BodySet body,
+                         BodyForm form,
+                         FunctionStops stops,
                          ChainTable& chains,
                          std::pmr::memory_resource* resource):
             _source { context.module.code.at(codeIndex) },
-            _type { context.module.types.at(_source.typeIndex) },
+            _type { context.module.funcType(_source.typeIndex) },
             _context { context },
             _function { function },
-            _body { body },
+            _form { form },
+            _stops { stops },
             _code { function.code },
             _localRuns(resource),
             _stack(resource),
@@ -444,16 +538,10 @@ namespace
                                                   .typeIndex = _source.typeIndex },
                                    .baseSlot = _function.localSlots,
                                    .deadEnd = static_cast<uint32_t>(body.size() - 1) });
-            while (!_controls.empty())
-            {
-                lowerInstruction(body[_position]);
-                if (_controls.empty())
-                    break;
-                if (continuationAfter(body[_position].opcode) == Continuation::Dead)
-                    skipDeadCode();
-                else
-                    ++_position;
-            }
+            if (_form == BodyForm::Debug)
+                lowerBody(body, [this](auto const& instruction) { lowerDebugInstruction(instruction); });
+            else
+                lowerBody(body, [this](auto const& instruction) { lowerInstruction(instruction); });
             // Room for its results too: a frame that never pushes them (its body ends in a return_call, or
             // its end is dead code) still receives them in its slots, from a host function it tail-calls or
             // as the invocation's own, from its first slot on.
@@ -465,7 +553,6 @@ namespace
             shrinkToFit(_function.sites);
             shrinkToFit(_function.handlers);
             shrinkToFit(_function.catches);
-            shrinkToFit(_function.constants);
             // The chains this function started, which lowering may leave started where dead code or a
             // terminator dropped their entries: the table is the next function's, every head NoEntry.
             for (auto const local: _started)
@@ -474,6 +561,24 @@ namespace
         }
 
       private:
+        /// Lowers the instructions of @p body, dead code skipped.
+        /// @param lower Lowers one of them: lowerInstruction() or lowerDebugInstruction(), chosen once per
+        /// body, so that production lowering tests for a debug body at no instruction.
+        template <typename Lower>
+        void lowerBody(std::span<binary::Instruction const> body, Lower const& lower)
+        {
+            while (!_controls.empty())
+            {
+                lower(body[_position]);
+                if (_controls.empty())
+                    break;
+                if (continuationAfter(body[_position].opcode) == Continuation::Dead)
+                    skipDeadCode();
+                else
+                    ++_position;
+            }
+        }
+
         /// Replaces @p records by a copy of exactly their size, from the same arena.
         template <typename Record>
         static void shrinkToFit(LoweringVector<Record>& records)
@@ -519,7 +624,10 @@ namespace
         void appendLocalInit(uint32_t slotBase, uint32_t slotCount, ValueType const& type)
         {
             auto const kind = slotClassOf(type) == SlotClass::Reference ? LocalInit::Null : LocalInit::Zero;
-            auto const heap = kind == LocalInit::Null ? runtime::bottomOf(type.heap) : binary::HeapType {};
+            auto const heap =
+                kind == LocalInit::Null
+                    ? runtime::bottomOf(type.heap, runtime::SectionKinds { _context.module.types })
+                    : binary::HeapType {};
             auto& runs = _function.localInit;
             if (!runs.empty() && runs.back().kind == kind && runs.back().heap == heap)
             {
@@ -567,6 +675,72 @@ namespace
             }
         }
 
+        /// Lowers one instruction of a debug body: its stop where it is executed, then the instruction.
+        void lowerDebugInstruction(binary::Instruction const& instruction)
+        {
+            if (instruction.opcode == Opcode::End)
+                stopAtEnd();
+            else if (_reachability == Reachability::Reachable)
+                stopHere();
+            if (instruction.opcode == Opcode::Else)
+                lowerDebugElse();
+            else
+                lowerInstruction(instruction);
+        }
+
+        /// Emits the stop of an end that something executes: the code before it, where that falls through, an
+        /// if without an else whose condition was zero, and the then branch's jump at the else
+        /// (Control::ifTarget). The branches to its block do not execute it: lowerEnd() resolves them, past
+        /// the stop.
+        void stopAtEnd()
+        {
+            auto& control = _controls.back();
+            if (_reachability == Reachability::Reachable)
+                materializeAll();
+            else if (control.ifTarget == NoPending)
+                return;
+            else
+            {
+                replaceByResults(control);
+                _reachability = Reachability::Reachable;
+            }
+            resolve(control.ifTarget);
+            stopHere();
+        }
+
+        /// Lowers else in a debug body: the then branch executes the end after it, so its jump goes to the
+        /// end's stop (stopAtEnd()), not past it as lowerElse()'s would.
+        void lowerDebugElse()
+        {
+            auto jump = NoPending;
+            if (_reachability == Reachability::Reachable)
+            {
+                emit(OperationId::Jump, {}, { NoPending });
+                jump = static_cast<uint32_t>(_code.size() - 1);
+                _reachability = Reachability::Unreachable;
+            }
+            lowerElse();
+            _controls.back().ifTarget = jump;
+        }
+
+        /// Emits the DebugStop of the instruction being lowered, every operand in its home slot, and records
+        /// it as a site and in the module's set of stops. A debug body's only.
+        void stopHere()
+        {
+            materializeAll();
+            auto const instruction = static_cast<uint32_t>(_position);
+            auto const ordinal = _stops.firstOrdinal + instruction;
+            auto const offset = _code.size();
+            emit(OperationId::DebugStop, {}, { indexPairWord(instruction, ordinal) });
+            addSite(offset);
+            constexpr auto BitsPerWord = uint32_t { std::numeric_limits<uint64_t>::digits };
+            _stops.bits[ordinal / BitsPerWord] |= uint64_t { 1 } << (ordinal % BitsPerWord);
+        }
+
+        /// Whether an instruction may be lowered as one operation with the next: not in a debug body, which
+        /// stops between the two.
+        [[nodiscard]] bool mergesInstructions() const noexcept { return _form != BodyForm::Debug; }
+
         /// Lowers an instruction of a Special row.
         void lowerSpecial(binary::Instruction const& instruction)
         {
@@ -589,6 +763,8 @@ namespace
                 case Opcode::BrIf:
                 case Opcode::BrOnNull:
                 case Opcode::BrOnNonNull: lowerConditionalBranch(instruction); return;
+                case Opcode::BrOnCast:
+                case Opcode::BrOnCastFail: lowerCastBranch(instruction); return;
                 case Opcode::BrTable: lowerBrTable(instruction); return;
                 case Opcode::Return: lowerReturn(); return;
                 case Opcode::TryTable: lowerTryTable(instruction); return;
@@ -657,6 +833,11 @@ namespace
                     lowerAtomicSynchronization(OperationId::AtomicFence, instruction);
                     return;
                 default: break;
+            }
+            if (auto const* aggregate = aggregateOperationOf(instruction.opcode))
+            {
+                lowerAggregate(*aggregate, instruction);
+                return;
             }
             if (auto const* atomic = binary::atomicAccessOf(instruction.opcode))
             {
@@ -839,7 +1020,8 @@ namespace
             auto const& load = _source.body[_position + 1];
             auto const& row = loweringRow(load.opcode);
             if (row.form != OperationForm::Load || row.added == row.operation
-                || !registersHoldI32Memory(load.b) || _stack.back().kind == EntryKind::Constant)
+                || !registersHoldI32Memory(load.b) || _stack.back().kind == EntryKind::Constant
+                || !mergesInstructions())
                 return false;
             auto right = pop();
             auto left = pop();
@@ -881,7 +1063,7 @@ namespace
                 return row.multiply == instruction.opcode && row.add == add.opcode;
             });
             // Validation typed the add: its other operand is on the stack, below the factors.
-            if (fusion == MultiplyAddTable.end() || topValuesHoldAConstant())
+            if (fusion == MultiplyAddTable.end() || topValuesHoldAConstant() || !mergesInstructions())
                 return false;
             auto right = pop();
             auto left = pop();
@@ -905,7 +1087,7 @@ namespace
             // one exists.
             auto const& branch = _source.body[_position + 1];
             auto const* fusion = fusionOf(instruction.opcode, branch.opcode);
-            if (fusion == nullptr)
+            if (fusion == nullptr || !mergesInstructions())
                 return false;
             auto const unary = row.form == OperationForm::Unary;
             // The comparison's operands are i32 or i64, one slot each, and its result would take the first.
@@ -1067,10 +1249,19 @@ namespace
                 Require(homed(popped.at(index)) == base + 1 + index);
             if (binary::pollsAtomic(instruction.opcode))
                 emitAtomicPoll();
+            // A wait's site reads no traced reference from a local (addSite()'s precondition): a collection
+            // another fiber runs while it waits reads the operands below it.
+            if (operation == OperationId::AtomicWait)
+                materializeTracedForwarders();
+            auto const offset = _code.size();
             if (named)
                 emit(operation, { base }, { instruction.c, *named });
             else
                 emit(operation, { base }, { instruction.c });
+            // A wait is a site, its operands those below its own: it may suspend its fiber while another of
+            // the store sweeps, as a call may (recordBounds()).
+            if (operation == OperationId::AtomicWait)
+                addSite(offset);
             if (result)
                 push(Entry { .type = *result });
         }
@@ -1140,7 +1331,7 @@ namespace
         /// none.
         void emitAtomicPoll()
         {
-            if (_body == BodySet::Observed)
+            if (_form == BodyForm::Observed)
                 emit(OperationId::AtomicPoll, {}, {});
         }
 
@@ -1237,7 +1428,9 @@ namespace
         {
             auto const slot = _top;
             push(Entry { .type = type });
-            emit(OperationId::RefNull, { slot }, { heapWord(runtime::bottomOf(type.heap)) });
+            emit(OperationId::RefNull,
+                 { slot },
+                 { heapWord(runtime::bottomOf(type.heap, runtime::SectionKinds { _context.module.types })) });
         }
 
         /// Lowers ref.func of @p function into fresh slots.
@@ -1318,10 +1511,12 @@ namespace
                 auto operand = pop();
                 operandSlot = readable(operand);
             }
-            auto const& type = _context.module.types.at(typeIndex);
+            auto const& type = _context.module.funcType(typeIndex);
             auto const& slots = _context.typeSlots[typeIndex];
             auto const argumentSlot = _top - static_cast<uint32_t>(slots.params);
             materializeValues(argumentSlot);
+            if (row->mode == CallMode::Call)
+                materializeTracedForwarders();
             auto const offset = _code.size();
             switch (callee)
             {
@@ -1357,9 +1552,10 @@ namespace
             auto const typeIndex = _context.tagType(tag);
             auto const payloadSlot = _top - static_cast<uint32_t>(_context.typeSlots[typeIndex].params);
             materializeValues(payloadSlot);
+            materializeTracedForwarders();
             auto const offset = _code.size();
             emit(OperationId::Throw, { payloadSlot }, { tag });
-            truncate(_height - static_cast<uint32_t>(_context.module.types.at(typeIndex).params.size()),
+            truncate(_height - static_cast<uint32_t>(_context.module.funcType(typeIndex).params.size()),
                      payloadSlot);
             addSite(offset);
         }
@@ -1370,6 +1566,7 @@ namespace
         {
             auto reference = pop();
             auto const slot = readable(reference);
+            materializeTracedForwarders();
             auto const offset = _code.size();
             emit(OperationId::ThrowRef, { slot }, {});
             addSite(offset);
@@ -1417,14 +1614,283 @@ namespace
             _handler = static_cast<uint32_t>(_function.handlers.size() - 1);
         }
 
+        // --- GC instructions ---
+
+        /// The struct type the module's type @p index is.
+        [[nodiscard]] binary::StructType const& structTypeAt(uint32_t index) const
+        {
+            return std::get<binary::StructType>(_context.module.types.at(index).composite);
+        }
+
+        /// The storage type of the elements of the array type the module's type @p index is.
+        [[nodiscard]] binary::StorageType const& elementStorageAt(uint32_t index) const
+        {
+            return std::get<binary::ArrayType>(_context.module.types.at(index).composite).element.storage;
+        }
+
+        /// The element word (elementWord()) of the array type the module's type @p index is.
+        [[nodiscard]] Word elementWordAt(uint32_t index) const
+        {
+            return elementWord(garbagecollection::storageKindOf(elementStorageAt(index)));
+        }
+
+        /// The reference to a new object of the module's type @p index: what an allocation pushes.
+        [[nodiscard]] static ValueType newObjectType(uint32_t index) noexcept
+        {
+            return binary::concreteRef(index, binary::Nullable::No);
+        }
+
+        /// Lowers a GC instruction (AggregateOperationTable) to @p row's operation. An allocation is a site:
+        /// its operands, the forwarded locals of traced references below them made Slot entries first
+        /// (materializeTracedForwarders()), are what a collection the allocation runs reads and rewrites.
+        void lowerAggregate(AggregateOperationRow const& row, binary::Instruction const& instruction)
+        {
+            auto const operation = row.operation;
+            auto const type = instruction.a;
+            switch (instruction.opcode)
+            {
+                case Opcode::StructNew: {
+                    auto slots = uint32_t { 0 };
+                    for (auto const& field: structTypeAt(type).fields)
+                        slots += widthOf(binary::unpackedType(field.storage));
+                    lowerAllocationOver(operation,
+                                        static_cast<uint32_t>(structTypeAt(type).fields.size()),
+                                        slots,
+                                        { type },
+                                        type);
+                    return;
+                } // uncovered(case-return-brace)
+                case Opcode::ArrayNew:
+                    lowerAllocationOver(operation,
+                                        2,
+                                        widthOf(binary::unpackedType(elementStorageAt(type))) + 1,
+                                        { type },
+                                        type);
+                    return;
+                case Opcode::ArrayNewFixed:
+                    lowerAllocationOver(operation,
+                                        instruction.b,
+                                        instruction.b * widthOf(binary::unpackedType(elementStorageAt(type))),
+                                        { type, instruction.b },
+                                        type);
+                    return;
+                case Opcode::StructNewDefault: lowerAllocationAfter(operation, 0, type, type); return;
+                case Opcode::ArrayNewDefault: lowerAllocationAfter(operation, 1, type, type); return;
+                case Opcode::ArrayNewData:
+                case Opcode::ArrayNewElem:
+                    lowerAllocationAfter(operation, 2, indexPairWord(type, instruction.b), type);
+                    return;
+                case Opcode::StructGet:
+                case Opcode::StructGetS:
+                case Opcode::StructGetU: {
+                    auto reference = pop();
+                    emit(operation,
+                         { reference.slot, readable(reference) },
+                         { _context.fieldWordOf(type, instruction.b) });
+                    push(Entry {
+                        .type = binary::unpackedType(structTypeAt(type).fields.at(instruction.b).storage) });
+                    return;
+                }
+                case Opcode::StructSet: {
+                    auto value = pop();
+                    auto reference = pop();
+                    emit(operation,
+                         { readable(reference), readable(value) },
+                         { _context.fieldWordOf(type, instruction.b) });
+                    return;
+                }
+                case Opcode::ArrayGet:
+                case Opcode::ArrayGetS:
+                case Opcode::ArrayGetU: {
+                    auto index = pop();
+                    auto reference = pop();
+                    emit(operation,
+                         { reference.slot, readable(reference), readable(index) },
+                         { elementWordAt(type) });
+                    push(Entry { .type = binary::unpackedType(elementStorageAt(type)) });
+                    return;
+                }
+                case Opcode::ArraySet: {
+                    auto value = pop();
+                    auto index = pop();
+                    auto reference = pop();
+                    emit(operation,
+                         { readable(reference), readable(index), readable(value) },
+                         { elementWordAt(type) });
+                    return;
+                }
+                case Opcode::ArrayLen: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, {});
+                    push(Entry { .type = binary::I32 });
+                    return;
+                }
+                case Opcode::ArrayFill: {
+                    auto count = pop();
+                    auto value = pop();
+                    auto offset = pop();
+                    auto reference = pop();
+                    emit(operation,
+                         { readable(reference), readable(offset), readable(value), readable(count) },
+                         { elementWordAt(type) });
+                    return;
+                }
+                case Opcode::ArrayCopy: lowerArrayCopy(operation, type); return;
+                case Opcode::ArrayInitData:
+                case Opcode::ArrayInitElem: {
+                    auto count = pop();
+                    auto source = pop();
+                    auto destination = pop();
+                    auto reference = pop();
+                    // array.init_data decodes its elements by their storage kind; array.init_elem's are
+                    // references.
+                    auto const kind = instruction.opcode == Opcode::ArrayInitData
+                                          ? garbagecollection::storageKindOf(elementStorageAt(type))
+                                          : garbagecollection::StorageKind::Ref;
+                    emit(operation,
+                         { readable(reference), readable(destination), readable(source), readable(count) },
+                         { indexPairWord(instruction.b, std::to_underlying(kind)) });
+                    return;
+                }
+                case Opcode::RefI31: {
+                    auto value = pop();
+                    emit(operation, { value.slot, readable(value) }, {});
+                    push(Entry { .type = ValueType { .kind = binary::ValueKind::Ref,
+                                                     .nullable = binary::Nullable::No,
+                                                     .heap = { .kind = binary::AbstractHeapType::I31 } } });
+                    return;
+                }
+                case Opcode::I31GetS:
+                case Opcode::I31GetU: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, {});
+                    push(Entry { .type = binary::I32 });
+                    return;
+                }
+                case Opcode::RefEq: {
+                    auto right = pop();
+                    auto left = pop();
+                    emit(operation, { left.slot, readable(left), readable(right) }, {});
+                    push(Entry { .type = binary::I32 });
+                    return;
+                }
+                case Opcode::RefTest:
+                case Opcode::RefTestNull: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, { castWord(instruction.type) });
+                    push(Entry { .type = binary::I32 });
+                    return;
+                }
+                case Opcode::RefCast:
+                case Opcode::RefCastNull: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, { castWord(instruction.type) });
+                    push(Entry { .type = instruction.type });
+                    return;
+                }
+                case Opcode::AnyConvertExtern:
+                case Opcode::ExternConvertAny: {
+                    auto reference = pop();
+                    emit(operation, { reference.slot, readable(reference) }, {});
+                    auto converted = reference.type;
+                    converted.heap = { .kind = instruction.opcode == Opcode::AnyConvertExtern
+                                                   ? binary::AbstractHeapType::Any
+                                                   : binary::AbstractHeapType::Extern };
+                    push(Entry { .type = converted });
+                    return;
+                }
+                default: break; // uncovered(aggregate-without-case)
+            }
+            // Every row of AggregateOperationTable has a case above.
+            core::unreachable(); // uncovered(aggregate-without-case)
+        } // uncovered(aggregate-without-case)
+
+        /// Lowers an allocation that keeps its @p operands operands, @p slots slots, on the stack across it:
+        /// struct.new's fields, array.new's value and length, array.new_fixed's values. They are homed from
+        /// their first's slot, which the operation names and writes the new object's reference to; the site
+        /// holds them, so a collection the allocation runs rewrites a reference among them in place before
+        /// the operation reads it (D18).
+        void lowerAllocationOver(OperationId operation,
+                                 uint32_t operands,
+                                 uint32_t slots,
+                                 std::initializer_list<uint64_t> immediates,
+                                 uint32_t type)
+        {
+            auto const base = _top - slots;
+            materializeValues(base);
+            materializeTracedForwarders();
+            auto const offset = _code.size();
+            emit(operation, { base }, immediates);
+            addSite(offset);
+            truncate(_height - operands, base);
+            push(Entry { .type = newObjectType(type) });
+        }
+
+        /// Lowers an allocation that reads its @p operands operands (at most two, numbers) before it
+        /// allocates: struct.new_default, array.new_default, array.new_data, array.new_elem. They are popped,
+        /// so the site holds only what is below them; the new object's reference goes to the first's home
+        /// slot, or a fresh one where there is none.
+        void lowerAllocationAfter(OperationId operation, uint32_t operands, uint64_t immediate, uint32_t type)
+        {
+            auto popped = std::array<Entry, 2> {};
+            for (auto& operand: popped | std::views::take(operands) | std::views::reverse)
+                operand = pop();
+            auto const destination = operands > 0 ? popped[0].slot : _top;
+            auto reads = std::array<uint32_t, 2> {};
+            for (auto const index: std::views::iota(uint32_t { 0 }, operands))
+                reads.at(index) = readable(popped.at(index));
+            materializeTracedForwarders();
+            auto const offset = _code.size();
+            switch (operands)
+            {
+                case 0: emit(operation, { destination }, { immediate }); break;
+                case 1: emit(operation, { destination, reads[0] }, { immediate }); break;
+                default: emit(operation, { destination, reads[0], reads[1] }, { immediate }); break;
+            }
+            addSite(offset);
+            push(Entry { .type = newObjectType(type) });
+        }
+
+        /// Lowers array.copy: its five operands homed from the destination's slot (ArrayCopyOperands), which
+        /// its one slot operand names.
+        void lowerArrayCopy(OperationId operation, uint32_t type)
+        {
+            auto popped = std::array<Entry, 5> {};
+            for (auto& operand: popped | std::views::reverse)
+                operand = pop();
+            auto const base = homed(popped[0]);
+            Require(homed(popped[1]) == base + ArrayCopyOperands::DestinationOffset);
+            Require(homed(popped[2]) == base + ArrayCopyOperands::Source);
+            Require(homed(popped[3]) == base + ArrayCopyOperands::SourceOffset);
+            Require(homed(popped[4]) == base + ArrayCopyOperands::Count);
+            emit(operation, { base }, { elementWordAt(type) });
+        }
+
         /// The block, loop, if and try_table labels open: every control but the function's body.
         [[nodiscard]] uint32_t labelDepth() const noexcept
         {
             return static_cast<uint32_t>(_controls.size() - 1);
         }
 
+        /// Materializes, ahead of a site's operation, every forwarded local of a traced reference
+        /// (holdsTracedReferences()) among the entries the site will make nodes for (stackNode()): no operand
+        /// node reads such a reference from a local, which may hold another by the time a collection reads
+        /// the node (OperandNode), so a collection reads, and updates, the operand's own. The walk is
+        /// stackNode()'s, which follows it, and a forwarded local of any other type costs nothing.
+        void materializeTracedForwarders()
+        {
+            for (auto const index: std::views::iota(firstWithoutNode(), _stack.size()))
+            {
+                auto const& entry = _stack[index];
+                if (entry.kind == EntryKind::Local
+                    && holdsTracedReferences(entry.type, _context.module.types))
+                    materializeChain(entry.local);
+            }
+        }
+
         /// Records the call or throw whose operation starts at @p codeOffset as a site: the operand stack
         /// now, below its arguments or payload, the innermost try_table around it and the labels open.
+        /// Precondition: materializeTracedForwarders() ran ahead of the operation.
         void addSite(std::size_t codeOffset)
         {
             // Reserved at the bound (recordBounds()), as every record vector: outgrowing it breaks the bound.
@@ -1442,14 +1908,7 @@ namespace
         /// @return The top entry's node; NoNode for an empty stack.
         [[nodiscard]] uint32_t stackNode()
         {
-            auto const current = [](Entry const& entry) {
-                return entry.node != NoNode
-                       && (entry.kind != EntryKind::Run || entry.nodeCount == entry.runCount);
-            };
-            auto first = _stack.size();
-            while (first > 0 && !current(_stack[first - 1]))
-                --first;
-            for (auto const index: std::views::iota(first, _stack.size()))
+            for (auto const index: std::views::iota(firstWithoutNode(), _stack.size()))
             {
                 auto& entry = _stack[index];
                 auto const parent = index == 0 ? NoNode : _stack[index - 1].node;
@@ -1458,6 +1917,20 @@ namespace
                 ++_work;
             }
             return _stack.empty() ? NoNode : _stack.back().node;
+        }
+
+        /// The lowest of the entries on top without a current node: a new one, or a run shrunk since its node
+        /// was made. Entries with a current node form a prefix of the stack, as only the top entry changes.
+        [[nodiscard]] std::size_t firstWithoutNode() const noexcept
+        {
+            auto const current = [](Entry const& entry) {
+                return entry.node != NoNode
+                       && (entry.kind != EntryKind::Run || entry.nodeCount == entry.runCount);
+            };
+            auto first = _stack.size();
+            while (first > 0 && !current(_stack[first - 1]))
+                --first;
+            return first;
         }
 
         /// Appends the node of @p entry, over the stack node @p parent.
@@ -1476,12 +1949,7 @@ namespace
                     node.kind = OperandNodeKind::Local;
                     node.source = localSlot(entry.local);
                     break;
-                case EntryKind::Constant:
-                    node.kind = OperandNodeKind::Constant;
-                    node.source = static_cast<uint32_t>(_function.constants.size());
-                    Require(_function.constants.size() < _function.constants.capacity());
-                    _function.constants.push_back(entry.constant);
-                    break;
+                case EntryKind::Constant: node.kind = OperandNodeKind::Constant; break;
                 case EntryKind::Run:
                     node.kind = entry.runKind;
                     node.typeOrSignature = entry.runType;
@@ -1508,7 +1976,7 @@ namespace
                              .resultSlots = widthOf(instruction.type) };
                 case binary::BlockType::Kind::TypeIndex: break;
             }
-            auto const& type = _context.module.types.at(instruction.a);
+            auto const& type = _context.module.funcType(instruction.a);
             auto const& slots = _context.typeSlots[instruction.a];
             // Both are on the operand stack, within the frame's slots (frameSlotsOf()).
             return { .params = type.params,
@@ -1580,6 +2048,16 @@ namespace
             _reachability = Reachability::Reachable;
         }
 
+        /// Leaves the stack as it is at the end of @p control after dead code: its results, in their slots.
+        void replaceByResults(Control const& control)
+        {
+            truncate(control.baseHeight, control.baseSlot);
+            pushRun(control.signature.results,
+                    control.signature.resultSlots,
+                    OperandNodeKind::Results,
+                    control.signature.typeIndex);
+        }
+
         /// Lowers end: the branches to a block resolve here, with its results in its slots. The function's
         /// end returns them.
         void lowerEnd()
@@ -1604,13 +2082,7 @@ namespace
             if (_reachability == Reachability::Reachable)
                 materializeAll();
             else
-            {
-                truncate(control.baseHeight, control.baseSlot);
-                pushRun(control.signature.results,
-                        control.signature.resultSlots,
-                        OperandNodeKind::Results,
-                        control.signature.typeIndex);
-            }
+                replaceByResults(control);
             if (control.kind == ControlKind::If)
                 resolve(control.ifTarget);
             if (control.kind == ControlKind::TryTable)
@@ -1682,6 +2154,40 @@ namespace
                 condition.type.nullable = binary::Nullable::No;
                 push(condition);
             }
+        }
+
+        /// Lowers br_on_cast and br_on_cast_fail (CastBranchTable): one operation, which moves the label's
+        /// values when it branches where they are not in the label's slots, and polls to a loop label. The
+        /// reference is the label's last value, so it is in its home slot, from where the values end; falling
+        /// through, it stays there, of the cast's other type: the source without the target's nullability
+        /// past br_on_cast (castDifference()), the target past br_on_cast_fail.
+        void lowerCastBranch(binary::Instruction const& instruction)
+        {
+            auto const* row = castBranchOf(instruction.opcode);
+            Require(row != nullptr);
+            auto& control = controlAt(instruction.a);
+            auto const label = labelOf(control);
+            materializeAll();
+            auto const reference = pop();
+            auto const source = _top + widthOf(reference.type) - label.slots;
+            auto const moves = label.slots > 0 && source != label.destination;
+            auto const loop = label.poll == LoopPoll::Yes;
+            auto const cast = castWord(instruction.type);
+            if (moves)
+                emit(loop ? row->moveLoop : row->move,
+                     { reference.slot, label.destination },
+                     { cast, (Word { label.slots } << 32U) | NoPending });
+            else
+                emit(loop ? row->branchLoop : row->branch, { reference.slot }, { cast, NoPending });
+            bindTarget(control, _code.size() - 1);
+            auto fallthrough = instruction.type;
+            if (instruction.opcode == Opcode::BrOnCast)
+            {
+                fallthrough = instruction.castSource();
+                if (instruction.type.nullable == binary::Nullable::Yes)
+                    fallthrough.nullable = binary::Nullable::No;
+            }
+            push(Entry { .type = fallthrough });
         }
 
         /// Lowers br_table: the values' run is shared, and each label's record names its target, the slots
@@ -1773,7 +2279,7 @@ namespace
         /// local.set L or local.tee L, the operation's row says its handler writes its one-slot result after
         /// reading every operand (ResultWrite::AfterOperands), and no entry forwards L's value (its old value
         /// is then read by no one after the operation); the local.set or local.tee is then lowered with it,
-        /// and saves its move. Else to @p home, the result's home slot.
+        /// and saves its move. Else, and always in a debug body, to @p home, the result's home slot.
         /// @param operation What computes the result: for a load to another memory, the access LoadIndexed
         ///        runs.
         /// @param type The result's type.
@@ -1782,7 +2288,7 @@ namespace
         {
             auto const& next = _source.body[_position + 1];
             auto const set = next.opcode == Opcode::LocalSet || next.opcode == Opcode::LocalTee;
-            if (!set || operationRow(operation).result != ResultWrite::AfterOperands
+            if (!set || !mergesInstructions() || operationRow(operation).result != ResultWrite::AfterOperands
                 || _chains.heads[next.a] != NoEntry)
                 return Result { .type = type, .slot = home, .target = ResultTarget::Operand };
             ++_position;
@@ -1830,19 +2336,10 @@ namespace
             return value;
         }
 
-        /// Pushes an entry forwarding @p local; an exnref's local is copied into its slot at once instead, so
-        /// that no operand node reads an exnref from a local that may hold another by the time a sweep reads
-        /// it (OperandNode).
+        /// Pushes an entry forwarding @p local.
         void pushLocal(uint32_t local)
         {
-            auto const type = runOf(local).type;
-            if (holdsExceptions(type))
-            {
-                emit(operationFor(MoveOperations, type), { _top, localSlot(local) }, {});
-                push(Entry { .type = type });
-                return;
-            }
-            push(Entry { .kind = EntryKind::Local, .type = type, .local = local });
+            push(Entry { .kind = EntryKind::Local, .type = runOf(local).type, .local = local });
         }
 
         /// Pushes @p entry at the top: its home slot is the top's, a forwarded local joins its chain, and
@@ -2075,7 +2572,8 @@ namespace
         binary::FuncType const& _type;
         ModuleContext const& _context;
         LoweredFunction& _function;
-        BodySet _body; ///< Which of the function's bodies it lowers.
+        BodyForm _form;       ///< Which form of the function's body it lowers.
+        FunctionStops _stops; ///< Where a debug body's stops are recorded.
         LoweringVector<Word>& _code;
         LoweringVector<LocalRun> _localRuns;
         LoweringVector<Entry> _stack;
@@ -2101,7 +2599,7 @@ namespace
     {
         auto const& module = validated.module();
         auto const& function = module.code[codeIndex];
-        auto const& type = module.types.at(function.typeIndex);
+        auto const& type = module.funcType(function.typeIndex);
         auto resultSlots = uint64_t { 0 };
         for (auto const& result: type.results)
             resultSlots += widthOf(result);
@@ -2113,20 +2611,32 @@ namespace
         return slots;
     }
 
+    /// The words of @p module's set of debug stops (LoweredModule::debugStops()): a bit per instruction.
+    [[nodiscard]] uint64_t debugStopWords(binary::Module const& module) noexcept
+    {
+        constexpr auto BitsPerWord = uint64_t { std::numeric_limits<uint64_t>::digits };
+        auto instructions = uint64_t { 0 };
+        for (auto const& function: module.code)
+            instructions += function.body.size();
+        return (instructions + BitsPerWord - 1) / BitsPerWord;
+    }
+
     /// The refusal of function @p codeIndex of @p validated for a shape no 32-bit operand names: a frame
     /// of more than MaxFrameSlots slots, or code that may pass a 32-bit branch target.
     /// @return The refusal, or nothing where the function's shape is lowerable.
+    /// @param debugCode Whether it is lowered to debug code.
     [[nodiscard]] std::optional<LoweringError> unnameableShape(validate::ValidatedModule const& validated,
-                                                               uint32_t codeIndex)
+                                                               uint32_t codeIndex,
+                                                               runtime::DebugCode debugCode)
     {
         if (auto const slots = frameSlotsOf(validated, codeIndex); slots > MaxFrameSlots)
             return LoweringError { .codeIndex = codeIndex,
                                    .requested = slots,
                                    .limit = MaxFrameSlots,
                                    .reason = LoweringFailure::FrameSlots };
-        // The observed body's bound, which is never below the function's own.
-        if (auto const words = codeBoundWords(validated.module().code[codeIndex], BodySet::Observed);
-            words > MaxCodeWords)
+        // The observed body's bound is never below the function's own; debug code has no such body.
+        auto const form = debugCode == runtime::DebugCode::Emitted ? BodyForm::Debug : BodyForm::Observed;
+        if (auto const words = codeBoundWords(validated.module().code[codeIndex], form); words > MaxCodeWords)
             // uncovered-begin(code-words-past-32-bits)
             return LoweringError { .codeIndex = codeIndex,
                                    .requested = words,
@@ -2143,10 +2653,12 @@ namespace
     /// Lowers every function of @p validated into @p functions, reserving each one's bound first; a
     /// function of a shape no 32-bit operand names (unnameableShape()) refuses the module before anything
     /// is allocated.
+    /// @param debugCode Whether to lower each to a debug body, its only one.
     /// @param codeIndex Set to the function being lowered, which a refusal names; NoFunction before the
     /// first.
     [[nodiscard]] std::expected<LoweringStats, LoweringError> lowerFunctions(
         validate::ValidatedModule const& validated,
+        runtime::DebugCode debugCode,
         runtime::ICountingArena& arena,
         LoweredBodies& bodies,
         uint32_t& codeIndex)
@@ -2155,7 +2667,7 @@ namespace
         // A frame or code that no 32-bit operand names is refused before anything is allocated.
         for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module.code.size())))
         {
-            if (auto const refusal = unnameableShape(validated, index))
+            if (auto const refusal = unnameableShape(validated, index, debugCode))
                 return std::unexpected(*refusal);
         }
         auto const importedGlobals = importedGlobalTypes(module, &arena);
@@ -2164,23 +2676,30 @@ namespace
         auto const typeSlots = typeSlotsOf(module, &arena);
         auto const memoryTypes = memoryTypesOf(module, &arena);
         auto const tables = tableTypesOf(module, &arena);
+        auto const fields = fieldTableOf(module, &arena);
         auto const context = ModuleContext { .module = module,
                                              .importedGlobals = importedGlobals,
                                              .importedFunctions = importedFunctions,
                                              .typeSlots = typeSlots,
                                              .memoryTypes = memoryTypes,
                                              .tables = tables,
-                                             .importedTags = importedTags };
+                                             .importedTags = importedTags,
+                                             .firstField = fields.firstField,
+                                             .fieldWords = fields.words };
+        auto const debug = debugCode == runtime::DebugCode::Emitted;
+        auto const ordinals =
+            debug ? binary::firstInstructionOrdinals(module, LoweringAllocator<uint32_t> { &arena })
+                  : LoweringVector<uint32_t>(&arena);
         auto mostLocals = uint64_t { 0 };
         for (auto const& function: module.code)
-            mostLocals = std::max(mostLocals, localsOf(module.types.at(function.typeIndex), function));
+            mostLocals = std::max(mostLocals, localsOf(module.funcType(function.typeIndex), function));
         auto chains = ChainTable { .heads = LoweringVector<uint32_t>(&arena) };
         chains.heads.assign(static_cast<std::size_t>(mostLocals), NoEntry);
         auto stats = LoweringStats {};
         for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(module.code.size())))
         {
             codeIndex = index;
-            auto const reservation = loweringReservation(module, index);
+            auto const reservation = loweringReservation(module, index, debugCode);
             if (auto const reserved = arena.reserve(reservation); !reserved)
                 return std::unexpected(
                     LoweringError { .codeIndex = index, .requested = reservation, .limit = arena.budget() });
@@ -2188,7 +2707,9 @@ namespace
             // function with the first, then this function's local-initialization runs and code bound.
             if (bodies.functions.empty())
             {
-                auto const observed = observedBodyCount(module);
+                auto const observed = debug ? uint64_t { 0 } : observedBodyCount(module);
+                if (debug)
+                    bodies.debugStops.assign(static_cast<std::size_t>(debugStopWords(module)), 0);
                 bodies.functions.reserve(module.code.size());
                 bodies.observed.reserve(observed);
                 bodies.productionSet.reserve(module.code.size());
@@ -2196,24 +2717,26 @@ namespace
                     bodies.observedSet.reserve(module.code.size());
             }
             auto const& source = module.code[index];
-            auto const lowerBody = [&](LoweredFunction& function, BodySet body) {
+            auto const lowerBody = [&](LoweredFunction& function, BodyForm form) {
                 function.localInit.reserve(source.locals.size());
-                function.code.reserve(codeBoundWords(source, body));
-                auto const records = recordBounds(source);
+                function.code.reserve(codeBoundWords(source, form));
+                auto const records = recordBounds(source, form);
                 function.sites.reserve(records.sites);
                 function.handlers.reserve(records.handlers);
                 function.catches.reserve(records.catches);
                 function.operands.reserve(records.operands);
-                function.constants.reserve(records.constants);
+                auto const stops =
+                    debug ? FunctionStops { .firstOrdinal = ordinals[index], .bits = bodies.debugStops }
+                          : FunctionStops {};
                 stats.work +=
-                    FunctionLowering(context, validated, index, function, body, chains, &arena).run();
+                    FunctionLowering(context, validated, index, function, form, stops, chains, &arena).run();
             };
             stats.bodyUnits += bodyUnits(source);
-            lowerBody(bodies.functions.emplace_back(&arena), BodySet::Production);
-            if (atomicPollSites(source) > 0)
+            lowerBody(bodies.functions.emplace_back(&arena), ownBodyForm(debugCode));
+            if (!debug && atomicPollSites(source) > 0)
             {
                 stats.observedBodyUnits += bodyUnits(source);
-                lowerBody(bodies.observed.emplace_back(&arena), BodySet::Observed);
+                lowerBody(bodies.observed.emplace_back(&arena), BodyForm::Observed);
             }
         }
         indexBodies(bodies);
@@ -2222,16 +2745,16 @@ namespace
 
     /// Writes every operation's header word for @p dispatch (headerWord()): lowering emits OperationIds,
     /// which TailCall code replaces by the addresses of their handlers. One pass over the code, linear.
-    void threadCode(LoweredBodies& bodies, Dispatch dispatch)
+    void threadCode(LoweredBodies& bodies, Dispatch dispatch, runtime::DebugCode debugCode)
     {
-        auto const thread = [dispatch](LoweredFunction& function) {
+        auto const thread = [dispatch, debugCode](LoweredFunction& function) {
             auto const code = std::span { function.code };
             auto offset = std::size_t { 0 };
             while (offset < code.size())
             {
                 auto const operation = static_cast<OperationId>(code[offset]);
                 auto const extent = operationExtent(operation, code.subspan(offset));
-                code[offset] = headerWord(dispatch, operation);
+                code[offset] = headerWord(dispatch, operation, debugCode);
                 offset += extent;
             }
         };
@@ -2240,10 +2763,9 @@ namespace
     }
 } // namespace
 
-RecordBounds recordBounds(binary::Function const& function) noexcept
+RecordBounds recordBounds(binary::Function const& function, BodyForm form) noexcept
 {
     auto bounds = RecordBounds { .catches = function.catchClauses.size() };
-    auto constants = uint64_t { 0 };
     for (auto const& instruction: function.body)
     {
         switch (instruction.opcode)
@@ -2252,68 +2774,88 @@ RecordBounds recordBounds(binary::Function const& function) noexcept
             case Opcode::CallIndirect:
             case Opcode::CallRef:
             case Opcode::Throw:
-            case Opcode::ThrowRef: ++bounds.sites; break;
+            case Opcode::ThrowRef:
+            case Opcode::MemoryAtomicWait32:
+            case Opcode::MemoryAtomicWait64: ++bounds.sites; break;
             case Opcode::TryTable: ++bounds.handlers; break;
-            case Opcode::I32Const:
-            case Opcode::I64Const:
-            case Opcode::F32Const:
-            case Opcode::F64Const: ++constants; break;
-            default: break;
+            default:
+                // A GC allocation may collect, which reads the frame at the operation (D5).
+                if (auto const* const aggregate = aggregateOperationOf(instruction.opcode);
+                    aggregate != nullptr && aggregate->allocation == Allocation::Allocates)
+                    ++bounds.sites;
+                break;
         }
+    }
+    if (form == BodyForm::Debug)
+    {
+        bounds.sites += function.body.size();
+        bounds.operands = function.body.size() + bounds.sites
+                          + static_cast<uint64_t>(std::ranges::count_if(
+                              function.body, [](binary::Instruction const& instruction) {
+                                  return wideArithmeticRowOf(instruction.opcode) != nullptr;
+                              }));
+        return bounds;
     }
     // Nodes are made for the stacks of sites only.
     if (bounds.sites > 0)
-    {
         bounds.operands = function.body.size() + bounds.sites;
-        bounds.constants = constants;
-    }
     return bounds;
 }
 
-uint64_t loweringReservation(binary::Module const& module, uint32_t codeIndex)
+uint64_t loweringReservation(binary::Module const& module, uint32_t codeIndex, runtime::DebugCode debugCode)
 {
     Require(codeIndex < module.code.size());
     auto const& function = module.code[codeIndex];
-    auto const records = recordBounds(function);
+    auto const debug = debugCode == runtime::DebugCode::Emitted;
+    auto const form = ownBodyForm(debugCode);
+    auto const records = recordBounds(function, form);
     // A body's records and local-initialization runs: its own, and an observed body's again (D10).
     auto const recordBytes =
         (function.locals.size() * sizeof(LocalInitRun)) + (records.sites * sizeof(SiteRecord))
         + (records.handlers * sizeof(HandlerRecord)) + (records.catches * sizeof(CatchRecord))
-        + (records.operands * sizeof(OperandNode)) + (records.constants * sizeof(Word));
-    auto bytes = (codeBoundWords(function, BodySet::Production) * sizeof(Word)) + recordBytes;
-    if (atomicPollSites(function) > 0)
-        bytes += (codeBoundWords(function, BodySet::Observed) * sizeof(Word)) + recordBytes;
+        + (records.operands * sizeof(OperandNode));
+    auto bytes = (codeBoundWords(function, form) * sizeof(Word)) + recordBytes;
+    if (!debug && atomicPollSites(function) > 0)
+        bytes += (codeBoundWords(function, BodyForm::Observed) * sizeof(Word)) + recordBytes;
     if (codeIndex == 0)
     {
         // Every function's own body and its place in the production set; every observed body and, where
-        // there is one, the observed set.
+        // there is one, the observed set. Debug code has no observed body, but the set of its stops.
         auto const functions = module.code.size();
-        auto const observed = observedBodyCount(module);
+        auto const observed = debug ? uint64_t { 0 } : observedBodyCount(module);
         bytes += (functions * (sizeof(LoweredFunction) + sizeof(LoweredFunction const*)))
                  + (observed * sizeof(LoweredFunction));
         if (observed > 0)
             bytes += functions * sizeof(LoweredFunction const*);
+        if (debug)
+            bytes += debugStopWords(module) * sizeof(uint64_t);
     }
     return bytes;
 }
 
-uint64_t loweringPeakBound(validate::ValidatedModule const& module)
+uint64_t loweringPeakBound(validate::ValidatedModule const& module, runtime::DebugCode debugCode)
 {
     auto const& source = module.module();
     // The module's tables (lowerFunctions()), each reserved to its size, and the one chain table.
     auto mostLocals = uint64_t { 0 };
     for (auto const& function: source.code)
-        mostLocals = std::max(mostLocals, localsOf(source.types.at(function.typeIndex), function));
+        mostLocals = std::max(mostLocals, localsOf(source.funcType(function.typeIndex), function));
     auto bytes =
-        (source.types.size() * sizeof(TypeSlots))
-        + ((source.importedCount(binary::ExternKind::Memory) + source.memories.size())
-           * sizeof(binary::AddressType))
-        + ((source.importedCount(binary::ExternKind::Table) + source.tables.size())
-           * sizeof(binary::TableType))
-        + (source.importedCount(binary::ExternKind::Global) * sizeof(ValueType))
-        + ((source.importedCount(binary::ExternKind::Func) + source.importedCount(binary::ExternKind::Tag))
-           * sizeof(uint32_t))
-        + (mostLocals * sizeof(uint32_t));
+        tableBytes<decltype(ModuleContext::importedGlobals)>(source.importedCount(binary::ExternKind::Global))
+        + tableBytes<decltype(ModuleContext::importedFunctions)>(
+            source.importedCount(binary::ExternKind::Func))
+        + tableBytes<decltype(ModuleContext::importedTags)>(source.importedCount(binary::ExternKind::Tag))
+        + tableBytes<decltype(ModuleContext::typeSlots)>(source.types.size())
+        + tableBytes<decltype(ModuleContext::memoryTypes)>(source.importedCount(binary::ExternKind::Memory)
+                                                           + source.memories.size())
+        + tableBytes<decltype(ModuleContext::tables)>(source.importedCount(binary::ExternKind::Table)
+                                                      + source.tables.size())
+        + tableBytes<decltype(ModuleContext::firstField)>(source.types.size())
+        + tableBytes<decltype(ModuleContext::fieldWords)>(structFieldsOf(source))
+        + tableBytes<decltype(ChainTable::heads)>(mostLocals);
+    // Debug code's first instruction ordinals, one per function and their total.
+    if (debugCode == runtime::DebugCode::Emitted)
+        bytes += (source.code.size() + 1) * sizeof(uint32_t);
     // What every function keeps, at most its reservation, and while one is lowered, its temporaries, each
     // reserved to its bound, and the copies that fit its code and records to their size, at most its
     // reservation again.
@@ -2321,9 +2863,9 @@ uint64_t loweringPeakBound(validate::ValidatedModule const& module)
     for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(source.code.size())))
     {
         auto const& function = source.code[index];
-        auto const& type = source.types.at(function.typeIndex);
+        auto const& type = source.funcType(function.typeIndex);
         auto const& shape = module.frameShape(index);
-        auto const reservation = loweringReservation(source, index);
+        auto const reservation = loweringReservation(source, index, debugCode);
         auto const temporaries = (uint64_t { shape.maxOperands } * (sizeof(Entry) + sizeof(uint32_t)))
                                  + ((uint64_t { shape.maxLabels } + 1) * sizeof(Control))
                                  + ((type.params.size() + function.locals.size()) * sizeof(LocalRun))
@@ -2355,7 +2897,7 @@ std::expected<std::shared_ptr<LoweredModule const>, LoweringError> lower(
     try
     {
         bodies.emplace(owner.get());
-        stats = lowerFunctions(module, *owner, *bodies, codeIndex);
+        stats = lowerFunctions(module, config.debugCode, *owner, *bodies, codeIndex);
     }
     catch (std::bad_alloc const&)
     {
@@ -2372,7 +2914,7 @@ std::expected<std::shared_ptr<LoweredModule const>, LoweringError> lower(
     }
     if (!stats)
         return std::unexpected(stats.error());
-    threadCode(*bodies, config.dispatch);
+    threadCode(*bodies, config.dispatch, config.debugCode);
     auto const loweredBytes = owner->charged() - chargedBefore;
     // The module's own record, and its control block, come from @p recordMemory: never from the arena or the
     // arena's upstream, which the record keeps alive and would release before its own storage is returned.
@@ -2385,6 +2927,7 @@ std::expected<std::shared_ptr<LoweredModule const>, LoweringError> lower(
                                                std::shared_ptr<std::pmr::memory_resource> { owner },
                                                std::move(*bodies),
                                                config.dispatch,
+                                               config.debugCode,
                                                config.mode,
                                                loweredBytes,
                                                *stats);

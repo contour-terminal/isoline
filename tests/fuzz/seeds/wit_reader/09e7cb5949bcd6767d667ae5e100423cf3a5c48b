@@ -1,0 +1,11 @@
+package foo:maps;
+
+interface maps {
+  // Basmaps
+  type string-to-U32 = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

@@ -130,9 +130,12 @@ enum class LaneSelection : uint8_t
 /// The generator limits the differential target builds its modules with: the defaults, with each lane's
 /// NanPolicy and its engine set's AccessEdges, but the extra functions its work budget has room for
 /// (differential::budgetedFunctions()): every participant compiles or lowers each, which no step charges, so
-/// the default's 8,192 took an input past libFuzzer's timeout on the arm64 runner under ASan.
+/// the default's 8,192 took an input past libFuzzer's timeout on the arm64 runner under ASan; and the extra
+/// globals of a GC module the stress lane has room for (differential::budgetedGcGlobals()): it walks each at
+/// every collection, so the default's 32,768 took inputs past it on both hosts (P20b's campaign).
 inline constexpr auto DifferentialGeneratorLimits =
-    GeneratorLimits { .maxExtraFunctions = differential::budgetedFunctions() };
+    GeneratorLimits { .maxExtraFunctions = differential::budgetedFunctions(),
+                      .maxGcExtraGlobals = differential::budgetedGcGlobals() };
 
 /// Which engines the differential target compares: differential::EngineSets.
 using differential::EngineSet;
@@ -159,6 +162,35 @@ static_assert(meta::firstMisplacedRow<differential::LastEngineSet>(EngineSetGene
                                                                    &EngineSetGeneration::set)
                   == meta::NoMisplacedRow,
               "EngineSetGenerations has one row per enumerator, at its index");
+
+/// How the differential target generates its modules for the collector a selection's participants run
+/// under (DifferentialSelection::collector).
+struct CollectorGeneration
+{
+    differential::ParticipantCollector collector = differential::ParticipantCollector::Copying; ///< It.
+    /// GeneratorLimits::maxExtraGlobals: every store root a collection walks, which on the stress lane it
+    /// walks at every safepoint (D5).
+    uint32_t maxExtraGlobals = DifferentialGeneratorLimits.maxExtraGlobals;
+    std::string_view reason; ///< Why.
+};
+
+/// Every ParticipantCollector's generation, at its enumerator's index. The stress lane's modules define fewer
+/// extra globals: it runs one participant more than a plain lane (underStressCollector()), each walking every
+/// global at each stress collection, and P20a's campaign timed out on modules of 32,774 globals there
+/// (timeout-stress-global-roots.bin); 2,048 keep such an input within a quarter of the timeout under ASan.
+inline constexpr auto CollectorGenerations = std::to_array<CollectorGeneration>({
+    { .collector = differential::ParticipantCollector::Copying,
+      .maxExtraGlobals = DifferentialGeneratorLimits.maxExtraGlobals,
+      .reason = "the differential target's own" },
+    { .collector = differential::ParticipantCollector::Stress,
+      .maxExtraGlobals = 2'048,
+      .reason = "a stress collection walks every global at every safepoint" },
+});
+
+static_assert(meta::firstMisplacedRow<differential::LastParticipantCollector>(CollectorGenerations,
+                                                                              &CollectorGeneration::collector)
+                  == meta::NoMisplacedRow,
+              "CollectorGenerations has one row per ParticipantCollector, at its index");
 
 /// Whether a run's verdict on a module of @p mode is a finding: a Finding, and an Inconclusive one of
 /// GeneratorMode::Compiled, whose modules are within the compiled engine's features.
@@ -208,6 +240,21 @@ static_assert(meta::firstMisplacedRow<differential::LastEngineSet>(EngineSetGene
                                                         EngineSet engines,
                                                         std::span<GeneratorMode const> modes,
                                                         FeatureSet compiledFeatures);
+
+/// differentialModule() for participants under @p collector: its CollectorGenerations row's limits.
+/// @param input The input, split.
+/// @param row The lane.
+/// @param engines The engine set.
+/// @param modes The generator modes to pick from; none for the lane's own.
+/// @param compiledFeatures The features a compiled-mode module draws from.
+/// @param collector The collector the participants run under.
+/// @return The module's bytes.
+[[nodiscard]] std::vector<std::byte> differentialModule(DifferentialInput const& input,
+                                                        DifferentialLaneRow const& row,
+                                                        EngineSet engines,
+                                                        std::span<GeneratorMode const> modes,
+                                                        FeatureSet compiledFeatures,
+                                                        differential::ParticipantCollector collector);
 
 /// How many of a lane's runs the differential target observes: one in eight (P5 Decision "Differential
 /// lanes"), since the observer forces the slow path of every poll, and the rest keep the fast paths fuzzed.
@@ -263,6 +310,8 @@ struct DifferentialSelection
     /// The features its GeneratorMode::Compiled modules draw from: the live fuzzer's, or the set a committed
     /// input names (GeneratorLimits::compiledFeatures).
     FeatureSet compiledFeatures = CompiledGeneratorFeatures;
+    /// The collector its stressed participants run under, whose CollectorGenerations row its modules follow.
+    differential::ParticipantCollector collector = differential::ParticipantCollector::Copying;
 };
 
 /// runDifferential() of @p selection: its lanes, its participants, its modules' generator modes.

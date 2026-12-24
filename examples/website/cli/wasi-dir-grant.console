@@ -1,0 +1,6 @@
+$ isoline run peek.wat -- notes.txt
+peek: notes.txt: no directory is granted
+$ echo $?
+1
+$ isoline run --read-only-dir data peek.wat -- notes.txt
+A note in the granted directory.

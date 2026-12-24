@@ -1,0 +1,6 @@
+package fuzz:sink@1.2.7;
+
+interface types {
+  type id = u64;
+  record point { x: s32, y: s32, label: option<string> }
+  variant shape { circle(f64) -> futuha

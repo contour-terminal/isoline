@@ -1,0 +1,24 @@
+package foo:maps;
+
+interface maps {
+  // Basic map type nestedu32>;
+  set-value: func(m: map<string, u16>, key: string, va5555555-555555555555555555555555555555555555555555555555555555555555555555555555lue: u32) -> map<string, u32>;
+  merge-maps: func(K:map<string, u32>) -> map<string, u32>;
+  
+  // Map tring, uous inng>@since(version = 0.3.0)
+    get-insecure-random-bytes: func(max-len: u16) -> list<u8>;
+
+    /// Return an i 0.3.0)
+  exit: func(status: result);
+
+  /// Exit  for numbers of. Tfresh data. Deterministic enviralways return fresh/ data.
+    get-random-bytes: func(len: u32) -> list<u8>;
+
+    /// Return a cryptographically-secure random;
+  type char-key-map = map<char, string>;
+}
+
+world maps-world {
+  import maps;
+  export maps;
+}

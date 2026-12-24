@@ -1,0 +1,7 @@
+package foo:types;
+
+interface types {
+ 
+  type t89= list<u32, 4>;
+  type t45b = list<list<u32, 6001385435ritee32;
+}

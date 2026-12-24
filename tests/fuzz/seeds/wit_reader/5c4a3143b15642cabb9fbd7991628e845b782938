@@ -1,0 +1,8 @@
+package foo:maps;
+
+interface maps {
+  // Bass;
+  set-value: func(maaaaqaaaaaaaaaaaaaaaaaaaaaaaakey: string, va555555555555555555555555555555555: map<string, u32>, btype: map<string, u32>) -> map<string, u32>;
+  
+  // c(K: m m55
+}

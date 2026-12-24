@@ -1,0 +1,5 @@
+package fuzz:sink@0.2.3;
+
+interface types {
+  typ: async func(tick1: list ->  b;
+}

@@ -1,0 +1,12 @@
+$ isoline run --dir ~/.config/isoline hello.wat
+hello.wat: error: refused to grant the directory ~/.config/isoline: it is the key directory (~/.config/isoline)
+$ echo $?
+125
+$ isoline run --read-only-dir ~ hello.wat
+hello.wat: error: refused to grant the directory ~: it contains the key directory (~/.config/isoline)
+$ echo $?
+125
+$ isoline run --read-only-dir ~/.config/isoline/.. hello.wat
+hello.wat: error: refused to grant the directory ~/.config/isoline/..: it contains the key directory (~/.config/isoline)
+$ echo $?
+125
