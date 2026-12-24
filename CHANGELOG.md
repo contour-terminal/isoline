@@ -17,7 +17,10 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
   memories and GC objects, reads the operand stack and exceptions, and calls guest functions. It needs an engine that
   makes debug code (`EngineConfig::debugCode`), which the interpreter alone does; every other engine runs the code it
   ran before. A component store takes a debugger as `ComponentConfig::debugger`
-  ([embedding.md](docs/embedding.md#debugging-a-component)). No Debug Adapter Protocol yet (issue #17).
+  ([embedding.md](docs/embedding.md#debugging-a-component)). The tool serves editors over it, below (issue #17).
+- **`isoline debug`** ([debugging.md](docs/debugging.md)). A server of the Debug Adapter Protocol: an editor starts it
+  and debugs a core module or a `wasm32-wasip3` command component, with breakpoints, steps by line, variables, watches
+  and a console. `editors/vscode/` has a small extension for Visual Studio Code, not published.
 - **Debugging a guest's C and C++ source** ([debug-symbols.md](docs/debug-symbols.md)). `isoline::symbols`, a library of
   its own, reads the module's DWARF: breakpoints on lines and functions, the call stack with its inlined calls, steps by a
   line, and variables that can be read and changed. Containers of the C++ library are shown by their elements, and types

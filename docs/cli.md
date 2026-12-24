@@ -214,6 +214,12 @@ Windows has no SIGTERM to send another process: `TerminateProcess` ends the serv
 To stop a serve gracefully from a script there, start it in a process group of its own and send it Ctrl-Break
 (`GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)`); Ctrl-C would reach every process on the console.
 
+## `debug [--log FILE]`
+
+An editor starts `isoline debug` and talks to it over its standard input and output. It takes no file: the program comes
+with the editor's `launch` request. It writes nothing but the protocol to standard output; what it says of itself goes
+to standard error, or to `--log`. [debugging.md](debugging.md) says how to set up an editor, and lists the launch keys.
+
 ## Inputs, outputs and diagnostics
 
 `-` names standard input as the input and standard output as the output; `compile` refuses to write a binary to a

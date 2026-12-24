@@ -6,7 +6,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -293,4 +296,58 @@ TEST_CASE("LaunchArguments.whatIsWrongIsNamed")
         CAPTURE(launch);
         CHECK(refusalOf(launch).contains(named));
     }
+}
+
+TEST_CASE("LaunchArguments.everyKeyIsDescribedWithAnExampleThatIsTaken")
+{
+    auto const descriptions = isoline::cli::describeLaunchKeys();
+    auto keys = isoline::cli::launchKeys();
+    // What the session reads itself.
+    keys.insert(keys.end(), { "stopOnEntry", "noDebug", "builtInFormatters" });
+    auto described = std::vector<std::string> {};
+    for (auto const& each: descriptions)
+        described.push_back(each.key);
+    std::ranges::sort(keys);
+    std::ranges::sort(described);
+    CHECK(described == keys);
+
+    for (auto const& each: descriptions)
+    {
+        INFO(each.key);
+        CHECK_FALSE(each.type.empty());
+        CHECK_FALSE(each.fallback.empty());
+        CHECK_FALSE(each.does.empty());
+        // Words of the command line, which mean nothing in a launch, or say the column beside them again.
+        CHECK_FALSE(each.does.contains("Repeatable"));
+        CHECK_FALSE(each.does.contains("default"));
+        auto const program =
+            each.key == "program" ? std::string {} : std::string { R"("program": "a.wasm", )" };
+        static_cast<void>(planOf(std::format(R"({{ {}"{}": {} }})", program, each.key, each.example)));
+    }
+}
+
+TEST_CASE("LaunchArguments.theVsCodeExtensionKnowsEveryKey")
+{
+    auto const path = std::filesystem::path { ISOLINE_SOURCE_DIR } / "editors/vscode/package.json";
+    auto file = std::ifstream { path, std::ios::binary };
+    REQUIRE(file.good());
+    auto const text = std::string { std::istreambuf_iterator<char> { file }, {} };
+    auto const package = isoline::json::read(text);
+    REQUIRE(package.has_value());
+    auto const* const debuggers = (*package)["contributes"]["debuggers"].asArray();
+    REQUIRE(debuggers != nullptr);
+    REQUIRE(debuggers->size() == 1);
+    auto const* const properties =
+        debuggers->front()["configurationAttributes"]["launch"]["properties"].asObject();
+    REQUIRE(properties != nullptr);
+
+    auto known = std::vector<std::string> {};
+    for (auto const& member: *properties)
+        known.emplace_back(member.name);
+    auto described = std::vector<std::string> {};
+    for (auto const& each: isoline::cli::describeLaunchKeys())
+        described.push_back(each.key);
+    std::ranges::sort(known);
+    std::ranges::sort(described);
+    CHECK(known == described);
 }
