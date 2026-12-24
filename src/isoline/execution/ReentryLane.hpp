@@ -137,7 +137,16 @@ class ReentryContext
   public:
     /// A context of a call from compiled code.
     /// @param state The execution state whose code called; must outlive the context.
-    explicit ReentryContext(compiler::ExecutionState& state) noexcept: _state { &state } {}
+    /// @param store Its store; likewise.
+    /// @param stack The context of the stack the call runs on, the store's current one
+    /// (ReentryLane::stackOf());
+    ///              likewise.
+    ReentryContext(compiler::ExecutionState& state,
+                   runtime::Store& store,
+                   runtime::ExecutionContext& stack) noexcept:
+        _state { &state }, _store { &store }, _stack { &stack }
+    {
+    }
 
     /// A context of a call through the generic host path.
     /// @param host The call's HostContext; must outlive the context.
@@ -159,12 +168,11 @@ class ReentryContext
   private:
     template <typename Signature>
     friend class api::TypedCall;
+    friend class ReentryLane;
+    friend class ReentryEntry;
 
     /// The store the context's call is in.
     [[nodiscard]] runtime::Store const& store() const noexcept;
-
-    /// The execution state of a call from compiled code; null for one through the generic host path.
-    [[nodiscard]] compiler::ExecutionState* laneState() const noexcept { return _state; }
 
     /// HostContext::invoke() of @p function: for a call from compiled code, inside a host call's frame
     /// opened for it (the budget settled, the exit frame parked, the call counted), an exception it throws
@@ -182,8 +190,16 @@ class ReentryContext
     /// @return Whether it could: false once StoreLimits::maxHostRoots are held.
     [[nodiscard]] bool pinThrown(runtime::ExnAddr exception);
 
-    compiler::ExecutionState* _state = nullptr; ///< The calling code's state; null through the generic path.
-    runtime::HostContext* _host = nullptr;      ///< The generic path's context; null from compiled code.
+    /// What a call back from compiled code reaches, found as the call begins: the calling code's state, its
+    /// store, and the context of the stack the call runs on, the store's current one whenever the callable
+    /// calls back, which it does from the stack it was called on. A call back reaches each with one load of
+    /// the context rather than through its TypedCall's lane and the lane's store, a chain of loads that
+    /// every memory access of the call back's begin waited for (#416 milestone 2: some 6 cycles a hop on
+    /// Zen 5). Null through the generic path.
+    compiler::ExecutionState* _state = nullptr;
+    runtime::Store* _store = nullptr;            ///< See _state.
+    runtime::ExecutionContext* _stack = nullptr; ///< See _state.
+    runtime::HostContext* _host = nullptr;       ///< The generic path's context; null from compiled code.
     std::optional<runtime::BorrowedRoots> _borrowed {}; ///< The exceptions pinned for the call, once one is.
 };
 
@@ -225,44 +241,58 @@ class ReentryLane
     /// The bytes a call needs above the floor: the entry's saves and its largest area (D7).
     static constexpr auto EntryBytes = EntryOverheadBytes + compiler::TypedEntryAreaLimit;
 
-    /// Whether @p state is the lane's store's: what tells a context of this store from another's.
-    /// @param state An execution state.
-    /// @return Whether it is this lane's.
-    [[nodiscard]] bool serves(compiler::ExecutionState const& state) const noexcept
+    /// Whether a context of @p reentry's is of a call from this lane's store's compiled code: what tells a
+    /// context of this store from another's, and one of a call from compiled code from one through the
+    /// generic host path (which holds no state).
+    /// @param reentry The context of a re-entry callable's call.
+    /// @return Whether it is.
+    [[nodiscard]] bool serves(ReentryContext const& reentry) const noexcept
     {
-        return &state == _state;
+        return reentry._state == _state;
+    }
+
+    /// The context of @p store's current stack.
+    /// @param store A store.
+    /// @return The context.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE static runtime::ExecutionContext& stackOf(
+        runtime::Store& store) noexcept
+    {
+        return *store._context;
     }
 
     /// Whether a call back from @p stack may take the lane now (D4): a byte or word compared per condition,
     /// each of which, failing, sends the call to the checked path.
+    /// @param reentry The context of the callable's call, from compiled code of this lane's (serves()).
     /// @param stack The caller's stack pointer (stackPointerNow()).
     /// @return Whether it may.
-    [[nodiscard]] ISOLINE_ALWAYS_INLINE bool admits(std::uintptr_t stack) const noexcept
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE bool admits(ReentryContext const& reentry,
+                                                    std::uintptr_t stack) const noexcept
     {
-        auto const& store = *_store;
-        auto const& context = *store._context;
+        auto const& store = *reentry._store;
+        auto const& context = *reentry._stack;
         return std::bit_cast<uint16_t>(store._frameAdmission) == LentAndIdle // lent, no observer running
                && context._invocationDepth < context._nestingLimit           // one more may nest
                && (!context._heldDepth.has_value() || *context._heldDepth != context._invocationDepth)
                && !store.isStepBudgetHeld() && !context.isUnwinding()               // P12 D13
                && store._pollObserver == nullptr && !store._pausedCause.has_value() // D11, D13
                && store._callableGeneration == _generation // D9: code and host scratch as last prepared
-               && stack >= _state->nativeStackFloor + EntryBytes; // D7
+               && stack >= reentry._state->nativeStackFloor + EntryBytes; // D7
     }
 
     /// The root slot of a call back about to begin on the store's current stack, at its next depth: the
     /// stack's slots made by its first call back, and grown past the deepest so far, out of line.
+    /// @param reentry The context of the callable's call, from compiled code of this lane's (serves()).
     /// @return The slot; null where the host has no memory for it, which sends the call to the checked path.
-    [[nodiscard]] ISOLINE_ALWAYS_INLINE LaneRootSlot* rootSlot() noexcept
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE LaneRootSlot* rootSlot(ReentryContext const& reentry) noexcept
     {
-        auto& context = *_store->_context;
+        auto& context = *reentry._stack;
         // The invocation that called the callable is the stack's innermost: entries is at least 1, which the
         // slow path checks (0 less one is past every slot made).
         auto const index = static_cast<std::size_t>(context._native.entries) - 1;
         if (auto* const slots = context._laneRoots.get(); slots != nullptr) [[likely]]
             if (auto* const slot = slots->at(index); slot != nullptr) [[likely]]
                 return slot;
-        return growRootSlots(index);
+        return growRootSlots(context, index);
     }
 
     /// Ends a call whose entry returned with nothing pending: restores the invocation around it.
@@ -304,7 +334,8 @@ class ReentryLane
     /// rootSlot()'s slow path: the current stack's slots made, or grown to @p index.
     /// @param index The slot's index.
     /// @return The slot; null where the host has no memory for it.
-    [[nodiscard]] ISOLINE_COLD LaneRootSlot* growRootSlots(std::size_t index) noexcept;
+    [[nodiscard]] ISOLINE_COLD LaneRootSlot* growRootSlots(runtime::ExecutionContext& context,
+                                                           std::size_t index) noexcept;
 
     runtime::Store* _store;           ///< The store.
     compiler::ExecutionState* _state; ///< Its execution state.
@@ -328,25 +359,29 @@ class ReentryEntry
     /// at the stack's next depth and its roots linked (D11) from @p slot. Nothing of the budget: it stays
     /// lent (D8 C).
     /// @param lane The lane, which admitted the call.
+    /// @param reentry The context of the callable's call, from compiled code of the lane's (serves()).
     /// @param slot The call's root slot (ReentryLane::rootSlot()), which nothing registers from now.
-    ISOLINE_ALWAYS_INLINE ReentryEntry(ReentryLane& lane, LaneRootSlot& slot) noexcept:
-        _entryStackPointer { lane._state->entryStackPointer },
-        _faultResume { lane._state->faultResume },
-        _parked { .exit = { .framePointer = lane._state->exitFramePointer,
-                            .returnAddress = lane._state->exitReturnAddress },
-                  .depth = lane._store->_context->_native.entries,
-                  .outer = lane._store->_context->_native.parked },
-        _callDepth { lane._state->callDepthLeft },
-        _stackValues { lane._state->stackValuesLeft },
-        _foreignDepth { lane._store->_context->_native.foreignCallDepth },
-        _foreignValues { lane._store->_context->_native.foreignStackValues },
-        _growth { std::exchange(lane._store->_context->_growthRecord, runtime::GrowthRecord {}) },
+    ISOLINE_ALWAYS_INLINE ReentryEntry(ReentryLane& lane,
+                                       ReentryContext const& reentry,
+                                       LaneRootSlot& slot) noexcept:
+        _context { reentry._stack },
+        _entryStackPointer { reentry._state->entryStackPointer },
+        _faultResume { reentry._state->faultResume },
+        _parked { .exit = { .framePointer = reentry._state->exitFramePointer,
+                            .returnAddress = reentry._state->exitReturnAddress },
+                  .depth = _context->_native.entries,
+                  .outer = _context->_native.parked },
+        _callDepth { reentry._state->callDepthLeft },
+        _stackValues { reentry._state->stackValuesLeft },
+        _foreignDepth { _context->_native.foreignCallDepth },
+        _foreignValues { _context->_native.foreignStackValues },
+        _growth { std::exchange(_context->_growthRecord, runtime::GrowthRecord {}) },
         _slot { &slot }
     {
-        auto& state = *lane._state;
-        auto& context = *lane._store->_context;
+        auto& state = *reentry._state;
+        auto& context = *_context;
         auto& native = context._native;
-        slot.registration.emplace(lane._store->_rootSources, *slot.roots, garbagecollection::InlineLink);
+        slot.registration.emplace(reentry._store->_rootSources, *slot.roots, garbagecollection::InlineLink);
         native.parked = &_parked;
         state.exitFramePointer = 0;
         state.exitReturnAddress = 0;
@@ -366,6 +401,11 @@ class ReentryEntry
   private:
     friend class ReentryLane;
 
+    /// The context of the store's current stack, the call's: still the store's current one as the call ends,
+    /// which ends on the stack it began on. Kept so that the end reaches it with one load of the caller's
+    /// frame rather than through the store, whose context the call back may have switched and switched back
+    /// meanwhile (a fiber suspended and resumed inside it); non-owning.
+    runtime::ExecutionContext* _context;
     std::uintptr_t _entryStackPointer; ///< The outer invocation's.
     std::uintptr_t _faultResume;       ///< The outer invocation's.
     runtime::ParkedExit _parked;       ///< The outer invocation's exit frame, parked on the stack.
@@ -380,7 +420,7 @@ class ReentryEntry
 ISOLINE_ALWAYS_INLINE inline void ReentryLane::leave(ReentryEntry const& entry) noexcept
 {
     auto& state = *_state;
-    auto& context = *_store->_context;
+    auto& context = *entry._context;
     auto& native = context._native;
     --*_invocations;
     --native.entries;
@@ -465,7 +505,8 @@ struct ReentryBracket
         auto& state = stateOfFrame(*frame);
         // The host frame, which the adapter found room for; nothing can observe its charge but a call back.
         state.stackValuesLeft -= cost;
-        auto context = ReentryContext { state };
+        auto& store = *static_cast<ExecutorRecord const*>(state.executorState)->store;
+        auto context = ReentryContext { state, store, ReentryLane::stackOf(store) };
         auto result = outcome(context);
         state.stackValuesLeft += cost;
         // The HostReturn poll's fast path, its step the one the adapter gave back: no interrupt, a step left.

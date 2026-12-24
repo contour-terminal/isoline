@@ -45,10 +45,9 @@ std::optional<std::span<std::byte>> ReentryContext::callerMemory(uint32_t index)
 {
     if (_host != nullptr)
         return _host->callerMemory(index);
-    auto& record = recordOf(*_state);
     auto const* const caller = static_cast<compiler::InstanceContext const*>(_state->typedHostFrame.caller);
     ISOLINE_PRECONDITION(caller != nullptr);
-    auto host = runtime::HostContext { *record.store, *record.executor, caller->moduleInstance };
+    auto host = runtime::HostContext { *_store, *recordOf(*_state).executor, caller->moduleInstance };
     return host.callerMemory(index);
 }
 
@@ -56,7 +55,7 @@ runtime::Store const& ReentryContext::store() const noexcept
 {
     if (_host != nullptr)
         return _host->store();
-    return *recordOf(*_state).store;
+    return *_store;
 }
 
 std::expected<void, runtime::Abrupt> ReentryContext::invoke(runtime::FuncAddr function,
@@ -65,16 +64,15 @@ std::expected<void, runtime::Abrupt> ReentryContext::invoke(runtime::FuncAddr fu
 {
     if (_host != nullptr)
         return _host->invoke(function, args, results);
-    auto& store = *recordOf(*_state).store;
     if (!_borrowed)
-        _borrowed.emplace(store.innermostRootScope());
+        _borrowed.emplace(_store->innermostRootScope());
     return reenterChecked(*_state, *_borrowed, function, args, results);
 }
 
 bool ReentryContext::pinThrown(runtime::ExnAddr exception)
 {
     ISOLINE_PRECONDITION(_state != nullptr);
-    auto& store = *recordOf(*_state).store;
+    auto& store = *_store;
     if (!_borrowed)
         _borrowed.emplace(store.innermostRootScope());
     auto const reference = runtime::Ref { .kind = runtime::RefKind::Exn,
@@ -137,9 +135,8 @@ bool LaneRootSlots::grow(std::size_t index) noexcept
     return true;
 }
 
-LaneRootSlot* ReentryLane::growRootSlots(std::size_t index) noexcept
+LaneRootSlot* ReentryLane::growRootSlots(runtime::ExecutionContext& context, std::size_t index) noexcept
 {
-    auto& context = *_store->_context;
     // A call back begins with its caller's invocation on the stack (entries is at least 1), and nests no
     // deeper than the stack may.
     Require(context._native.entries != 0 && index < context._nestingLimit);
@@ -158,7 +155,7 @@ LaneRootSlot* ReentryLane::growRootSlots(std::size_t index) noexcept
 runtime::Abrupt ReentryLane::abandon(ReentryEntry& entry) noexcept
 {
     auto& state = *_state;
-    auto const& native = _store->_context->_native;
+    auto const& native = entry._context->_native;
     auto const& limits = _store->_limits;
     ISOLINE_PRECONDITION(state.pending.kind != compiler::PendingKind::None);
     // The frames the trap exit dropped gave nothing back: the entry's values are what is charged again, and

@@ -120,13 +120,12 @@ class TypedCall<R(Args...)>
             return callBackChecked(context, args...);
         else
         {
-            auto const* const state = context.laneState();
-            if (state == nullptr || _target == nullptr || !_target->reentry->serves(*state)) [[unlikely]]
+            if (_target == nullptr || !_target->reentry->serves(context)) [[unlikely]]
                 return callBackChecked(context, args...);
             auto& lane = *_target->reentry;
-            if (!lane.admits(execution::stackPointerNow())) [[unlikely]]
+            if (!lane.admits(context, execution::stackPointerNow())) [[unlikely]]
                 return callBackAndPrepare(context, args...);
-            auto* const slot = lane.rootSlot();
+            auto* const slot = lane.rootSlot(context);
             if (slot == nullptr) [[unlikely]]
                 return callBackChecked(context, args...);
             return callBackThroughLane(context, lane, *slot, args...);
@@ -312,7 +311,7 @@ class TypedCall<R(Args...)>
             auto cells = std::array<runtime::RawValue, ResultCount> {};
             auto record = _target->record;
             record.results = cells.data();
-            auto entry = execution::ReentryEntry { lane, slot };
+            auto entry = execution::ReentryEntry { lane, context, slot };
             entryAs<void>()(&record, detail::TypedValue<Args>::toHost(args)...);
             if (!lane.end(entry)) [[unlikely]]
                 return abandonBack(context, lane, entry);
@@ -322,7 +321,7 @@ class TypedCall<R(Args...)>
         }
         else if constexpr (std::is_void_v<R>)
         {
-            auto entry = execution::ReentryEntry { lane, slot };
+            auto entry = execution::ReentryEntry { lane, context, slot };
             entryAs<void>()(&_target->record, detail::TypedValue<Args>::toHost(args)...);
             if (!lane.end(entry)) [[unlikely]]
                 return abandonBack(context, lane, entry);
@@ -342,7 +341,7 @@ class TypedCall<R(Args...)>
         Args const&... args) const noexcept
     {
         using OnlyResult = detail::TypedValue<Only>;
-        auto entry = execution::ReentryEntry { lane, slot };
+        auto entry = execution::ReentryEntry { lane, context, slot };
         auto const returned =
             entryAs<typename OnlyResult::Host>()(&_target->record, detail::TypedValue<Args>::toHost(args)...);
         if (!lane.end(entry)) [[unlikely]]
