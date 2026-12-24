@@ -1313,6 +1313,7 @@ TEST_CASE("Value.childrenAreFoundByTheirNames", "[symbols]")
     made.end();
     auto const grid = made.array(integer, { 2, 3 });
     auto const pointer = made.leading(Tag::PointerType, structure);
+    auto const reference = made.leading(Tag::ReferenceType, pointer);
     // More members than are looked at.
     auto const huge = made.begin(Tag::StructureType, { named("Huge"), number(At::ByteSize, 4) });
     for ([[maybe_unused]] auto const index: std::views::iota(0U, detail::Types::MostMembers + 1))
@@ -1351,6 +1352,7 @@ TEST_CASE("Value.childrenAreFoundByTheirNames", "[symbols]")
     CHECK(whyNone(stopped.at(pointer, 0x90)) == "null");
     CHECK(whyNone(stopped.at(pointer, 0xffff'fff0)) == "outside of the memory");
     CHECK(whyNone(stopped.value(pointer, Place {})) == "not available");
+    CHECK(whyNone(stopped.value(reference, Place {})) == "not available");
     CHECK(whyNone(stopped.at(structure, 0x40)).empty());
 
     // As a pointer into an array, on both sides of what it leads to.

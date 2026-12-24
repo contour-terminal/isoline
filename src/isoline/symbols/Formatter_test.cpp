@@ -1133,6 +1133,7 @@ TEST_CASE("Formatter.builtInRulesForWhatTheGuestDoesNotHave", "[symbols]")
     auto const toRow = inside("std::shared_ptr<int (*)[3]>", "__ptr_", layouts.pointerTo(rows));
     auto const grid = layouts.pointerTo(layouts.made.array(integer, { 2, 3 }));
     auto const weak = inside("std::weak_ptr<int>", "__ptr_", pointer);
+    auto const untyped = inside("std::shared_ptr<void>", "__ptr_", layouts.made.add(Tag::PointerType, {}));
     layouts.open("");
 
     layouts.put(0x1000, { 1, 2, 3 });
@@ -1198,6 +1199,10 @@ TEST_CASE("Formatter.builtInRulesForWhatTheGuestDoesNotHave", "[symbols]")
     CHECK(layouts.at(one, 0x100).number() == AnyNumber { Address { 0x1000 } });
     layouts.put(0x104, { 0 });
     CHECK(layouts.at(one, 0x104).child("*").detail == "null");
+    // Nothing tells what is there, but where it is.
+    CHECK(layouts.at(untyped, 0x100).text() == "0x1000");
+    CHECK(layouts.at(untyped, 0x100).number() == AnyNumber { Address { 0x1000 } });
+    CHECK(layouts.at(untyped, 0x100).write("0").error().code == SymbolErrorCode::NotWritable);
     // What it leads to may be gone, and its memory another object's.
     auto const target = layouts.at(weak, 0x100).children(0, 1).values.at(0);
     CHECK(target.text() == "1");

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <map>
+#include <ranges>
 #include <string_view>
 #include <utility>
 
@@ -126,6 +127,17 @@ class Description
     {
         ++_open;
         return write(tag, dwarf::HasChildren::Yes, attributes);
+    }
+
+    /// Adds many entries without attributes and children, which share an abbreviation.
+    void addMany(dwarf::Tag tag, uint32_t count)
+    {
+        if (count == 0)
+            return;
+        add(tag, {});
+        auto& entries = _builder.section(dwarf::SectionId::Info);
+        for ([[maybe_unused]] auto const index: std::views::iota(1U, count))
+            entries.uleb(_code);
     }
 
     /// Ends the children of the entry that began last.
