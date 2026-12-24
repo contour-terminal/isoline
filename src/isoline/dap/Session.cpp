@@ -234,7 +234,8 @@ class Session::Parts final:
     {
         // The logic was told of a loaded program, so there is one, and run() keeps it until the session's
         // end.
-        auto& handlers = _handlers.emplace(*_debuggee.load(), *this, _limits, client, sourceMap);
+        auto& handlers =
+            _handlers.emplace(*_debuggee.load(), *_debugger.load(), *this, _limits, client, sourceMap);
         return { .handlers = handlers, .events = handlers.introduction() };
     }
 

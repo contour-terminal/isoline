@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace isoline::dap
 {
@@ -27,5 +28,10 @@ inline constexpr auto MostAddressedModules = uint32_t { (uint32_t { 1 } << 19U) 
 /// @param address The address.
 /// @return It in hexadecimal digits behind `0x`; nothing for a module beyond MostAddressedModules, or none.
 [[nodiscard]] std::optional<std::string> referenceTo(CodeAddress const& address);
+
+/// The address of a reference: the other way round.
+/// @param reference What a client sent, in hexadecimal digits behind `0x`, or in decimal ones.
+/// @return It, whatever module and offset it names; nothing where the text is no address of code.
+[[nodiscard]] std::optional<CodeAddress> codeAddressOf(std::string_view reference);
 
 } // namespace isoline::dap

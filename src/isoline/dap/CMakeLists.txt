@@ -9,12 +9,20 @@ target_sources(isoline_dap
         Address.cpp
         ByteStream.cpp
         # Not installed: what the session is made of.
+        detail/BreakpointRequests.cpp
+        detail/BreakpointRequests.hpp
+        detail/Breakpoints.cpp
+        detail/Breakpoints.hpp
+        detail/ClientPositions.hpp
         detail/EngineHandlers.cpp
         detail/EngineHandlers.hpp
         detail/Events.cpp
         detail/Events.hpp
         detail/Gate.cpp
         detail/Gate.hpp
+        detail/HitCondition.cpp
+        detail/HitCondition.hpp
+        detail/ModuleView.hpp
         detail/Output.cpp
         detail/Output.hpp
         detail/Reading.cpp
@@ -26,6 +34,8 @@ target_sources(isoline_dap
         detail/SessionLogic.cpp
         detail/SessionLogic.hpp
         detail/StopFilter.hpp
+        detail/StoppedException.cpp
+        detail/StoppedException.hpp
         detail/Variables.cpp
         detail/Variables.hpp
         Framing.cpp
@@ -50,7 +60,7 @@ isoline_apply_language_features(isoline_dap)
 if(ISOLINE_TESTING)
     # Every *_test.cpp in this directory is one translation unit of the server's test binary.
     file(GLOB isolineDapTestSources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*_test.cpp")
-    add_executable(isoline_dap_test ${isolineDapTestSources} testing/Editor.cpp testing/MemoryStream.cpp
+    add_executable(isoline_dap_test ${isolineDapTestSources} testing/BreakpointsRequest.cpp testing/Editor.cpp testing/MemoryStream.cpp
                    testing/Programs.cpp testing/World.cpp
                    # The debug guests, and the walks through them.
                    "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp"

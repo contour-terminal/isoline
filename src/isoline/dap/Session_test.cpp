@@ -330,7 +330,7 @@ TEST_CASE("dap.Session: a throw is a stop where it is asked for, and passing it 
     CHECK(isSuccess(editor.ask("configurationDone")));
     auto const stop = editor.event("stopped");
     CHECK(textAt(stop, { "reason" }) == "exception");
-    CHECK(textAt(stop, { "text" }) == "an exception is thrown");
+    CHECK(textAt(stop, { "text" }) == "an exception is thrown: tag[0]");
     CHECK(frameNames(editor).front() == "clean-up");
     CHECK(isSuccess(editor.ask("continue", threadOne())));
     CHECK(exitCode(editor) == 0);

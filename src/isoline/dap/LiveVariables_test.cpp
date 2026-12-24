@@ -17,16 +17,18 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/dap/testing/BreakpointsRequest.hpp>
 #include <isoline/dap/testing/Editor.hpp>
 #include <isoline/json/Value.hpp>
 #include <isoline/json/Writer.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/SourceComments.hpp>
 #include <isoline/symbols/testing/SourceText.hpp>
-#include <isoline/symbols/testing/TestModule.hpp>
 
+using isoline::dap::testing::atLine;
 using isoline::dap::testing::Editor;
 using isoline::dap::testing::isSuccess;
+using isoline::dap::testing::stopAt;
 using isoline::dap::testing::textAt;
 using isoline::dap::testing::threadOne;
 using isoline::symbols::ChildCount;
@@ -34,7 +36,6 @@ using isoline::symbols::Children;
 using isoline::symbols::SymbolError;
 using isoline::symbols::Value;
 using isoline::symbols::WalkEnd;
-using isoline::symbols::testing::lineWith;
 using isoline::symbols::testing::SourceComments;
 namespace json = isoline::json;
 
@@ -131,9 +132,12 @@ class Comparison
     {
         auto lines = json::Array {};
         for (auto const& stop: _comments.stops())
-            lines.emplace_back(int64_t { stop.line });
-        _editor.run(std::format("{}.wasm", guest.name),
-                    { { "source", guest.source }, { "lines", std::move(lines) } });
+            lines.emplace_back(json::Object { { "line", int64_t { stop.line } } });
+        _editor.launch(std::format("{}.wasm", guest.name));
+        auto const source = json::Object { { "path", std::format("/guest/{}", guest.source) } };
+        CHECK(isSuccess(_editor.ask(
+            "setBreakpoints", json::Object { { "source", source }, { "breakpoints", std::move(lines) } })));
+        CHECK(isSuccess(_editor.ask("configurationDone")));
     }
 
     /// Runs the guest to its end.
@@ -226,10 +230,8 @@ class Comparison
 /// Runs a guest to the stop @p stop of its source.
 void runTo(Editor& editor, Guest const& guest, std::string_view stop)
 {
-    auto const line = int64_t { lineWith(guest.source, std::format("// stop: {}", stop)) };
-    editor.run(std::format("{}.wasm", guest.name),
-               { { "source", guest.source }, { "lines", json::Array { json::Value { line } } } });
-    static_cast<void>(editor.event("stopped"));
+    stopAt(
+        editor, std::format("{}.wasm", guest.name), atLine(guest.source, std::format("// stop: {}", stop)));
 }
 
 constexpr auto Containers = Guest { .name = "containers-o0-v4", .source = "containers.cpp" };

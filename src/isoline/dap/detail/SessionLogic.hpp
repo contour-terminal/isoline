@@ -113,6 +113,14 @@ struct ShownStop
 /// not over.
 using StopVerdict = std::variant<ShownStop, debug::Resume>;
 
+/// What a stop of the guest comes to.
+struct Decision
+{
+    StopVerdict verdict; ///< It.
+    std::vector<json::Object>
+        events {}; ///< To send first: what a person is told, whether it is shown or not.
+};
+
 /// The answer to a request.
 struct Answer
 {
@@ -149,7 +157,7 @@ class IRequestHandlers
     /// Decides a stop of the guest for another reason than a pause. That the session may have parked the
     /// guest for itself meanwhile does not matter: a step goes on, and ends where it should.
     /// @param reason Why it stopped.
-    [[nodiscard]] virtual StopVerdict decide(debug::StopReason reason) = 0;
+    [[nodiscard]] virtual Decision decide(debug::StopReason reason) = 0;
 
     /// A person asked for a pause, and the guest is at a stop that is shown for no other reason. A step in
     /// progress ends there.

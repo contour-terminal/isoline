@@ -461,7 +461,9 @@ void SessionLogic::decideStop(debug::StopReason reason)
         reason == debug::StopReason::Pause || (reason == debug::StopReason::Step && isPauseWanted());
     if (!isPause)
     {
-        auto verdict = handlers().decide(reason);
+        auto [verdict, events] = handlers().decide(reason);
+        for (auto& each: events)
+            send(std::move(each));
         if (auto const* const stop = std::get_if<ShownStop>(&verdict); stop != nullptr)
         {
             show(Shown::Stop, *stop);
