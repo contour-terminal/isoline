@@ -19,6 +19,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/dwarf/ByteReader.hpp>
 #include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Entry.hpp>
@@ -26,6 +27,7 @@
 #include <isoline/dwarf/Expression.hpp>
 #include <isoline/dwarf/Limits.hpp>
 #include <isoline/dwarf/Sections.hpp>
+#include <isoline/dwarf/detail/Operators.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
 
 using namespace isoline::dwarf;
@@ -1893,4 +1895,32 @@ TEST_CASE("DwarfExpression.whatClangWritesGivesTheProgramsValueOrNothing", "[dwa
         CHECK(known > Programs / 2);
         CHECK(complete > Programs / 3);
     }
+}
+
+TEST_CASE("DwarfExpression.ofAUnitThatIsNotReadSaysWhy", "[dwarf]")
+{
+    // What a unit cannot be read for is what its values are missing for. Neither a version of long ago
+    // nor addresses of 2 bytes are supported.
+    auto builder = SectionBuilder {};
+    builder.abbreviation(1, Tag::CompileUnit, HasChildren::No);
+    builder.unit({ .version = 2 });
+    builder.entry(1);
+    builder.unit({ .version = 5, .addressSize = 2 });
+    builder.entry(1);
+    auto const info = DebugInfo::of(builder.sections()).value();
+    REQUIRE(info.units().size() == 2);
+    auto target = FakeTarget {};
+    for (auto const& unit: info.units())
+        CHECK(evaluate(value({ lit(1) }).view(), unit, std::nullopt, target)
+              == nowhere({ Reason::Unsupported }));
+}
+
+TEST_CASE("DwarfOperators.behindTheLastByteThereIsNone", "[dwarf]")
+{
+    auto counters = ReadCounters {};
+    auto const bytes = Bytes {}.u8(std::to_underlying(Op::Nop));
+    auto reader = ByteReader { bytes.view(), SectionId::Info, counters };
+    CHECK(detail::readOperator(reader, 4).value().op == Op::Nop);
+    CHECK(detail::readOperator(reader, 4).error()
+          == Error { .code = ErrorCode::Truncated, .section = SectionId::Info, .offset = 1 });
 }

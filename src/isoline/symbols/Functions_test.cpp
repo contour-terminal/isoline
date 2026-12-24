@@ -21,12 +21,15 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/dwarf/Constants.hpp>
+#include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/LineTable.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/CodeFunctions.hpp>
+#include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/testing/FakeStack.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
 #include <isoline/symbols/testing/Program.hpp>
@@ -1421,4 +1424,90 @@ TEST_CASE("Steps.intoACallThatBeginsWithoutALineGoOnToOne")
     auto const [kind, within] = stepFrom(*symbols, program, 4, ResumeKind::StepIn);
     CHECK(kind == ResumeKind::StepIn);
     CHECK(within == Bytes { { 5, 6 } });
+}
+
+TEST_CASE("FunctionNames.ofAModuleWhoseNameSectionHasNoFunctions")
+{
+    auto names = isoline::binary::NameSection {};
+    names.module = "module";
+    auto const bodies = std::vector<std::vector<uint8_t>> { nops(4) };
+    auto program = Program { bodies };
+    program.sourceWithTable(0);
+    program.end();
+    auto const map = codeMapOf(moduleOf(bodies, { { "name", isoline::binary::encodeNameSection(names) } }));
+    auto const symbols = DwarfSymbols::createFrom(map, program.sections());
+    REQUIRE(symbols.has_value());
+    CHECK(stackOf(**symbols, { program.place(0, 2) }) == Texts { "0  ?" });
+}
+
+TEST_CASE("FunctionNames.ofACopyThatHoldsNoInstruction")
+{
+    // The copy's code is the byte that counts a function's locals: nobody can stop there.
+    auto program = Program { { nops(10) } };
+    program.source({ "a.cpp" },
+                   LineProgram {}.row(program.at(0, 0), 1, 3, PrologueEnd).end(program.at(0, 12)));
+    auto const copied = program.declared("copied");
+    program.code("f", program.whole(0));
+    program.inlined(copied, { 0, 0, 1 }, { .file = 1, .line = 3 });
+    program.end();
+    program.end();
+    auto const symbols = program.open();
+    CHECK(placesOf(*symbols, program.map(), "copied").empty());
+    CHECK(placesOf(*symbols, program.map(), "f") == Places { { 0, 1 } });
+}
+
+TEST_CASE("Steps.behindACallAreDoneWhereCopiesBeginAndGoOnInTheirMiddle")
+{
+    // i32.const 0; call_indirect 0 0; then nops. The guest stands behind the call, in `inner` in `middle`.
+    auto const body = std::vector<uint8_t> { 0x41, 0, 0x11, 0, 0, 1, 1, 1, 1 };
+    auto const map = codeMapOf(isoline::binary::testing::ModuleBuilder {}
+                                   .type(isoline::binary::FuncType {})
+                                   .table(isoline::binary::TableType {})
+                                   .function(0, {}, body)
+                                   .build());
+    auto const planOf = [&](uint32_t begin) {
+        auto program = Program { { nops(9) } };
+        program.source({ "a.cpp" },
+                       LineProgram {}
+                           .row(program.at(0, 0), 1, 3, PrologueEnd)
+                           .row(program.at(0, 6), 1, 20, NoStatement)
+                           .end(program.at(0, 11)));
+        auto const middle = program.declared("middle");
+        auto const inner = program.declared("inner");
+        program.code("f", program.whole(0));
+        program.inlined(middle, { 0, begin, 10 }, { .file = 1, .line = 3 });
+        program.inlined(inner, { 0, begin, 9 }, { .file = 1, .line = 20 });
+        program.end();
+        program.end();
+        program.end();
+        auto const symbols = DwarfSymbols::createFrom(map, program.sections());
+        REQUIRE(symbols.has_value());
+        auto const behind = debug::CodeLocation { .function = 0, .offset = map.bodyOf(0).value().begin + 6 };
+        return (*symbols)->finishStep(behind, ResumeKind::StepOver, SteppedFrame::Stands);
+    };
+    CHECK_FALSE(planOf(6).has_value());
+    // Where both began before the call, on a line that begins no statement there, the step goes on.
+    CHECK(planOf(1).has_value());
+}
+
+TEST_CASE("CodeFunctions.haveNoNameWithoutABody")
+{
+    auto program = Program { { nops(4) } };
+    program.source({ "a.cpp" }, LineProgram {}.end(program.at(0, 6)));
+    program.end();
+    auto const info = dwarf::DebugInfo::of(program.sections()).value();
+    auto names = detail::Names {};
+    auto functions = detail::CodeFunctions { info, program.map(), names };
+    auto const meter = detail::ReadMeter { info.counters(), 1'000'000 };
+    CHECK(functions.nameOf(1, detail::Room {}, meter).empty());
+    CHECK(functions.find(1, detail::Room {}, meter) == nullptr);
+}
+
+TEST_CASE("CodeRanges.thatTouchOrOverlapAreOne")
+{
+    using Ranges = std::vector<debug::OffsetRange>;
+    // In any order; one within another, one that begins where another ends, and one apart.
+    CHECK(detail::merged({ { 30, 40 }, { 10, 20 }, { 12, 14 }, { 20, 25 }, { 24, 28 } })
+          == Ranges { { 10, 28 }, { 30, 40 } });
+    CHECK(detail::merged({}).empty());
 }

@@ -171,9 +171,9 @@ bool TypePattern::matches(Node const& node, std::string_view name, std::vector<s
     {
         case Part::Any: found.emplace_back(name); return true;
         case Part::Exact: return node.text == name;
+        case Part::Split:
         // It stands last among arguments, which are compared up to it.
-        case Part::Rest:
-        case Part::Split: break;
+        case Part::Rest: break;
     }
     auto element = std::string {};
     auto const parts = split(name, element);

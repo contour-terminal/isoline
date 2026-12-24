@@ -887,8 +887,11 @@ TEST_CASE("Variables.functionPointersAreNamedAsFramesAre", "[symbols]")
     CHECK(symbols->stack(weighted).front().function == "geometry::weighted");
     CHECK(pointer() == "&geometry::weighted");
     // An address of no code.
-    guest.functions[Pointer] = 0xffff'ffff;
-    CHECK(pointer() == "0x1010101");
+    for (auto const address: { 0xffff'ffffU, 0x00ff'ffffU })
+    {
+        guest.functions[Pointer] = address;
+        CHECK(pointer() == "0x1010101");
+    }
 }
 
 TEST_CASE("Variables.areNotAvailableInAPrologue", "[symbols]")
@@ -982,4 +985,31 @@ TEST_CASE("Variables.declaredInAnotherUnit", "[symbols]")
     auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
     auto reader = VariableReader { stopped.context, lists, view };
     CHECK(shownAll(reader.page(variablesOf(view).locals, 0, 100)) == Texts { "moved\\xff = 3" });
+}
+
+TEST_CASE("Variables.whoseEntriesSayTooLittle", "[symbols]")
+{
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    auto const function = made.begin(Tag::Subprogram, { named("f"), from(0), length(0x40) });
+    // A line without its file does not say that the variable comes later.
+    made.add(Tag::Variable,
+             { named("somewhere"),
+               ofType(integer),
+               number(At::DeclLine, 99),
+               expression(At::Location, valueOfLocal(0)) });
+    // Behind a form that nobody knows there is nothing to read, a place least of all.
+    made.add(Tag::Variable,
+             { named("lost"),
+               ofType(integer),
+               Given { .name = At::Location, .form = static_cast<Form>(0x99), .value = {} } });
+    made.end();
+    auto stopped = Stopped { made };
+    stopped.guest.setLocal(0, 3, 4);
+    auto const entry = stopped.info.entryAt(function).value();
+    auto const view = FrameView { .scope = entry, .function = entry, .pc = 0x10, .line = 5, .files = { 1 } };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
+    auto reader = VariableReader { stopped.context, lists, view };
+    CHECK(shownAll(reader.page(variablesOf(view).locals, 0, 100))
+          == Texts { "somewhere = 3", "lost = not available" });
 }

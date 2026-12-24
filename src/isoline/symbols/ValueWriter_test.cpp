@@ -19,6 +19,7 @@
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
 #include <isoline/symbols/detail/Place.hpp>
+#include <isoline/symbols/detail/Scalar.hpp>
 #include <isoline/symbols/testing/Description.hpp>
 #include <isoline/symbols/testing/FakeGuest.hpp>
 #include <isoline/symbols/testing/Stopped.hpp>
@@ -131,6 +132,9 @@ TEST_CASE("ValueWriter.scalars", "[symbols]")
         { twice, "-2.5e-3", "-0.0025" },
         { twice, "12", "12" },
         { twice, "inf", "inf" },
+        { single, "inf", "inf" },
+        { single, "-inf", "-inf" },
+        { single, "nan", "nan" },
         { twice, "-inf", "-inf" },
         { twice, "nan", "nan" },
         { twice, "1e999", "" },
@@ -459,4 +463,15 @@ TEST_CASE("ValueWriter.locals", "[symbols]")
         CHECK(refusal(value->write("1")) == NotWritable);
         CHECK(value->text() == "878082192");
     }
+}
+
+TEST_CASE("ValueWriter.whatIsNoScalarHasNoText", "[symbols]")
+{
+    auto made = Description {};
+    auto const structure = made.add(Tag::StructureType, { named("S"), number(At::ByteSize, 4) });
+    auto stopped = Stopped { made };
+    auto const type = stopped.type(structure);
+    CHECK_FALSE(detail::isScalar(type.kind));
+    CHECK_FALSE(detail::scalarText(stopped.context->types, type, 32, {}).has_value());
+    CHECK(detail::parseScalar(stopped.context->types, type, 32, "1").error().code == NotWritable);
 }
