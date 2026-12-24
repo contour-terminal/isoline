@@ -186,9 +186,9 @@ class IProgramOpener
 
     /// Opens the program that was loaded, with its symbols. Called on the session's thread, once at most.
     /// @param client What the client said of itself.
-    /// @param sourceMap Directories the client has under another name than the debug information.
+    /// @param settings How the person wants to see its source.
     [[nodiscard]] virtual OpenedProgram open(ClientFeatures const& client,
-                                             std::vector<symbols::PathPrefix> const& sourceMap) = 0;
+                                             SourceSettings const& settings) = 0;
 };
 
 // ---------------------------------------------------------------------------------------------------------------

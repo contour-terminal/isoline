@@ -51,13 +51,16 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     /// @param guest The guest, once the program runs.
     /// @param limits What an answer may cost.
     /// @param client What the client can do.
-    /// @param sourceMap Directories the client has under another name than the debug information.
+    /// @param settings How the person wants to see the source. A rule file with a mistake is told of in
+    ///                 introduction(), and the others count.
+    /// @param embedderRules SessionOptions::embedderRules.
     EngineHandlers(IDebuggee& program,
                    debug::Debugger& debugger,
                    IGuestAccess& guest,
                    Limits const& limits,
                    ClientFeatures const& client,
-                   std::vector<symbols::PathPrefix> const& sourceMap);
+                   SourceSettings const& settings,
+                   std::vector<symbols::FormatterRules> const& embedderRules = {});
 
     EngineHandlers(EngineHandlers const&) = delete;
     EngineHandlers(EngineHandlers&&) = delete;
@@ -125,14 +128,18 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     [[nodiscard]] Answer step(Request const& request, debug::ResumeKind kind);
 
     /// Opens what is known of the modules, and introduces them.
-    /// @param sourceMap As for the constructor.
-    [[nodiscard]] std::vector<ModuleView> openedModules(std::vector<symbols::PathPrefix> const& sourceMap);
+    /// @param options How to read their debug information.
+    [[nodiscard]] std::vector<ModuleView> openedModules(symbols::SymbolOptions const& options);
+
+    /// How to read debug information, and show the values in it. Notes each rule file that is wrong.
+    /// The parameters are the constructor's.
+    [[nodiscard]] symbols::SymbolOptions optionsOf(SourceSettings const& settings,
+                                                   std::vector<symbols::FormatterRules> const& embedderRules);
 
     /// Opens what is known of a module.
     /// @param module It.
-    /// @param sourceMap As for the constructor.
-    [[nodiscard]] ModuleView opened(ModuleEntry const& module,
-                                    std::vector<symbols::PathPrefix> const& sourceMap);
+    /// @param options As for openedModules().
+    [[nodiscard]] ModuleView opened(ModuleEntry const& module, symbols::SymbolOptions const& options);
 
     /// Decides a stop at a breakpoint.
     [[nodiscard]] Decision decideBreakpoint();
@@ -162,6 +169,9 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
 
     /// What a function is called: by its name, or `func[7]`.
     [[nodiscard]] std::string nameOf(std::size_t module, uint32_t function) const;
+
+    /// Adds a line of the console to the introduction.
+    void tell(std::string_view about, std::string_view what);
 
     IDebuggee* _program;                             ///< The program.
     IGuestAccess* _guest;                            ///< Its guest.

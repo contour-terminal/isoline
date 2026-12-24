@@ -138,12 +138,13 @@ EngineHandlers::EngineHandlers(IDebuggee& program,
                                IGuestAccess& guest,
                                Limits const& limits,
                                ClientFeatures const& client,
-                               std::vector<symbols::PathPrefix> const& sourceMap):
+                               SourceSettings const& settings,
+                               std::vector<symbols::FormatterRules> const& embedderRules):
     _program { &program },
     _guest { &guest },
     _limits { limits },
     _positions { client },
-    _modules { openedModules(sourceMap) },
+    _modules { openedModules(optionsOf(settings, embedderRules)) },
     _breakpoints { debugger, _modules, limits },
     _driver { symbols::StepLimits { .turns = limits.stepTurns } },
     _variables { *this, limits, client }
@@ -153,12 +154,35 @@ EngineHandlers::EngineHandlers(IDebuggee& program,
             _sources.push_back({ .module = each.module, .source = *each.symbols });
 }
 
-std::vector<ModuleView> EngineHandlers::openedModules(std::vector<symbols::PathPrefix> const& sourceMap)
+void EngineHandlers::tell(std::string_view about, std::string_view what)
+{
+    _introduction.push_back(outputEvent(OutputCategory::Console, std::format("{}: {}\n", about, what)));
+}
+
+symbols::SymbolOptions EngineHandlers::optionsOf(SourceSettings const& settings,
+                                                 std::vector<symbols::FormatterRules> const& embedderRules)
+{
+    auto options = symbols::SymbolOptions { .prefixes = settings.sourceMap,
+                                            .formatters = { .embedder = embedderRules,
+                                                            .builtIn = settings.builtInRules } };
+    for (auto const& file: settings.ruleFiles)
+    {
+        auto rules = symbols::FormatterRules::read(file.text);
+        if (rules.has_value())
+            options.formatters.user.push_back(*std::move(rules));
+        else
+            tell(std::format("{}:{}:{}", file.path, rules.error().line, rules.error().column),
+                 std::format("{}. No rule of this file is used", rules.error().message));
+    }
+    return options;
+}
+
+std::vector<ModuleView> EngineHandlers::openedModules(symbols::SymbolOptions const& options)
 {
     auto views = std::vector<ModuleView> {};
     for (auto const& [index, module]: core::views::enumerate(_program->modules()))
     {
-        views.push_back(opened(module, sourceMap));
+        views.push_back(opened(module, options));
         _introduction.push_back(event(
             "module",
             json::Object {
@@ -169,20 +193,14 @@ std::vector<ModuleView> EngineHandlers::openedModules(std::vector<symbols::PathP
     return views;
 }
 
-ModuleView EngineHandlers::opened(ModuleEntry const& module,
-                                  std::vector<symbols::PathPrefix> const& sourceMap)
+ModuleView EngineHandlers::opened(ModuleEntry const& module, symbols::SymbolOptions const& options)
 {
-    auto const tell = [&](std::string_view what) {
-        _introduction.push_back(
-            outputEvent(OutputCategory::Console, std::format("{}: {}\n", module.name, what)));
-    };
     auto map = debug::CodeMap::of(module.module);
     if (!map.has_value())
     {
-        tell("made without debug code, so nothing in it stops");
+        tell(module.name, "made without debug code, so nothing in it stops");
         return { .name = module.name, .module = module.module };
     }
-    auto options = symbols::SymbolOptions { .prefixes = sourceMap };
     auto const isExternal =
         std::ranges::any_of(module.externalSections.bytes, [](auto const& bytes) { return !bytes.empty(); });
     auto symbols = isExternal ? symbols::DwarfSymbols::createFrom(*map, module.externalSections, options)
@@ -194,7 +212,8 @@ ModuleView EngineHandlers::opened(ModuleEntry const& module,
                  .symbols = *std::move(symbols) };
     // What a component's glue lacks is no news.
     if (module.role != ModuleRole::Glue)
-        tell(std::format("{}, so its code is shown without its source",
+        tell(module.name,
+             std::format("{}, so its code is shown without its source",
                          shownName(symbols::describe(symbols.error()), _limits.nameBytes)));
     return { .name = module.name, .module = module.module, .map = *std::move(map) };
 }

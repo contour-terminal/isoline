@@ -2,12 +2,14 @@
 #pragma once
 
 #include <memory>
+#include <vector>
 
 #include <isoline/dap/ByteStream.hpp>
 #include <isoline/dap/Debuggee.hpp>
 #include <isoline/dap/Limits.hpp>
 #include <isoline/dap/SessionEnd.hpp>
 #include <isoline/dap/WaitClock.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 
 namespace isoline::dap
 {
@@ -16,6 +18,8 @@ namespace isoline::dap
 struct SessionOptions
 {
     Limits limits {}; ///< What the client may cost.
+    /// Rules for showing the values of the embedder's own types: behind the user's, before the built-in ones.
+    std::vector<symbols::FormatterRules> embedderRules {};
 };
 
 /// One client, one program. It makes no thread: its embedder calls each of the three functions on a thread of
@@ -31,7 +35,7 @@ class Session
     /// @param launcher What loads its program.
     /// @param clock The time. All three must outlive it.
     /// @param options What is fixed for it.
-    Session(IByteStream& client, ILauncher& launcher, IWaitClock& clock, SessionOptions options = {});
+    Session(IByteStream& client, ILauncher& launcher, IWaitClock& clock, SessionOptions const& options = {});
 
     Session(Session const&) = delete;
     Session(Session&&) = delete;

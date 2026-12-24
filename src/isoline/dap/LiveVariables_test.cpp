@@ -137,8 +137,8 @@ class Comparison
             lines.emplace_back(json::Object { { "line", int64_t { stop.line } } });
         _editor.launch(std::format("{}.wasm", guest.name));
         auto const source = json::Object { { "path", std::format("/guest/{}", guest.source) } };
-        CHECK(isSuccess(_editor.ask(
-            "setBreakpoints", json::Object { { "source", source }, { "breakpoints", std::move(lines) } })));
+        auto const breakpoints = json::Object { { "source", source }, { "breakpoints", std::move(lines) } };
+        CHECK(isSuccess(_editor.ask("setBreakpoints", breakpoints)));
         CHECK(isSuccess(_editor.ask("configurationDone")));
     }
 
@@ -479,4 +479,40 @@ TEST_CASE("dap.LiveVariables: a person is told why a variable cannot be changed"
               == std::format("the value cannot be changed: {}", row.why));
         CHECK(opened.textOf({ row.scope }, row.name) == before);
     }
+}
+
+TEST_CASE("dap.LiveVariables: the user's rules show values, and a file with a mistake is told by its place",
+          "[dap]")
+{
+    constexpr auto Good = R"({ "version": 1, "rules": [ { "type": "(anonymous namespace)::Item",
+        "summary": "item {id}", "variants": [ { "fields": { "members": [ { "name": "id", "path": "id" } ] } } ] } ] })";
+    constexpr auto Bad = "{ \"version\": 1,\n  \"rules\": [ { \"typ\": \"A\" } ] }";
+    auto editor = Editor {};
+    editor.launch(
+        "containers-o0-v4.wasm",
+        { { "formatters", json::Object { { "/home/me/bad.json", Bad }, { "/home/me/good.json", Good } } } });
+    // The rest of what is wrong with it is the reader's to say (FormatterRules_test.cpp).
+    editor.awaitOutput("console", "/home/me/bad.json:2:");
+    auto const stops = atLine(Containers.source, "// stop: nested");
+    CHECK(isSuccess(editor.ask(stops.command, stops.arguments)));
+    CHECK(isSuccess(editor.ask("configurationDone")));
+    static_cast<void>(editor.event("stopped"));
+    auto opened = Opened { editor };
+    CHECK(opened.textOf({ "Arguments", "items" }, "[1]") == "item 2");
+    // The built-in ones are used beside them.
+    CHECK(opened.textOf({ "Locals" }, "groups") == "size 2");
+}
+
+TEST_CASE("dap.LiveVariables: without the built-in rules values are as the language has them", "[dap]")
+{
+    auto editor = Editor {};
+    editor.launch("containers-o0-v4.wasm", { { "builtInFormatters", false } });
+    auto const stops = atLine(Containers.source, "// stop: nested");
+    CHECK(isSuccess(editor.ask(stops.command, stops.arguments)));
+    CHECK(isSuccess(editor.ask("configurationDone")));
+    static_cast<void>(editor.event("stopped"));
+    auto opened = Opened { editor };
+    CHECK(opened.textOf({ "Locals" }, "groups") == "{\u2026}");
+    CHECK(opened.textOf({ "Locals", "groups" }, "__tree_") == "{\u2026}");
+    CHECK_FALSE(editor.hasEvent("output"));
 }

@@ -95,6 +95,7 @@ class Session::Parts final:
         _launcher { &launcher },
         _clock { &clock },
         _limits { options.limits },
+        _embedderRules { options.embedderRules },
         _events { _limits, clock },
         _gate { _events, *this },
         _logic { *this, _limits },
@@ -166,7 +167,8 @@ class Session::Parts final:
                     _events.programLoaded(
                         detail::LoadedProgram { .name = std::string { program.value_or("") },
                                                 .usedKeys = std::move(loaded.usedKeys),
-                                                .sourceMap = std::move(loaded.sourceMap) });
+                                                .source = { .sourceMap = std::move(loaded.sourceMap),
+                                                            .ruleFiles = std::move(loaded.ruleFiles) } });
                 }
                 else
                     _events.programLoaded(std::unexpected { std::move(result).error().message });
@@ -230,12 +232,12 @@ class Session::Parts final:
     // detail::IProgramOpener, on the session's thread.
 
     [[nodiscard]] detail::OpenedProgram open(ClientFeatures const& client,
-                                             std::vector<symbols::PathPrefix> const& sourceMap) override
+                                             detail::SourceSettings const& settings) override
     {
         // The logic was told of a loaded program, so there is one, and run() keeps it until the session's
         // end.
-        auto& handlers =
-            _handlers.emplace(*_debuggee.load(), *_debugger.load(), *this, _limits, client, sourceMap);
+        auto& handlers = _handlers.emplace(
+            *_debuggee.load(), *_debugger.load(), *this, _limits, client, settings, _embedderRules);
         return { .handlers = handlers, .events = handlers.introduction() };
     }
 
@@ -303,12 +305,13 @@ class Session::Parts final:
     void perform(detail::SetTimer const& timer) { _events.setTimer(timer.wait); }
     void perform(detail::CloseStream const& /*close*/) { _client->close(); }
 
-    IByteStream* _client;   ///< The client.
-    ILauncher* _launcher;   ///< What loads the program.
-    IWaitClock* _clock;     ///< The time.
-    Limits _limits;         ///< What the client may cost.
-    detail::Events _events; ///< What the session's thread waits for.
-    detail::Gate _gate;     ///< Between it and the guest's.
+    IByteStream* _client;                                ///< The client.
+    ILauncher* _launcher;                                ///< What loads the program.
+    IWaitClock* _clock;                                  ///< The time.
+    Limits _limits;                                      ///< What the client may cost.
+    std::vector<symbols::FormatterRules> _embedderRules; ///< SessionOptions::embedderRules.
+    detail::Events _events;                              ///< What the session's thread waits for.
+    detail::Gate _gate;                                  ///< Between it and the guest's.
 
     /// Made by the session's thread with the launch, before it hands that to the guest's.
     std::optional<detail::StopFilter> _filter {};
@@ -322,7 +325,7 @@ class Session::Parts final:
     Ending _ending; ///< Set by the session's thread as the last thing it does.
 };
 
-Session::Session(IByteStream& client, ILauncher& launcher, IWaitClock& clock, SessionOptions options):
+Session::Session(IByteStream& client, ILauncher& launcher, IWaitClock& clock, SessionOptions const& options):
     _parts { std::make_unique<Parts>(client, launcher, clock, options) }
 {
 }

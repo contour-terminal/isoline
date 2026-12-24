@@ -780,6 +780,8 @@ and one that deletes a registered table's row, which must fail.
 - `dap/detail/SessionLogic.cpp`: `Rows`, ownRequests()'s, keyed by Command, a subset: the requests the session's logic answers itself, by private member functions
 - `dap/detail/SessionLogic.cpp`: `features`, initialize()'s local, indexed by ClientFeature as ClientFeatureTable's rows are read; it becomes the handlers' ClientFeatures
 - `dap/detail/SessionLogic.cpp`: `stops`, setExceptionBreakpoints()'s local, indexed by ExceptionFilter: which filters the request names
+- `dap/detail/Variables.cpp`: `AddedNames`, no enum: the names of what the server adds to the children of a value, read by the file alone
+- `dap/detail/Variables.cpp`: `ScopeRows`, keyed by symbols::ScopeKind: how a scope and its variables are shown, read by rowOf() alone
 - `dwarf/Unit.cpp`: `IndexTables`, keyed by the attribute of a unit's root that gives its base, a subset of At; where each offset table lies and what it holds, read by the file's Unit members alone
 - `object/Structure.cpp`: `ArchitectureRows`, indexed by compiler::machine::Architecture; the signing and unwind-blob reading only the structure checks ask of an architecture
 - `object/Structure.cpp`: `OperationRegisters`, indexed by compiler::UnwindOperation; the registers a record names and where it saves them, which only the structure checks read

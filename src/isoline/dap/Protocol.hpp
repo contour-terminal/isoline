@@ -213,6 +213,7 @@ namespace members
     inline constexpr auto Launch = std::to_array<MemberRow>({
         { .name = "noDebug", .kind = MemberKind::Boolean, .presence = Presence::Optional },
         { .name = "stopOnEntry", .kind = MemberKind::Boolean, .presence = Presence::Optional },
+        { .name = "builtInFormatters", .kind = MemberKind::Boolean, .presence = Presence::Optional },
     });
     inline constexpr auto SetBreakpoints = std::to_array<MemberRow>({
         { .name = "source", .kind = MemberKind::Object },
@@ -747,6 +748,7 @@ static_assert(meta::rowsAtEnumeratorIndex<LastExceptionFilter>(ExceptionFilterTa
 inline constexpr auto KnownLaunchKeys = std::to_array<std::string_view>({
     "noDebug",
     "stopOnEntry",
+    "builtInFormatters",
     "type",
     "request",
     "name",

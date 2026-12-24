@@ -26,6 +26,7 @@
 #include <isoline/dap/detail/Requests.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 
 /// @file
 /// What the session's thread waits for. It waits for nothing else, never for the gate.
@@ -47,12 +48,21 @@ struct RequestCame
     Cancellation cancellation = Cancellation::None; ///< Whether the client wants no answer any more.
 };
 
+/// How a person wants to see the program's source and values, as the launch has it.
+struct SourceSettings
+{
+    std::vector<symbols::PathPrefix> sourceMap {}; ///< The launch's prefix pairs.
+    std::vector<RuleFile> ruleFiles {};            ///< The user's rule files, unread.
+    /// Whether the rules for the C++ library count, too.
+    symbols::BuiltInRules builtInRules = symbols::BuiltInRules::Used;
+};
+
 /// What the session is told of a program that was loaded.
 struct LoadedProgram
 {
-    std::string name {};                           ///< For people, the program's file name.
-    std::vector<std::string> usedKeys {};          ///< The keys of the launch the launcher read.
-    std::vector<symbols::PathPrefix> sourceMap {}; ///< The launch's prefix pairs.
+    std::string name {};                  ///< For people, the program's file name.
+    std::vector<std::string> usedKeys {}; ///< The keys of the launch the launcher read.
+    SourceSettings source {};             ///< What the launcher read of them.
 };
 
 /// The program was loaded, or was not, and why.

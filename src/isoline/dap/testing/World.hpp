@@ -37,11 +37,13 @@ class ScriptedHandlers final: public detail::IRequestHandlers, public detail::IP
     std::size_t continues = 0;                                           ///< How often continued() was.
     std::size_t decisions = 0;                                           ///< How often decide() was.
     ClientFeatures client {};                                            ///< What open() was told.
+    detail::SourceSettings settings {};                                  ///< Likewise.
 
     [[nodiscard]] detail::OpenedProgram open(ClientFeatures const& features,
-                                             std::vector<symbols::PathPrefix> const& /*sourceMap*/) override
+                                             detail::SourceSettings const& given) override
     {
         client = features;
+        settings = given;
         return { .handlers = *this, .events = atLoad };
     }
     [[nodiscard]] detail::Answer answer(Command command, detail::Request const& /*request*/) override
