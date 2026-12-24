@@ -516,6 +516,7 @@ TEST_CASE("Expression.saysWhatIsMissing")
         { "a[]", Code::MissingOperand, "]", "behind `[`" },
         { "a b", Code::MissingOperator, "b", "before `b`" },
         { "a 3", Code::MissingOperator, "3", "before `3`" },
+        { "'a' 3", Code::MissingOperator, "3", "before `3`" },
         { "3(x)", Code::MissingOperator, "(", "before `(`" },
         { "true(x)", Code::MissingOperator, "(", "before `(`" },
         { "1.5(x)", Code::MissingOperator, "(", "before `(`" },
