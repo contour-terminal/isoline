@@ -67,7 +67,7 @@ enum class ExpressionErrorCode : uint8_t
     Cast,
     AddressOf,
     TemplateArguments,
-    /// A `::` that joins no two names.
+    /// A `::` that neither joins two names nor begins one.
     StrayScope,
     UnsupportedOperator,
     UnsupportedWord,
@@ -156,7 +156,8 @@ inline constexpr auto ExpressionErrorTable = std::to_array<ExpressionErrorRow>({
     { .code = ExpressionErrorCode::AddressOf, .message = "taking an address with `&` is not supported" },
     { .code = ExpressionErrorCode::TemplateArguments,
       .message = "template arguments are not supported, `<` and `>` compare" },
-    { .code = ExpressionErrorCode::StrayScope, .message = "`::` stands between two names, without blanks" },
+    { .code = ExpressionErrorCode::StrayScope,
+      .message = "`::` stands before a name or between two, without blanks" },
     { .code = ExpressionErrorCode::UnsupportedOperator, .message = "this operator is not supported" },
     { .code = ExpressionErrorCode::UnsupportedWord, .message = "this keyword is not supported" },
     { .code = ExpressionErrorCode::DivisionByZero, .message = "division by zero" },
@@ -261,6 +262,9 @@ class ExpressionResult
 ///
 /// Its operators are those that C, C++ and Rust share, in the order that these agree on. Where they do not,
 /// at `&`, `^` or `|` beside a comparison, it asks for parentheses: `(flags & 4) == 0`.
+///
+/// A name that begins with `::` is one of the global scope, as in C++: `::count` is the global that a nearer
+/// `count` hides.
 ///
 /// Copies are the same expression and share its memory. One that was moved from can only be assigned to or
 /// destroyed.

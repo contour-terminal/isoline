@@ -9,8 +9,8 @@ namespace split
 /// Defined in names-other.cpp, where nothing of this name is outside of a namespace.
 extern int elsewhere;
 
-/// Defined in names-other.cpp.
-int useElsewhere();
+/// Stands before every function of names.cpp, as what a header has does.
+inline int inHeader = 71;
 
 /// Its static is defined in names-other.cpp.
 struct Counted

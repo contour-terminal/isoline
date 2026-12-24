@@ -183,7 +183,7 @@ TEST_CASE("LiveExpressions.names")
             "// stop: lambda\n",
             {
                 // Members of the captured object, a capture and the parameter.
-                { "count == 3 && this->count == 3", "true" },
+                { "count == 3 && this->count == 3 && ::count == 100", "true" },
                 { "part + own + more", "4" },
                 { "plain == 3 && shared == 300", "true" },
                 // A constant that is not captured, and nobody says where it is.
@@ -195,12 +195,13 @@ TEST_CASE("LiveExpressions.names")
             {
                 { "shared == 300 && Base::shared == shared && Derived::shared == shared", "true" },
                 { "Large == 50 && Small == 1", "true" },
+                { "::shared == 106 && ::Large == 2", "true" },
             });
     checkAt("names-o0-v4",
             "names.cpp",
             "// stop: other-source\n",
             {
-                { "split::elsewhere == 6 && elsewhere == 6", "true" },
+                { "split::elsewhere == 6 && elsewhere == 6 && ::elsewhere == 109", "true" },
                 { "Counted::total - total", "-49" },
                 { "nothing == 1", "column 1: no such name was found" },
             });
@@ -212,11 +213,12 @@ TEST_CASE("LiveExpressions.names")
                 // 1 to C++, and the one found may be the 71 of a block that has ended: any answer needs the
                 // doubt.
                 { "argument == 1 && Small", "true", "`Small` may be another one: " },
+                { "::Small == 1 && ::only == 108", "true" },
                 // It is not asked for.
                 { "argument == 2 && only == 3", "false" },
             });
     checkAt("names-o0-v4",
             "names.cpp",
             "// stop: declared-behind\n",
-            { { "only == 108", "false", "`only` may be another one: " } });
+            { { "only == 108", "false", "`only` may be another one: " }, { "::only == 108", "true" } });
 }

@@ -195,6 +195,9 @@ class MadeValue final: public IValue
         { "exact", { .text = "0.1", .number = 0.1 } },
         { "letter", { .text = "97 'a'", .number = int32_t { 'a' } } },
         { "state", running },
+        { "::i", i(103) },
+        { "::ns::deep", i(104) },
+        { "crate::i", i(105) },
         { "ns::State::Running", running },
         { "ns::State::Stopped", stopped },
         { "odd", { .type = "ns::State", .text = "7", .number = int32_t { 7 } } },
@@ -1049,6 +1052,21 @@ TEST_CASE("ExpressionEvaluator.agreesWithRustOnReferences")
         }
     }
     CHECK(compared > 3000);
+}
+
+TEST_CASE("ExpressionEvaluator.aNameOfTheGlobalScope")
+{
+    auto frame = Frame {};
+    for (auto const language: { SourceLanguage::Unknown, SourceLanguage::C })
+    {
+        frame.rules.language = language;
+        CHECK(frame.textOf("i == 3 && ::i == 103 && ::ns::deep == 104") == "true");
+        CHECK(frame.textOf("::point") == "column 1: no such name was found");
+    }
+    frame.rules.language = SourceLanguage::Rust;
+    CHECK(frame.textOf("i == ::i") == "column 6: no such name was found: write `crate::i`");
+    CHECK(frame.textOf("::ns::deep") == "column 1: no such name was found");
+    CHECK(frame.textOf("crate::i") == "105");
 }
 
 TEST_CASE("ExpressionEvaluator.readsAValueOnce")

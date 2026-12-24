@@ -768,7 +768,10 @@ class ISymbolSource
     /// @return The value, or none. It is Certain only if everything nearer was looked through and has
     /// nothing:
     ///         it is Uncertain where another one may be meant, and where one of that name may exist that was
-    ///         not found.
+    ///         not found. It cannot know of what the debug information does not tell. Of C++ clang leaves out
+    ///         what `using enum E` and `using E::Off` bring, that a friend defined within a class sees the
+    ///         class's statics, and the constants and enumerations that a source file does not use. Where a
+    ///         variable further out has such a name, that one is given as Certain.
     [[nodiscard]] virtual Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest);
 
     /// The language of the function that a frame is in.

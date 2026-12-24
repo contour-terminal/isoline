@@ -18,8 +18,8 @@ namespace isoline::symbols::detail
 enum class TokenKind : uint8_t
 {
     End,     ///< There are no more.
-    Name,    ///< A name, or several joined by `::`. Words such as `true` are names here, and so is the
-             ///< number behind a `.`.
+    Name,    ///< A name, or several joined by `::`, which may begin with one. Words such as `true` are names
+             ///< here, and so is the number behind a `.`.
     Literal, ///< A number, a character or a string.
     Symbol,  ///< An operator of OperatorTable or a bracket.
 };
@@ -96,6 +96,10 @@ class ExpressionTokens
     /// Refuses a character that cannot be seen, or that looks like a blank and is none.
     [[nodiscard]] Result refuseInvisible() const;
     [[nodiscard]] Result readName();
+
+    /// Whether a name begins here with a `::`, which stands for the global scope.
+    /// @param previous The token before it.
+    [[nodiscard]] bool isGlobalName(Token const& previous) const noexcept;
     [[nodiscard]] Result readSymbol(Token const& previous);
     [[nodiscard]] Result readNumber();
     /// Reads the number of a tuple's member. In `t.0.1` there are two, and no `0.1`.

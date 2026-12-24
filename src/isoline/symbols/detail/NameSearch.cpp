@@ -46,6 +46,7 @@ namespace
 
     constexpr auto NotIndexed =
         std::string_view { "there is too much debug information here to look for names" };
+    constexpr auto TooDeep = std::string_view { "the scopes are too deeply nested" };
     constexpr auto OneUnitOnly =
         std::string_view { "only what was compiled together with the function was searched" };
     constexpr auto BlockUnknown = std::string_view {
@@ -55,6 +56,8 @@ namespace
         std::string_view { "the compiler left out a variable of this name that may be the one meant here" };
     constexpr auto NotRunYet =
         std::string_view { "the line that declares it has not run yet, and there is another one" };
+    constexpr auto UnknownKind =
+        std::string_view { "something of this name is nearer, of a kind that is not known here" };
     constexpr auto OtherFrame =
         std::string_view { "it is a variable of the function around this one, whose frame is not known" };
 
@@ -63,9 +66,10 @@ namespace
     struct ScopePath
     {
         std::vector<std::string_view> names {};
-        std::size_t types = 0;                   ///< How many of the names, the last ones, are of types.
-        std::optional<dwarf::Entry> function {}; ///< The innermost function around it, if there is one.
-        bool isInternal = false;                 ///< Whether it is in a namespace without a name.
+        std::vector<std::string_view> written {}; ///< The names with those of inline namespaces.
+        std::size_t types = 0;                    ///< How many of the names, the last ones, are of types.
+        std::optional<dwarf::Entry> function {};  ///< The innermost function around it, if there is one.
+        bool isInternal = false;                  ///< Whether it is in a namespace without a name.
 
         /// Whether it is directly in a namespace.
         [[nodiscard]] bool isNamespace() const noexcept { return types == 0 && !function.has_value(); }
@@ -176,6 +180,13 @@ namespace
         return false;
     }
 
+    /// Whether an entry with a name is a type.
+    [[nodiscard]] bool isTypeName(Tag tag) noexcept
+    {
+        return tag == Tag::Typedef || tag == Tag::TemplateAlias
+               || (isScope(tag) && tag != Tag::Subprogram && tag != Tag::Namespace);
+    }
+
     [[nodiscard]] bool isType(dwarf::Entry const& scope)
     {
         return scope.tag() != Tag::Namespace && scope.tag() != Tag::Subprogram;
@@ -222,13 +233,23 @@ namespace
         return own.empty() && target.has_value() ? nameOf(declarationOf(*target)) : own;
     }
 
+    /// What a `using` or an alias leads to, through other ones.
     [[nodiscard]] std::optional<dwarf::Entry> targetOf(dwarf::Entry const& import)
     {
-        auto const attribute = import.attribute(At::Import);
-        if (!attribute.has_value() || !attribute->has_value())
-            return std::nullopt;
-        auto const target = (*attribute)->asReference();
-        return target.has_value() ? std::optional { *target } : std::nullopt;
+        auto current = import;
+        for ([[maybe_unused]] auto const step: std::views::iota(0, MostScopes))
+        {
+            auto const attribute = current.attribute(At::Import);
+            if (!attribute.has_value() || !attribute->has_value())
+                return std::nullopt;
+            auto const target = (*attribute)->asReference();
+            if (!target.has_value())
+                return std::nullopt;
+            if (target->tag() != Tag::ImportedDeclaration)
+                return *target;
+            current = *target;
+        }
+        return std::nullopt;
     }
 
     /// One search, for one name.
@@ -280,7 +301,7 @@ namespace
 
         // What the name is in.
         [[nodiscard]] FoundScopes scopesIn(Level const& level, std::string_view part);
-        [[nodiscard]] FoundScopes scopesOf(FrameVariables const& all, std::string_view part) const;
+        [[nodiscard]] FoundScopes scopesOf(FrameVariables const& all, std::string_view part);
         [[nodiscard]] FoundScopes scopesInType(dwarf::Entry const& type, std::string_view part);
         [[nodiscard]] FoundScopes scopesInNamespace(std::span<std::string_view const> path,
                                                     std::string_view part);
@@ -288,10 +309,10 @@ namespace
         [[nodiscard]] Found inScoped(Scoped const& scoped);
 
         // Small things.
-        [[nodiscard]] ScopePath pathOf(dwarf::Entry const& scope) const;
-        [[nodiscard]] ScopePath pathAround(dwarf::Entry const& entry) const;
-        [[nodiscard]] std::vector<dwarf::Entry> withBases(dwarf::Entry const& type, Found& searched) const;
-        [[nodiscard]] std::optional<Scoped> scopedOf(dwarf::Entry const& entry) const;
+        [[nodiscard]] ScopePath pathOf(dwarf::Entry const& scope);
+        [[nodiscard]] ScopePath pathAround(dwarf::Entry const& entry);
+        [[nodiscard]] std::vector<dwarf::Entry> withBases(dwarf::Entry const& type, Found& searched);
+        [[nodiscard]] std::optional<Scoped> scopedOf(dwarf::Entry const& entry);
         [[nodiscard]] Found meantBy(dwarf::Entry const& import, Standing standing, std::string_view reason);
         void addEnumerators(dwarf::Entry const& enumeration,
                             Standing standing,
@@ -300,8 +321,12 @@ namespace
         void addStatic(dwarf::Entry const& declaration, Found& to);
         [[nodiscard]] Standing standingOf(dwarf::Entry const& entry) const;
         [[nodiscard]] DeclaredWhere whereDeclared(dwarf::Entry const& variable) const;
-        [[nodiscard]] std::optional<Meaning> fartherOff() const;
-        [[nodiscard]] std::optional<dwarf::Entry> ownEntry(uint32_t place) const;
+        [[nodiscard]] std::optional<Meaning> fartherOff();
+        [[nodiscard]] std::optional<dwarf::Entry> ownEntry(uint32_t place);
+        [[nodiscard]] std::optional<dwarf::Entry> read(dwarf::Expected<dwarf::Entry> const& entry);
+        void lose(std::string_view what);
+        void addTemplateParameter(dwarf::Entry const& parameter, Found& to) const;
+        [[nodiscard]] NameAnswer found();
 
         /// Takes in what a place has, after the nearer ones.
         void take(Found found);
@@ -320,15 +345,29 @@ namespace
         std::optional<Meaning> _notYet {}; ///< One that is declared behind the frame's line.
         std::vector<Meaning> _met {};      ///< What it may be, the nearest first.
         std::string _doubt {};             ///< The first one.
+        std::string _lost {}; ///< What could not be read, or was too much, wherever that was; the first.
     };
 
-    std::optional<dwarf::Entry> Search::ownEntry(uint32_t place) const
+    void Search::lose(std::string_view what)
     {
-        auto const entry = place != 0 ? _unit->entryAt(place) : _unit->root();
-        return place != 0 && entry.has_value() ? std::optional { *entry } : std::nullopt;
+        if (_lost.empty())
+            _lost = what;
     }
 
-    ScopePath Search::pathOf(dwarf::Entry const& scope) const
+    std::optional<dwarf::Entry> Search::read(dwarf::Expected<dwarf::Entry> const& entry)
+    {
+        if (entry.has_value())
+            return *entry;
+        lose("an entry that may have this name cannot be read");
+        return std::nullopt;
+    }
+
+    std::optional<dwarf::Entry> Search::ownEntry(uint32_t place)
+    {
+        return place != 0 ? read(_unit->entryAt(place)) : std::nullopt;
+    }
+
+    ScopePath Search::pathOf(dwarf::Entry const& scope)
     {
         auto result = ScopePath {};
         auto const index = _sources->names.get().indexOf(scope.unit());
@@ -354,13 +393,18 @@ namespace
                 result.isInternal = true;
             else if (!hasFlag(declared, At::ExportSymbols))
                 result.names.push_back(name);
+            if (!name.empty())
+                result.written.push_back(name);
             current = index->scopeOf(declared);
         }
+        if (current.has_value() && !result.function.has_value() && index != nullptr)
+            lose(TooDeep);
         std::ranges::reverse(result.names);
+        std::ranges::reverse(result.written);
         return result;
     }
 
-    ScopePath Search::pathAround(dwarf::Entry const& entry) const
+    ScopePath Search::pathAround(dwarf::Entry const& entry)
     {
         auto const declared = declarationOf(entry);
         auto const index = _sources->names.get().indexOf(declared.unit());
@@ -431,6 +475,8 @@ namespace
             scope = _index->scopeOf(declared);
         }
         // Deeper than any program: the levels end here, and the last one is no namespace.
+        if (scope.has_value() && scope->tag() != Tag::Namespace)
+            lose(TooDeep);
         if (!scope.has_value() || scope->tag() == Tag::Namespace)
             addNamespaces(scope.has_value() ? pathOf(*scope).names : std::vector<std::string_view> {});
     }
@@ -440,13 +486,20 @@ namespace
                               Standing standing)
     {
         auto const target = targetOf(import);
-        if (!target.has_value() || target->tag() != Tag::Namespace
-            || _directives.size() >= static_cast<std::size_t>(MostScopes))
+        if (!target.has_value() || target->tag() != Tag::Namespace)
+        {
+            lose("a `using namespace` cannot be read");
             return;
+        }
         auto path = pathOf(*target).names;
         auto const common = std::ranges::mismatch(path, from).in1 - path.begin();
         if (std::ranges::contains(_directives, path, &Directive::path))
             return;
+        if (_directives.size() >= static_cast<std::size_t>(MostScopes))
+        {
+            lose("there are too many `using namespace`");
+            return;
+        }
         _directives.push_back(
             { .path = std::move(path), .depth = static_cast<std::size_t>(common), .standing = standing });
     }
@@ -495,7 +548,8 @@ namespace
     Standing Search::standingOf(dwarf::Entry const& entry) const
     {
         // What stands behind the function is not what it means, unless there is a declaration before it, of
-        // which the debug information says nothing. In another file nobody can tell.
+        // which the debug information says nothing. What another file has stands before it if the function is
+        // in the source file: the other one is a header. Between two headers nobody can tell.
         if (&declarationOf(entry).unit() != _unit)
             return Standing::Sure;
         auto const numbers = [](dwarf::Entry const& each) {
@@ -505,7 +559,11 @@ namespace
         auto const its = numbers(entry);
         if (!own.second.has_value() || !its.second.has_value())
             return Standing::Sure;
-        return own.first == its.first && *its.second <= *own.second ? Standing::Sure : Standing::Maybe;
+        auto const isBefore =
+            own.first == its.first
+                ? *its.second <= *own.second
+                : own.first.has_value() && std::ranges::contains(_frame->sourceFiles, *own.first);
+        return isBefore ? Standing::Sure : Standing::Maybe;
     }
 
     DeclaredWhere Search::whereDeclared(dwarf::Entry const& variable) const
@@ -593,6 +651,20 @@ namespace
         to.merge(std::move(elsewhere));
     }
 
+    void Search::addTemplateParameter(dwarf::Entry const& parameter, Found& to) const
+    {
+        auto const isTold = parameter.tag() == Tag::TemplateValueParameter
+                            && (attributeOf(parameter, At::ConstValue).has_value()
+                                || attributeOf(parameter, At::Location).has_value());
+        if (isTold)
+            to.add({ .kind = Kind::OfTheFrame, .entry = parameter, .standing = Standing::Sure });
+        else if (parameter.tag() == Tag::TemplateValueParameter
+                 || parameter.tag() == Tag::GNUTemplateParameterPack)
+            to.miss("it is a parameter of the template, whose value the debug information does not tell");
+        else
+            to.add({ .kind = Kind::NoValue, .entry = parameter, .standing = Standing::Sure });
+    }
+
     Found Search::meantByOther(OtherName const& other)
     {
         auto const& entry = other.entry;
@@ -604,7 +676,15 @@ namespace
             return meantBy(entry, standing, BlockUnknown);
         if (entry.tag() == Tag::EnumerationType && !hasFlag(entry, At::EnumClass))
             addEnumerators(entry, standing, BlockUnknown, result);
-        if (!_isInC && nameOf(entry) == _wanted)
+        if (nameOf(declarationOf(entry)) != _wanted)
+            return result;
+        if (isTemplateParameter(entry.tag()))
+            addTemplateParameter(entry, result);
+        else if (entry.tag() == Tag::Subprogram)
+            result.add({ .kind = Kind::NoValue, .entry = entry, .standing = standing });
+        else if (!isTypeName(entry.tag()))
+            result.miss(UnknownKind);
+        else if (!_isInC)
             result.add({ .kind = Kind::NoValue,
                          .entry = entry,
                          .reason = "a type in the function has this name, too" });
@@ -745,21 +825,14 @@ namespace
             addVariable(variable);
         for (auto const& argument: all.arguments)
             addVariable(argument);
-        for (auto const& [entry, depth, inBlock]: all.others)
+        for (auto const& other: all.others)
         {
-            if (isBehind(entry))
+            if (isBehind(other.entry))
                 continue;
-            if (entry.tag() == Tag::Variable)
-                addVariable(entry);
-            else if (entry.tag() == Tag::ImportedDeclaration)
-                result.merge(meantBy(entry, Standing::Maybe, BlockUnknown));
-            else if (entry.tag() == Tag::EnumerationType && !hasFlag(entry, At::EnumClass))
-                addEnumerators(entry, Standing::Maybe, BlockUnknown, result);
-            if (entry.tag() != Tag::ImportedDeclaration && !_isInC && nameOf(entry) == _wanted
-                && entry.tag() != Tag::Variable)
-                result.add({ .kind = Kind::NoValue,
-                             .entry = entry,
-                             .reason = "a type in the function around this one has this name, too" });
+            if (other.entry.tag() == Tag::Variable)
+                addVariable(other.entry);
+            else
+                result.merge(meantByOther(other));
         }
         return result;
     }
@@ -786,6 +859,7 @@ namespace
         auto entry = root.and_then([](dwarf::Entry const& found) { return found.next(); });
         // An enumeration whose enumerators are named without it.
         auto enumeration = std::optional<dwarf::Entry> {};
+        auto parameter = std::optional<dwarf::Entry> {}; // Of the template that the type is an instance of.
         while (entry.has_value() && entry->has_value() && share > 0)
         {
             --share;
@@ -809,6 +883,8 @@ namespace
                     // The members of one without a name are those of what it is in.
                     if (auto const unnamed = _types.typeOf(current); unnamed.actual.has_value())
                         searchType(*unnamed.actual, object, seen, share, here);
+                    else
+                        here.miss("a member without a name cannot be read");
                 }
                 else if (tag == Tag::ImportedDeclaration)
                     here.merge(meantBy(current, Standing::Sure, {}));
@@ -821,7 +897,11 @@ namespace
                                .object = object });
                 else if (name == _wanted && tag == Tag::Subprogram)
                     here.add({ .kind = Kind::NoValue, .entry = current, .standing = Standing::Sure });
-                else if (name == _wanted && isScope(tag) && !_isInC)
+                else if (name == _wanted && isTemplateParameter(tag))
+                    parameter = current;
+                else if (name == _wanted && !isTypeName(tag))
+                    here.miss(UnknownKind);
+                else if (name == _wanted && !_isInC)
                     here.add({ .kind = Kind::NoValue,
                                .entry = current,
                                .reason = "a type in a type has this name, too" });
@@ -850,6 +930,10 @@ namespace
             else
                 result.miss("a base cannot be read");
         }
+        // A base that depends on another parameter does not hide it, but any other one does: where a base has
+        // the name, too, both may be meant.
+        if (parameter.has_value())
+            addTemplateParameter(*parameter, result);
     }
 
     Found Search::inType(dwarf::Entry const& type, std::optional<std::vector<std::string>> const& object)
@@ -871,18 +955,19 @@ namespace
             result.miss(index == nullptr ? NotIndexed : "there are too many of this name");
         if (index == nullptr)
             return result;
+        for (auto const place: index->others())
+            if (auto const entry = read(unit.entryAt(place)); entry.has_value() && nameOf(*entry) == _wanted)
+                if (auto const around = pathAround(*entry);
+                    !around.function.has_value() && std::ranges::equal(around.names, path))
+                    result.miss(UnknownKind);
         for (auto const at: std::views::iota(std::size_t { 0 }, places.places.size() / 2))
         {
-            auto const entry = unit.entryAt(places.places[2 * at]);
+            auto const entry = read(unit.entryAt(places.places[2 * at]));
             auto const enumerationPlace = places.places[(2 * at) + 1];
             if (!entry.has_value())
                 continue;
             auto const enumeration =
-                enumerationPlace != 0
-                    ? unit.entryAt(enumerationPlace)
-                          .transform([](dwarf::Entry const& found) { return std::optional { found }; })
-                          .value_or(std::nullopt)
-                    : std::nullopt;
+                enumerationPlace != 0 ? read(unit.entryAt(enumerationPlace)) : std::nullopt;
             if (enumeration.has_value() && hasFlag(*enumeration, At::EnumClass))
                 continue;
             auto const around = pathAround(enumeration.value_or(*entry));
@@ -941,7 +1026,7 @@ namespace
             result.miss("there are too many of this name");
         auto units = std::vector<dwarf::Unit const*> {};
         for (auto const place: all.values | std::views::take(Names::MostOfAName))
-            if (auto const entry = info.entryAt(place);
+            if (auto const entry = read(info.entryAt(place));
                 entry.has_value() && &entry->unit() != _unit && !std::ranges::contains(units, &entry->unit()))
                 units.push_back(&entry->unit());
         for (auto const* const unit: units)
@@ -959,7 +1044,7 @@ namespace
         }
         for (auto const place: all.functions | std::views::take(Names::MostOfAName))
         {
-            auto const entry = info.entryAt(place);
+            auto const entry = read(info.entryAt(place));
             if (!entry.has_value() || entry->tag() != Tag::Subprogram)
                 continue;
             auto const declared = declarationOf(*entry);
@@ -1038,7 +1123,7 @@ namespace
         return result;
     }
 
-    std::vector<dwarf::Entry> Search::withBases(dwarf::Entry const& type, Found& searched) const
+    std::vector<dwarf::Entry> Search::withBases(dwarf::Entry const& type, Found& searched)
     {
         auto result = std::vector<dwarf::Entry> {};
         auto seen = std::set<uint64_t> {};
@@ -1069,19 +1154,22 @@ namespace
         return result;
     }
 
-    std::optional<Scoped> Search::scopedOf(dwarf::Entry const& entry) const
+    std::optional<Scoped> Search::scopedOf(dwarf::Entry const& entry)
     {
         if (entry.tag() == Tag::Namespace)
             return Scoped { .path = pathOf(entry).names };
-        auto const type = _types.of(entry).actual;
+        auto const type =
+            (entry.tag() == Tag::TemplateTypeParameter ? _types.typeOf(entry) : _types.of(entry)).actual;
         if (!type.has_value() || !isScope(type->tag()))
             return std::nullopt;
         return Scoped { .path = pathOf(*type).names, .type = type };
     }
 
-    FoundScopes Search::scopesOf(FrameVariables const& all, std::string_view part) const
+    FoundScopes Search::scopesOf(FrameVariables const& all, std::string_view part)
     {
-        auto result = FoundScopes { .searched = { .extent = all.extent } };
+        auto result = FoundScopes { .searched = { .extent = SearchExtent::Whole } };
+        if (all.extent == SearchExtent::Partly)
+            result.searched.miss("a function cannot be read to its end");
         for (auto const& other: all.others)
         {
             auto const isImport = other.entry.tag() == Tag::ImportedDeclaration;
@@ -1092,6 +1180,8 @@ namespace
                 continue;
             if (auto scoped = scopedOf(*target))
                 result.scopes.push_back(*std::move(scoped));
+            else
+                result.searched.miss("what this name is in is a parameter of a template, or no type");
             if (other.inBlock == InBlock::Unknown)
                 result.reason = BlockUnknown;
         }
@@ -1121,6 +1211,10 @@ namespace
             // The name of a type is known in it.
             if (result.scopes.empty() && isCalled(nameOf(each), part))
                 add(each);
+            if (result.scopes.empty())
+                for (auto const& parameter: templateParametersOf(each).entries)
+                    if (nameOf(parameter) == part)
+                        add(parameter);
             if (!result.scopes.empty())
                 break;
         }
@@ -1184,10 +1278,15 @@ namespace
         auto longer = std::vector<std::string_view> { path.begin(), path.end() };
         longer.push_back(part);
         for (auto const place: all.values | std::views::take(Names::MostOfAName))
-            if (auto const entry = info.entryAt(place); entry.has_value() && &entry->unit() != _unit)
-                if (auto const around = pathAround(*entry);
-                    !around.function.has_value() && startsWith(around.names, longer))
-                    add(Scoped { .path = longer });
+            if (auto const entry = read(info.entryAt(place)); entry.has_value() && &entry->unit() != _unit)
+                if (auto const around = pathAround(*entry); !around.function.has_value())
+                {
+                    if (startsWith(around.names, longer))
+                        add(Scoped { .path = longer });
+                    // An inline namespace: what is in it counts as in the one around it.
+                    else if (startsWith(around.written, longer))
+                        add(Scoped { .path = { path.begin(), path.end() } });
+                }
         return result;
     }
 
@@ -1273,7 +1372,7 @@ namespace
         return result;
     }
 
-    std::optional<Meaning> Search::fartherOff() const
+    std::optional<Meaning> Search::fartherOff()
     {
         if (_index == nullptr || _name->isFromTheRoot())
             return std::nullopt;
@@ -1316,6 +1415,15 @@ namespace
     }
 
     NameAnswer Search::answer()
+    {
+        auto result = found();
+        // Whatever was lost may have been nearer.
+        if (result.doubt.empty())
+            result.doubt = std::move(_lost);
+        return result;
+    }
+
+    NameAnswer Search::found()
     {
         if (_wanted.empty() || _name->parameters() == Parameters::Given)
             return {};
