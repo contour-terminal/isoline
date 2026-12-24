@@ -2329,12 +2329,13 @@ then, and besides:
   says at that stop what it is; it is empty where the core code itself trapped.
 - **Every trap ends the store,** as it does without a debugger, and so does `ResumeKind::Terminate`. The threads that
   still wait are taken off their stacks then, which is no stop.
-- **One thread is debugged,** which is all a program of the wasi-sdk has. A component may start more, or have several
-  calls in progress. The thread whose guest code is in progress the longest is debugged, until its outermost call ended;
-  the next one follows. The others stop only for a trap and for `requestPause()`, which whichever thread runs next
-  answers. `PausedGuest::thread()` is `StoppedThread::Another` then, and `frames()` is that thread's stack. They pass
-  breakpoints, and a step asked for there is a `Continue`. `IDebugHandler::onUndebuggedContext()` tells the client once
-  that such code runs.
+- **Every thread stops,** though a program of the wasi-sdk has but one. A component may start more, or have several
+  calls in progress. `PausedGuest::frames()` is the stack of the thread that stopped, which is the one that
+  `ComponentStore::threads()` lists as `GuestThreadState::Running`; its id stays the same as long as the thread lives.
+  A step belongs to its thread: what other threads run meanwhile does not end it, but a breakpoint there does, unless it
+  is answered with `Proceed`. `requestPause()` is answered by whichever thread runs next. `Continue` lets all of them go
+  on, in their turns; one cannot go on alone, as it would soon wait for another. A function lifted with a callback runs
+  on a new stack at each call of it, so a step ends with the call, and does not stop in the next one.
 - **`PausedGuest::call()` may not wait.** A guest function that sleeps, reads or writes is refused where it would wait,
   with `CallRefusal::WouldWait`: the thread it would suspend is the one that is stopped. What it changed until
   then stays changed, but nothing it began reaches the guest later: a call of the host may go on, its result is dropped.

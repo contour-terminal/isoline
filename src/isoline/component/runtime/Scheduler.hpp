@@ -50,9 +50,21 @@ enum class WaitsForTurn : uint8_t
 /// What a thread of the guest does, as a debugger's client shows it.
 enum class GuestThreadState : uint8_t
 {
-    Waiting, ///< It waits for the host, or for another thread.
-    Ready,   ///< It waits for its turn alone: the store's loop resumes it.
-    Running, ///< Its code runs, or is stopped at.
+    Waiting,   ///< It waits for the host, or for a call or an event another thread may bring.
+    Suspended, ///< It waits for another thread to resume it, or was never resumed.
+    Ready,     ///< It waits for its turn alone: the store's loop resumes it.
+    Running,   ///< Its code runs, or is stopped at: one thread's at most.
+};
+
+/// The guest code that runs on the host's stack, which is a thread too: that of a function a component
+/// calls or exports without `async`, called by the host.
+inline constexpr auto HostStackThread = GuestThreadId { .value = 1 };
+
+/// A thread of a component store's guests (ComponentStore::guestThreads()).
+struct GuestThread
+{
+    GuestThreadId id {};                                ///< Which one it is.
+    GuestThreadState state = GuestThreadState::Waiting; ///< What it does.
 };
 
 /// Whether a tick found a thread to run.
@@ -383,10 +395,10 @@ class Scheduler
     /// @return Whether one was.
     [[nodiscard]] WaitRefusal takeRefusal() noexcept;
 
-    /// What the live threads do, taken together. Precondition (checked): no thread runs, on a fiber or on the
-    /// host's stack. O(threads).
-    /// @return Ready where any is; Waiting where all wait; nothing where none lives.
-    [[nodiscard]] std::optional<GuestThreadState> idleThreads() const noexcept;
+    /// Appends the live threads to @p list, in the order they were made. A call on its caller's stack is not
+    /// one of them: it is that stack's thread's. O(threads).
+    /// @throws std::bad_alloc When the list cannot be stored.
+    void appendThreads(std::vector<GuestThread>& list) const;
 
     /// @return The live threads.
     [[nodiscard]] std::size_t liveThreads() const noexcept { return _threads.size(); }
@@ -448,6 +460,9 @@ class Scheduler
     /// resume() with @p signal for the first thread of the chain.
     [[nodiscard]] std::expected<void, CallError> resumeWith(Thread& thread, fiber::ResumeSignal signal);
 
+    /// Tells the thread at @p place, just made, where it is kept, and names it.
+    void admit(std::list<Thread>::iterator place) noexcept;
+
     /// Appends @p thread to the waiting list.
     void startWaiting(Thread& thread) noexcept;
 
@@ -495,8 +510,9 @@ class Scheduler
     Thread* _waitFirst = nullptr;  ///< The thread that began to wait first.
     Thread* _waitLast = nullptr;   ///< The thread that began to wait last.
     Mode _mode = Mode::Running;
-    Hold _hold {};    ///< What hold() keeps, while Held.
-    uint64_t _random; ///< The seeded generator's state.
+    Hold _hold {};                            ///< What hold() keeps, while Held.
+    uint64_t _random;                         ///< The seeded generator's state.
+    uint64_t _lastId = HostStackThread.value; ///< The number of the thread made last.
 };
 
 /// A call on its caller's stack in progress while it lives (an inline call, a guest destructor, a `realloc`,

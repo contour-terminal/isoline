@@ -287,6 +287,14 @@ enum class DebuggerCallEnd : uint8_t
     WaitRefused, ///< It would have waited, which no call may at a stop, and ended there.
 };
 
+/// Whether guest code is in progress on the stack of the thread that uses the store, at a debugger's stop: a
+/// component store's guests run on stacks of their own as a rule.
+enum class HostStackUse : uint8_t
+{
+    HostOnly, ///< None is.
+    Guest,    ///< Some is: it stopped, or is below host code that runs the guest that did.
+};
+
 /// What a layer above a store does around a stop of its guest, so that what the debugger's client calls
 /// there leaves nothing of its own behind: the component runtime's, for its core store. Each is called on
 /// the thread that runs the guest.
@@ -296,7 +304,8 @@ class IDebuggerStops
     virtual ~IDebuggerStops() = default;
 
     /// The guest is stopped, and the client is asked next. Stops do not nest.
-    virtual void stopBegan() noexcept = 0;
+    /// @param use Whether guest code is in progress on the host's stack.
+    virtual void stopBegan(HostStackUse use) noexcept = 0;
 
     /// The client calls the guest by debug::PausedGuest::call(). A call within that call is a part of it, and
     /// is not told.
@@ -890,7 +899,8 @@ class Store
     /// Tells the layer above the store, if any, that the guest is stopped and the debugger's client is asked
     /// next (IDebuggerStops), until endDebuggerStop().
     /// @param key The caller's key: a debugger's.
-    void beginDebuggerStop(DebuggerKey key) noexcept;
+    /// @param use Whether guest code is in progress on the host's stack.
+    void beginDebuggerStop(DebuggerKey key, HostStackUse use) noexcept;
 
     /// Ends what beginDebuggerStop() began.
     /// @param key The caller's key: a debugger's.

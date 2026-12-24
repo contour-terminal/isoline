@@ -218,15 +218,6 @@ enum class DebugError : uint8_t
     NotOffered,
 };
 
-/// Which thread of the guest stopped (PausedGuest::thread()).
-enum class StoppedThread : uint8_t
-{
-    First, ///< The one that is debugged (Debugger): the only one, except in a component store.
-    /// Another one of a component store, which runs guest code beside the first. It stops for
-    /// StopReason::Pause and StopReason::Trap alone, and a step asked for there is ResumeKind::Continue.
-    Another,
-};
-
 /// Why a call of the paused guest was refused, beside what a call of any guest may end with.
 enum class CallRefusal : uint8_t
 {
@@ -283,10 +274,6 @@ class PausedGuest
     {
         return _cause.pauseRequest == PauseRequest::Answered;
     }
-
-    /// Which thread of the guest stopped: frames() is that one's stack.
-    /// @return The first, except in a component store of several.
-    [[nodiscard]] StoppedThread thread() const noexcept { return _cause.thread; }
 
     /// The breakpoint it stopped at.
     /// @return For StopReason::Breakpoint, the one set first of those at the instruction, and the next each
@@ -571,7 +558,6 @@ class PausedGuest
     struct Cause
     {
         StopReason reason = StopReason::Breakpoint;
-        StoppedThread thread = StoppedThread::First;    ///< thread().
         std::optional<BreakpointId> breakpoint {};      ///< breakpoint().
         std::optional<runtime::Trap> trap {};           ///< trap().
         std::optional<ThrownException> thrown {};       ///< thrown().

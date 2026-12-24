@@ -76,13 +76,17 @@ class DebuggedComponent final: public debug::IDebugHandler
     /// @param dispatch The interpreter's dispatch.
     /// @param options The debugger's.
     /// @param text What a stop's text lists.
+    /// @param limits The stores' limits.
+    /// @param code Whether the engine makes debug code; without it no store takes the debugger.
     explicit DebuggedComponent(interpreter::Dispatch dispatch,
                                debug::DebuggerOptions const& options = {},
-                               StopText text = StopText::AllFrames):
+                               StopText text = StopText::AllFrames,
+                               isoline::api::StoreLimits const& limits = { .maxSteps = DebuggedSteps },
+                               isoline::api::DebugCode code = isoline::api::DebugCode::Emitted):
         engine { isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Interpreter,
                                               .dispatch = dispatch,
-                                              .debugCode = isoline::api::DebugCode::Emitted,
-                                              .store = { .maxSteps = DebuggedSteps } } },
+                                              .debugCode = code,
+                                              .store = limits } },
         debugger { *this, options },
         _text { text }
     {
@@ -97,8 +101,6 @@ class DebuggedComponent final: public debug::IDebugHandler
     [[nodiscard]] debug::Resume onStop(debug::PausedGuest& guest) override
     {
         auto text = std::string { reasonName(guest.reason()) };
-        if (guest.thread() == debug::StoppedThread::Another)
-            text += " beside";
         for (auto const& frame: guest.frames())
         {
             auto const* const module = guest.moduleOf(frame);
@@ -116,8 +118,6 @@ class DebuggedComponent final: public debug::IDebugHandler
         resumes.pop_front();
         return resume;
     }
-
-    void onUndebuggedContext() override { events.emplace_back("second thread"); }
 
     /// Loads @p bytes for the engine (REQUIRE: it loads).
     [[nodiscard]] Component load(std::span<std::byte const> bytes, ComponentConfig const& config) const

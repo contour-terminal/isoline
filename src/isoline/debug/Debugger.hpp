@@ -100,7 +100,7 @@ class IDebugHandler
     ///
     /// The object handles and exceptions @p guest gave end as this returns (DebugValue).
     ///
-    /// It runs on the stack of the thread that stopped (PausedGuest::thread()). In a core module's store that
+    /// It runs on the stack of the thread that stopped. In a core module's store that
     /// is the calling thread's. In a component store it is as a rule a fiber's, whose room for host code is
     /// component::ComponentLimits::fiberHostReserveBytes, 1 MiB unless set. At a breakpoint of a plain
     /// program all but some 11 KB of it is left, but a guest that nests calls through the host deeply takes
@@ -115,16 +115,6 @@ class IDebugHandler
     /// @param guest The paused guest.
     /// @return How it goes on; at a StopReason::Trap, once the trap ended the call it arose in.
     [[nodiscard]] virtual Resume onStop(PausedGuest& guest) = 0;
-
-    /// Guest code of a component store begins to run on another stack while the debugged thread has guest
-    /// code in progress, and is not debugged: it stops at no breakpoint, step or throw, but only at a trap
-    /// and at a pause asked for (StoppedThread::Another). It is a second thread's or a second call's, or a
-    /// function the host calls to hand over a result the first waits for, such as `cabi_realloc`.
-    ///
-    /// Told once for a store, as that code begins, on the thread that runs it, for the client to tell its
-    /// user. It must not throw, and must use neither the guest, the store nor the debugger. Does nothing
-    /// unless overridden.
-    virtual void onUndebuggedContext() {}
 };
 
 /// Whether an outermost call into the guest stops at its first instruction.
@@ -170,12 +160,12 @@ struct DebuggerOptions
 /// but none runs. requestPause() alone may be called on any thread at any time, as long as the debugger
 /// lives.
 ///
-/// The threads of a component store run on stacks of their own, and one at a time is debugged: the one whose
-/// guest code is in progress the longest, until its outermost call ended. Another that runs guest code
-/// meanwhile stops for a trap and for a requested pause alone, with its own frames
-/// (PausedGuest::thread()), which the handler is told once (IDebugHandler::onUndebuggedContext()). A
-/// termination ends the thread that stopped, and the component store with it. A component of one thread is
-/// debugged whole.
+/// The threads of a component store run on stacks of their own, and all of them stop. PausedGuest::frames()
+/// is the stack of the one that stopped, which component::api::ComponentStore::threads() names. A step is
+/// that thread's: what others run meanwhile does not end it, but a stop there for a breakpoint, a throw, a
+/// trap or a requested pause does, unless it is answered by ResumeKind::Proceed. A step ends unreported with
+/// the outermost call of its thread's stack, which for a function lifted with a callback is each call of the
+/// callback. A termination ends the thread that stopped, and the component store with it.
 class Debugger
 {
   public:

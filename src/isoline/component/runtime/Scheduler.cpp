@@ -81,7 +81,7 @@ std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createThread(Task
         _stacks->release(std::move(*stack));
         throw;
     }
-    place->_place = place;
+    admit(place);
     // From here on the stack is the fiber's: seat() gives it back to the pool on any failure.
     auto seated = std::expected<void, Trap> {};
     try
@@ -107,7 +107,7 @@ std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createWorkerThrea
         return std::unexpected { trapOf(TrapCode::Threads, _config.maxThreads) };
     auto const place = _threads.emplace(
         _threads.end(), *this, task, ThreadBody { std::in_place_type<ThreadStep>, std::move(step) });
-    place->_place = place;
+    admit(place);
     return std::ref(*place);
 }
 
@@ -119,7 +119,7 @@ std::expected<std::reference_wrapper<Thread>, Trap> Scheduler::createStagedThrea
         return std::unexpected { trapOf(TrapCode::Threads, _config.maxThreads) };
     auto const place = _threads.emplace(
         _threads.end(), *this, task, ThreadBody { std::in_place_type<ThreadEntry>, std::move(entry) });
-    place->_place = place;
+    admit(place);
     place->startWaiting(ready);
     return std::ref(*place);
 }
@@ -421,13 +421,26 @@ std::optional<std::expected<WaitOutcome, Trap>> Scheduler::endBlockAtOnce(Thread
     return Ended { std::unexpect, refuseWait() };
 }
 
-std::optional<GuestThreadState> Scheduler::idleThreads() const noexcept
+void Scheduler::appendThreads(std::vector<GuestThread>& list) const
 {
-    ISOLINE_PRECONDITION(innermostThread() == nullptr);
-    if (_threads.empty())
-        return std::nullopt;
-    return std::ranges::any_of(_threads, &Thread::ready) ? GuestThreadState::Ready
-                                                         : GuestThreadState::Waiting;
+    auto const stateOf = [this](Thread const& thread) {
+        if (&thread == _current)
+            return GuestThreadState::Running;
+        if (thread.ready())
+            return GuestThreadState::Ready;
+        // One that runs without being the current one resumed that, and waits for it.
+        return thread.state() == ThreadState::Suspended ? GuestThreadState::Suspended
+                                                        : GuestThreadState::Waiting;
+    };
+    list.reserve(list.size() + _threads.size());
+    for (auto const& thread: _threads)
+        list.push_back(GuestThread { .id = thread._id, .state = stateOf(thread) });
+}
+
+void Scheduler::admit(std::list<Thread>::iterator place) noexcept
+{
+    place->_place = place;
+    place->_id = GuestThreadId { .value = ++_lastId };
 }
 
 Thread* Scheduler::firstReady(std::optional<uint32_t> instance) const noexcept

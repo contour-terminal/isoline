@@ -1022,17 +1022,19 @@ ComponentStore::~ComponentStore()
 
 std::vector<GuestThread> ComponentStore::guestThreads() const
 {
-    // A direct call on the host's stack has no thread's record (canonLiftDirect()).
-    if (_stop || _scheduler.innermostThread() != nullptr)
-        return { GuestThread { .state = GuestThreadState::Running } };
-    if (auto const idle = _scheduler.idleThreads())
-        return { GuestThread { .state = *idle } };
-    return {};
+    auto list = std::vector<GuestThread> {};
+    if (_stop && _stop->hostStack == isoline::api::HostStackUse::Guest)
+        list.push_back(GuestThread { .id = HostStackThread,
+                                     .state = _scheduler.currentThread() == nullptr
+                                                  ? GuestThreadState::Running
+                                                  : GuestThreadState::Waiting });
+    _scheduler.appendThreads(list);
+    return list;
 }
 
-void ComponentStore::stopBegan() noexcept
+void ComponentStore::stopBegan(isoline::api::HostStackUse use) noexcept
 {
-    _stop = Stop { .trap = _pendingTrap.take(), .state = _state };
+    _stop = Stop { .trap = _pendingTrap.take(), .state = _state, .hostStack = use };
     _scheduler.hold();
 }
 

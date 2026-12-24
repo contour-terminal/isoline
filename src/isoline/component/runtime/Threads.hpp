@@ -51,6 +51,15 @@ enum class ThreadState : uint8_t
     Exited,    ///< Its entry returned.
 };
 
+/// Names a thread of a store's guests for as long as the store lives: never used again for another.
+struct GuestThreadId
+{
+    uint64_t value = 0; ///< A number; 0 names no thread.
+
+    /// Ids compare by their number.
+    auto operator<=>(GuestThreadId const&) const = default;
+};
+
 /// Whether a blocked thread may be woken by a cancellation (definitions.py's Thread.cancellable). Only the
 /// callback loop's YIELD and WAIT block Yes; every built-in, `waitable-set.wait` among them, blocks No.
 enum class Cancellable : uint8_t
@@ -634,6 +643,7 @@ class Thread
     std::optional<FiberSeat> _seat {}; ///< Its fiber while it has one: a staged thread's once it started, a
                                        ///< worker thread's only in a core call.
     std::list<Thread>::iterator _place {}; ///< Where its scheduler keeps it.
+    GuestThreadId _id {};                  ///< Its name to a debugger's client; none for a seatless one.
     /// The seatless thread of the innermost call on its stack, if one runs there besides its own.
     Thread* _innermost = nullptr;
     ThreadState _state = ThreadState::Suspended;
