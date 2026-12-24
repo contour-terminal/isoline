@@ -772,7 +772,7 @@ void ITarget::beginPiece(uint64_t /*bit*/)
 std::vector<ExpressionPiece> piecesOf(std::span<std::byte const> expression, Unit const& unit)
 {
     using detail::OperatorKind;
-    auto whole = std::vector<ExpressionPiece> { { .bit = 0, .bytes = expression } };
+    auto whole = std::vector<ExpressionPiece> { { .operators = expression } };
     auto result = std::vector<ExpressionPiece> {};
     auto counters = ReadCounters {};
     auto reader = ByteReader { expression, SectionId::Info, counters };
@@ -780,6 +780,7 @@ std::vector<ExpressionPiece> piecesOf(std::span<std::byte const> expression, Uni
     auto bit = uint64_t { 0 };
     while (!reader.atEnd())
     {
+        auto const before = static_cast<std::size_t>(reader.offset());
         auto const next = detail::readOperator(reader, unit.addressSize());
         if (!next.has_value() || next->kind == OperatorKind::Skip || next->kind == OperatorKind::Branch)
             return whole;
@@ -788,10 +789,13 @@ std::vector<ExpressionPiece> piecesOf(std::span<std::byte const> expression, Uni
         auto const unitBits = next->kind == OperatorKind::Piece ? uint64_t { BitsPerByte } : uint64_t { 1 };
         if (next->operands[0] > std::numeric_limits<uint32_t>::max() / unitBits)
             return whole;
-        auto const end = static_cast<std::size_t>(reader.offset());
-        result.push_back({ .bit = bit, .bytes = expression.subspan(begin, end - begin) });
-        bit += next->operands[0] * unitBits;
-        begin = end;
+        auto const size = next->operands[0] * unitBits;
+        result.push_back({ .bit = bit,
+                           .size = size,
+                           .from = next->kind == OperatorKind::BitPiece ? next->operands[1] : 0,
+                           .operators = expression.subspan(begin, before - begin) });
+        bit += size;
+        begin = static_cast<std::size_t>(reader.offset());
     }
     if (result.empty() || begin != expression.size())
         return whole;

@@ -58,7 +58,7 @@ constexpr auto Plenty = uint64_t { 1 } << 30U;
     auto const writes =
         std::make_shared<LocalWrites const>(LocalWrites::of(function, CodeSection, mostBytes));
     CHECK(writes->keptBytes() <= std::max<uint64_t>(mostBytes, sizeof(LocalWrites)));
-    return LocalStates { writes, pc }.of(local, { .code = code, .entry = code.begin });
+    return LocalStates { writes, pc }.of(local, { .code = code });
 }
 
 [[nodiscard]] Instruction local(isoline::binary::Opcode opcode, uint32_t index)
@@ -181,15 +181,23 @@ TEST_CASE("LocalWrites.anEntryForTheWrite", "[symbols]")
     auto const states =
         LocalStates { std::make_shared<LocalWrites const>(LocalWrites::of(function, CodeSection, Plenty)),
                       17 };
-    auto const code = AddressRange { .begin = 10, .end = 18 };
-    CHECK(states.of(1, { .code = code, .entry = 10 }) == LocalState::MaybeOverwritten);
-    CHECK(states.of(1, { .code = code, .entry = 12 }) == LocalState::Overwritten);
-    CHECK(states.of(1, { .code = code, .entry = 13 }) == LocalState::MaybeOverwritten);
-    CHECK(states.of(1, { .code = code, .entry = 17 }) == LocalState::MaybeOverwritten);
-    CHECK(states.of(200, { .code = code, .entry = 17 }) == LocalState::Overwritten);
-    CHECK(states.of(200, { .code = code, .entry = 16 }) == LocalState::MaybeOverwritten);
+    /// What is known of a local that is named from 10 on, by entries that begin there and at some more
+    /// places.
+    auto const with = [&](uint32_t index, std::vector<uint64_t> entries) {
+        entries.insert(entries.begin(), 10);
+        return states.of(index, { .code = { .begin = 10, .end = 18 }, .entries = entries });
+    };
+    CHECK(with(1, {}) == LocalState::MaybeOverwritten);
+    CHECK(with(1, { 12 }) == LocalState::Overwritten);
+    CHECK(with(1, { 13 }) == LocalState::MaybeOverwritten);
+    CHECK(with(1, { 17 }) == LocalState::MaybeOverwritten);
+    // It stays so in the entries that follow.
+    CHECK(with(1, { 12, 14, 17 }) == LocalState::Overwritten);
+    CHECK(with(200, { 17 }) == LocalState::Overwritten);
+    CHECK(with(200, { 12, 16 }) == LocalState::MaybeOverwritten);
     // What was said from there on only is of the value written.
-    CHECK(states.of(1, { .code = { .begin = 12, .end = 18 }, .entry = 12 }) == LocalState::Unchanged);
+    auto const own = std::vector<uint64_t> { 10, 12 };
+    CHECK(states.of(1, { .code = { .begin = 12, .end = 18 }, .entries = own }) == LocalState::Unchanged);
 }
 
 TEST_CASE("LocalWrites.loopsAreFoundByThoseAroundThem", "[symbols]")

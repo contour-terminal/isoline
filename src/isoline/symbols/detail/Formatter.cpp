@@ -1169,12 +1169,8 @@ namespace
         [[nodiscard]] std::string text()
         {
             auto const missing = _value->probe().error_or(Missing::NotAvailable);
-            if (missing == Missing::MaybeOverwritten)
-                return std::string { MaybeOverwrittenText };
-            if (missing == Missing::Overwritten)
-                return std::string { OverwrittenText };
-            if (missing == Missing::Unjudged)
-                return std::string { UnjudgedText };
+            if (auto const why = explanationOf(missing); !why.empty())
+                return std::string { why };
             if (_value->isPointer())
                 return "a pointer is shown as such: no rule applies to it";
             auto const typeName = _value->plainTypeName();

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include <isoline/binary/Module.hpp>
@@ -20,6 +21,9 @@ enum class LocalState : uint8_t
                       ///< tell.
     Overwritten, ///< It has the value of something else, for whose sake the debug information goes on anew.
     Unjudged,    ///< Nobody looked: the function has more writes than the memory budget lets keep.
+    /// Nobody could tell since when the debug information says that the value is there, within
+    /// SymbolOptions::locationBudget.
+    Untraced,
 };
 
 /// Where a function writes its locals, to tell whether one still holds the value that the debug information
@@ -79,9 +83,9 @@ class LocalWrites
 struct LocalClaim
 {
     dwarf::AddressRange code {}; ///< From where on it says so without a break, and up to where.
-    /// Where the entry of a list begins that says it here. Behind the beginning of `code`, the entries before
-    /// say the same, and this one begins for the sake of something else.
-    uint64_t entry = 0;
+    /// Where entries of a list begin that say it without a break, in their order, up to the one here. Behind
+    /// the beginning of `code` each begins for the sake of something else.
+    std::span<uint64_t const> entries {};
 };
 
 /// What has become of a function's locals where it stands.
@@ -99,8 +103,9 @@ class LocalStates
     /// program took; and where one lies in the code and in a loop that began within it, around that place: it
     /// ran in the turn before. A write of a local's own value to it is none.
     ///
-    /// It is certain where the entry begins right behind a write of the local, and the claim before: LLVM
-    /// begins it for the value that was written, and repeats what it said of the others.
+    /// It is certain where one of the entries begins right behind a write of the local, and the claim before:
+    /// LLVM begins it for the value that was written, and repeats what it said of the others. That is looked
+    /// for among the first writes only, as a function may have very many; else it is not said to be certain.
     ///
     /// Else the write may be of the variable's own next value, for which there is no entry: a compiler that
     /// assigns to a variable in the local that it keeps it in, with one place for both, has it hidden from
@@ -111,6 +116,13 @@ class LocalStates
     [[nodiscard]] LocalState of(uint32_t local, LocalClaim const& claim) const;
 
   private:
+    /// The first write of a local from an address on; that of another local, or none, if it has none there.
+    [[nodiscard]] std::vector<LocalWrites::Write>::const_iterator firstWrite(uint32_t local,
+                                                                             uint64_t begin) const;
+
+    /// Whether an entry of a claim begins for the sake of a write of its local.
+    [[nodiscard]] bool isForAWrite(uint32_t local, LocalClaim const& claim) const;
+
     /// Whether a write of a local lies in the code from one address up to another.
     [[nodiscard]] bool isWrittenIn(uint32_t local, uint64_t begin, uint64_t end) const;
 

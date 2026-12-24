@@ -178,7 +178,6 @@ TEST_CASE("ValueWriter.enumeratorsAsTheyAreShown", "[symbols]")
         { "\xa4\x11", 1 },
         { "Up | Down", 2 },
         { " a::b ", 3 },
-        { "7", 4 },
         { "\x01", 5 },
         { "\\x01", 6 },
         { "Twice", 8 },
@@ -201,9 +200,6 @@ TEST_CASE("ValueWriter.enumeratorsAsTheyAreShown", "[symbols]")
         CHECK(value->text() == text);
     }
     CHECK_FALSE(refusal(value->write("Damaged::Twice")).has_value());
-    // A number is one, whatever enumerator has it for a name.
-    CHECK_FALSE(refusal(value->write("7")).has_value());
-    CHECK(stopped.guest.get(0x40, 4) == 7);
     // The bytes themselves are as good.
     CHECK_FALSE(refusal(value->write("\xa4\x11")).has_value());
     CHECK(stopped.guest.get(0x40, 4) == 1);
@@ -224,33 +220,71 @@ TEST_CASE("ValueWriter.enumeratorsAsTheyAreShown", "[symbols]")
     CHECK(refusal(value->write(" ")) == OutOfRange);
 }
 
-TEST_CASE("ValueWriter.flagsBeforeANameThatReadsAsThem", "[symbols]")
+TEST_CASE("ValueWriter.whatAnEnumeratorIsShownAsMeansIt", "[symbols]")
+{
+    /// An enumeration, and how its values are shown.
+    struct Row
+    {
+        std::string_view what;
+        std::vector<std::pair<std::string_view, uint32_t>> enumerators;
+        std::vector<std::pair<uint32_t, std::string_view>> shown;
+    };
+    auto const rows = std::vector<Row> {
+        { "ordinary names",
+          { { "add", 3 }, { "or", 4 }, { "x", 5 } },
+          { { 3, "add" }, { 4, "or" }, { 5, "x" } } },
+        // A person would take these for numbers, whatever they stand for.
+        { "names like numbers",
+          { { "7", 4 }, { "-1", 5 }, { "0x7", 6 }, { "9", 9 } },
+          { { 4, "4" }, { 5, "5" }, { 6, "6" }, { 7, "7" }, { 9, "9" } } },
+        { "a name like flags",
+          { { "Left", 1 }, { "Left | Right", 2 }, { "Right", 4 } },
+          { { 1, "Left" }, { 2, "2" }, { 3, "3" }, { 5, "Left | Right" } } },
+        { "a name with a bar that reads as nothing else", { { "Up | Down", 3 } }, { { 3, "Up | Down" } } },
+        { "flags with colons", { { "Right", 4 }, { "a::b", 8 } }, { { 8, "a::b" }, { 12, "Right | a::b" } } },
+    };
+    for (auto const& row: rows)
+    {
+        auto made = Description {};
+        auto const natural = made.base("unsigned int", Encoding::Unsigned, 4);
+        auto const type =
+            made.begin(Tag::EnumerationType, { named("E"), ofType(natural), number(At::ByteSize, 4) });
+        for (auto const& [name, value]: row.enumerators)
+            made.add(Tag::Enumerator, { named(name), number(At::ConstValue, value) });
+        made.end();
+        auto stopped = Stopped { made };
+        auto const value = stopped.at(type, 0x40);
+        for (auto const& [bits, text]: row.shown)
+        {
+            CAPTURE(row.what, bits, text);
+            stopped.guest.put(0x40, bits, 4);
+            CHECK(value->text() == text);
+            stopped.guest.put(0x40, 0, 4);
+            CHECK_FALSE(refusal(value->write(text)).has_value());
+            CHECK(stopped.guest.get(0x40, 4) == bits);
+        }
+    }
+}
+
+TEST_CASE("ValueWriter.aNameWithABarAmongFlags", "[symbols]")
 {
     auto made = Description {};
     auto const natural = made.base("unsigned int", Encoding::Unsigned, 4);
     auto const type =
-        made.begin(Tag::EnumerationType, { named("Flags"), ofType(natural), number(At::ByteSize, 4) });
-    auto const names = std::to_array<std::pair<std::string_view, uint32_t>>(
-        { { "Left", 1 }, { "Left | Right", 2 }, { "Right", 4 }, { "a::b", 8 } });
-    for (auto const& [name, value]: names)
-        made.add(Tag::Enumerator, { named(name), number(At::ConstValue, value) });
+        made.begin(Tag::EnumerationType, { named("E"), ofType(natural), number(At::ByteSize, 4) });
+    made.add(Tag::Enumerator, { named("Left"), number(At::ConstValue, 1) });
+    made.add(Tag::Enumerator, { named("a|b"), number(At::ConstValue, 2) });
     made.end();
     auto stopped = Stopped { made };
     auto const value = stopped.at(type, 0x40);
-    struct Row
-    {
-        std::string_view text;
-        uint64_t bits;
-    };
-    for (auto const& row: { Row { "Left | Right", 5 }, Row { "Right | a::b", 12 }, Row { "Flags::Left", 1 } })
-    {
-        CAPTURE(row.text);
-        stopped.guest.put(0x40, 0, 4);
-        CHECK_FALSE(refusal(value->write(row.text)).has_value());
-        CHECK(stopped.guest.get(0x40, 4) == row.bits);
-    }
-    stopped.guest.put(0x40, 12, 4);
-    CHECK(value->text() == "Right | a::b");
+    stopped.guest.put(0x40, 3, 4);
+    CHECK(value->text() == "3");
+    auto const written = value->write("Left | a|b");
+    REQUIRE_FALSE(written.has_value());
+    CHECK(written.error().code == OutOfRange);
+    CHECK(written.error().detail.contains("write the number"));
+    CHECK(value->write("a|b").has_value());
+    CHECK(stopped.guest.get(0x40, 4) == 2);
 }
 
 TEST_CASE("ValueWriter.refused", "[symbols]")

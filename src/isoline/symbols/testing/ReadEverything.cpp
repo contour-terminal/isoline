@@ -334,8 +334,7 @@ namespace
 
         /// Checks that a value which was changed is shown in a form it can be changed to. The text of a
         /// pointer may be that of what it leads to instead, and that of an enumerator may stand for several,
-        /// which the refusal says. A damaged name of one may read as a number or as flags, which it is then
-        /// taken for.
+        /// which the refusal says.
         void write(Value const& value)
         {
             if (!value.write("1").has_value())
@@ -346,17 +345,9 @@ namespace
             auto const written = isOfTarget ? std::expected<void, SymbolError> {} : value.write(text);
             if (!written.has_value() && written.error().detail.empty())
                 fail(std::format("`{}` was written to a `{}`, but is refused", text, value.typeName()));
-            else if (value.text() != text && !readsAsAnother(text))
+            else if (value.text() != text)
                 fail(std::format("`{}` was written, and `{}` is there", text, value.text()));
             _guest->restore();
-        }
-
-        /// Whether the text of a value that is 1 may be an enumerator's name that reads as something else.
-        [[nodiscard]] static bool readsAsAnother(std::string_view text)
-        {
-            auto const isNumber =
-                text != "1" && text.find_first_not_of("+-0123456789abcdefABCDEFxX") == std::string_view::npos;
-            return isNumber || text.contains('|');
         }
 
         void checkText(std::string_view what, std::string_view text)

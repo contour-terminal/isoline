@@ -51,17 +51,26 @@ class LocationLists
     struct Claim
     {
         dwarf::ExpressionPiece piece {}; ///< The piece, as the entry around the address has it.
-        LocalClaim local {};             ///< What it says of a local, up to the end of that entry.
+        uint64_t begin = 0;              ///< Where the first entry begins that says so.
+    };
+
+    /// What a list says at an address.
+    struct Claims
+    {
+        std::vector<Claim> pieces {}; ///< In their order; none if no entry of the list is around the address.
+        /// Where the entries begin that adjoin each other up to the one around the address, in their order.
+        std::vector<uint64_t> entries {};
+        uint64_t end = 0; ///< Where the last of them ends.
     };
 
     /// Follows the pieces of a variable back through its list. A compiler begins a new entry wherever one of
-    /// them moves, and repeats the others in it: these have been where they are since an entry before. What
-    /// ends at a gap, or is somewhere else in between, begins anew.
+    /// them moves, and repeats the others in it: these have been where they are since an entry before, also
+    /// where that has the variable in one piece or cuts it otherwise. What ends at a gap, or is somewhere
+    /// else in between, begins anew.
     /// @param location The attribute.
     /// @param pc The address.
-    /// @return The pieces of the entry around it, in their order; none if there is no such entry in a list.
-    ///         LimitReached once the budget is spent.
-    [[nodiscard]] dwarf::Expected<std::vector<Claim>> claimsAt(dwarf::Attribute const& location, uint64_t pc);
+    /// @return What it says. LimitReached once the budget is spent.
+    [[nodiscard]] dwarf::Expected<Claims> claimsAt(dwarf::Attribute const& location, uint64_t pc);
 
   private:
     [[nodiscard]] uint64_t bytesRead() const noexcept;
@@ -161,7 +170,7 @@ class VariableReader
     /// @param local The local.
     /// @param bit Where the piece begins.
     [[nodiscard]] LocalState stateOf(dwarf::Entry const& variable,
-                                     std::optional<std::vector<LocationLists::Claim>>& claims,
+                                     std::optional<LocationLists::Claims>& claims,
                                      uint32_t local,
                                      uint64_t bit);
 

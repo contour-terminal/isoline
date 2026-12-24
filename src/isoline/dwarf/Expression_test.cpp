@@ -8,6 +8,7 @@
 #include <expected>
 #include <format>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -838,15 +839,28 @@ TEST_CASE("DwarfExpression.whichPieceAValueIsReadFor", "[dwarf]")
     CHECK(target.readFor() == std::vector<uint64_t> { 0, 64, 67 });
 
     // piecesOf() counts the same.
-    auto const bitsOf = [&](Bytes const& expression) {
-        auto result = std::vector<std::pair<uint64_t, std::size_t>> {};
+    struct Found
+    {
+        uint64_t bit;
+        uint64_t size;
+        uint64_t from;
+        std::vector<std::byte> operators;
+        [[nodiscard]] bool operator==(Found const&) const = default;
+    };
+    auto const bytesOf = [](std::span<std::byte const> bytes) {
+        return std::vector<std::byte> { bytes.begin(), bytes.end() };
+    };
+    auto const taken = [&](Bytes const& expression) {
+        auto result = std::vector<Found> {};
         for (auto const& each: piecesOf(expression.view(), units.unitOf(4)))
-            result.emplace_back(each.bit, each.bytes.size());
+            result.push_back({ each.bit, each.size, each.from, bytesOf(each.operators) });
         return result;
     };
-    using Found = std::vector<std::pair<uint64_t, std::size_t>>;
-    CHECK(bitsOf(all)
-          == Found { { 0, first.size() }, { 32, none.size() }, { 64, third.size() }, { 67, last.size() } });
+    auto const one = bytesOf(value({ local(1) }).view());
+    auto const two = bytesOf(value({ local(2) }).view());
+    CHECK(
+        taken(all)
+        == std::vector<Found> { { 0, 32, 0, one }, { 32, 32, 0, {} }, { 64, 3, 1, two }, { 67, 8, 0, one } });
     // What has no pieces, or nobody can take apart, is one.
     for (auto const& whole: { Bytes {},
                               value({ local(1) }),
@@ -854,7 +868,9 @@ TEST_CASE("DwarfExpression.whichPieceAValueIsReadFor", "[dwarf]")
                               join({ op(Op::Skip).u16(0), first }),
                               join({ first, op(Op::Piece) }),
                               op(Op::Piece).uleb(uint64_t { 1 } << 40U) })
-        CHECK(bitsOf(whole) == Found { { 0, whole.size() } });
+        CHECK(
+            taken(whole)
+            == std::vector<Found> { { 0, std::numeric_limits<uint64_t>::max(), 0, bytesOf(whole.view()) } });
 }
 
 TEST_CASE("DwarfExpression.jumps", "[dwarf]")

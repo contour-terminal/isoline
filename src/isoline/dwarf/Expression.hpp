@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <span>
 #include <variant>
@@ -147,8 +148,11 @@ struct VariableSize
 struct ExpressionPiece
 {
     uint64_t bit = 0; ///< Where the piece begins in the variable.
-    /// Its operators, with the one that ends the piece and says how large it is.
-    std::span<std::byte const> bytes {};
+    /// How many bits it has; the most there are for an expression that is not made of pieces.
+    uint64_t size = std::numeric_limits<uint64_t>::max();
+    uint64_t from = 0; ///< The first of them in the place that the operators describe.
+    /// The operators, without the one that ends the piece.
+    std::span<std::byte const> operators {};
 };
 
 /// Takes an expression apart: evaluate() finds each piece by its own operators alone.

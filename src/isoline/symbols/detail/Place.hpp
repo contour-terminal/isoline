@@ -25,6 +25,7 @@ enum class Missing : uint8_t
     MaybeOverwritten, ///< The Wasm local they were in may have another value by now (LocalStates).
     Overwritten,      ///< It has one.
     Unjudged,         ///< It may have one: the code was too much to look at within the memory budget.
+    Untraced,         ///< It may have one: SymbolOptions::locationBudget did not let anybody find out.
     OutsideMemory,    ///< They would lie outside of the memory.
     NoMemory,         ///< The module has no memory.
 };
@@ -34,13 +35,17 @@ enum class Missing : uint8_t
 /// @return The words.
 [[nodiscard]] std::string_view textOf(Missing reason) noexcept;
 
+/// Why bits are missing whose Wasm local the optimiser has given to something else, or may have.
+/// @param reason Why they cannot be read.
+/// @return A sentence for a person; empty for any other reason.
+[[nodiscard]] std::string_view explanationOf(Missing reason) noexcept;
+
 /// Whether bits are missing for a reason that says nothing about the program: it may be sound.
 /// @param reason Why they cannot be read.
 /// @return true where the debug information, or what the optimiser made, does not let anybody know them.
 [[nodiscard]] constexpr bool isUnknown(Missing reason) noexcept
 {
-    return reason == Missing::NotAvailable || reason == Missing::MaybeOverwritten
-           || reason == Missing::Overwritten || reason == Missing::Unjudged;
+    return reason != Missing::OutsideMemory && reason != Missing::NoMemory;
 }
 
 /// A piece of a variable that the guest was asked for in vain.

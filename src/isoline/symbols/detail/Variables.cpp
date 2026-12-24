@@ -82,6 +82,7 @@ namespace
             case LocalState::MaybeOverwritten: return Missing::MaybeOverwritten;
             case LocalState::Overwritten: return Missing::Overwritten;
             case LocalState::Unjudged: return Missing::Unjudged;
+            case LocalState::Untraced: return Missing::Untraced;
         }
         return Missing::NotAvailable;
     }
@@ -183,6 +184,33 @@ namespace
         return result;
     }
 
+    /// Where a piece ends in its variable.
+    [[nodiscard]] uint64_t endOf(dwarf::ExpressionPiece const& piece) noexcept
+    {
+        constexpr auto Most = std::numeric_limits<uint64_t>::max();
+        return piece.size > Most - piece.bit ? Most : piece.bit + piece.size;
+    }
+
+    /// Since when a piece has been where it is.
+    /// @param piece The piece.
+    /// @param older The claims of the entry before that reach behind its beginning, in their order.
+    /// @param entry Where the piece's own entry begins.
+    /// @return The first beginning among the claims for the same bits of the same place, whatever cuts them.
+    [[nodiscard]] uint64_t beginOf(dwarf::ExpressionPiece const& piece,
+                                   std::span<LocationLists::Claim const> older,
+                                   uint64_t entry)
+    {
+        auto result = entry;
+        auto const overlaps = [&](LocationLists::Claim const& claim) {
+            return claim.piece.bit < endOf(piece);
+        };
+        for (auto const& claim: older | std::views::take_while(overlaps))
+            if (claim.piece.bit - claim.piece.from == piece.bit - piece.from
+                && std::ranges::equal(claim.piece.operators, piece.operators))
+                result = std::min(result, claim.begin);
+        return result;
+    }
+
 } // namespace
 
 uint64_t LocationLists::bytesRead() const noexcept
@@ -202,31 +230,30 @@ dwarf::Expected<std::optional<dwarf::LocationAt>> LocationLists::at(dwarf::Attri
     return result;
 }
 
-dwarf::Expected<std::vector<LocationLists::Claim>> LocationLists::claimsAt(dwarf::Attribute const& location,
-                                                                           uint64_t pc)
+dwarf::Expected<LocationLists::Claims> LocationLists::claimsAt(dwarf::Attribute const& location, uint64_t pc)
 {
     if (_budget == 0)
         return std::unexpected { dwarf::Error { .code = dwarf::ErrorCode::LimitReached,
                                                 .section = dwarf::SectionId::LocLists } };
     auto const before = bytesRead();
-    auto claims = std::vector<Claim> {}; // Of the entry read last.
+    auto result = Claims {}; // Up to the entry read last.
     auto isFound = false;
     auto const read = dwarf::visitLocations(location, [&](dwarf::LocationAt const& entry) {
         if (!entry.range.has_value())
             return dwarf::Walk::GoOn;
-        auto const older = std::exchange(claims, {});
+        if (result.end != entry.range->begin)
+            result = {};
+        result.entries.push_back(entry.range->begin);
+        result.end = entry.range->end;
+        auto const older = std::exchange(result.pieces, {});
+        auto from = older.begin();
         for (auto const& piece: dwarf::piecesOf(entry.expression, location.unit()))
         {
-            auto const same = std::ranges::lower_bound(
-                older, piece.bit, {}, [](Claim const& claim) { return claim.piece.bit; });
-            auto const goesOn = same != older.end() && same->piece.bit == piece.bit
-                                && same->local.code.end == entry.range->begin
-                                && std::ranges::equal(same->piece.bytes, piece.bytes);
-            claims.push_back(
+            from = std::ranges::find_if(
+                from, older.end(), [&](Claim const& claim) { return endOf(claim.piece) > piece.bit; });
+            result.pieces.push_back(
                 { .piece = piece,
-                  .local = { .code = { .begin = goesOn ? same->local.code.begin : entry.range->begin,
-                                       .end = entry.range->end },
-                             .entry = entry.range->begin } });
+                  .begin = beginOf(piece, std::ranges::subrange(from, older.end()), entry.range->begin) });
         }
         isFound = entry.range->contains(pc);
         return isFound ? dwarf::Walk::Stop : dwarf::Walk::GoOn;
@@ -234,7 +261,7 @@ dwarf::Expected<std::vector<LocationLists::Claim>> LocationLists::claimsAt(dwarf
     _budget -= std::min(_budget, bytesRead() - before);
     if (!read.has_value())
         return std::unexpected { read.error() };
-    return isFound ? std::move(claims) : std::vector<Claim> {};
+    return isFound ? std::move(result) : Claims {};
 }
 
 FrameVariables variablesOf(FrameView const& frame)
@@ -392,7 +419,7 @@ Place VariableReader::placeOf(dwarf::Entry const& variable, Type const& type)
     if (!expression.has_value() || !expression->has_value())
         return {};
     auto const& found = **expression;
-    auto claims = std::optional<std::vector<LocationLists::Claim>> {};
+    auto claims = std::optional<LocationLists::Claims> {};
     auto target = FrameTarget { _context->guest, [&](uint32_t local, uint64_t bit) {
                                    return stateOf(variable, claims, local, bit);
                                } };
@@ -406,7 +433,7 @@ Place VariableReader::placeOf(dwarf::Entry const& variable, Type const& type)
 }
 
 LocalState VariableReader::stateOf(dwarf::Entry const& variable,
-                                   std::optional<std::vector<LocationLists::Claim>>& claims,
+                                   std::optional<LocationLists::Claims>& claims,
                                    uint32_t local,
                                    uint64_t bit)
 {
@@ -423,19 +450,18 @@ LocalState VariableReader::stateOf(dwarf::Entry const& variable,
     {
         auto found = _lists->claimsAt(**variable.attribute(At::Location), _frame->pc);
         if (!found.has_value())
-            return LocalState::Unjudged;
+            return LocalState::Untraced;
         claims = *std::move(found);
     }
     // One place for all of a block, or a list's default.
-    if (claims->empty())
-    {
-        auto const code = codeOf(variable);
-        return (*_locals)->of(local, { .code = code, .entry = code.begin });
-    }
+    if (claims->pieces.empty())
+        return (*_locals)->of(local, { .code = codeOf(variable) });
     // The pieces are in their order, and the first begins at 0.
     auto const behind = std::ranges::upper_bound(
-        *claims, bit, {}, [](LocationLists::Claim const& claim) { return claim.piece.bit; });
-    return (*_locals)->of(local, std::prev(behind)->local);
+        claims->pieces, bit, {}, [](LocationLists::Claim const& claim) { return claim.piece.bit; });
+    return (*_locals)->of(
+        local,
+        { .code = { .begin = std::prev(behind)->begin, .end = claims->end }, .entries = claims->entries });
 }
 
 dwarf::AddressRange VariableReader::codeOf(dwarf::Entry const& variable)

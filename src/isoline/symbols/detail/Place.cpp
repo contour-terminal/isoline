@@ -34,13 +34,31 @@ namespace
     {
         Missing reason;
         std::string_view text;
+        std::string_view explanation {}; ///< explanationOf().
     };
 
     constexpr auto MissingTable = std::to_array<MissingRow>({
         { .reason = Missing::NotAvailable, .text = "not available" },
-        { .reason = Missing::MaybeOverwritten, .text = "not available" },
-        { .reason = Missing::Overwritten, .text = "not available" },
-        { .reason = Missing::Unjudged, .text = "not available" },
+        { .reason = Missing::MaybeOverwritten,
+          .text = "not available",
+          .explanation =
+              "it may have been overwritten: the optimiser has written to the place where this one was, "
+              "and the debug information does not say what; code compiled with -O0 keeps it" },
+        { .reason = Missing::Overwritten,
+          .text = "not available",
+          .explanation = "it was overwritten: the optimiser has put another value where this one was; code "
+                         "compiled with -O0 keeps it" },
+        { .reason = Missing::Unjudged,
+          .text = "not available",
+          .explanation =
+              "it may have been overwritten: the optimiser uses a place for several values, and the "
+              "function is too large to find out within SymbolOptions::memoryBudget" },
+        { .reason = Missing::Untraced,
+          .text = "not available",
+          .explanation =
+              "it may have been overwritten: the optimiser uses a place for several values, and the "
+              "variables of this stop have too many places to find out within "
+              "SymbolOptions::locationBudget" },
         { .reason = Missing::OutsideMemory, .text = "outside of the memory" },
         { .reason = Missing::NoMemory, .text = "no memory" },
     });
@@ -85,6 +103,11 @@ namespace
 std::string_view textOf(Missing reason) noexcept
 {
     return MissingTable[std::to_underlying(reason)].text;
+}
+
+std::string_view explanationOf(Missing reason) noexcept
+{
+    return MissingTable[std::to_underlying(reason)].explanation;
 }
 
 Place Place::at(uint64_t address) noexcept

@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -427,6 +428,7 @@ TEST_CASE("Variables.inAnOverwrittenLocal", "[symbols]")
     CHECK(shownAll(unjudged).at(2) == "inAnother = not available");
     CHECK(shownAll(unjudged).at(3) == "onFrame = 7");
     CHECK(unjudged.values.at(1).explanation().contains("memoryBudget"));
+    CHECK(unjudged.values.at(1).write("1").error().detail.contains("memoryBudget"));
     // Who does not know the writes shows what the debug information says.
     view.writes = nullptr;
     CHECK(shownAll(locals()).at(1) == "inIt = 128");
@@ -452,6 +454,17 @@ TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
                 result.append(valueOfLocal(*local));
             result.u8(std::to_underlying(Op::Piece)).uleb(4);
         }
+        return result;
+    };
+    /// Parts of a structure, each a local, a size in bytes and the first of these in the local.
+    using Part = std::array<uint32_t, 3>;
+    auto const cut = [](std::vector<Part> const& parts) {
+        auto result = Bytes {};
+        for (auto const& [local, size, first]: parts)
+            result.append(valueOfLocal(local))
+                .u8(std::to_underlying(Op::BitPiece))
+                .uleb(8 * size)
+                .uleb(8 * first);
         return result;
     };
     /// A list, and what is shown at 0x130 or where it says.
@@ -486,7 +499,7 @@ TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
         { "two entries behind the write",
           { { 0x100, 0x122, in(2, 1) }, { 0x122, 0x128, in(1, 1) }, { 0x128, 0x180, in(3, 1) } },
           "{ first = 13, second = not available }",
-          Maybe },
+          Overwritten },
         // As a hash permutes its state: the write is of the piece's own next value, and right.
         { "permuted in place, with an entry for another piece",
           { { 0x100, 0x118, in(2, 1) }, { 0x118, 0x180, in(3, 1) } },
@@ -518,7 +531,24 @@ TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
           "{ first = 12, second = 11 }" },
         { "a whole variable, then pieces",
           { { 0x100, 0x130, valueOfLocal(1) }, { 0x130, 0x180, in(1, 2) } },
-          "{ first = 11, second = 12 }" },
+          "{ first = not available, second = 12 }",
+          Maybe },
+        { "pieces, then a whole variable",
+          { { 0x100, 0x130, in(1, 2) }, { 0x130, 0x180, valueOfLocal(1) } },
+          "not available",
+          Maybe },
+        { "a whole variable, then its other half from the local's beginning",
+          { { 0x100, 0x130, valueOfLocal(1) }, { 0x130, 0x180, in(2, 1) } },
+          "{ first = 12, second = 11 }" },
+        { "cut otherwise",
+          { { 0x100, 0x130, cut({ { 1, 4, 0 }, { 1, 4, 4 } }) },
+            { 0x130, 0x180, cut({ { 1, 2, 0 }, { 1, 6, 2 } }) } },
+          "not available",
+          Maybe },
+        { "cut otherwise, and one half moved",
+          { { 0x100, 0x130, cut({ { 1, 4, 0 }, { 2, 4, 4 } }) },
+            { 0x130, 0x180, cut({ { 2, 4, 0 }, { 2, 2, 4 }, { 1, 2, 6 } }) } },
+          "{ first = 12, second = 0 }" },
         // Nobody knows where the pieces of one with a jump end: it is judged as a whole.
         { "with a jump",
           { { 0x100, 0x130, Bytes {}.u8(std::to_underlying(Op::Skip)).u16(0).append(in(2, 1)) },
@@ -540,7 +570,7 @@ TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
         made.end();
         auto stopped = Stopped { made };
         for (auto const local: std::views::iota(1U, 5U))
-            stopped.guest.setLocal(local, 10 + local, 4);
+            stopped.guest.setLocal(local, 10 + local, 8);
         auto const entry = stopped.info.entryAt(function).value();
         auto const view =
             FrameView { .scope = entry, .function = entry, .pc = row.pc, .writes = [&] {
@@ -551,21 +581,32 @@ TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
         CHECK(shownAll(reader.page(variablesOf(view).locals, 0, 1))
               == Texts { std::format("pair = {}", row.shown) });
         auto const formats = std::make_shared<FormatContext>(Formatters {});
-        // Both pieces are asked: the reason is that of the one which is hidden.
+        // Each member that is hidden says why, and so does a write that is refused.
         auto const pairs =
             VariableReader { stopped.context, lists, view, formats }.page(variablesOf(view).locals, 0, 1);
         for (auto const& member: pairs.values.at(0).children(0, 2).values)
         {
             auto const explanation = member.explanation();
-            if (member.text() == "not available" && !row.why.empty())
-                CHECK(explanation.starts_with(row.why));
-            else
-                CHECK_FALSE(explanation.contains("overwritten"));
+            auto const isHidden = member.text() == "not available";
+            CHECK(explanation.contains("overwritten") == isHidden);
+            if (!isHidden)
+                continue;
+            CHECK(explanation.starts_with(row.why));
+            auto const written = member.write("1");
+            REQUIRE_FALSE(written.has_value());
+            CHECK(written.error().code == SymbolErrorCode::NotWritable);
+            CHECK(written.error().detail == explanation);
         }
         // Without a budget for the lists nothing is shown, and nothing is wrong.
         auto none = LocationLists { stopped.info.counters(), 1 };
         CHECK(shownAll(VariableReader { stopped.context, none, view }.page(variablesOf(view).locals, 0, 1))
               == Texts { "pair = not available" });
+        // Nor where it ends between the two looks at a list, which says so.
+        auto one = LocationLists { stopped.info.counters(), 12 };
+        auto const untraced =
+            VariableReader { stopped.context, one, view, formats }.page(variablesOf(view).locals, 0, 1);
+        for (auto const& member: untraced.values.at(0).children(0, 2).values)
+            CHECK(member.explanation().contains("locationBudget"));
     }
 }
 

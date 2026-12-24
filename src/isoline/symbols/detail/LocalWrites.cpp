@@ -115,11 +115,7 @@ LocalState LocalStates::of(uint32_t local, LocalClaim const& claim) const
     auto const& code = claim.code;
     if (isWrittenIn(local, code.begin, _pc))
     {
-        // An instruction is its opcode and the local's number, seven bits in a byte.
-        auto const size = uint64_t { 1 } + ((std::max(std::bit_width(local), 1) + 6) / 7);
-        auto const isForTheWrite = claim.entry >= code.begin + size
-                                   && isWrittenIn(local, claim.entry - size, claim.entry - size + 1);
-        return isForTheWrite ? LocalState::Overwritten : LocalState::MaybeOverwritten;
+        return isForAWrite(local, claim) ? LocalState::Overwritten : LocalState::MaybeOverwritten;
     }
     // Of the loops around the place that began within the code, the outermost holds the others.
     auto const outside = std::ranges::lower_bound(
@@ -132,12 +128,33 @@ LocalState LocalStates::of(uint32_t local, LocalClaim const& claim) const
                : LocalState::Unchanged;
 }
 
-bool LocalStates::isWrittenIn(uint32_t local, uint64_t begin, uint64_t end) const
+bool LocalStates::isForAWrite(uint32_t local, LocalClaim const& claim) const
+{
+    constexpr auto MostWrites = 64;
+    // An instruction is its opcode and the local's number, seven bits in a byte.
+    auto const size = uint64_t { 1 } + ((std::max(std::bit_width(local), 1) + 6) / 7);
+    auto const isBefore = [&](LocalWrites::Write const& write) {
+        return write.local == local && write.address < _pc;
+    };
+    return std::ranges::any_of(
+        std::ranges::subrange(firstWrite(local, claim.code.begin), _writes->_writes.end())
+            | std::views::take(MostWrites) | std::views::take_while(isBefore),
+        [&](LocalWrites::Write const& write) {
+            return std::ranges::binary_search(claim.entries, write.address + size);
+        });
+}
+
+std::vector<LocalWrites::Write>::const_iterator LocalStates::firstWrite(uint32_t local, uint64_t begin) const
 {
     auto const key = [](LocalWrites::Write const& write) {
         return std::pair { write.local, uint64_t { write.address } };
     };
-    auto const write = std::ranges::lower_bound(_writes->_writes, std::pair { local, begin }, {}, key);
+    return std::ranges::lower_bound(_writes->_writes, std::pair { local, begin }, {}, key);
+}
+
+bool LocalStates::isWrittenIn(uint32_t local, uint64_t begin, uint64_t end) const
+{
+    auto const write = firstWrite(local, begin);
     return write != _writes->_writes.end() && write->local == local && write->address < end;
 }
 

@@ -421,8 +421,17 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   overwritten" where the debug information goes on for the sake of the value that was written, and "it may have been
   overwritten" everywhere else.
 - **Some values are hidden though they are right**, as nobody can tell. A write on another branch counts, too. So does
-  one of the variable's own next value: a parameter that a tail call sets, or a state that a cipher permutes in place,
-  is hidden from there on. The same holds for every compiler that assigns to a variable in the local that it keeps it in.
+  one of the variable's own next value. In this function clang makes a loop of the second call and writes `n - 1` into
+  the local that has `n`; from there on `n` is `not available`, though the local has what `n` is by then:
+
+  ```c
+  int fib2(int n) { return n < 2 ? 1 : fib2(n - 2) + fib2(n - 1); }
+  ```
+
+  The same holds for every compiler that assigns to a variable in the local that it keeps it in.
+- **How much is lost** depends on the program. In ordinary code about one value in two hundred is hidden that way at
+  `-O1` and `-O2`. In cryptographic code, which computes with many numbers at once and unrolls its loops, it can be more
+  than half of them.
 - Of a function with so many writes that `SymbolOptions::memoryBudget` does not hold them, no variable in a local is
   available, and the explanation says that.
 - Variables that the optimiser keeps on WebAssembly's operand stack are `not available`.
