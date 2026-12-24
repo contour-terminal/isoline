@@ -360,9 +360,11 @@ namespace
             for (auto const& path: plan.formatters)
             {
                 auto text = readText(path);
-                if (!text)
-                    return std::unexpected { std::move(text).error() };
-                loaded.ruleFiles.push_back({ .path = path, .text = *std::move(text) });
+                // Values are shown without them, too, so their loss is told and ends nothing.
+                if (text.has_value())
+                    loaded.ruleFiles.push_back({ .path = path, .text = *std::move(text) });
+                else
+                    tell(std::format("{}. No rule of this file is used\n", text.error().message));
             }
             if (auto opened = openStreams(plan); !opened)
                 return std::unexpected { std::move(opened).error() };

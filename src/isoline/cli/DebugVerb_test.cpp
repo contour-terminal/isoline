@@ -343,10 +343,57 @@ TEST_CASE("Debug.aLaunchThatFailsSaysWhy")
     CHECK_THAT(refusal(world, json::Object { { "program", "a.wat" } }), ContainsSubstring("_start"));
     CHECK_THAT(refusal(world, json::Object { { "program", "a.wat" }, { "stdin", "/none" } }),
                ContainsSubstring("cannot open /none"));
-    CHECK_THAT(refusal(world,
-                       json::Object { { "program", "a.wat" },
-                                      { "formatters", json::Array { json::Value { "none" } } } }),
-               ContainsSubstring("none"));
+}
+
+TEST_CASE("Debug.aRuleFileThatCannotBeUsedIsToldAndEndsNothing")
+{
+    auto world = ToolWorld {};
+    world.files.add("a.wat", Arithmetic);
+    world.files.add("broken.json", "{");
+    auto const end = debugged(
+        world,
+        json::Object {
+            { "program", "a.wat" },
+            { "invoke", "add" },
+            { "invokeArgs", json::Array { json::Value { "2" }, json::Value { "3" } } },
+            { "builtInFormatters", false },
+            { "formatters", json::Array { json::Value { "none.json" }, json::Value { "broken.json" } } } });
+    CHECK(end.exitCode == 0);
+    CHECK(end.output == "5\n");
+    CHECK_THAT(end.console, ContainsSubstring("none.json: error: "));
+    CHECK_THAT(end.console, ContainsSubstring("broken.json:1:"));
+    CHECK_THAT(end.console, !ContainsSubstring("nobody knows"));
+}
+
+TEST_CASE("Debug.aModuleWithoutDebugInformationShowsTheMachine")
+{
+    auto world = ToolWorld {};
+    world.files.add("a.wat", Arithmetic);
+    auto stream = MemoryStream {};
+    auto server = Server { world, stream };
+    auto client = clientOf(stream);
+    static_cast<void>(client.launch(
+        json::Object { { "program", "a.wat" },
+                       { "invoke", "add" },
+                       { "invokeArgs", json::Array { json::Value { "2" }, json::Value { "3" } } } }));
+    CHECK(
+        client.asks("setFunctionBreakpoints",
+                    json::Object { { "breakpoints",
+                                     json::Array { json::Value { json::Object { { "name", "add" } } } } } }));
+    CHECK(client.asks("configurationDone"));
+    CHECK(client.stopReason() == "function breakpoint");
+    auto const stack = client.ask("stackTrace", json::Object { { "threadId", 1 } });
+    auto const frame = stack["body"]["stackFrames"][0]["id"];
+    auto const scopes = client.ask("scopes", json::Object { { "frameId", frame } });
+    CHECK_THAT(json::write(scopes), ContainsSubstring("Locals"));
+    auto const second =
+        client.ask("evaluate", json::Object { { "expression", "local1" }, { "frameId", frame } });
+    CHECK(second["body"]["result"].asString() == "3");
+    CHECK(client.asks("continue", json::Object { { "threadId", 1 } }));
+    CHECK(client.exitCode() == 0);
+    CHECK(client.outputOf("stdout") == "5\n");
+    static_cast<void>(client.ask("disconnect"));
+    CHECK(server.join() == ExitCode::Success);
 }
 
 TEST_CASE("Debug.keysThatNothingReadAreNamed")
