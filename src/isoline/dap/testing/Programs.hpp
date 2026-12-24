@@ -60,6 +60,9 @@ class ProgramLauncher final: public ILauncher
 
     /// Whether the guest `works.wat` still works.
     std::atomic<bool> isAtWork { true };
+
+    /// Whether the clock of a component goes on by a second at its next turn. It stands still otherwise.
+    std::atomic<bool> isSleepOver { false };
 };
 
 } // namespace isoline::dap::testing

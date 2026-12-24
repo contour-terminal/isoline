@@ -348,8 +348,16 @@ namespace
     class ComponentProgram final: public IDebuggee
     {
       public:
-        ComponentProgram(ProgramRow const& row, debug::Debugger& debugger, IOutputSink& output):
+        /// @param row It.
+        /// @param debugger The debugger its store uses.
+        /// @param output Where its standard output goes.
+        /// @param isSleepOver ProgramLauncher's.
+        ComponentProgram(ProgramRow const& row,
+                         debug::Debugger& debugger,
+                         IOutputSink& output,
+                         std::atomic<bool>& isSleepOver):
             _row { &row },
+            _isSleepOver { &isSleepOver },
             _engine { debugEngine() },
             _config { .features = isoline::component::runtime::testing::asyncOptions(
                                       api::ExecutionEngine::Interpreter)
@@ -469,12 +477,13 @@ namespace
             {
                 if (gate.betweenTurns() == Turn::End)
                     return { .exitCode = 1 };
+                if (_isSleepOver->exchange(false))
+                    _wasi.clock().advance(std::chrono::seconds { 1 });
                 auto const ticked = _store->tick();
                 if (!ticked.has_value())
                     return failed(ticked.error(), context);
-                auto const drained =
-                    _wasi.eventLoop().runOnce(core::platform::SteadyDuration::zero()).drained;
-                if (*ticked != component::TickResult::Ran && drained == 0)
+                auto const turned = _wasi.eventLoop().runOnce(core::platform::SteadyDuration::zero());
+                if (*ticked != component::TickResult::Ran && turned.idle)
                     _wakeup.wait();
             }
             return {};
@@ -490,6 +499,7 @@ namespace
         }
 
         ProgramRow const* _row;
+        std::atomic<bool>* _isSleepOver;
         api::Engine _engine;
         api::HeapMemoryAllocator _allocator {};
         component::ComponentConfig _config;
@@ -594,7 +604,7 @@ std::expected<Loaded, LaunchError> ProgramLauncher::load(json::Value const& argu
             output,
             isAtWork);
     else
-        loaded.debuggee = std::make_unique<ComponentProgram>(*row, debugger, output);
+        loaded.debuggee = std::make_unique<ComponentProgram>(*row, debugger, output, isSleepOver);
     return loaded;
 }
 

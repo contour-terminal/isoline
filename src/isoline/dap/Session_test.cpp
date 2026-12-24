@@ -529,7 +529,7 @@ TEST_CASE("dap.Session: what is no message ends the session", "[dap]")
 // ---------------------------------------------------------------------------------------------------------------
 // Waiting.
 
-TEST_CASE("dap.Session: a pause in a wait shows a thread that waits, and is shown once", "[dap]")
+TEST_CASE("dap.Session: a pause in a wait shows a thread that waits, which only continue lets go on", "[dap]")
 {
     for (auto const program: { "sleeps", "command sleep" })
     {
@@ -545,6 +545,18 @@ TEST_CASE("dap.Session: a pause in a wait shows a thread that waits, and is show
         CHECK(!editor.hasEvent("stopped"));
         leave(editor, Leaving::Terminate);
     }
+}
+
+TEST_CASE("dap.Session: a pause that was shown in a wait stops nothing once the wait is over", "[dap]")
+{
+    auto editor = Editor {};
+    editor.run("command sleep");
+    pauseIn(editor, "[waits for the host]");
+    // The debugger's request still stands, and meets the first instruction behind the sleep.
+    editor.endSleep();
+    CHECK(isSuccess(editor.ask("continue", threadOne())));
+    CHECK(exitCode(editor) == 0);
+    CHECK(!editor.hasEvent("stopped"));
 }
 
 TEST_CASE("dap.Session: a pause of a thread that yields stops it with a stack", "[dap]")
@@ -658,6 +670,49 @@ TEST_CASE("dap.Session: requests in any order and without waiting are each answe
         for (auto const seq: due)
             static_cast<void>(editor.response(seq));
         static_cast<void>(editor.event("terminated"));
+        CHECK(editor.join() == SessionEnd::Disconnected);
+        CHECK(std::ranges::none_of(editor.rest(), [](json::Value const& message) {
+            return message["type"].asString() == "response" && message["command"].asString() != "launch";
+        }));
+    }
+}
+
+TEST_CASE("dap.Session: requests that cross the program's own end are each answered once", "[dap]")
+{
+    constexpr auto Programs =
+        std::to_array<std::string_view>({ "returns.wat", "traps.wat", "command", "command exit" });
+    constexpr auto ExitCodes = std::to_array<int64_t>({ 0, 134, 0, 5 });
+    constexpr auto Commands =
+        std::to_array<std::string_view>({ "setBreakpoints", "pause", "threads", "setBreakpoints" });
+    for (auto const round: std::views::iota(std::size_t { 0 }, std::size_t { 120 }))
+    {
+        auto const program = round % Programs.size();
+        INFO(Programs[program] << ", round " << round);
+        auto editor = Editor {};
+        editor.launch(Programs[program]);
+        // No stop for the trap: the program ends by itself, as under `run`.
+        CHECK(
+            isSuccess(editor.ask("setExceptionBreakpoints", json::Object { { "filters", json::Array {} } })));
+        auto due = std::vector<int64_t> { editor.send("configurationDone") };
+        // As many as the round says, so that they come before, beside and after the end.
+        for (auto const index: std::views::iota(std::size_t { 0 }, (round / Programs.size()) % 6))
+            due.push_back(editor.send(Commands[index % Commands.size()],
+                                      json::Object { { "threadId", 1 }, { "source", json::Object {} } }));
+        for (auto const seq: due)
+            static_cast<void>(editor.response(seq));
+        // A pause may have won: then the program is let go on until it has ended.
+        auto const isStopOrEnd = [](json::Value const& each) {
+            return each["event"].asString() == "terminated" || each["event"].asString() == "stopped";
+        };
+        auto message = editor.await("the end or a stop", isStopOrEnd);
+        while (message["event"].asString() == "stopped")
+        {
+            CHECK(isSuccess(editor.ask("continue", threadOne())));
+            message = editor.await("the end or a stop", isStopOrEnd);
+        }
+        auto const exited = editor.event("exited");
+        CHECK(exited["exitCode"].asInteger() == ExitCodes[program]);
+        CHECK(isSuccess(editor.ask("disconnect")));
         CHECK(editor.join() == SessionEnd::Disconnected);
         CHECK(std::ranges::none_of(editor.rest(), [](json::Value const& message) {
             return message["type"].asString() == "response" && message["command"].asString() != "launch";

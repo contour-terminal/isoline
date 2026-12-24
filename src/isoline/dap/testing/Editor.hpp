@@ -85,6 +85,10 @@ class Editor
     /// Lets the guest `works.wat` finish its work.
     void finishWork() noexcept { _launcher.isAtWork = false; }
 
+    /// Has the clock of a component go on by a second at its next turn, which ends the sleep of `command
+    /// sleep`.
+    void endSleep() noexcept { _launcher.isSleepOver = true; }
+
     /// The client sends no more, and reads on.
     void hangUp() { stream.finish(); }
 
