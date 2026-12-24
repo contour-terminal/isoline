@@ -40,6 +40,7 @@
 #include <isoline/symbols/detail/LinePlaces.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
+#include <isoline/symbols/detail/Scalar.hpp>
 #include <isoline/symbols/detail/SourceFiles.hpp>
 #include <isoline/symbols/detail/VariableSource.hpp>
 #include <isoline/symbols/detail/Variables.hpp>
@@ -133,6 +134,8 @@ class DwarfSymbols::Reader
     [[nodiscard]] Children variables(
         LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count);
     [[nodiscard]] Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest);
+
+    [[nodiscard]] SourceLanguage languageOf(LogicalFrame const& frame) const;
 
     [[nodiscard]] uint32_t addressBits() const noexcept
     {
@@ -854,6 +857,20 @@ Lookup DwarfSymbols::Reader::lookup(LogicalFrame const& frame, std::string_view 
     return result;
 }
 
+SourceLanguage DwarfSymbols::Reader::languageOf(LogicalFrame const& frame) const
+{
+    auto const place = detail::placeOf(frame.token);
+    auto const* const unit = place.has_value() ? _info.unitAt(place->function) : nullptr;
+    if (unit == nullptr)
+        return SourceLanguage::Unknown;
+    auto const root = unit->root();
+    auto const language = root.has_value() ? root->attribute(dwarf::At::Language)
+                                           : std::expected<std::optional<dwarf::Attribute>, dwarf::Error> {};
+    if (!language.has_value() || !language->has_value())
+        return SourceLanguage::Unknown;
+    return detail::languageOf((*language)->asUnsigned().value_or(0));
+}
+
 DwarfSymbols::DwarfSymbols(std::unique_ptr<Reader> reader) noexcept: _reader { std::move(reader) }
 {
 }
@@ -924,6 +941,11 @@ Children DwarfSymbols::variables(
 Lookup DwarfSymbols::lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest)
 {
     return _reader->lookup(frame, name, guest);
+}
+
+SourceLanguage DwarfSymbols::languageOf(LogicalFrame const& frame)
+{
+    return _reader->languageOf(frame);
 }
 
 uint32_t DwarfSymbols::addressBits() const noexcept

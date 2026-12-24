@@ -338,6 +338,36 @@ std::optional<AnyNumber> realNumber(uint32_t count, Wide const& value) noexcept
     }
 }
 
+SourceLanguage languageOf(uint64_t code) noexcept
+{
+    struct LanguageRow
+    {
+        uint64_t code;
+        SourceLanguage language;
+    };
+    // DWARF 5, table 7.17, and what was registered after it.
+    constexpr auto Languages = std::to_array<LanguageRow>({
+        { .code = 0x01, .language = SourceLanguage::C },    // C89
+        { .code = 0x02, .language = SourceLanguage::C },    // C
+        { .code = 0x04, .language = SourceLanguage::C },    // C++
+        { .code = 0x0c, .language = SourceLanguage::C },    // C99
+        { .code = 0x10, .language = SourceLanguage::C },    // Objective-C
+        { .code = 0x11, .language = SourceLanguage::C },    // Objective-C++
+        { .code = 0x19, .language = SourceLanguage::C },    // C++03
+        { .code = 0x1a, .language = SourceLanguage::C },    // C++11
+        { .code = 0x1c, .language = SourceLanguage::Rust }, // Rust
+        { .code = 0x1d, .language = SourceLanguage::C },    // C11
+        { .code = 0x21, .language = SourceLanguage::C },    // C++14
+        { .code = 0x2a, .language = SourceLanguage::C },    // C++17
+        { .code = 0x2b, .language = SourceLanguage::C },    // C++20
+        { .code = 0x2c, .language = SourceLanguage::C },    // C17
+        { .code = 0x3a, .language = SourceLanguage::C },    // C++23
+        { .code = 0x3e, .language = SourceLanguage::C },    // C23
+    });
+    auto const row = std::ranges::find(Languages, code, &LanguageRow::code);
+    return row == Languages.end() ? SourceLanguage::Unknown : row->language;
+}
+
 std::optional<std::string> scalarText(Types const& types, Type const& type, uint32_t count, Wide const& value)
 {
     auto const number = value.extended(count, type.signedness);

@@ -1169,7 +1169,7 @@ TEST_CASE("Value.isTheNumberThatItsTypeHas", "[symbols]")
         stopped.guest.put(0x48, high, 8);
         return stopped.at(type, 0x40)->number();
     };
-    CHECK(numberOf(signed1, 0xfb) == AnyNumber { -5 });
+    CHECK(numberOf(signed1, 0xfb) == AnyNumber { int8_t { -5 } });
     CHECK(numberOf(signed8, 7) == AnyNumber { int64_t { 7 } });
     CHECK(numberOf(unsigned8, ~uint64_t { 0 }) == AnyNumber { ~uint64_t { 0 } });
     CHECK(numberOf(flagged, 1) == AnyNumber { true });
@@ -1194,7 +1194,7 @@ TEST_CASE("Value.isTheNumberThatItsTypeHas", "[symbols]")
     CHECK_FALSE(stopped.value(real, Place {})->number().has_value());
 }
 
-TEST_CASE("Value.isANumberOfTheWidthThatCComputesWith", "[symbols]")
+TEST_CASE("Value.isANumberOfTheWidthOfItsType", "[symbols]")
 {
     /// A type, all of whose bits are set, or all but the highest.
     struct Row
@@ -1209,21 +1209,21 @@ TEST_CASE("Value.isANumberOfTheWidthThatCComputesWith", "[symbols]")
     constexpr auto All8 = std::numeric_limits<uint64_t>::max();
     // C++'s types as clang describes them, then Rust's as rustc does.
     auto const rows = std::to_array<Row>({
-        { "signed char", Encoding::SignedChar, 1, -1, 0x7f },
-        { "unsigned char", Encoding::UnsignedChar, 1, 0xff, 0x7f },
-        { "char8_t", Encoding::UTF, 1, 0xff, 0x7f },
-        { "short", Encoding::Signed, 2, -1, 0x7fff },
-        { "unsigned short", Encoding::Unsigned, 2, 0xffff, 0x7fff },
-        { "char16_t", Encoding::UTF, 2, 0xffff, 0x7fff },
+        { "signed char", Encoding::SignedChar, 1, int8_t { -1 }, int8_t { 0x7f } },
+        { "unsigned char", Encoding::UnsignedChar, 1, uint8_t { 0xff }, uint8_t { 0x7f } },
+        { "char8_t", Encoding::UTF, 1, uint8_t { 0xff }, uint8_t { 0x7f } },
+        { "short", Encoding::Signed, 2, int16_t { -1 }, int16_t { 0x7fff } },
+        { "unsigned short", Encoding::Unsigned, 2, uint16_t { 0xffff }, uint16_t { 0x7fff } },
+        { "char16_t", Encoding::UTF, 2, uint16_t { 0xffff }, uint16_t { 0x7fff } },
         { "int", Encoding::Signed, 4, -1, 0x7fff'ffff },
         { "unsigned int", Encoding::Unsigned, 4, 0xffff'ffffU, 0x7fff'ffffU },
         { "char32_t", Encoding::UTF, 4, 0xffff'ffffU, 0x7fff'ffffU },
         { "long long", Encoding::Signed, 8, int64_t { -1 }, Largest8 },
         { "unsigned long long", Encoding::Unsigned, 8, All8, uint64_t { Largest8 } },
-        { "i8", Encoding::Signed, 1, -1, 0x7f },
-        { "u8", Encoding::Unsigned, 1, 0xff, 0x7f },
-        { "i16", Encoding::Signed, 2, -1, 0x7fff },
-        { "u16", Encoding::Unsigned, 2, 0xffff, 0x7fff },
+        { "i8", Encoding::Signed, 1, int8_t { -1 }, int8_t { 0x7f } },
+        { "u8", Encoding::Unsigned, 1, uint8_t { 0xff }, uint8_t { 0x7f } },
+        { "i16", Encoding::Signed, 2, int16_t { -1 }, int16_t { 0x7fff } },
+        { "u16", Encoding::Unsigned, 2, uint16_t { 0xffff }, uint16_t { 0x7fff } },
         { "i32", Encoding::Signed, 4, -1, 0x7fff'ffff },
         { "u32", Encoding::Unsigned, 4, 0xffff'ffffU, 0x7fff'ffffU },
         { "usize", Encoding::Unsigned, 4, 0xffff'ffffU, 0x7fff'ffffU },
@@ -1254,7 +1254,7 @@ TEST_CASE("Value.isANumberOfTheWidthThatCComputesWith", "[symbols]")
         CHECK(stopped.at(type, 0x40)->number() == row.largestSigned);
     }
     stopped.guest.put(0x40, All8, 8);
-    CHECK(stopped.at(small, 0x40)->number() == AnyNumber { 0xff });
+    CHECK(stopped.at(small, 0x40)->number() == AnyNumber { uint8_t { 0xff } });
 
     // A bit field counts by its own width, whatever its type is.
     auto const field = [&](uint32_t type, uint32_t width) {

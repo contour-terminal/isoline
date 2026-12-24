@@ -37,6 +37,11 @@ namespace isoline::symbols::detail
 /// @return It; nothing for one of a form that neither float nor double is.
 [[nodiscard]] std::optional<AnyNumber> realNumber(uint32_t count, Wide const& value) noexcept;
 
+/// The language that a DW_AT_language names.
+/// @param code Its DW_LANG number.
+/// @return It; Unknown for one whose numbers this library does not know.
+[[nodiscard]] SourceLanguage languageOf(uint64_t code) noexcept;
+
 /// Reads what a person wrote for a value: what scalarText() gives for one, or another way to write it.
 /// @param types What looks through types.
 /// @param type Its type.
