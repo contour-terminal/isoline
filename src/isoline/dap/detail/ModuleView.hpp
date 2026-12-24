@@ -16,6 +16,7 @@ namespace isoline::dap::detail
 struct ModuleView
 {
     std::string name {};                                ///< For people.
+    std::string symbolStatus {};                        ///< What is known of its source, for people.
     api::Module module;                                 ///< It.
     std::optional<debug::CodeMap> map {};               ///< Nothing for a module without debug code.
     std::unique_ptr<symbols::ISymbolSource> symbols {}; ///< Null where it has no source.

@@ -129,6 +129,8 @@ struct Answer
     /// For a step, what follows the answer: how the guest goes on, or the next stop, where the step was over
     /// without a run of the guest.
     std::optional<StopVerdict> next {};
+
+    std::vector<json::Object> events {}; ///< To send right behind the answer.
 };
 
 /// Whether a person waits for the guest to stop.

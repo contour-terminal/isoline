@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# The server of the Debug Adapter Protocol, isoline::dap: a library of its own on isoline::core, isoline::symbols and
-# isoline::json, which never link it. It knows nothing of files, processes, WASI or the command line, and makes no thread.
+# The server of the Debug Adapter Protocol, isoline::dap: a library of its own on isoline::core, isoline::symbols,
+# isoline::text and isoline::json, which never link it. It knows nothing of files, processes, WASI or the command line, and makes no thread.
 add_library(isoline_dap STATIC)
 add_library(isoline::dap ALIAS isoline_dap)
 target_sources(isoline_dap
@@ -14,6 +14,8 @@ target_sources(isoline_dap
         detail/Breakpoints.cpp
         detail/Breakpoints.hpp
         detail/ClientPositions.hpp
+        detail/Disassembly.cpp
+        detail/Disassembly.hpp
         detail/EngineHandlers.cpp
         detail/EngineHandlers.hpp
         detail/Events.cpp
@@ -22,6 +24,8 @@ target_sources(isoline_dap
         detail/Gate.hpp
         detail/HitCondition.cpp
         detail/HitCondition.hpp
+        detail/Memories.cpp
+        detail/Memories.hpp
         detail/ModuleView.hpp
         detail/Output.cpp
         detail/Output.hpp
@@ -48,7 +52,7 @@ target_sources(isoline_dap
             Session.hpp
             SessionEnd.hpp
             WaitClock.hpp)
-target_link_libraries(isoline_dap PUBLIC isoline::core isoline::dwarf isoline::json isoline::symbols)
+target_link_libraries(isoline_dap PUBLIC isoline::core isoline::dwarf isoline::json isoline::symbols isoline::text)
 isoline_apply_target_policy(isoline_dap)
 # After the policy, as isoline_core: its checks are spelled through the contracts seam too.
 isoline_apply_language_features(isoline_dap)

@@ -278,6 +278,8 @@ SessionLogic::Outcome SessionLogic::serveByHandlers(Command command, Request con
     if (!answer.body.has_value())
         return std::unexpected { std::move(answer.body).error() };
     send(success(request, *std::move(answer.body)));
+    for (auto& each: answer.events)
+        send(std::move(each));
     if (!answer.next.has_value())
         return {};
     if (auto const* const stop = std::get_if<ShownStop>(&*answer.next); stop != nullptr)

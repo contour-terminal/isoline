@@ -128,7 +128,8 @@ TEST_CASE("dap.Session: a core module runs from its launch to its end", "[dap]")
     auto const launch = editor.send(
         "launch", json::Object { { "program", "returns.wat" }, { "typo", 1 }, { "type", "isoline" } });
     CHECK(json::write(editor.event("module"))
-          == R"({"reason":"new","module":{"id":1,"name":"returns.wat"}})");
+          == R"({"reason":"new","module":{"id":1,"name":"returns.wat",)"
+             R"("symbolStatus":"the module has no debug information"}})");
     editor.awaitOutput("console", "`typo`");
     static_cast<void>(editor.event("initialized"));
     CHECK(editor.rest().empty());

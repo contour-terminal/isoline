@@ -22,9 +22,13 @@
 #include <isoline/dap/detail/BreakpointRequests.hpp>
 #include <isoline/dap/detail/Breakpoints.hpp>
 #include <isoline/dap/detail/ClientPositions.hpp>
+#include <isoline/dap/detail/Disassembly.hpp>
+#include <isoline/dap/detail/Memories.hpp>
 #include <isoline/dap/detail/ModuleView.hpp>
 #include <isoline/dap/detail/Output.hpp>
 #include <isoline/dap/detail/StoppedException.hpp>
+#include <isoline/dwarf/DebugInfo.hpp>
+#include <isoline/dwarf/Sections.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/PausedProgram.hpp>
 #include <isoline/symbols/StepDriver.hpp>
@@ -104,6 +108,20 @@ namespace
         symbols::PausedProgram _program;
     };
 
+    /// What a person is told of a module's debug information that is read: the version, as its first unit has
+    /// it.
+    std::string dwarfStatus(debug::CodeMap const& map, dwarf::Sections sections)
+    {
+        for (auto const& custom: map.customSections())
+            if (auto const section = dwarf::sectionOf(custom.name);
+                section.has_value() && sections[*section].empty())
+                sections[*section] = custom.bytes;
+        auto const read = dwarf::DebugInfo::of(sections);
+        return read.has_value() && !read->units().empty()
+                   ? std::format("DWARF {}", read->units().front().version())
+                   : std::string { "DWARF" };
+    }
+
     /// The answer to a request whose arguments ask for what is not there.
     Answer refused(std::string detail)
     {
@@ -142,9 +160,11 @@ EngineHandlers::EngineHandlers(IDebuggee& program,
     _program { &program },
     _guest { &guest },
     _limits { limits },
+    _client { client },
     _positions { client },
     _modules { openedModules(sourceMap) },
     _breakpoints { debugger, _modules, limits },
+    _memories { limits.memoryBytesOfAnswer },
     _driver { symbols::StepLimits { .turns = limits.stepTurns } }
 {
     for (auto const& each: _modules)
@@ -158,12 +178,10 @@ std::vector<ModuleView> EngineHandlers::openedModules(std::vector<symbols::PathP
     for (auto const& [index, module]: core::views::enumerate(_program->modules()))
     {
         views.push_back(opened(module, sourceMap));
-        _introduction.push_back(event(
-            "module",
-            json::Object {
-                { "reason", "new" },
-                { "module",
-                  json::Object { { "id", static_cast<int64_t>(index) + 1 }, { "name", module.name } } } }));
+        _introduction.push_back(
+            event("module",
+                  json::Object { { "reason", "new" },
+                                 { "module", moduleOf(static_cast<std::size_t>(index), views.back()) } }));
     }
     return views;
 }
@@ -179,7 +197,7 @@ ModuleView EngineHandlers::opened(ModuleEntry const& module,
     if (!map.has_value())
     {
         tell("made without debug code, so nothing in it stops");
-        return { .name = module.name, .module = module.module };
+        return { .name = module.name, .symbolStatus = "made without debug code", .module = module.module };
     }
     auto options = symbols::SymbolOptions { .prefixes = sourceMap };
     auto const isExternal =
@@ -188,14 +206,17 @@ ModuleView EngineHandlers::opened(ModuleEntry const& module,
                               : symbols::DwarfSymbols::create(*map, options);
     if (symbols.has_value())
         return { .name = module.name,
+                 .symbolStatus = dwarfStatus(*map, module.externalSections),
                  .module = module.module,
                  .map = *std::move(map),
                  .symbols = *std::move(symbols) };
+    auto why = shownName(symbols::describe(symbols.error()), _limits.nameBytes);
     // What a component's glue lacks is no news.
     if (module.role != ModuleRole::Glue)
-        tell(std::format("{}, so its code is shown without its source",
-                         shownName(symbols::describe(symbols.error()), _limits.nameBytes)));
-    return { .name = module.name, .module = module.module, .map = *std::move(map) };
+        tell(std::format("{}, so its code is shown without its source", why));
+    return {
+        .name = module.name, .symbolStatus = std::move(why), .module = module.module, .map = *std::move(map)
+    };
 }
 
 std::span<EngineHandlers::Row const> EngineHandlers::rows() noexcept
@@ -207,6 +228,11 @@ std::span<EngineHandlers::Row const> EngineHandlers::rows() noexcept
           .answer = &EngineHandlers::setInstructionBreakpoints },
         { .command = Command::BreakpointLocations, .answer = &EngineHandlers::breakpointLocations },
         { .command = Command::ExceptionInfo, .answer = &EngineHandlers::exceptionInfo },
+        { .command = Command::Disassemble, .answer = &EngineHandlers::disassemble },
+        { .command = Command::ReadMemory, .answer = &EngineHandlers::readMemory },
+        { .command = Command::WriteMemory, .answer = &EngineHandlers::writeMemory },
+        { .command = Command::Modules, .answer = &EngineHandlers::modules },
+        { .command = Command::LoadedSources, .answer = &EngineHandlers::loadedSources },
         { .command = Command::StackTrace, .answer = &EngineHandlers::stackTrace },
         { .command = Command::Next, .answer = &EngineHandlers::next },
         { .command = Command::StepIn, .answer = &EngineHandlers::stepIn },
@@ -344,6 +370,12 @@ std::optional<symbols::StepPlan> EngineHandlers::look(debug::StopReason reason,
 
 ShownStop EngineHandlers::shownStop(StopKind kind)
 {
+    // The memory of the code that stops first is known from then on, so that it can be read by its addresses
+    // before a variable has named one.
+    auto& guest = *_guest->pausedGuest();
+    if (!guest.frames().empty())
+        if (auto const& frame = guest.frames().front(); guest.memorySize(frame.instance, 0).has_value())
+            static_cast<void>(_memories.referenceTo(frame.instance, 0, 0));
     auto const threads = this->threads();
     auto const running = std::ranges::find(threads, ThreadState::Runs, &ThreadEntry::state);
     _stoppedThread = running != threads.end() ? running->id : threads.front().id;
@@ -371,6 +403,129 @@ Answer EngineHandlers::step(Request const& request, debug::ResumeKind kind)
         return { .body = json::Value {}, .next = shownStop(StopKind::Step) };
     _stepping = Stepping::Yes;
     return { .body = json::Value {}, .next = *std::move(plan) };
+}
+
+Answer EngineHandlers::disassemble(Request const& request)
+{
+    auto const& arguments = request.arguments;
+    auto const reference = arguments["memoryReference"].asString().value_or("");
+    auto const base = codeAddressOf(reference, arguments["offset"].asInteger().value_or(0));
+    if (!base.has_value() || base->module > _modules.size())
+        return refused(std::format("`{}` is no address of the program's code", reference));
+    auto const count = arguments["instructionCount"].asUnsigned();
+    if (!count.has_value() || *count > _limits.instructionsOfAnswer)
+        return refused(
+            std::format("the `instructionCount` is to be from 0 to {}", _limits.instructionsOfAnswer));
+    auto const module = std::size_t { base->module } - 1;
+    if (!_modules[module].map.has_value())
+        return refused("the module was made without debug code, so its instructions are not known");
+    auto const skipped = arguments["instructionOffset"].asInteger().value_or(0);
+    auto const listed = listingOf(module).list(base->offset, skipped, static_cast<std::size_t>(*count));
+    return { .body = json::Object { { "instructions", rowsOf(module, listed) } } };
+}
+
+json::Array EngineHandlers::rowsOf(std::size_t module, std::vector<ListedInstruction> const& listed) const
+{
+    auto rows = json::Array {};
+    rows.reserve(listed.size());
+    // A function and a line are told where they begin, and at the first row.
+    auto function = std::optional<uint32_t> {};
+    auto last = symbols::SourcePosition {};
+    for (auto const& each: listed)
+    {
+        auto row = json::Object { { "address", std::format("0x{:x}", each.address) } };
+        if (!each.location.has_value())
+        {
+            row.set("instruction", "no code");
+            row.set("presentationHint", "invalid");
+            rows.emplace_back(std::move(row));
+            continue;
+        }
+        row.set("instruction", shownName(each.text, _limits.instructionBytes));
+        if (function != each.location->function)
+        {
+            function = each.location->function;
+            row.set("symbol", nameOf(module, *function));
+        }
+        auto const& symbols = _modules[module].symbols;
+        auto const position = symbols != nullptr ? symbols->positionOf(*each.location) : std::nullopt;
+        if (position.has_value() && (position->path != last.path || position->line != last.line))
+        {
+            last = *position;
+            row.set("location", ClientPositions::sourceOf(last.path));
+            row.set("line", _positions.lineTo(last.line));
+        }
+        rows.emplace_back(std::move(row));
+    }
+    return rows;
+}
+
+Disassembly const& EngineHandlers::listingOf(std::size_t module)
+{
+    return _listings
+        .try_emplace(
+            module, static_cast<uint32_t>(module) + 1, *_modules[module].map, _limits.instructionBytes)
+        .first->second;
+}
+
+Answer EngineHandlers::readMemory(Request const& request)
+{
+    return { .body = _memories.read(*_guest->pausedGuest(), request.arguments) };
+}
+
+Answer EngineHandlers::writeMemory(Request const& request)
+{
+    auto result = _memories.write(*_guest->pausedGuest(), request.arguments);
+    if (!result.has_value())
+        return { .body = std::unexpected { std::move(result).error() } };
+    return { .body = std::move(result->body),
+             .events = result->changed == Changed::Yes ? written() : std::vector<json::Object> {} };
+}
+
+std::vector<json::Object> EngineHandlers::written() const
+{
+    if (_client[static_cast<std::size_t>(ClientFeature::InvalidatedEvent)] == Support::No)
+        return {};
+    return { event("invalidated",
+                   json::Object { { "areas", json::Array { json::Value { "variables" } } } }) };
+}
+
+json::Object EngineHandlers::moduleOf(std::size_t index, ModuleView const& view)
+{
+    return { { "id", static_cast<int64_t>(index) + 1 },
+             { "name", view.name },
+             { "symbolStatus", view.symbolStatus } };
+}
+
+Answer EngineHandlers::modules(Request const& request)
+{
+    auto const start = std::min(countIn(request.arguments["startModule"], 0), _modules.size());
+    // No count, and 0, are all modules.
+    auto const asked = countIn(request.arguments["moduleCount"], 0);
+    auto const count = std::min(_modules.size() - start, asked == 0 ? _modules.size() : asked);
+    auto shown = json::Array {};
+    for (auto const index: std::views::iota(start, start + count))
+        shown.emplace_back(moduleOf(index, _modules[index]));
+    return { .body = json::Object { { "modules", std::move(shown) }, { "totalModules", _modules.size() } } };
+}
+
+Answer EngineHandlers::loadedSources(Request const& /*request*/)
+{
+    auto files = std::set<std::string> {};
+    for (auto const& each: _sources)
+        for (auto& file: each.source.get().files())
+            files.insert(std::move(file));
+    auto shown = json::Array {};
+    for (auto const& file: files | std::views::take(_limits.sourcesOfAnswer))
+        shown.emplace_back(ClientPositions::sourceOf(file));
+    auto events = std::vector<json::Object> {};
+    if (files.size() > shown.size())
+        events.push_back(
+            outputEvent(OutputCategory::Console,
+                        std::format("the program has {} source files, of which the first {} are listed\n",
+                                    files.size(),
+                                    shown.size())));
+    return { .body = json::Object { { "sources", std::move(shown) } }, .events = std::move(events) };
 }
 
 void EngineHandlers::resumed()

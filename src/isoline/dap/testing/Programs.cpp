@@ -137,6 +137,15 @@ namespace
                      (import "host" "isAtWork" (func $is-at-work (result i32)))
                      (func $work (loop $again (br_if $again (call $is-at-work))))
                      (func $run (export "run") (call $work) (nop) (nop))))" },
+        // Two functions that are a list of instructions, behind an import.
+        { .name = "remembers.wat", .kind = ProgramKind::Module, .text = R"((module
+                     (import "host" "print" (func $print (param i32)))
+                     (memory 1) (data (i32.const 16) "hello")
+                     (func $first (result i32) (local i64) (i32.load8_u (i32.const 16)))
+                     (func $run (export "run") (result i32) (nop) (call $first))))" },
+        { .name = "remembers64.wat", .kind = ProgramKind::Module, .text = R"((module
+                     (memory i64 1) (data (i64.const 16) "hello")
+                     (func $run (export "run") (result i32) (nop) (i32.load8_u (i64.const 16)))))" },
         { .name = "unlisted.wat",
           .kind = ProgramKind::Module,
           .text = R"((module (func $run (export "run") (unreachable))))" },

@@ -3,7 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -15,6 +15,8 @@
 #include <isoline/dap/Protocol.hpp>
 #include <isoline/dap/detail/Breakpoints.hpp>
 #include <isoline/dap/detail/ClientPositions.hpp>
+#include <isoline/dap/detail/Disassembly.hpp>
+#include <isoline/dap/detail/Memories.hpp>
 #include <isoline/dap/detail/ModuleView.hpp>
 #include <isoline/dap/detail/Requests.hpp>
 #include <isoline/dap/detail/SessionLogic.hpp>
@@ -111,6 +113,26 @@ class EngineHandlers final: public IRequestHandlers
     }
     [[nodiscard]] Answer breakpointLocations(Request const& request);
     [[nodiscard]] Answer exceptionInfo(Request const& request);
+    [[nodiscard]] Answer disassemble(Request const& request);
+    [[nodiscard]] Answer readMemory(Request const& request);
+    [[nodiscard]] Answer writeMemory(Request const& request);
+    [[nodiscard]] Answer modules(Request const& request);
+    [[nodiscard]] Answer loadedSources(Request const& request);
+
+    /// The rows of a listing, as the protocol wants them.
+    [[nodiscard]] json::Array rowsOf(std::size_t module, std::vector<ListedInstruction> const& listed) const;
+
+    /// The instructions of a module that has debug code, prepared when first asked for.
+    [[nodiscard]] Disassembly const& listingOf(std::size_t module);
+
+    /// The protocol's `Module`.
+    /// @param index Its place among the program's.
+    /// @param view It.
+    [[nodiscard]] static json::Object moduleOf(std::size_t index, ModuleView const& view);
+
+    /// Something of the guest was written: what the client was shown of it is old.
+    /// @return What it is told.
+    [[nodiscard]] std::vector<json::Object> written() const;
 
     /// Answers a request that sets breakpoints.
     [[nodiscard]] Answer replaceBreakpoints(Request const& request, BreakpointKind kind);
@@ -160,11 +182,14 @@ class EngineHandlers final: public IRequestHandlers
     IDebuggee* _program;                             ///< The program.
     IGuestAccess* _guest;                            ///< Its guest.
     Limits _limits;                                  ///< What an answer may cost.
+    ClientFeatures _client;                          ///< What the client can do.
     ClientPositions _positions;                      ///< How the client counts lines.
     std::vector<json::Object> _introduction {};      ///< introduction().
     std::vector<ModuleView> _modules;                ///< One for each of the program's; it stays as it is.
     std::vector<symbols::ModuleSymbols> _sources {}; ///< Those of them that have a source.
     Breakpoints _breakpoints;                        ///< The client's.
+    std::map<std::size_t, Disassembly> _listings {}; ///< By the module's place; see listingOf().
+    Memories _memories;                              ///< Those the client was told of.
     symbols::StepDriver _driver;                     ///< The steps, and the frames of the stop shown.
     Stepping _stepping = Stepping::No;
     int64_t _stoppedThread = 1; ///< The thread that stopped last.
