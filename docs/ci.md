@@ -63,6 +63,7 @@ and the runners stay free for the other pull requests' runs.
   - the C++26 and C++ modules lanes, coverage
   - CET shadow stacks, hardened libc++, the macOS hardened runtime and x86-64 builds
   - Linux arm64, the arm64 qemu smoke test, s390x
+  - the module model alone with Emscripten
   - the AVX-512 kernel tiers under Intel SDE
   - the guest suites, the differential corpus, the fuzz smoke runs, the encoding oracles
   - Windows CFG/CET and arm64

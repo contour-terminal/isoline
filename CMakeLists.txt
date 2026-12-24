@@ -64,6 +64,12 @@ if(ISOLINE_TESTING)
     enable_testing()
 endif()
 
+if(ISOLINE_BINARY_ONLY)
+    # No engine, so none of what follows: no tests of engines, no installed package.
+    add_subdirectory(src/isoline/binary)
+    return()
+endif()
+
 add_subdirectory(src/isoline)
 
 # Every installed header of every target isoline_apply_language_features() saw parses as C++23 on its

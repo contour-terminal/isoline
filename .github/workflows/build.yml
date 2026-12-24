@@ -1259,6 +1259,36 @@ jobs:
       - name: Check every encoding of every table against llvm-mc
         run: ctest --test-dir out/clang-release -L "^oracle$" --no-tests=error --output-on-failure
 
+  # The module model with its decoder and encoder, without engines (ISOLINE_BINARY_ONLY), as WebAssembly: a compiler
+  # to WebAssembly that itself runs in a browser is built on it. Its tests run in the node of the pinned emsdk.
+  linux-emscripten-binary:
+    name: Linux Emscripten (module model)
+    needs: plan
+    if: needs.plan.outputs.lane == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Ninja
+        run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: emscripten-core/emsdk
+          ref: 5ae2b4675db7bf3f066f9b2c74f6e45837e2c0dd # 7.0.5
+          path: out/emsdk
+      - name: Install Emscripten
+        run: |
+          set -euo pipefail
+          out/emsdk/emsdk install 7.0.5
+          out/emsdk/emsdk activate 7.0.5
+          echo "EMSDK=$PWD/out/emsdk" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake --preset emscripten-binary
+      - name: Build
+        run: cmake --build --preset emscripten-binary
+      - name: Test
+        run: ctest --preset emscripten-binary
+
   # Five minutes per fuzz target and lane (fuzz.yml), on x86-64 and on arm64, whose differential runs compare
   # arm64's compiled code. A campaign dispatches fuzz.yml itself, for hours.
   #

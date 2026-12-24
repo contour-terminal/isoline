@@ -427,6 +427,22 @@
                 "ISOLINE_FETCH_DEPS": "ON",
                 "ISOLINE_TEST_TIMEOUT_FACTOR": "10"
             }
+        },
+        {
+            "name": "emscripten-binary",
+            "displayName": "Emscripten: the module model alone, Release",
+            "description": "isoline::binary, the module model with its decoder and encoder, for WebAssembly; no engine. Needs an activated emsdk; the tests run in its node",
+            "inherits": [
+                "isoline-common",
+                "release"
+            ],
+            "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+            "cacheVariables": {
+                "ISOLINE_BINARY_ONLY": "ON",
+                "ISOLINE_FETCH_DEPS": "ON",
+                "CMAKE_CXX_FLAGS": "-fwasm-exceptions",
+                "CMAKE_EXE_LINKER_FLAGS": "-sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1MB"
+            }
         }
     ],
     "buildPresets": [
@@ -462,7 +478,8 @@
         { "name": "msvc-modules", "configurePreset": "msvc-modules" },
         { "name": "msvc-modules-visual-studio", "configurePreset": "msvc-modules-visual-studio", "configuration": "Debug" },
         { "name": "msvc-wine-modules", "configurePreset": "msvc-wine-modules" },
-        { "name": "gcc-s390x", "configurePreset": "gcc-s390x" }
+        { "name": "gcc-s390x", "configurePreset": "gcc-s390x" },
+        { "name": "emscripten-binary", "configurePreset": "emscripten-binary" }
     ],
     "testPresets": [
         {
@@ -571,6 +588,12 @@
                 "include": { "label": "unit|interpreter|component-spec|memory|c-api" },
                 "exclude": { "label": "perf|wallclock|benchmark" }
             },
+            "execution": { "noTestsAction": "error" }
+        },
+        {
+            "name": "emscripten-binary",
+            "inherits": "isoline-test-base",
+            "configurePreset": "emscripten-binary",
             "execution": { "noTestsAction": "error" }
         }
     ]

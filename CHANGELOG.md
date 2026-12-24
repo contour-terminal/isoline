@@ -8,6 +8,9 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
 
 ### Added
 
+- **The module model without engines** ([building.md](docs/building.md#the-module-model-alone)). With
+  `ISOLINE_BINARY_ONLY` a build has one library, `isoline::binary`: `binary/Module.hpp` with its decoder, its encoder
+  and the name section. It also builds with Emscripten, for a compiler to WebAssembly that itself runs in a browser.
 - **Bulk access to numeric GC arrays**: `Store::newArrayFromBytes()`, `arrayReadBytes()` and `arrayWriteBytes()`
   copy the elements of an array of numbers or of a packed type to or from a host buffer in one call, little-endian
   on every host ([embedding.md](docs/embedding.md#garbage-collection)).
