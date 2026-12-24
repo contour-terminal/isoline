@@ -527,15 +527,22 @@ namespace
     /// What an option of `run` that a launch takes is in the documentation, where its row does not say it.
     struct OptionWordsRow
     {
-        VerbOption option;        ///< The option.
-        std::string_view type;    ///< What the key's value is.
-        std::string_view does;    ///< What it means; empty: what the option's row says.
+        VerbOption option;     ///< The option.
+        std::string_view type; ///< What the key's value is.
+        std::string_view
+            does; ///< What it means, in a launch's words: the option's help is the command line's.
         std::string_view example; ///< A value of it.
     };
 
     constexpr auto OptionWordsRows = std::to_array<OptionWordsRow>({
-        { .option = VerbOption::Features, .type = "string", .does = {}, .example = R"("wasm3")" },
-        { .option = VerbOption::Invoke, .type = "string", .does = {}, .example = R"("add")" },
+        { .option = VerbOption::Features,
+          .type = "string",
+          .does = "The proposals the program may use: `all` or `wasm3`.",
+          .example = R"("wasm3")" },
+        { .option = VerbOption::Invoke,
+          .type = "string",
+          .does = "The export of a core module to call.",
+          .example = R"("add")" },
         { .option = VerbOption::Directory,
           .type = "array of strings or objects",
           .does = "Grants a component a directory, read and write. A string is HOST[::GUEST]; an object "
@@ -549,26 +556,40 @@ namespace
           .type = "object",
           .does = "A component's environment variables. A value of `null` passes the server's own value.",
           .example = R"({ "LANG": null, "MODE": "test" })" },
-        { .option = VerbOption::WorkingDirectory, .type = "string", .does = {}, .example = R"("/data")" },
-        { .option = VerbOption::WasiCallLog, .type = "string", .does = {}, .example = R"("calls.log")" },
+        { .option = VerbOption::WorkingDirectory,
+          .type = "string",
+          .does = "A component's initial working directory, by its guest path.",
+          .example = R"("/data")" },
+        { .option = VerbOption::WasiCallLog,
+          .type = "string",
+          .does = "A file that gets one line for each WASI function the component reached.",
+          .example = R"("calls.log")" },
         { .option = VerbOption::AllowConnect,
           .type = "array of strings",
-          .does = {},
+          .does = "Where a component may connect to: ADDRESS[/PREFIX]:PORT[-PORT], `*` for any. TCP, UDP and "
+                  "HTTP.",
           .example = R"(["127.0.0.1:5432"])" },
         { .option = VerbOption::AllowBind,
           .type = "array of strings",
-          .does = {},
+          .does = "Where a component may bind a socket: ADDRESS[/PREFIX]:PORT[-PORT].",
           .example = R"(["127.0.0.1:8080"])" },
         { .option = VerbOption::AllowListen,
           .type = "array of strings",
-          .does = {},
+          .does = "Where a component may listen: ADDRESS[/PREFIX]:PORT[-PORT].",
           .example = R"(["127.0.0.1:8080"])" },
         { .option = VerbOption::AllowLookup,
           .type = "array of strings",
-          .does = {},
+          .does = "The names a component may look up: NAME, *.SUFFIX or `*`.",
           .example = R"(["*.example.com"])" },
-        { .option = VerbOption::InheritNetwork, .type = "true or false", .does = {}, .example = "true" },
-        { .option = VerbOption::TlsTrust, .type = "string", .does = {}, .example = R"("system")" },
+        { .option = VerbOption::InheritNetwork,
+          .type = "true or false",
+          .does = "Lets a component connect, bind, listen and look up anything that the server could.",
+          .example = "true" },
+        { .option = VerbOption::TlsTrust,
+          .type = "string",
+          .does = "What a component's TLS connections trust: `system`, or the certificates of a PEM file. "
+                  "Never nothing.",
+          .example = R"("system")" },
     });
 
     static_assert(std::ranges::all_of(RunOptions,
@@ -646,10 +667,7 @@ std::vector<LaunchKeyDescription> describeLaunchKeys()
         if (!option.defaultValue.empty())
             fallback = std::format("`{}`", option.defaultValue);
         add(launchKeyOf(row.option),
-            { .type = row.type,
-              .fallback = fallback,
-              .does = row.does.empty() ? option.help : row.does,
-              .example = row.example });
+            { .type = row.type, .fallback = fallback, .does = row.does, .example = row.example });
     }
     return all;
 }

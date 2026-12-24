@@ -95,8 +95,8 @@ Continue. At the next stop `word` is `"two"`, `counts` is `size 1`, and opening 
 some, and the editor shows where. A line past the end of the code is refused: `there is no code at this line or below it`.
 
 **On a function,** by its name: `tally`, `Point::length`, `geometry::weighted`. A name that is not there is refused:
-``there is no function `nope` ``. A function that the compiler inlined everywhere has no code of its own: set a
-breakpoint on a line in it instead. (The answer is meant to say so; not run yet.)
+``there is no function `nope` ``. A function that the compiler inlined everywhere has no code of its own; the answer says to set
+a breakpoint on a line in it instead. (Not run yet.)
 
 **At traps and throws.** Two filters, "Traps" (on by default) and "Thrown exceptions" (off). A trap stops the program
 with its frames still there. A throw stops where it happens, whether it is caught later or not.
@@ -315,19 +315,19 @@ ignored. Any other unknown key is named on the console, so a typo does not go un
 | `dispatch` | string | the build's default | How the interpreter runs the code. It changes only the speed. | `"dispatch": "switch"` |
 | `maxSteps` | number | no limit | The most steps the program may run before it is stopped. | `"maxSteps": 1000000000` |
 | `maxCompileBytes` | number | `268435456` | The most memory that loading one module may take. Raise it for a very large program. | `"maxCompileBytes": 536870912` |
-| `features` | string | `all` | The proposals the input may use: all (the default) or wasm3. | `"features": "wasm3"` |
-| `invoke` | string | `_start` | The export to call: _start by default. | `"invoke": "add"` |
+| `features` | string | `all` | The proposals the program may use: `all` or `wasm3`. | `"features": "wasm3"` |
+| `invoke` | string | `_start` | The export of a core module to call. | `"invoke": "add"` |
 | `dir` | array of strings or objects | none | Grants a component a directory, read and write. A string is HOST[::GUEST]; an object has `host` and `guest`, and can say any path. | `"dir": ["data::/data", { "host": "out", "guest": "/out" }]` |
 | `readOnlyDir` | array of strings or objects | none | As `dir`, but the component may only read. | `"readOnlyDir": [{ "host": "assets", "guest": "/assets" }]` |
 | `env` | object | none | A component's environment variables. A value of `null` passes the server's own value. | `"env": { "LANG": null, "MODE": "test" }` |
-| `guestCwd` | string | none | A component's initial working directory, by its guest path: none by default. | `"guestCwd": "/data"` |
-| `wasiCallLog` | string | none | Writes every WASI function a component reached to FILE, one per line (diagnostics). | `"wasiCallLog": "calls.log"` |
-| `allowConnect` | array of strings | none | Lets a component connect to the addresses and ports given (* for any): TCP, UDP and HTTP. Repeatable. | `"allowConnect": ["127.0.0.1:5432"]` |
-| `allowBind` | array of strings | none | Lets a component bind a socket to the addresses and ports given. Repeatable. | `"allowBind": ["127.0.0.1:8080"]` |
-| `allowListen` | array of strings | none | Lets a component listen on the addresses and ports given. Repeatable. | `"allowListen": ["127.0.0.1:8080"]` |
-| `allowLookup` | array of strings | none | Lets a component look up the name, every name below the suffix, or every name. Repeatable. | `"allowLookup": ["*.example.com"]` |
-| `inheritNetwork` | true or false | `false` | Lets a component connect, bind, listen and look up anything, as the tool could. | `"inheritNetwork": true` |
-| `tlsTrust` | string | `system` | What a component's TLS connections trust: the system's store (the default) or the certificates of a PEM file. Never nothing. | `"tlsTrust": "system"` |
+| `guestCwd` | string | none | A component's initial working directory, by its guest path. | `"guestCwd": "/data"` |
+| `wasiCallLog` | string | none | A file that gets one line for each WASI function the component reached. | `"wasiCallLog": "calls.log"` |
+| `allowConnect` | array of strings | none | Where a component may connect to: ADDRESS[/PREFIX]:PORT[-PORT], `*` for any. TCP, UDP and HTTP. | `"allowConnect": ["127.0.0.1:5432"]` |
+| `allowBind` | array of strings | none | Where a component may bind a socket: ADDRESS[/PREFIX]:PORT[-PORT]. | `"allowBind": ["127.0.0.1:8080"]` |
+| `allowListen` | array of strings | none | Where a component may listen: ADDRESS[/PREFIX]:PORT[-PORT]. | `"allowListen": ["127.0.0.1:8080"]` |
+| `allowLookup` | array of strings | none | The names a component may look up: NAME, *.SUFFIX or `*`. | `"allowLookup": ["*.example.com"]` |
+| `inheritNetwork` | true or false | `false` | Lets a component connect, bind, listen and look up anything that the server could. | `"inheritNetwork": true` |
+| `tlsTrust` | string | `system` | What a component's TLS connections trust: `system`, or the certificates of a PEM file. Never nothing. | `"tlsTrust": "system"` |
 <!-- launch-keys:end -->
 
 A component gets nothing it is not given: no directory, no variable, no network. The keys `dir` to `tlsTrust` are those
@@ -346,17 +346,20 @@ of [`isoline run`](cli.md); a core module reaches none of them. For example:
 The program's standard output and error go to the editor's console unless `stdout` or `stderr` name a file. Its input
 is empty unless `stdin` names a file: a pipe or a terminal is refused. A launch that would
 write (`stdout`, `stderr`, `wasiCallLog`) over a file it reads, such as the program itself, is refused. A core module's exported function can be run
-with `invoke` and `invokeArgs`; its result is printed to the console.
+with `invoke` and `invokeArgs`; its result is printed to the console. A module without `_start` that exports
+`_initialize` (a WASI reactor) has that called once before, so a breakpoint in the constructor of a global stops there.
 
 ## Limits
 
 **Optimised code.**
 
 - Debug at `-O0`. At `-O1` and above some variables show as `not available`, because the compiler left them no place.
-  Some can show a wrong value, and no debugger can tell. Arguments are affected most; see
-  [the limits of the reader](debug-symbols.md#limits).
-- A function that was inlined may not be found by its name, and a breakpoint may move further on than you expect. In a test
-  program built with `-O2`, a breakpoint in such a function moved into its caller, and its name was not found.
+  Some can still show a wrong value, and no debugger can tell; see [the limits of the reader](debug-symbols.md#limits).
+- A variable whose place was overwritten is `not available`: the compiler keeps several variables in one place, one
+  after the other. `:explain` then says "it was overwritten" or "it may have been overwritten". Some values are hidden
+  this way although they are right, as nobody can tell.
+- A function that was inlined everywhere cannot take a function breakpoint: set one on a line in it. A line breakpoint
+  may move further on than you expect, also into the function that the code was inlined into.
 - On the line that declares it, a variable shows what its memory held before.
 
 **What cannot be changed.** Structures as a whole, keys of a map, and values without one place.

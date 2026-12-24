@@ -295,6 +295,9 @@ TEST_CASE("LaunchArguments.everyKeyIsDescribedWithAnExampleThatIsTaken")
         CHECK_FALSE(each.type.empty());
         CHECK_FALSE(each.fallback.empty());
         CHECK_FALSE(each.does.empty());
+        // Words of the command line, which mean nothing in a launch, or say the column beside them again.
+        CHECK_FALSE(each.does.contains("Repeatable"));
+        CHECK_FALSE(each.does.contains("default"));
         auto const program =
             each.key == "program" ? std::string {} : std::string { R"("program": "a.wasm", )" };
         static_cast<void>(planOf(std::format(R"({{ {}"{}": {} }})", program, each.key, each.example)));
