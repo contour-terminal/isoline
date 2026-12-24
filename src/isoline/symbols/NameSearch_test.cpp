@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <optional>
@@ -13,6 +14,7 @@
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/NameSearch.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/detail/VariableSource.hpp>
@@ -42,8 +44,12 @@ class Searched
   public:
     /// @param description The program, which must outlive this object.
     /// @param limits What an index of names may take.
-    explicit Searched(Description& description, detail::NameLimits const& limits = {}):
-        _info { description.open() }, _source { _info, limits, SymbolOptions {}.locationBudget, nullptr }
+    /// @param allUnits What an index over all units has; null for none.
+    explicit Searched(Description& description,
+                      detail::NameLimits const& limits = {},
+                      detail::AskAllUnits allUnits = nullptr):
+        _info { description.open() },
+        _source { _info, limits, SymbolOptions {}.locationBudget, nullptr, {}, std::move(allUnits) }
     {
     }
 
@@ -265,7 +271,10 @@ TEST_CASE("NameSearch.aVariableIsMeantFromItsDeclarationOn", "[symbols]")
     made.end();
     auto searched = Searched { made };
     CHECK(searched.shown("x", function, {}, 9) == "1");
-    CHECK(searched.shown("x", function, {}, 10) == "2");
+    // The line that declares it has not run, and there is another one.
+    CHECK(searched.shown("x", function, {}, 10) == "?2");
+    CHECK(searched.shown("alone", function, {}, 10) == "3");
+    CHECK(searched.shown("x", function, {}, 11) == "2");
     CHECK(searched.shown("alone", function, {}, 9) == "3");
 }
 
@@ -309,7 +318,8 @@ TEST_CASE("NameSearch.membersAreNearerThanWhatIsAroundButNotThanWhatIsInside", "
     CHECK(searched.shown("outer", method) == "1");
     CHECK(searched.shown("both", method) == "0");
     CHECK(searched.shown("::both", method) == "1");
-    CHECK(searched.shown("Local", method) == "Local");
+    // Clang does not tell the block of the enumeration, which may be another one than the frame's.
+    CHECK(searched.shown("Local", method) == "?Local");
 }
 
 TEST_CASE("NameSearch.aMemberIsMeantThoughTheObjectCannotBeRead", "[symbols]")
@@ -351,8 +361,225 @@ TEST_CASE("NameSearch.aMemberIsMeantThoughTheObjectCannotBeRead", "[symbols]")
     CHECK(searched.shown("nothing", known) == "-");
     // Of this type nobody knows the members.
     CHECK(searched.shown("outer", unknown) == "?2");
-    CHECK(searched.find("outer", unknown).detail == "`this` cannot be read, so it may be a member");
+    CHECK(searched.find("outer", unknown).detail == "it may be a member of `F`, whose members are not known");
     CHECK(searched.shown("nothing", unknown) == "?-");
-    CHECK(searched.shown("outer", ofHuge) == "?2");
-    CHECK(searched.find("outer", ofHuge).detail.contains("may be a member"));
+    // One with more members than a page shows is looked through all the same.
+    CHECK(searched.shown("outer", ofHuge) == "2");
+}
+
+namespace
+{
+
+/// The line and the file of a declaration.
+[[nodiscard]] Given onLine(uint64_t line)
+{
+    return number(At::DeclLine, line);
+}
+
+[[nodiscard]] Given inFile(uint64_t file)
+{
+    return number(At::DeclFile, file);
+}
+
+} // namespace
+
+TEST_CASE("NameSearch.whatIsNotReadToItsEndLeavesADoubt", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "outer", integer, 1);
+    // More of one name than are looked at.
+    auto const many = 2 * detail::Names::MostOfAName;
+    for (auto const index: std::views::iota(std::size_t { 0 }, many))
+    {
+        made.begin(Tag::Namespace, { named(std::format("n{}", index)) });
+        constant(made, "many", integer, static_cast<int64_t>(index));
+        made.end();
+    }
+    constant(made, "many", integer, -1);
+    auto const base = made.add(Tag::StructureType, { named("Base"), flag(At::Declaration) });
+    made.begin(Tag::StructureType, { named("Derived"), number(At::ByteSize, 1) });
+    made.add(Tag::Inheritance, { ofType(base), number(At::DataMemberLocation, 0) });
+    auto const method = made.add(Tag::Subprogram, { named("f"), flag(At::Declaration) });
+    made.end();
+    auto const plain = made.add(Tag::Subprogram, { named("main") });
+    auto searched = Searched { made };
+
+    CHECK(searched.shown("outer", plain) == "1");
+    CHECK(searched.find("many", plain).certainty == Certainty::Uncertain);
+    CHECK(searched.find("many", plain).detail == "there are too many of this name");
+    // The base may have it.
+    CHECK(searched.shown("outer", method) == "?1");
+    CHECK(searched.find("outer", method).detail.contains("`Base`"));
+    CHECK(searched.shown("Derived::outer", method) == "?-");
+    CHECK(searched.shown("::outer", method) == "1");
+}
+
+TEST_CASE("NameSearch.aDeclarationBehindTheFunctionIsNotMeantWhereThereIsAnother", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const placed = [&](std::string_view name, int64_t value, uint64_t file, uint64_t line) {
+        made.add(
+            Tag::Variable,
+            { named(name), ofType(integer), negative(At::ConstValue, value), inFile(file), onLine(line) });
+    };
+    placed("both", 1, 1, 1);
+    placed("header", 2, 1, 1);
+    placed("before", 3, 1, 1);
+    made.begin(Tag::Namespace, { named("n") });
+    placed("before", 13, 1, 5);
+    auto const function = made.add(Tag::Subprogram, { named("f"), inFile(1), onLine(10) });
+    placed("both", 11, 1, 20);
+    placed("header", 12, 2, 1);
+    placed("alone", 14, 1, 20);
+    made.end();
+    auto searched = Searched { made };
+
+    CHECK(searched.shown("before", function) == "13");
+    CHECK(searched.shown("both", function) == "?11");
+    CHECK(searched.find("both", function).detail.contains("behind the function"));
+    CHECK(searched.shown("header", function) == "?12");
+    // There is no other one that could be meant.
+    CHECK(searched.shown("alone", function) == "14");
+}
+
+TEST_CASE("NameSearch.namespacesThatAreBroughtBringOthers", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const third = made.begin(Tag::Namespace, { named("third") });
+    constant(made, "deep", integer, 3);
+    constant(made, "both", integer, 4);
+    made.end();
+    auto const second = made.begin(Tag::Namespace, { named("second") });
+    made.add(Tag::ImportedModule, { refers(At::Import, third) });
+    constant(made, "both", integer, 5);
+    made.end();
+    // Two that name each other, and one that names itself.
+    made.add(Tag::ImportedModule, { refers(At::Import, second) });
+    made.begin(Tag::Namespace, { named("third") });
+    made.add(Tag::ImportedModule, { refers(At::Import, second) });
+    made.add(Tag::ImportedModule, { refers(At::Import, third) });
+    made.end();
+    // One that leads nowhere.
+    made.add(Tag::ImportedModule, {});
+    auto const enumeration =
+        made.begin(Tag::EnumerationType,
+                   { named("State"), ofType(integer), number(At::ByteSize, 4), flag(At::EnumClass) });
+    made.add(Tag::Enumerator, { named("Running"), negative(At::ConstValue, 4) });
+    made.end();
+    made.begin(Tag::Namespace, { named("inner") });
+    made.add(Tag::ImportedDeclaration, { refers(At::Import, enumeration), named("Alias") });
+    auto const function = made.begin(Tag::Subprogram, { named("f") });
+    made.end();
+    made.end();
+    auto searched = Searched { made };
+
+    CHECK(searched.shown("deep", function) == "3");
+    // C++ calls it ambiguous.
+    CHECK(searched.find("both", function).certainty == Certainty::Uncertain);
+    CHECK(searched.shown("Alias::Running", function) == "Running");
+    CHECK(searched.shown("inner::Alias::Running", function) == "Running");
+    CHECK(searched.shown("Alias::Stopped", function) == "-");
+}
+
+TEST_CASE("NameSearch.aUsingThatCannotBeReadLeavesADoubt", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "x", integer, 1);
+    auto const function = made.begin(Tag::Subprogram, { named("f") });
+    made.add(Tag::ImportedDeclaration, {});
+    made.end();
+    auto searched = Searched { made };
+    CHECK(searched.shown("x", function) == "?1");
+    CHECK(searched.find("x", function).detail.contains("`using`"));
+}
+
+TEST_CASE("NameSearch.whatABlockWithoutCodeHasMayBeMeant", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "x", integer, 1);
+    constant(made, "z", integer, 1);
+    auto const function = made.begin(Tag::Subprogram, { named("f") });
+    made.begin(Tag::LexicalBlock, {});
+    constant(made, "x", integer, 2);
+    made.end();
+    made.begin(
+        Tag::LexicalBlock,
+        { { .name = At::LowPc, .form = dwarf::Form::Addr, .value = dwarf::testing::Bytes {}.u32(0x100) },
+          number(At::HighPc, 0x10) });
+    constant(made, "z", integer, 2);
+    made.end();
+    made.end();
+    auto searched = Searched { made };
+    CHECK(searched.find("x", function).certainty == Certainty::Uncertain);
+    // The frame is not in the other block.
+    CHECK(searched.shown("z", function) == "1");
+}
+
+TEST_CASE("NameSearch.aTypeInTheFunctionMayHideAVariable", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "stat", integer, 1);
+    auto const function = made.begin(Tag::Subprogram, { named("f") });
+    made.add(Tag::StructureType, { named("stat"), number(At::ByteSize, 1) });
+    made.add(Tag::StructureType, { named("alone"), number(At::ByteSize, 1) });
+    made.end();
+    auto searched = Searched { made };
+    CHECK(searched.shown("stat", function) == "?1");
+    CHECK(searched.shown("alone", function) == "-");
+}
+
+TEST_CASE("NameSearch.variablesOfOtherUnits", "[symbols]")
+{
+    auto made = Description {};
+    auto const at = [&](std::string_view name, uint32_t address, bool isShared) {
+        auto const integer = made.integer();
+        auto const place = expression(At::Location, dwarf::testing::Bytes {}.u8(0x03).u32(address));
+        return isShared ? made.add(Tag::Variable, { named(name), ofType(integer), flag(At::External), place })
+                        : made.add(Tag::Variable, { named(name), ofType(integer), place });
+    };
+    made.begin(Tag::Namespace, { named("n") });
+    auto const function = made.add(Tag::Subprogram, { named("f") });
+    made.end();
+    auto everywhere = detail::NamesInUnits {};
+    for (auto const second: { 0x20U, 0x30U })
+    {
+        made.unit();
+        everywhere.values.push_back(at("same", 0x10, true));
+        everywhere.values.push_back(at("different", second, true));
+        everywhere.values.push_back(at("own", second, false));
+        made.begin(Tag::EnumerationType, { ofType(made.integer()), number(At::ByteSize, 4) });
+        everywhere.values.push_back(
+            made.add(Tag::Enumerator, { named("Enumerated"), negative(At::ConstValue, 1) }));
+        made.end();
+        made.begin(Tag::Namespace, {});
+        everywhere.values.push_back(at("hidden", second, true));
+        made.end();
+        everywhere.functions.push_back(made.add(Tag::Subprogram, { named("called"), flag(At::External) }));
+    }
+    auto searched = Searched { made, {}, [&](detail::QualifiedName const&) { return everywhere; } };
+
+    // One that several units define, as an inline variable, is one.
+    CHECK(searched.shown("same", function) == "0");
+    CHECK(searched.shown("different", function) == "?0");
+    CHECK(searched.find("different", function).detail.contains("2 of this name"));
+    for (auto const* const name: { "own", "hidden" })
+    {
+        CAPTURE(name);
+        CHECK(searched.shown(name, function) == "?-");
+        CHECK(searched.find(name, function).detail.contains("another source file"));
+    }
+    CHECK(searched.shown("Enumerated", function) == "?Enumerated");
+    CHECK(searched.shown("called", function) == "-");
+    CHECK(searched.shown("nothing", function) == "-");
+
+    everywhere.missed = "the names are too many";
+    CHECK(searched.shown("same", function) == "?0");
+    CHECK(searched.shown("nothing", function) == "?-");
+    CHECK(searched.find("nothing", function).detail == everywhere.missed);
 }
