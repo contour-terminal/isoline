@@ -42,6 +42,10 @@ namespace
         "u8",       "u16",      "u32",      "u64",    "usize",   "f32",     "f64",
     });
 
+    /// How many pointers are followed to a member in a Rust frame. More are debug information that points to
+    /// itself.
+    constexpr auto MaxRustPointers = uint32_t { 64 };
+
     /// A value of the guest. Its number is read once, as the guest's other threads may go on.
     struct Operand
     {
@@ -432,15 +436,7 @@ namespace
             auto const* const object = valueAt(node.object);
             if (object == nullptr)
                 return refused(ExpressionErrorCode::UnknownMember, index, "a number has none");
-            // The object's own, then those of what it points to.
-            auto found = memberOf(*object, node.name);
-            if (!found.value.has_value())
-                if (auto const target = object->child("*"); target.value.has_value())
-                {
-                    auto const own =
-                        orElse(std::move(found), { .certainty = target.certainty, .detail = target.detail });
-                    found = orElse(own, memberOf(*target.value, node.name));
-                }
+            auto found = memberOnTheWay(*object, node.name);
             if (!found.value.has_value())
                 return refused(ExpressionErrorCode::UnknownMember,
                                index,
@@ -450,6 +446,26 @@ namespace
                                            found.detail));
             remember(index, found);
             return Operand { .value = *std::move(found.value) };
+        }
+
+        /// The member of a value or, if it has none, of what it points to. Rust goes on through references
+        /// and boxes until there is one (`self.x` of a `&Box<T>`); C and C++ follow one pointer.
+        [[nodiscard]] Lookup memberOnTheWay(Value object, std::string const& name) const
+        {
+            auto found = memberOf(object, name);
+            for ([[maybe_unused]] auto const level: std::views::iota(0U, isRust() ? MaxRustPointers : 1U))
+            {
+                if (found.value.has_value())
+                    break;
+                auto const target = object.child("*");
+                if (!target.value.has_value())
+                    break;
+                auto const own =
+                    orElse(std::move(found), { .certainty = target.certainty, .detail = target.detail });
+                object = *target.value;
+                found = orElse(own, memberOf(object, name));
+            }
+            return found;
         }
 
         /// @p later, which was looked for because @p earlier is none. If there may be an earlier one after
