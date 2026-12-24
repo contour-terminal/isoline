@@ -313,7 +313,9 @@ frames of the same `LogicalFrame::physicalFrame`: a frame of one source means no
 The operands of an instruction that trapped cannot be read. Their page is empty then and ends with `NotReadable`.
 
 To show the instructions themselves, `text::InstructionPrinter` of `isoline::text` gives the text of each, and
-`CodeMap::instructionAt()` the instruction at an offset.
+`CodeMap::instructionAt()` the instruction at an offset. Give the printer `WriterOptions::maxTextBytes`, the most text of
+one instruction, such as 4096: a `br_table` has as many labels as its module likes, and the default allows 1 GiB. Beyond
+it the answer is `TextTooLarge`.
 
 ## Rules for your own types
 
