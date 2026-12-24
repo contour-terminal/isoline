@@ -151,7 +151,7 @@ TEST_CASE("dap.EngineHandlers: code that was made without debug code has no list
     auto program = IdleProgram { emptyModule(isoline::api::DebugCode::Omitted) };
     auto guest = NoGuest {};
     auto debugger = isoline::debug::Debugger { guest };
-    auto handlers = detail::EngineHandlers { program, debugger, guest, Limits {}, {}, {} };
+    auto handlers = detail::EngineHandlers { program, debugger, guest, guest, Limits {}, {}, {} };
     auto const answer =
         handlers.answer(Command::Disassemble,
                         { .arguments = isoline::json::Object { { "memoryReference", "0x100000008" },
