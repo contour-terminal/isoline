@@ -275,6 +275,26 @@ TEST_CASE("WasmSymbols.boundsTheNamesOfAStack")
     CHECK(symbols.scopes(frames.back()).empty());
 }
 
+TEST_CASE("WasmSymbols.knowsNothingOfAFunctionThatTheModuleHasNot")
+{
+    // Whatever an IStack of one's own says, and a frame that was kept for another module.
+    auto const map = namedFunctions(1, {});
+    auto symbols = WasmSymbols { map };
+    auto stack =
+        FakeStack { { debug::CodeLocation { .function = 7, .offset = 0 }, map.locationOf(0, 0).value() } };
+    auto const frames = symbols.stack(stack);
+    REQUIRE(frames.size() == 2);
+    CHECK(frames.front() == LogicalFrame {});
+    CHECK(frames.back().function == "function0");
+    auto foreign = frames.back();
+    foreign.token.first = 8;
+    CHECK(symbols.scopes(foreign).empty());
+    auto guest = FakeGuest {};
+    for (auto const space: { WasmSpace::Local, WasmSpace::Operand, WasmSpace::Global })
+        CHECK(symbols.variables(foreign, { .token = { .first = std::to_underlying(space) } }, guest, 0, 10)
+                  .values.empty());
+}
+
 TEST_CASE("WasmSymbols.makesNoNamesBeyondWhatAStackMayTake")
 {
     // Each of the names is shown in four times its bytes: 262 of them fit. The last one alone would, too, but
