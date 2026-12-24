@@ -130,7 +130,7 @@ struct Answer
     /// without a run of the guest.
     std::optional<StopVerdict> next {};
 
-    std::vector<json::Object> events {}; ///< To send right behind the answer.
+    std::vector<json::Object> events {}; ///< What the client is told beside it.
 };
 
 /// Whether a person waits for the guest to stop.

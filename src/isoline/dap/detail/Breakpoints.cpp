@@ -4,7 +4,6 @@
 #include <core/Utils.hpp>
 
 #include <algorithm>
-#include <array>
 #include <charconv>
 #include <format>
 #include <functional>
@@ -23,27 +22,22 @@ namespace isoline::dap::detail
 namespace
 {
     /// What a person is told of a breakpoint that the debugger refused.
-    struct RefusalRow
-    {
-        debug::BreakpointErrorCode code; ///< Why it was.
-        std::string_view message;        ///< It in words.
-    };
-
-    constexpr auto Refusals = std::to_array<RefusalRow>({
-        { .code = debug::BreakpointErrorCode::NoSuchFunction, .message = "there is no such function" },
-        { .code = debug::BreakpointErrorCode::ImportedFunction,
-          .message = "the function is imported: its code is not in this module" },
-        { .code = debug::BreakpointErrorCode::NoSuchInstruction, .message = "there is no such instruction" },
-        { .code = debug::BreakpointErrorCode::NotAStop,
-          .message = "nothing there is ever run, nor behind it in the function" },
-        { .code = debug::BreakpointErrorCode::NoDebugCode,
-          .message = "the module was made without debug code, so nothing in it stops" },
-        { .code = debug::BreakpointErrorCode::NoSuchBreakpoint, .message = "there is no such breakpoint" },
-    });
-
     constexpr std::string_view messageOf(debug::BreakpointErrorCode code)
     {
-        return std::ranges::find(Refusals, code, &RefusalRow::code)->message;
+        // Without a default, so that the compiler names a reason that is new.
+        switch (code)
+        {
+            case debug::BreakpointErrorCode::NoSuchFunction: return "there is no such function";
+            case debug::BreakpointErrorCode::ImportedFunction:
+                return "the function is imported: its code is not in this module";
+            case debug::BreakpointErrorCode::NoSuchInstruction: return "there is no such instruction";
+            case debug::BreakpointErrorCode::NotAStop:
+                return "nothing there is ever run, nor behind it in the function";
+            case debug::BreakpointErrorCode::NoDebugCode:
+                return "the module was made without debug code, so nothing in it stops";
+            case debug::BreakpointErrorCode::NoSuchBreakpoint: return "there is no such breakpoint";
+        }
+        return "it cannot be set";
     }
 
     /// The function index of `func[7]`.

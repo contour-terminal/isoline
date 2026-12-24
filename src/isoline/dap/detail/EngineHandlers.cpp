@@ -39,33 +39,32 @@ namespace isoline::dap::detail
 
 namespace
 {
-    /// How a stop of the engine is shown, but one at a breakpoint.
-    struct StopRow
+    /// How a stop of the engine is shown. Without a default, as the next: the compiler names what is new.
+    constexpr StopKind kindOf(debug::StopReason reason) noexcept
     {
-        debug::StopReason reason; ///< The engine's reason.
-        StopKind kind;            ///< The protocol's.
-    };
+        switch (reason)
+        {
+            case debug::StopReason::Breakpoint: return StopKind::Breakpoint;
+            case debug::StopReason::Step: return StopKind::Step;
+            case debug::StopReason::Pause: return StopKind::Pause;
+            case debug::StopReason::Entry: return StopKind::Entry;
+            case debug::StopReason::Trap:
+            case debug::StopReason::Throw: break;
+        }
+        return StopKind::Exception;
+    }
 
-    constexpr auto StopRows = std::to_array<StopRow>({
-        { .reason = debug::StopReason::Step, .kind = StopKind::Step },
-        { .reason = debug::StopReason::Pause, .kind = StopKind::Pause },
-        { .reason = debug::StopReason::Entry, .kind = StopKind::Entry },
-        { .reason = debug::StopReason::Trap, .kind = StopKind::Exception },
-        { .reason = debug::StopReason::Throw, .kind = StopKind::Exception },
-    });
-
-    /// How a stop at a breakpoint is shown.
-    struct BreakpointStop
+    /// How a stop at a breakpoint is shown, by what the first that holds was set for.
+    constexpr StopKind kindOf(BreakpointKind kind) noexcept
     {
-        BreakpointKind breakpoint; ///< What the first breakpoint that holds was set for.
-        StopKind stop;             ///< The protocol's.
-    };
-
-    constexpr auto BreakpointStops = std::to_array<BreakpointStop>({
-        { .breakpoint = BreakpointKind::Line, .stop = StopKind::Breakpoint },
-        { .breakpoint = BreakpointKind::Function, .stop = StopKind::FunctionBreakpoint },
-        { .breakpoint = BreakpointKind::Instruction, .stop = StopKind::InstructionBreakpoint },
-    });
+        switch (kind)
+        {
+            case BreakpointKind::Line: break;
+            case BreakpointKind::Function: return StopKind::FunctionBreakpoint;
+            case BreakpointKind::Instruction: return StopKind::InstructionBreakpoint;
+        }
+        return StopKind::Breakpoint;
+    }
 
     /// How far a step goes.
     enum class StepUnit : uint8_t
@@ -269,7 +268,7 @@ Decision EngineHandlers::decide(debug::StopReason reason)
         return { .verdict = debug::Resume { .kind = debug::ResumeKind::Continue } };
     if (auto plan = look(reason); plan.has_value())
         return { .verdict = *std::move(plan) };
-    auto stop = shownStop(std::ranges::find(StopRows, reason, &StopRow::reason)->kind);
+    auto stop = shownStop(kindOf(reason));
     if (auto exception = describeException(*_guest->pausedGuest(), *_program, _limits.nameBytes);
         exception.has_value())
         stop.text = std::move(exception->description);
@@ -293,7 +292,7 @@ Decision EngineHandlers::decideBreakpoint()
                  .events = std::move(events) };
     // A stop that is not a step's is shown whatever the driver has in progress.
     static_cast<void>(look(debug::StopReason::Breakpoint, hit.lines));
-    auto stop = shownStop(std::ranges::find(BreakpointStops, hit.kind, &BreakpointStop::breakpoint)->stop);
+    auto stop = shownStop(kindOf(hit.kind));
     stop.hitBreakpoints = std::move(hit.ids);
     return { .verdict = std::move(stop), .events = std::move(events) };
 }

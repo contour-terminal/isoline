@@ -20,14 +20,20 @@ namespace isoline::dap::detail
 
 namespace
 {
-    /// The name a thread is shown by, which says of one that waits that it does.
+    /// The name a thread is shown by, which says of one that cannot go on by itself what it waits for.
     std::string shownName(ThreadEntry const& thread)
     {
-        if (thread.state != ThreadState::Waits)
-            return thread.name;
-        return thread.waitsFor.empty()
-                   ? std::format("{} (waits for the host)", thread.name)
-                   : std::format("{} (waits for the host: {})", thread.name, thread.waitsFor);
+        switch (thread.state)
+        {
+            case ThreadState::Runs:
+            case ThreadState::Ready: break;
+            case ThreadState::Waits:
+                return thread.waitsFor.empty()
+                           ? std::format("{} (waits for the host)", thread.name)
+                           : std::format("{} (waits for the host: {})", thread.name, thread.waitsFor);
+            case ThreadState::Suspended: return std::format("{} (suspended)", thread.name);
+        }
+        return thread.name;
     }
 
     json::Object stoppedEvent(ShownStop const& stop)
@@ -275,11 +281,13 @@ SessionLogic::Outcome SessionLogic::serveByRow(Command command, Request const& r
 SessionLogic::Outcome SessionLogic::serveByHandlers(Command command, Request const& request)
 {
     auto answer = handlers().answer(command, request);
-    if (!answer.body.has_value())
-        return std::unexpected { std::move(answer.body).error() };
-    send(success(request, *std::move(answer.body)));
-    for (auto& each: answer.events)
-        send(std::move(each));
+    auto error = answer.body.has_value() ? std::nullopt : std::optional { std::move(answer.body).error() };
+    if (!error.has_value())
+        send(success(request, *std::move(answer.body)));
+    for (auto& event: answer.events)
+        send(std::move(event));
+    if (error.has_value())
+        return std::unexpected { *std::move(error) };
     if (!answer.next.has_value())
         return {};
     if (auto const* const stop = std::get_if<ShownStop>(&*answer.next); stop != nullptr)
@@ -477,8 +485,9 @@ void SessionLogic::decideStop(debug::StopReason reason)
 
 void SessionLogic::decideTurn()
 {
+    // One that is suspended runs no more than one that waits: only the host ends what all of them are in.
     auto const waits = [](ThreadEntry const& thread) {
-        return thread.state == ThreadState::Waits;
+        return thread.state == ThreadState::Waits || thread.state == ThreadState::Suspended;
     };
     if (isPauseWanted() && std::ranges::all_of(_threads, waits))
     {

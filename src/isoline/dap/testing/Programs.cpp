@@ -410,16 +410,25 @@ namespace
             auto entry = ThreadEntry { .id = 1, .name = "main", .state = ThreadState::Ready };
             if (_store.has_value())
                 for (auto const& thread: _store->threads())
-                    entry.state = StateOf[static_cast<std::size_t>(thread.state)];
+                    entry.state = stateOf(thread.state);
             return { entry };
         }
 
         [[nodiscard]] std::string trapText() const override { return _store->trapMessage(); }
 
       private:
-        /// By component::GuestThreadState: Waiting, Ready, Running.
-        static constexpr auto StateOf =
-            std::array { ThreadState::Waits, ThreadState::Ready, ThreadState::Runs };
+        /// The session's word for a state of the engine's. Without a default, so that the compiler names a
+        /// state that is new.
+        [[nodiscard]] static ThreadState stateOf(component::GuestThreadState state) noexcept
+        {
+            switch (state)
+            {
+                case component::GuestThreadState::Waiting: return ThreadState::Waits;
+                case component::GuestThreadState::Ready: return ThreadState::Ready;
+                case component::GuestThreadState::Running: return ThreadState::Runs;
+            }
+            return ThreadState::Ready;
+        }
 
         [[nodiscard]] component::Component loaded(ProgramRow const& row) const
         {
