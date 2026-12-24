@@ -5,10 +5,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory_resource>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -47,6 +50,29 @@ using isoline::compiler::x86_64::testing::AllFeatures;
 using isoline::compiler::x86_64::testing::Optimization;
 using isoline::compiler::x86_64::testing::SelectionOptions;
 using isoline::compiler::x86_64::testing::selectOf;
+
+/// Every instruction of @p buffer's code as text, in order, the labels resolved first.
+[[nodiscard]] std::vector<std::string> instructionsOf(CodeBuffer& buffer)
+{
+    REQUIRE(buffer.resolve().has_value());
+    auto const bytes = std::span<uint8_t const> { buffer.bytes() };
+    auto texts = std::vector<std::string> {};
+    auto offset = std::size_t { 0 };
+    while (offset < bytes.size())
+    {
+        auto const instruction = isoline::compiler::x86_64::decodeInstruction(bytes.subspan(offset));
+        REQUIRE(instruction.has_value());
+        texts.push_back(isoline::compiler::x86_64::textOf(*instruction));
+        offset += instruction->length;
+    }
+    return texts;
+}
+
+/// Whether @p text is a call through memory, `call qword ptr [...]`, which Zen 5 microcodes.
+[[nodiscard]] bool callsThroughMemory(std::string_view text)
+{
+    return text.starts_with("call qword ptr [");
+}
 
 } // namespace
 
@@ -431,5 +457,30 @@ TEST_CASE("Target.codeLimitIsARowPerTarget")
             X64Target::create(TargetDescription { .architecture = Architecture::X64, .abi = abi });
         REQUIRE(target.has_value());
         CHECK(target->codeLimit() == (uint64_t { 1 } << 31U) - 1);
+    }
+}
+
+TEST_CASE("Target.hostAdapterCallsItsThunkThroughARegister")
+{
+    // A typed host function's thunk, called on every typed host call: through rax, loaded from the record,
+    // never `call [r11 + thunk]`, which Zen 5 microcodes (six ops, about two cycles more). Under both host
+    // conventions; the stubs of the adapter's slow paths are no typed call's.
+    for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
+    {
+        CAPTURE(static_cast<int>(abi));
+        auto const target =
+            X64Target::create(TargetDescription { .architecture = Architecture::X64, .abi = abi });
+        REQUIRE(target.has_value());
+        auto arena = std::pmr::monotonic_buffer_resource {};
+        auto buffer = CodeBuffer { arena };
+        auto const types = std::array { isoline::compiler::intermediate::Type::I32 };
+        target->emitHostAdapter(types, types, buffer, buffer.createLabel());
+        auto const texts = instructionsOf(buffer);
+        auto const thunk = std::ranges::find(texts, std::string_view { "call rax" });
+        REQUIRE(thunk != texts.end());
+        REQUIRE(thunk != texts.begin());
+        CHECK(std::prev(thunk)->starts_with("mov rax, qword ptr [r11"));
+        // The first call is the thunk's: no call through memory before it.
+        CHECK(std::ranges::none_of(texts.begin(), thunk, callsThroughMemory));
     }
 }
