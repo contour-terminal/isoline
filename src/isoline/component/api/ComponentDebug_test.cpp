@@ -784,7 +784,7 @@ TEST_CASE("ComponentDebug.aSecondThreadIsNamedOnceAndNotStopped", "[debug]")
         CHECK(pending->state() == PendingState::Returned);
         // The second goes on after it, and ends.
         CHECK(program.threads().empty());
-        CHECK(std::ranges::count(guest.events, "second thread") == 1);
+        CHECK(std::ranges::count(guest.events, std::string_view { "second thread" }) == 1);
         CHECK(std::ranges::none_of(guest.events,
                                    [](std::string const& event) { return event.ends_with(" worker"); }));
     }
