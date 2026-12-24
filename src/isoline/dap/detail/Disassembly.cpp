@@ -2,6 +2,7 @@
 #include <isoline/dap/detail/Disassembly.hpp>
 
 #include <algorithm>
+#include <limits>
 #include <ranges>
 #include <utility>
 
@@ -30,8 +31,8 @@ Disassembly::Disassembly(uint32_t number, debug::CodeMap const& code, std::size_
 
 std::vector<ListedInstruction> Disassembly::list(uint32_t offset, int64_t skipped, std::size_t count) const
 {
-    // Far out there is nothing on either side; farther, an address would be below 0.
-    constexpr auto Far = int64_t { 1 } << 31;
+    // Far out there is nothing on either side; farther, the sum could not be told.
+    constexpr auto Far = int64_t { 1 } << 40;
     auto const first = placeAt(offset) + std::clamp(skipped, -Far, Far);
     auto rows = std::vector<ListedInstruction> {};
     rows.reserve(count);
@@ -64,15 +65,18 @@ int64_t Disassembly::placeAt(uint32_t offset) const
 ListedInstruction Disassembly::at(int64_t place) const
 {
     auto const& functions = _code->module().code;
+    // Beyond the code, an offset as far from it as the place is, but within the module's addresses.
+    auto const beyond = [this](int64_t offset) {
+        auto const within =
+            std::clamp(offset, int64_t { 0 }, int64_t { std::numeric_limits<uint32_t>::max() });
+        return ListedInstruction { .address = _base + static_cast<uint64_t>(within) };
+    };
     if (functions.empty())
-        return { .address = _base + static_cast<uint64_t>(place) };
-    // The addresses may leave those of the module.
+        return beyond(place);
     if (place < 0)
-        return { .address =
-                     _base + functions.front().instructionOffsets.front() + static_cast<uint64_t>(place) };
+        return beyond(int64_t { functions.front().instructionOffsets.front() } + place);
     if (place >= _firsts.back())
-        return { .address = _base + functions.back().instructionOffsets.back() + 1
-                            + static_cast<uint64_t>(place - _firsts.back()) };
+        return beyond(int64_t { functions.back().instructionOffsets.back() } + 1 + place - _firsts.back());
     auto const function = std::ranges::upper_bound(_firsts, place) - _firsts.begin() - 1;
     auto const index = static_cast<std::size_t>(place - _firsts[static_cast<std::size_t>(function)]);
     auto const location =

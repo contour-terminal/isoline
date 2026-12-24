@@ -143,6 +143,8 @@ namespace
                      (memory 1) (data (i32.const 16) "hello")
                      (func $first (result i32) (local i64) (i32.load8_u (i32.const 16)))
                      (func $run (export "run") (result i32) (nop) (call $first))))" },
+        { .name = "grows.wat", .kind = ProgramKind::Module, .text = R"((module (memory 1)
+                     (func $run (export "run") (drop (memory.grow (i32.const 1))) (nop))))" },
         { .name = "remembers64.wat", .kind = ProgramKind::Module, .text = R"((module
                      (memory i64 1) (data (i64.const 16) "hello")
                      (func $run (export "run") (result i32) (nop) (i32.load8_u (i64.const 16)))))" },
@@ -394,8 +396,12 @@ namespace
                 _wakeup.ring();
             });
             for (auto const& module: _component.coreModules())
-                _modules.push_back(
-                    { .name = std::format("module {}", _modules.size() + 1), .module = module });
+                // What the SDK puts behind its program are a shim and a fixup.
+                _modules.push_back({ .name = std::format("module {}", _modules.size() + 1),
+                                     .module = module,
+                                     .role = row.kind == ProgramKind::Command && !_modules.empty()
+                                                 ? ModuleRole::Glue
+                                                 : ModuleRole::Program });
         }
 
         [[nodiscard]] std::span<ModuleEntry const> modules() const noexcept override { return _modules; }

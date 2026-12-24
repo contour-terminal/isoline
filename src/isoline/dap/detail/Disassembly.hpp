@@ -18,7 +18,8 @@ namespace isoline::dap::detail
 struct ListedInstruction
 {
     /// Where it stands. Before a module's first instruction and behind its last the places go on, one byte
-    /// each, so that every row of a listing has an address of its own, and they rise.
+    /// each, so that a client can go on from any row. They end with the module's own addresses, the first or
+    /// last of which then stands more than once: no row has an address of another module.
     uint64_t address = 0;
     std::string text {}; ///< It, as the text format writes it; empty where there is none.
     std::optional<debug::CodeLocation> location {}; ///< It in its module; nothing where there is none.

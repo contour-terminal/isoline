@@ -140,3 +140,18 @@ TEST_CASE("dap.EngineHandlers: a person is told what source is missing, but not 
     CHECK(!toldOf(external).empty());
     CHECK(!toldOf(external).contains("has no debug information"));
 }
+
+TEST_CASE("dap.EngineHandlers: code that was made without debug code has no listing", "[dap]")
+{
+    auto program = IdleProgram { emptyModule(isoline::api::DebugCode::Omitted) };
+    auto guest = NoGuest {};
+    auto debugger = isoline::debug::Debugger { guest };
+    auto handlers = detail::EngineHandlers { program, debugger, guest, Limits {}, {}, {} };
+    auto const answer =
+        handlers.answer(Command::Disassemble,
+                        { .arguments = isoline::json::Object { { "memoryReference", "0x100000008" },
+                                                               { "instructionCount", 1 } } });
+    REQUIRE(!answer.body.has_value());
+    CHECK(answer.body.error().detail
+          == "the module was made without debug code, so its instructions are not known");
+}
