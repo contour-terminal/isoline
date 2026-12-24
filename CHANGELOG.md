@@ -51,6 +51,9 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
 
 ### Changed
 
+- **`isoline run --invoke` initializes a reactor**: a core module that exports `_initialize`, and no `_start`, has it
+  called once before the export that is invoked, as WASI's application ABI asks. A C++ module's global constructors
+  run so.
 - **A component's exports are found by semver-compatible version**, as its imports already were: `isoline run`,
   `isoline serve`, `ComponentInstance::function`, `module` and `resource`, and the typed bindings take the exact
   name, else the highest compatible version of the interface. A guest built against another WASI 0.3 release than

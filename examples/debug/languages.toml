@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Helix: in this directory, as .helix/languages.toml, or in your own languages.toml.
+[[language]]
+name = "cpp"
+
+[language.debugger]
+name = "isoline"
+transport = "stdio"
+command = "isoline"
+args = ["debug"]
+
+[[language.debugger.templates]]
+name = "program"
+request = "launch"
+completion = [{ name = "program", completion = "filename" }]
+args = { program = "{0}" }

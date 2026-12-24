@@ -85,6 +85,7 @@ target_sources(isoline_cli
             IsolineApp.hpp
             LaunchArguments.hpp
             ModuleRun.hpp
+            Reactor.hpp
             NetworkOptions.hpp
             Reference.hpp
             RequestWatchdog.hpp

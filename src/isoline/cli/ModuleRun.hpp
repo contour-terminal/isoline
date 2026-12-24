@@ -49,8 +49,9 @@ class PreparedModule
                    ModuleInvocation invocation,
                    debug::Debugger* debugger = nullptr);
 
-    /// Instantiates the module in a store fitted to this thread and calls the export, printing its results.
-    /// The call is one turn: @p turns is asked before the instantiation and before the call.
+    /// Instantiates the module in a store fitted to this thread and calls the export, printing its results;
+    /// a reactor's `_initialize` first (Reactor.hpp).
+    /// The call is one turn: @p turns is asked before the instantiation and before each call.
     /// @param turns The hook, told of the store too; null: nobody is asked.
     /// @return The guest's end; or the failure: EngineRefused, Trapped, Unwritable.
     [[nodiscard]] GuestOutcome drive(ITurnHook* turns) const;
