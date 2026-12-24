@@ -31,6 +31,22 @@ namespace isoline::symbols::detail
                                                     uint32_t count,
                                                     Wide const& value);
 
+/// The number of a floating-point type.
+/// @param count How many bits it has.
+/// @param value Them, with 0 above.
+/// @return It; nothing for one of a form that neither float nor double is.
+[[nodiscard]] std::optional<AnyNumber> realNumber(uint32_t count, Wide const& value) noexcept;
+
+/// The language that a DW_AT_language names.
+/// @param code Its DW_LANG number.
+/// @return It; Unknown for one whose numbers this library does not know.
+[[nodiscard]] SourceLanguage languageOf(uint64_t code) noexcept;
+
+/// What a pointer is to its language, by the name that the debug information has for its type.
+/// @param name The type's own DW_AT_name: Rust's compiler gives one to every pointer, C's to none.
+/// @return RawPointer, Reference or Box; Plain for any other name.
+[[nodiscard]] NumberRole pointerRoleOf(std::string_view name) noexcept;
+
 /// Reads what a person wrote for a value: what scalarText() gives for one, or another way to write it.
 /// @param types What looks through types.
 /// @param type Its type.
@@ -43,5 +59,26 @@ namespace isoline::symbols::detail
                                                            Type const& type,
                                                            uint32_t count,
                                                            std::string_view text);
+
+/// The text of a real number, for one who has no Type: the shortest that reads back as it.
+/// @param count How many bits it has: 32, 64 or 128.
+/// @param value Them, with 0 above.
+/// @return It, `1.5`, `inf` or `nan`; nothing for any other count.
+[[nodiscard]] std::optional<std::string> realNumberText(uint32_t count, Wide const& value);
+
+/// Reads a whole number, decimal or `0x…`, for one who has no Type.
+/// @param text The text.
+/// @param count How many bits the number has.
+/// @param signedness Whether the highest of them is a sign.
+/// @return The bits, with 0 above; OutOfRange.
+[[nodiscard]] std::expected<Wide, SymbolError> parseWholeNumber(std::string_view text,
+                                                                uint32_t count,
+                                                                Signedness signedness);
+
+/// Reads a real number, for one who has no Type.
+/// @param text The text: what realNumberText() gives, or another way to write it.
+/// @param count How many bits the number has.
+/// @return The bits, with 0 above; OutOfRange, or NotWritable for another count than 32 and 64.
+[[nodiscard]] std::expected<Wide, SymbolError> parseRealNumber(std::string_view text, uint32_t count);
 
 } // namespace isoline::symbols::detail

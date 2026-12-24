@@ -128,7 +128,8 @@ TEST_CASE("dap.Session: a core module runs from its launch to its end", "[dap]")
     auto const launch = editor.send(
         "launch", json::Object { { "program", "returns.wat" }, { "typo", 1 }, { "type", "isoline" } });
     CHECK(json::write(editor.event("module"))
-          == R"({"reason":"new","module":{"id":1,"name":"returns.wat"}})");
+          == R"({"reason":"new","module":{"id":1,"name":"returns.wat",)"
+             R"("symbolStatus":"the module has no debug information"}})");
     editor.awaitOutput("console", "`typo`");
     static_cast<void>(editor.event("initialized"));
     CHECK(editor.rest().empty());
@@ -676,8 +677,9 @@ TEST_CASE("dap.Session: requests in any order and without waiting are each answe
         {
             state = (state * 1'103'515'245) + 12'345;
             auto const command = Commands[(state >> 16U) % Commands.size()];
-            due.push_back(
-                editor.send(command, json::Object { { "threadId", 1 }, { "source", json::Object {} } }));
+            due.push_back(editor.send(
+                command,
+                json::Object { { "threadId", 1 }, { "source", json::Object { { "path", "/a.c" } } } }));
         }
         due.push_back(editor.send("disconnect"));
         for (auto const seq: due)
@@ -709,8 +711,9 @@ TEST_CASE("dap.Session: requests that cross the program's own end are each answe
         auto due = std::vector<int64_t> { editor.send("configurationDone") };
         // As many as the round says, so that they come before, beside and after the end.
         for (auto const index: std::views::iota(std::size_t { 0 }, (round / Programs.size()) % 6))
-            due.push_back(editor.send(Commands[index % Commands.size()],
-                                      json::Object { { "threadId", 1 }, { "source", json::Object {} } }));
+            due.push_back(editor.send(
+                Commands[index % Commands.size()],
+                json::Object { { "threadId", 1 }, { "source", json::Object { { "path", "/a.c" } } } }));
         for (auto const seq: due)
             static_cast<void>(editor.response(seq));
         // A pause may have won: then the program is let go on until it has ended.

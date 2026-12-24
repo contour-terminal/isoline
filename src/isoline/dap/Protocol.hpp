@@ -275,6 +275,10 @@ namespace members
         { .name = "threadId", .kind = MemberKind::Integer },
         { .name = "granularity", .kind = MemberKind::String, .presence = Presence::Optional },
     });
+    inline constexpr auto Modules = std::to_array<MemberRow>({
+        { .name = "startModule", .kind = MemberKind::Integer, .presence = Presence::Optional },
+        { .name = "moduleCount", .kind = MemberKind::Integer, .presence = Presence::Optional },
+    });
     inline constexpr auto Thread = std::to_array<MemberRow>({
         { .name = "threadId", .kind = MemberKind::Integer },
     });
@@ -426,6 +430,7 @@ inline constexpr auto CommandTable = std::to_array<CommandRow>({
     { .command = Command::Modules,
       .name = "modules",
       .phases = OnceLoaded,
+      .members = members::Modules,
       .capability = "supportsModulesRequest" },
     { .command = Command::Cancel,
       .name = "cancel",

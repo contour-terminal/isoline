@@ -157,7 +157,8 @@ namespace
                                                                         "computed-o2-v5",
                                                                         "loops-o3-v5",
                                                                         "linked-o0-v5",
-                                                                        "stack-o0-v5" });
+                                                                        "stack-o0-v5",
+                                                                        "kinds-o0-v4" });
         static auto const maps = [] {
             auto result = std::vector<std::expected<isoline::debug::CodeMap, std::string>> {};
             for (auto const name: Names)
@@ -210,8 +211,19 @@ namespace
                                                          symbols::SymbolOptions const& options)
     {
         return codeOf(parts).and_then([&](isoline::debug::CodeMap const& map) {
-            return symbols::testing::readEverything(
-                       map, parts.sections, options, { .files = 4, .places = 8, .seed = seedOf(parts) })
+            // Behind the header of an ordinary module, as every seed is one, no byte says which memory: then
+            // it is one of each kind.
+            auto const isOrdinary = std::ranges::equal(
+                parts.header | std::views::drop(4), Header | std::views::drop(4), {}, [](std::byte each) {
+                    return std::to_integer<uint8_t>(each);
+                });
+            return symbols::testing::readEverything(map,
+                                                    parts.sections,
+                                                    options,
+                                                    { .files = 4,
+                                                      .places = isOrdinary ? 3U : 8U,
+                                                      .seed = seedOf(parts),
+                                                      .memories = isOrdinary ? 5U : 1U })
                 .transform([](symbols::testing::WhatWasTold const&) {});
         });
     }

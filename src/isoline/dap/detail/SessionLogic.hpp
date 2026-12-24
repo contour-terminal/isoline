@@ -53,6 +53,11 @@ struct SetFilter
     Stops stops;            ///< Whether the guest stops there.
 };
 
+/// A stop is shown: StopFilter::useUpEntry().
+struct UseUpEntry
+{
+};
+
 /// Let the guest's thread run the program: Gate::start().
 struct StartGuest
 {
@@ -89,6 +94,7 @@ struct CloseStream
 using Action = std::variant<Send,
                             LoadProgram,
                             SetFilter,
+                            UseUpEntry,
                             StartGuest,
                             AskForPark,
                             ReleaseGuest,

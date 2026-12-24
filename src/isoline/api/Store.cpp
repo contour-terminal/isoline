@@ -404,6 +404,7 @@ Store::Store(Engine const& engine,
                                 : nullptr },
     _sharedAllocator { engine.sharedMemoryAllocator() },
     _debugger { std::move(debugger.lease) },
+    _debuggerStops { options.debuggerStops },
     _runtime { options.limits.value_or(engine.config().store),
                runtime::StoreServices { .allocator = allocator,
                                         // The engine's, never sized from an override: every memory is
@@ -1085,7 +1086,30 @@ std::expected<void, CallError> Store::callForDebugger([[maybe_unused]] DebuggerK
             .detail = ValueMismatch { .kind = MismatchKind::ForeignReference,
                                       .index = static_cast<uint32_t>(exception - args.begin()) },
             .refusedGrowth = {} } };
-    return callWithObjects(function, args, results, GivenExceptions::Lent);
+    auto const around = std::exchange(_debuggerCall, DebuggerCall::InProgress);
+    auto called = callWithObjects(function, args, results, GivenExceptions::Lent);
+    _debuggerCall = around;
+    // Within another, what it leaves is that call's: ended now, it would go under the host that made this
+    // one, which may be serving a copy of the other's.
+    if (_debuggerStops == nullptr || around == DebuggerCall::InProgress)
+        return called;
+    auto const end =
+        _debuggerStops->callEnded(called ? DebuggerCallOutcome::Returned : DebuggerCallOutcome::Failed);
+    if (end == DebuggerCallEnd::WaitRefused && !called)
+        called.error().detail = Trap { TrapCode::WaitNotAllowed };
+    return called;
+}
+
+void Store::beginDebuggerStop([[maybe_unused]] DebuggerKey key) noexcept
+{
+    if (_debuggerStops != nullptr)
+        _debuggerStops->stopBegan();
+}
+
+void Store::endDebuggerStop([[maybe_unused]] DebuggerKey key) noexcept
+{
+    if (_debuggerStops != nullptr)
+        _debuggerStops->stopEnded();
 }
 
 std::expected<void, CallError> Store::holdResults(std::span<Value> results,

@@ -15,6 +15,7 @@
 #include <string_view>
 #include <utility>
 
+#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/Wide.hpp>
 
 namespace isoline::symbols::detail
@@ -240,6 +241,11 @@ StringText stringText(std::span<std::byte const> units, uint32_t size, uint32_t 
         ++result.characters;
     }
     return result;
+}
+
+std::string inQuotes(QuotedString const& string)
+{
+    return std::format("\"{}\"{}", string.text, string.extent == TextExtent::Whole ? "" : "...");
 }
 
 std::string shownName(std::string_view name)

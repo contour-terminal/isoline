@@ -20,14 +20,20 @@ namespace isoline::dap::detail
 
 namespace
 {
-    /// The name a thread is shown by, which says of one that waits that it does.
+    /// The name a thread is shown by, which says of one that cannot go on by itself what it waits for.
     std::string shownName(ThreadEntry const& thread)
     {
-        if (thread.state != ThreadState::Waits)
-            return thread.name;
-        return thread.waitsFor.empty()
-                   ? std::format("{} (waits for the host)", thread.name)
-                   : std::format("{} (waits for the host: {})", thread.name, thread.waitsFor);
+        switch (thread.state)
+        {
+            case ThreadState::Runs:
+            case ThreadState::Ready: break;
+            case ThreadState::Waits:
+                return thread.waitsFor.empty()
+                           ? std::format("{} (waits for the host)", thread.name)
+                           : std::format("{} (waits for the host: {})", thread.name, thread.waitsFor);
+            case ThreadState::Suspended: return std::format("{} (suspended)", thread.name);
+        }
+        return thread.name;
     }
 
     json::Object stoppedEvent(ShownStop const& stop)
@@ -482,8 +488,9 @@ void SessionLogic::decideStop(debug::StopReason reason)
 
 void SessionLogic::decideTurn()
 {
+    // One that is suspended runs no more than one that waits: only the host ends what all of them are in.
     auto const waits = [](ThreadEntry const& thread) {
-        return thread.state == ThreadState::Waits;
+        return thread.state == ThreadState::Waits || thread.state == ThreadState::Suspended;
     };
     if (isPauseWanted() && std::ranges::all_of(_threads, waits))
     {
@@ -504,6 +511,8 @@ void SessionLogic::show(Shown what, ShownStop const& stop)
 {
     _shown = what;
     _pause = PauseAsked::No;
+    if (what == Shown::Stop)
+        _actions.emplace_back(UseUpEntry {});
     send(stoppedEvent(stop));
 }
 

@@ -3,7 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -14,7 +14,10 @@
 #include <isoline/dap/Limits.hpp>
 #include <isoline/dap/Protocol.hpp>
 #include <isoline/dap/detail/Breakpoints.hpp>
+#include <isoline/dap/detail/ClientFiles.hpp>
 #include <isoline/dap/detail/ClientPositions.hpp>
+#include <isoline/dap/detail/Disassembly.hpp>
+#include <isoline/dap/detail/Memories.hpp>
 #include <isoline/dap/detail/ModuleView.hpp>
 #include <isoline/dap/detail/Requests.hpp>
 #include <isoline/dap/detail/SessionLogic.hpp>
@@ -120,6 +123,22 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     }
     [[nodiscard]] Answer breakpointLocations(Request const& request);
     [[nodiscard]] Answer exceptionInfo(Request const& request);
+    [[nodiscard]] Answer disassemble(Request const& request);
+    [[nodiscard]] Answer readMemory(Request const& request);
+    [[nodiscard]] Answer writeMemory(Request const& request);
+    [[nodiscard]] Answer modules(Request const& request);
+    [[nodiscard]] Answer loadedSources(Request const& request);
+
+    /// The rows of a listing, as the protocol wants them.
+    [[nodiscard]] json::Array rowsOf(std::size_t module, std::vector<ListedInstruction> const& listed) const;
+
+    /// The instructions of a module that has debug code, prepared when first asked for.
+    [[nodiscard]] Disassembly const& listingOf(std::size_t module);
+
+    /// The protocol's `Module`.
+    /// @param index Its place among the program's.
+    /// @param view It.
+    [[nodiscard]] static json::Object moduleOf(std::size_t index, ModuleView const& view);
 
     /// Answers a request that sets breakpoints.
     [[nodiscard]] Answer replaceBreakpoints(Request const& request, BreakpointKind kind);
@@ -140,6 +159,12 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     /// @param module It.
     /// @param options As for openedModules().
     [[nodiscard]] ModuleView opened(ModuleEntry const& module, symbols::SymbolOptions const& options);
+
+    /// The symbols of a module, be they those of an earlier one with its code; null for none.
+    [[nodiscard]] symbols::ISymbolSource* symbolsOf(std::size_t module) const
+    {
+        return _modules[firstWithCodeOf(_modules, module)].symbols.get();
+    }
 
     /// Decides a stop at a breakpoint.
     [[nodiscard]] Decision decideBreakpoint();
@@ -163,6 +188,12 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
                                        debug::PausedGuest& guest,
                                        symbols::LogicalFrame const& frame) const;
 
+    /// The protocol's `Source` of a file of the symbol sources.
+    [[nodiscard]] json::Object sourceOf(std::string const& file) const
+    {
+        return ClientPositions::sourceOf(_files.shown(file));
+    }
+
     /// The place of @p module among the program's.
     /// @return It; nothing where it is none of them.
     [[nodiscard]] std::optional<std::size_t> placeOf(api::Module const& module) const;
@@ -180,7 +211,10 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     std::vector<json::Object> _introduction {};      ///< introduction().
     std::vector<ModuleView> _modules;                ///< One for each of the program's; it stays as it is.
     std::vector<symbols::ModuleSymbols> _sources {}; ///< Those of them that have a source.
+    ClientFiles _files;                              ///< What the client's paths mean.
     Breakpoints _breakpoints;                        ///< The client's.
+    std::map<std::size_t, Disassembly> _listings {}; ///< By the module's place; see listingOf().
+    Memories _memories;                              ///< Those the client was told of.
     symbols::StepDriver _driver;                     ///< The steps, and the frames of the stop shown.
     Stepping _stepping = Stepping::No;
     int64_t _stoppedThread = 1; ///< The thread that stopped last.

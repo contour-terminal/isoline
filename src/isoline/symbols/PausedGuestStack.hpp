@@ -53,8 +53,10 @@ namespace isoline::symbols
 /// module's first one, which is all that C and C++ use. A local or global that holds a reference is none, as
 /// no language's value lies in one that way. Operands are not given: a compiler goes on describing a
 /// variable by an operand that the code has used up, where another value may lie by then, and a value that
-/// is not available is better than a wrong one. A pointer to a function is looked up in the module's table,
-/// if it has only one: of several nothing says which one indirect calls go through.
+/// is not available is better than a wrong one. IGuest::wasmValues() gives both, for a source that shows the
+/// machine; but no operands of the newest frame at a trap, whose instruction may have used them. A pointer to
+/// a function is looked up in the module's table, if it has only one: of several nothing says which one
+/// indirect calls go through.
 class PausedGuestStack final: public IStack
 {
   public:

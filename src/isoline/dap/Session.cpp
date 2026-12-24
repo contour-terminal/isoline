@@ -32,9 +32,9 @@ namespace
 {
     /// What a person is told of a thread that is not debugged.
     constexpr auto UndebuggedThread =
-        std::string_view { "a second thread of the program runs beside the one that is debugged: this "
-                           "version stops it nowhere, so "
-                           "breakpoints in what it calls are missed\n" };
+        std::string_view { "a second thread of the program runs beside the one that is debugged: it "
+                           "stops at a pause and at a trap alone, so breakpoints in what it calls are "
+                           "missed\n" };
 
     /// What a person is told of an exception that says nothing.
     constexpr auto UnknownFailure = std::string_view { "it failed for a reason it does not name" };
@@ -199,7 +199,7 @@ class Session::Parts final:
         return _gate.stopped(guest.reason(), &guest);
     }
 
-    void onUndebuggedThread() override
+    void onUndebuggedContext() override
     {
         // Whether there is room does not matter: it is one line, and nothing waits for it.
         static_cast<void>(_events.write(OutputCategory::Console, bytesOf(UndebuggedThread)));
@@ -298,6 +298,7 @@ class Session::Parts final:
         _gate.launch({ .arguments = std::move(load.arguments), .entry = load.entry });
     }
     void perform(detail::SetFilter const& set) { _filter->set(set.filter, set.stops); }
+    void perform(detail::UseUpEntry const& /*entry*/) { _filter->useUpEntry(); }
     void perform(detail::StartGuest const& /*start*/) { _gate.start(); }
     void perform(detail::AskForPark const& /*ask*/) { _gate.askForPark(); }
     void perform(detail::ReleaseGuest& release) { _gate.release(std::move(release.how)); }

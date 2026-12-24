@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <random>
 #include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/dwarf/Sections.hpp>
@@ -16,6 +20,8 @@
 #include <isoline/dwarf/testing/ReadEverything.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/BuiltInRules.hpp>
+#include <isoline/symbols/detail/Rules.hpp>
 #include <isoline/symbols/testing/ReadEverything.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 
@@ -76,6 +82,30 @@ class Damaged
     std::array<std::vector<std::byte>, SectionCount> _bytes;
 };
 
+/// How often a rule of each kind showed a value.
+/// @param variants WhatWasTold::variants.
+/// @return The counts, by the keys of the kinds.
+[[nodiscard]] std::map<std::string_view, uint64_t> countsByKind(std::map<uint32_t, uint64_t> const& variants)
+{
+    auto counts = std::map<std::string_view, uint64_t> {
+        { R"("items": {)", 0 },  { R"("list": {)", 0 },   { R"("tree": {)", 0 },    { R"("segments": {)", 0 },
+        { R"("fields": {)", 0 }, { R"("choice": {)", 0 }, { R"("adapter": {)", 0 },
+    };
+    static_assert(std::variant_size_v<detail::KindRule> == 7, "a new kind of rule: it belongs into the list");
+    auto const rules = std::string { detail::builtInRulesText() };
+    for (auto const& [line, count]: variants)
+    {
+        // The variant's kind is the first one named from its line on.
+        auto place = std::size_t { 0 };
+        for ([[maybe_unused]] auto const each: std::views::iota(1U, line))
+            place = rules.find('\n', place) + 1;
+        auto const nearest = std::ranges::min_element(
+            counts, {}, [&](auto const& kind) { return rules.find(kind.first, place); });
+        nearest->second += count;
+    }
+    return counts;
+}
+
 } // namespace
 
 TEST_CASE("MutatedGuests.everyQuestionHasAnAnswer")
@@ -102,8 +132,9 @@ TEST_CASE("MutatedGuests.everyQuestionHasAnAnswer")
 
         // One damaged copy of the largest takes as long as forty of the others.
         auto const isLargest = guest == "containers-o0-v4";
-        // The small one with containers shows them in several memories.
-        auto const memories = guest == "library-o0-v4" ? 8U : 1U;
+        // The small ones with containers show them in two memories.
+        auto const isOfContainers = guest == "library-o0-v4" || guest == "kinds-o0-v4";
+        auto const memories = isOfContainers ? 2U : 1U;
         auto changesHere = 0;
         auto seed = uint32_t { 0 };
         while (changesHere < (isLargest ? 8 : 134))
@@ -150,6 +181,13 @@ TEST_CASE("MutatedGuests.everyQuestionHasAnAnswer")
     }
     CHECK(changes >= 2000);
     CHECK(opened > 500);
+    // What there is to show a value by was at work.
+    auto const byKind = countsByKind(told.variants);
+    for (auto const& [kind, count]: byKind)
+    {
+        CAPTURE(kind);
+        CHECK(count > 0);
+    }
     // The memory leads to containers, and to every end that a walk over them has but one.
     CAPTURE(told.answers, told.containers, told.ends);
     CHECK(told.containers > 100);

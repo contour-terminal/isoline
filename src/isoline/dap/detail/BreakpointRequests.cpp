@@ -6,7 +6,6 @@
 #include <array>
 #include <cstdint>
 #include <format>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -38,19 +37,6 @@ namespace
                                                 .detail = std::move(detail) } };
     }
 
-    /// The address @p offset bytes behind @p reference.
-    std::optional<CodeAddress> addressAt(std::string_view reference, int64_t offset)
-    {
-        auto const base = codeAddressOf(reference);
-        constexpr auto Most = int64_t { std::numeric_limits<uint32_t>::max() };
-        if (!base.has_value() || offset < -Most || offset > Most)
-            return std::nullopt;
-        auto const sum = int64_t { base->offset } + offset;
-        if (sum < 0 || sum > Most)
-            return std::nullopt;
-        return CodeAddress { .module = base->module, .offset = static_cast<uint32_t>(sum) };
-    }
-
     /// Reads what only one kind of breakpoint has.
     /// @return The name of a member that is missing or wrong; empty where none is.
     std::string_view readPlace(BreakpointKind kind,
@@ -75,7 +61,7 @@ namespace
             }
             case BreakpointKind::Instruction: {
                 auto const reference = each["instructionReference"].asString();
-                asked.address = addressAt(reference.value_or(""), each["offset"].asInteger().value_or(0));
+                asked.address = codeAddressOf(reference.value_or(""), each["offset"].asInteger().value_or(0));
                 return reference.has_value() ? "" : "instructionReference";
             }
         }

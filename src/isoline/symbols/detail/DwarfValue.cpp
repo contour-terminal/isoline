@@ -219,10 +219,12 @@ std::expected<DwarfValue::Subject, std::string_view> DwarfValue::subject() const
     return std::unexpected { textOf(Missing::NotAvailable) };
 }
 
-std::optional<std::string> DwarfValue::textAt(uint64_t address, uint32_t characterSize) const
+std::optional<QuotedString> DwarfValue::stringAt(uint64_t address,
+                                                 uint32_t characterSize,
+                                                 uint32_t longest) const
 {
     // A character takes at most 4 bytes in each encoding. One more unit tells whether there are more.
-    auto const wanted = (LongestText * uint32_t { 4 }) + characterSize;
+    auto const wanted = (longest * uint32_t { 4 }) + characterSize;
     auto bytes = std::vector<std::byte> {};
     auto isAtEnd = false;
     constexpr auto Chunk = std::size_t { 64 };
@@ -245,16 +247,15 @@ std::optional<std::string> DwarfValue::textAt(uint64_t address, uint32_t charact
             }
         }
         // Without an end it may be no text at all, and then its address says more.
-        if (!isAtEnd && read < Chunk
-            && stringText(bytes, characterSize, LongestText).characters < LongestText)
+        if (!isAtEnd && read < Chunk && stringText(bytes, characterSize, longest).characters < longest)
             return std::nullopt;
         if (read < Chunk)
             break;
     }
-    auto const shown = stringText(bytes, characterSize, LongestText);
-    auto const isWhole =
-        isAtEnd && stringText(bytes, characterSize, LongestText + 1).characters <= LongestText;
-    return std::format("\"{}\"{}", shown.text, isWhole ? "" : "...");
+    auto shown = stringText(bytes, characterSize, longest);
+    auto const isWhole = isAtEnd && stringText(bytes, characterSize, longest + 1).characters <= longest;
+    return QuotedString { .text = std::move(shown.text),
+                          .extent = isWhole ? TextExtent::Whole : TextExtent::Cut };
 }
 
 std::string DwarfValue::pointerText(Type const& type, uint64_t address) const
@@ -270,8 +271,8 @@ std::string DwarfValue::pointerText(Type const& type, uint64_t address) const
             return std::format("&{}", name);
     }
     if (target.kind == TypeKind::Character && target.textCharacter == TextCharacter::Yes)
-        if (auto text = textAt(address, target.bits / 8))
-            return *std::move(text);
+        if (auto const string = stringAt(address, target.bits / 8, LongestText))
+            return inQuotes(*string);
     return std::format("0x{:x}", address);
 }
 
@@ -552,15 +553,18 @@ std::shared_ptr<DwarfValue> DwarfValue::memberOf(Subject const& structure,
         if (auto const entry = unit.entryAt(place);
             entry.has_value() && entry->tag() != Tag::Inheritance && nameOf(*entry) == name)
             return childAt(structure, place);
-    for (auto const place: places)
-    {
-        auto const entry = unit.entryAt(place);
-        if (!entry.has_value() || (entry->tag() != Tag::Inheritance && !nameOf(*entry).empty()))
-            continue;
-        auto const child = childAt(structure, place);
-        if (auto found = memberOf({ .type = child->_type, .place = child->_place }, name, seen, share))
-            return found;
-    }
+    // The members of one without a name are those of this structure, so they hide those of the bases.
+    for (auto const isBase: { false, true })
+        for (auto const place: places)
+        {
+            auto const entry = unit.entryAt(place);
+            if (!entry.has_value() || (entry->tag() == Tag::Inheritance) != isBase
+                || (!isBase && !nameOf(*entry).empty()))
+                continue;
+            auto const child = childAt(structure, place);
+            if (auto found = memberOf({ .type = child->_type, .place = child->_place }, name, seen, share))
+                return found;
+        }
     return nullptr;
 }
 
@@ -589,6 +593,17 @@ std::vector<TypedValuePtr> DwarfValue::bases()
             entry.has_value() && entry->tag() == Tag::Inheritance)
             result.push_back(childAt(*found, place));
     return result;
+}
+
+std::string DwarfValue::whyNoTarget() const
+{
+    auto const found = subject();
+    if (!found.has_value())
+        return std::string { found.error() };
+    auto const address = found->place.read(_context->guest, found->bits);
+    if (!address.has_value())
+        return std::string { textOf(address.error()) };
+    return address->isZero() ? std::string { NullText } : std::string {};
 }
 
 TypedValuePtr DwarfValue::target()
@@ -666,7 +681,7 @@ std::optional<uint64_t> DwarfValue::byteSize()
     return subjectType().bytes;
 }
 
-std::optional<Wide> DwarfValue::number() const
+std::optional<Wide> DwarfValue::wholeNumber() const
 {
     auto const found = subject();
     if (!found.has_value() || !isScalar(found->type.kind) || found->type.kind == TypeKind::Float)
@@ -683,16 +698,128 @@ std::optional<Wide> DwarfValue::number() const
 
 std::optional<uint64_t> DwarfValue::asUnsigned()
 {
-    auto const value = number();
+    auto const value = wholeNumber();
     return value.has_value() && value->high == 0 ? std::optional { value->low } : std::nullopt;
 }
 
 std::optional<int64_t> DwarfValue::asSigned()
 {
-    auto const value = number();
+    auto const value = wholeNumber();
     if (!value.has_value() || value->extended(64, Signedness::Signed) != *value)
         return std::nullopt;
     return static_cast<int64_t>(value->low);
+}
+
+namespace
+{
+    /// A number of a type of up to 32 bits. A bit field that no type is as wide as is an `int` in C.
+    [[nodiscard]] AnyNumber narrow(int64_t number, uint64_t bits) noexcept
+    {
+        switch (bits)
+        {
+            case 8: return static_cast<int8_t>(number);
+            case 16: return static_cast<int16_t>(number);
+            default: return static_cast<int32_t>(number);
+        }
+    }
+
+    [[nodiscard]] AnyNumber narrow(uint64_t number, uint64_t bits) noexcept
+    {
+        switch (bits)
+        {
+            case 8: return static_cast<uint8_t>(number);
+            case 16: return static_cast<uint16_t>(number);
+            case 32: return static_cast<uint32_t>(number);
+            default: return static_cast<int32_t>(number);
+        }
+    }
+} // namespace
+
+std::optional<AnyNumber> DwarfValue::number()
+{
+    auto const found = subject();
+    if (!found.has_value())
+        return std::nullopt;
+    auto const& type = found->type;
+    if (type.kind == TypeKind::NullPointer)
+        return Address {};
+    if (type.kind == TypeKind::Pointer)
+        return asUnsigned().transform([](uint64_t address) { return AnyNumber { Address { address } }; });
+    if (type.kind == TypeKind::Boolean)
+        return wholeNumber().transform([](Wide const& number) { return AnyNumber { !number.isZero() }; });
+    if (type.kind == TypeKind::Float)
+        return found->place.read(_context->guest, found->bits)
+            .transform([&](Wide const& value) { return realNumber(found->bits, value); })
+            .value_or(std::nullopt);
+    auto const isSigned = type.signedness == Signedness::Signed;
+    if (found->bits <= 32)
+        return isSigned
+                   ? asSigned().transform([&](int64_t number) { return narrow(number, found->bits); })
+                   : asUnsigned().transform([&](uint64_t number) { return narrow(number, found->bits); });
+    // Of more than 64 bits, what int64_t does not hold may fit without a sign.
+    if (isSigned)
+        if (auto const number = asSigned())
+            return *number;
+    return asUnsigned().transform([](uint64_t number) { return AnyNumber { number }; });
+}
+
+NumberRole DwarfValue::numberRole()
+{
+    auto const type = subjectType();
+    if (type.kind == TypeKind::Pointer && type.actual.has_value())
+        return pointerRoleOf(detail::nameOf(*type.actual));
+    return type.kind == TypeKind::Integer && type.bits > 64 ? NumberRole::Wide : NumberRole::Plain;
+}
+
+std::optional<QuotedString> DwarfValue::quoted(uint32_t longest)
+{
+    auto const found = subject();
+    if (!found.has_value() || found->type.kind != TypeKind::Pointer)
+        return std::nullopt;
+    auto const target = _context->types.targetOf(found->type);
+    auto const address = asUnsigned();
+    if (target.kind != TypeKind::Character || target.textCharacter != TextCharacter::Yes
+        || address.value_or(0) == 0)
+        return std::nullopt;
+    return stringAt(*address, target.bits / 8, longest);
+}
+
+Lookup DwarfValue::child(std::string_view name)
+{
+    if (auto found = childNamed(name))
+        return { .value = Value { std::move(found) } };
+    // The names of bases, and what cannot be looked up.
+    auto result = IValue::child(name);
+    auto const type = subjectType();
+    if (!result.value.has_value() && type.kind == TypeKind::Structure
+        && members(type).extent == MemberList::Extent::Cut)
+        return { .certainty = Certainty::Uncertain,
+                 .detail = "the structure has more members than are read" };
+    if (!result.value.has_value() && name == "*" && type.kind == TypeKind::Pointer)
+        result.detail = whyNoTarget();
+    return result;
+}
+
+std::optional<Value> DwarfValue::elementAt(int64_t index)
+{
+    auto found = signedElement(index);
+    return found != nullptr ? std::optional { Value { std::move(found) } } : std::nullopt;
+}
+
+TypedValuePtr DwarfValue::signedElement(int64_t index)
+{
+    if (index >= 0)
+        return element(static_cast<uint64_t>(index));
+    auto const first = isPointer() ? element(0) : nullptr;
+    auto const address = first != nullptr ? first->address() : std::nullopt;
+    auto const size = first != nullptr ? first->byteSize() : std::nullopt;
+    if (!address.has_value() || !size.has_value())
+        return nullptr;
+    // Without overflow for the smallest number, too.
+    auto const before = uint64_t { 0 } - static_cast<uint64_t>(index);
+    if (*size != 0 && before > *address / *size)
+        return nullptr;
+    return first->at(*address - (before * *size))->named(std::format("[{}]", index));
 }
 
 std::expected<void, Missing> DwarfValue::probe()

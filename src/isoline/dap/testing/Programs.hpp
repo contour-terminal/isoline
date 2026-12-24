@@ -45,8 +45,9 @@ class Wakeup
 };
 
 /// Loads the guests of Programs.cpp: the launch's `program` is one's name. One that ends in `.wasm` is of
-/// tests/debug-guests/; the launch's `sourceMap` has a directory for each of the debug information that the
-/// client has elsewhere, and its `formatters` the text of each rule file by its path.
+/// tests/debug-guests/, or several, as `one+other.wasm`, that run one behind the other; the launch's
+/// `sourceMap` has a directory for each of the debug information that the client has elsewhere, and its
+/// `formatters` the text of each rule file by its path.
 class ProgramLauncher final: public ILauncher
 {
   public:

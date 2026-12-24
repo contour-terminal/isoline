@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <map>
 #include <string>
 
 #include <isoline/debug/CodeMap.hpp>
@@ -28,8 +29,7 @@ struct Effort
     std::size_t functions = 6;
     uint32_t seed = 0; ///< Which instructions, and what the memory of the guest holds.
     MadeUpMemory memory = MadeUpMemory::Varied; ///< What the memory of the guest is like.
-    uint32_t memories =
-        1; ///< How many such guests the variables are asked with; 8 differ in where nodes are.
+    uint32_t memories = 1; ///< How many such guests, behind each other, the variables are asked with.
 };
 
 /// What readEverything() was told.
@@ -39,8 +39,11 @@ struct WhatWasTold
     uint64_t containers = 0; ///< Values shown by their size and elements, with one element at least.
     std::array<uint64_t, WalkEndTable.size()> ends {}; ///< Pages of children, by their WalkEnd.
 
+    /// Values that a variant of the built-in rules showed, by the line it begins in.
+    std::map<uint32_t, uint64_t> variants {};
+
     /// Adds what another call was told.
-    WhatWasTold& operator+=(WhatWasTold const& other) noexcept;
+    WhatWasTold& operator+=(WhatWasTold const& other);
 };
 
 /// Opens debug information for a module, and asks for its files, lines and functions, and at some

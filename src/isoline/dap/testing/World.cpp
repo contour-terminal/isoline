@@ -179,6 +179,7 @@ void World::perform(Action const& action)
                    },
                    [&](SetTimer const& timer) { _events.setTimer(_now + timer.wait); },
                    [&](CloseStream const&) { hangUp(); },
+                   [](UseUpEntry const&) {},
                    [&](auto const& other) { others.emplace_back(other); },
                },
                action);

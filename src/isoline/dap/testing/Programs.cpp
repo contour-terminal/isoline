@@ -137,6 +137,15 @@ namespace
                      (import "host" "isAtWork" (func $is-at-work (result i32)))
                      (func $work (loop $again (br_if $again (call $is-at-work))))
                      (func $run (export "run") (call $work) (nop) (nop))))" },
+        // Two functions that are a list of instructions, behind an import.
+        { .name = "remembers.wat", .kind = ProgramKind::Module, .text = R"((module
+                     (import "host" "print" (func $print (param i32)))
+                     (memory 1) (data (i32.const 16) "hello")
+                     (func $first (result i32) (local i64) (i32.load8_u (i32.const 16)))
+                     (func $run (export "run") (result i32) (nop) (call $first))))" },
+        { .name = "remembers64.wat", .kind = ProgramKind::Module, .text = R"((module
+                     (memory i64 1) (data (i64.const 16) "hello")
+                     (func $run (export "run") (result i32) (nop) (i32.load8_u (i64.const 16)))))" },
         { .name = "unlisted.wat",
           .kind = ProgramKind::Module,
           .text = R"((module (func $run (export "run") (unreachable))))" },
@@ -199,8 +208,7 @@ namespace
                       std::atomic<bool> const& isAtWork):
             _engine { debugEngine() }, _debugger { &debugger }
         {
-            _modules.push_back({ .name = std::string { name },
-                                 .module = valueOf(_engine.load(bytes), "the module does not load") });
+            add(name, bytes);
             auto const type = binary::FuncType { .params = { binary::I32 }, .results = {} };
             _imports.define(
                 "host",
@@ -246,6 +254,13 @@ namespace
             return _modules.front().name == "unlisted.wat" ? std::span<ModuleEntry const> {} : _modules;
         }
 
+        /// Adds a module, which is instantiated and run once those before it have returned.
+        void add(std::string_view name, std::span<std::byte const> bytes)
+        {
+            _modules.push_back({ .name = std::string { name },
+                                 .module = valueOf(_engine.load(bytes), "the module does not load") });
+        }
+
         [[nodiscard]] GuestEnd run(IGuestGate& gate) override
         {
             if (gate.betweenTurns() == Turn::End)
@@ -264,7 +279,16 @@ namespace
                 if (_isToEnd)
                     _interrupter->interrupt();
             }
-            auto const instance = store->instantiate(_modules.front().module, _imports);
+            auto end = GuestEnd {};
+            for (auto const& each: _modules)
+                if (end.error.empty())
+                    end = runModule(*store, each.module, gate);
+            return end;
+        }
+
+        [[nodiscard]] GuestEnd runModule(api::Store& store, api::Module const& module, IGuestGate& gate)
+        {
+            auto const instance = store.instantiate(module, _imports);
             if (!instance.has_value())
                 return { .exitCode = TrapExit, .error = "the start function did not return" };
             if (gate.betweenTurns() == Turn::End)
@@ -401,16 +425,25 @@ namespace
             auto entry = ThreadEntry { .id = 1, .name = "main", .state = ThreadState::Ready };
             if (_store.has_value())
                 for (auto const& thread: _store->threads())
-                    entry.state = StateOf[static_cast<std::size_t>(thread.state)];
+                    entry.state = stateOf(thread.state);
             return { entry };
         }
 
         [[nodiscard]] std::string trapText() const override { return _store->trapMessage(); }
 
       private:
-        /// By component::GuestThreadState: Waiting, Ready, Running.
-        static constexpr auto StateOf =
-            std::array { ThreadState::Waits, ThreadState::Ready, ThreadState::Runs };
+        /// The session's word for a state of the engine's. Without a default, so that the compiler names a
+        /// state that is new.
+        [[nodiscard]] static ThreadState stateOf(component::GuestThreadState state) noexcept
+        {
+            switch (state)
+            {
+                case component::GuestThreadState::Waiting: return ThreadState::Waits;
+                case component::GuestThreadState::Ready: return ThreadState::Ready;
+                case component::GuestThreadState::Running: return ThreadState::Runs;
+            }
+            return ThreadState::Ready;
+        }
 
         [[nodiscard]] component::Component loaded(ProgramRow const& row) const
         {
@@ -518,8 +551,25 @@ namespace
                                      IOutputSink& output,
                                      std::atomic<bool> const& isAtWork)
     {
+        auto const fileOfGuest = [](std::string_view guest) {
+            return fileOf(std::format("debug-guests/{}.wasm", guest));
+        };
+        // Of several, the first makes the program, and the others are added.
+        auto rest = name.substr(0, name.size() - std::string_view { ".wasm" }.size());
+        auto const takeFirst = [&rest] {
+            auto const first = rest.substr(0, rest.find('+'));
+            rest.remove_prefix(std::min(first.size() + 1, rest.size()));
+            return first;
+        };
+        auto const isAlone = !name.contains('+');
+        auto const first = takeFirst();
         auto program = std::make_unique<ModuleProgram>(
-            name, fileOf(std::format("debug-guests/{}", name)), debugger, output, isAtWork);
+            isAlone ? name : first, fileOfGuest(first), debugger, output, isAtWork);
+        while (!rest.empty())
+        {
+            auto const next = takeFirst();
+            program->add(next, fileOfGuest(next));
+        }
         auto loaded =
             Loaded { .debuggee = std::move(program), .usedKeys = { "program", "sourceMap", "formatters" } };
         if (auto const* const files = arguments["formatters"].asObject(); files != nullptr)
