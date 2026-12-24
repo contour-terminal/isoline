@@ -200,9 +200,15 @@ void print(symbols::Value const& value, std::size_t indent)
     std::println("{:{}}{} = {}", "", indent, value.name(), value.text());
     if (value.childCount() == 0)
         return;
-    // A page of them: a container may have millions. Behind them, end says whether there are more.
-    for (auto const& child: value.children(0, 10).values)
+    // A page of them: a container may have millions.
+    auto const page = value.children(0, 10);
+    for (auto const& child: page.values)
         print(child, indent + 2);
+    // A list may be broken behind sound elements, and only the end of the page tells.
+    auto const& end = symbols::WalkEndTable.at(static_cast<std::size_t>(page.end));
+    auto const note = page.end == symbols::WalkEnd::PageFull ? std::string_view { "more" } : end.message;
+    if (!note.empty())
+        std::println("{:{}}({})", "", indent + 2, note);
 }
 ```
 
@@ -259,6 +265,17 @@ Some rules a client keeps:
 | `not available` | The compiler left the variable no place here, or none that is sure; or the function is still setting its variables up. |
 | `not yet declared` | The program has not come to the declaration. |
 | `outside of the memory`, `no memory` | The variable, or what a pointer leads to, is not in the guest's memory. |
+| `damaged, or not constructed` | A container whose members cannot be right: it is broken, or its constructor has not run. Its children are its plain members. |
+| `…` | Something is left out here, as the text would get too long; `{…}` is a structure. `children()` gives it. |
+
+A list or a map can be broken behind elements that are sound. Then its text and those elements look as ever, and only the
+end of the page that `children()` gives tells it:
+
+| `Children::end` | Meaning |
+|---|---|
+| `Complete` | There are no more children. |
+| `PageFull` | There may be more: ask for the children behind these. |
+| `SizeReached`, `StepLimit`, `Cycle`, `OutsideMemory`, `Damaged` | The children end here for a reason that a person should see. `WalkEndTable` has a text for each, to show behind the last child. |
 
 An answer that is not sure is not given: `not available` is better than a wrong value. What the compiler itself says
 wrongly nobody can know; see [the limits](#limits).
