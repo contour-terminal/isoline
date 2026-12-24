@@ -263,6 +263,7 @@ using isoline::api::precompiledRefusalRow;
 using isoline::api::PrecompiledRefusalTable;
 using isoline::api::PrecompiledRefused;
 using isoline::api::PrepareError;
+using isoline::api::ReentryContext;
 using isoline::api::Ref;
 using isoline::api::referencesEqual;
 using isoline::api::RefError;

@@ -1553,6 +1553,9 @@ class Store
     friend class StepBudgetScope;
     friend class PollGate;
     friend class execution::TypedLane; // a typed call's entry: the scopes' work, its checks made ahead
+    friend class execution::ReentryLane;  // a call back from a re-entry callable: the same, nested
+    friend class execution::ReentryEntry; // what such a call keeps, made as it begins
+    friend class HostCallCount;
 
     /// Requires both states a frame needs (FrameAdmission) at once, by one compare of their shared word: what
     /// chargeFrame() and releaseFrame() check first. Every frame of every engine runs it, twice.
@@ -2179,6 +2182,29 @@ class HostCallScope
   private:
     Store* _store;
     HostOrigin _origin; ///< Whether the call counts.
+};
+
+/// Counts an embedder's host function call in progress on a store (Store::hostCallsInProgress()) for as long
+/// as it lives, and does nothing else: what a re-entry callable's checked call back opens around itself
+/// (execution::reenterChecked()), its call already in progress, whose floating-point environment is the
+/// host's own to keep (D10): HostCallScope would reset it when the call back returns.
+class HostCallCount
+{
+  public:
+    /// Counts one more host call on @p store.
+    /// @param store The store; must outlive the count.
+    explicit HostCallCount(Store& store) noexcept: _store { &store } { ++_store->_hostCalls; }
+
+    /// Gives the count back.
+    ~HostCallCount() { --_store->_hostCalls; }
+
+    HostCallCount(HostCallCount const&) = delete;
+    HostCallCount(HostCallCount&&) = delete;
+    HostCallCount& operator=(HostCallCount const&) = delete;
+    HostCallCount& operator=(HostCallCount&&) = delete;
+
+  private:
+    Store* _store;
 };
 
 } // namespace isoline::runtime

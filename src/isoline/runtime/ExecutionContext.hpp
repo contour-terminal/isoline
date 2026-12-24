@@ -19,7 +19,9 @@ class FiberStack;
 namespace isoline::execution
 {
 class TypedLane;
-}
+class ReentryLane;
+class ReentryEntry;
+} // namespace isoline::execution
 
 namespace isoline::runtime
 {
@@ -185,6 +187,8 @@ class ExecutionContext
     friend class Store;
     friend class InvocationScope;
     friend class execution::TypedLane; // opens an invocation as InvocationScope does, its checks made ahead
+    friend class execution::ReentryLane;  // the same, nested, for a call back from a re-entry callable
+    friend class execution::ReentryEntry; // what such a call keeps, made as it begins
     friend class SharedInvocationScope;
     friend class RefusalScope;
 

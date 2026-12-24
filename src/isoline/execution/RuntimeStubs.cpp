@@ -26,6 +26,7 @@
 #include <isoline/execution/AlternateSignalStack.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
 #include <isoline/execution/InlineCells.hpp>
+#include <isoline/execution/ReentryLane.hpp>
 #include <isoline/execution/Unwinder.hpp>
 #include <isoline/garbagecollection/Roots.hpp>
 #include <isoline/meta/Check.hpp>
@@ -868,6 +869,32 @@ runtime::TypedHostResult runTypedContext(runtime::TypedHostFrame* frame,
     // The host may have added a wider host function, which generated code may call next, or a wider tag.
     coverHostScratch(*state, call.record());
     return runtime::TypedHostResult { .status = runtime::TypedHostContextReturned, .value = 0 };
+}
+
+std::expected<void, runtime::Abrupt> reenterChecked(ExecutionState& state,
+                                                    runtime::BorrowedRoots& borrowed,
+                                                    runtime::FuncAddr function,
+                                                    std::span<runtime::Value const> args,
+                                                    std::span<runtime::Value> results) noexcept
+{
+    // The adapter wrote the caller, as for a context callable's call.
+    auto const* const context = static_cast<InstanceContext const*>(state.typedHostFrame.caller);
+    ISOLINE_PRECONDITION(context != nullptr);
+    // CallHost's frame around a host call, opened now, around the call back alone: the budget settled while
+    // it runs and lent again after, the exit frame parked for the invocation around it, and the thread it
+    // returns on synchronized. The exit frame stays the re-entry callable's call's, which spends it.
+    auto const call = StubCall { state, RuntimeStub::CallHost };
+    auto& store = call.store();
+    auto const& instanceCode = call.record().instanceCode;
+    ISOLINE_INVARIANT(context->moduleInstance < instanceCode.size()
+                      && instanceCode[context->moduleInstance] != nullptr);
+    return call.mayYield(*instanceCode[context->moduleInstance], [&] {
+        // Counted as the embedder's host call it is, so that an exception the call back throws is pinned
+        // (HostContext::pinBorrowed()).
+        auto const counted = runtime::HostCallCount { store };
+        auto host = runtime::HostContext { store, *call.record().executor, context->moduleInstance, &borrowed };
+        return host.invoke(function, args, results);
+    });
 }
 
 StubResult typedHostFailed(ExecutionState* state, InstanceContext const* /*context*/) noexcept

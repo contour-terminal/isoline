@@ -28,6 +28,7 @@ namespace isoline::execution
 
 class CompiledExecutor;
 class CompiledModuleCode;
+class ReentryLane;
 
 /// Where the calling thread's stack is now: the stack pointer itself, or lower. The frame's address would
 /// miss what the frame took below it (an alloca, a large local), which is as gone as the rest.
@@ -225,6 +226,7 @@ class TypedLane
 struct TypedTarget
 {
     TypedLane* lane = nullptr;                ///< The store's lane.
+    ReentryLane* reentry = nullptr;           ///< The store's re-entry lane, for calls back.
     compiler::TypedEntryRecord record {};     ///< What its entry is called with, but for its result cells.
     void const* entry = nullptr;              ///< Its type's typed entry.
     CompiledModuleCode const* code = nullptr; ///< Its module's code.

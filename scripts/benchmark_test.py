@@ -1469,6 +1469,7 @@ class NestedCallsTest(unittest.TestCase):
         rows = {row.name: row for row in benchmark.NESTED_CALL_ROWS}
         self.assertEqual(set(rows), {"isoline-nested-typed-1", "isoline-nested-typed-32",
                                      "isoline-nested-typed-store-1", "isoline-nested-generic-1",
+                                     "isoline-nested-reentry-1", "isoline-nested-reentry-32",
                                      "isoline-nested-floor-1", "isoline-nested-floor-32",
                                      "wasmtime-nested-unchecked-1", "wasmtime-nested-unchecked-32"})
         for row in benchmark.NESTED_CALL_ROWS:

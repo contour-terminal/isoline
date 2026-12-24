@@ -13,7 +13,8 @@
 // through a function pointer, the floor (guest-floor). And nested calls (#416, milestone 2): guest to host to
 // guest, NestedCallsModule's hops at depth 1 and 32, its import a typed context callable calling back through
 // HostContext::invoke() (nested-typed-1, nested-typed-32) or TypedCall::call(Store&, ...)
-// (nested-typed-store-1), or a generic one (nested-generic-1), and the same in C++, the floor
+// (nested-typed-store-1), a typed re-entry callable calling back through TypedCall::call(ReentryContext&,
+// ...) (nested-reentry-1, nested-reentry-32), or a generic one (nested-generic-1), and the same in C++, the floor
 // (nested-floor-1, nested-floor-32). Prints `<kind> <ns> <checksum>`, a nested kind's per hop.
 #include <algorithm>
 #include <array>
@@ -450,6 +451,32 @@ CallTime timeNestedTypedStore1(uint32_t hops)
     });
 }
 
+/// h a typed re-entry callable that calls down back through TypedCall::call(ReentryContext&, ...): the
+/// re-entry lane (#416 milestone 2, D8 C).
+CallTime timeNestedReentry(uint32_t hops, uint32_t depth)
+{
+    return timeNested(hops, depth, [](isoline::benchmarks::NestedHops& nestedHops, NestedDown const& down) {
+        return isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+            [&nestedHops, &down](isoline::api::ReentryContext& context, uint32_t value) noexcept {
+                return nestedHops(value, [&](uint32_t k) {
+                    auto const result = down.typed->call(context, k);
+                    if (!result)
+                        fail("a typed call back");
+                    return *result;
+                });
+            });
+    });
+}
+
+CallTime timeNestedReentry1(uint32_t hops)
+{
+    return timeNestedReentry(hops, 1);
+}
+CallTime timeNestedReentryDeep(uint32_t hops)
+{
+    return timeNestedReentry(hops, isoline::benchmarks::NestedCallsDeepDepth);
+}
+
 /// h made by api::makeHostFunction(), calling down back through HostContext::invoke(): today's path.
 CallTime timeNestedGeneric1(uint32_t hops)
 {
@@ -542,6 +569,8 @@ constexpr auto KindTable = std::to_array<KindRow>({
     { .name = "nested-typed-1", .time = &timeNestedTyped1 },
     { .name = "nested-typed-32", .time = &timeNestedTypedDeep },
     { .name = "nested-typed-store-1", .time = &timeNestedTypedStore1 },
+    { .name = "nested-reentry-1", .time = &timeNestedReentry1 },
+    { .name = "nested-reentry-32", .time = &timeNestedReentryDeep },
     { .name = "nested-generic-1", .time = &timeNestedGeneric1 },
     { .name = "nested-floor-1", .time = &timeNestedFloor1 },
     { .name = "nested-floor-32", .time = &timeNestedFloorDeep },

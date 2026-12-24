@@ -2787,6 +2787,8 @@ NESTED_CALL_ROWS = (
                   against=f"wasmtime-nested-unchecked-{depth}") for depth in NESTED_CALL_DEPTHS),
     HostCallRow("isoline-nested-typed-store-1", "benchmarks/isoline-calls-runner", "nested-typed-store-1",
                 against="wasmtime-nested-unchecked-1"),
+    *(HostCallRow(f"isoline-nested-reentry-{depth}", "benchmarks/isoline-calls-runner", f"nested-reentry-{depth}",
+                  against=f"wasmtime-nested-unchecked-{depth}") for depth in NESTED_CALL_DEPTHS),
     HostCallRow("isoline-nested-generic-1", "benchmarks/isoline-calls-runner", "nested-generic-1",
                 against="wasmtime-nested-unchecked-1"),
     # The floor: the same hops in C++, two functions calling each other through function pointers.
