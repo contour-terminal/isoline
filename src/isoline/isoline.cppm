@@ -25,6 +25,7 @@ module;
 #include <isoline/api/Roots.hpp>
 #include <isoline/api/RunnableHere.hpp>
 #include <isoline/api/SharedMemory.hpp>
+#include <isoline/api/StackId.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
@@ -287,6 +288,7 @@ using isoline::api::SpectreGuard;
 using isoline::api::SpeculationBarrier;
 using isoline::api::StackBoundsError;
 using isoline::api::StackFit;
+using isoline::api::StackId;
 using isoline::api::Standard;
 using isoline::api::StepCharge;
 using isoline::api::stepsCharged;
@@ -294,7 +296,6 @@ using isoline::api::StorageType;
 using isoline::api::Store;
 using isoline::api::StoreDeleted;
 using isoline::api::StoreError;
-using isoline::api::StackId;
 using isoline::api::StoreId;
 using isoline::api::StoreLimits;
 using isoline::api::StoreOptions;
