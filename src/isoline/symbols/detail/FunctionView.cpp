@@ -92,19 +92,15 @@ namespace
         std::optional<uint32_t> callee {}; ///< The function called; nothing if a table or reference tells it.
     };
 
-    /// The call that ends where @p where begins; nothing if there is none.
-    [[nodiscard]] std::optional<CallBefore> callBefore(debug::CodeLocation const& where,
-                                                       debug::CodeMap const& map)
+    /// The call that ends where the instruction at @p offset begins; nothing if there is none.
+    [[nodiscard]] std::optional<CallBefore> callBefore(binary::Function const& code, uint32_t offset)
     {
-        auto const code = map.codeOf(where.function);
-        if (!code.has_value())
-            return std::nullopt;
-        auto const& offsets = code->get().instructionOffsets;
-        auto const here = std::ranges::lower_bound(offsets, where.offset);
-        if (here == offsets.begin() || here == offsets.end() || *here != where.offset)
+        auto const& offsets = code.instructionOffsets;
+        auto const here = std::ranges::lower_bound(offsets, offset);
+        if (here == offsets.begin() || here == offsets.end() || *here != offset)
             return std::nullopt;
         auto const index = static_cast<std::size_t>(here - offsets.begin()) - 1;
-        auto const& call = code->get().body[index];
+        auto const& call = code.body[index];
         switch (call.opcode)
         {
             case binary::Opcode::Call: return CallBefore { .offset = offsets[index], .callee = call.a };
@@ -212,16 +208,14 @@ class FunctionView::PathsOfFiles
   private:
     [[nodiscard]] std::optional<std::string> read(uint32_t table, uint32_t number)
     {
-        if (_lines == nullptr)
-            return std::nullopt;
         auto header = _headers.find(table);
         if (header == nullptr)
         {
-            if (_meter->left() == 0)
+            if (_lines == nullptr || _meter->left() == 0)
                 return std::nullopt;
             auto decoded = _lines->headerOf(table);
             if (!decoded.has_value())
-                return std::nullopt;
+                return std::nullopt; // uncovered(read-before)
             header = std::make_shared<dwarf::LineTable const>(*std::move(decoded));
             _headers.keep(table,
                           header,
@@ -297,7 +291,7 @@ std::expected<BreakpointPlaces, SymbolError> FunctionView::placesOfFunction(std:
         }
         auto const entry = _info->entryAt(place);
         if (!entry.has_value())
-            continue;
+            continue; // uncovered(read-before)
         // Most entries of a name in a header are those of dropped code, which costs less to see.
         auto const ranges = codeOf(*entry, *_map);
         if (!ranges.has_value() || ranges->empty() || !isMeant(name, *entry))
@@ -522,7 +516,8 @@ std::optional<StepPlan> FunctionView::finishStep(debug::CodeLocation const& wher
         return StepPlan { .kind = debug::ResumeKind::StepOver, .within = { *prologue } };
 
     // Else it may stand behind a call that returned, in the middle of whatever the compiler put there.
-    auto const call = callBefore(where, *_map);
+    auto const decoded = _map->codeOf(where.function);
+    auto const call = decoded.has_value() ? callBefore(decoded->get(), where.offset) : std::nullopt;
     auto const copy = code->copyAt(where.offset);
     auto const* const row = code->rowAt(where.offset);
     if (!call.has_value() || row == nullptr || isAtStart(*code, copy, where.offset))

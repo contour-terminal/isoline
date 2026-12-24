@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <format>
 #include <memory>
 #include <optional>
@@ -17,6 +18,7 @@
 
 #include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
+#include <isoline/dwarf/Expression.hpp>
 #include <isoline/dwarf/testing/DebugGuest.hpp>
 #include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
@@ -54,6 +56,9 @@ struct Field
 class Layouts
 {
   public:
+    /// @param addressBytes The bytes of a pointer.
+    explicit Layouts(uint8_t addressBytes = 4): made { { .addressSize = addressBytes } } {}
+
     /// Adds a structure.
     uint32_t structure(std::string_view name, uint64_t bytes, std::vector<Field> const& fields)
     {
@@ -104,7 +109,7 @@ class Layouts
             guest().put(address + (4 * index), words[index], 4);
     }
 
-    Description made {};
+    Description made;
     std::unique_ptr<Stopped> stopped;
     std::shared_ptr<detail::FormatContext> formats;
 };
@@ -1610,6 +1615,244 @@ TEST_CASE("Formatter.containersOfTheRealLibraryInMemoryThatHoldsNone", "[symbols
     }
 }
 
+TEST_CASE("Formatter.whatIsKeptInPart", "[symbols]")
+{
+    // Of an optimised program some parts of a container are gone: it is not available, and not damaged.
+    auto layouts = Layouts {};
+    auto const integer = layouts.made.integer();
+    auto const letter = layouts.made.base("char", Encoding::SignedChar, 1);
+    auto const inner = layouts.structure("Inner", 4, { { "x", integer, 0 } });
+    auto const outer =
+        layouts.structure("Outer", 8, { { "to", layouts.pointerTo(inner), 0 }, { "n", integer, 4 } });
+    auto const text = layouts.structure("Text", 4, { { "letters", layouts.made.array(letter, { 4 }), 0 } });
+    layouts.open(R"(
+        { "type": "Outer", "variants": [ { "choice": { "value": "to.x" } } ] },
+        { "type": "Text", "variants": [ { "items": { "array": "letters", "text": "utf8" } } ] })");
+    layouts.guest().setLocal(0, 0x62'61, 4);
+    layouts.put(0x200, { 7 });
+    auto const missing = [](uint32_t bits) {
+        return dwarf::Piece { .where = dwarf::Unavailable {}, .bitSize = bits };
+    };
+    auto const inLocal = [](uint32_t bits) {
+        return dwarf::Piece { .where = dwarf::InWasm { .space = dwarf::WasmSpace::Local, .index = 0 },
+                              .bitSize = bits };
+    };
+    auto const textOf = [&](uint32_t type, std::vector<dwarf::Piece> pieces) {
+        auto const place = detail::Place::of({ .pieces = std::move(pieces) });
+        return detail::formatted(layouts.formats, layouts.stopped->value(type, place)).text();
+    };
+    CHECK(textOf(outer, { missing(32), inLocal(32) }) == "not available");
+    CHECK(textOf(text, { inLocal(32) }) == R"("ab\0\0")");
+    CHECK(textOf(text, { inLocal(16), missing(16) }) == "not available");
+    layouts.guest().setLocal(0, 0x200, 4);
+    CHECK(textOf(outer, { inLocal(32), missing(32) }) == "7");
+}
+
+TEST_CASE("Formatter.aPointerWithoutATarget", "[symbols]")
+{
+    // Nobody can say what stands behind `void*`, but where that is.
+    auto layouts = Layouts {};
+    auto const anything = layouts.made.add(Tag::PointerType, {});
+    auto const handle = layouts.structure("Handle", 4, { { "to", anything, 0 } });
+    layouts.open(R"({ "type": "Handle", "variants": [ { "choice": { "pointer": "to" } } ] })");
+    layouts.put(0x100, { 0x1234 });
+    auto const value = layouts.at(handle, 0x100);
+    CHECK(value.text() == "0x1234");
+    CHECK(value.childCount() == 0);
+    CHECK_FALSE(value.write("0x10").has_value());
+}
+
+TEST_CASE("Formatter.aCutTextEndsBetweenTwoCharacters", "[symbols]")
+{
+    auto layouts = Layouts {};
+    auto const integer = layouts.made.integer();
+    auto const box = layouts.structure("Box", 4, { { "x", integer, 0 } });
+    // A text of more than 1000 bytes is cut, and byte 1001 is the second one of a character.
+    auto const letters = std::string(999, 'a');
+    layouts.open(std::format(
+        R"({{ "type": "Box", "summary": "{}\u00e9\u00e9", "variants": [ {{ "choice": {{ "value": "x" }} }} ] }})",
+        letters));
+    CHECK(layouts.at(box, 0x100).text() == letters + "\u2026");
+}
+
+TEST_CASE("Formatter.explanationsOfWhatCannotBeRead", "[symbols]")
+{
+    auto layouts = Layouts {};
+    auto const integer = layouts.made.integer();
+    auto const inner = layouts.structure("Inner", 4, { { "x", integer, 0 } });
+    auto const box = layouts.structure(
+        "Box<int>",
+        12,
+        { { "to", layouts.pointerTo(inner), 0 }, { "in", inner, 4 }, { "size", integer, 8 } });
+    layouts.open("");
+    auto const reasonFor = [&](std::string_view variant) {
+        auto const rule = std::format(R"({{ "type": "Box<*>", "variants": [ {{ {} }} ] }})", variant);
+        layouts.formats =
+            std::make_shared<detail::FormatContext>(Formatters { .user = { Layouts::rulesOf(rule) } });
+        return layouts.at(box, 0x100).explanation();
+    };
+    layouts.put(0x100, { 0, 5, 3 });
+    CHECK(reasonFor(R"("choice": { "value": "to.x" })").contains("`to` leads to nothing that can be read"));
+    CHECK(reasonFor(R"("when": "in == 5", "choice": { "text": "a" })")
+              .contains("`in == 5` cannot be told: `in` is no number that can be read"));
+    CHECK(reasonFor(R"("when": "$1 == 5", "choice": { "text": "a" })")
+              .contains("cannot be told: the argument of the type is no number"));
+    layouts.put(0x100, { 0xffff'0000 });
+    CHECK(reasonFor(R"("choice": { "value": "to.x" })").contains("`to` leads to nothing that can be read"));
+}
+
+TEST_CASE("Formatter.typesAreLookedUpAnewWhenTooManyAreKept", "[symbols]")
+{
+    // More kinds of nodes, and of containers a condition asks for, than are kept: each is still shown right.
+    constexpr auto Kinds = std::size_t { 256 + 2 };
+    auto layouts = Layouts {};
+    auto const integer = layouts.made.integer();
+    auto lists = std::vector<uint32_t> {};
+    for (auto const kind: std::views::iota(std::size_t { 0 }, Kinds))
+    {
+        auto const node = layouts.made.begin(
+            Tag::StructureType, { named(std::format("Node<{}>", kind)), number(At::ByteSize, 8) });
+        auto const next = layouts.link("next", 0);
+        layouts.made.member("value", integer, 4);
+        layouts.made.end();
+        auto const pointer = layouts.pointerTo(node);
+        layouts.made.retarget(next, pointer);
+        lists.push_back(layouts.structure(std::format("List<{}>", kind), 4, { { "head", pointer, 0 } }));
+    }
+    layouts.open(R"({ "type": "List<*>", "variants": [ { "when": "exists Node<$1>",
+        "list": { "first": "head", "next": "next", "node": "Node<$1>", "value": "value" } } ] })");
+    layouts.put(0x100, { 0x200 });
+    layouts.put(0x200, { 0x210, 1 });
+    layouts.put(0x210, { 0, 2 });
+    for (auto const list: { lists.front(), lists.back() })
+        CHECK(pageText(layouts.at(list, 0x100)) == "[0] = 1, [1] = 2");
+    CHECK(std::ranges::all_of(
+        lists, [&](uint32_t list) { return pageText(layouts.at(list, 0x100)) == "[0] = 1, [1] = 2"; }));
+    CHECK(pageText(layouts.at(lists.front(), 0x100)) == "[0] = 1, [1] = 2");
+}
+
+TEST_CASE("Formatter.nodesAtTheEndOfTheMemory", "[symbols]")
+{
+    // The memory ends within a node: what is there leads on, what is not ends the walk with a reason.
+    auto layouts = Layouts { 8 };
+    auto const wide = layouts.made.base("long", Encoding::Signed, 8);
+    auto const node = layouts.made.begin(Tag::StructureType, { named("Node"), number(At::ByteSize, 32) });
+    auto const left = layouts.link("left", 0);
+    layouts.made.member("value", wide, 8);
+    auto const right = layouts.link("right", 16);
+    layouts.made.end();
+    auto const pointer = layouts.pointerTo(node);
+    layouts.made.retarget(left, pointer);
+    layouts.made.retarget(right, pointer);
+    auto const box = layouts.structure("Box", 8, { { "head", pointer, 0 } });
+    layouts.open("");
+    auto const use = [&](std::string_view kind) {
+        layouts.formats = std::make_shared<detail::FormatContext>(
+            Formatters { .user = { Layouts::rulesOf(
+                             std::format(R"({{ "type": "Box", "variants": [ {{ {} }} ] }})", kind)) } });
+    };
+    auto& guest = layouts.guest();
+    guest.memory.resize(0x1000);
+    constexpr auto First = uint64_t { 0x200 };
+    constexpr auto Last = uint64_t { 0x1000 - 16 };
+    guest.put(0x100, First, 8);
+    // A list along `right`, whose nodes know the one before by `left`: of the last one that is there.
+    use(R"("list": { "first": "head", "next": "right", "previous": "left", "node": "Node", "value": "value" })");
+    guest.put(First + 8, 1, 8);
+    guest.put(First + 16, Last, 8);
+    guest.put(Last, First, 8);
+    guest.put(Last + 8, 2, 8);
+    CHECK(pageText(layouts.at(box, 0x100)) == "[0] = 1, [1] = 2 (OutsideMemory)");
+    // A tree whose second node has a left link and no right one.
+    use(R"("tree": { "root": "head", "left": "left", "right": "right", "node": "Node", "value": "value" })");
+    guest.put(Last, 0, 8);
+    CHECK(pageText(layouts.at(box, 0x100)) == "[0] = 1, [1] = 2 (OutsideMemory)");
+    // And one that leads to the last address of all.
+    use(R"("list": { "first": "head", "next": "right", "node": "Node", "value": "value" })");
+    guest.put(First + 16, ~uint64_t { 0 }, 8);
+    CHECK(pageText(layouts.at(box, 0x100)) == "[0] = 1 (OutsideMemory)");
+}
+
+TEST_CASE("Links.stopWhenTheStepsAreUsedUp", "[symbols]")
+{
+    // A circle: 0x200, 0x210, 0x220 and 0x210 again.
+    auto lists = Layouts {};
+    auto const node = lists.made.begin(Tag::StructureType, { named("Node"), number(At::ByteSize, 8) });
+    auto const next = lists.link("next", 0);
+    lists.made.end();
+    auto const pointer = lists.pointerTo(node);
+    lists.made.retarget(next, pointer);
+    lists.open("");
+    lists.put(0x200, { 0x210 });
+    lists.put(0x210, { 0x220 });
+    lists.put(0x220, { 0x210 });
+    auto const link = detail::Link { lists.stopped->at(pointer, 0), 0 };
+    auto const nodes = detail::ListNodes { { .first = 0x200 }, link, std::nullopt };
+    auto position = nodes.first().value();
+    auto steps = uint64_t { 100 };
+    auto end = std::expected<void, WalkEnd> {};
+    while (end.has_value())
+        end = nodes.advance(position, steps);
+    REQUIRE(end.error() == WalkEnd::Cycle);
+    CHECK(nodes.distinct(position, 100) == 3U);
+    CHECK_FALSE(nodes.distinct(position, 1).has_value());
+    CHECK_FALSE(nodes.distinct(position, 2).has_value());
+    // Another thread of the guest may have changed it since.
+    lists.put(0x210, { 0xffff'0000 });
+    CHECK_FALSE(nodes.distinct(position, 100).has_value());
+
+    auto const tree = detail::TreeNodes { 0x200, std::nullopt, { .left = link, .right = link } };
+    auto none = uint64_t { 0 };
+    auto root = detail::NodePosition { .way = { 0x200 } };
+    CHECK(tree.advance(root, none).error() == WalkEnd::StepLimit);
+    CHECK(root.way == std::vector<uint64_t> { 0x200 });
+}
+
+TEST_CASE("Formatter.whereATextEnds", "[symbols]")
+{
+    auto layouts = Layouts {};
+    auto const letter = layouts.made.base("char", Encoding::SignedChar, 1);
+    auto const letters = layouts.made.array(letter, { 4 });
+    auto const byZero = layouts.structure("ByZero", 4, { { "letters", letters, 0 } });
+    auto const bySize = layouts.structure("BySize", 4, { { "letters", letters, 0 } });
+    layouts.open(R"(
+        { "type": "ByZero", "variants": [ { "items": { "array": "letters", "text": "utf8", "textEnd": "zero" } } ] },
+        { "type": "BySize", "variants": [ { "items": { "array": "letters", "text": "utf8", "textEnd": "size" } } ] })");
+    layouts.put(0x100, { 0x7a'00'62'61 });
+    CHECK(layouts.at(byZero, 0x100).text() == R"("ab")");
+    CHECK(layouts.at(bySize, 0x100).text() == R"("ab\0z")");
+}
+
+TEST_CASE("Formatter.anotherThreadMayChangeThePointerAtAnyTime", "[symbols]")
+{
+    auto layouts = Layouts {};
+    auto const integer = layouts.made.integer();
+    auto const box =
+        layouts.structure("Box", 8, { { "data", layouts.pointerTo(integer), 0 }, { "size", integer, 4 } });
+    layouts.open(R"({ "type": "Box", "variants": [ { "items": { "data": "data", "size": "size" } } ] })");
+    layouts.put(0x200, { 7, 8 });
+    auto& guest = layouts.guest();
+    // The pointer becomes null right before each of the reads in turn.
+    auto shown = std::set<std::string> {};
+    for (auto const last: std::views::iota(0, 100))
+    {
+        guest.beforeRead = {};
+        layouts.put(0x100, { 0x200, 2 });
+        auto const value = layouts.at(box, 0x100);
+        guest.beforeRead = [&guest, left = last]() mutable {
+            if (left-- == 0)
+                guest.put(0x100, 0, 4);
+        };
+        shown.insert(pageText(value));
+    }
+    guest.beforeRead = {};
+    // All elements, or those up to the change and why there are no more.
+    // Or the rule does not fit any more, and the value is shown as the language has it.
+    CHECK(shown
+          == std::set<std::string> {
+              "[0] = 7, [1] = 8", "[0] = 7 (OutsideMemory)", " (OutsideMemory)", "data = null, size = 2" });
+}
+
 TEST_CASE("Formatter.explanationsWhileAnotherThreadChangesTheValue", "[symbols]")
 {
     auto layouts = Layouts {};
@@ -1758,6 +2001,19 @@ class EveryKind
 
 } // namespace
 
+TEST_CASE("Formatter.sizeInASummaryIsTheNumberOfChildren", "[symbols]")
+{
+    auto kinds = EveryKind {};
+    for (auto const& row: EveryKind::Rows)
+    {
+        CAPTURE(row.name);
+        kinds.use(row);
+        kinds.fill();
+        CHECK(kinds.value().text() == "3 inside");
+        CHECK(pageText(kinds.value()) == "[0] = 7, [1] = 8, [2] = 9");
+    }
+}
+
 TEST_CASE("Formatter.anotherThreadMayChangeEveryKindAtAnyTime", "[symbols]")
 {
     auto kinds = EveryKind {};
@@ -1792,15 +2048,18 @@ TEST_CASE("Formatter.anotherThreadMayChangeEveryKindAtAnyTime", "[symbols]")
               "3 inside", "[0] = 7, [1] = 8, [2] = 9", "damaged, or not constructed", "to = null" });
 }
 
-TEST_CASE("Formatter.sizeInASummaryIsTheNumberOfChildren", "[symbols]")
+TEST_CASE("Formatter.aRuleForVoid", "[symbols]")
 {
-    auto kinds = EveryKind {};
-    for (auto const& row: EveryKind::Rows)
-    {
-        CAPTURE(row.name);
-        kinds.use(row);
-        kinds.fill();
-        CHECK(kinds.value().text() == "3 inside");
-        CHECK(pageText(kinds.value()) == "[0] = 7, [1] = 8, [2] = 9");
-    }
+    // A typedef of nothing has no type to ask what there is beside it.
+    auto layouts = Layouts {};
+    auto const nothing = layouts.made.add(Tag::Typedef, { named("Nothing") });
+    layouts.open(R"({ "type": "void", "variants": [
+        { "when": "exists Node<*>", "choice": { "text": "a" } },
+        { "list": { "first": ".", "next": "next", "node": "Node", "value": "value" } } ] })");
+    auto const value = layouts.at(nothing, 0x100);
+    CHECK(value.text() == "not available");
+    auto const why = value.explanation();
+    CAPTURE(why);
+    CHECK(why.contains("`exists Node<*>` does not hold"));
+    CHECK(why.contains("there is no type `Node`"));
 }
