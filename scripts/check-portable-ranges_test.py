@@ -148,7 +148,7 @@ class MissingNames(unittest.TestCase):
         self.assertEqual(namesUsedIn("std::ranges::iota(order, uint32_t { 0 });"), ["ranges::iota"])
         self.assertEqual(namesUsedIn("for (auto const i: std::views::iota(0, 3)) {}"), [])
         self.assertEqual(namesUsedIn("auto r = std::ranges::views::iota(0, 3);"), [])
-        self.assertEqual(namesUsedIn("std::iota(order.begin(), order.end(), 0);"), [])
+        self.assertEqual(namesUsedIn("std::ranges::copy(std::views::iota(0, n), order.begin());"), [])
 
     def test_commentsAndOtherNamesAreNoFinding(self):
         self.assertEqual(namesUsedIn("// Apple's libc++ has no std::jthread."), [])

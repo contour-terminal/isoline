@@ -24,7 +24,7 @@ The third rule: a library type or algorithm a supported standard library lacks (
 std::jthread is missing from the libc++ of the macos-15 runner's toolchain; it broke master's macOS build twice (#457's
 DispatchRows_test.cpp, fixed in #475; P17a's c/Cache_test.cpp). The replacement is isoline::testing::JoiningThread.
 std::ranges::iota, the algorithm, is missing from Apple's libc++ too (compiler/registerallocation/SpillSlots.cpp);
-std::iota replaces it, and the adaptor std::views::iota is there.
+the adaptor std::views::iota is there, and a copy of it replaces the algorithm (clang-tidy refuses std::iota).
 
 Usage:
   check-portable-ranges.py [--root <dir>] [path...]   (default: src/, tests/, examples/, benchmarks/ under the root)
@@ -57,7 +57,7 @@ MissingAdaptors = (
 MissingNames = (
     ("jthread", "the libc++ of the macos-15 runner's toolchain (Xcode 16)",
      "isoline::testing::JoiningThread (src/isoline/testing/JoiningThread.hpp), as the other thread tests use"),
-    ("ranges::iota", "Apple libc++", "std::iota(range.begin(), range.end(), value), from <numeric>"),
+    ("ranges::iota", "Apple libc++", "std::ranges::copy(std::views::iota(first, last), range.begin())"),
 )
 NamePatterns = tuple(
     (name, where, instead, re.compile(r"\bstd::" + name + r"\b")) for name, where, instead in MissingNames)
