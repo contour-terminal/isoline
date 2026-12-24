@@ -291,3 +291,19 @@ TEST_CASE("FormatterRules.theMostExactPatternWinsThenTheLaterOne", "[symbols]")
     CHECK(wordFor("A") == std::nullopt);
     CHECK(wordFor("C<int>") == std::nullopt);
 }
+
+TEST_CASE("FormatterRules.everySeedOfTheFuzzTargetIsAFileOfRules", "[symbols]")
+{
+    // One that is refused would show no variable (tests/fuzz/DebugFuzzTargets.hpp).
+    auto const seeds =
+        std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz" / "seeds" / "formatter_rules";
+    for (auto const& seed: std::filesystem::directory_iterator { seeds })
+    {
+        CAPTURE(seed.path().string());
+        auto const input = core::platform::NativeFileSystem::instance().readFile(seed.path());
+        REQUIRE(input.has_value());
+        auto const rules = FormatterRules::read(std::string_view { *input }.substr(0, input->find('\0')));
+        INFO((rules.has_value() ? std::string {} : rules.error().message));
+        CHECK(rules.has_value());
+    }
+}
