@@ -33,9 +33,9 @@ namespace
     using dwarf::At;
     using dwarf::Tag;
 
-    /// How many marks there are for names that were lost: 128 KiB, kept only if there are some. Two names may
-    /// share one, and then one of them is said to be lost and is not.
-    constexpr auto LostNames = std::size_t { 1 } << 20U;
+    /// The most marks for names that were lost: 128 KiB. Two names may share one, and then one of them is
+    /// said to be lost and is not.
+    constexpr auto MostLostNames = uint64_t { 1 } << 20U;
 
     /// The number of what a function is in where that is nothing with a name that counts.
     constexpr auto UnknownScope = uint32_t { 0 };
@@ -184,8 +184,9 @@ class FunctionIndex::Builder
                 _lostValue = dwarf::Error { .code = dwarf::ErrorCode::LimitReached,
                                             .section = dwarf::SectionId::Info,
                                             .offset = entry.offset() };
-            _lostNames.resize(LostNames);
-            _lostNames[numberOfEntry(name) % LostNames] = true;
+            // An eighth of the room at most, a bit for each of its bytes; a single mark is for all names.
+            _lostNames.resize(static_cast<std::size_t>(std::clamp<uint64_t>(_allowance, 1, MostLostNames)));
+            _lostNames[numberOfEntry(name) % _lostNames.size()] = true;
             return;
         }
         // One that completes a declaration stands elsewhere than what it is in.
@@ -307,8 +308,8 @@ std::optional<dwarf::Error> FunctionIndex::lostValue(QualifiedName const& name) 
 {
     if (_firstFailure.has_value() || _lostNames.empty() || name.parts().empty())
         return _firstFailure;
-    return _lostNames[numberOf(withoutArguments(name.parts().back())) % LostNames] ? _firstLostValue
-                                                                                   : std::nullopt;
+    return _lostNames[numberOf(withoutArguments(name.parts().back())) % _lostNames.size()] ? _firstLostValue
+                                                                                           : std::nullopt;
 }
 
 std::vector<uint32_t> FunctionIndex::placesIn(std::span<Row const> rows, QualifiedName const& name)
