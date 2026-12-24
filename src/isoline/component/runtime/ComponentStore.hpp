@@ -55,6 +55,12 @@ namespace isoline::component::runtime
 
 class ComponentStore;
 
+/// A thread of a component store's guests (ComponentStore::guestThreads()).
+struct GuestThread
+{
+    GuestThreadState state = GuestThreadState::Waiting; ///< What it does.
+};
+
 /// Whether a direct call's caller is running its own code on the call's behalf, its lowering or its lifting
 /// (ComponentInstance::callDirect()): code that may not call into the store, since the call holds a view of
 /// the callee's memory that a nested call could grow and move.
@@ -501,6 +507,9 @@ struct ComponentStoreConfig
     ComponentLimits limits {};
     /// Observes every poll; none when null; outlives the store.
     isoline::api::IPollObserver* observer = nullptr;
+    /// Debugs its guests, as isoline::api::StoreOptions::debugger does a store's, which its core store must
+    /// be able to have (checked: isoline::api::Store::checkDebugger()); none when null; outlives the store.
+    isoline::debug::Debugger* debugger = nullptr;
     /// Takes back the owns the host passed that a lowering failed to deliver; when null, they are kept for
     /// the store's end or lockdown as a guest's are (undeliver()); outlives the store.
     IHostOwnSink* hostOwns = nullptr;
@@ -520,7 +529,7 @@ struct ComponentStoreConfig
 ///
 /// Neither copied nor moved: its functions and frames point at it. One thread at a time, as its
 /// api::Store; its interrupter (coreStore().interrupter()) may be raised from any.
-class ComponentStore final: public IBuiltinHost
+class ComponentStore final: public IBuiltinHost, private isoline::api::IDebuggerStops
 {
   public:
     /// An empty, live store.
@@ -571,6 +580,22 @@ class ComponentStore final: public IBuiltinHost
 
     /// The carrier of a trap crossing core frames (canonical::PendingTrap).
     [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pendingTrap; }
+
+    /// The threads of the guests, for a debugger's client to list: for now one at most, the one whose code
+    /// runs or is stopped, or where none does, the oldest. Which other threads there are, and their names, is
+    /// not told.
+    /// @return It; none where no call is in progress.
+    /// @throws std::bad_alloc When the list cannot be stored.
+    [[nodiscard]] std::vector<GuestThread> guestThreads() const;
+
+    /// The component trap that was on its way through core frames as a debugger stopped the guest: what its
+    /// client reads at a StopReason::Trap, whose own trap is then the carrier's, HostTrap.
+    /// @return It, valid until the stop ends; null for none, as where the core code itself trapped, and
+    ///         outside of a stop.
+    [[nodiscard]] canonical::Trap const* stoppedTrap() const noexcept
+    {
+        return _stop && _stop->trap ? &*_stop->trap : nullptr;
+    }
 
     /// @copydoc IBuiltinHost::currentThread
     [[nodiscard]] Thread* currentThread() const noexcept override { return _scheduler.innermostThread(); }
@@ -738,6 +763,30 @@ class ComponentStore final: public IBuiltinHost
   private:
     struct Instantiation;
 
+    /// What a stop of the debugger set aside, for its client's calls to find and to leave the store as it
+    /// was.
+    struct Stop
+    {
+        std::optional<canonical::Trap> trap {}; ///< The trap on its way.
+        StoreState state = StoreState::Live;    ///< Whether the store was locked down.
+    };
+
+    /// Sets the trap on its way aside and holds the threads (Scheduler::hold()).
+    void stopBegan() noexcept override;
+
+    /// Undoes what a failed call of the client's did to the store, as it ended that call alone: the trap on
+    /// its way, the lockdown, the threads it made, and what it left pending (abandonNew()). No other thread
+    /// ran in it, whose trap would have locked the store down with reason.
+    [[nodiscard]] isoline::api::DebuggerCallEnd callEnded(
+        isoline::api::DebuggerCallOutcome outcome) noexcept override;
+
+    /// Counts what is in progress as the guest's own, not a call's of the debugger's client.
+    void keepPending() noexcept;
+
+    /// Gives back what stopBegan() set aside, in place of a trap the client left behind by calling through
+    /// the store itself.
+    void stopEnded() noexcept override;
+
     /// The exports of a core instance, ordered by name.
     struct CoreInstanceExports
     {
@@ -793,6 +842,7 @@ class ComponentStore final: public IBuiltinHost
     FiberPolicy _fiberPolicy;                        ///< When its calls run on a fiber.
     canonical::ScratchPool _scratch {}; ///< The buffers lifts and lowers lease, reused across calls.
     canonical::PendingTrap _pendingTrap {};
+    std::optional<Stop> _stop {}; ///< The debugger's stop in progress.
     StoreState _state = StoreState::Live;
     uint32_t _hostActiveCalls = 0;                ///< The entries in progress on the host's stack.
     CallerCode _callerCode = CallerCode::Outside; ///< Whether a direct call's caller lowers or lifts.

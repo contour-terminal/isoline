@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -171,8 +172,8 @@ template <typename T>
 }
 
 /// The mismatch @p outcome is (REQUIRE).
-template <typename T>
-[[nodiscard]] ValueMismatch mismatchOf(std::expected<T, CallError> const& outcome)
+template <typename T, std::derived_from<CallError> E>
+[[nodiscard]] ValueMismatch mismatchOf(std::expected<T, E> const& outcome)
 {
     REQUIRE_FALSE(outcome.has_value());
     REQUIRE(outcome.error().failure() == CallFailure::ArgumentMismatch);

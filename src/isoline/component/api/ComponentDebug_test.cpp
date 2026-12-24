@@ -1,0 +1,995 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <expected>
+#include <optional>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <tuple>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <isoline/api/Engine.hpp>
+#include <isoline/api/Store.hpp>
+#include <isoline/api/Types.hpp>
+#include <isoline/component/Features.hpp>
+#include <isoline/component/api/AsyncHost.hpp>
+#include <isoline/component/api/Component.hpp>
+#include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/component/api/Linker.hpp>
+#include <isoline/component/api/testing/ApiFixtures.hpp>
+#include <isoline/component/api/testing/DebuggedComponent.hpp>
+#include <isoline/component/runtime/testing/StoreFixtures.hpp>
+#include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
+
+// isoline::debug on a component store: isoline::debug's own tests cover a core module's;
+// wasi/ComponentDebug_test.cpp has a program of the wasi-sdk.
+
+namespace isoline::component::api
+{
+
+namespace
+{
+    using debug::Resume;
+    using debug::ResumeKind;
+    using testing::DebuggedComponent;
+    using Events = std::vector<std::string>;
+
+    /// A guest of one core module, its exports `async` in type and lifted without `async`, so each runs on a
+    /// fiber of its own thread and may wait. `callee` adds one.
+    /// - `steps` calls it twice.
+    /// - `traps` runs into an unreachable, and `drops` drops a handle it does not have.
+    /// - `yields` calls it, yields and calls it again; `sleeps` calls it and suspends for good.
+    /// - `threads` starts a thread that runs `worker`, calls callee, yields, and calls it again. `worker`
+    /// calls
+    ///   callee, yields three times, and calls it again: the first time in the turn after `threads` yielded.
+    /// - `crowd` starts two such threads and yields.
+    /// - `traps-beside` starts one, yields, and runs into an unreachable.
+    /// - `spins` never ends. `spins-beside` starts a thread that never ends and suspends, `trapped-beside`
+    /// one
+    ///   that runs into an unreachable; `brief-beside` starts one that calls callee, and yields to it.
+    /// - `lends` starts a thread that calls callee 2,000 times, for a later turn, and calls it itself.
+    /// - `plain` is `steps`, not `async`: a call of it runs on the host's stack.
+    ///
+    /// A second component instance has functions the first calls on the same stack: `posted`, whose
+    /// post-return the same host function calls after it, and `bad`, which runs into an unreachable.
+    /// `posts-beside` and `bad-beside` call them with a `worker` started and waiting. A third one may yield,
+    /// so its functions run on threads of their own: `turns`, which does, `stuck`, which suspends for good,
+    /// and `bad-apart`, which `calls-apart` calls and which runs into an unreachable. `calls-others` calls
+    /// callee, `posted` and `turns`.
+    constexpr auto Guest = std::string_view { R"((component
+      (component $other
+        (core module $n
+          (func $posted (export "posted") (result i32) (i32.add (i32.const 3) (i32.const 4)))
+          (func $post-return (export "post-return") (param i32))
+          (func $bad (export "bad") (result i32) (unreachable)))
+        (core instance $i (instantiate $n))
+        (func (export "posted") (result u32)
+          (canon lift (core func $i "posted") (post-return (core func $i "post-return"))))
+        (func (export "bad") (result u32) (canon lift (core func $i "bad"))))
+      (component $threaded
+        (core func $yield (canon thread.yield))
+        (core func $suspend (canon thread.suspend))
+        (core module $n
+          (import "" "yield" (func $yield (result i32)))
+          (import "" "suspend" (func $suspend (result i32)))
+          (func $loops (export "loops") (result i32) (loop $again (br $again)) (unreachable))
+          (func $stuck (export "stuck") (result i32) (call $suspend))
+          (func $bad-apart (export "bad-apart") (result i32) (unreachable))
+          (func $turns (export "turns") (result i32) (drop (call $yield)) (i32.const 9)))
+        (core instance $i (instantiate $n (with "" (instance
+          (export "yield" (func $yield)) (export "suspend" (func $suspend))))))
+        (func (export "stuck") (result u32) (canon lift (core func $i "stuck")))
+        (func (export "loops") (result u32) (canon lift (core func $i "loops")))
+        (func (export "bad-apart") (result u32) (canon lift (core func $i "bad-apart")))
+        (func (export "turns") (result u32) (canon lift (core func $i "turns"))))
+      (instance $o (instantiate $other))
+      (instance $p (instantiate $threaded))
+      (core func $posted (canon lower (func $o "posted")))
+      (core func $bad (canon lower (func $o "bad")))
+      (core func $turns (canon lower (func $p "turns")))
+      (core func $bad-apart (canon lower (func $p "bad-apart")))
+      (core func $stuck (canon lower (func $p "stuck")))
+      (core func $loops (canon lower (func $p "loops")))
+      (core type $start (func (param i32)))
+      (core module $libc (table (export "t") 5 funcref))
+      (core instance $libc (instantiate $libc))
+      (alias core export $libc "t" (core table $t))
+      (core func $new (canon thread.new-indirect $start (core table $libc "t")))
+      (core func $resume-later (canon thread.resume-later))
+      (core func $suspend (canon thread.suspend))
+      (core func $yield (canon thread.yield))
+      (type $r (resource (rep i32)))
+      (core func $drop (canon resource.drop $r))
+      (core module $m
+        (import "" "t" (table 5 funcref))
+        (import "" "new" (func $new (param i32 i32) (result i32)))
+        (import "" "resume-later" (func $resume-later (param i32)))
+        (import "" "suspend" (func $suspend (result i32)))
+        (import "" "yield" (func $yield (result i32)))
+        (import "" "drop" (func $drop (param i32)))
+        (import "" "posted" (func $posted (result i32)))
+        (import "" "bad" (func $bad (result i32)))
+        (import "" "turns" (func $turns (result i32)))
+        (import "" "bad-apart" (func $bad-apart (result i32)))
+        (import "" "stuck" (func $stuck (result i32)))
+        (import "" "loops" (func $loops (result i32)))
+        (elem (i32.const 0) func $worker $spinner $trapper $brief $counter)
+        (func $callee (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+        (func $worker (param i32)
+          (drop (call $callee (i32.const 100)))
+          (drop (call $yield))
+          (drop (call $yield))
+          (drop (call $yield))
+          (drop (call $callee (i32.const 200))))
+        (func $start-worker (call $resume-later (call $new (i32.const 0) (i32.const 0))))
+        (func $steps (export "steps") (result i32)
+          (i32.add (call $callee (i32.const 1)) (call $callee (i32.const 2))))
+        (func $traps (export "traps") (result i32) (unreachable))
+        (func $drops (export "drops") (result i32) (call $drop (i32.const 77)) (i32.const 0))
+        (func $yields (export "yields") (result i32)
+          (drop (call $callee (i32.const 1)))
+          (drop (call $yield))
+          (call $callee (i32.const 2)))
+        (func $sleeps (export "sleeps") (result i32)
+          (drop (call $callee (i32.const 1)))
+          (call $suspend))
+        (func $threads (export "threads") (result i32)
+          (call $start-worker)
+          (drop (call $callee (i32.const 1)))
+          (drop (call $yield))
+          (call $callee (i32.const 2)))
+        (func $crowd (export "crowd") (result i32)
+          (call $start-worker)
+          (call $start-worker)
+          (call $yield))
+        (func $traps-beside (export "traps-beside") (result i32)
+          (call $start-worker)
+          (drop (call $yield))
+          (unreachable))
+        (func $start (param $which i32) (call $resume-later (call $new (local.get $which) (i32.const 0))))
+        (func $spinner (param i32) (loop $again (br $again)))
+        (func $trapper (param i32) (unreachable))
+        (func $brief (param i32) (drop (call $callee (i32.const 300))))
+        (func $counter (param i32) (local $i i32)
+          (loop $again
+            (drop (call $callee (local.get $i)))
+            (local.set $i (i32.add (local.get $i) (i32.const 1)))
+            (br_if $again (i32.lt_u (local.get $i) (i32.const 2000)))))
+        (func $spins (export "spins") (result i32) (loop $again (br $again)) (unreachable))
+        (func $spins-beside (export "spins-beside") (result i32) (call $start (i32.const 1)) (call $suspend))
+        (func $trapped-beside (export "trapped-beside") (result i32)
+          (call $start (i32.const 2)) (call $suspend))
+        (func $brief-beside (export "brief-beside") (result i32) (call $start (i32.const 3)) (call $yield))
+        (func $lends (export "lends") (result i32)
+          (drop (call $yield)) (call $start (i32.const 4)) (call $callee (i32.const 1)))
+        (func $posts-beside (export "posts-beside") (result i32)
+          (call $start (i32.const 0)) (drop (call $yield)) (call $posted))
+        (func $bad-beside (export "bad-beside") (result i32)
+          (call $start (i32.const 0)) (drop (call $yield)) (call $bad))
+        (func $calls-apart (export "calls-apart") (result i32) (call $bad-apart))
+        (func $calls-loops (export "calls-loops") (result i32) (call $loops))
+        (func $calls-others (export "calls-others") (result i32)
+          (drop (call $callee (i32.const 1))) (i32.add (call $posted) (call $turns))))
+      (core instance $i (instantiate $m (with "" (instance
+        (export "t" (table $t))
+        (export "new" (func $new))
+        (export "resume-later" (func $resume-later))
+        (export "suspend" (func $suspend))
+        (export "yield" (func $yield))
+        (export "drop" (func $drop))
+        (export "posted" (func $posted))
+        (export "bad" (func $bad))
+        (export "turns" (func $turns))
+        (export "bad-apart" (func $bad-apart))
+        (export "stuck" (func $stuck))
+        (export "loops" (func $loops))))))
+      (func (export "steps") async (result u32) (canon lift (core func $i "steps")))
+      (func (export "traps") async (result u32) (canon lift (core func $i "traps")))
+      (func (export "drops") async (result u32) (canon lift (core func $i "drops")))
+      (func (export "yields") async (result u32) (canon lift (core func $i "yields")))
+      (func (export "sleeps") async (result u32) (canon lift (core func $i "sleeps")))
+      (func (export "threads") async (result u32) (canon lift (core func $i "threads")))
+      (func (export "crowd") async (result u32) (canon lift (core func $i "crowd")))
+      (func (export "traps-beside") async (result u32) (canon lift (core func $i "traps-beside")))
+      (func (export "spins") async (result u32) (canon lift (core func $i "spins")))
+      (func (export "spins-beside") async (result u32) (canon lift (core func $i "spins-beside")))
+      (func (export "trapped-beside") async (result u32) (canon lift (core func $i "trapped-beside")))
+      (func (export "brief-beside") async (result u32) (canon lift (core func $i "brief-beside")))
+      (func (export "lends") async (result u32) (canon lift (core func $i "lends")))
+      (func (export "posts-beside") async (result u32) (canon lift (core func $i "posts-beside")))
+      (func (export "bad-beside") async (result u32) (canon lift (core func $i "bad-beside")))
+      (func (export "calls-apart") async (result u32) (canon lift (core func $i "calls-apart")))
+      (func (export "calls-loops") async (result u32) (canon lift (core func $i "calls-loops")))
+      (func (export "calls-others") async (result u32) (canon lift (core func $i "calls-others")))
+      (func (export "plain") (result u32) (canon lift (core func $i "steps")))
+    ))" };
+
+    /// A guest whose functions a handler calls to leave something pending behind: `asks` begins a call of the
+    /// host's `later`, its result to go to address 64, and waits for it in a set of its own; `reads` begins
+    /// to read 4 bytes of the guest's stream to address 128, and waits in the same way.
+    /// - `hears` writes 7 to address 64, calls callee, yields, and returns what is at address 64.
+    /// - `streams` makes the stream and calls callee. Then it reads 4 bytes to address 192, cancels that,
+    /// which
+    ///   traps where the end copies already or is in a set, reads again, writes the byte 42 and three zeros,
+    ///   and returns what it read, plus 1000 times what is at address 128.
+    constexpr auto PendingGuest = std::string_view { R"((component
+      (import "later" (func $later-host async (result u32)))
+      (core module $libc (memory (export "mem") 1))
+      (core instance $libc (instantiate $libc))
+      (alias core export $libc "mem" (core memory $mem))
+      (type $s (stream u8))
+      (core func $later (canon lower (func $later-host) async (memory $mem)))
+      (core func $yield (canon thread.yield))
+      (core func $set-new (canon waitable-set.new))
+      (core func $join (canon waitable.join))
+      (core func $wait (canon waitable-set.wait (memory $mem)))
+      (core func $stream-new (canon stream.new $s))
+      (core func $read (canon stream.read $s async (memory $mem)))
+      (core func $write (canon stream.write $s async (memory $mem)))
+      (core func $cancel-read (canon stream.cancel-read $s))
+      (core module $m
+        (import "" "mem" (memory 1))
+        (import "" "later" (func $later (param i32) (result i32)))
+        (import "" "yield" (func $yield (result i32)))
+        (import "" "set-new" (func $set-new (result i32)))
+        (import "" "join" (func $join (param i32 i32)))
+        (import "" "wait" (func $wait (param i32 i32) (result i32)))
+        (import "" "stream-new" (func $stream-new (result i64)))
+        (import "" "read" (func $read (param i32 i32 i32) (result i32)))
+        (import "" "write" (func $write (param i32 i32 i32) (result i32)))
+        (import "" "cancel-read" (func $cancel-read (param i32) (result i32)))
+        (global $readable (mut i32) (i32.const 0))
+        (global $writable (mut i32) (i32.const 0))
+        (func $callee (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+        (func $waits-for (param $waitable i32) (result i32) (local $set i32)
+          (local.set $set (call $set-new))
+          (call $join (local.get $waitable) (local.get $set))
+          (call $wait (local.get $set) (i32.const 80)))
+        (func $asks (result i32) (call $waits-for (i32.shr_u (call $later (i32.const 64)) (i32.const 4))))
+        (func $reads (result i32)
+          (drop (call $read (global.get $readable) (i32.const 128) (i32.const 4)))
+          (call $waits-for (global.get $readable)))
+        (func $hears (export "hears") (result i32)
+          (i32.store (i32.const 64) (i32.const 7))
+          (drop (call $callee (i32.const 1)))
+          (drop (call $yield))
+          (i32.load (i32.const 64)))
+        (func $streams (export "streams") (result i32) (local $both i64)
+          (local.set $both (call $stream-new))
+          (global.set $readable (i32.wrap_i64 (local.get $both)))
+          (global.set $writable (i32.wrap_i64 (i64.shr_u (local.get $both) (i64.const 32))))
+          (drop (call $callee (i32.const 1)))
+          (drop (call $read (global.get $readable) (i32.const 192) (i32.const 4)))
+          (drop (call $cancel-read (global.get $readable)))
+          (drop (call $read (global.get $readable) (i32.const 192) (i32.const 4)))
+          (i32.store (i32.const 256) (i32.const 42))
+          (drop (call $write (global.get $writable) (i32.const 256) (i32.const 4)))
+          (i32.add (i32.load (i32.const 192)) (i32.mul (i32.load (i32.const 128)) (i32.const 1000)))))
+      (core instance $i (instantiate $m (with "" (instance
+        (export "mem" (memory $mem))
+        (export "later" (func $later))
+        (export "yield" (func $yield))
+        (export "set-new" (func $set-new))
+        (export "join" (func $join))
+        (export "wait" (func $wait))
+        (export "stream-new" (func $stream-new))
+        (export "read" (func $read))
+        (export "write" (func $write))
+        (export "cancel-read" (func $cancel-read))))))
+      (func (export "hears") async (result u32) (canon lift (core func $i "hears")))
+      (func (export "streams") async (result u32) (canon lift (core func $i "streams")))
+    ))" };
+
+    /// The host function `later`: it keeps its completions for the test to settle.
+    class Later final: public IAsyncHostComponentFunction
+    {
+      public:
+        [[nodiscard]] std::expected<void, isoline::api::HostFailure> start(
+            HostComponentContext& /*context*/,
+            canonical::Values /*args*/,
+            std::shared_ptr<IHostCompletion> completion) noexcept override
+        {
+            completions.push_back(std::move(completion));
+            return {};
+        }
+
+        std::vector<std::shared_ptr<IHostCompletion>> completions; ///< Of every call, unsettled.
+    };
+
+    /// The guest under a debugger, in a store.
+    struct Program
+    {
+        explicit Program(interpreter::Dispatch dispatch,
+                         debug::DebuggerOptions const& options = {},
+                         std::string_view text = Guest):
+            guest { dispatch, options },
+            config { .features = runtime::testing::asyncOptions(isoline::api::ExecutionEngine::Interpreter)
+                                     .features.with(ComponentFeature::Threading)
+                                     .with(ComponentFeature::MoreAsyncBuiltins),
+                     .debugger = &guest.debugger },
+            component { guest.load(runtime::testing::componentOfText(text), config) }
+        {
+        }
+
+        /// Makes the store and instantiates the component, whose breakpoints are set by then.
+        void start()
+        {
+            auto made = ComponentStore::create(guest.engine, guest.allocator, config);
+            REQUIRE(made.has_value());
+            store.emplace(std::move(*made));
+            auto linker = Linker { config };
+            REQUIRE(linker
+                        .defineAsyncFunction(
+                            "later",
+                            FunctionTypeSpec { .params = {},
+                                               .result = testing::primitive(linker, types::ValueKind::U32),
+                                               .asyncness = binary::Asyncness::Async },
+                            later)
+                        .has_value());
+            instance.emplace(testing::instanceOf(store->instantiate(component, linker)));
+        }
+
+        /// Starts the export @p name, after start() where that was not called yet.
+        [[nodiscard]] std::expected<PendingCall, ComponentCallError> call(std::string_view name)
+        {
+            if (!store)
+                start();
+            auto const function = testing::lookup(*instance, name);
+            REQUIRE(function.has_value());
+            auto arguments = instance->argumentsFor(*function);
+            REQUIRE(arguments.has_value());
+            auto const built = arguments->finish();
+            REQUIRE(built.has_value());
+            return store->callAsync(*function, *built);
+        }
+
+        /// Turns the store's loop until nothing moves.
+        /// @return The failure of a turn, if one failed.
+        std::optional<ComponentCallError> drive()
+        {
+            for ([[maybe_unused]] auto const turn: std::views::iota(0, 100))
+            {
+                auto const ticked = store->tick();
+                if (!ticked)
+                    return ticked.error();
+                if (*ticked != TickResult::Ran)
+                    return std::nullopt;
+            }
+            FAIL("the store kept moving");
+            return std::nullopt;
+        }
+
+        /// What the store says its threads do.
+        [[nodiscard]] std::vector<GuestThreadState> threads() const
+        {
+            auto states = std::vector<GuestThreadState> {};
+            for (auto const& thread: store->threads())
+                states.push_back(thread.state);
+            return states;
+        }
+
+        DebuggedComponent guest;
+        ComponentConfig config;
+        Component component;
+        std::shared_ptr<Later> later = std::make_shared<Later>(); ///< The host's function of that name.
+        std::optional<ComponentStore> store {};
+        std::optional<ComponentInstance> instance {};
+    };
+
+    /// @p count answers of @p kind.
+    [[nodiscard]] std::deque<Resume> answers(std::size_t count, ResumeKind kind)
+    {
+        return std::deque<Resume>(count, Resume { .kind = kind });
+    }
+
+    using States = std::vector<GuestThreadState>;
+
+    /// The functions of the guest's core module that a handler calls, by index: its imports and `callee`.
+    constexpr auto SuspendFunction = uint32_t { 2 };
+    constexpr auto YieldFunction = uint32_t { 3 };
+    constexpr auto DropFunction = uint32_t { 4 };
+    constexpr auto BadFunction = uint32_t { 6 };
+    constexpr auto TurnsFunction = uint32_t { 7 };
+    constexpr auto BadApartFunction = uint32_t { 8 };
+    constexpr auto StuckFunction = uint32_t { 9 };
+
+    /// What a call by a handler came to.
+    struct HandlerCall
+    {
+        bool hasEnded = false; ///< It succeeded.
+        std::optional<debug::GuestCallError> error {};
+        std::vector<isoline::api::Value> results {};
+    };
+
+    /// Calls function @p index of the stopped instance.
+    [[nodiscard]] HandlerCall callAtStop(debug::PausedGuest& paused,
+                                         uint32_t index,
+                                         std::vector<isoline::api::Value> const& arguments = {})
+    {
+        auto const function = paused.function(paused.frames().front().instance, index);
+        if (!function)
+            return {};
+        auto results = std::vector<isoline::api::Value>(index == DropFunction ? 0 : 1);
+        auto called = paused.call(*function, arguments, results, { .steps = 50 });
+        if (!called)
+            return HandlerCall { .error = std::move(called.error()) };
+        return HandlerCall { .hasEnded = true, .results = std::move(results) };
+    }
+} // namespace
+
+TEST_CASE("ComponentDebug.aDebuggerTheStoreCannotHaveIsRefused", "[debug]")
+{
+    struct Observer final: isoline::api::IPollObserver
+    {
+        void onPoll(isoline::api::PollSite /*site*/) noexcept override {}
+    };
+    auto program = Program { isoline::api::availableDispatches().front() };
+    auto& guest = program.guest;
+    auto refusal = [&](isoline::api::Engine const& engine, isoline::api::IPollObserver* observer = nullptr) {
+        auto const made = ComponentStore::create(engine, guest.allocator, program.config, nullptr, observer);
+        return made ? std::nullopt : std::optional { made.error() };
+    };
+
+    auto const production = isoline::api::Engine { isoline::api::EngineConfig {
+        .engine = isoline::api::ExecutionEngine::Interpreter } };
+    CHECK(refusal(production) == isoline::api::StoreError::DebugCodeMissing);
+    auto observer = Observer {};
+    CHECK(refusal(guest.engine, &observer) == isoline::api::StoreError::DebuggerWithObserver);
+    program.start();
+    CHECK(refusal(guest.engine) == isoline::api::StoreError::DebuggerInUse);
+    // A refusal takes nothing: once the store is gone the debugger is free again.
+    program.instance.reset();
+    program.store.reset();
+    CHECK_FALSE(refusal(guest.engine).has_value());
+    // Without a debugger nothing is refused.
+    CHECK(ComponentStore::create(production, guest.allocator, ComponentConfig {}, nullptr, &observer)
+              .has_value());
+}
+
+TEST_CASE("ComponentDebug.breakpointsAndStepsInACoreModule", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch };
+    program.guest.breakAt(program.component, "steps");
+    program.guest.answer = [&](debug::PausedGuest&) -> std::optional<Resume> {
+        CHECK(program.threads() == States { GuestThreadState::Running });
+        CHECK(program.store->trapMessage().empty());
+        return std::nullopt;
+    };
+    // To the call, into it, out of it, over the next constant and the next call, and on.
+    program.guest.resumes = { { .kind = ResumeKind::StepIn },
+                              { .kind = ResumeKind::StepIn },
+                              { .kind = ResumeKind::StepOut },
+                              { .kind = ResumeKind::StepOver },
+                              { .kind = ResumeKind::StepOver } };
+    auto pending = program.call("steps");
+    REQUIRE(pending.has_value());
+    CHECK_FALSE(program.drive().has_value());
+    CHECK(pending->state() == PendingState::Returned);
+    CHECK(program.guest.events
+          == Events { "Breakpoint steps",
+                      "Step steps",
+                      "Step callee steps",
+                      "Step steps",
+                      "Step steps",
+                      "Step steps" });
+    CHECK(program.threads().empty());
+}
+
+TEST_CASE("ComponentDebug.aTrapStopsOnceAndSaysWhy", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    struct Row
+    {
+        std::string_view name;
+        isoline::api::TrapCode code;
+        std::string message;
+    };
+    auto const row =
+        GENERATE(Row { .name = "traps", .code = isoline::api::TrapCode::Unreachable, .message = "" },
+                 Row { .name = "drops",
+                       .code = isoline::api::TrapCode::HostTrap,
+                       .message = "unknown handle index 77" });
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes } };
+    program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+        auto const trap = paused.trap();
+        CHECK((trap.has_value() && trap->code == row.code));
+        CHECK(program.store->trapMessage() == row.message);
+        return std::nullopt;
+    };
+    std::ignore = program.call(row.name);
+    std::ignore = program.drive();
+    CHECK(program.store->isLockedDown());
+    CHECK(program.guest.events == Events { std::string { "Trap " } + std::string { row.name } });
+    CHECK(program.store->trapMessage().empty());
+}
+
+TEST_CASE("ComponentDebug.betweenTwoTurnsTheStoreIsIdle", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch };
+    auto pending = program.call("yields");
+    REQUIRE(pending.has_value());
+    REQUIRE(pending->state() == PendingState::Running);
+    CHECK(program.threads() == States { GuestThreadState::Ready });
+    // Set while a call is in progress, whose code goes on into the breakpoint.
+    program.guest.breakAt(program.component, "callee");
+    CHECK_FALSE(program.drive().has_value());
+    CHECK(pending->state() == PendingState::Returned);
+    CHECK(program.guest.events == Events { "Breakpoint callee yields" });
+}
+
+TEST_CASE("ComponentDebug.aStepGoesOnThroughAWait", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch };
+    program.guest.breakAt(program.component, "yields");
+    // const, call callee, drop, call yield, drop: each a step over, the fourth ending in a later turn.
+    program.guest.resumes = answers(5, ResumeKind::StepOver);
+    auto pending = program.call("yields");
+    REQUIRE(pending.has_value());
+    CHECK(program.guest.events.size() == 4);
+    CHECK_FALSE(program.drive().has_value());
+    CHECK(pending->state() == PendingState::Returned);
+    CHECK(
+        program.guest.events
+        == Events {
+            "Breakpoint yields", "Step yields", "Step yields", "Step yields", "Step yields", "Step yields" });
+}
+
+TEST_CASE("ComponentDebug.endingAWaitingComponentIsNoStop", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes } };
+    // As a session does that ends: a request too, for a guest that runs.
+    auto const pauses = GENERATE(false, true);
+    auto pending = program.call("sleeps");
+    REQUIRE(pending.has_value());
+    CHECK_FALSE(program.drive().has_value());
+    REQUIRE(pending->state() == PendingState::Running);
+    CHECK(program.threads() == States { GuestThreadState::Waiting });
+    program.guest.breakAt(program.component, "callee");
+    if (pauses)
+        program.guest.debugger.requestPause();
+    program.store.reset();
+    CHECK(program.guest.events.empty());
+}
+
+TEST_CASE("ComponentDebug.terminateAtAStop", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes } };
+    program.guest.breakAt(program.component, "callee");
+    program.guest.resumes = answers(1, ResumeKind::Terminate);
+    auto const pending = program.call("steps");
+    auto const failure = pending ? program.drive() : std::optional { pending.error() };
+    REQUIRE(failure.has_value());
+    CHECK(failure->failure == ComponentCallFailure::Interrupted);
+    CHECK(program.store->isLockedDown());
+    CHECK(program.guest.events == Events { "Breakpoint callee steps" });
+}
+
+TEST_CASE("ComponentDebug.aSecondThreadIsNamedOnceAndNotStopped", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes } };
+    auto& guest = program.guest;
+
+    SECTION("the first thread's stops and stacks are its own, and the second is debugged after it")
+    {
+        guest.breakAt(program.component, "callee");
+        auto pending = program.call("threads");
+        REQUIRE(pending.has_value());
+        CHECK_FALSE(program.drive().has_value());
+        CHECK(pending->state() == PendingState::Returned);
+        CHECK(guest.events
+              == Events { "Breakpoint callee threads",
+                          "second thread",
+                          "Breakpoint callee threads",
+                          "Breakpoint callee worker" });
+    }
+    SECTION("a step over the wait ends in the first thread, with the second's frames standing")
+    {
+        guest.breakAt(program.component, "threads");
+        // Nine instructions: every one is stepped to, though the second thread runs within the fifth.
+        guest.resumes = answers(100, ResumeKind::StepOver);
+        auto pending = program.call("threads");
+        REQUIRE(pending.has_value());
+        CHECK_FALSE(program.drive().has_value());
+        CHECK(pending->state() == PendingState::Returned);
+        CHECK(guest.events
+              == Events { "Breakpoint threads",
+                          "Step threads",
+                          "Step threads",
+                          "Step threads",
+                          "Step threads",
+                          "second thread",
+                          "Step threads",
+                          "Step threads",
+                          "Step threads",
+                          "Step threads" });
+    }
+    SECTION("a step ends with the first thread's call, and does not go on in the second")
+    {
+        guest.breakAt(program.component, "threads");
+        guest.answer = [&](debug::PausedGuest&) -> std::optional<Resume> {
+            return Resume { .kind = ResumeKind::StepIn };
+        };
+        auto pending = program.call("threads");
+        REQUIRE(pending.has_value());
+        CHECK_FALSE(program.drive().has_value());
+        CHECK(pending->state() == PendingState::Returned);
+        // The second goes on after it, and ends.
+        CHECK(program.threads().empty());
+        CHECK(std::ranges::count(guest.events, "second thread") == 1);
+        CHECK(std::ranges::none_of(guest.events,
+                                   [](std::string const& event) { return event.ends_with(" worker"); }));
+    }
+    SECTION("two threads beside the first are told once, and are debugged one after the other")
+    {
+        guest.breakAt(program.component, "callee");
+        auto pending = program.call("crowd");
+        REQUIRE(pending.has_value());
+        CHECK_FALSE(program.drive().has_value());
+        CHECK(pending->state() == PendingState::Returned);
+        CHECK(program.threads().empty());
+        CHECK(guest.events
+              == Events { "second thread", "Breakpoint callee worker", "Breakpoint callee worker" });
+    }
+    SECTION("terminating the first ends the component, and the second's unwinding is no stop")
+    {
+        guest.breakAt(program.component, "callee");
+        guest.resumes = { {}, { .kind = ResumeKind::Terminate } };
+        auto pending = program.call("threads");
+        REQUIRE(pending.has_value());
+        auto const failure = program.drive();
+        REQUIRE(failure.has_value());
+        CHECK(failure->failure == ComponentCallFailure::Interrupted);
+        CHECK(guest.events
+              == Events { "Breakpoint callee threads", "second thread", "Breakpoint callee threads" });
+    }
+    SECTION("a trap beside a waiting thread is one stop")
+    {
+        auto pending = program.call("traps-beside");
+        REQUIRE(pending.has_value());
+        CHECK(program.drive().has_value());
+        CHECK(guest.events == Events { "second thread", "Trap traps-beside" });
+    }
+}
+
+TEST_CASE("ComponentDebug.aPauseEndsALoopInWhicheverThreadRuns", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes } };
+    auto& guest = program.guest;
+    guest.resumes = answers(1, ResumeKind::Terminate);
+    auto failure = std::optional<ComponentCallError> {};
+
+    SECTION("the only thread")
+    {
+        program.start();
+        guest.debugger.requestPause();
+        auto const pending = program.call("spins");
+        failure = pending ? program.drive() : std::optional { pending.error() };
+        CHECK(guest.events == Events { "Pause spins" });
+    }
+    SECTION("a second one, while the first waits")
+    {
+        auto const pending = program.call("spins-beside");
+        REQUIRE(pending.has_value());
+        guest.debugger.requestPause();
+        failure = program.drive();
+        CHECK(guest.events == Events { "second thread", "Pause beside spinner" });
+    }
+    SECTION("the one of a call that the first waits for, which ends with it and is no stop")
+    {
+        program.start();
+        guest.debugger.requestPause();
+        guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+            // Asked anew in the first thread, for the second to answer once it runs.
+            if (paused.thread() == debug::StoppedThread::First)
+                guest.debugger.requestPause();
+            else
+                return Resume { .kind = ResumeKind::Terminate };
+            return Resume { .kind = ResumeKind::Proceed };
+        };
+        auto const pending = program.call("calls-loops");
+        failure = pending ? program.drive() : std::optional { pending.error() };
+        CHECK(guest.events.back() == "Pause beside loops");
+    }
+    REQUIRE(failure.has_value());
+    CHECK(failure->failure == ComponentCallFailure::Interrupted);
+    CHECK(program.store->isLockedDown());
+}
+
+TEST_CASE("ComponentDebug.aSecondThreadGoesOnFromAPause", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes } };
+    // A step asked for there is a Continue; Proceed answers the request as well.
+    program.guest.resumes = answers(
+        1, GENERATE(ResumeKind::Continue, ResumeKind::Proceed, ResumeKind::StepIn, ResumeKind::StepOut));
+    auto pending = program.call("brief-beside");
+    REQUIRE(pending.has_value());
+    program.guest.debugger.requestPause();
+    CHECK_FALSE(program.drive().has_value());
+    CHECK(pending->state() == PendingState::Returned);
+    CHECK(program.guest.events == Events { "second thread", "Pause beside brief" });
+}
+
+TEST_CASE("ComponentDebug.aTrapOfASecondThreadIsAStopOfItsOwn", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes } };
+    program.guest.resumes = answers(1, GENERATE(ResumeKind::Continue, ResumeKind::Terminate));
+    auto const isTerminated = program.guest.resumes.front().kind == ResumeKind::Terminate;
+    program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+        CHECK((paused.trap() && paused.trap()->code == isoline::api::TrapCode::Unreachable));
+        return std::nullopt;
+    };
+    auto pending = program.call("trapped-beside");
+    REQUIRE(pending.has_value());
+    auto const failure = program.drive();
+    REQUIRE(failure.has_value());
+    CHECK(failure->failure
+          == (isTerminated ? ComponentCallFailure::Interrupted : ComponentCallFailure::Trap));
+    // And the first thread's unwinding is none.
+    CHECK(program.guest.events == Events { "second thread", "Trap beside trapper" });
+}
+
+TEST_CASE("ComponentDebug.theFirstThreadsCallsAreToldFromTheSeconds", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes } };
+    auto& guest = program.guest;
+
+    SECTION("a step goes on though the second thread's call ends within it")
+    {
+        guest.breakAt(program.component, "brief-beside");
+        guest.resumes = answers(100, ResumeKind::StepOver);
+        auto pending = program.call("brief-beside");
+        REQUIRE(pending.has_value());
+        CHECK_FALSE(program.drive().has_value());
+        // The constant, the calls of start and yield, and the end.
+        CHECK(guest.events
+              == Events { "Breakpoint brief-beside",
+                          "Step brief-beside",
+                          "Step brief-beside",
+                          "second thread",
+                          "Step brief-beside" });
+    }
+    SECTION("a step out of a nested call does not end in the next call of the same host function")
+    {
+        guest.breakAt(program.component, "posted");
+        guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+            // Until it is back in the caller.
+            return Resume { .kind =
+                                paused.frames().size() > 1 ? ResumeKind::StepOver : ResumeKind::Continue };
+        };
+        auto pending = program.call("posts-beside");
+        REQUIRE(pending.has_value());
+        CHECK_FALSE(program.drive().has_value());
+        CHECK(pending->state() == PendingState::Returned);
+        CHECK(guest.events
+              == Events { "second thread",
+                          "Breakpoint posted host posts-beside",
+                          "Step posted host posts-beside",
+                          "Step posted host posts-beside",
+                          "Step posted host posts-beside",
+                          "Step posts-beside" });
+    }
+    SECTION("a trap that ends two nested calls is one stop")
+    {
+        auto pending = program.call("bad-beside");
+        REQUIRE(pending.has_value());
+        CHECK(program.drive().has_value());
+        CHECK(guest.events == Events { "second thread", "Trap bad host bad-beside" });
+    }
+    SECTION("so is one that ends the thread of a call and then its caller")
+    {
+        auto pending = program.call("calls-apart");
+        CHECK((!pending || program.drive().has_value()));
+        CHECK(guest.events == Events { "second thread", "Trap beside bad-apart" });
+    }
+}
+
+TEST_CASE("ComponentDebug.everyStoreIsToldOfItsSecondThread", "[debug]")
+{
+    auto program = Program { isoline::api::availableDispatches().front() };
+    for ([[maybe_unused]] auto const each: std::views::iota(0, 2))
+    {
+        auto pending = program.call("brief-beside");
+        REQUIRE(pending.has_value());
+        CHECK_FALSE(program.drive().has_value());
+        program.instance.reset();
+        program.store.reset();
+    }
+    CHECK(program.guest.events == Events { "second thread", "second thread" });
+}
+
+TEST_CASE("ComponentDebug.aCallOnTheHostsStackStops", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch };
+    program.guest.breakAt(program.component, "callee");
+    program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+        CHECK(program.threads() == States { GuestThreadState::Running });
+        // Nor may a call wait there, where it would park the thread the host runs on.
+        auto const waited = callAtStop(paused, SuspendFunction);
+        CHECK(waited.error.has_value());
+        return std::nullopt;
+    };
+    program.start();
+    CHECK(testing::callWith(*program.instance, "plain").has_value());
+    CHECK(program.guest.events == Events { "Breakpoint callee steps", "Breakpoint callee steps" });
+}
+
+TEST_CASE("ComponentDebug.aCallAtAStopLeavesNothingBehind", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes } };
+    auto& guest = program.guest;
+    auto call = std::optional<HandlerCall> {};
+    /// Has the first stop call function @p index.
+    auto const callAtFirst = [&](uint32_t index, std::vector<isoline::api::Value> arguments = {}) {
+        guest.answer = [&, index, arguments = std::move(arguments)](
+                           debug::PausedGuest& paused) -> std::optional<Resume> {
+            if (!call)
+                call = callAtStop(paused, index, arguments);
+            CHECK(program.store->trapMessage().empty());
+            CHECK_FALSE(program.store->isLockedDown());
+            return std::nullopt;
+        };
+    };
+    guest.breakAt(program.component, "callee");
+
+    SECTION("one that would wait is refused, and its steps are lent to nobody")
+    {
+        callAtFirst(SuspendFunction);
+        auto pending = program.call("lends");
+        REQUIRE(pending.has_value());
+        // In one entry, whose steps the lent ones were: the stop, then the other thread's 2,000 calls.
+        CHECK(program.store->runUntil(*pending) == RunOutcome::Done);
+        CHECK_FALSE(program.drive().has_value());
+        REQUIRE((call && call->error));
+        CHECK(call->error->refusal == debug::CallRefusal::WouldWait);
+    }
+    SECTION("one that yields goes on at once")
+    {
+        callAtFirst(YieldFunction);
+        auto pending = program.call("steps");
+        REQUIRE(pending.has_value());
+        CHECK(pending->state() == PendingState::Returned);
+        CHECK((call && call->hasEnded));
+    }
+    SECTION("one whose callee has a thread of its own runs that")
+    {
+        callAtFirst(TurnsFunction);
+        auto pending = program.call("steps");
+        REQUIRE(pending.has_value());
+        CHECK(pending->state() == PendingState::Returned);
+        REQUIRE((call && call->hasEnded));
+        CHECK(std::get<isoline::api::I32>(call->results.front()).bits == 9);
+    }
+    SECTION("one that a trap of the component model ends takes that trap with it")
+    {
+        callAtFirst(DropFunction, { isoline::api::I32 { .bits = 77 } });
+        // The next call at the same stop finds nothing of it.
+        guest.answer = [&, first = guest.answer](debug::PausedGuest& paused) -> std::optional<Resume> {
+            auto const resume = first(paused);
+            CHECK(callAtStop(paused, TurnsFunction).hasEnded);
+            return resume;
+        };
+        auto pending = program.call("steps");
+        REQUIRE(pending.has_value());
+        CHECK(pending->state() == PendingState::Returned);
+        REQUIRE((call && call->error));
+        CHECK(call->error->refusal == debug::CallRefusal::None);
+        CHECK(call->error->detail
+              == isoline::api::CallError::Detail { isoline::api::Trap { isoline::api::TrapCode::HostTrap } });
+    }
+    SECTION("one whose callee in another instance traps does not lock the store down")
+    {
+        auto const index = GENERATE(BadFunction, BadApartFunction, StuckFunction);
+        callAtFirst(index);
+        // Nor is it worse for that instance, which the guest calls itself afterwards: a thread left behind
+        // would keep it out.
+        auto pending = program.call("calls-others");
+        REQUIRE(pending.has_value());
+        CHECK_FALSE(program.drive().has_value());
+        CHECK(pending->state() == PendingState::Returned);
+        CHECK(program.threads().empty());
+        REQUIRE((call && call->error));
+        CHECK(call->error->refusal
+              == (index == StuckFunction ? debug::CallRefusal::WouldWait : debug::CallRefusal::None));
+    }
+    SECTION("one from another thread is refused")
+    {
+        guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+            std::thread { [&] { call = callAtStop(paused, YieldFunction); } }.join();
+            return std::nullopt;
+        };
+        auto pending = program.call("steps");
+        REQUIRE(pending.has_value());
+        CHECK(pending->state() == PendingState::Returned);
+        REQUIRE((call && call->error));
+        CHECK(call->error->refusal == debug::CallRefusal::OtherThread);
+    }
+}
+
+TEST_CASE("ComponentDebug.whatARefusedCallBeganDoesNotReachTheGuest", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes }, PendingGuest };
+    program.guest.breakAt(program.component, "callee");
+    /// Has the stop call function @p name, which is refused.
+    auto const callAtStopOf = [&](std::string_view name) {
+        program.guest.answer = [&, name](debug::PausedGuest& paused) -> std::optional<Resume> {
+            auto const& module = *paused.moduleOf(paused.frames().front());
+            auto const call = callAtStop(paused, DebuggedComponent::functionNamed(module, name));
+            CHECK((call.error && call.error->refusal == debug::CallRefusal::WouldWait));
+            return std::nullopt;
+        };
+    };
+
+    SECTION("a call of the host that ends afterwards")
+    {
+        callAtStopOf("asks");
+        auto pending = program.call("hears");
+        REQUIRE(pending.has_value());
+        REQUIRE(pending->state() == PendingState::Running);
+        REQUIRE(program.later->completions.size() == 1);
+        auto isAsked = false;
+        program.later->completions.front()->resolve(
+            [&isAsked](canonical::ValueBuilder& results) -> std::expected<void, isoline::api::HostFailure> {
+                isAsked = true;
+                results.scalar(uint32_t { 42 });
+                return {};
+            });
+        CHECK_FALSE(program.drive().has_value());
+        REQUIRE(pending->state() == PendingState::Returned);
+        CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 7);
+        CHECK_FALSE(isAsked);
+        CHECK(program.guest.events == Events { "Breakpoint callee hears" });
+    }
+    SECTION("a read of a stream that another writes to afterwards")
+    {
+        callAtStopOf("reads");
+        auto pending = program.call("streams");
+        REQUIRE(pending.has_value());
+        CHECK_FALSE(program.drive().has_value());
+        REQUIRE(pending->state() == PendingState::Returned);
+        CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 42);
+        CHECK(program.guest.events == Events { "Breakpoint callee streams" });
+    }
+}
+
+TEST_CASE("ComponentDebug.aTrapSurvivesACallAtItsStop", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes } };
+    program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+        auto const call = callAtStop(paused, DropFunction, { isoline::api::I32 { .bits = 78 } });
+        CHECK(call.error.has_value());
+        CHECK(program.store->trapMessage() == "unknown handle index 77");
+        return std::nullopt;
+    };
+    auto const pending = program.call("drops");
+    auto const failure = pending ? program.drive() : std::optional { pending.error() };
+    REQUIRE(failure.has_value());
+    CHECK(failure->message().contains("unknown handle index 77"));
+    CHECK(program.guest.events == Events { "Trap drops" });
+}
+
+} // namespace isoline::component::api
