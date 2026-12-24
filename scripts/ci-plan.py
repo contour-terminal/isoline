@@ -437,6 +437,11 @@ GROUPS = (
     Group("windows-arm64", "full", "ci:windows-arm64", ("windows-arm64-compile",),
           "Windows arm64 MSVC compile and unwind, on windows-11-arm", "7–14 min",
           paths=("*WindowsArm64*", "*Arm64Windows*", "*arm64-windows*")),
+    # Short, and a group for its path rules: they run it on the pull requests that can break it, in the quick lane too.
+    Group("emscripten", "full", "ci:emscripten", ("linux-emscripten-binary",),
+          "the module model alone (`ISOLINE_BINARY_ONLY`), built with Emscripten and tested in node",
+          "not yet measured",
+          paths=("src/isoline/binary/*", "cmake/Isoline*", "CMakePresets.json")),
 )
 GROUP_NAMES = tuple(group.name for group in GROUPS)
 

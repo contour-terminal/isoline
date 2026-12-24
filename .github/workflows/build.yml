@@ -1264,7 +1264,7 @@ jobs:
   linux-emscripten-binary:
     name: Linux Emscripten (module model)
     needs: plan
-    if: needs.plan.outputs.lane == 'full'
+    if: contains(fromJSON(needs.plan.outputs.groups), 'emscripten')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
