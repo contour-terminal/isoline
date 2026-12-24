@@ -1087,18 +1087,19 @@ class SelfHostedTest(unittest.TestCase):
         hosted = dict(line.split("=", 1) for line in ciPlan.outputs(runnersOf("push", MASTER, {}, "off")).splitlines())
         self.assertEqual(json.loads(hosted["sharded"]), list(ciPlan.MATRICES))
 
-    def test_thePlansExpressionIsTheTrustRule(self):
-        expression = ciPlan.planRunsOn()
-        self.assertTrue(expression.startswith("${{ vars.ISOLINE_SELF_HOSTED == 'on' && ("))
-        labels = json.dumps(ciPlan.SELF_HOSTED_RUNNER, separators=(",", ":"))
-        self.assertTrue(expression.endswith(f" && fromJSON('{labels}') || "
-                                            "'ubuntu-24.04' }}"))
-        for eventName in ciPlan.TRUST_RULES:
-            self.assertIn(f"github.event_name == '{eventName}'", expression)
-        self.assertIn("(github.event_name == 'push' && (github.ref == 'refs/heads/master' || "
-                      "startsWith(github.ref, 'refs/heads/train/')))", expression)
-        self.assertIn("(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == "
-                      "github.repository)", expression)
+    def test_theLightJobsRunHostedInEveryRun(self):
+        # Issue #214: on our one desktop runner the plan and the vendor check queued for hours behind the ASan builds,
+        # and every run with them. The light jobs name the hosted runner themselves, whatever the plan or the switch.
+        jobs = workflowJobs("build.yml")
+        self.assertEqual(ciPlan.LIGHT_RUNNER, "ubuntu-24.04")
+        for job in ciPlan.HOSTED_JOBS:
+            with self.subTest(job=job):
+                self.assertNotIn(job, ciPlan.RUNNER_JOBS)
+                self.assertIn(f"    runs-on: {ciPlan.LIGHT_RUNNER}\n", jobs[job]["text"])
+        self.assertTrue(set(ciPlan.PLANLESS_JOBS) <= set(ciPlan.HOSTED_JOBS))
+        result = runnersOf("push", MASTER, {})
+        self.assertTrue(result["selfHosted"])
+        self.assertFalse(set(result["runners"]) & set(ciPlan.HOSTED_JOBS))
 
     def test_theRunnersOutputIsOneJsonObject(self):
         text = ciPlan.outputs(runnersOf("push", MASTER, {}))
@@ -1132,12 +1133,9 @@ class SelfHostedTest(unittest.TestCase):
                 self.assertIn("plan", jobs[job]["needs"])
                 self.assertIn(f"    runs-on: ${{{{ fromJSON(needs.plan.outputs.runners || '{{}}')['{job}'] || "
                               f"'{ciPlan.RUNNER_JOBS[job]}' }}}}\n", jobs[job]["text"])
-        # The runner of a job that needs no plan, the plan's own among them, chosen by the rule as an expression.
-        for job in ciPlan.PLANLESS_JOBS:
-            with self.subTest(job=job):
-                self.assertIn(f"    runs-on: {ciPlan.planRunsOn()}\n", jobs[job]["text"])
-        # In a trusted run with the switch on, a quick run's every Linux job runs on ours: GitHub's hosted runners
-        # have stopped starting jobs for hours at a time (2026-12-10). Windows and macOS have no runner of ours.
+        # In a trusted run with the switch on, a quick run's every Linux job but the light ones (HOSTED_JOBS) runs on
+        # ours: GitHub's hosted runners have stopped starting jobs for hours at a time (2026-12-10). Windows and macOS
+        # have no runner of ours.
         for job, fields in jobs.items():
             if fields["if"] == ciPlan.SCHEDULE_ONLY:
                 continue
@@ -1147,7 +1145,7 @@ class SelfHostedTest(unittest.TestCase):
                     self.fail(f"{job} needs no plan, and is not in PLANLESS_JOBS")
             quick = "outputs.groups" not in fields["if"] and "lane == 'full'" not in fields["if"]
             publishing = "outputs.publish == 'true'" in fields["if"]
-            if linux and quick and not publishing and job not in ciPlan.PLANLESS_JOBS:
+            if linux and quick and not publishing and job not in ciPlan.HOSTED_JOBS:
                 with self.subTest(job=job):
                     self.assertTrue(job in ciPlan.RUNNER_JOBS or "matrix.runner" in fields["text"].split("\n    steps:")[0],
                                     f"{job} runs in the quick lane on a runner the plan does not choose")
@@ -1156,12 +1154,10 @@ class SelfHostedTest(unittest.TestCase):
                 with self.subTest(job=job):
                     self.assertIn("    runs-on: ${{ matrix.runner }}\n", jobs[job]["text"])
             self.assertIn("parallel: ${{ matrix.parallel }}", jobs[wiring.shards]["text"])
-        # A job that names a runner of ours directly would bypass the trust rule and the kill switch: only the
-        # plan's expression, the rule itself, does.
+        # A job that names a runner of ours directly would bypass the trust rule and the kill switch.
         for job, fields in jobs.items():
             with self.subTest(job=job):
-                text = fields["text"].replace(ciPlan.planRunsOn(), "") if job in ciPlan.PLANLESS_JOBS else fields["text"]
-                self.assertNotIn("self-hosted", text)
+                self.assertNotIn("self-hosted", fields["text"])
 
     def test_theImagesHookTrustsWhatThePlanTrusts(self):
         # The runner image refuses an untrusted job itself (a fork's workflow could name our labels): its rule is
@@ -1375,9 +1371,10 @@ class WorkflowsTest(unittest.TestCase):
             with self.subTest(job=job):
                 # A group's job asks after its group instead: a run that enables a group is never docs-only.
                 self.assertIn(groupCondition(grouped[job]) if job in grouped else notDocsOnly, jobs[job]["if"])
-        # clang-format needs the plan for its runner alone (RUNNER_JOBS), and checks no build: it runs as it did, on a
-        # hosted runner when the plan failed, since a skipped required check counts as passed.
-        self.assertEqual(jobs["clang-format"]["if"], "${{ !cancelled() && needs.plan.result != 'skipped' }}")
+        # clang-format needs no plan (PLANLESS_JOBS) and checks no build: it runs in every run but a draft's, a
+        # failed plan's too, since a skipped required check counts as passed.
+        self.assertEqual(jobs["clang-format"]["if"], ciPlan.DRAFT_SKIP)
+        self.assertFalse(jobs["clang-format"]["needs"])
         self.assertEqual(jobs["doc-checks"]["if"], "needs.plan.outputs.docs_only == 'true'")
         # The documentation site checks the documents, the website's pages above all: it runs on a docs-only change
         # too, as clang-format does, a required check never skipped for a failed plan.
