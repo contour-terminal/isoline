@@ -112,11 +112,18 @@ Place Place::within(uint64_t bytes, uint64_t bits) const
         auto const further = bits / 8;
         auto const room = std::numeric_limits<uint64_t>::max() - *_address;
         if (bytes > room || further > room - bytes || first / 8 > room - bytes - further)
-            return {};
+        {
+            // Not the same as nowhere: a container whose last element is there has a size that is wrong.
+            auto outside = Place {};
+            outside._reason = Missing::OutsideMemory;
+            return outside;
+        }
         place._address = *_address + bytes + further + (first / 8);
         place._bitOffset = first % 8;
         return place;
     }
+    if (_location == nullptr)
+        return place;
     // A variable in parts is small: no part of one lies so far behind.
     constexpr auto Farthest = uint64_t { 1 } << 32U;
     if (bytes > Farthest || bits > Farthest || _bitOffset > Farthest)
@@ -142,7 +149,7 @@ std::expected<std::vector<Place::Segment>, Missing> Place::segments(uint32_t cou
         return result;
     }
     if (_location == nullptr)
-        return std::unexpected { Missing::NotAvailable };
+        return std::unexpected { _reason };
     auto begin = uint64_t { 0 }; // Where the piece begins in the variable.
     auto done = uint32_t { 0 };
     for (auto const& piece: _location->pieces)
@@ -230,7 +237,7 @@ std::expected<void, Missing> Place::probe(IGuest& guest, uint64_t bytes) const
         return !std::holds_alternative<dwarf::Unavailable>(piece.where);
     };
     if (_location == nullptr)
-        return std::unexpected { Missing::NotAvailable };
+        return std::unexpected { _reason };
     // Of the pieces that hold a part of the value alone.
     auto begin = uint64_t { 0 };
     for (auto const& piece: _location->pieces)

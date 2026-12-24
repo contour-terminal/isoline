@@ -901,6 +901,10 @@ and one that deletes a registered table's row, which must fail.
 - `execution/RuntimeStubs.cpp`: `addresses`, indexed by RuntimeStub; the stubs' entry addresses, which only a run-time initializer can take
 - `debug/PausedGuest.cpp`: `RefusalOf`, one DebugError per runtime::RefError, no row struct; read by the file's debugErrorOf() alone
 - `dwarf/Expression.cpp`: `Convertibles`, a set of Encoding with a sign each, not a table by enumerator: the integer types DW_OP_convert is followed to, read by the file alone
+- `symbols/PausedGuestStack.cpp`: `ReferenceKinds`, indexed by runtime::RefKind, no row struct: what a reference is to a symbol source; the file asserts its size
+- `symbols/WasmSymbols.cpp`: `KindTable`, indexed by symbols::WasmValueKind, which the file asserts; how WasmSymbols shows each, read by the file alone
+- `symbols/WasmSymbols.cpp`: `SpaceTable`, indexed by symbols::WasmSpace, which the file asserts; the names of WasmSymbols' scopes and values, read by the file alone
+- `symbols/WasmSymbols.cpp`: `EndTable`, indexed by symbols::WasmValuesEnd, which the file asserts; the WalkEnd of a page of operands, read by the file alone
 - `symbols/detail/PathCover.cpp`: `IdleInstructions`, keyed by binary::Opcode, a subset: the instructions that do no work, which a line may have again without being copied, read by the file alone
 - `symbols/detail/Place.cpp`: `MissingTable`, indexed by Missing, which the file asserts; the words for a value that cannot be read, read by the file's textOf() alone
 - `symbols/detail/Type.cpp`: `Encodings`, keyed by dwarf::Encoding, a subset: the TypeKind of a base type, read by the file alone
@@ -910,6 +914,9 @@ and one that deletes a registered table's row, which must fail.
 - `symbols/detail/UnitIndex.cpp`: `OtherTypeTags`, a set of dwarf::Tag, no row struct: types beside those of ScopeTable that have a name
 - `symbols/detail/Names.cpp`: `Modifiers`, keyed by dwarf::Tag, a subset: what each writes into a declarator, read by the file alone
 - `symbols/detail/Names.cpp`: `Nameless`, keyed by dwarf::Tag, a subset: what a thing without a name is called, read by the file alone
+- `symbols/detail/Names.cpp`: `TypesWithArguments`, a set of dwarf::Tag, no row struct: the types that have template arguments, or are named by those of others
+- `symbols/detail/Names.cpp`: `ArgumentTags`, a set of dwarf::Tag, no row struct: the entries whose type is a template's argument, or a function type's parameter
+- `symbols/detail/Names.cpp`: `Transparent`, a set of dwarf::Tag, no row struct: what stands for another type and is looked through
 - `symbols/detail/DwarfValue.cpp`: `FixedForms`, keyed by dwarf::Form, a subset: the sizes of numbers of a fixed one, read by the file alone
 - `interpreter/Interpreter.cpp`: `Runners`, indexed by Dispatch, no row struct; the file's own runner functions
 - `interpreter/Lowering.cpp`: `RefusalFailures`, indexed by ArenaRefusalReason, no row struct; the LoweringFailure only the file's lowering reports

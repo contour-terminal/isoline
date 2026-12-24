@@ -875,6 +875,9 @@ void detachCaller(ComponentStore& store, CancelHandle handle) noexcept
 ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> requestCancellation(ComponentStore& store,
                                                                              CancelHandle handle) noexcept
 {
+    // It runs the callee's thread or the host's code, neither of which a call at a debugger's stop may.
+    if (store.scheduler().isHeld()) [[unlikely]]
+        return std::unexpected { CallError { store.scheduler().refuseWait() } };
     if (auto const* const hostCall = std::get_if<HostCallId>(&handle.callee))
     {
         // Held here: the callback is host code, under which the call may end.
@@ -1580,6 +1583,24 @@ class AsyncLowerSubtask final: public Subtask, public ITaskCaller
         results->delivered();
         Subtask::resolve(State::Returned, {});
         return {};
+    }
+
+    /// Its call reports to it no more, so nothing is lowered where its out pointer points, whatever the host
+    /// or the callee still does; the handles it borrows are free again; and to a guest that asks, it was
+    /// cancelled.
+    void abandon() noexcept override
+    {
+        if (!resolved())
+        {
+            if (auto const handle = onCancel())
+                detachCaller(*_lower->_store, *handle);
+            progress();
+            Subtask::resolve(state() == State::Starting ? State::CancelledBeforeStarted
+                                                        : State::CancelledBeforeReturned,
+                             {});
+        }
+        deliverResolve(_lower->_store->resources().instances());
+        Subtask::abandon();
     }
 
     /// Its handle is at @p index of the caller's table: from now on, its progress is an event there.

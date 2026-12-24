@@ -6,12 +6,14 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <isoline/api/Types.hpp>
@@ -277,6 +279,9 @@ TEST_CASE("PausedGuestStack.readsAndWritesEachFrameAsItsInstance")
             CHECK(guest.readMemory(0, byte).has_value());
             CHECK(byte[0] == has.byte);
             CHECK(isSame(guest.readWasm(WasmSpace::Global, 0), bits(has.global, 4)));
+            auto const globals = guest.wasmValues(WasmSpace::Global, 0, 1).values;
+            REQUIRE(globals.size() == 1);
+            CHECK(isSame(globals.front().bits, bits(has.global, 4)));
             CHECK(isSame(guest.readWasm(WasmSpace::Local, 0), bits(has.local, 4)));
         };
         auto const change = [](IGuest& guest, Has const& to) {
@@ -336,13 +341,29 @@ TEST_CASE("PausedGuestStack.takesNoHandlesOfTheStore")
     // Each reading of the locals takes a handle for the object, and there are few.
     auto debugged = DebuggedGuest { api::bestDispatch(), {}, api::StoreLimits { .maxHostRoots = 4 } };
     auto const module = debugged.load("a", R"((module (type $box (struct (field i32)))
+        (global $kept (mut anyref) (ref.null any))
         (func (export "main") (param i32) (result i32) (local anyref)
-            (local.set 1 (struct.new $box (i32.const 3))) nop (local.get 0))))");
-    static_cast<void>(debugged.breakAt(module, 0, 3));
+            (local.set 1 (struct.new $box (i32.const 3))) (global.set $kept (local.get 1))
+            (local.get 1) nop drop (local.get 0))))");
+    static_cast<void>(debugged.breakAt(module, 0, 6));
     static_cast<void>(lookAt(debugged, module, [&](PausedGuest& paused) {
         auto stack = PausedGuestStack { paused, module.module };
         for ([[maybe_unused]] auto const each: std::views::iota(0, 20))
-            CHECK(isSame(stack.guest(0).readWasm(WasmSpace::Local, 0), bits(7, 4)));
+        {
+            auto& guest = stack.guest(0);
+            CHECK(isSame(guest.readWasm(WasmSpace::Local, 0), bits(7, 4)));
+            // The object, wherever it is, by its kind alone.
+            for (auto const& [space, index]: { std::pair { WasmSpace::Local, 1U },
+                                               std::pair { WasmSpace::Global, 0U },
+                                               std::pair { WasmSpace::Operand, 0U } })
+            {
+                auto const [values, end] = guest.wasmValues(space, index, 10);
+                CHECK(end == WasmValuesEnd::Complete);
+                REQUIRE(values.size() == 1);
+                CHECK(values.front().kind == WasmValueKind::Struct);
+                CHECK(values.front().bits.size == 0);
+            }
+        }
         CHECK(paused.locals(0).has_value());
     }));
 }
@@ -381,4 +402,71 @@ TEST_CASE("PausedGuestStack.isReadAfterACallOfTheGuestAndOnAnotherThread")
         CHECK(written);
     });
     CHECK(outcome == 41);
+}
+
+TEST_CASE("PausedGuestStack.tellsWhyTheMachinesValuesEnd")
+{
+    auto text = std::string { "(module " };
+    for ([[maybe_unused]] auto const index: std::views::iota(0U, MostWasmValues + 5))
+        text += "(global i32 (i32.const 1))";
+    text +=
+        "(func $trap (param i32) (result i32) (i32.div_u (i32.const 1) (local.get 0)))"
+        "(func (export \"main\") (param i32) (result i32) (i32.const 9) (call $trap (i32.const 0)) i32.add))";
+    auto debugged = DebuggedGuest { api::bestDispatch(), { .traps = isoline::debug::StopOnTrap::Yes } };
+    auto const module = debugged.load("a", text);
+    auto stops = 0;
+    debugged.intercept = [&](PausedGuest& paused) -> std::optional<Resume> {
+        ++stops;
+        auto stack = PausedGuestStack { paused, module.module };
+        // How many it has from one on, and why they end.
+        auto const check = [&](uint32_t frame,
+                               WasmSpace space,
+                               uint32_t first,
+                               uint32_t count,
+                               std::size_t given,
+                               WasmValuesEnd end) {
+            CAPTURE(frame, static_cast<int>(space), first, count);
+            auto const values = stack.guest(frame).wasmValues(space, first, count);
+            CHECK(values.values.size() == given);
+            CHECK(values.end == end);
+        };
+        constexpr auto Last = std::numeric_limits<uint32_t>::max();
+        // The instruction that trapped may have used its operands.
+        check(0, WasmSpace::Operand, 0, 10, 0, WasmValuesEnd::NotReadable);
+        check(1, WasmSpace::Operand, 0, 10, 1, WasmValuesEnd::Complete);
+        check(1, WasmSpace::Operand, 1, 10, 0, WasmValuesEnd::Complete);
+        check(1, WasmSpace::Operand, 0, 0, 0, WasmValuesEnd::More);
+        check(0, WasmSpace::Local, 0, Last, 1, WasmValuesEnd::Complete);
+        check(0, WasmSpace::Local, Last, Last, 0, WasmValuesEnd::Complete);
+        check(0, WasmSpace::Global, 0, Last, MostWasmValues, WasmValuesEnd::More);
+        check(0, WasmSpace::Global, 5, Last, MostWasmValues, WasmValuesEnd::Complete);
+        check(0, WasmSpace::Global, 0, 3, 3, WasmValuesEnd::More);
+        check(0, WasmSpace::Global, Last, Last, 0, WasmValuesEnd::Complete);
+        return Resume {};
+    };
+    CHECK_FALSE(debugged.call(debugged.instantiate(module), "main", 7).has_value());
+    CHECK(stops == 1);
+}
+
+TEST_CASE("PausedGuestStack.saysThatTheMachinesValuesCannotBeRead")
+{
+    // The store has no handle left for the object of the second global.
+    auto debugged = DebuggedGuest { api::bestDispatch(), {}, api::StoreLimits { .maxHostRoots = 1 } };
+    auto const module = debugged.load("a", R"((module (type $box (struct (field i32)))
+        (global i32 (i32.const 5)) (global $kept (mut anyref) (ref.null any))
+        (func (export "main") (param i32) (result i32)
+            (global.set $kept (struct.new $box (i32.const 3))) nop (local.get 0))))");
+    static_cast<void>(debugged.breakAt(module, 0, 3));
+    static_cast<void>(lookAt(debugged, module, [&](PausedGuest& paused) {
+        auto stack = PausedGuestStack { paused, module.module };
+        auto const read = [&stack] {
+            return stack.guest(0).wasmValues(WasmSpace::Global, 0, 10);
+        };
+        CHECK(read().end == WasmValuesEnd::Complete);
+        auto const held = paused.global(paused.frames().front().instance, 1);
+        REQUIRE(held.has_value());
+        auto const values = read();
+        CHECK(values.values.size() == 1);
+        CHECK(values.end == WasmValuesEnd::NotReadable);
+    }));
 }

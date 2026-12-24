@@ -11,10 +11,11 @@
 
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
+#include <isoline/symbols/StepDriver.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/LiveGuest.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
-#include <isoline/symbols/testing/SourceClient.hpp>
+#include <isoline/symbols/testing/SourceText.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 
 // Steps through debug guests that run: what a person sees who steps line by line.
@@ -34,9 +35,7 @@ class Walker
 {
   public:
     Walker(testing::LiveGuest& guest, SourcePosition breakpoint, std::vector<ResumeKind> steps):
-        _client { guest.symbols(), guest.module() },
-        _breakpoint { std::move(breakpoint) },
-        _steps { std::move(steps) }
+        _guest { &guest }, _breakpoint { std::move(breakpoint) }, _steps { std::move(steps) }
     {
     }
 
@@ -45,12 +44,13 @@ class Walker
         // The breakpoint may be met again after the last step.
         if (_isDone)
             return {};
-        if (auto resume = _client.stopped(guest, std::span { &_breakpoint, 1 }))
+        auto program = _guest->program(guest);
+        if (auto resume = _driver.stopped(program, guest.reason(), std::span { &_breakpoint, 1 }))
             return *std::move(resume);
         show();
         while (seen.size() <= _steps.size())
         {
-            if (auto resume = _client.step(_steps[seen.size() - 1]))
+            if (auto resume = _driver.step(_steps[seen.size() - 1]))
                 return *std::move(resume);
             show();
         }
@@ -58,22 +58,23 @@ class Walker
         return {};
     }
 
-    [[nodiscard]] bool hasGivenUp() const noexcept { return _client.hasGivenUp(); }
+    [[nodiscard]] bool hasGivenUp() const noexcept { return _driver.hasGivenUp(); }
 
     Texts seen {}; ///< The stops: how many frames are shown, the innermost one's function and line.
 
   private:
     void show()
     {
-        auto const& frame = _client.shown().front();
+        auto const& frame = _driver.shown().front();
         // Nothing here is told apart by a namespace without a name.
         constexpr auto Nameless = std::string_view { "(anonymous namespace)::" };
         auto const function = std::string_view { frame.function }.substr(
             frame.function.starts_with(Nameless) ? Nameless.size() : 0);
-        seen.push_back(std::format("{} {}: {}", _client.shown().size(), function, testing::lineOf(frame)));
+        seen.push_back(std::format("{} {}: {}", _driver.shown().size(), function, testing::lineOf(frame)));
     }
 
-    testing::SourceClient _client;
+    StepDriver _driver;
+    testing::LiveGuest* _guest;
     SourcePosition _breakpoint; ///< The line that the only breakpoint was set for.
     std::vector<ResumeKind> _steps;
     bool _isDone = false;
@@ -398,6 +399,67 @@ struct Walk
             "3 Built::Built: int const doubled = value * 2;",
             "3 Built::Built: second = doubled;",
             "3 Built::Built: }" } },
+        // The handler is in the caller: a step that the exception ends is shown there.
+        { "overALineThatThrowsO0",
+          "catching-o0-v5",
+          "catching.cpp",
+          { .line = "result = leave(value);" },
+          { In, Over, Over, Over, Over, Over },
+          { "2 guarded: result = leave(value);",
+            "3 leave: sink = value;",
+            "3 leave: if (value > 3)",
+            "3 leave: __builtin_wasm_throw(0, nullptr);",
+            "2 guarded: }",
+            "2 guarded: sink = 7;",
+            "2 guarded: result = sink;" } },
+        { "overALineThatThrowsO2",
+          "catching-o2-v5",
+          "catching.cpp",
+          { .line = "result = leave(value);" },
+          { In, Over, Over, Over, Over, Over },
+          { "2 guarded: result = leave(value);",
+            "3 leave: sink = value;",
+            "3 leave: if (value > 3)",
+            "2 guarded: }",
+            "2 guarded: sink = 7;",
+            "2 guarded: result = sink;",
+            "2 guarded: return result + value;" } },
+        { "outOfAFunctionThatThrowsO0",
+          "catching-o0-v5",
+          "catching.cpp",
+          { .line = "result = leave(value);" },
+          { In, Out, Over },
+          { "2 guarded: result = leave(value);",
+            "3 leave: sink = value;",
+            "2 guarded: }",
+            "2 guarded: sink = 7;" } },
+        { "outOfAFunctionThatThrowsO2",
+          "catching-o2-v5",
+          "catching.cpp",
+          { .line = "result = leave(value);" },
+          { In, Out, Over },
+          { "2 guarded: result = leave(value);",
+            "3 leave: sink = value;",
+            "2 guarded: }",
+            "2 guarded: sink = 7;" } },
+        { "overACallThatThrowsO0",
+          "catching-o0-v5",
+          "catching.cpp",
+          { .line = "result = leave(value);" },
+          { Over, Over, Over },
+          { "2 guarded: result = leave(value);",
+            "2 guarded: }",
+            "2 guarded: sink = 7;",
+            "2 guarded: result = sink;" } },
+        { "overACallThatThrowsO2",
+          "catching-o2-v5",
+          "catching.cpp",
+          { .line = "result = leave(value);" },
+          { Over, Over, Over },
+          { "2 guarded: result = leave(value);",
+            "2 guarded: sink = 7;",
+            "2 guarded: result = sink;",
+            "2 guarded: return result + value;" } },
         { "intoFunctionsOfTwoGuestsUnits",
           "linked-o0-v5",
           "linked.cpp",

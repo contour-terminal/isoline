@@ -277,6 +277,13 @@ void expandConstant(IAssembler& assembler,
 /// slot-to-slot copy through x17.
 void expandMove(IAssembler& assembler, machine::Move const& move);
 
+/// Emits the move of the integer constant @p bits, a register's whole 64 bits, into @p to: a General
+/// register, as expandConstant() writes it, or a slot, through x17.
+void expandConstantMove(IAssembler& assembler,
+                        uint64_t bits,
+                        machine::Location const& to,
+                        std::pmr::memory_resource& memory);
+
 /// Whether an emitter records the prologue instructions it emits (IAssembler::recordUnwind()): a frame's
 /// prologue does, code that moves sp within a frame already described does not.
 enum class UnwindRecording : uint8_t

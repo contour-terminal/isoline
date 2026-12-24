@@ -157,7 +157,8 @@ gates `p20a-gc` (the fast interpreter strictly below `wamr-gc`) and `p20b-gc` (t
 CI's *The benchmark guests match their sources* job runs `benchmarks/build-guests.sh --check`. It rebuilds every
 guest with the pinned toolchain and compares each, and the lock, byte for byte. The build passes `--no-wasm-opt`,
 because clang otherwise runs any `wasm-opt` it finds on the `PATH` over its output. A second step of the job does the
-same for the debug guests (`scripts/build-debug-guests.py --check`), which no benchmark uses.
+same for the debug guests and components (`scripts/build-debug-guests.py --check`,
+`scripts/build-debug-components.py --check`), which no benchmark uses.
 
 ## The runners
 

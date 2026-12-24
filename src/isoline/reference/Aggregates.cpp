@@ -77,7 +77,9 @@ namespace
     /// The element of storage kind @p kind whose little-endian bytes are @p bytes, as array.new_data and
     /// array.init_data read a data segment: composed byte by byte, so on a host of either byte order.
     /// Precondition: @p kind is numeric or a vector, as validation makes a data segment's array's elements.
-    [[nodiscard]] Value fromLittleEndian(std::span<std::byte const> bytes, StorageKind kind) noexcept
+    /// A little-endian host discards every call of it (`if constexpr`), hence [[maybe_unused]].
+    [[maybe_unused, nodiscard]] Value fromLittleEndian(std::span<std::byte const> bytes,
+                                                       StorageKind kind) noexcept
     // uncovered-begin(big-endian-host)
     {
         if (kind == StorageKind::V128)
@@ -466,7 +468,7 @@ namespace
             [&](uint64_t first, uint64_t items) {
                 // The heap holds an element in host byte order, the segment little-endian: on a little-endian
                 // host the granule's bytes are the segment's, copied as they are.
-                if (std::endian::native == std::endian::little)
+                if constexpr (std::endian::native == std::endian::little)
                     std::memcpy(elements + (first * size),
                                 data.subspan(source + (first * size), items * size).data(),
                                 static_cast<std::size_t>(items * size));
