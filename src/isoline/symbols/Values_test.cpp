@@ -701,7 +701,8 @@ TEST_CASE("Value.hostileTypes", "[symbols]")
     auto const value = stopped.at(itself, 0x40);
     CHECK(value->childCount() == 4U);
     CHECK(shown(Value { value }, 1)
-          == "{ again = {\u2026}, Itself = {\u2026}, far = not available, farther = outside of the memory }");
+          == "{ again = {\u2026}, Itself = {\u2026}, far = outside of the memory, farther = outside of the "
+             "memory }");
     CHECK(value->member("missing") == nullptr);
     for (auto const type: { array, alias, nowhere, enumeration })
     {
@@ -807,7 +808,7 @@ TEST_CASE("Value.navigation", "[symbols]")
     auto const elements = stopped.at(toInteger, 0x80);
     CHECK(elements->element(4)->asSigned() == 14);
     CHECK(elements->element(~uint64_t { 0 }) == nullptr);
-    CHECK(elements->element(~uint64_t { 0 } / 4)->text() == "not available");
+    CHECK(elements->element(~uint64_t { 0 } / 4)->text() == "outside of the memory");
 
     auto const other = elements->objectAt("Node< int,3 >", 0x40);
     REQUIRE(other != nullptr);
