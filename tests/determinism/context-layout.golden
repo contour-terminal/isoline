@@ -42,6 +42,8 @@ ExecutionState exitReturnAddress 224 8
 ExecutionState resume 232 32
 ExecutionState typedHostFrame 264 40
 ExecutionState gcHeap 304 8
+ExecutionState shadowStackSave 312 1
+ExecutionState shadowStackSavePadding 313 7
 InstanceContext memory0 0 8
 InstanceContext memories 8 8
 InstanceContext tables 16 8

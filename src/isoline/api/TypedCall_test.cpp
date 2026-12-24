@@ -1016,3 +1016,12 @@ TEST_CASE("TypedCall.aGrantTheEntryDoesNotFitInOpensNoLane")
         }
     });
 }
+
+TEST_CASE("TypedCall.holdsTheEntryInARegisterUnchanged")
+{
+    // inRegister() only keeps the entry's pointer in a register for the call through it (`call reg`, never
+    // `call [mem]`, which Zen 5 microcodes): the pointer, and so the call, are the same.
+    auto const pointer = &isoline::execution::stackPointerNow;
+    CHECK(isoline::execution::inRegister(pointer) == pointer);
+    CHECK(isoline::execution::inRegister(pointer)() != 0);
+}
