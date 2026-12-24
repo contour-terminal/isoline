@@ -64,14 +64,17 @@ namespace
     /// - `spins` never ends. `spins-beside` starts a thread that never ends and suspends, `trapped-beside`
     ///   one that runs into an unreachable; `brief-beside` starts one that calls callee, and yields to it.
     /// - `lends` starts a thread that calls callee 2,000 times, for a later turn, and calls it itself.
+    /// - `parks` makes a thread and leaves it suspended, and calls callee. `switches`, for a handler,
+    /// suspends
+    ///   and resumes that thread instead.
     /// - `plain` is `steps`, not `async`: a call of it runs on the host's stack.
     ///
     /// A second component instance has functions the first calls on the same stack: `posted`, whose
     /// post-return the same host function calls after it, and `bad`, which runs into an unreachable.
     /// `posts-beside` and `bad-beside` call them with a `worker` started and waiting. A third one may yield,
     /// so its functions run on threads of their own: `turns`, which does, `stuck`, which suspends for good,
-    /// and `bad-apart`, which `calls-apart` calls and which runs into an unreachable. `calls-others` calls
-    /// callee, `posted` and `turns`.
+    /// `bad-apart`, which `calls-apart` calls and which runs into an unreachable, and `late`, which yields
+    /// first. `calls-others` calls callee, `posted` and `turns`.
     constexpr auto Guest = std::string_view { R"((component
       (component $other
         (core module $n
@@ -91,12 +94,14 @@ namespace
           (func $loops (export "loops") (result i32) (loop $again (br $again)) (unreachable))
           (func $stuck (export "stuck") (result i32) (call $suspend))
           (func $bad-apart (export "bad-apart") (result i32) (unreachable))
+          (func $late (export "late") (result i32) (drop (call $yield)) (unreachable))
           (func $turns (export "turns") (result i32) (drop (call $yield)) (i32.const 9)))
         (core instance $i (instantiate $n (with "" (instance
           (export "yield" (func $yield)) (export "suspend" (func $suspend))))))
         (func (export "stuck") (result u32) (canon lift (core func $i "stuck")))
         (func (export "loops") (result u32) (canon lift (core func $i "loops")))
         (func (export "bad-apart") (result u32) (canon lift (core func $i "bad-apart")))
+        (func (export "late") (result u32) (canon lift (core func $i "late")))
         (func (export "turns") (result u32) (canon lift (core func $i "turns"))))
       (instance $o (instantiate $other))
       (instance $p (instantiate $threaded))
@@ -106,6 +111,7 @@ namespace
       (core func $bad-apart (canon lower (func $p "bad-apart")))
       (core func $stuck (canon lower (func $p "stuck")))
       (core func $loops (canon lower (func $p "loops")))
+      (core func $late (canon lower (func $p "late")))
       (core type $start (func (param i32)))
       (core module $libc (table (export "t") 5 funcref))
       (core instance $libc (instantiate $libc))
@@ -114,6 +120,7 @@ namespace
       (core func $resume-later (canon thread.resume-later))
       (core func $suspend (canon thread.suspend))
       (core func $yield (canon thread.yield))
+      (core func $then-resume (canon thread.suspend-then-resume))
       (type $r (resource (rep i32)))
       (core func $drop (canon resource.drop $r))
       (core module $m
@@ -129,6 +136,9 @@ namespace
         (import "" "bad-apart" (func $bad-apart (result i32)))
         (import "" "stuck" (func $stuck (result i32)))
         (import "" "loops" (func $loops (result i32)))
+        (import "" "late" (func $late (result i32)))
+        (import "" "then-resume" (func $then-resume (param i32) (result i32)))
+        (global $parked (mut i32) (i32.const 0))
         (elem (i32.const 0) func $worker $spinner $trapper $brief $counter)
         (func $callee (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
         (func $worker (param i32)
@@ -182,6 +192,10 @@ namespace
           (call $start (i32.const 0)) (drop (call $yield)) (call $posted))
         (func $bad-beside (export "bad-beside") (result i32)
           (call $start (i32.const 0)) (drop (call $yield)) (call $bad))
+        (func $parks (export "parks") (result i32)
+          (global.set $parked (call $new (i32.const 3) (i32.const 0)))
+          (call $callee (i32.const 1)))
+        (func $switches (result i32) (call $then-resume (global.get $parked)))
         (func $calls-apart (export "calls-apart") (result i32) (call $bad-apart))
         (func $calls-loops (export "calls-loops") (result i32) (call $loops))
         (func $calls-others (export "calls-others") (result i32)
@@ -198,7 +212,9 @@ namespace
         (export "turns" (func $turns))
         (export "bad-apart" (func $bad-apart))
         (export "stuck" (func $stuck))
-        (export "loops" (func $loops))))))
+        (export "loops" (func $loops))
+        (export "late" (func $late))
+        (export "then-resume" (func $then-resume))))))
       (func (export "steps") async (result u32) (canon lift (core func $i "steps")))
       (func (export "traps") async (result u32) (canon lift (core func $i "traps")))
       (func (export "drops") async (result u32) (canon lift (core func $i "drops")))
@@ -217,12 +233,14 @@ namespace
       (func (export "calls-apart") async (result u32) (canon lift (core func $i "calls-apart")))
       (func (export "calls-loops") async (result u32) (canon lift (core func $i "calls-loops")))
       (func (export "calls-others") async (result u32) (canon lift (core func $i "calls-others")))
+      (func (export "parks") async (result u32) (canon lift (core func $i "parks")))
       (func (export "plain") (result u32) (canon lift (core func $i "steps")))
     ))" };
 
     /// A guest whose functions a handler calls to leave something pending behind: `asks` begins a call of the
     /// host's `later`, its result to go to address 64, and waits for it in a set of its own; `reads` begins
     /// to read 4 bytes of the guest's stream to address 128, and waits in the same way.
+    /// `makes` makes a stream and `cancels` a call of `later`, which it then cancels, before they wait so.
     /// - `hears` writes 7 to address 64, calls callee, yields, and returns what is at address 64.
     /// - `streams` makes the stream and calls callee. Then it reads 4 bytes to address 192, cancels that,
     ///   which traps where the end copies already or is in a set, reads again, writes the byte 42 and three
@@ -274,6 +292,7 @@ namespace
       (core func $read (canon stream.read $s async (memory $mem)))
       (core func $write (canon stream.write $s async (memory $mem)))
       (core func $cancel-read (canon stream.cancel-read $s))
+      (core func $cancel (canon subtask.cancel))
       (core module $m
         (import "" "mem" (memory 1))
         (import "" "later" (func $later (param i32) (result i32)))
@@ -292,6 +311,7 @@ namespace
         (import "" "make" (func $make (result i32)))
         (import "" "keep" (func $keep (param i32) (result i32)))
         (import "" "drop" (func $drop (param i32)))
+        (import "" "cancel" (func $cancel (param i32) (result i32)))
         (global $resource (mut i32) (i32.const 0))
         (global $readable (mut i32) (i32.const 0))
         (global $writable (mut i32) (i32.const 0))
@@ -301,6 +321,8 @@ namespace
           (call $join (local.get $waitable) (local.get $set))
           (call $wait (local.get $set) (i32.const 80)))
         (func $asks (result i32) (call $waits-for (i32.shr_u (call $later (i32.const 64)) (i32.const 4))))
+        (func $makes (result i32) (drop (call $stream-new)) (call $asks))
+        (func $cancels (result i32) (call $cancel (i32.shr_u (call $later (i32.const 64)) (i32.const 4))))
         (func $reads (result i32)
           (drop (call $read (global.get $readable) (i32.const 128) (i32.const 4)))
           (call $waits-for (global.get $readable)))
@@ -368,7 +390,8 @@ namespace
         (export "future-write" (func $future-write))
         (export "make" (func $make))
         (export "keep" (func $keep))
-        (export "drop" (func $drop))))))
+        (export "drop" (func $drop))
+        (export "cancel" (func $cancel))))))
       (func (export "hears") async (result u32) (canon lift (core func $i "hears")))
       (func (export "streams") async (result u32) (canon lift (core func $i "streams")))
       (func (export "served") async (result u32) (canon lift (core func $i "served")))
@@ -520,6 +543,7 @@ namespace
     constexpr auto TurnsFunction = uint32_t { 7 };
     constexpr auto BadApartFunction = uint32_t { 8 };
     constexpr auto StuckFunction = uint32_t { 9 };
+    constexpr auto LateFunction = uint32_t { 11 };
 
     /// What a call by a handler came to.
     struct HandlerCall
@@ -950,6 +974,33 @@ TEST_CASE("ComponentDebug.everyStoreIsToldOfItsSecondThread", "[debug]")
     CHECK(program.guest.events == Events { "second thread", "second thread" });
 }
 
+TEST_CASE("ComponentDebug.aClientNeedNotListenForASecondThread", "[debug]")
+{
+    /// A client that answers stops alone.
+    class Client final: public debug::IDebugHandler
+    {
+      public:
+        [[nodiscard]] Resume onStop(debug::PausedGuest& /*guest*/) override
+        {
+            ++stops;
+            return Resume {};
+        }
+
+        int stops = 0;
+    };
+
+    // The store ends before its debugger.
+    auto client = Client {};
+    auto debugger = debug::Debugger { client };
+    auto program = Program { isoline::api::availableDispatches().front() };
+    program.config.debugger = &debugger;
+    auto pending = program.call("threads");
+    REQUIRE(pending.has_value());
+    CHECK_FALSE(program.drive().has_value());
+    CHECK(pending->state() == PendingState::Returned);
+    CHECK(client.stops == 0);
+}
+
 TEST_CASE("ComponentDebug.aCallOnTheHostsStackStops", "[debug]")
 {
     auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
@@ -1014,6 +1065,31 @@ TEST_CASE("ComponentDebug.aCallAtAStopLeavesNothingBehind", "[debug]")
         REQUIRE((call && call->hasEnded));
         CHECK(std::get<isoline::api::I32>(call->results.front()).bits == 9);
     }
+    SECTION("one whose callee has a thread runs that beside one of the guest that waits")
+    {
+        callAtFirst(TurnsFunction);
+        auto pending = program.call("threads");
+        REQUIRE(pending.has_value());
+        REQUIRE((call && call->hasEnded));
+        CHECK(std::get<isoline::api::I32>(call->results.front()).bits == 9);
+        CHECK_FALSE(program.drive().has_value());
+        CHECK(pending->state() == PendingState::Returned);
+    }
+    SECTION("one that would let a thread of the guest run is refused")
+    {
+        guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+            auto const& module = *paused.moduleOf(paused.frames().front());
+            call = callAtStop(paused, DebuggedComponent::functionNamed(module, "switches"));
+            return std::nullopt;
+        };
+        auto pending = program.call("parks");
+        REQUIRE(pending.has_value());
+        CHECK(pending->state() == PendingState::Returned);
+        REQUIRE((call && call->error));
+        CHECK(call->error->refusal == debug::CallRefusal::WouldWait);
+        // The thread that it names did not run: it would have stopped in callee.
+        CHECK(guest.events == Events { "Breakpoint callee parks" });
+    }
     SECTION("one that a trap of the component model ends takes that trap with it")
     {
         callAtFirst(DropFunction, { isoline::api::I32 { .bits = 77 } });
@@ -1033,7 +1109,7 @@ TEST_CASE("ComponentDebug.aCallAtAStopLeavesNothingBehind", "[debug]")
     }
     SECTION("one whose callee in another instance traps does not lock the store down")
     {
-        auto const index = GENERATE(BadFunction, BadApartFunction, StuckFunction);
+        auto const index = GENERATE(BadFunction, BadApartFunction, StuckFunction, LateFunction);
         callAtFirst(index);
         // Nor is it worse for that instance, which the guest calls itself afterwards: a thread left behind
         // would keep it out.
@@ -1093,6 +1169,17 @@ TEST_CASE("ComponentDebug.whatARefusedCallBeganDoesNotReachTheGuest", "[debug]")
         REQUIRE(pending->state() == PendingState::Returned);
         CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 7);
         CHECK_FALSE(isAsked);
+        CHECK(program.guest.events == Events { "Breakpoint callee hears" });
+    }
+    SECTION("a stream, and a call of the host that it cancelled")
+    {
+        callAtStopOf(GENERATE("makes", "cancels"));
+        auto pending = program.call("hears");
+        REQUIRE(pending.has_value());
+        CHECK(program.later->completions.size() == 1);
+        CHECK_FALSE(program.drive().has_value());
+        REQUIRE(pending->state() == PendingState::Returned);
+        CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 7);
         CHECK(program.guest.events == Events { "Breakpoint callee hears" });
     }
     SECTION("a call of the host that fails afterwards")
