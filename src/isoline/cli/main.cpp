@@ -7,6 +7,7 @@
 #include <core/net/TerminationRequests.hpp>
 #include <core/platform/Clock.hpp>
 #include <core/platform/NativeFileSystem.hpp>
+#include <core/platform/Types.hpp>
 
 #include <filesystem>
 #include <iostream>
@@ -16,6 +17,7 @@
 #include <isoline/cli/Entry.hpp>
 #include <isoline/cli/FaultHandlerProvider.hpp>
 #include <isoline/cli/FileAccess.hpp>
+#include <isoline/cli/HandleStream.hpp>
 #include <isoline/cli/Host.hpp>
 #include <isoline/cli/IsolineApp.hpp>
 #include <isoline/cli/ToolEnvironment.hpp>
@@ -104,7 +106,12 @@ namespace
                                       .loop = &runtime.loop(),
                                       .processEnvironment = &environment,
                                       .platformFileSystem = &fileSystem,
-                                      .terminationRequests = &core::net::makeTerminationRequests };
+                                      .terminationRequests = &core::net::makeTerminationRequests,
+                                      .debugClient = [] {
+                                          return makeHandleStream(
+                                              StreamHandles { .input = core::platform::standardInput(),
+                                                              .output = core::platform::standardOutput() });
+                                      } };
         auto files = SystemFileAccess { fileSystem, **descriptors, streams, defaultNewFileMode() };
         auto app = IsolineApp {
             environment, files, IsolineApp::Streams { .output = std::cout, .diagnostics = std::cerr },

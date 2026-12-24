@@ -37,6 +37,9 @@ target_sources(isoline_cli
         AotVerb.cpp
         ComponentRun.cpp
         ComponentSupport.cpp
+        DebugLauncher.cpp
+        DebugStreams.cpp
+        DebugVerb.cpp
         EngineChoice.cpp
         FaultHandlerProvider.cpp
         FileAccess.cpp
@@ -44,6 +47,7 @@ target_sources(isoline_cli
         GuestDrive.cpp
         ${isolineCliHandleStream}
         IsolineApp.cpp
+        LaunchArguments.cpp
         ModuleRun.cpp
         NetworkOptions.cpp
         Reference.cpp
@@ -67,6 +71,8 @@ target_sources(isoline_cli
         FILES
             ComponentRun.hpp
             ComponentSupport.hpp
+            DebugLauncher.hpp
+            DebugStreams.hpp
             EngineChoice.hpp
             FaultHandlerProvider.hpp
             FeatureChoices.hpp
@@ -75,6 +81,7 @@ target_sources(isoline_cli
             GuestDrive.hpp
             HandleStream.hpp
             IsolineApp.hpp
+            LaunchArguments.hpp
             ModuleRun.hpp
             NetworkOptions.hpp
             Reference.hpp
@@ -142,6 +149,7 @@ if(ISOLINE_TESTING)
         set(isolineCliClientChannel testing/ClientChannelPosix.cpp)
     endif()
     add_executable(isoline_cli_test ${isolineCliTestSources} ${isolineCliHost} ${isolineCliClientChannel}
+                   testing/DebugClient.cpp "${PROJECT_SOURCE_DIR}/src/isoline/dap/testing/MemoryStream.cpp"
                    "${isolineCliSmallStackThread}")
     # The file-system test support drives core::fs tasks on this thread, over the native file system or the
     # in-memory model; the cache's key custody is what the user directories feed (openUserDirectory).

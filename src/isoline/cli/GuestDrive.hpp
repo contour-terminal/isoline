@@ -95,7 +95,7 @@ class StoreNotice
 /// What a guest that is debugged is prepared with beside its command line, which names the interpreter then.
 struct DebugSetup
 {
-    debug::Debugger* debugger;                        ///< For its one store, which it outlives; never null.
+    debug::Debugger* debugger = nullptr;              ///< For its one store, which it outlives.
     std::optional<interpreter::Dispatch> dispatch {}; ///< The interpreter's dispatch, where it was asked for.
     std::optional<uint64_t> maxSteps {};              ///< The steps of a call, likewise.
     std::optional<uint64_t> maxCompileBytes {};       ///< The bytes a module's lowering may take, likewise.

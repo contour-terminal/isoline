@@ -37,7 +37,6 @@ using isoline::cli::prepareModule;
 using isoline::cli::Refusal;
 using isoline::cli::Turn;
 using isoline::cli::VerbArguments;
-using isoline::cli::VerbContext;
 using isoline::cli::VerbOption;
 
 namespace
