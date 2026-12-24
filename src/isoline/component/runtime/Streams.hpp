@@ -650,6 +650,10 @@ class End: public Waitable
     [[nodiscard]] std::expected<void, canonical::Trap> copyAdmitted(std::unique_ptr<IElementBuffer> buffer,
                                                                     CopyDirection direction);
 
+    /// Cancels its copy, if one is in progress, and takes the event of its end, as nobody will: the end is
+    /// idle again, or done, and its buffer is gone.
+    void abandonCopy() noexcept;
+
     /// End.copy without the built-ins' checks: what forward() repeats on an end that copies already.
     [[nodiscard]] std::expected<void, canonical::Trap> copyLinked(std::unique_ptr<IElementBuffer> buffer);
 
@@ -761,6 +765,15 @@ class EndTable
     /// Destroys the buffer of every pending copy, the ends kept: what a store's release does before the
     /// handle tables go (ComponentStore's lockdown and end). Nothing may copy through an end afterwards.
     void endCopies() noexcept;
+
+    /// Counts every copy in progress as WaitableAge::Kept: as a call begins that a debugger's client
+    /// makes at a stop. O(slots).
+    void keepCopies() noexcept;
+
+    /// Cancels each copy begun since keepCopies(), by a call that failed at a debugger's stop, so that none
+    /// moves an element through the buffer that call gave. The host is asked to finish a copy it serves
+    /// (End::cancel()). Precondition (checked): no thread waits on one synchronously.
+    void abandonNewCopies() noexcept;
 
     /// Destroys every end, which leaves its set, releasing their bytes and the storage of every slot: no
     /// EndRef names one afterwards (find()). No other end is told, as none outlives the call. Precondition

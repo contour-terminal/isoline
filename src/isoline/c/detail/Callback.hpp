@@ -70,12 +70,16 @@ class Finalizer
     {
     }
 
-    /// Runs this finalizer, then takes over @p other's; @p other then has none.
+    /// Takes over @p other's finalizer, then runs the one this held; @p other then has none.
+    ///
+    /// The replaced finalizer runs last, once this object holds @p other's: the embedder's code it calls may
+    /// reach this object again (set the same host info anew, or grow the table that holds it), so it must
+    /// find this object whole, and nothing here touches it once that code has run.
     auto operator=(Finalizer&& other) noexcept -> Finalizer&
     {
         if (this != &other)
         {
-            run();
+            auto replaced = Finalizer { std::move(*this) };
             _function = std::exchange(other._function, nullptr);
             _context = std::exchange(other._context, nullptr);
         }

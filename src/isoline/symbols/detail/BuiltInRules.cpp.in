@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+// Generated from src/isoline/symbols/BuiltInRules.json by CMake: change that file instead.
+#include <isoline/symbols/detail/BuiltInRules.hpp>
+
+#include <array>
+#include <string_view>
+
+namespace isoline::symbols::detail
+{
+
+namespace
+{
+
+    // With its size, as std::to_array() would make a sequence of so many numbers for the compiler.
+    constexpr auto Text = std::array<char, @isolineBuiltInRulesBytes@> { @isolineBuiltInRules@ };
+
+} // namespace
+
+std::string_view builtInRulesText() noexcept
+{
+    return { Text.data(), Text.size() };
+}
+
+} // namespace isoline::symbols::detail

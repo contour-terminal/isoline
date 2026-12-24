@@ -1242,9 +1242,37 @@
 #   (speculative-empty-granule).
 # - runtime/HostCall.cpp, lines 99.36 to 98.89, branches 88.46 to 85.71: callTypedHost()'s return safepoint
 #   stopped (typed-return-collection-stopped) and the GC branches of the typed call with object types.
+#
+# Issue 17 (debug code in the interpreter), measured with clang 22 on x86-64 over the interpreter label and isoline_test's areas
+# but the compiler's; every line of these files is covered. Entered: debug/Debugger.cpp and .hpp, runtime/DebugHook.hpp,
+# interpreter/SwitchDebugDispatch.cpp, TailCallDebug.cpp, ThreadedDebugDispatch.cpp and ThreadedFunction.inc.
+# - interpreter/SwitchDebugDispatch.cpp's branches enter at 84.58 (1070 of 1265): the untaken ones are the 194 cases of
+#   operations debug code never holds (the fused ones and the immediate twins, as nothing is merged across a stop, the
+#   AtomicPoll of observed bodies, and Nop, which no lowering emits) and the side of no case at all.
+# - interpreter/ThreadedFunction.inc's one untaken branch, and debug/Debugger.cpp's, are the failing sides of a contract.
+# - debug/BreakpointTable.cpp, PausedGuest.cpp and .hpp and detail/Stepper.hpp, entered over the debug areas alone; BreakpointTable.cpp's
+#   untaken branches are the failing sides of its two Requires.
+# - interpreter/ThreadedDispatch.cpp, branches 77.77 to 66.66 (6 of 9): the threaded function moved into
+#   ThreadedFunction.inc with its covered branches and its contract; the untaken ones are the failing sides of
+#   publishThreaded()'s three Requires, as before.
+# - interpreter/SwitchDispatch.cpp, lines 100.00 (13 of 13) and branches 99.92 (1262 of 1263), in the end not lowered: the
+#   production switch's row of the debug stop (debug-stop), which no production code reaches, is a macro's line, which
+#   llvm-cov's totals leave out and its line counts show, so it stays marked.
+# - cli/EngineChoice.cpp, lines 97.45 to 94.26 (115 of 122) and branches 96.55 to 95.00 (57 of 60): the message for debug code
+#   on an engine without it, which no option of the tool asks for (debug-code-not-asked-for).
+#
+# Guest debugging's first whole run (issue #17, Linux x86-64, clang 22, 2026-12-23), every line it wrote or changed covered.
+# Raised to the figures measured: debug/BreakpointTable.cpp, CodeMap.cpp and Debugger.cpp, entered from part of the tests.
+# Lowered, by branches no test records:
+# - debug/PausedGuest.cpp branches 100.00 to 98.92 (92 of 93): settledStore()'s Require that an unpolled collection completes.
+# - reference/ReferenceInterpreter.cpp branches 94.77 to 94.70 (447 of 472): the failing sides of writeLocal()'s and indexOf()'s
+#   Requires, that the frame and its local exist.
+# - runtime/Store.cpp branches 81.13 to 80.75 (600 of 743): the failing sides of StepBudgetScope's three preconditions. Without
+#   them it would be 81.00: the rest of the step came before, with the changes since the entry was last set.
 exclude src/isoline/api/Aggregates.cpp no-engine-without-gc objectTypeRefusal()'s InvalidType{ObjectsUnrooted} and defineStructType()'s and defineArrayType()'s return of it: every engine row runs GC since P20b (engines::runsObjects(); the compiled engine's unrunnable set is empty), so no store refuses an object type; the refusal stays for an engine row that runs none
 exclude src/isoline/api/Engine.cpp prepare-out-of-memory std::bad_alloc while prepareThread() allocates the token or the registry's entry: no test makes the heap refuse those few bytes
 exclude src/isoline/c/Error.cpp immortal-error-lifetime the immortal error's holder: constinit, so its constructor runs at compile time, and its destructor, which destroys nothing, runs at exit after the profile is written
+exclude src/isoline/cli/EngineChoice.cpp debug-code-not-asked-for failureOf() of DebugCodeNeedsInterpreter: only a request of debug code is refused so, and no option of the tool asks for it (EngineChoice.hpp's functions leave EngineChoiceRequest::debugCode Omitted); the case is there for the switch's exhaustiveness
 exclude src/isoline/cli/EngineChoice.cpp exhaustive-switch describe()'s fall-through after a switch whose every case returns; -Wswitch makes a new FaultHandlerError without a case a build error
 exclude src/isoline/cli/EngineChoice.cpp unreachable the end of failureOf() after a switch whose every case returns; -Wswitch makes a new EngineChoiceError without a case a build error
 exclude src/isoline/cli/FileAccess.cpp non-utf8-path a path that core::pathFromUtf8 refuses: only Windows refuses one (text that is not UTF-8), and the coverage run is Linux's; SystemFileAccess.files covers it under wine
@@ -1447,6 +1475,7 @@ exclude src/isoline/interpreter/Lowering.cpp aggregate-without-case lowerAggrega
 exclude src/isoline/interpreter/Lowering.cpp case-return-brace the closing brace of lowerAggregate()'s struct.new case, which returns: llvm counts the gap after the return as a line of its own, which no code is on
 exclude src/isoline/interpreter/Lowering.cpp code-words-past-32-bits the refusal of a function whose code bound passes 32-bit branch targets: it needs a body past a gigabyte, more than any test can decode, and a budget past 32 GiB
 exclude src/isoline/interpreter/Lowering.cpp materialize-in-slot materialize() of an entry in its slot already: its callers pass only forwarded locals and constants, the entries of the index list and the forwarding chains
+exclude src/isoline/interpreter/SwitchDispatch.cpp debug-stop the production switch's row of the debug stop, which only debug code holds and runSwitchDebug() runs: headerWord() refuses it for production code
 exclude src/isoline/interpreter/SwitchDispatchCold.cpp inline-operation the out-of-line switch's cases of the operations the loop runs inline: runSwitch() never calls runOutOfLine() for them, so their case line and body run in no build
 exclude src/isoline/meta/FixedText.hpp constant-evaluation-only the body of detail::fixedTextNeedsANulTerminatedLiteral(): FixedText calls it only in constant evaluation, to end one with its name (compile-fail-fixed-text-unterminated), so it never runs
 exclude src/isoline/object/Sections.hpp code-past-u32 the code section's size past 32 bits: the payload's bytes would have to exceed 4 GiB in memory, which no test can build without exhausting the host (the limit's own refusal, maxPayloadBytes, is covered)
@@ -1672,7 +1701,7 @@ src/isoline/cli/AotVerb.cpp                               100.00 100.00
 src/isoline/cli/ComponentRun.cpp                          94.66 83.00
 src/isoline/cli/ComponentSupport.cpp                      93.54 70.00
 src/isoline/cli/ComponentSupport.hpp                      100.00 -
-src/isoline/cli/EngineChoice.cpp                          97.45 96.55
+src/isoline/cli/EngineChoice.cpp                          94.26 95.00
 src/isoline/cli/EntryPosix.cpp                            100.00 -
 src/isoline/cli/FaultHandlerProvider.cpp                  100.00 100.00
 src/isoline/cli/FeatureChoices.hpp                        100.00 -
@@ -2014,6 +2043,46 @@ src/isoline/component/validate/Subtyping.cpp              99.54 95.51
 src/isoline/component/validate/Subtyping.hpp              100.00 100.00
 src/isoline/component/validate/Validator.cpp              98.81 92.31
 src/isoline/component/validate/Validator.hpp              100.00 -
+src/isoline/debug/BreakpointTable.cpp                     100.00 96.55
+src/isoline/debug/CodeLocation.hpp                        100.00 -
+src/isoline/debug/CodeMap.cpp                             100.00 86.95
+src/isoline/debug/Debugger.cpp                            100.00 95.23
+src/isoline/debug/Debugger.hpp                            100.00 -
+src/isoline/debug/PausedGuest.cpp                         100.00 98.92
+src/isoline/debug/PausedGuest.hpp                         100.00 -
+src/isoline/debug/Stepper.cpp                             100.00 100.00
+src/isoline/debug/detail/BreakpointTable.hpp              100.00 -
+src/isoline/debug/detail/Stepper.hpp                      100.00 100.00
+src/isoline/dwarf/AddressIndex.cpp                         100.00 98.43
+src/isoline/dwarf/AddressIndex.hpp                         100.00 -
+src/isoline/dwarf/Attribute.cpp                            100.00 99.09
+src/isoline/dwarf/Attribute.hpp                            100.00 -
+src/isoline/dwarf/ByteReader.cpp                           100.00 100.00
+src/isoline/dwarf/ByteReader.hpp                           100.00 -
+src/isoline/dwarf/DebugInfo.cpp                            100.00 100.00
+src/isoline/dwarf/Entry.cpp                                100.00 100.00
+src/isoline/dwarf/Entry.hpp                                100.00 -
+src/isoline/dwarf/Error.cpp                                100.00 -
+src/isoline/dwarf/Error.hpp                                100.00 -
+src/isoline/dwarf/Expression.cpp                           99.82 95.35
+src/isoline/dwarf/Expression.hpp                           100.00 -
+src/isoline/dwarf/LineTable.cpp                            100.00 99.14
+src/isoline/dwarf/LineTable.hpp                            100.00 -
+src/isoline/dwarf/Ranges.cpp                               100.00 100.00
+src/isoline/dwarf/Ranges.hpp                               100.00 100.00
+src/isoline/dwarf/Sections.cpp                             100.00 100.00
+src/isoline/dwarf/Sections.hpp                             100.00 -
+src/isoline/dwarf/Unavailable.hpp                          100.00 -
+src/isoline/dwarf/Unit.cpp                                 100.00 97.72
+src/isoline/dwarf/Unit.hpp                                 100.00 -
+src/isoline/dwarf/detail/Abbreviations.cpp                 100.00 97.26
+src/isoline/dwarf/detail/Abbreviations.hpp                 100.00 -
+src/isoline/dwarf/detail/AddressList.cpp                   100.00 97.01
+src/isoline/dwarf/detail/AddressList.hpp                   100.00 -
+src/isoline/dwarf/detail/Forms.cpp                         100.00 100.00
+src/isoline/dwarf/detail/Number.cpp                        100.00 98.12
+src/isoline/dwarf/detail/Operators.cpp                     98.46 95.45
+src/isoline/dwarf/detail/Words.hpp                         100.00 100.00
 src/isoline/execution/CompiledExecutor.cpp                99.50 78.43
 src/isoline/execution/AlternateSignalStack.cpp            100.00 81.69
 src/isoline/execution/AlternateSignalStack.hpp            100.00 -
@@ -2128,18 +2197,32 @@ src/isoline/interpreter/Operations.hpp                    100.00 92.50
 src/isoline/interpreter/PlacedOperation.hpp               100.00 -
 src/isoline/interpreter/SlotCodec.cpp                     100.00 66.66
 src/isoline/interpreter/SlotCodec.hpp                     100.00 93.75
+src/isoline/interpreter/SwitchDebugDispatch.cpp           100.00 84.58
 src/isoline/interpreter/SwitchDispatch.cpp                100.00 99.92
 src/isoline/interpreter/SwitchDispatchCold.cpp            100.00 -
 src/isoline/interpreter/TailCall.hpp                      96.29 75.00
 src/isoline/interpreter/TailCallAggregates.cpp            100.00 -
 src/isoline/interpreter/TailCallAtomics.cpp               100.00 -
 src/isoline/interpreter/TailCallControl.cpp               100.00 83.33
+src/isoline/interpreter/TailCallDebug.cpp                 100.00 100.00
 src/isoline/interpreter/TailCallExceptions.cpp            100.00 -
 src/isoline/interpreter/TailCallMemory.cpp                100.00 -
 src/isoline/interpreter/TailCallNumeric.cpp               100.00 -
 src/isoline/interpreter/TailCallSimd.cpp                  100.00 -
 src/isoline/interpreter/Threaded.hpp                      100.00 -
-src/isoline/interpreter/ThreadedDispatch.cpp              100.00 77.77
+src/isoline/interpreter/ThreadedDebugDispatch.cpp         100.00 -
+src/isoline/interpreter/ThreadedDispatch.cpp              100.00 66.66
+src/isoline/interpreter/ThreadedFunction.inc              100.00 88.88
+src/isoline/json/Limits.hpp                               100.00 -
+src/isoline/json/Position.hpp                             100.00 -
+src/isoline/json/ReadError.cpp                            100.00 -
+src/isoline/json/ReadError.hpp                            100.00 -
+src/isoline/json/Reader.cpp                               100.00 99.10
+src/isoline/json/Value.cpp                                100.00 96.87
+src/isoline/json/Value.hpp                                100.00 100.00
+src/isoline/json/Writer.cpp                               100.00 100.00
+src/isoline/json/detail/Characters.cpp                    100.00 100.00
+src/isoline/json/detail/RealNumber.cpp                    100.00 95.65
 src/isoline/meta/FixedText.hpp                            66.66 -
 src/isoline/meta/fallback/contracts/Check.hpp             100.00 -
 src/isoline/numerics/Float.hpp                            100.00 97.82
@@ -2191,7 +2274,7 @@ src/isoline/platform/VirtualMemoryPosix.cpp               99.12 78.57
 src/isoline/reference/Aggregates.cpp                      95.76 92.25
 src/isoline/reference/Atomics.cpp                         98.76 94.02
 src/isoline/reference/Numerics.cpp                        100.00 75.00
-src/isoline/reference/ReferenceInterpreter.cpp            98.92 94.77
+src/isoline/reference/ReferenceInterpreter.cpp            98.92 94.70
 src/isoline/reference/ReferenceInterpreter.hpp            100.00 -
 src/isoline/reference/Simd.cpp                            100.00 72.72
 src/isoline/runtime/Abrupt.hpp                            100.00 -
@@ -2205,6 +2288,7 @@ src/isoline/runtime/AtomicKernels.hpp                     97.77 90.00
 src/isoline/runtime/AtomicTrapOrder.hpp                   100.00 100.00
 src/isoline/runtime/CountingArena.cpp                     100.00 88.88
 src/isoline/runtime/CountingArena.hpp                     100.00 -
+src/isoline/runtime/DebugHook.hpp                         100.00 -
 src/isoline/runtime/DispatchRows.cpp                      100.00 92.00
 src/isoline/runtime/DispatchRows.hpp                      100.00 -
 # runtime/ExecutionContext.cpp entered at 100.00/63.63 (P12 Task 4): its untaken branches are the failing sides of its
@@ -2248,7 +2332,7 @@ src/isoline/runtime/SharedCopyX86_64Tiers.cpp             100.00 -
 src/isoline/runtime/SharedLinearMemory.cpp                97.97 78.84
 src/isoline/runtime/SharedLinearMemory.hpp                100.00 100.00
 src/isoline/runtime/StableVector.hpp                      100.00 100.00
-src/isoline/runtime/Store.cpp                             99.25 81.13
+src/isoline/runtime/Store.cpp                             99.25 80.75
 src/isoline/runtime/Store.hpp                             99.49 76.59
 src/isoline/runtime/StoredValues.hpp                      96.29 95.00
 # runtime/Store.cpp's branches lowered from 82.01 (P5b): its untaken branches are the failing sides of Require and contract
@@ -2275,6 +2359,72 @@ src/isoline/runtime/Waiting.cpp                           99.28 93.47
 src/isoline/runtime/Waiting.hpp                           100.00 100.00
 src/isoline/runtime/WaitingLinux.cpp                      89.83 83.33
 src/isoline/runtime/WaitingPosix.cpp                      85.71 68.18
+src/isoline/symbols/DwarfSymbols.cpp                      100.00 96.61
+src/isoline/symbols/FormatterRules.cpp                    100.00 -
+src/isoline/symbols/FormatterRules.hpp                    100.00 -
+src/isoline/symbols/PausedGuestStack.cpp                  98.37 92.06
+src/isoline/symbols/PausedProgram.cpp                     100.00 90.32
+src/isoline/symbols/PausedProgram.hpp                     100.00 -
+src/isoline/symbols/StepDriver.cpp                        100.00 94.89
+src/isoline/symbols/StepDriver.hpp                        100.00 -
+src/isoline/symbols/SymbolSource.cpp                      100.00 100.00
+src/isoline/symbols/SymbolSource.hpp                      100.00 -
+src/isoline/symbols/Target.hpp                            100.00 -
+src/isoline/symbols/WasmSymbols.cpp                       99.13 90.74
+src/isoline/symbols/WasmSymbols.hpp                       100.00 -
+src/isoline/symbols/detail/Characters.cpp                 100.00 94.69
+src/isoline/symbols/detail/CodeFunctions.cpp              98.59 87.50
+src/isoline/symbols/detail/CodeFunctions.hpp              100.00 -
+src/isoline/symbols/detail/DwarfTarget.cpp                100.00 90.00
+src/isoline/symbols/detail/DwarfTarget.hpp                100.00 -
+src/isoline/symbols/detail/DwarfValue.cpp                 98.31 89.16
+src/isoline/symbols/detail/DwarfValue.hpp                 100.00 -
+src/isoline/symbols/detail/Entries.cpp                    97.46 78.33
+src/isoline/symbols/detail/Formatter.cpp                  97.31 89.04
+src/isoline/symbols/detail/Formatter.hpp                  100.00 -
+src/isoline/symbols/detail/FunctionIndex.cpp              98.72 90.00
+src/isoline/symbols/detail/FunctionIndex.hpp              100.00 -
+src/isoline/symbols/detail/FunctionSearch.cpp             100.00 95.83
+src/isoline/symbols/detail/FunctionUnits.cpp              100.00 94.73
+src/isoline/symbols/detail/FunctionUnits.hpp              100.00 -
+src/isoline/symbols/detail/FunctionView.cpp               98.32 89.16
+src/isoline/symbols/detail/FunctionView.hpp               100.00 100.00
+src/isoline/symbols/detail/InlinedCalls.cpp               100.00 98.14
+src/isoline/symbols/detail/InlinedCalls.hpp               100.00 -
+src/isoline/symbols/detail/LineIndex.cpp                  100.00 96.58
+src/isoline/symbols/detail/LineIndex.hpp                  100.00 100.00
+src/isoline/symbols/detail/LinePlaces.cpp                 100.00 98.83
+src/isoline/symbols/detail/Links.cpp                      96.81 86.71
+src/isoline/symbols/detail/Links.hpp                      100.00 -
+src/isoline/symbols/detail/Names.cpp                      97.93 87.63
+src/isoline/symbols/detail/Names.hpp                      100.00 100.00
+src/isoline/symbols/detail/PathCover.cpp                  100.00 99.59
+src/isoline/symbols/detail/Place.cpp                      97.01 86.98
+src/isoline/symbols/detail/Place.hpp                      100.00 -
+src/isoline/symbols/detail/QualifiedName.cpp              100.00 89.87
+src/isoline/symbols/detail/QualifiedName.hpp              100.00 -
+src/isoline/symbols/detail/ReadMeter.hpp                  100.00 100.00
+src/isoline/symbols/detail/RecentlyUsed.hpp               100.00 100.00
+src/isoline/symbols/detail/RuleReader.cpp                 98.09 94.96
+src/isoline/symbols/detail/Rules.cpp                      100.00 94.44
+src/isoline/symbols/detail/Rules.hpp                      100.00 75.00
+src/isoline/symbols/detail/Scalar.cpp                     98.88 92.91
+src/isoline/symbols/detail/SourceFiles.cpp                100.00 95.90
+src/isoline/symbols/detail/SourceFiles.hpp                100.00 -
+src/isoline/symbols/detail/Steps.cpp                      99.21 94.68
+src/isoline/symbols/detail/Type.cpp                       94.69 84.25
+src/isoline/symbols/detail/Type.hpp                       100.00 -
+src/isoline/symbols/detail/TypePattern.cpp                99.12 91.46
+src/isoline/symbols/detail/TypePattern.hpp                100.00 -
+src/isoline/symbols/detail/UnitIndex.cpp                  100.00 92.85
+src/isoline/symbols/detail/UnitIndex.hpp                  100.00 -
+src/isoline/symbols/detail/ValueWriter.cpp                100.00 95.00
+src/isoline/symbols/detail/VariableSource.cpp             100.00 88.23
+src/isoline/symbols/detail/VariableSource.hpp             100.00 -
+src/isoline/symbols/detail/Variables.cpp                  99.25 86.98
+src/isoline/symbols/detail/Variables.hpp                  100.00 -
+src/isoline/symbols/detail/Wide.cpp                       100.00 98.07
+src/isoline/symbols/detail/Wide.hpp                       100.00 100.00
 src/isoline/text/Annotations.cpp                          100.00 98.44
 src/isoline/text/Annotations.hpp                          100.00 -
 src/isoline/text/Digits.hpp                               100.00 100.00

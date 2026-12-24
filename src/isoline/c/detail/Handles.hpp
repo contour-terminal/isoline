@@ -6,8 +6,7 @@
 //
 // The hierarchy is wasm.h's: a cast between two of its types (wasm_functype_as_externtype(),
 // wasm_extern_as_ref()) gives the same object, so a type is derived from what it can be cast to. A base is
-// abstract, and an object a caller gets is of a final type, so nothing is ever sliced. What references,
-// externs and frames carry is their own task's: until then each is abstract, so none can be made by mistake.
+// abstract, and an object a caller gets is of a final type, so nothing is ever sliced.
 //
 // A type is immutable once made, and owns what it is made of: a function type its parameters' and results'
 // value types, an import its names and its extern type. Copying one copies all of it.
@@ -16,19 +15,25 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <utility>
 
+#include <isoline/api/Extern.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/c/detail/Callback.hpp>
 #include <isoline/c/detail/Object.hpp>
 #include <isoline/c/detail/Vector.hpp>
 // Through the umbrella, never <wasm.h> alone: export.h gives WASM_API_EXTERN the C API's export annotation
 // first, which a definition after a bare <wasm.h> would lack (and be hidden).
 #include <isoline/c/isoline.h>
+#include <isoline/runtime/Value.hpp>
 
 namespace isoline::c::detail
 {
+
+class StoreContext;
 
 /// The vector of value types a function type owns.
 using ValueTypeVector = OwnedVector<ElementOwnership::Owned, wasm_valtype_vec_t>;
@@ -47,14 +52,202 @@ using NameVector = OwnedVector<ElementOwnership::Plain, wasm_name_t>;
 
 } // namespace isoline::c::detail
 
-/// A reference to a runtime object: what a reference value (wasm_val_t of a reference kind) holds.
+/// A reference to a runtime object: what a reference value (wasm_val_t of a reference kind) holds, and what
+/// every object wasm.h casts to wasm_ref_t is (an extern, an instance, a module, a trap, a foreign object).
+///
+/// What wasm.h's wasm_ref_ functions do with one depends on what it is, so each final type says it: its host
+/// info, whether it is the same object as another, and, for the references a value may hold (a function, a
+/// foreign object, an exception, an i31 or a GC object), the runtime reference it stands for in its store.
 struct wasm_ref_t: isoline::c::detail::Object
 {
+  public:
+    /// Its host info; null for none, and once its store is deleted.
+    [[nodiscard]] virtual auto hostInfo() const noexcept -> void* = 0;
+
+    /// Sets its host info to @p info, finalized by @p finalizer when replaced or when what keeps it ends; the
+    /// host info it replaces is finalized now. With nowhere to keep it (a deleted store), @p finalizer runs
+    /// at once. Throws std::bad_alloc when the host has no memory to record it, @p finalizer then having run.
+    virtual void setHostInfo(void* info, isoline::c::detail::Finalizer finalizer) = 0;
+
+    /// Whether @p other refers to the same runtime object (wasm_ref_same()): a copy of this one, or another
+    /// handle to what this refers to.
+    [[nodiscard]] virtual auto isSame(wasm_ref_t const& other) const noexcept -> bool = 0;
+
+    /// The store it belongs to; null for what belongs to none (a module, a trap).
+    [[nodiscard]] virtual auto owningStore() const noexcept
+        -> std::weak_ptr<isoline::c::detail::StoreContext> const*
+    {
+        return nullptr;
+    }
+
+    /// The reference a value holding it stands for in its store; nullopt for what no value may hold (a
+    /// trap, a module, an instance, and every extern but a function).
+    [[nodiscard]] virtual auto reference() const noexcept -> std::optional<isoline::runtime::Ref>
+    {
+        return std::nullopt;
+    }
 };
 
-/// A function, global, table, memory or tag of a store.
+/// A function, global, table, memory or tag of a store: the store, held weakly, so that a handle outliving
+/// its store is refused rather than followed (plan P17a, D3), and the C++ handle. Its final type is that of
+/// the extern's kind (wasm_memory_t, …), so that a cast between the two gives the same object.
 struct wasm_extern_t: wasm_ref_t
 {
+  public:
+    /// The store the extern belongs to; expired once the store is gone.
+    [[nodiscard]] auto context() const noexcept -> std::weak_ptr<isoline::c::detail::StoreContext> const&
+    {
+        return _context;
+    }
+
+    /// The C++ handle. Every extern a C caller holds has one; only Vectors_test's test double, of no store,
+    /// has none, and never reaches this.
+    [[nodiscard]] auto value() const noexcept -> isoline::api::Extern const& { return *_value; }
+
+    [[nodiscard]] auto hostInfo() const noexcept -> void* override;
+    void setHostInfo(void* info, isoline::c::detail::Finalizer finalizer) override;
+    [[nodiscard]] auto isSame(wasm_ref_t const& other) const noexcept -> bool override;
+    [[nodiscard]] auto owningStore() const noexcept
+        -> std::weak_ptr<isoline::c::detail::StoreContext> const* override
+    {
+        return &_context;
+    }
+    /// A function's reference; nullopt for every other kind, which no value holds.
+    [[nodiscard]] auto reference() const noexcept -> std::optional<isoline::runtime::Ref> override;
+
+  protected:
+    /// An extern of no store: Vectors_test's test double alone.
+    wasm_extern_t() = default;
+
+    /// @param context The store.
+    /// @param value The C++ handle, of that store.
+    wasm_extern_t(std::weak_ptr<isoline::c::detail::StoreContext> context,
+                  isoline::api::Extern value) noexcept:
+        _context { std::move(context) }, _value { std::move(value) }
+    {
+    }
+
+  private:
+    std::weak_ptr<isoline::c::detail::StoreContext> _context; ///< The store, held weakly.
+    std::optional<isoline::api::Extern> _value;               ///< The C++ handle.
+};
+
+namespace isoline::c::detail
+{
+
+/// The base of the extern of kind @p Kind, whose final type is @p Final (wasm_memory_t, …): its C++ handle of
+/// that kind. Only @p Final makes one, and defines its clone().
+template <typename Final, binary::ExternKind Kind>
+struct BoundExtern: wasm_extern_t
+{
+  public:
+    /// The C++ handle of this kind.
+    using Handle = api::ExternAlternative<Kind>;
+
+    /// The C++ handle, of its kind.
+    [[nodiscard]] auto handle() const noexcept -> Handle const& { return std::get<Handle>(value()); }
+
+  private:
+    friend Final;
+
+    /// @param context The store.
+    /// @param value The C++ handle, of that store.
+    BoundExtern(std::weak_ptr<StoreContext> context, Handle value) noexcept:
+        wasm_extern_t { std::move(context), api::Extern { std::move(value) } }
+    {
+    }
+};
+
+} // namespace isoline::c::detail
+
+/// wasm.h's function: a function of a store, a module's or the host's.
+struct wasm_func_t final: isoline::c::detail::BoundExtern<wasm_func_t, isoline::binary::ExternKind::Func>
+{
+  public:
+    /// @param context The store.
+    /// @param function The function, of that store.
+    wasm_func_t(std::weak_ptr<isoline::c::detail::StoreContext> context,
+                isoline::api::Function function) noexcept:
+        BoundExtern { std::move(context), std::move(function) }
+    {
+    }
+
+    [[nodiscard]] auto clone() const -> std::unique_ptr<isoline::c::detail::Object> override
+    {
+        return std::make_unique<wasm_func_t>(context(), handle());
+    }
+};
+
+/// wasm.h's table: a table of a store.
+struct wasm_table_t final: isoline::c::detail::BoundExtern<wasm_table_t, isoline::binary::ExternKind::Table>
+{
+  public:
+    /// @param context The store.
+    /// @param table The table, of that store.
+    wasm_table_t(std::weak_ptr<isoline::c::detail::StoreContext> context, isoline::api::Table table) noexcept:
+        BoundExtern { std::move(context), std::move(table) }
+    {
+    }
+
+    [[nodiscard]] auto clone() const -> std::unique_ptr<isoline::c::detail::Object> override
+    {
+        return std::make_unique<wasm_table_t>(context(), handle());
+    }
+};
+
+/// wasm.h's memory: a memory of a store.
+struct wasm_memory_t final:
+    isoline::c::detail::BoundExtern<wasm_memory_t, isoline::binary::ExternKind::Memory>
+{
+  public:
+    /// @param context The store.
+    /// @param memory The memory, of that store.
+    wasm_memory_t(std::weak_ptr<isoline::c::detail::StoreContext> context,
+                  isoline::api::Memory memory) noexcept:
+        BoundExtern { std::move(context), std::move(memory) }
+    {
+    }
+
+    [[nodiscard]] auto clone() const -> std::unique_ptr<isoline::c::detail::Object> override
+    {
+        return std::make_unique<wasm_memory_t>(context(), handle());
+    }
+};
+
+/// wasm.h's global: a global of a store.
+struct wasm_global_t final:
+    isoline::c::detail::BoundExtern<wasm_global_t, isoline::binary::ExternKind::Global>
+{
+  public:
+    /// @param context The store.
+    /// @param global The global, of that store.
+    wasm_global_t(std::weak_ptr<isoline::c::detail::StoreContext> context,
+                  isoline::api::Global global) noexcept:
+        BoundExtern { std::move(context), std::move(global) }
+    {
+    }
+
+    [[nodiscard]] auto clone() const -> std::unique_ptr<isoline::c::detail::Object> override
+    {
+        return std::make_unique<wasm_global_t>(context(), handle());
+    }
+};
+
+/// A tag of a store (instance.h): an exception tag, which wasm.h has no extern of.
+struct isoline_tag_t final: isoline::c::detail::BoundExtern<isoline_tag_t, isoline::binary::ExternKind::Tag>
+{
+  public:
+    /// @param context The store.
+    /// @param tag The tag, of that store.
+    isoline_tag_t(std::weak_ptr<isoline::c::detail::StoreContext> context, isoline::api::Tag tag) noexcept:
+        BoundExtern { std::move(context), std::move(tag) }
+    {
+    }
+
+    [[nodiscard]] auto clone() const -> std::unique_ptr<isoline::c::detail::Object> override
+    {
+        return std::make_unique<isoline_tag_t>(context(), handle());
+    }
 };
 
 /// A frame of a trap's trace. Isoline records no backtraces, so none is ever made (plan P17a, D2).

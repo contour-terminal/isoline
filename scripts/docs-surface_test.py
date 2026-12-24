@@ -60,6 +60,31 @@ class Rendering(unittest.TestCase):
             self.assertIsNone(surfaceScript.relative(pathlib.Path(scratch) / "other.hpp", root, build))
 
 
+## The pages every reference must have: a reference of them alone holds.
+REQUIRED = {page: "" for page in doxygenScript.REQUIRED_PAGES}
+
+
+class CApi(unittest.TestCase):
+    """The C API's headers in the cfg's INPUT: isoline.h and what it includes of its own directory."""
+
+    def test_headers_followed(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            (root / "src/isoline/c").mkdir(parents=True)
+            (root / surfaceScript.C_API_HEADER).write_text(
+                "#include <isoline/c/a.h>\n#include <wasm.h>\n", encoding="utf-8")
+            (root / "src/isoline/c/a.h").write_text("#include <isoline/c/b.h>\n#include <stdint.h>\n",
+                                                    encoding="utf-8")
+            (root / "src/isoline/c/b.h").write_text("#include <isoline/c/a.h>\n", encoding="utf-8")
+            (root / "src/isoline/c/unused.h").write_text("", encoding="utf-8")
+            self.assertEqual(surfaceScript.cApiHeaders(root),
+                             ["src/isoline/c/a.h", "src/isoline/c/b.h", "src/isoline/c/isoline.h"])
+
+    def test_none_without_c_api(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            self.assertEqual(surfaceScript.cApiHeaders(pathlib.Path(scratch)), [])
+
+
 class Judging(unittest.TestCase):
     """docs-doxygen.py's findings on a written reference."""
 
@@ -72,21 +97,25 @@ class Judging(unittest.TestCase):
             return doxygenScript.findings(api, cfg, names)
 
     def test_clean(self):
-        self.assertEqual(self.findings({"namespaceisoline_1_1config.html": ""}), [])
+        self.assertEqual(self.findings(dict(REQUIRED)), [])
 
     def test_linked_page_missing(self):
         names = f"[x]({doxygenScript.API_URL}classisoline_1_1api_1_1Engine.html)"
-        self.assertIn("missing", self.findings({"namespaceisoline_1_1config.html": ""}, names=names)[0])
+        self.assertIn("missing", self.findings(dict(REQUIRED), names=names)[0])
 
     def test_excluded_class_documented(self):
-        pages = {"namespaceisoline_1_1config.html": "", "structisoline_1_1runtime_1_1Hidden.html": ""}
+        pages = {**REQUIRED, "structisoline_1_1runtime_1_1Hidden.html": ""}
         self.assertIn("excludes", self.findings(pages)[0])
 
     def test_config_missing(self):
-        self.assertIn("isoline::config", self.findings({})[0])
+        self.assertIn("isoline::config", self.findings({"isoline_8h.html": ""})[0])
+
+    def test_c_api_missing(self):
+        self.assertEqual(self.findings({"namespaceisoline_1_1config.html": ""}),
+                         [f"isoline_8h.html: missing ({doxygenScript.REQUIRED_PAGES['isoline_8h.html']})"])
 
     def test_text_named(self):
-        pages = {"namespaceisoline_1_1config.html": "", "x.html": "isoline::text::compileText"}
+        pages = {**REQUIRED, "x.html": "isoline::text::compileText"}
         self.assertIn("isoline::text", self.findings(pages)[0])
 
 
@@ -124,6 +153,14 @@ class Walk(unittest.TestCase):
     def test_own_names(self):
         self.assertIn(f"| `isoline::api::Engine` | [its own]({surfaceScript.API_URL}"
                       "structisoline_1_1api_1_1Engine.html) |", self.written[surfaceScript.API_NAMES_PAGE])
+
+    def test_msvc_declspec_walked(self):
+        # The surface of a build configured for MSVC, whose ISOLINE_COLD is __declspec(noinline).
+        with (self.root / "isoline/api/Types.hpp").open("a", encoding="utf-8") as header:
+            header.write("namespace isoline::api {\n__declspec(noinline) void cold();\n}\n")
+        written = surfaceScript.outputs(self.root / "surface.json", self.clang, pathlib.Path(self.scratch.name),
+                                        self.root, self.root / "build")
+        self.assertIn("| `isoline::api::cold` |", written[surfaceScript.API_NAMES_PAGE])
 
 
 def main():

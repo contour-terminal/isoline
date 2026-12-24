@@ -23,6 +23,7 @@ one way, with one set of options:
 | `isoline-interpreter-switch-gcc` | isoline | gcc | published | `wamr-contour` |
 | `isoline-interpreter-switch-msvc` | isoline | msvc | blocking | `wamr-contour-msvc` |
 | `isoline-reference` | isoline | clang | information | `wamr-contour` |
+| `isoline-interpreter-debug` | isoline | clang | information | `wamr-contour` |
 | `isoline-compiled` | isoline | clang | engine | `wamr-contour` |
 | `isoline-compiled-guard-parity` | isoline | clang | engine | `wamr-contour` |
 | `isoline-compiled-guard-capped` | isoline | clang | engine | `wamr-contour` |

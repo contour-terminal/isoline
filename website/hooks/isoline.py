@@ -13,7 +13,12 @@ else "unknown", so that a tree without .git (a release archive) still builds.
 The reference documents (docs/embedding.md, …) are written to be read on GitHub, where they live. Each is a row of
 DOCUMENTS: a stub page under website/ that the hook fills with the document as it stands (on_page_markdown), each
 relative link rewritten for the site (siteLinks()): to the page of another document of DOCUMENTS, else to the file on
-GitHub. Their code blocks are checked as the README's are (scripts/check-site-pages.py reads DOCUMENTS).
+GitHub. Their code blocks are checked as the README's are (scripts/check-site-pages.py reads DOCUMENTS). Every other
+document of docs/ is a row of OFF_SITE, which says why the site does not show it.
+
+The news index (NEWS_INDEX) lists the news pages, one link to each news/<slug>.md row of the nav, in the nav's order
+(on_page_markdown). Each news page includes one announcement, docs/announcements/<slug>.md
+(scripts/check-site-pages.py, news-unlisted), so that publishing one is its page and its nav row.
 
 Only the standard library is imported, so that importing the hook needs nothing the lock does not pin.
 """
@@ -40,6 +45,7 @@ VERSION_FILE = "version.json"
 ## (relative to the repository). Adding one is a row here, its stub, and its row of mkdocs.yml's nav.
 DOCUMENTS = {
     "reference/embedding.md": "docs/embedding.md",
+    "reference/debug-symbols.md": "docs/debug-symbols.md",
     "reference/c-api.md": "docs/c-api.md",
     "reference/cli.md": "docs/cli.md",
     "reference/cache.md": "docs/cache.md",
@@ -50,6 +56,46 @@ DOCUMENTS = {
     "reference/conformance.md": "docs/conformance.md",
     "reference/cross-compiling.md": "docs/cross-compiling.md",
 }
+
+## The repository's documents (docs/*.md) the site does not show, each with why; a page's link to one leads to it on
+## GitHub (siteTarget()). Every document is a row of DOCUMENTS or of this (scripts/check-site-pages.py).
+OFF_SITE = {
+    "docs/agent-protocol.md": "how agent sessions coordinate through GitHub: the project's process, not Isoline",
+    "docs/building.md": "every build option and preset, for contributors; Get started builds as a reader does, and "
+                        "links it",
+    "docs/ci.md": "the CI lanes and how to dispatch them: for contributors",
+    "docs/compile-cache.md": "caching Isoline's own compiles (Pace, ccache): for contributors; the cache's contract "
+                             "links it",
+    "docs/compiler.md": "the compiler's internals, linked from Security and the embedding contract; its Internals row "
+                        "comes with its phase (D9 of the P16 plan)",
+    "docs/fuzzing.md": "how Isoline is fuzzed: for contributors",
+    "docs/garbage-collection.md": "the collector's internals, linked from the embedding contract and the performance "
+                                  "report; its Internals row comes with its phase (D9)",
+    "docs/inspecting-generated-code.md": "reading the code the compiler emits: for contributors; the performance "
+                                         "report links it",
+    "docs/interpreter.md": "the interpreter's internals, linked from the embedding contract; its Internals row comes "
+                           "with its phase (D9)",
+    "docs/javascript-guests.md": "JavaScript run as a guest by QuickJS, which Isoline's tests use and no guide shows "
+                                 "yet; the performance report links it",
+    "docs/language-features.md": "the C++26 features Isoline's source uses: for contributors; the modules page links "
+                                 "it",
+    "docs/mutation-testing.md": "how Isoline's tests are mutation-tested: for contributors",
+    "docs/platform.md": "the platform layer's internals, linked from Platforms and Security",
+    "docs/project-board.md": "the project board's fields and workflow: the project's process, not Isoline",
+    "docs/threads.md": "the threads proposal's internals, linked from Use it in your app and the embedding contract",
+    "docs/windows-gate.md": "the local Windows gate under wine: for contributors; Cross-compiling links it",
+}
+
+## The news index, and the marker on it that becomes the list of the news pages: every row of the nav under the
+## index's directory, the index aside.
+NEWS_INDEX = "news/index.md"
+NEWS_MARKER = "<!-- isoline-news -->"
+
+## A news page, news/<slug>.md, shows its announcement, docs/announcements/<slug>.md, by this include alone.
+ANNOUNCEMENT_INCLUDE = re.compile(r'^--8<-- "(?P<announcement>docs/announcements/[^"/]+\.md)"\s*$')
+
+## What the news index says while the nav lists no news page.
+NO_NEWS = "Nothing has been announced yet."
 
 ## A document's stub: all its page holds, naming the document, so that a stub without its row (or a row whose stub
 ## names another document) fails the build instead of publishing an empty page.
@@ -177,6 +223,42 @@ def documentOf(page, markdown):
     return document
 
 
+def announcementOf(page, markdown):
+    """The announcement the news page @p page, whose text is @p markdown, includes, or None for any other page.
+
+    A news page is news/<slug>.md holding only the include of docs/announcements/<slug>.md; the hook then shows the
+    announcement with its links rewritten for the page (siteLinks()), as it does a document, so that a link written
+    for GitHub works on the site too.
+    """
+    include = ANNOUNCEMENT_INCLUDE.match(markdown.strip())
+    if include is None or posixpath.dirname(page) != posixpath.dirname(NEWS_INDEX):
+        return None
+    announcement = include.group("announcement")
+    return announcement if posixpath.basename(announcement) == posixpath.basename(page) else None
+
+
+def navPages(nav):
+    """Each (title, page) of the MkDocs nav @p nav, in its order; a row without a title has the title None."""
+    for row in nav or []:
+        if isinstance(row, str):
+            yield None, row
+        elif isinstance(row, dict):
+            for title, value in row.items():
+                if isinstance(value, list):
+                    yield from navPages(value)
+                else:
+                    yield title, value
+
+
+def newsList(nav):
+    """The list the news index shows for the nav @p nav: a link to each news page, titled as the nav titles it."""
+    directory = posixpath.dirname(NEWS_INDEX)
+    rows = [(title or posixpath.splitext(posixpath.basename(page))[0], posixpath.relpath(page, directory))
+            for title, page in navPages(nav)
+            if posixpath.dirname(page) == directory and page != NEWS_INDEX]
+    return "\n".join(f"- [{title}]({page})" for title, page in rows) if rows else NO_NEWS
+
+
 def readVersion():
     """The project version of this repository."""
     return projectVersion((ROOT / "CMakeLists.txt").read_text(encoding="utf-8"))
@@ -189,10 +271,17 @@ def on_config(config):
 
 
 def on_page_markdown(markdown, page, config, files):
-    """Replaces the version marker on the home page, and a document's stub with the document (DOCUMENTS)."""
-    del config, files
+    """Replaces the version marker on the home page, the news marker on the news index (newsList()), a news page's
+    include with its announcement (announcementOf()), and a document's stub with the document (DOCUMENTS)."""
+    del files
     if page.file.src_uri == HOME_PAGE:
         return stampHome(markdown, readVersion())
+    if page.file.src_uri == NEWS_INDEX:
+        return markdown.replace(NEWS_MARKER, newsList(config["nav"]))
+    announcement = announcementOf(page.file.src_uri, markdown)
+    if announcement is not None:
+        page.edit_url = REPOSITORY_EDIT + announcement
+        return siteLinks((ROOT / announcement).read_text(encoding="utf-8"), announcement, page.file.src_uri)
     document = documentOf(page.file.src_uri, markdown)
     if document is not None:
         page.edit_url = REPOSITORY_EDIT + document

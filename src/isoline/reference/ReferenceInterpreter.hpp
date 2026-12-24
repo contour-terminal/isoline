@@ -13,6 +13,11 @@
 #include <isoline/runtime/Store.hpp>
 #include <isoline/runtime/Value.hpp>
 
+namespace isoline::runtime
+{
+class IDebuggedInvocation;
+} // namespace isoline::runtime
+
 namespace isoline::reference
 {
 
@@ -59,6 +64,33 @@ class IMemoryWriteObserver
     /// @param destination Where to; as long as @p source.
     /// @param source Where from.
     virtual void copied(MemoryRange const& destination, MemoryRange const& source) = 0;
+};
+
+/// Told of every instruction the reference interpreter executes, before it does: a test-only seam (dependency
+/// injection), through which a debugger's stops are checked against the spec's states (tests/spec). It is
+/// told of `block`, `loop`, `else` and `end` too, wherever execution comes to one: a branch out of a block
+/// passes over its `end`, and an `if` whose condition is false over its `else`. An interpreter without one
+/// pays nothing per instruction: its loop tests one flag, for its end and for the observer.
+class IInstructionObserver
+{
+  public:
+    IInstructionObserver() = default;
+    IInstructionObserver(IInstructionObserver const&) = delete;
+    IInstructionObserver(IInstructionObserver&&) = delete;
+    IInstructionObserver& operator=(IInstructionObserver const&) = delete;
+    IInstructionObserver& operator=(IInstructionObserver&&) = delete;
+    virtual ~IInstructionObserver() = default;
+
+    /// The newest frame of @p invocation executes its next instruction once this returns.
+    /// @param invocation The invocation, the same object at each of its instructions; it may be read until it
+    ///        ends, from here and, while a host function it called runs, from an invocation nested in it.
+    /// @param depth The guest's frames, over every invocation in progress.
+    virtual void before(runtime::IDebuggedInvocation& invocation, uint32_t depth) = 0;
+
+    /// @p invocation ended, however it did, and is gone after the call: one of which no instruction was told,
+    /// such as a host function's that the embedder called, among them.
+    /// @param invocation The invocation, not to be read any more.
+    virtual void ended(runtime::IDebuggedInvocation const& invocation) noexcept = 0;
 };
 
 /// Executes Wasm by the spec's small-step semantics, for clarity. Never a production engine.
@@ -110,6 +142,14 @@ class ReferenceInterpreter final: public runtime::ICodeExecutor
     /// @param writes The observer; must outlive the interpreter.
     explicit ReferenceInterpreter(IMemoryWriteObserver& writes) noexcept: _writes { &writes } {}
 
+    /// An interpreter that tells @p instructions of every instruction it executes (test-only); its relaxed
+    /// SIMD operators compute the text's deterministic profile, as the default one's.
+    /// @param instructions The observer; must outlive the interpreter.
+    explicit ReferenceInterpreter(IInstructionObserver& instructions) noexcept:
+        _instructions { &instructions }
+    {
+    }
+
     /// The reference engine, which runs the validated module itself: its instances hold no code.
     /// @return ExecutionEngine::Reference.
     [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override
@@ -146,7 +186,8 @@ class ReferenceInterpreter final: public runtime::ICodeExecutor
     /// The Wasm frames live across every invocation in progress: a host function that invokes
     /// Wasm again nests within the depth of the call that reached it.
     uint32_t _depth = 0;
-    IMemoryWriteObserver* _writes = nullptr; ///< Told of every memory write; none outside tests.
+    IMemoryWriteObserver* _writes = nullptr;       ///< Told of every memory write; none outside tests.
+    IInstructionObserver* _instructions = nullptr; ///< Told of every instruction; none outside tests.
     /// The choice each relaxed SIMD operator computes.
     numerics::RelaxedChoicePolicy _relaxed = numerics::RelaxedChoicePolicy::deterministic();
 };

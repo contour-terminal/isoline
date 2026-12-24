@@ -46,6 +46,23 @@ def undocumented(api, inner="namespace isoline::runtime {}\n"):
                 for line in coverage.findings(visitor, index)]
 
 
+def undocumentedC(api, foreign="int foreign(void);\n"):
+    """The names check-docs-coverage.py --c-header finds undocumented in a C API header of @p api, which includes a
+    header of another directory, @p foreign, as isoline.h includes wasm.h."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = pathlib.Path(scratch)
+        (root / "isoline/c").mkdir(parents=True)
+        (root / "upstream").mkdir()
+        (root / "upstream/foreign.h").write_text("#pragma once\n" + foreign, encoding="utf-8")
+        (root / "isoline/c/isoline.h").write_text(
+            "#pragma once\n#include <upstream/foreign.h>\n#include <isoline/c/more.h>\n", encoding="utf-8")
+        (root / "isoline/c/more.h").write_text("#pragma once\n" + api, encoding="utf-8")
+        header = root / "isoline/c/isoline.h"
+        translationUnit = coverage.dumpCHeader(header, [root], Cases.clang, root)
+        return [line.split()[1] if line.startswith("undocumented") else line.split(" (")[0]
+                for line in coverage.cFindings(translationUnit, header.parent)]
+
+
 class Cases(unittest.TestCase):
     """One case per rule of the check."""
 
@@ -110,9 +127,46 @@ class Cases(unittest.TestCase):
         finally:
             coverage.MEMBER_KINDS["FieldDecl"] = saved
 
+    def test_msvc_declspec_parsed(self):
+        # A build configured for MSVC spells ISOLINE_COLD as __declspec(noinline) (isoline/Inline.hpp), and the
+        # Clang that parses its headers may target Linux, which refuses the keyword without -fdeclspec.
+        self.assertEqual(undocumented("namespace isoline::api {\n__declspec(noinline) void f();\n}\n"),
+                         ["isoline::api::f"])
+
     def test_internal_namespace_ignored(self):
         self.assertEqual(undocumented("namespace isoline::api {\n/// F.\nvoid f();\n}\n",
                                       "namespace isoline::runtime {\nstruct Helper { int x; };\n}\n"), [])
+
+    def test_c_documented(self):
+        self.assertEqual(undocumentedC("/** E. */\ntypedef struct isoline_e_t isoline_e_t;\n"
+                                       "/** F. */\nint isoline_f(isoline_e_t* e);\n"
+                                       "/** K. */\nenum isoline_k_enum {\n    ISOLINE_K_A, /**< A. */\n};\n"
+                                       "/** V. */\ntypedef struct isoline_v_t {\n    int kind; /**< Kind. */\n"
+                                       "    /** Of. */\n    union {\n        int i; /**< I. */\n    } of;\n"
+                                       "} isoline_v_t;\n"), [])
+
+    def test_c_undocumented_function(self):
+        self.assertEqual(undocumentedC("/** F. */\nint isoline_f(void);\nint isoline_g(void);\n"), ["isoline_g"])
+
+    def test_c_undocumented_enumerator(self):
+        self.assertEqual(undocumentedC("/** K. */\nenum isoline_k_enum {\n    /** A. */\n    ISOLINE_K_A,\n"
+                                       "    ISOLINE_K_B,\n};\n"), ["ISOLINE_K_B"])
+
+    def test_c_undocumented_field(self):
+        self.assertEqual(undocumentedC("/** V. */\ntypedef struct isoline_v_t {\n    int kind;\n"
+                                       "    union {\n        int i; /**< I. */\n    } of;\n} isoline_v_t;\n"),
+                         ["isoline_v_t::kind", "isoline_v_t::of"])
+
+    def test_c_foreign_header_ignored(self):
+        self.assertEqual(undocumentedC("/** F. */\nint isoline_f(void);\n", "int wasm_undocumented(void);\n"), [])
+
+    def test_c_unknown_kind_refused(self):
+        saved = coverage.C_DECLARATION_KINDS.pop("FunctionDecl")
+        try:
+            self.assertEqual(undocumentedC("/** F. */\nint isoline_f(void);\n"),
+                             ["unknown declaration kind FunctionDecl: isoline_f"])
+        finally:
+            coverage.C_DECLARATION_KINDS["FunctionDecl"] = saved
 
 
 def main():

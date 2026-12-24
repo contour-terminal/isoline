@@ -130,9 +130,10 @@ is aligned to 8, not 16, for the same reason: 16-alignment inside an 8-aligned o
 only some objects to 16 would make padding differ between a type and its subtype. The interpreters read `v128`
 fields with `memcpy`.
 
-Fields are stored in host byte order. Only `array.new_data` and `array.init_data` convert, from the segment's
-little-endian bytes, the one place bytes become elements, so an `i16` array reads the same on s390x as on
-x86-64. A packed field reads back sign- or zero-extended by its instruction's `_s` or `_u`
+Fields are stored in host byte order. `array.new_data` and `array.init_data` convert from the segment's
+little-endian bytes, and the host's bulk copies (`Store::newArrayFromBytes()`, `arrayReadBytes()`,
+`arrayWriteBytes()`) from and to little-endian bytes too: the only places bytes become elements or elements bytes,
+so an `i16` array reads the same on s390x as on x86-64. A packed field reads back sign- or zero-extended by its instruction's `_s` or `_u`
 (`garbagecollection::unpack()`).
 
 Because this is the real heap layout, the heap limit charges real bytes, and those bytes are equal on every
@@ -369,7 +370,7 @@ long as the store, as Wasmtime's roots outside a scope do; an embedder that neve
 **Host functions.** Every object argument a host function receives is a handle rooted for the call's duration, in a
 scope of the call's own. Its results are resolved to offsets only past the host-return safepoint, after any
 collection its return runs. An exception it borrows (`HostContext::addException()`'s, `invoke()`'s results or
-`Thrown`) is pinned in the call's scope while the call is in progress, since collections now run under host
+`Thrown`) is pinned while the call is in progress, since collections now run under host
 functions. A typed host function (`makeTypedHostFunction`) refuses reference types at compile time, so no GC
 reference crosses the typed lane; a `TypedCall` whose signature holds a `Ref` takes the checked path.
 

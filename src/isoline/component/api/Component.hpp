@@ -107,6 +107,11 @@ struct ComponentConfig
     /// How a store of it runs its calls and orders its threads: the embedder's default, or a test's
     /// (runtime::ConcurrencyConfig, whose other knobs only the testing header's key makes).
     runtime::ConcurrencyConfig concurrency {};
+    /// Debugs the guests of the one live store made of it (isoline::api::StoreOptions::debugger): set before
+    /// the store instantiates, its breakpoints are in the component's core modules
+    /// (Component::coreModules()). None when null. It needs an engine of debug code, goes with no poll
+    /// observer, and must outlive the store. Loading and linking ignore it.
+    isoline::debug::Debugger* debugger = nullptr;
 };
 
 /// An embedded core module the ICoreModuleLoader refused, after the component validated.

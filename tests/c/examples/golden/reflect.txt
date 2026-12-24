@@ -1,0 +1,24 @@
+# reflect.c: its printf lines in order (lines 112-170). The exports of reflect.wat, each described from the
+# module (initial) and from the instance (current), alike: func (param i32 f64 f32) (result i32), the global
+# const f64, the table of 0 to 50 funcrefs, the memory of 1 page. print_limits() prints "%ud": the number, then
+# a literal d (line 13-16).
+Initializing...
+Loading binary...
+Compiling module...
+Instantiating module...
+Extracting export...
+> export 0 "func"
+>> initial: func i32 f64 f32 -> i32
+>> current: func i32 f64 f32 -> i32
+>> in-arity: 3, out-arity: 1
+> export 1 "global"
+>> initial: global const f64
+>> current: global const f64
+> export 2 "table"
+>> initial: table 0d 50d funcref
+>> current: table 0d 50d funcref
+> export 3 "memory"
+>> initial: memory 1d
+>> current: memory 1d
+Shutting down...
+Done.

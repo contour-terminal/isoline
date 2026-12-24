@@ -156,7 +156,9 @@ gates `p20a-gc` (the fast interpreter strictly below `wamr-gc`) and `p20b-gc` (t
 
 CI's *The benchmark guests match their sources* job runs `benchmarks/build-guests.sh --check`. It rebuilds every
 guest with the pinned toolchain and compares each, and the lock, byte for byte. The build passes `--no-wasm-opt`,
-because clang otherwise runs any `wasm-opt` it finds on the `PATH` over its output.
+because clang otherwise runs any `wasm-opt` it finds on the `PATH` over its output. A second step of the job does the
+same for the debug guests and components (`scripts/build-debug-guests.py --check`,
+`scripts/build-debug-components.py --check`), which no benchmark uses.
 
 ## The runners
 
@@ -167,6 +169,7 @@ A table in `scripts/benchmark.py` (`RUNNERS`):
 | `isoline-interpreter-tailcall`, `isoline-interpreter-switch` | `isoline-benchmark`, Clang, the interpreter under each dispatch |
 | `isoline-interpreter-switch-gcc` | `isoline-benchmark`, GCC, the Switch dispatch |
 | `isoline-reference` | `isoline-benchmark`, Clang, the reference interpreter (information) |
+| `isoline-interpreter-debug` | `isoline-benchmark --debug`, Clang, the interpreter's debug code under tail calls, a debugger attached with one breakpoint in a function that never runs (information) |
 | `isoline-compiled` | `isoline-benchmark --engine compiled`, Clang, the compiled engine in Production mode, Spectre guard on, given the running CPU's features (`HostCpuFeatureProbe`) as an embedder that runs its code where it compiles it names them |
 | `isoline-compiled-guard-parity` | `isoline-benchmark --engine compiled --bounds guard-parity`: the same engine on guard pages of the `wasmtime-parity` layout (4 GiB reserved, a 32 MiB guard), every bounds check elided, the process's fault handler turning an out-of-bounds access into its trap |
 | `isoline-compiled-guard-capped` | `--bounds guard-capped`: the `capped` layout under a 32 MiB memory cap (Contour's), 32 MiB reserved and a 32 MiB guard: the index checked, the offset left to the guard |

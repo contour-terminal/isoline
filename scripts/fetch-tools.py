@@ -180,8 +180,9 @@ class ToolLock(contextlib.AbstractContextManager):
 
 
 def readLock(path):
-    """Returns the lock file's `key = value` lines as a dict."""
+    """Returns the lock file's `key = value` lines as a dict; a key may be pinned once only."""
     entries = {}
+    lines = {}
     for number, line in enumerate(pathlib.Path(path).read_text(encoding="utf-8").splitlines(), 1):
         line = line.split("#", 1)[0].strip()
         if not line:
@@ -189,7 +190,11 @@ def readLock(path):
         key, separator, value = line.partition("=")
         if not separator:
             raise SystemExit(f"{path}:{number}: expected `key = value`")
-        entries[key.strip()] = value.strip()
+        key = key.strip()
+        if key in lines:
+            raise SystemExit(f"{path}:{number}: {key} is pinned already on line {lines[key]}")
+        lines[key] = number
+        entries[key] = value.strip()
     return entries
 
 

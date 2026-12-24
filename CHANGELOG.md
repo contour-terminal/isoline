@@ -8,6 +8,26 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
 
 ### Added
 
+- **Bulk access to numeric GC arrays**: `Store::newArrayFromBytes()`, `arrayReadBytes()` and `arrayWriteBytes()`
+  copy the elements of an array of numbers or of a packed type to or from a host buffer in one call, little-endian
+  on every host ([embedding.md](docs/embedding.md#garbage-collection)).
+- **Debugging a guest from C++** ([embedding.md](docs/embedding.md#debugging-a-guest)). `isoline::debug::Debugger`,
+  given to a store as `StoreOptions::debugger`, stops its guest at breakpoints, after steps, on request, at entry, at
+  traps and at throws. While it is stopped, its client, an `IDebugHandler`, reads and changes locals, globals, tables,
+  memories and GC objects, reads the operand stack and exceptions, and calls guest functions. It needs an engine that
+  makes debug code (`EngineConfig::debugCode`), which the interpreter alone does; every other engine runs the code it
+  ran before. A component store takes one as `ComponentConfig::debugger`
+  ([embedding.md](docs/embedding.md#debugging-a-component)). No Debug Adapter Protocol yet (issue #17).
+- **Debugging a guest's C and C++ source** ([debug-symbols.md](docs/debug-symbols.md)). `isoline::symbols`, a library of
+  its own, reads the module's DWARF: breakpoints on lines and functions, the call stack with its inlined calls, steps by a
+  line, and variables that can be read and changed. Containers of the C++ library are shown by their elements, and types
+  of a program by rules in JSON. `StepDriver` and `PausedProgram` leave a client little more to write than what it
+  shows.
+- **Debugging a module without debug information**
+  ([debug-symbols.md](docs/debug-symbols.md#code-without-debug-information)). `symbols::WasmSymbols` shows functions by
+  the names of the name section, locals, operands and globals by their numbers, and steps by an instruction.
+  `text::InstructionPrinter` gives the text of single instructions, as `ModuleWriter` writes them;
+  `debug::CodeMap` gives a function's name and the instruction at an offset.
 - **WASI 0.3's network: `wasi:sockets` and `wasi:http`** ([docs/wasi.md](docs/wasi.md)). TCP, UDP and name
   lookup, and an HTTP/1.1 client, service and middleware over core-cpp's `core::http`, all behind one network
   policy per `WasiHost` (`policy::NetworkPolicy`) that denies everything by default and is checked on the address
@@ -22,6 +42,12 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
   `--allow-lookup`, `--inherit-network` and `--tls-trust`; with none, a component has no network.
 - **The 100 % WASI 0.3 check covers all six packages**: every bound function is reached by the pinned
   wasi-testsuite or covered by a named test that passed, on every OS ([docs/conformance.md](docs/conformance.md)).
+
+### Fixed
+
+- **`Engine::loadPrecompiled()` and the cache no longer refuse arm64 code of a function that allocates or calls
+  out of line before a tail call** with a reference live across it (`SlotOutsideSpillRange`). The code was
+  right and ran when it was compiled in the process; only the check of a stored object was wrong.
 
 ### Changed
 

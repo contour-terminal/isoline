@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <map>
 #include <optional>
 #include <span>
@@ -322,6 +323,19 @@ inline constexpr auto ObservationFields = std::to_array<ObservationField>({
       .show =
           [](Observation const& observation) {
               return describe(std::span<std::string const> { observation.hostTrace });
+          } },
+    { .name = "states",
+      .agree =
+          [](Observation const& expected, Observation const& actual) {
+              // One without a trace says nothing of them.
+              return !expected.states || !actual.states || expected.states == actual.states;
+          },
+      .show =
+          [](Observation const& observation) {
+              return observation.states ? std::format("{} states of digest {:#x}",
+                                                      observation.states->count,
+                                                      observation.states->digest)
+                                        : std::string { "not traced" };
           } },
 });
 

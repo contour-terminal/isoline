@@ -253,7 +253,8 @@ initialization (`tests/fuzz/FuzzRowOptions.hpp`), and so does its replay main, s
 ran it:
 
 - `-isoline_participants=reference,interpreter` compares the reference interpreter with the interpreter under each
-  dispatch alone; `compiled-explicit` is the compiled engine with explicit bounds checks, `compiled-guard` the
+  dispatch alone; `debug-code` is the interpreter's debug code under each dispatch, its states before the
+  instructions compared too; `compiled-explicit` is the compiled engine with explicit bounds checks, `compiled-guard` the
   compiled engine on guard pages (which brings its exact peer, `compiled-explicit`, that it is compared with bit for
   bit), `compiled-typed` the compiled engine called by its typed entries, and `every` every engine of the target, as without the flag. The reference comes first.
 - `-isoline_lane=deterministic|production` runs that lane alone, as `ISOLINE_FUZZ_LANE` does (when both are given,
@@ -279,6 +280,23 @@ vendored WIT, the wit-parser corpus, and what campaigns added (`tests/fuzz/seeds
 files that resolve are also generated at build time and compiled as one translation unit under `-Werror`
 (`Generator.generatedCodeAlwaysCompiles`, `WriteWitBindingBatch.cpp`).
 
+Four targets read what a debugger reads of a guest (`DebugFuzzTargets.hpp`), and share the component targets' mains.
+`isoline_dwarf_fuzzer` (row `dwarf`) takes the debug sections of each input, a Wasm module that need not be whole, and
+reads every unit, entry, attribute, line table and range, and evaluates every expression. `isoline_symbols_fuzzer`
+(row `symbols`) takes the same input and asks `DwarfSymbols` for its files, lines, functions, stacks, steps and
+variables, for some inputs under small limits; each place must be one to stop at, each text UTF-8, a value that was
+written one that can be written again, and the memory kept within its budget. The code is what the input has before its
+debug information; an input that does not begin with a module's first four bytes, or whose code does not load, is asked
+about the code of a debug guest instead, which its first byte chooses. Bytes 4 to 7 are the seed of the questions and
+of the guest's memory, whose words lead along chains and trees, or anywhere, so that the formatters have containers to
+walk over; an ordinary module's four bytes there mean one memory of each kind. The seeds of both are the debug guests
+(`tests/debug-guests/`). `-max_len` leaves all whole but `containers-o0-v4`, in whose place `library-o0-v4` and
+`kinds-o0-v4` have a type for each kind of formatter rule. CI's smoke run fuzzes these two rows. `isoline_json_fuzzer` (row `json`)
+reads each input as JSON, and reads what it writes of it again; `isoline_formatter_rules_fuzzer` (row
+`formatter-rules`) reads each as a file of formatter rules, and where a byte 0 and an input of `symbols` follow shows its
+variables by them. An error of either must be at a place of its text. `MutatedGuests.everyQuestionHasAnAnswer`, a unit
+test, asks the same of guests with some 2,000 changes, the same ones each time.
+
 `isoline_wasi_http_fields_fuzzer` (row `wasi-http-fields`; P14b Task 19) runs each input as a program of wasi:http
 `fields` operations and of the requests that take fields as their headers and hand out immutable children
 (`WasiHttpFieldsFuzzer.cpp`), against a model written apart from the host: RFC 9110's name and value syntax, WASI's
@@ -286,6 +304,15 @@ forbidden names, and the section's byte, line and entry limits, set small so tha
 every operation each handle's entries must be the model's; so no CR, LF or NUL is ever accepted, an immutable child
 never changes, the limits hold, and a child keeps its entries once its parent is dropped. Its seeds are short
 programs that reach each refusal (`tests/fuzz/seeds/wasi_http_fields/`).
+
+`isoline_c_api_sequence_fuzzer` (row `c-api-sequence`; P17a Task 18) runs each input as a script of at most 256 calls
+of the C API (`CApiSequenceFuzzer.cpp`), one row of `CApiOperationRows.hpp` per family of entry, its arguments chosen
+among hostile ones: NULLs, handles of another store or of a deleted one, sizes that lie about the data behind them,
+nonzero reserved bytes, unknown option keys, and calls from inside a host function on the store that runs it. It
+links `isoline_c_static`, so its fail handler is the library's: a precondition of the C++ code reached from C is a
+finding (named before the abort), as are a crash and a leak; a refusal is not. The script never uses a handle after
+its own `_delete()`, which the C API leaves undefined. Adding an entry point to it is adding a row; its inputs
+(`tests/fuzz/regressions/c_api_sequence/`) reach each refusal, a deleted store's function called among them.
 
 Adding a target is adding its source and a row; adding a run of a target is adding a row. The M-Contour rows
 (milestone `m-contour`, one engine pair and one lane each, 50 CPU-hours per row: 100 per engine pair, spec §2) are

@@ -9,7 +9,7 @@ find_package(Threads REQUIRED)
 # must print exactly <name>.expected.txt.
 foreach(name IN ITEMS hello_add taste first_call host_function dynamic_call errors limits fastest_engine
                    engine_choice load_errors call_traps reentrant_host memory_cap declined_grow custom_allocator
-                   deterministic_nan life_cycle typed_calls store_limits stack_fit gc_roots)
+                   deterministic_nan life_cycle typed_calls store_limits stack_fit gc_roots debug_guest)
     isoline_add_doc_example(NAME website-${name} SOURCES ${name}.cpp LIBRARIES isoline::text
                             EXPECTED ${name}.expected.txt)
 endforeach()
@@ -18,6 +18,17 @@ foreach(name IN ITEMS interrupt_loop store_per_thread)
     isoline_add_doc_example(NAME website-${name} SOURCES ${name}.cpp LIBRARIES isoline::text Threads::Threads
                             EXPECTED ${name}.expected.txt LABELS threading)
 endforeach()
+# A debugger for a guest's source, which only Isoline's own tree builds: an installed package's examples have the core
+# and text components alone (examples/CMakeLists.txt). Its guest is built by scripts/build-debug-guests.py.
+if(TARGET isoline::symbols)
+    isoline_add_doc_example(NAME website-debug_source SOURCES debug_source.cpp
+                            LIBRARIES isoline::symbols isoline::text EXPECTED debug_source.expected.txt
+                            DATA debug_source/inventory.wasm)
+    isoline_add_doc_example(NAME website-formatter_rules SOURCES formatter_rules.cpp LIBRARIES isoline::symbols
+                            EXPECTED formatter_rules.expected.txt)
+    # The guest's source, which the page shows.
+    isoline_register_doc_file(PATH debug_source/inventory.cpp TEST docs-example-website-debug_source)
+endif()
 # The guard-page example needs a host that runs compiled code, and, under AddressSanitizer, permission to install its
 # fault handler over the sanitizer's (ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT); ThreadSanitizer's lane runs none.
 get_property(hostRunsCompiledCode GLOBAL PROPERTY ISOLINE_HOST_RUNS_COMPILED_CODE)
@@ -28,6 +39,18 @@ if(hostRunsCompiledCode AND ISOLINE_TEST_RUNS_GUARD_PAGES)
         set_tests_properties(docs-example-website-guard_pages
                              PROPERTIES ENVIRONMENT_MODIFICATION "${ISOLINE_GUARD_PAGES_TEST_ENVIRONMENT}")
     endif()
+endif()
+# The C API's programs, C11 over the shared library, as the C tests are (tests/c/): linked by the C++ driver for a
+# sanitizer's C++ half, and beside the library so that a Windows program finds the DLL in its own directory. The
+# quick start is docs/c-api.md's; the others website/embedding-c.md's: wasm.h alone (c_hello), and isoline.h's limits
+# (c_limits). Only Isoline's own tree builds the C API.
+if(TARGET isoline::c)
+    foreach(name IN ITEMS c_quickstart c_hello c_limits)
+        isoline_add_doc_example(NAME website-${name} SOURCES ${name}.c LIBRARIES isoline::c
+                                EXPECTED ${name}.expected.txt)
+        set_target_properties(docs_example_website-${name} PROPERTIES
+            LINKER_LANGUAGE CXX RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+    endforeach()
 endif()
 # The component model's and the cache's examples, which only Isoline's own tree builds: an installed package
 # exports the core and text components alone (examples/CMakeLists.txt). The cache's compiles, so it needs a host

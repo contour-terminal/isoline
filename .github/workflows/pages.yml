@@ -26,6 +26,9 @@ on:
       - "scripts/tools.lock"
       - "docs/Doxyfile"
       - "docs/doxygen-surface.cfg"
+      # The documents the site shows as they stand (website/hooks/isoline.py, DOCUMENTS), and the announcements its
+      # news pages include (docs/announcements/).
+      - "docs/**.md"
       - "src/isoline/**/*.hpp"
       - "scripts/site-unreachable.txt"
       - "scripts/check-site-pages_test.py"

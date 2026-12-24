@@ -59,6 +59,15 @@ struct SlotLifetime
     /// A partner of another size is none.
     uint32_t partner = NoSlotPartner;
     SlotSize size = SlotSize::Bytes8; ///< Its slot's width.
+    /// Up to where its slot stays its own against every lifetime but its partner's: a loop header's parameter
+    /// is written by the loop's back edges, at the loop's end, past its last use. Another value sharing the
+    /// slot there, read or written by the same edge's moves, makes those moves a cycle through the scratch
+    /// slot. 0 for none.
+    uint32_t reservedUntil = 0;
+    /// How often its slot is read or written, each access weighed by its loop depth. Of each size, the
+    /// slots whose lifetimes weigh the most sit nearest the area's base, where a one-byte displacement
+    /// still reaches them from the stack pointer; equal weights keep the packing's order.
+    uint64_t weight = 0;
 };
 
 /// Where each lifetime's value is spilled.
@@ -78,7 +87,8 @@ struct SlotPacking
 /// free. A lifetime whose partner starts after it ends keeps its slot out of the heap for that partner, so
 /// that no lifetime in between takes it. A slot taken out of turn leaves its entry in the heap behind, stale
 /// and skipped once it comes up, so the work stays O(n log n). Each SlotSize packs apart, in SlotSizeTable's
-/// order: the 16-byte slots first, from offset 0, then the 8-byte ones, so no two slots overlap.
+/// order: the 16-byte slots first, from offset 0, then the 8-byte ones, so no two slots overlap. Within
+/// a size, the slots are numbered by the summed weight of their lifetimes, the heaviest first.
 /// @param lifetimes The spilled values' lifetimes, in any order.
 /// @param poll The compile's cancellation: the count's work and each lifetime taken are counted on it.
 /// @param memory What the result and the temporaries allocate from.

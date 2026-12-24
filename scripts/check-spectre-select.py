@@ -11,11 +11,12 @@ access no longer reads. This script checks every row of CHECKED_ROWS of Operatio
 objects hold:
 
 - TailCall (an object of TailCallMemory.cpp): the row's handler, a function of its own.
-- Threaded (ThreadedDispatch.cpp) and Switch (SwitchDispatch.cpp): one function holds every operation, so the
-  row's code is found by the table that names each operation's entry by OperationId: the threaded dispatch's
-  label table (labels[], absolute 8-byte entries) and the switch's jump table (absolute 8-byte entries, or
-  relative 4-byte ones in position-independent code), each the one run of OperationCount relocations into
-  the function.
+- Threaded (ThreadedDispatch.cpp) and Switch (SwitchDispatch.cpp), and the functions of their own that run debug
+  code (ThreadedDebugDispatch.cpp, SwitchDebugDispatch.cpp): one function holds every operation, so the row's code
+  is found by the table that names each operation's entry by OperationId: the threaded dispatch's label table
+  (labels[], absolute 8-byte entries) and the switch's jump table (absolute 8-byte entries, or relative 4-byte
+  ones in position-independent code), each the one run of relocations into the function that has one per operation
+  the function runs: all of them in debug code's, all but the Debug family in production's.
 
 From the code's entry, every path is followed, branch by branch, up to the next indirect jump or return, and a
 register's taint with it: a sign select (a conditional select on the sign, or the sign spread itself, Isa.seeds)
@@ -40,8 +41,9 @@ their own entries, to any depth. x86-64 and AArch64 objects are read (Isa); the 
 
 Usage: check-spectre-select.py --dispatches NAME... --object OBJECT... [--objdump objdump]
                                [--operations Operations.def]
-The dispatches are the build's (switch, threaded, tailcall: ISOLINE_INTERPRETER_DISPATCH_NAMES), each checked in
-its object (DISPATCH_OBJECTS); the objects may be a library's whole list ($<TARGET_OBJECTS:...>).
+The dispatches are the build's (switch, threaded, tailcall: ISOLINE_INTERPRETER_DISPATCH_NAMES), and the functions
+that run debug code (switch-debug, threaded-debug), each checked in its object (DISPATCH_OBJECTS); the objects may
+be a library's whole list ($<TARGET_OBJECTS:...>).
 
 A check that cannot see the code fails, never passes (isoline#125): where --objdump cannot read the objects'
 architecture (GNU objdump of one target prints "architecture: UNKNOWN!" for another's), the disassemblers of
@@ -86,7 +88,8 @@ CHECKED_FUNCTIONS = (("accessMemory", 1, (("PlainBytes", "10PlainBytesE"), ("Sha
 LOADED_BASE = re.compile(r"^Shared[A-Z][a-z]+\d+$")
 # The handler argument that holds memory 0's base (Handler: pc, fp, context, memory0, memory0Size, stepsLeft).
 HANDLER_BASE_ARGUMENT = 3
-ROW = re.compile(r'ISOLINE_INTERPRETER_OPERATION\((\w+), "([^"]*)", (\w+), \d+, \d+, (\w+)')
+# A row of Operations.def; the debug family's are spelled with a macro of their own.
+ROW = re.compile(r'ISOLINE_INTERPRETER_(?:DEBUG_)?OPERATION\((\w+), "([^"]*)", (\w+), \d+, \d+, (\w+)')
 # The rows Operations.def generates from InlineAtomics.def (operationRows()): the file, its rows (operation, stem),
 # the sharings each row is generated on, in order, and each width's operation, form and family.
 INLINE_ATOMICS = OPERATIONS.with_name("InlineAtomics.def")
@@ -142,7 +145,7 @@ def operationRows(operationsText, inlineAtomicsText=""):
     sharings = []
     lines = iter(operationsText.splitlines())
     for line in lines:
-        if line.startswith("ISOLINE_INTERPRETER_OPERATION("):
+        if line.startswith(("ISOLINE_INTERPRETER_OPERATION(", "ISOLINE_INTERPRETER_DEBUG_OPERATION(")):
             match = ROW.match(line)
             if match:
                 rows.append((match.group(1), match.group(3), match.group(4)))
@@ -1157,7 +1160,15 @@ def chooseDisassembler(requested, path, execute, which):
 
 
 # Each dispatch's object, by the file stem of its source: what --dispatches names is checked in it.
-DISPATCH_OBJECTS = {"tailcall": "TailCallMemory", "threaded": "ThreadedDispatch", "switch": "SwitchDispatch"}
+DISPATCH_OBJECTS = {"tailcall": "TailCallMemory", "threaded": "ThreadedDispatch", "switch": "SwitchDispatch",
+                    "threaded-debug": "ThreadedDebugDispatch", "switch-debug": "SwitchDebugDispatch"}
+# The loops that run debug code: the ones whose tables have the entries of the Debug family.
+DEBUG_LOOPS = {"threaded-debug", "switch-debug"}
+
+
+def tableLength(dispatch, rows):
+    """The entries of loop @p dispatch's table: one per operation it runs, of @p rows (operationRows())."""
+    return sum(1 for _, _, family in rows if family != "Debug" or dispatch in DEBUG_LOOPS)
 
 
 def main(argv=None, execute=subprocess.run, which=shutil.which):
@@ -1226,7 +1237,6 @@ def main(argv=None, execute=subprocess.run, which=shutil.which):
         return SKIP_STATUS
     if tool != arguments.objdump:
         print(f"check-spectre-select: {arguments.objdump} cannot read {first}'s architecture: disassembled by {tool}")
-    count = len(rows)
     problems = []
     checked = []
     for dispatch, path in paths.items():
@@ -1247,7 +1257,8 @@ def main(argv=None, execute=subprocess.run, which=shutil.which):
         if isa is not X86:
             print(f"check-spectre-select: {dispatch}: its table is read on x86-64 objects only, not checked")
             continue
-        problems += loopFindings(dispatch, codeOfObject(path, isa), relocationsOf(path), operations, count, isa)
+        problems += loopFindings(dispatch, codeOfObject(path, isa), relocationsOf(path), operations,
+                                 tableLength(dispatch, rows), isa)
         checked.append(dispatch)
     functionsChecked = 0
     if checked:

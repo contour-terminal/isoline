@@ -25,6 +25,7 @@
 #include <isoline/runtime/DispatchRows.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/testing/ContractViolation.hpp>
+#include <isoline/testing/JoiningThread.hpp>
 
 namespace
 {
@@ -517,7 +518,7 @@ TEST_CASE("Store.dispatchRowPoolGivesConcurrentStoresTheirOwnTables")
                                                         DispatchRowPoolLimits { .maxIdleTables = 4 });
     auto failures = std::atomic<int> { 0 };
     {
-        auto threads = std::vector<std::jthread> {};
+        auto threads = std::vector<isoline::testing::JoiningThread> {};
         for (auto const thread: std::views::iota(1, Threads + 1))
             threads.emplace_back([&pool, &failures, mark = static_cast<uint32_t>(thread)] {
                 for ([[maybe_unused]] auto const round: std::views::iota(0, Rounds))

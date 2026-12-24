@@ -1,6 +1,7 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
-"""Refuses the C++23 range adaptors that a supported standard library lacks, and a find result bound to a pointer.
+"""Refuses the C++23 range adaptors and other library names a supported standard library lacks, and a find result bound
+to a pointer.
 
 Every first-party C++ file must build with each toolchain CI builds it with. GCC's libstdc++ and MSVC's STL
 implement every C++23 range adaptor, so a Linux or Windows build never notices one that Apple's libc++ (the
@@ -18,6 +19,12 @@ or their std:: forms). Clang and GCC accept it over a std::array, whose iterator
 libstdc++; MSVC's is a class, and the build fails there with C3535 or C2440. It broke master's Windows build
 twice (P14b's TcpStates.hpp, ImplicitBindRows.hpp and SocketOptions.hpp; P16's cli/Reference.cpp, #465). The fix
 is always `auto const x = std::ranges::find(...)`. The declaration may span lines; it has no exemption.
+
+The third rule: a library type or algorithm a supported standard library lacks (MissingNames), by its std:: name.
+std::jthread is missing from the libc++ of the macos-15 runner's toolchain; it broke master's macOS build twice (#457's
+DispatchRows_test.cpp, fixed in #475; P17a's c/Cache_test.cpp). The replacement is isoline::testing::JoiningThread.
+std::ranges::iota, the algorithm, is missing from Apple's libc++ too (compiler/registerallocation/SpillSlots.cpp);
+the adaptor std::views::iota is there, and a copy of it replaces the algorithm (clang-tidy refuses std::iota).
 
 Usage:
   check-portable-ranges.py [--root <dir>] [path...]   (default: src/, tests/, examples/, benchmarks/ under the root)
@@ -45,7 +52,17 @@ MissingAdaptors = (
     ("as_const", "Apple libc++ (Xcode 26)", "std::as_const on the range, or a const reference to it"),
 )
 
-SourceSuffixes = (".cpp", ".hpp", ".h", ".cppm", ".ixx", ".inl")
+# The library types and algorithms a supported library lacks: (name, where, instead). Each is found as std::<name>, a
+# whole word.
+MissingNames = (
+    ("jthread", "the libc++ of the macos-15 runner's toolchain (Xcode 16)",
+     "isoline::testing::JoiningThread (src/isoline/testing/JoiningThread.hpp), as the other thread tests use"),
+    ("ranges::iota", "Apple libc++", "std::ranges::copy(std::views::iota(first, last), range.begin())"),
+)
+NamePatterns = tuple(
+    (name, where, instead, re.compile(r"\bstd::" + name + r"\b")) for name, where, instead in MissingNames)
+
+SourceSuffixes = (".cpp", ".hpp", ".h", ".cppm", ".ixx", ".inl", ".inc")
 DefaultRoots = ("src", "tests", "examples", "benchmarks")
 Exemption = re.compile(r"//\s*portable-ranges:\s*(\w+)\s+\S")
 
@@ -138,6 +155,19 @@ def pointerFindingsIn(text, path):
     return findings
 
 
+def nameFindingsIn(text, path):
+    """The uses in @p text of the file @p path of a MissingNames row: (path, line number, name, where, instead), each
+    line once per name, comments and strings aside."""
+    findings = []
+    inBlock = False
+    for number, line in enumerate(text.splitlines(), start=1):
+        code, inBlock = stripComments(line, inBlock)
+        for name, where, instead, pattern in NamePatterns:
+            if pattern.search(code):
+                findings.append((path, number, name, where, instead))
+    return findings
+
+
 def sourcesUnder(root, paths):
     """The first-party C++ sources: @p paths, or src/, tests/, examples/ and benchmarks/ under @p root; never
     vendor/ or a build tree."""
@@ -159,10 +189,12 @@ def main(argv):
     root = pathlib.Path(arguments.root)
     findings = []
     pointerFindings = []
+    nameFindings = []
     for path in sourcesUnder(root, arguments.paths):
         text = path.read_text(encoding="utf-8", errors="replace")
         findings += findingsIn(text, path)
         pointerFindings += pointerFindingsIn(text, path)
+        nameFindings += nameFindingsIn(text, path)
 
     def shown(path):
         return path.relative_to(root) if path.is_relative_to(root) else path
@@ -172,8 +204,10 @@ def main(argv):
     for path, number, algorithm, name in pointerFindings:
         print(f"{shown(path)}:{number}: {name} binds {algorithm}'s iterator to a pointer, which MSVC refuses (its "
               f"std::array iterator is no raw pointer: C3535/C2440): write auto const {name} = ...")
-    if findings or pointerFindings:
-        print(f"check-portable-ranges: {len(findings) + len(pointerFindings)} finding(s)")
+    for path, number, name, where, instead in nameFindings:
+        print(f"{shown(path)}:{number}: std::{name} is missing in {where}: {instead}")
+    if findings or pointerFindings or nameFindings:
+        print(f"check-portable-ranges: {len(findings) + len(pointerFindings) + len(nameFindings)} finding(s)")
         return 1
     return 0
 

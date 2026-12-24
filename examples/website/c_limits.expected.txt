@@ -1,0 +1,4 @@
+call depth = UINT64_MAX: invalid_argument
+grow(100 pages) = -1
+memory bytes: 65536 used of 1048576
+spin() stopped: step limit exceeded

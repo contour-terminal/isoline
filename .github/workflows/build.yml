@@ -112,8 +112,8 @@ jobs:
   plan:
     name: Plan the lane
     if: github.event.pull_request.draft != true
-    # Ours in a trusted run while the switch is on (scripts/ci-plan.py, planRunsOn: the trust rule as an expression).
-    runs-on: ${{ vars.ISOLINE_SELF_HOSTED == 'on' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'schedule') || (github.event_name == 'merge_group') || (github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/train/'))) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","isoline-fedora"]') || 'ubuntu-24.04' }}
+    # Hosted in every run, a light job (scripts/ci-plan.py, HOSTED_JOBS): on ours it queued behind the builds.
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -244,6 +244,7 @@ jobs:
         run: ctest --test-dir out/clang-asan -L '^large$' --output-on-failure --no-tests=error
       - name: Save the build tree
         if: ${{ !matrix.testsInBuild }}
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -279,6 +280,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -426,7 +428,7 @@ jobs:
     name: Linux Clang (ASan + UBSan, clang-tidy)
     if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
     needs: [plan, linux-clang-asan-build, linux-clang-asan, linux-clang-tidy]
-    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['linux-clang-asan-result'] || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
@@ -608,6 +610,7 @@ jobs:
           parallel: ${{ matrix.parallel }}
       - name: Save the build tree
         if: ${{ !matrix.testsInBuild }}
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -644,6 +647,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -682,7 +686,7 @@ jobs:
     name: Linux GCC (gcc-debug)
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.groups), 'gcc') }}
     needs: [plan, linux-gcc-build, linux-gcc]
-    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['linux-gcc-result'] || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
@@ -936,6 +940,7 @@ jobs:
       # read its objects. The report job reads the same tree for llvm-cov's binaries. An x86-64 tree of 20 GB, its
       # objects 5.4 GB of it, packed to 4.0 GB (measured locally, 2026-12-21; ASan's packs to 2.7).
       - name: Save the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -957,6 +962,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1023,6 +1029,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The build's tree, for the coverage target and its instrumented binaries; nothing is built.
       - name: Restore the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1259,7 +1266,7 @@ jobs:
   # one part). In one job the four trees, and thirteen runs in four waves on the four cores, passed the hour at
   # a1df7713f on both architectures: x86-64 built for 19 minutes (clang-fuzz-asan), 11 (the guard-page fuzzer)
   # and 11 (clang-fuzz-tsan); arm64 for 14, 8 and 8, fuzzed 20 and replayed for 7.
-  #   - libFuzzer + ASan: clang-fuzz-asan's ten runs (the threads target's t1, t2 and t2s among them) in three
+  #   - libFuzzer + ASan: clang-fuzz-asan's fifteen runs (the threads target's t1, t2 and t2s among them) in four
   #     waves, the tools' test, the object smoke and the Wasmtime threads runner for t2: some 39 minutes on
   #     x86-64, 34 on arm64.
   #   - guard pages + TSan: the guard-page lanes (clang-fuzz) and t2 under ThreadSanitizer (clang-fuzz-tsan) in
@@ -1527,6 +1534,7 @@ jobs:
           parallel: ${{ matrix.parallel }}
       - name: Save the build tree
         if: ${{ !matrix.testsInBuild }}
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -1558,6 +1566,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1588,7 +1597,7 @@ jobs:
     name: macOS Apple Clang
     if: ${{ !cancelled() && needs.plan.result != 'skipped' && needs.plan.outputs.docs_only != 'true' }}
     needs: [plan, macos-clang-build, macos-clang]
-    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['macos-clang-result'] || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
@@ -1710,12 +1719,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/unicode-data
-      - name: Install LLVM ${{ env.LLVM_VERSION }}, Ninja and Valgrind
+      # libabigail's abidw and abidiff: the C API's ABI diff selftest (c-abi-diff_test.*, tests/c/AbiCheck.cmake).
+      - name: Install LLVM ${{ env.LLVM_VERSION }}, Ninja, Valgrind and libabigail
         uses: ./.github/actions/install-llvm
         timeout-minutes: 8
         with:
           version: ${{ env.LLVM_VERSION }}
-          packages: ninja-build valgrind
+          packages: ninja-build valgrind abigail-tools
       - name: Configure
         # clang-tidy runs in the ASan job already.
         run: >
@@ -1869,6 +1879,7 @@ jobs:
       - name: Build
         run: cmake --build --preset msvc-debug
       - name: Save the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: save
@@ -1902,6 +1913,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Restore the build tree
+        timeout-minutes: 30
         uses: ./.github/actions/build-tree
         with:
           step: restore
@@ -1941,7 +1953,7 @@ jobs:
     name: Windows MSVC
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(needs.plan.outputs.groups), 'windows') }}
     needs: [plan, windows-msvc-build, windows-msvc]
-    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['windows-msvc-result'] || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Check that every shard passed
@@ -2466,7 +2478,7 @@ jobs:
     name: Documentation checks
     needs: plan
     if: needs.plan.outputs.docs_only == 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['doc-checks'] || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2477,7 +2489,7 @@ jobs:
   # example and transcript (ctest -L docs-examples), every docs check (ctest -L docs, with the hashed toolchain, the
   # pinned Doxygen and the export lint's pinned Clang), a project of its own, and the site with its API reference,
   # strict, then every link of it. A required check, in every lane and on a change to documentation alone, which is
-  # what it checks; as clang-format's, a plan that failed leaves it the hosted runner rather than skipping it.
+  # what it checks; a plan that failed leaves it the hosted runner rather than skipping it.
   docs:
     name: Documentation site
     if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
@@ -2515,13 +2527,12 @@ jobs:
       - name: Run the website's gate
         run: scripts/site-gate.sh --build-dir "$RUNNER_TEMP/site-gate" --lint-clang "$LINT_CLANG"
 
-  # It waits for the plan, seconds, only to learn its runner: ours in a trusted run, a hosted one otherwise. A plan that
-  # failed leaves it the hosted one rather than skipping it, which a required check would count as passed.
+  # A light job on a hosted runner in every run (scripts/ci-plan.py, HOSTED_JOBS): it needs no plan, so it starts with
+  # the run, and a plan that failed cannot skip it, which a required check would count as passed.
   clang-format:
     name: clang-format
-    if: ${{ !cancelled() && needs.plan.result != 'skipped' }}
-    needs: plan
-    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['clang-format'] || 'ubuntu-24.04' }}
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2538,15 +2549,17 @@ jobs:
           for dir in src tests benchmarks; do
             if [ -d "$dir" ]; then dirs+=("$dir"); fi
           done
-          # C++ and C sources alike: the C API's headers (*.h) and its C tests (*.c) included.
-          find "${dirs[@]}" \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.c' \) -print0 \
+          # C++ and C sources alike: the C API's headers (*.h) and its C tests (*.c) included, and the function
+          # bodies several files include (*.inc), but for the generated test vectors in testing/ directories.
+          find "${dirs[@]}" \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' -o -name '*.c' \
+              -o \( -name '*.inc' ! -path '*/testing/*' \) \) -print0 \
             | xargs -0 "clang-format-$LLVM_VERSION" --dry-run --Werror
 
   vendor-check:
     name: Vendored core-cpp and wasm-c-api match their MANIFESTs
     if: github.event.pull_request.draft != true
-    # Ours in a trusted run while the switch is on, as the plan's (scripts/ci-plan.py, planRunsOn).
-    runs-on: ${{ vars.ISOLINE_SELF_HOSTED == 'on' && ((github.event_name == 'workflow_dispatch') || (github.event_name == 'schedule') || (github.event_name == 'merge_group') || (github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/train/'))) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","isoline-fedora"]') || 'ubuntu-24.04' }}
+    # Hosted in every run, as the plan's (scripts/ci-plan.py, HOSTED_JOBS).
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -2617,7 +2630,7 @@ jobs:
     # Skipped with the plan, on a draft, and on a change to documentation alone (docs/ci.md).
     needs: plan
     if: needs.plan.outputs.docs_only != 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['extension-guests'] || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       # The pinned tools' archives and the clock extension's crates, in the workspace (ignored by git), as the
@@ -2685,7 +2698,7 @@ jobs:
     # Skipped with the plan, on a draft, and on a change to documentation alone (docs/ci.md).
     needs: plan
     if: needs.plan.outputs.docs_only != 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.runners || '{}')['benchmark-guests'] || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       # The pinned tools' archives, in the workspace (ignored by git), as the build jobs keep theirs.
@@ -2709,6 +2722,16 @@ jobs:
           WASI_SDK="$(dirname "$(dirname "$(fetch wasi-sdk)")")"
           export WASM_TOOLS
           benchmarks/build-guests.sh --check "$WASI_SDK"
+      - name: Rebuild the debug guests with the pinned wasi-sdk and compare
+        # scripts/build-debug-guests.py --check: every guest of tests/debug-guests and llvm-dwarfdump's record of it,
+        # byte for byte against the committed files; and the guest of examples/website/debug_source.cpp.
+        run: |
+          python3 -I scripts/build-debug-guests.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"
+          python3 -I scripts/build-debug-guests.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE" \
+            --guests examples/website/debug_source
+      - name: Rebuild the debug components with the pinned wasi-sdk and compare
+        # scripts/build-debug-components.py --check: every component of tests/debug-components, byte for byte.
+        run: python3 -I scripts/build-debug-components.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"
       # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
       # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
       - name: Save the pinned tools' archives

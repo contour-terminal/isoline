@@ -1,0 +1,4 @@
+# The guest of examples/website/debug_source.cpp, built by scripts/build-debug-guests.py as tests/debug-guests/
+# says, whose guests.txt describes the table:
+#   python3 -I scripts/build-debug-guests.py --guests examples/website/debug_source
+inventory | inventory.cpp | -O0 -gdwarf-5 | without names, without a record

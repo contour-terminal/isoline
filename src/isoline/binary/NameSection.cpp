@@ -19,6 +19,7 @@
 #include <isoline/binary/ByteReader.hpp>
 #include <isoline/binary/ByteWriter.hpp>
 #include <isoline/binary/DecodeError.hpp>
+#include <isoline/binary/Module.hpp>
 #include <isoline/meta/EnumRows.hpp>
 
 namespace isoline::binary
@@ -230,32 +231,54 @@ namespace
     }
 } // namespace
 
+namespace
+{
+    /// decodeNameSection(), reading the contents of the subsection of @p wanted alone where one is given:
+    /// the others are walked over as ones of an unknown id are.
+    std::expected<NameSection, DecodeError> decodeSubsections(std::span<std::byte const> payload,
+                                                              std::optional<NameKind> wanted)
+    {
+        auto reader = ByteReader { payload };
+        auto names = NameSection {};
+        auto lastId = std::optional<uint8_t> {};
+        while (!reader.atEnd())
+        {
+            auto const raw = readRawSubsection(reader);
+            if (!raw)
+                return std::unexpected { raw.error() };
+
+            auto const id = raw->id;
+            auto const inOrder = !lastId || id > *lastId;
+            lastId = std::max(lastId.value_or(id), id);
+            auto const* row = subsectionOf(id);
+            if (!inOrder || row == nullptr || (wanted && row->kind != *wanted))
+                continue;
+
+            auto subsection = ByteReader { raw->contents, raw->offset };
+            if (auto const read = codecOf(*row).read(subsection, std::to_underlying(row->kind), names); !read)
+                return std::unexpected { read.error() };
+            if (!subsection.atEnd())
+                return std::unexpected { DecodeError { DecodeErrorCode::NameSubsectionSizeMismatch,
+                                                       subsection.offset() } };
+        }
+        return names;
+    }
+} // namespace
+
+std::vector<NameAssoc> functionNamesOf(Module const& module)
+{
+    auto const section = std::ranges::find(module.customs, NameSectionName, &CustomSection::name);
+    if (section == module.customs.end())
+        return {};
+    auto names = decodeSubsections(section->bytes, NameKind::Function);
+    if (!names)
+        return {};
+    return std::move(names->direct[std::to_underlying(NameKind::Function)]);
+}
+
 std::expected<NameSection, DecodeError> decodeNameSection(std::span<std::byte const> payload)
 {
-    auto reader = ByteReader { payload };
-    auto names = NameSection {};
-    auto lastId = std::optional<uint8_t> {};
-    while (!reader.atEnd())
-    {
-        auto const raw = readRawSubsection(reader);
-        if (!raw)
-            return std::unexpected { raw.error() };
-
-        auto const id = raw->id;
-        auto const inOrder = !lastId || id > *lastId;
-        lastId = std::max(lastId.value_or(id), id);
-        auto const* row = subsectionOf(id);
-        if (!inOrder || row == nullptr)
-            continue;
-
-        auto subsection = ByteReader { raw->contents, raw->offset };
-        if (auto const read = codecOf(*row).read(subsection, std::to_underlying(row->kind), names); !read)
-            return std::unexpected { read.error() };
-        if (!subsection.atEnd())
-            return std::unexpected { DecodeError { DecodeErrorCode::NameSubsectionSizeMismatch,
-                                                   subsection.offset() } };
-    }
-    return names;
+    return decodeSubsections(payload, std::nullopt);
 }
 
 std::vector<std::byte> encodeNameSection(NameSection const& names)

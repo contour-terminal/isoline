@@ -61,19 +61,26 @@ class CApiSymbolsTest(unittest.TestCase):
         self.assertEqual(len(found), 293)
         self.assertTrue(all(name.startswith("wasm_") for name in found))
 
-    def testTheCheckedInListIsAnImplementedSubset(self):
+    def testTheCheckedInListIsTotal(self):
         result = self.run_("check-list", "--compiler", COMPILER, *[f"-I{include}" for include in INCLUDES],
-                           "--list", ROOT / "src/isoline/c/exported-symbols.txt", "--implemented",
-                           ROOT / "src/isoline/c/isoline.h")
+                           "--list", ROOT / "src/isoline/c/exported-symbols.txt", ROOT / "src/isoline/c/isoline.h")
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def testListProblems(self):
         declared = ["isoline_a", "isoline_b"]
-        self.assertEqual(symbols.listProblems(["isoline_a"], declared, implemented=True), [])
-        self.assertEqual(symbols.listProblems(["isoline_a"], declared, implemented=False),
-                         ["isoline_b: declared, but not listed"])
-        self.assertEqual(symbols.listProblems(["isoline_c"], declared, implemented=True),
+        self.assertEqual(symbols.listProblems(["isoline_a", "isoline_b"], declared), [])
+        self.assertEqual(symbols.listProblems(["isoline_a"], declared), ["isoline_b: declared, but not listed"])
+        self.assertEqual(symbols.listProblems(["isoline_a", "isoline_b", "isoline_c"], declared),
                          ["isoline_c: listed, but the header declares no such function"])
+
+    def testVersionScriptNamesEveryListedSymbol(self):
+        script = symbols.versionScript(["isoline_a", "wasm_b"], "ISOLINE_C_0.1")
+        self.assertEqual(script, "ISOLINE_C_0.1 {\n  global:\n    isoline_a;\n    wasm_b;\n  local:\n    *;\n};\n")
+
+    def testTheCheckedInVersionScriptIsTheListsOwn(self):
+        result = self.run_("map", "--list", ROOT / "src/isoline/c/exported-symbols.txt", "--node", "ISOLINE_C_0.1",
+                           ROOT / "src/isoline/c/isoline_c.map")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def testListFormIsChecked(self):
         _, problems = symbols.readList(self.writeList(["isoline_b", "isoline_a"]))

@@ -24,7 +24,7 @@
 #                     compiler::compiledFeatures()), full (each lane's own generator modes), or gc (GC modules,
 #                     GeneratorMode::GarbageCollection, which only the participants that run GC may compare)
 #   participants      a differential row's engines: every (the target's engine set), or reference and the engine
-#                     compared with it (interpreter, compiled-explicit, compiled-guard)
+#                     compared with it (interpreter, debug-code, compiled-explicit, compiled-guard)
 #   lane              the lane it runs: deterministic or production (differential), t1, t2 or t2s (threads);
 #                     - for every active lane
 #   hosts             x86-64, arm64: where it runs (a compiled engine's code is its host's)
@@ -57,6 +57,9 @@ differential-guard-production isoline_differential_guard_fuzzer DifferentialFuzz
 # embedder's TypedCall does, against the reference.
 typed-calls-deterministic     isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential -         full        reference,compiled-typed    deterministic x86-64|arm64 asan             run   8192    10        2048   -                -          -             malloc_context_size=12 -                            -          -
 typed-calls-production        isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential -         full        reference,compiled-typed    production    x86-64|arm64 asan             run   8192    10        2048   -                -          -             malloc_context_size=12 -                            -          -
+# The debug code of the interpreter under each dispatch, and its state before an instruction (StateTrace), against
+# the reference's, in both lanes. By name alone: it runs both engines traced.
+debug-code                    isoline_differential_fuzzer       DifferentialFuzzer.cpp    entry     isoline_fuzz           differential     explicit    differential -         full        reference,debug-code        -             x86-64|arm64 asan             skip  8192    10        2048   -                -          -             malloc_context_size=12 -                            -          -
 
 # M-Contour (P15a D1): one engine pair per row, so that an hour counts toward the one pair its row compares
 # (campaign-policy.txt's hour-credit). Their modules use the compiled engine's features alone (feature-set
@@ -106,6 +109,14 @@ component-async               isoline_component_async_fuzzer    ComponentAsyncFu
 wit-reader                    isoline_wit_reader_fuzzer         WitReaderFuzzer.cpp       component isoline_wit_fuzz       wit_reader       -           parser       -         -           -                           -             x86-64|arm64 asan             skip  262144  10        4096   -                -          -             -                      -                            -          wit|tests/wit/corpus/ui|tests/fuzz/seeds/wit_reader
 wit-generator                 isoline_wit_generator_fuzzer      WitGeneratorFuzzer.cpp    component isoline_wit_fuzz       wit_generator    -           parser       -         -           -                           -             x86-64|arm64 asan             skip  262144  10        4096   -                -          -             -                      -                            -          wit|tests/wit/corpus/ui|tests/fuzz/seeds/wit_reader
 
+# The debug information of a guest: the DWARF reader and the source view on it, which CI's smoke run fuzzes (each input
+# a Wasm module, of which the debug sections count; the debug guests are the seeds), the JSON reader, and the formatter
+# rules (each input a file of rules, and maybe a byte 0 and a module whose variables they show).
+json                          isoline_json_fuzzer               JsonFuzzer.cpp            component isoline_debug_fuzz     json             -           parser       -         -           -                           -             x86-64|arm64 asan             skip  65536   10        2048   -                -          -             -                      -                            -          tests/fuzz/seeds/json
+formatter-rules               isoline_formatter_rules_fuzzer    FormatterRulesFuzzer.cpp  component isoline_debug_fuzz     formatter_rules  -           parser       -         -           -                           -             x86-64|arm64 asan             skip  65536   10        2048   -                -          -             -                      -                            -          tests/fuzz/seeds/formatter_rules
+dwarf                         isoline_dwarf_fuzzer              DwarfFuzzer.cpp           component isoline_debug_fuzz     dwarf            -           parser       -         -           -                           -             x86-64|arm64 asan             run   65536   10        2048   -                -          -             -                      -                            -          tests/debug-guests
+symbols                       isoline_symbols_fuzzer            SymbolsFuzzer.cpp         component isoline_debug_fuzz     symbols          -           parser       -         -           -                           -             x86-64|arm64 asan             run   65536   10        2048   -                -          -             -                      -                            -          tests/debug-guests
+
 # wasi:http's fields (P14b Task 19): each input a program of fields and request operations, run against a model
 # of what each answers, under small limits (WasiHttpFieldsFuzzer.cpp). Its seeds are short programs that reach
 # each limit and each refusal (tests/fuzz/seeds/wasi_http_fields).
@@ -117,6 +128,11 @@ threads-t1                    isoline_threads_fuzzer            ThreadsFuzzer.cp
 threads-t2                    isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t2            x86-64|arm64 asan             run   4096    30        2048   -                -          -             -                      -                            -          -
 threads-t2s                   isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t2s           x86-64|arm64 asan             run   4096    30        2048   -                -          -             -                      -                            -          -
 threads-t2-tsan               isoline_threads_fuzzer            ThreadsFuzzer.cpp         entry     isoline_fuzz           threads          -           differential -         -           -                           t2            x86-64|arm64 tsan             run   4096    30        2048   -                -          -             -                      -                            -          -
+
+# The C API (P17a Task 18): each input a script of C API calls with hostile arguments (CApiSequenceFuzzer.cpp),
+# linked against isoline_c_static, so that a precondition reached from C is a finding. Its inputs are scripts
+# that reach the refusals: a deleted store's function called, another store's values, sizes that lie.
+c-api-sequence                isoline_c_api_sequence_fuzzer     CApiSequenceFuzzer.cpp    entry     isoline_fuzz|isoline_c_static c_api_sequence - host - - - - x86-64|arm64 asan run 4096 10 4096 - - - allocator_may_return_null=1 - - -
 
 # The canary (P15a Task 2): it crashes on its marker seed, printing the marker, so that the campaign workflow's
 # custody check always has a finding to look for. Never campaigned, and never a smoke run.

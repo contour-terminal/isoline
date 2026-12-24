@@ -1,0 +1,7 @@
+# The debug components: wasip3 commands with debug information of their own source, committed as <name>.wasm.
+# scripts/build-debug-components.py builds them from this table with the wasi-sdk that scripts/tools.lock pins; with
+# --check it compares them with what is committed.
+#
+# A row is `<name> | <source> | <flags>`.
+
+command-o0-v4 | command.c | -O0 -gdwarf-4

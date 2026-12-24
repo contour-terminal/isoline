@@ -56,11 +56,9 @@ template <typename T, typename ExternType>
 /// Whether @p vector is a vector of value types a function type may take: well formed, no element null.
 [[nodiscard]] auto isValueTypeList(wasm_valtype_vec_t const& vector) noexcept -> bool
 {
-    // A GC value type is refused: its values do not cross C until P17b.
     return detail::isWellFormed(vector)
-           && std::ranges::none_of(std::span { vector.data, vector.size }, [](wasm_valtype_t const* element) {
-                  return element == nullptr || detail::isGarbageCollectionType(element->type());
-              });
+           && std::ranges::none_of(std::span { vector.data, vector.size },
+                                   [](wasm_valtype_t const* element) { return element == nullptr; });
 }
 
 /// Whether @p type is a reference type: what a table's elements are.
@@ -76,8 +74,6 @@ template <typename T, typename ExternType>
 {
     if (!isReference(*element))
         return std::unexpected { TypeRefusal::NonReferenceElement };
-    if (detail::isGarbageCollectionType(element->type()))
-        return std::unexpected { TypeRefusal::GarbageCollectionHeap };
     return detail::checkTableLimits(limits).transform([&](binary::Limits const& checked) {
         return std::make_unique<wasm_tabletype_t>(element, checked).release();
     });
@@ -227,7 +223,7 @@ wasm_globaltype_t* wasm_globaltype_new(wasm_valtype_t* content, wasm_mutability_
     return detail::boundary(
         [&]() -> wasm_globaltype_t* {
             auto const known = detail::fromCMutability(mutability);
-            if (content == nullptr || !known.has_value() || detail::isGarbageCollectionType(content->type()))
+            if (content == nullptr || !known.has_value())
                 return refuse(content);
             return std::make_unique<wasm_globaltype_t>(content, *known).release();
         },
