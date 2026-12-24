@@ -1266,7 +1266,7 @@ jobs:
   # one part). In one job the four trees, and thirteen runs in four waves on the four cores, passed the hour at
   # a1df7713f on both architectures: x86-64 built for 19 minutes (clang-fuzz-asan), 11 (the guard-page fuzzer)
   # and 11 (clang-fuzz-tsan); arm64 for 14, 8 and 8, fuzzed 20 and replayed for 7.
-  #   - libFuzzer + ASan: clang-fuzz-asan's ten runs (the threads target's t1, t2 and t2s among them) in three
+  #   - libFuzzer + ASan: clang-fuzz-asan's fifteen runs (the threads target's t1, t2 and t2s among them) in four
   #     waves, the tools' test, the object smoke and the Wasmtime threads runner for t2: some 39 minutes on
   #     x86-64, 34 on arm64.
   #   - guard pages + TSan: the guard-page lanes (clang-fuzz) and t2 under ThreadSanitizer (clang-fuzz-tsan) in

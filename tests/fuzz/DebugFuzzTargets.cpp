@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "DebugFuzzTargets.hpp"
 
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <algorithm>
-#include <cmath>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <filesystem>
 #include <format>
+#include <iterator>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <isoline/Features.hpp>
 #include <isoline/api/Engine.hpp>
@@ -51,54 +56,14 @@ namespace
         return number == 0 && line == 1 && column == 1;
     }
 
-    /// The code of a module and the module's debug sections, which live as long as the map.
-    struct Loaded
-    {
-        isoline::debug::CodeMap map;
-        dwarf::Sections sections;
-    };
-
-    /// Loads a module.
-    /// @return It; nothing if it is none.
-    [[nodiscard]] std::optional<Loaded> loaded(std::span<std::byte const> module)
-    {
-        auto const engine = api::Engine { api::EngineConfig { .features = FeatureSet::all(),
-                                                              .engine = api::ExecutionEngine::Interpreter,
-                                                              .debugCode = api::DebugCode::Emitted } };
-        auto const found = engine.load(module);
-        if (!found.has_value())
-            return std::nullopt;
-        auto result = Loaded { .map = isoline::debug::CodeMap::of(*found).value(), .sections = {} };
-        for (auto const& custom: result.map.customSections())
-            if (auto const id = dwarf::sectionOf(custom.name); id.has_value() && result.sections[*id].empty())
-                result.sections[*id] = custom.bytes;
-        return result;
-    }
-
-    /// A number that follows from every byte of the input (FNV-1a).
-    [[nodiscard]] uint32_t numberOf(std::span<std::byte const> input)
-    {
-        auto number = 2'166'136'261U;
-        for (auto const byte: input)
-            number = (number ^ std::to_integer<uint32_t>(byte)) * 16'777'619U;
-        return number;
-    }
-
-    /// Asks for everything in a module's debug information.
-    [[nodiscard]] std::expected<void, std::string> asked(Loaded const& module,
-                                                         symbols::SymbolOptions const& options,
-                                                         uint32_t seed)
-    {
-        return symbols::testing::readEverything(
-                   module.map, module.sections, options, { .files = 4, .places = 8, .seed = seed })
-            .transform([](uint64_t /*answers*/) {});
-    }
-
     /// Reads a module from its front, as far as it can be read.
     class SectionReader
     {
       public:
         explicit SectionReader(std::span<std::byte const> bytes): _rest { bytes } {}
+
+        /// What was not taken yet.
+        [[nodiscard]] std::span<std::byte const> rest() const noexcept { return _rest; }
 
         [[nodiscard]] bool isAtEnd() const noexcept { return _rest.empty(); }
 
@@ -129,6 +94,127 @@ namespace
       private:
         std::span<std::byte const> _rest;
     };
+
+    /// How many bytes come before the sections of a module: the magic number and the version.
+    constexpr auto HeaderBytes = std::size_t { 8 };
+    constexpr auto Header = std::to_array<uint8_t>({ 0, 'a', 's', 'm', 1, 0, 0, 0 });
+
+    /// An input taken for a module, whatever is wrong with it.
+    struct Parts
+    {
+        std::span<std::byte const> header; ///< The first bytes: a module's, or some that choose.
+        std::span<std::byte const> code;   ///< The sections before the first one that a debugger reads.
+        dwarf::Sections sections;          ///< The debug information.
+    };
+
+    /// Takes an input apart. A section that reaches beyond the end ends there, so that bytes that came or
+    /// went in one leave those before it as they were.
+    [[nodiscard]] Parts partsOf(std::span<std::byte const> input)
+    {
+        auto module = SectionReader { input };
+        auto parts = Parts { .header = module.take(HeaderBytes), .code = module.rest(), .sections = {} };
+        auto isCode = true;
+        while (!module.isAtEnd())
+        {
+            auto const before = module.rest();
+            auto const isCustom = module.take(1)[0] == std::byte { 0 };
+            auto section = SectionReader { module.take(module.number()) };
+            if (!isCustom)
+                continue;
+            auto const id = dwarf::sectionOf(textOf(section.take(section.number())));
+            if (!id.has_value())
+                continue;
+            if (std::exchange(isCode, false))
+                parts.code = parts.code.first(parts.code.size() - before.size());
+            if (parts.sections[*id].empty())
+                parts.sections[*id] = section.rest();
+        }
+        return parts;
+    }
+
+    /// Loads a module.
+    /// @return Its code; nothing if it is none.
+    [[nodiscard]] std::optional<isoline::debug::CodeMap> loaded(std::span<std::byte const> module)
+    {
+        auto const engine = api::Engine { api::EngineConfig { .features = FeatureSet::all(),
+                                                              .engine = api::ExecutionEngine::Interpreter,
+                                                              .debugCode = api::DebugCode::Emitted } };
+        auto const found = engine.load(module);
+        return found.has_value() ? std::optional { isoline::debug::CodeMap::of(*found).value() }
+                                 : std::nullopt;
+    }
+
+    /// The code of some debug guests, which an input chooses by its first byte.
+    [[nodiscard]] std::expected<isoline::debug::CodeMap, std::string> const& fixedCode(std::size_t number)
+    {
+        // An input holds a number of these: append only.
+        static constexpr auto Names = std::to_array<std::string_view>({ "library-o0-v4",
+                                                                        "shapes-o0-v5",
+                                                                        "scalars-o0-v4",
+                                                                        "scalars-o0-v4-m64",
+                                                                        "inlined-o2-v5",
+                                                                        "blocks-o2-v5",
+                                                                        "computed-o2-v5",
+                                                                        "loops-o3-v5",
+                                                                        "linked-o0-v5",
+                                                                        "stack-o0-v5" });
+        static auto const maps = [] {
+            auto result = std::vector<std::expected<isoline::debug::CodeMap, std::string>> {};
+            for (auto const name: Names)
+            {
+                auto const path = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "debug-guests"
+                                  / std::format("{}.wasm", name);
+                auto const module = core::platform::NativeFileSystem::instance().readFile(path);
+                auto map = module.has_value() ? loaded(std::as_bytes(std::span { *module })) : std::nullopt;
+                if (map.has_value())
+                    result.emplace_back(*std::move(map));
+                else
+                    result.emplace_back(std::unexpect, std::format("no module at {}", path.string()));
+            }
+            return result;
+        }();
+        return maps[number % maps.size()];
+    }
+
+    /// The code that an input's debug information is asked about: its own, where the input begins as a module
+    /// does and what is before the debug information loads, or else one of the fixed ones.
+    [[nodiscard]] std::expected<isoline::debug::CodeMap, std::string> codeOf(Parts const& parts)
+    {
+        // The second half of the header is the seed, so it does not count.
+        constexpr auto Magic = std::size_t { 4 };
+        auto module = std::vector<std::byte> {};
+        std::ranges::transform(
+            Header, std::back_inserter(module), [](uint8_t each) { return std::byte { each }; });
+        if (parts.header.size() == HeaderBytes
+            && std::ranges::equal(parts.header.first(Magic), std::span { module }.first(Magic)))
+        {
+            module.insert(module.end(), parts.code.begin(), parts.code.end());
+            if (auto own = loaded(module); own.has_value())
+                return *std::move(own);
+        }
+        return fixedCode(parts.header.empty() ? 0 : std::to_integer<std::size_t>(parts.header[0]));
+    }
+
+    /// The number that chooses what is asked, and of what guest: the second half of the header alone, so that
+    /// no other change of an input changes the questions.
+    [[nodiscard]] uint32_t seedOf(Parts const& parts)
+    {
+        auto seed = uint32_t { 0 };
+        for (auto const byte: parts.header | std::views::drop(4))
+            seed = (seed << 8U) | std::to_integer<uint32_t>(byte);
+        return seed;
+    }
+
+    /// Asks for everything in an input's debug information.
+    [[nodiscard]] std::expected<void, std::string> asked(Parts const& parts,
+                                                         symbols::SymbolOptions const& options)
+    {
+        return codeOf(parts).and_then([&](isoline::debug::CodeMap const& map) {
+            return symbols::testing::readEverything(
+                       map, parts.sections, options, { .files = 4, .places = 8, .seed = seedOf(parts) })
+                .transform([](symbols::testing::WhatWasTold const&) {});
+        });
+    }
 } // namespace
 
 std::expected<void, std::string> runJson(std::span<std::byte const> input)
@@ -170,42 +256,25 @@ std::expected<void, std::string> runFormatterRules(std::span<std::byte const> in
     }
     if (end == input.end())
         return {};
-    auto const module = loaded({ end + 1, input.end() });
-    if (!module.has_value())
-        return {};
-    return asked(*module, { .formatters = { .user = { *std::move(rules) } } }, numberOf(input));
+    return asked(partsOf({ end + 1, input.end() }), { .formatters = { .user = { *std::move(rules) } } });
 }
 
 std::expected<void, std::string> runDwarf(std::span<std::byte const> input)
 {
-    auto module = SectionReader { input };
-    static_cast<void>(module.take(8));
-    auto sections = dwarf::Sections {};
-    while (!module.isAtEnd())
-    {
-        auto const isCustom = module.take(1)[0] == std::byte { 0 };
-        auto section = SectionReader { module.take(module.number()) };
-        if (!isCustom)
-            continue;
-        auto const name = textOf(section.take(section.number()));
-        if (auto const id = dwarf::sectionOf(name); id.has_value() && sections[*id].empty())
-            sections[*id] = section.take(input.size());
-    }
-    return dwarf::testing::readEverything(sections).transform([](dwarf::testing::WhatWasRead const&) {});
+    return dwarf::testing::readEverything(partsOf(input).sections)
+        .transform([](dwarf::testing::WhatWasRead const&) {});
 }
 
 std::expected<void, std::string> runSymbols(std::span<std::byte const> input)
 {
-    auto const module = loaded(input);
-    if (!module.has_value())
-        return {};
-    auto const seed = numberOf(input);
+    auto const parts = partsOf(input);
+    auto const seed = seedOf(parts);
     auto options = symbols::SymbolOptions {};
-    if (seed % 8 == 1)
-        options.memoryBudget = uint64_t { 1 } << (10U + (seed / 8 % 12));
     if (seed % 8 == 2)
+        options.memoryBudget = uint64_t { 1 } << (10U + (seed / 8 % 12));
+    if (seed % 8 == 3)
         options.readBudget = uint64_t { 1 } << (4U + (seed / 8 % 16));
-    return asked(*module, options, seed);
+    return asked(parts, options);
 }
 
 } // namespace isoline::fuzz::debug
