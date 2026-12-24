@@ -1243,6 +1243,50 @@ TEST_CASE("Steps.areDoneAtTheStartOfACallThoughNoStatementBeginsThere")
         symbols->finishStep(program.place(1, 3), ResumeKind::StepOver, SteppedFrame::Stands).has_value());
 }
 
+TEST_CASE("Steps.behindACallInAnotherInlinedCopy")
+{
+    // As an unrolled loop has it: a turn of `mine`, line 20; one of `other`, line 30, which ends in a call;
+    // the next turn of `mine`, line 21, in the same copy; then line 4 of the function.
+    auto program = Program { { nops(2), { 1, 1, 1, 0x10, 0, 1, 1, 1, 1, 1 } } };
+    program.source({ "a.cpp" },
+                   LineProgram {}
+                       .row(program.at(1, 0), 1, 20, PrologueEnd)
+                       .row(program.at(1, 3), 1, 30, Statement)
+                       .row(program.at(1, 6), 1, 21, Statement)
+                       .row(program.at(1, 9), 1, 4, Statement)
+                       .end(program.at(1, 12)));
+    auto const mine = program.declared("mine");
+    auto const other = program.declared("other");
+    program.code("f", program.whole(1));
+    program.inlined(mine, { { 1, 0, 3 }, { 1, 6, 9 } }, { .file = 1, .line = 3 });
+    program.end();
+    program.inlined(other, { 1, 3, 6 }, { .file = 1, .line = 3 });
+    program.end();
+    program.end();
+    auto const symbols = program.open();
+    auto const behind = program.place(1, 6);
+    for (auto const kind: { ResumeKind::StepOver, ResumeKind::StepOut })
+    {
+        // A step in `mine` went over the call: line 21 is its own next one.
+        CHECK_FALSE(symbols->finishStep(behind, kind, SteppedFrame::Stands).has_value());
+        // One that came back from the callee is to end in the code that called it.
+        auto const plan = symbols->finishStep(behind, kind, SteppedFrame::Ended);
+        REQUIRE(plan.has_value());
+        CHECK(plan->kind == ResumeKind::StepOver);
+        // Over all of `mine` that lies here, and not over line 4.
+        auto const within = program.bytes(1, plan->within);
+        auto const holds = [&](uint32_t byte) {
+            return std::ranges::any_of(
+                within, [byte](auto const& range) { return range.first <= byte && byte < range.second; });
+        };
+        CHECK(holds(6));
+        CHECK(holds(8));
+        CHECK_FALSE(holds(9));
+    }
+    for (auto const frame: { SteppedFrame::Stands, SteppedFrame::Ended })
+        CHECK_FALSE(symbols->finishStep(behind, ResumeKind::StepIn, frame).has_value());
+}
+
 TEST_CASE("Steps.passAPrologue")
 {
     auto nested = Nested {};
