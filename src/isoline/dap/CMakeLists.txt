@@ -19,6 +19,8 @@ target_sources(isoline_dap
         detail/Output.hpp
         detail/Reading.cpp
         detail/Reading.hpp
+        detail/References.cpp
+        detail/References.hpp
         detail/Requests.cpp
         detail/Requests.hpp
         detail/SessionLogic.cpp
