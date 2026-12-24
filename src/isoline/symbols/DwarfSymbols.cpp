@@ -807,8 +807,9 @@ std::shared_ptr<detail::LocalWrites const> DwarfSymbols::Reader::writesOf(uint32
     auto const code = _map.codeOf(function);
     if (!code.has_value())
         return nullptr;
+    // Of one with too many writes just that is kept, so that nobody looks again.
     auto result = std::make_shared<detail::LocalWrites const>(
-        detail::LocalWrites::of(code->get(), _map.codeSectionOffset()));
+        detail::LocalWrites::of(code->get(), _map.codeSectionOffset(), allowance()));
     _writes.keep(function, result, result->keptBytes(), allowance());
     return result;
 }
@@ -839,7 +840,7 @@ Children DwarfSymbols::Reader::variables(
         frame,
         { .files = std::move(files),
           .frameBase = isInPrologue ? detail::FrameBase::NotSet : detail::FrameBase::Set,
-          .writes = function.has_value() ? writesOf(*function) : nullptr },
+          .writes = [this, function] { return function.has_value() ? writesOf(*function) : nullptr; } },
         scope,
         guest,
         first,

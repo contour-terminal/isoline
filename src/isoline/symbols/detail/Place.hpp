@@ -23,6 +23,7 @@ enum class Missing : uint8_t
 {
     NotAvailable, ///< Nobody can tell: the program does not keep them, or the debug information does not say.
     Overwritten,  ///< The Wasm value they were in may have another content by now (LocalWrites).
+    Unjudged,     ///< As Overwritten, but the code was too much to look at within the memory budget.
     OutsideMemory, ///< They would lie outside of the memory.
     NoMemory,      ///< The module has no memory.
 };
@@ -37,7 +38,7 @@ enum class Missing : uint8_t
 /// @return true where the debug information, or what the optimiser made, does not let anybody know them.
 [[nodiscard]] constexpr bool isUnknown(Missing reason) noexcept
 {
-    return reason == Missing::NotAvailable || reason == Missing::Overwritten;
+    return reason == Missing::NotAvailable || reason == Missing::Overwritten || reason == Missing::Unjudged;
 }
 
 /// Where a value is, or a part of one: at an address, or within what the parts of a variable's location hold.
@@ -55,9 +56,9 @@ class Place
 
     /// Where a location expression leads.
     /// @param location What dwarf::evaluate() gave for the variable.
-    /// @param reason Why parts of it are missing, where the location does not say so itself.
+    /// @param unread Why those of its parts are missing that the guest was asked for in vain.
     /// @return The place of the whole variable.
-    [[nodiscard]] static Place of(dwarf::Location location, Missing reason = Missing::NotAvailable);
+    [[nodiscard]] static Place of(dwarf::Location location, Missing unread = Missing::NotAvailable);
 
     /// The place of a part.
     /// @param bytes How far behind the start of this one it begins.
@@ -109,13 +110,16 @@ class Place
         uint32_t count = 0;    ///< How many.
     };
 
+    /// Why what an expression says is unavailable is so.
+    [[nodiscard]] Missing reasonOf(dwarf::Unavailable const& unavailable) const noexcept;
+
     /// Where each bit is.
     [[nodiscard]] std::expected<std::vector<Segment>, Missing> segments(uint32_t count) const;
 
     std::shared_ptr<dwarf::Location const> _location; ///< Null for a place at an address, and for nowhere.
     std::optional<uint64_t> _address;                 ///< Without a location; nothing for nowhere.
-    Missing _reason = Missing::NotAvailable;          ///< Why what is nowhere cannot be read.
-    uint64_t _bitOffset = 0;                          ///< From the start of the location or the address.
+    Missing _reason = Missing::NotAvailable; ///< Why what is nowhere, or was asked for in vain, is missing.
+    uint64_t _bitOffset = 0;                 ///< From the start of the location or the address.
 
     /// Whether it is a part of a value.
     enum class Extent : uint8_t

@@ -63,8 +63,7 @@ class VariableSource
     {
         std::vector<uint64_t> files {}; ///< The numbers its position's file has in its unit's line table.
         FrameBase frameBase = FrameBase::Set; ///< Whether it stands behind its function's prologue.
-        std::shared_ptr<LocalWrites const>
-            writes {}; ///< Of the function whose code it is; null if not known.
+        std::function<std::shared_ptr<LocalWrites const>()> writes {}; ///< FrameView::writes.
     };
 
     /// Some of the variables of a scope.

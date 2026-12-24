@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -72,21 +73,14 @@ namespace
         std::string _text;
     };
 
-    /// Whether a local still has what the debug information says is in it.
-    enum class LocalState : uint8_t
-    {
-        Unchanged,
-        Overwritten,
-    };
-
     /// A paused function as the expressions of its variables read it: without the locals that have another
     /// value by now.
     class FrameTarget final: public dwarf::ITarget
     {
       public:
         /// @param guest The guest, which must outlive this.
-        /// @param stateOf Tells of a local.
-        FrameTarget(IGuest& guest, std::function<LocalState(uint32_t)> stateOf):
+        /// @param stateOf Tells of a local, for the piece that begins at a bit.
+        FrameTarget(IGuest& guest, std::function<LocalState(uint32_t, uint64_t)> stateOf):
             _guest { guest }, _stateOf { std::move(stateOf) }
         {
         }
@@ -99,18 +93,23 @@ namespace
 
         [[nodiscard]] std::optional<dwarf::WasmBits> readWasm(dwarf::WasmSpace space, uint32_t index) override
         {
-            if (space != dwarf::WasmSpace::Local || _stateOf(index) == LocalState::Unchanged)
+            auto const state =
+                space == dwarf::WasmSpace::Local ? _stateOf(index, _bit) : LocalState::Unchanged;
+            if (state == LocalState::Unchanged)
                 return _guest.readWasm(space, index);
-            _reason = Missing::Overwritten;
+            _reason = state == LocalState::Overwritten ? Missing::Overwritten : Missing::Unjudged;
             return std::nullopt;
         }
+
+        void beginPiece(uint64_t bit) override { _bit = bit; }
 
         /// Why what was not read is missing.
         [[nodiscard]] Missing reason() const noexcept { return _reason; }
 
       private:
         DwarfTarget _guest;
-        std::function<LocalState(uint32_t)> _stateOf;
+        std::function<LocalState(uint32_t, uint64_t)> _stateOf;
+        uint64_t _bit = 0; ///< Where the piece begins that is read.
         Missing _reason = Missing::NotAvailable;
     };
 
@@ -186,6 +185,39 @@ dwarf::Expected<std::optional<dwarf::LocationAt>> LocationLists::at(dwarf::Attri
     auto result = dwarf::locationAt(location, pc);
     _budget -= std::min(_budget, bytesRead() - before);
     return result;
+}
+
+dwarf::Expected<std::vector<LocationLists::Claim>> LocationLists::claimsAt(dwarf::Attribute const& location,
+                                                                           uint64_t pc)
+{
+    if (_budget == 0)
+        return std::unexpected { dwarf::Error { .code = dwarf::ErrorCode::LimitReached,
+                                                .section = dwarf::SectionId::LocLists } };
+    auto const before = bytesRead();
+    auto claims = std::vector<Claim> {}; // Of the entry read last.
+    auto isFound = false;
+    auto const read = dwarf::visitLocations(location, [&](dwarf::LocationAt const& entry) {
+        if (!entry.range.has_value())
+            return dwarf::Walk::GoOn;
+        auto const older = std::exchange(claims, {});
+        for (auto const& piece: dwarf::piecesOf(entry.expression, location.unit()))
+        {
+            auto const same = std::ranges::lower_bound(
+                older, piece.bit, {}, [](Claim const& claim) { return claim.piece.bit; });
+            auto const goesOn = same != older.end() && same->piece.bit == piece.bit
+                                && same->code.end == entry.range->begin
+                                && std::ranges::equal(same->piece.bytes, piece.bytes);
+            claims.push_back({ .piece = piece,
+                               .code = { .begin = goesOn ? same->code.begin : entry.range->begin,
+                                         .end = entry.range->end } });
+        }
+        isFound = entry.range->contains(pc);
+        return isFound ? dwarf::Walk::Stop : dwarf::Walk::GoOn;
+    });
+    _budget -= std::min(_budget, bytesRead() - before);
+    if (!read.has_value())
+        return std::unexpected { read.error() };
+    return isFound ? std::move(claims) : std::vector<Claim> {};
 }
 
 FrameVariables variablesOf(FrameView const& frame)
@@ -343,15 +375,9 @@ Place VariableReader::placeOf(dwarf::Entry const& variable, Type const& type)
     if (!expression.has_value() || !expression->has_value())
         return {};
     auto const& found = **expression;
-    auto range = found.range;
-    auto target = FrameTarget { _context->guest, [&](uint32_t local) {
-                                   if (!_frame.has_value() || _frame->writes == nullptr)
-                                       return LocalState::Unchanged;
-                                   if (!range.has_value())
-                                       range = codeOf(variable);
-                                   return _frame->writes->isOverwritten(local, *range, _frame->pc)
-                                              ? LocalState::Overwritten
-                                              : LocalState::Unchanged;
+    auto claims = std::optional<std::vector<LocationLists::Claim>> {};
+    auto target = FrameTarget { _context->guest, [&](uint32_t local, uint64_t bit) {
+                                   return stateOf(variable, claims, local, bit);
                                } };
     auto whereItIs = dwarf::evaluate(found.expression,
                                      variable.unit(),
@@ -362,7 +388,37 @@ Place VariableReader::placeOf(dwarf::Entry const& variable, Type const& type)
     return Place::of(std::move(whereItIs), target.reason());
 }
 
-dwarf::AddressRange VariableReader::codeOf(dwarf::Entry const& variable) const
+LocalState VariableReader::stateOf(dwarf::Entry const& variable,
+                                   std::optional<std::vector<LocationLists::Claim>>& claims,
+                                   uint32_t local,
+                                   uint64_t bit)
+{
+    if (!_locals.has_value())
+    {
+        _locals.emplace();
+        if (_frame.has_value() && _frame->writes != nullptr)
+            if (auto writes = _frame->writes())
+                _locals->emplace(std::move(writes), _frame->pc);
+    }
+    if (!_locals->has_value())
+        return LocalState::Unchanged;
+    if (!claims.has_value())
+    {
+        auto found = _lists->claimsAt(**variable.attribute(At::Location), _frame->pc);
+        if (!found.has_value())
+            return LocalState::Unjudged;
+        claims = *std::move(found);
+    }
+    // One place for all of a block, or a list's default.
+    if (claims->empty())
+        return (*_locals)->of(local, codeOf(variable));
+    // The pieces are in their order, and the first begins at 0.
+    auto const behind = std::ranges::upper_bound(
+        *claims, bit, {}, [](LocationLists::Claim const& claim) { return claim.piece.bit; });
+    return (*_locals)->of(local, std::prev(behind)->code);
+}
+
+dwarf::AddressRange VariableReader::codeOf(dwarf::Entry const& variable)
 {
     /// A block that is open, and its code.
     struct Block
@@ -381,19 +437,23 @@ dwarf::AddressRange VariableReader::codeOf(dwarf::Entry const& variable) const
                                          std::ranges::min(*ranges, {}, &dwarf::AddressRange::begin).begin,
                                      .end = std::ranges::max(*ranges, {}, &dwarf::AddressRange::end).end };
     };
-    auto open = std::vector<Block> { { .depth = 0, .code = hullOf(_frame->scope, Everything) } };
-    auto result = open.front().code;
-    visitBlocks(_frame->scope, [&](dwarf::Entry const& entry) {
-        while (open.size() > 1 && open.back().depth >= entry.depth())
-            open.pop_back();
-        if (entry.offset() == variable.offset())
-            result = open.back().code;
-        if (entry.tag() != Tag::LexicalBlock)
-            return false;
-        open.push_back({ .depth = entry.depth(), .code = hullOf(entry, open.back().code) });
-        return true;
-    });
-    return result;
+    if (!_blocks.has_value())
+    {
+        _blocks.emplace();
+        auto open = std::vector<Block> { { .depth = 0, .code = hullOf(_frame->scope, Everything) } };
+        visitBlocks(_frame->scope, [&](dwarf::Entry const& entry) {
+            while (open.size() > 1 && open.back().depth >= entry.depth())
+                open.pop_back();
+            if (entry.tag() == Tag::Variable || entry.tag() == Tag::FormalParameter)
+                _blocks->emplace(entry.offset(), open.back().code);
+            if (entry.tag() != Tag::LexicalBlock)
+                return false;
+            open.push_back({ .depth = entry.depth(), .code = hullOf(entry, open.back().code) });
+            return true;
+        });
+    }
+    auto const found = _blocks->find(variable.offset());
+    return found != _blocks->end() ? found->second : hullOf(_frame->scope, Everything);
 }
 
 Value VariableReader::valueOf(dwarf::Entry const& variable)

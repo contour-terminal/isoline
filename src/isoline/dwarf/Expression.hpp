@@ -72,6 +72,10 @@ class ITarget
     /// The canonical frame address: what the call frame information of a machine's program computes.
     /// @return The address; nothing where there is none, as in WebAssembly.
     [[nodiscard]] virtual std::optional<uint64_t> callFrameAddress();
+
+    /// What is read from now on is for another piece of the variable. The first one begins without it.
+    /// @param bit Where the piece begins in the variable, as ExpressionPiece::bit.
+    virtual void beginPiece(uint64_t bit);
 };
 
 /// A value in memory.
@@ -138,6 +142,21 @@ struct VariableSize
 {
     uint64_t bytes = 0; ///< The size of its type; 0 if it is not known.
 };
+
+/// A part of an expression that describes one piece of a variable.
+struct ExpressionPiece
+{
+    uint64_t bit = 0; ///< Where the piece begins in the variable.
+    /// Its operators, with the one that ends the piece and says how large it is.
+    std::span<std::byte const> bytes {};
+};
+
+/// Takes an expression apart: evaluate() finds each piece by its own operators alone.
+/// @param expression The expression.
+/// @param unit The unit it belongs to.
+/// @return Its pieces in their order, never none: one that is not made of pieces is one, and so is one with
+///         jumps or with an operator that cannot be read, as nobody can tell where its pieces end.
+[[nodiscard]] std::vector<ExpressionPiece> piecesOf(std::span<std::byte const> expression, Unit const& unit);
 
 /// Finds where a location expression leads.
 ///

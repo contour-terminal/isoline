@@ -386,9 +386,11 @@ class Value
     /// @return It; the value itself where no formatter is at work.
     [[nodiscard]] Value raw() const { return _value->raw().value_or(*this); }
 
-    /// Why it is shown the way it is, for a person who writes a formatter: which rule is for its type, and
-    /// what became of each of the rule's variants.
-    /// @return Some lines of text; empty where the source has no formatters.
+    /// Why it is shown the way it is, for a person. Of a value that is not available as an optimiser may have
+    /// put another one in its place it says that, which concerns everybody who looks at it. Of any other it
+    /// tells who writes a formatter which rule is for its type, and what became of each of the rule's
+    /// variants.
+    /// @return Some lines of text; empty where the source has nothing to say.
     [[nodiscard]] std::string explanation() const { return _value->explanation(); }
 
   private:

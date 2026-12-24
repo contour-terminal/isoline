@@ -1168,10 +1168,11 @@ namespace
         /// The rule for the value and what became of each variant, a line each.
         [[nodiscard]] std::string text()
         {
-            if (_value->probe().error_or(Missing::NotAvailable) == Missing::Overwritten)
-                return "the optimiser may have put another value where this one was, and the debug "
-                       "information "
-                       "does not say when";
+            auto const missing = _value->probe().error_or(Missing::NotAvailable);
+            if (missing == Missing::Overwritten)
+                return std::string { OverwrittenText };
+            if (missing == Missing::Unjudged)
+                return std::string { UnjudgedText };
             if (_value->isPointer())
                 return "a pointer is shown as such: no rule applies to it";
             auto const typeName = _value->plainTypeName();

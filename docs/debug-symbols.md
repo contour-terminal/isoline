@@ -417,7 +417,9 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   else, and in a loop some by the value of a neighbouring turn. No debugger can tell. Debug at `-O0` to be sure.
 - **LLVM uses one WebAssembly local for several values**, one after the other, in every language, and its debug
   information goes on to name the first one. A variable whose local may have been written since is `not available`, and
-  `Value::explanation()` says so. It is a cautious answer: a write on another branch counts, too.
+  `Value::explanation()` says so. It is a cautious answer: a write on another branch counts, too. A compiler that assigns
+  a variable a new value in the same local, and has one place for both, would have it hidden from there on, though its
+  debug information is right; LLVM, and so clang and rustc, does not write it so.
 - Variables that the optimiser keeps on WebAssembly's operand stack are `not available`.
 - Steps follow the compiler's line table, which may go back and forth between lines.
 - A breakpoint can stop on a line that did not run: at `-Os` the compiler gives some of the code behind a loop to a line

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -384,11 +385,12 @@ TEST_CASE("Variables.inAnOverwrittenLocal", "[symbols]")
     stopped.guest.setLocal(2, 5, 4);
     stopped.guest.put(0x84, 7, 4);
 
+    auto mostBytes = uint64_t { 1000 };
     auto const entry = stopped.info.entryAt(function).value();
-    auto view = FrameView { .scope = entry,
-                            .function = entry,
-                            .pc = 0x110,
-                            .writes = std::make_shared<LocalWrites const>(LocalWrites::of(code, 0)) };
+    auto view =
+        FrameView { .scope = entry, .function = entry, .pc = 0x110, .writes = [&] {
+                       return std::make_shared<LocalWrites const>(LocalWrites::of(code, 0, mostBytes));
+                   } };
     auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
     auto const formats = std::make_shared<FormatContext>(Formatters {});
     auto const locals = [&] {
@@ -417,9 +419,117 @@ TEST_CASE("Variables.inAnOverwrittenLocal", "[symbols]")
     CHECK(behind.values.at(6).children(0, 1).values.at(0).explanation().contains("another value"));
     // It is not the variable's any more.
     CHECK(behind.values.at(1).write("1").error().code == SymbolErrorCode::NotWritable);
+    // Where the writes are too many to look at, nobody can tell, and it says so.
+    mostBytes = 1;
+    auto const unjudged = locals();
+    CHECK(shownAll(unjudged).at(1) == "inIt = not available");
+    CHECK(shownAll(unjudged).at(2) == "inAnother = not available");
+    CHECK(shownAll(unjudged).at(3) == "onFrame = 7");
+    CHECK(unjudged.values.at(1).explanation().contains("memoryBudget"));
     // Who does not know the writes shows what the debug information says.
     view.writes = nullptr;
     CHECK(shownAll(locals()).at(1) == "inIt = 128");
+}
+
+TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
+{
+    // Instructions of 0x10 bytes each from 0x100 on, of which the one at 0x120 writes local 1.
+    using enum isoline::binary::Opcode;
+    auto code = isoline::binary::Function {};
+    for (auto const index: std::views::iota(0U, 9U))
+    {
+        code.body.push_back({ .opcode = index == 2 ? LocalSet : index == 8 ? End : Nop, .a = 1 });
+        code.instructionOffsets.push_back(0x100 + (0x10 * index));
+    }
+    // A structure whose two members are each in a local, or nowhere.
+    auto const in = [](std::optional<uint32_t> first, std::optional<uint32_t> second) {
+        auto result = Bytes {};
+        for (auto const& local: { first, second })
+        {
+            if (local.has_value())
+                result.append(valueOfLocal(*local));
+            result.u8(std::to_underlying(Op::Piece)).uleb(4);
+        }
+        return result;
+    };
+    /// A list, and what is shown at 0x130 or where it says.
+    struct Row
+    {
+        std::string_view what;
+        std::vector<Description::ListRow> list;
+        std::string_view shown;
+        uint64_t pc = 0x130;
+    };
+    auto const rows = std::vector<Row> {
+        { "the entry before the write has the piece, too",
+          { { 0x100, 0x130, in(2, 1) }, { 0x130, 0x180, in(3, 1) } },
+          "{ first = 13, second = not available }" },
+        { "over several entries",
+          { { 0x100, 0x110, in(2, 1) }, { 0x110, 0x130, in(4, 1) }, { 0x130, 0x180, in(3, 1) } },
+          "{ first = 13, second = not available }" },
+        { "over an entry behind the write",
+          { { 0x100, 0x128, in(2, 1) }, { 0x128, 0x130, in(4, 1) }, { 0x130, 0x180, in(3, 1) } },
+          "{ first = 13, second = not available }" },
+        { "with a gap",
+          { { 0x100, 0x120, in(2, 1) }, { 0x130, 0x180, in(3, 1) } },
+          "{ first = 13, second = 11 }" },
+        { "it was elsewhere in between, and came back",
+          { { 0x100, 0x110, in(2, 1) }, { 0x110, 0x130, in(2, 4) }, { 0x130, 0x180, in(2, 1) } },
+          "{ first = 12, second = 11 }" },
+        { "it was nowhere in between",
+          { { 0x100, 0x110, in(2, 1) }, { 0x110, 0x130, in(2, {}) }, { 0x130, 0x180, in(2, 1) } },
+          "{ first = 12, second = 11 }" },
+        { "the entry begins behind the write",
+          { { 0x100, 0x130, in(2, 4) }, { 0x130, 0x180, in(2, 1) } },
+          "{ first = 12, second = 11 }" },
+        { "the entry begins at the write",
+          { { 0x100, 0x120, in(2, 4) }, { 0x120, 0x180, in(2, 1) } },
+          "{ first = 12, second = not available }" },
+        { "at the write, which has not run",
+          { { 0x100, 0x120, in(2, 1) }, { 0x120, 0x180, in(3, 1) } },
+          "{ first = 13, second = 11 }",
+          0x120 },
+        { "the same local for another piece",
+          { { 0x100, 0x130, in(1, 2) }, { 0x130, 0x180, in(2, 1) } },
+          "{ first = 12, second = 11 }" },
+        { "a whole variable, then pieces",
+          { { 0x100, 0x130, valueOfLocal(1) }, { 0x130, 0x180, in(1, 2) } },
+          "{ first = 11, second = 12 }" },
+        // Nobody knows where the pieces of one with a jump end: it is judged as a whole.
+        { "with a jump",
+          { { 0x100, 0x130, Bytes {}.u8(std::to_underlying(Op::Skip)).u16(0).append(in(2, 1)) },
+            { 0x130, 0x180, Bytes {}.u8(std::to_underlying(Op::Skip)).u16(0).append(in(2, 1)) } },
+          "{ first = 12, second = not available }" },
+    };
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.what);
+        auto made = Description { { .version = 4 } };
+        auto const integer = made.integer();
+        auto const pair = made.begin(Tag::StructureType, { named("Pair"), number(At::ByteSize, 8) });
+        made.member("first", integer, 0);
+        made.member("second", integer, 4);
+        made.end();
+        auto const function = made.begin(Tag::Subprogram, { named("f"), from(0x100), length(0x80) });
+        made.add(Tag::Variable, { named("pair"), ofType(pair), made.listed(row.list) });
+        made.end();
+        auto stopped = Stopped { made };
+        for (auto const local: std::views::iota(1U, 5U))
+            stopped.guest.setLocal(local, 10 + local, 4);
+        auto const entry = stopped.info.entryAt(function).value();
+        auto const view =
+            FrameView { .scope = entry, .function = entry, .pc = row.pc, .writes = [&] {
+                           return std::make_shared<LocalWrites const>(LocalWrites::of(code, 0, 1000));
+                       } };
+        auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
+        auto reader = VariableReader { stopped.context, lists, view };
+        CHECK(shownAll(reader.page(variablesOf(view).locals, 0, 1))
+              == Texts { std::format("pair = {}", row.shown) });
+        // Without a budget for the lists nothing is shown, and nothing is wrong.
+        auto none = LocationLists { stopped.info.counters(), 1 };
+        CHECK(shownAll(VariableReader { stopped.context, none, view }.page(variablesOf(view).locals, 0, 1))
+              == Texts { "pair = not available" });
+    }
 }
 
 TEST_CASE("Variables.statics", "[symbols]")

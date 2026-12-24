@@ -323,47 +323,56 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
     }
 }
 
-TEST_CASE("LiveValues.anArgumentWhoseLocalHasAnotherValueByNow")
+TEST_CASE("LiveValues.aVariableWhoseLocalHasAnotherValueByNow")
 {
-    // clang gives the argument one place for the whole function, and yet computes the result in its local.
+    // clang computes results in the locals of the arguments, and goes on to name these.
     struct Row
     {
-        std::string_view name;
-        std::string_view before; ///< A line that has the argument still.
-        std::string_view behind; ///< One that has it no more.
-        std::string_view value;
+        std::string_view line;
+        std::vector<std::string> values; ///< All arguments and locals there.
     };
-    constexpr auto Rows = std::to_array<Row>({
-        { .name = "left", .before = "// stop: partial", .behind = "return half.first;", .value = "3" },
-        { .name = "value", .before = "// stop: two-calls", .behind = "return both;", .value = "2" },
-    });
+    auto const rows = std::vector<Row> {
+        { "// stop: partial", { "left = 3", "unused = 21", "half = {\u2026}", "first = 8", "second = 21" } },
+        { "return half.first;",
+          { "left = not available",
+            "unused = not available",
+            "half = {\u2026}",
+            "first = 8",
+            // Its entry in the list begins behind the write, but says of it what the one before said.
+            "second = not available" } },
+        { "// stop: two-calls", { "value = 2" } },
+        { "return both;", { "value = not available" } },
+    };
     for (auto const* const name: { "inlined-o1-v5", "inlined-o2-v5" })
-        for (auto const& row: Rows)
+        for (auto const& row: rows)
         {
-            CAPTURE(name, row.name);
+            CAPTURE(name, row.line);
             auto live = LiveGuest { name };
-            live.breakAtLineWith("inlined.cpp", row.before);
-            live.breakAtLineWith("inlined.cpp", row.behind);
+            live.breakAtLineWith("inlined.cpp", row.line);
             auto seen = std::vector<std::string> {};
             live.onStopped = [&](debug::PausedGuest& paused) {
                 auto program = live.program(paused);
                 auto const frames = program.frames();
                 auto const& frame = shownFrames(frames, paused.reason()).front();
-                auto& symbols = live.symbols();
-                for (auto const& scope: symbols.scopes(frame))
-                    if (scope.kind == ScopeKind::Arguments)
+                auto const add = [&](Value const& value) {
+                    seen.push_back(value.name() + " = " + value.text());
+                    CHECK(value.explanation().contains("another value") == (value.text() == "not available"));
+                };
+                for (auto const& scope: live.symbols().scopes(frame))
+                    if (scope.kind != ScopeKind::Statics)
                         for (auto const& value:
-                             symbols.variables(frame, scope, program.guest(frame.physicalFrame), 0, 1).values)
+                             live.symbols()
+                                 .variables(frame, scope, program.guest(frame.physicalFrame), 0, 10)
+                                 .values)
                         {
-                            seen.push_back(value.name() + " = " + value.text());
-                            CHECK(value.explanation().contains("another value")
-                                  == (value.text() == "not available"));
+                            add(value);
+                            for (auto const& member: value.children(0, 10).values)
+                                add(member);
                         }
                 return debug::Resume {};
             };
             CHECK(live.run() > 0);
-            CHECK(seen
-                  == std::vector { std::format("{} = {}", row.name, row.value),
-                                   std::format("{} = not available", row.name) });
+            CHECK(seen.size() >= row.values.size());
+            CHECK(std::ranges::equal(seen | std::views::take(row.values.size()), row.values));
         }
 }

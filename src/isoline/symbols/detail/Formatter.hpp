@@ -24,6 +24,17 @@ inline constexpr auto DamagedText = std::string_view { "damaged, or not construc
 /// The text for values that are nested too deeply, or are too many, for one text.
 inline constexpr auto OmittedText = std::string_view { "\u2026" };
 
+/// Why a value is not available whose Wasm local may have another one by now, for a person.
+inline constexpr auto OverwrittenText = std::string_view {
+    "the optimiser may have put another value where this one was; code compiled with -O0 keeps it"
+};
+
+/// Why one is not available where nobody can tell whether that has happened.
+inline constexpr auto UnjudgedText = std::string_view {
+    "the optimiser may have put another value where this one was, and the function is too large to find out "
+    "within SymbolOptions::memoryBudget"
+};
+
 /// What the formatted values of one stop share: the rules, and the node types that were found.
 class FormatContext
 {
