@@ -262,6 +262,21 @@ std::string shownName(std::string_view name)
     return result;
 }
 
+std::string validUtf8(std::string_view text)
+{
+    constexpr auto Replacement = uint32_t { 0xfffd };
+    auto result = std::string {};
+    result.reserve(text.size());
+    auto bytes = std::as_bytes(std::span { text });
+    while (!bytes.empty())
+    {
+        auto const decoded = decodeUtf8(bytes);
+        appendUtf8(result, decoded.isValid ? decoded.character : Replacement);
+        bytes = bytes.subspan(decoded.units);
+    }
+    return result;
+}
+
 std::optional<uint32_t> parseCharacter(std::string_view text, uint32_t size)
 {
     if (text.size() < 3 || text.front() != '\'' || text.back() != '\'')

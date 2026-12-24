@@ -1,0 +1,26 @@
+run at debug_source/inventory.cpp:31
+  Locals
+    stock = size 2
+      ["apples"] = 3 at 0.5
+      ["pears"] = 5 at 0.25
+    plums = 4
+    plums is now 6
+    worth = not yet declared
+run at debug_source/inventory.cpp:32
+  Locals
+    stock = size 3
+      ["apples"] = 3 at 0.5
+      ["pears"] = 5 at 0.25
+      ["plums"] = 6 at 1.5
+    plums = 6
+    worth = 0
+worthOf at debug_source/inventory.cpp:19
+run at debug_source/inventory.cpp:32
+  Arguments
+    stock = size 3
+      ["apples"] = 3 at 0.5
+      ["pears"] = 5 at 0.25
+      ["plums"] = 6 at 1.5
+  Locals
+    worth = not yet declared
+run() = 1175

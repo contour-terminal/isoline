@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -397,6 +398,209 @@ TEST_CASE("Names.guests", "[symbols]")
         for (auto const* const name: { "std::__list_node<int, void *>", "std::__tree_node_base<void*>" })
             CHECK(names.typeNamed(unit, name).has_value());
     }
+}
+
+TEST_CASE("Names.typesOfOneName", "[symbols]")
+{
+    // Types within functions are named without them, so instances of a template made with them share a name.
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const local = [&] {
+        return made.add(Tag::StructureType, { named("Local"), number(At::ByteSize, 4) });
+    };
+    auto const instance =
+        [&](std::string_view name, std::vector<uint32_t> const& arguments, Tag pack = Tag::Null) {
+            auto const type = made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+            if (pack != Tag::Null)
+                made.begin(pack, { named("T") });
+            for (auto const argument: arguments)
+                made.add(Tag::TemplateTypeParameter, { named("T"), ofType(argument) });
+            if (pack != Tag::Null)
+                made.end();
+            made.end();
+            return type;
+        };
+    auto const first = local();
+    auto const second = local();
+    auto const third = local();
+    auto const lists = std::array { instance("List<Local>", { first }),
+                                    instance("List<Local>", { second }),
+                                    instance("List<Local>", { third }) };
+    auto const nodes =
+        std::array { instance("Node<Pair<int, Local>>", { instance("Pair<int, Local>", { integer, first }) }),
+                     instance("Node<Pair<int, Local>>",
+                              { instance("Pair<int, Local>", { integer, second }) }) };
+    // Through pointers, `const`, functions and packs.
+    auto const pointer = made.leading(Tag::PointerType, made.leading(Tag::ConstType, second));
+    auto const function = made.begin(Tag::SubroutineType, { ofType(integer) });
+    made.add(Tag::FormalParameter, { ofType(second) });
+    made.end();
+    auto const packed = instance("Packed<Local>", { second }, Tag::GNUTemplateParameterPack);
+    auto const ofPointer =
+        instance("Ways<Local const*, void (Local), Packed<Local>>", { pointer, function, packed });
+    auto const both = instance("Map<Local, Local>", { first, second });
+    instance("Entry<Local, Local>", { second, first });
+    // C gives a structure and its typedef one name.
+    auto const plain = made.add(Tag::StructureType, { named("Plain"), number(At::ByteSize, 4) });
+    made.add(Tag::Typedef, { named("Plain"), ofType(plain) });
+    auto const user = made.add(Tag::StructureType, { named("User"), number(At::ByteSize, 4) });
+    auto const info = made.open();
+    auto names = Names {};
+    auto const& unit = info.units().front();
+    auto const nodeFor = [&](uint32_t place, std::string_view name = "Node<Pair<int, Local>>") {
+        return names.typeNamed(unit, name, info.entryAt(place).value()).transform(&dwarf::Entry::offset);
+    };
+    CHECK(nodeFor(lists[0]) == nodes[0]);
+    CHECK(nodeFor(lists[1]) == nodes[1]);
+    CHECK(nodeFor(ofPointer) == nodes[1]);
+    // There is none for the third: that of another type is not shown instead.
+    CHECK_FALSE(nodeFor(lists[2]).has_value());
+    // Which of the two is meant cannot be told.
+    CHECK_FALSE(nodeFor(both).has_value());
+    // The only one there is may have them the other way round.
+    CHECK_FALSE(nodeFor(both, "Entry<Local, Local>").has_value());
+    CHECK_FALSE(nodeFor(user).has_value());
+    CHECK_FALSE(names.typeNamed(unit, "Local").has_value());
+    CHECK(nodeFor(user, "Plain").has_value());
+    CHECK(nodeFor(user, "Packed<Local>") == packed);
+}
+
+TEST_CASE("Names.eachWayToATypeWithinTheArguments", "[symbols]")
+{
+    // For each way there are two users of types that differ only behind it. Without going there, the wanted
+    // type could not be told.
+    auto made = Description {};
+    auto const integer = made.integer();
+    struct Way
+    {
+        std::string_view name;
+        std::function<uint32_t(uint32_t)> lead; ///< Makes a type that leads to another.
+    };
+    auto const function = [&](uint32_t result, uint32_t parameter) {
+        auto const type = made.begin(Tag::SubroutineType, { ofType(result) });
+        made.add(Tag::FormalParameter, { ofType(parameter) });
+        made.end();
+        return type;
+    };
+    auto const ways = std::to_array<Way>({
+        { "Pointer", [&](uint32_t type) { return made.leading(Tag::PointerType, type); } },
+        { "Reference", [&](uint32_t type) { return made.leading(Tag::ReferenceType, type); } },
+        { "Const", [&](uint32_t type) { return made.leading(Tag::ConstType, type); } },
+        { "Array", [&](uint32_t type) { return made.array(type, { 2 }); } },
+        { "Parameter", [&](uint32_t type) { return function(integer, type); } },
+        { "Result", [&](uint32_t type) { return function(type, integer); } },
+        { "Member",
+          [&](uint32_t type) {
+              return made.add(Tag::PtrToMemberType, { ofType(integer), refers(At::ContainingType, type) });
+          } },
+        { "Pack",
+          [&](uint32_t type) {
+              auto const pack =
+                  made.begin(Tag::StructureType, { named("Tuple<Local>"), number(At::ByteSize, 4) });
+              made.begin(Tag::GNUTemplateParameterPack, { named("T") });
+              made.add(Tag::TemplateTypeParameter, { ofType(type) });
+              made.end();
+              made.end();
+              return pack;
+          } },
+    });
+    struct Made
+    {
+        uint32_t user;
+        uint32_t node;
+    };
+    auto rows = std::vector<std::array<Made, 2>> {};
+    for (auto const& way: ways)
+    {
+        auto const instance = [&](std::string_view name, uint32_t argument) {
+            auto const type = made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+            made.add(Tag::TemplateTypeParameter, { named("T"), ofType(argument) });
+            made.end();
+            return type;
+        };
+        auto const pair = [&] {
+            auto const local = made.add(Tag::StructureType, { named("Local"), number(At::ByteSize, 4) });
+            // The user has the type itself, and the node what leads to it.
+            auto const user = instance("User<Local>", local);
+            return Made { .user = user,
+                          .node = instance(std::format("{}<Local>", way.name), way.lead(local)) };
+        };
+        rows.push_back({ pair(), pair() });
+    }
+    auto const info = made.open();
+    auto names = Names {};
+    for (auto const index: std::views::iota(std::size_t { 0 }, ways.size()))
+        for (auto const& each: rows[index])
+        {
+            CAPTURE(ways[index].name);
+            CHECK(names
+                      .typeNamed(info.units().front(),
+                                 std::format("{}<Local>", ways[index].name),
+                                 info.entryAt(each.user).value())
+                      .transform(&dwarf::Entry::offset)
+                  == each.node);
+        }
+}
+
+TEST_CASE("Names.typesOfOneNameWhoseArgumentsAreJustDeclared", "[symbols]")
+{
+    // As clang writes the nodes of two maps: the type that both are made with is declared once, without its
+    // arguments, but what is in the nodes, in a union without a name, is of different types.
+    auto made = Description {};
+    auto const declared = made.add(Tag::StructureType, { named("Value<Local>"), flag(At::Declaration) });
+    auto const pairOf = [&] {
+        auto const local = made.add(Tag::StructureType, { named("Local"), number(At::ByteSize, 4) });
+        auto const pair = made.begin(Tag::StructureType, { named("Pair<Local>"), number(At::ByteSize, 4) });
+        made.add(Tag::TemplateTypeParameter, { named("T"), ofType(local) });
+        made.end();
+        return pair;
+    };
+    auto const nodeOf = [&](uint32_t pair) {
+        auto const node =
+            made.begin(Tag::StructureType, { named("Node<Value<Local>>"), number(At::ByteSize, 4) });
+        made.add(Tag::TemplateTypeParameter, { named("T"), ofType(declared) });
+        auto const inner = made.begin(Tag::UnionType, { number(At::ByteSize, 4) });
+        made.member("value", pair, 0);
+        made.end();
+        made.add(Tag::Member, { ofType(inner), number(At::DataMemberLocation, 0) });
+        made.end();
+        return node;
+    };
+    auto const mapOf = [&](uint32_t pair) {
+        auto const map = made.begin(Tag::StructureType, { named("Map<Local>"), number(At::ByteSize, 4) });
+        made.add(Tag::TemplateTypeParameter, { named("A"), ofType(pair) });
+        made.end();
+        return map;
+    };
+    auto const pairs = std::array { pairOf(), pairOf(), pairOf() };
+    auto const nodes = std::array { nodeOf(pairs[0]), nodeOf(pairs[1]) };
+    auto const maps = std::array { mapOf(pairs[0]), mapOf(pairs[1]), mapOf(pairs[2]) };
+    auto const info = made.open();
+    auto names = Names {};
+    auto const nodeFor = [&](uint32_t place) {
+        return names.typeNamed(info.units().front(), "Node<Value<Local>>", info.entryAt(place).value())
+            .transform(&dwarf::Entry::offset);
+    };
+    CHECK(nodeFor(maps[0]) == nodes[0]);
+    CHECK(nodeFor(maps[1]) == nodes[1]);
+    CHECK_FALSE(nodeFor(maps[2]).has_value());
+}
+
+TEST_CASE("Names.instancesOfATemplate", "[symbols]")
+{
+    auto made = Description {};
+    auto const space = made.begin(Tag::Namespace, { named("app") });
+    static_cast<void>(space);
+    made.add(Tag::StructureType, { named("Box<int>"), number(At::ByteSize, 4) });
+    made.add(Tag::StructureType, { named("Box<char>"), flag(At::Declaration) });
+    made.add(Tag::StructureType, { named("Boxes<int>"), number(At::ByteSize, 4) });
+    made.end();
+    auto const info = made.open();
+    auto names = Names {};
+    auto const& unit = info.units().front();
+    CHECK(names.instancesOf(unit, "app::Box") == Texts { "app::Box<int>", "app::Box<char>" });
+    CHECK(names.instancesOf(unit, "app::Box").size() == 2);
+    CHECK(names.instancesOf(unit, "app::Bo").empty());
 }
 
 TEST_CASE("Names.typesAreLookedUpOnce", "[symbols]")

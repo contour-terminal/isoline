@@ -116,6 +116,7 @@ nav:
       - API names: reference/api-names.md
       - API reference: https://contour-terminal.github.io/isoline/api/
       - The embedding contract: reference/embedding.md
+      - Debugging a guest's source: reference/debug-symbols.md
       - The command-line tool: reference/cli.md
       - The C API: reference/c-api.md
       - Conformance: reference/conformance.md

@@ -2102,8 +2102,9 @@ watchdog thread interrupts, and prints the p50, p99 and maximum.
 
 An embedder can stop its guest at any instruction, step it, read and change its state, and call its functions
 while it is paused. The API is in `isoline::debug`, and works for every module: it knows instructions, locals and
-memory, not source lines or variable names. It is a library, not a debugger for users: no Debug Adapter Protocol,
-no command line, no DWARF.
+memory, not source lines or variable names. Those come from a module's debug information through a library on top of it,
+`isoline::symbols`: [debug-symbols.md](debug-symbols.md) shows a debugger for C++ source with it. Both are libraries, not
+a debugger for users: there is no Debug Adapter Protocol and no command line.
 
 Three things take part:
 
@@ -2295,7 +2296,8 @@ next stop.
 
 **Pausing a running guest.** `Debugger::requestPause()` may be called from any thread at any time. The guest stops
 before its next instruction, with `StopReason::Pause`. It does not interrupt a host function or an atomic wait the
-guest is in; the stop comes after it. With no guest running, the next call stops at once.
+guest is in; the stop comes after it. With no guest running, the next call stops at once. If the guest stops for another
+reason first, that stop answers the request, and `PausedGuest::answersPauseRequest()` says so.
 
 **Breakpoints from another thread.** The debugger locks nothing, so one thread at a time uses it. Another thread than
 the store's may set and clear breakpoints at two times only: while there is no store or it is idle, and while its

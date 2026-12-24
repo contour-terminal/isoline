@@ -205,7 +205,9 @@ struct LogicalFrame
     ///
     /// An inlined call has no instruction of its own that calls it, so a stop on its line is already in it.
     /// A client therefore hides the frames that are AtEntry, behind a step, a prologue, and whatever else
-    /// stops the guest. The innermost frame it shows is then the caller, on the line of the call, and that is
+    /// stops the guest but a trap or a throw, which the instruction there makes: that call has begun.
+    /// shownFrames() and StepDriver do what follows
+    /// for it. The innermost frame it shows is then the caller, on the line of the call, and that is
     /// the frame it asks stepPlan() with. It shows hidden frames after all, from the outermost of them on,
     /// - at a breakpoint: down to the innermost one that stands on the breakpoint's line
     ///   (BreakpointPlace::position);
@@ -265,10 +267,11 @@ enum class WalkEnd : uint8_t
     StepLimit,     ///< Finding the next child took too many steps.
     Cycle,         ///< The container leads back to a child given before.
     OutsideMemory, ///< The next child is outside of the memory.
+    Damaged,       ///< What should lead to the next child, or back from it, does not.
 };
 
 /// The last WalkEnd enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastWalkEnd = WalkEnd::OutsideMemory;
+inline constexpr auto LastWalkEnd = WalkEnd::Damaged;
 
 /// One row of WalkEndTable: an end and what to tell a person about it.
 struct WalkEndRow
@@ -285,6 +288,7 @@ inline constexpr auto WalkEndTable = std::to_array<WalkEndRow>({
     { .end = WalkEnd::StepLimit, .message = "stopped after too many steps" },
     { .end = WalkEnd::Cycle, .message = "the elements lead in a circle" },
     { .end = WalkEnd::OutsideMemory, .message = "the next element is outside of the memory" },
+    { .end = WalkEnd::Damaged, .message = "the elements are not linked as they should be" },
 });
 
 // As many rows as enumerators, whose ends only rise: each row is at its enumerator's index.
@@ -324,6 +328,8 @@ class IValue
     [[nodiscard]] virtual std::expected<void, SymbolError> write(std::string_view text) = 0;
     /// Value::raw(): nothing where no formatter is at work.
     [[nodiscard]] virtual std::optional<Value> raw() = 0;
+    /// Value::explanation().
+    [[nodiscard]] virtual std::string explanation() { return {}; }
 };
 
 /// A variable, or a part of one: a name, a type, a text, and children.
@@ -331,6 +337,9 @@ class IValue
 /// It reads the guest when it is asked, through the IGuest it came from, and is used no longer than that: at
 /// the latest until debug::IDebugHandler::onStop() returns. After a write, or a call of the guest, values
 /// read before are read again from the frame. Copies are the same value.
+///
+/// It uses its source, too, for the names of types and functions. So the values of one source are used by one
+/// thread at a time, even those of guests that are stopped at once in two threads.
 ///
 /// Every text it gives is valid UTF-8. What cannot be read is no failure: the text says so.
 class Value
@@ -376,6 +385,11 @@ class Value
     /// its elements. It is no child: a client shows it beside them.
     /// @return It; the value itself where no formatter is at work.
     [[nodiscard]] Value raw() const { return _value->raw().value_or(*this); }
+
+    /// Why it is shown the way it is, for a person who writes a formatter: which rule is for its type, and
+    /// what became of each of the rule's variants.
+    /// @return Some lines of text; empty where the source has no formatters.
+    [[nodiscard]] std::string explanation() const { return _value->explanation(); }
 
   private:
     std::shared_ptr<IValue> _value; ///< Never null.
@@ -480,14 +494,16 @@ class ISymbolSource
 
     /// How to step by a line.
     ///
-    /// What a client does for a step, whose kind stays the one its user asked for:
+    /// What a client does for a step, whose kind stays the one its user asked for, and what StepDriver does
+    /// for it:
     /// 1. it answers its debugger with stepPlan() of the innermost frame it shows (LogicalFrame::entry);
     /// 2. at the next stop, if that is for the step's end (debug::StopReason::Step), it asks finishStep();
     /// 3. it answers with the plan it gets, and goes on with 2;
     /// 4. where there is none the step is done, and it shows the stop.
     ///
     /// It bounds the turns of 2 and 3 itself, or a guest that never comes to a line keeps its user waiting. A
-    /// step that begins in code without source is of one instruction, or out, and done without 2 and 3.
+    /// step that begins in code without source is of one instruction, or out, and done without 2 and 3 where
+    /// it ends in such code, too.
     /// @param frame The innermost frame shown, which the step is seen from. One that does not stand at
     ///              @p where counts as the innermost one there.
     /// @param where Where the guest stands.
