@@ -46,9 +46,9 @@ namespace
                    : text.substr(first, text.find_last_not_of(Blanks) - first + 1);
     }
 
-    [[nodiscard]] std::unexpected<SymbolError> refused(SymbolErrorCode code)
+    [[nodiscard]] std::unexpected<SymbolError> refused(SymbolErrorCode code, std::string detail = {})
     {
-        return std::unexpected { SymbolError { .code = code } };
+        return std::unexpected { SymbolError { .code = code, .detail = std::move(detail) } };
     }
 
     /// The text of a number that is finite: the shortest that reads back as it.
@@ -239,7 +239,8 @@ namespace
     [[nodiscard]] std::expected<Wide, SymbolError> parseReal(std::string_view text, uint32_t count)
     {
         if (count != 32 && count != 64)
-            return refused(SymbolErrorCode::NotWritable);
+            return refused(SymbolErrorCode::NotWritable,
+                           std::format("a real number of {} bits is only shown", count));
         auto const isNegative = text.starts_with('-');
         if (isNegative || text.starts_with('+'))
             text.remove_prefix(1);
@@ -431,7 +432,7 @@ std::expected<Wide, SymbolError> parseScalar(Types const& types,
             if (written == "null" || written == "nullptr")
                 return Wide {};
             return parseNumber(written, count, Signedness::Unsigned);
-        default: return refused(SymbolErrorCode::NotWritable);
+        default: return refused(SymbolErrorCode::NotWritable, "it has no text that could be read as it");
     }
 }
 

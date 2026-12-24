@@ -62,14 +62,18 @@ void References::keep(int64_t reference, symbols::Value value)
 
 std::expected<std::string, ReferenceError> References::nameOf(int64_t container,
                                                               uint64_t index,
-                                                              std::string_view own)
+                                                              std::string_view own,
+                                                              std::optional<symbols::ValuePlace> const& place)
 {
     auto& names = _names[container];
     auto const whole = SentChild::hashOf(own);
     if (auto const known = names.byIndex.find(index); known != names.byIndex.end())
     {
         if (known->second->second.whole == whole)
+        {
+            known->second->second.place = place;
             return known->second->first;
+        }
         // Another child has the place now, after a write.
         names.children.erase(known->second);
         names.byIndex.erase(known);
@@ -85,7 +89,7 @@ std::expected<std::string, ReferenceError> References::nameOf(int64_t container,
         while (names.children.contains(shown))
             shown = std::format("{} ({})", cut, ++first->second.lastRepetition);
     auto const added = names.children.emplace(
-        std::move(shown), Child { .index = index, .ownSize = cut.size(), .whole = whole });
+        std::move(shown), Child { .index = index, .ownSize = cut.size(), .whole = whole, .place = place });
     names.byIndex.emplace(index, added.first);
     ++_named;
     return added.first->first;
@@ -100,7 +104,9 @@ std::optional<SentChild> References::childNamed(int64_t container, std::string_v
     if (child == names->second.children.end())
         return std::nullopt;
     auto const& [name, what] = *child;
-    return SentChild { .index = what.index, .own = name.substr(0, what.ownSize), .whole = what.whole };
+    return SentChild {
+        .index = what.index, .own = name.substr(0, what.ownSize), .whole = what.whole, .place = what.place
+    };
 }
 
 void References::dropValues() noexcept

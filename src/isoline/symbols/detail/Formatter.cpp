@@ -1684,6 +1684,7 @@ namespace
             return guarded(std::move(found), {}, accessOf(shown));
         }
         [[nodiscard]] std::optional<uint64_t> address() override { return _value->address(); }
+        [[nodiscard]] std::optional<ValuePlace> place() override { return shown().value->place(); }
         [[nodiscard]] std::string explanation() override
         {
             return _form == Form::Raw ? std::string { "this is the value as the language has it" }

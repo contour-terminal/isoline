@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <isoline/dwarf/Expression.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/Wide.hpp>
 
@@ -58,6 +59,10 @@ class Place
     /// Its address in memory.
     /// @return It; nothing for what is not in memory as a whole, or does not begin at a byte.
     [[nodiscard]] std::optional<uint64_t> address() const noexcept;
+
+    /// Where its first bit is kept, to tell two places apart.
+    /// @return That, without a type; nothing for what is kept nowhere.
+    [[nodiscard]] std::optional<ValuePlace> identity() const;
 
     /// Reads bits.
     /// @param guest What to read.

@@ -137,6 +137,34 @@ std::optional<uint64_t> Place::address() const noexcept
     return _bitOffset == 0 ? _address : std::nullopt;
 }
 
+namespace
+{
+    ValuePlace::Space placeSpaceOf(dwarf::WasmSpace space) noexcept
+    {
+        switch (space)
+        {
+            case dwarf::WasmSpace::Local: return ValuePlace::Space::Local;
+            case dwarf::WasmSpace::Global: return ValuePlace::Space::Global;
+            case dwarf::WasmSpace::Operand: break;
+        }
+        return ValuePlace::Space::Operand;
+    }
+} // namespace
+
+std::optional<ValuePlace> Place::identity() const
+{
+    auto const parts = segments(1);
+    if (!parts.has_value())
+        return std::nullopt;
+    auto const& first = parts->front();
+    // Whole bytes belong to the address, by whatever way it was reached.
+    if (auto const* const memory = std::get_if<dwarf::InMemory>(&first.piece.where); memory != nullptr)
+        return ValuePlace { .at = memory->address + (first.from / 8), .bit = first.from % 8 };
+    if (auto const* const wasm = std::get_if<dwarf::InWasm>(&first.piece.where); wasm != nullptr)
+        return ValuePlace { .space = placeSpaceOf(wasm->space), .at = wasm->index, .bit = first.from };
+    return std::nullopt;
+}
+
 std::expected<std::vector<Place::Segment>, Missing> Place::segments(uint32_t count) const
 {
     auto result = std::vector<Segment> {};

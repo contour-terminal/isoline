@@ -676,6 +676,15 @@ std::optional<uint64_t> DwarfValue::address()
     return found.has_value() && !_bits.has_value() ? found->place.address() : std::nullopt;
 }
 
+std::optional<ValuePlace> DwarfValue::place()
+{
+    auto const found = subject();
+    auto place = found.has_value() ? found->place.identity() : std::nullopt;
+    if (place.has_value())
+        place->type = typeKey().value_or(0);
+    return place;
+}
+
 std::optional<uint64_t> DwarfValue::byteSize()
 {
     return subjectType().bytes;

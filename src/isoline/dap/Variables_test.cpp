@@ -111,6 +111,8 @@ struct Numbers
     std::vector<std::string> values { "1", "2", "3" };
     uint64_t parts = 0; ///< How many parts each number has.
     int writes = 0;
+    /// The address of each number, which goes with it where the list loses one.
+    std::vector<uint64_t> addresses { 10, 11, 12 };
 };
 
 /// A value over Numbers: the list, one of its numbers, or the list without its formatter. It fails the test
@@ -170,11 +172,18 @@ class Fleeting final: public IValue
                                                    .detail = "it is made of parts" } };
         auto& numbers = now();
         ++numbers.writes;
-        // This one takes the last number away, whichever is written.
+        // These take the last number away, or the first, whichever is written.
         if (text == "shrink")
         {
             numbers.names.pop_back();
             numbers.values.pop_back();
+            numbers.addresses.pop_back();
+        }
+        else if (text == "shift")
+        {
+            numbers.names.pop_back();
+            numbers.values.erase(numbers.values.begin());
+            numbers.addresses.erase(numbers.addresses.begin());
         }
         else
             numbers.values.at(_place) = text;
@@ -185,6 +194,11 @@ class Fleeting final: public IValue
         return _what == What::List
                    ? std::optional { Value { std::make_shared<Fleeting>(*_numbers, What::Raw) } }
                    : std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<ValuePlace> place() override
+    {
+        return isNumber() ? std::optional { ValuePlace { .at = now().addresses.at(_place) } } : std::nullopt;
     }
 
   private:
@@ -909,4 +923,40 @@ TEST_CASE("dap.Variables: a request that the client cancels ends between two pag
         CHECK(stop.questions == patience + 1);
     }
     CHECK(stop.list(reference).size() == 10);
+}
+
+TEST_CASE("dap.Variables: never another element is changed than the one the client was shown", "[dap]")
+{
+    auto stop = Stop {};
+    stop.source.numbers = Numbers { .names = { "[0]", "[1]", "[2]" }, .values = { "10", "11", "12" } };
+    auto const list = referenceOf(stop.list(stop.scope(Locals)).front());
+    CHECK(summary(stop.list(list)) == Texts { "[0]=10", "[1]=11", "[2]=12", "[raw]=size 3>" });
+
+    // The list loses its first by a write elsewhere, and is not opened again.
+    auto const elsewhere = referenceOf(stop.list(list).back());
+    CHECK(stop.list(elsewhere).size() == 3);
+    CHECK(stop.set(elsewhere, "[2]", "shift").body.has_value());
+    CHECK(server::describe(stop.set(list, "[1]", "99").body.error())
+          == "`[1]` is another element now; open the list again");
+    CHECK(stop.source.numbers->values == Texts { "11", "12" });
+
+    CHECK(summary(stop.list(list)) == Texts { "[0]=11", "[1]=12", "[raw]=size 2>" });
+    CHECK(stop.set(list, "[1]", "99").body.has_value());
+    CHECK(stop.source.numbers->values == Texts { "11", "99" });
+}
+
+TEST_CASE("dap.Variables: a change that was made is no failure, though it cannot be shown", "[dap]")
+{
+    auto stop = Stop { Limits {}, clientWith({ ClientFeature::InvalidatedEvent }) };
+    stop.source.numbers = Numbers {};
+    auto const list = referenceOf(stop.list(stop.scope(Locals)).front());
+    CHECK(stop.list(list).size() == 4);
+    // It takes the variable itself out of its list.
+    auto const answer = stop.set(list, "b (2)", "shrink");
+    CHECK(stop.source.numbers->writes == 1);
+    REQUIRE(answer.body.has_value());
+    CHECK(
+        json::write(*answer.body)
+        == R"({"value":"changed, and cannot be shown now: `b` is no longer there","variablesReference":0})");
+    CHECK(answer.events.size() == 1);
 }
