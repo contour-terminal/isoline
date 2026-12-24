@@ -892,7 +892,12 @@ TEST_CASE("NestedTypedCall.reentryRootSlotsNeverMoveAsTheyGrow", "[typed-host]")
     CHECK(slots.at(0) == first);
     CHECK(slots.at(lastInline) == last);
     CHECK(slots.at(deepIndex) == deep);
-    CHECK_FALSE(first->registration.has_value());
+    // Each slot's registration is made with it, unlinked until a call back links it.
+    for (auto const* const slot: { first, last, deep })
+    {
+        REQUIRE(slot->link.has_value());
+        CHECK(slot->link->state() == isoline::garbagecollection::RootSourceLinkState::Unlinked);
+    }
 }
 
 TEST_CASE("NestedTypedCall.reentryCallsBackPastTheInlineRootSlots", "[typed-host]")

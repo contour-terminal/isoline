@@ -57,9 +57,9 @@ struct LaneRootSlot
 {
     std::optional<CompiledRoots> roots {}; ///< The roots of the call at the slot's depth, made with the slot.
     /// Their registration while the call runs, in the store's root order (garbagecollection::RootSourceList):
-    /// linked last as the call begins (ReentryEntry), unlinked as it ends, as a registration on the C++ stack
-    /// would be.
-    std::optional<garbagecollection::RootSourceRegistration> registration {};
+    /// made with the slot, linked last as the call begins (ReentryEntry), unlinked as it ends, as a
+    /// registration on the C++ stack would be.
+    std::optional<garbagecollection::RootSourceLink> link {};
 };
 
 /// A stack's root slots for the re-entry lane (runtime::ExecutionContext::_laneRoots): one per depth on the
@@ -376,12 +376,13 @@ class ReentryEntry
         _foreignDepth { _context->_native.foreignCallDepth },
         _foreignValues { _context->_native.foreignStackValues },
         _growth { std::exchange(_context->_growthRecord, runtime::GrowthRecord {}) },
-        _slot { &slot }
+        _slot { &slot },
+        _rootSources { &reentry._store->_rootSources }
     {
         auto& state = *reentry._state;
         auto& context = *_context;
         auto& native = context._native;
-        slot.registration.emplace(reentry._store->_rootSources, *slot.roots, garbagecollection::InlineLink);
+        slot.link->link(*_rootSources);
         native.parked = &_parked;
         state.exitFramePointer = 0;
         state.exitReturnAddress = 0;
@@ -396,7 +397,7 @@ class ReentryEntry
     ReentryEntry& operator=(ReentryEntry&&) = delete;
 
     /// Unregisters the call's roots, on every way out (a stack that unwinds included).
-    ISOLINE_ALWAYS_INLINE ~ReentryEntry() { _slot->registration.reset(); }
+    ISOLINE_ALWAYS_INLINE ~ReentryEntry() { _slot->link->unlink(*_rootSources); }
 
   private:
     friend class ReentryLane;
@@ -415,6 +416,7 @@ class ReentryEntry
     int64_t _foreignValues;            ///< The stack's foreign stack values at the entry.
     runtime::GrowthRecord _growth;     ///< The outer invocation's record (RefusalScope's).
     LaneRootSlot* _slot;               ///< Where the call's roots are registered from; non-owning.
+    garbagecollection::RootSourceList* _rootSources; ///< The store's list they are registered with.
 };
 
 ISOLINE_ALWAYS_INLINE inline void ReentryLane::leave(ReentryEntry const& entry) noexcept

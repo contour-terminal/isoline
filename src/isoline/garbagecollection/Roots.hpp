@@ -389,7 +389,42 @@ class VectorRoots final: public IRootSource
     std::vector<Cell>& _cells; ///< The cells.
 };
 
-class RootSourceRegistration;
+class RootSourceList;
+
+/// A source's place in a RootSourceList, in registration order: the node of the list's intrusive links. The
+/// base of RootSourceRegistration, linked for as long as it lives, and of RootSourceLink, linked for each run
+/// of its holder; the list visits both alike.
+class RootSourceNode
+{
+  public:
+    RootSourceNode(RootSourceNode const&) = delete;
+    RootSourceNode(RootSourceNode&&) = delete;
+    RootSourceNode& operator=(RootSourceNode const&) = delete;
+    RootSourceNode& operator=(RootSourceNode&&) = delete;
+
+  protected:
+    /// A node of @p source, linked in no list.
+    /// @param source The source; it outlives the node.
+    explicit RootSourceNode(IRootSource& source) noexcept: _source { &source } {}
+    ~RootSourceNode() = default;
+
+    /// Links it into @p list, after every node linked before. A few stores, inline: every invocation of every
+    /// engine registers on entry.
+    /// @param list The list; it outlives the link.
+    void linkLast(RootSourceList& list) noexcept;
+
+    /// Unlinks it from @p list, which it is linked into. Precondition (checked): it is the latest, while a
+    /// collection is paused (Unregistering::TailOnly).
+    /// @param list The list.
+    void unlinkFrom(RootSourceList& list) noexcept;
+
+  private:
+    friend class RootSourceList;
+
+    IRootSource* _source;                ///< The source.
+    RootSourceNode* _previous = nullptr; ///< The node before it; non-owning.
+    RootSourceNode* _next = nullptr;     ///< The node after it; non-owning.
+};
 
 /// Which registrations of a RootSourceList may end (RootSourceList::setUnregistering()).
 enum class Unregistering : uint8_t
@@ -469,12 +504,12 @@ class RootSourceList final: public IRootSource
     }
 
   private:
-    friend class RootSourceRegistration;
+    friend class RootSourceNode;
 
     /// The source linkAlone() linked, visited first; none where it is not linked. Non-owning.
     IRootSource* _lead = nullptr;
-    RootSourceRegistration* _first = nullptr; ///< The earliest registration made by construction; non-owning.
-    RootSourceRegistration* _last = nullptr;  ///< The latest registration; non-owning.
+    RootSourceNode* _first = nullptr;                  ///< The earliest node linked; non-owning.
+    RootSourceNode* _last = nullptr;                   ///< The latest node linked; non-owning.
     Unregistering _unregistering = Unregistering::Any; ///< Which registrations may end now.
 };
 
@@ -487,9 +522,29 @@ struct InlineLinkTag
 /// The one InlineLinkTag.
 inline constexpr auto InlineLink = InlineLinkTag {};
 
+inline void RootSourceNode::linkLast(RootSourceList& list) noexcept
+{
+    auto* const previous = list._last;
+    _previous = previous;
+    _next = nullptr;
+    (previous != nullptr ? previous->_next : list._first) = this;
+    list._last = this;
+}
+
+inline void RootSourceNode::unlinkFrom(RootSourceList& list) noexcept
+{
+    // Both neighbours read before either is written, so that neither is read again after a store the
+    // compiler cannot tell from one to this node.
+    auto* const previous = _previous;
+    auto* const next = _next;
+    Require(next == nullptr || list._unregistering == Unregistering::Any);
+    (previous != nullptr ? previous->_next : list._first) = next;
+    (next != nullptr ? next->_previous : list._last) = previous;
+}
+
 /// Registers a root source with a RootSourceList for as long as it lives, last in its order. An intrusive
 /// list node: registering allocates nothing, since every invocation of every engine registers on entry.
-class RootSourceRegistration
+class RootSourceRegistration final: private RootSourceNode
 {
   public:
     /// Registers @p source with @p list, after every source registered before: the inline constructor's link,
@@ -509,29 +564,14 @@ class RootSourceRegistration
     /// @param list The list; it outlives the registration.
     /// @param source The source; it outlives the registration.
     RootSourceRegistration(RootSourceList& list, IRootSource& source, InlineLinkTag /*tag*/) noexcept:
-        _list { &list }, _source { &source }, _previous { list._last }
+        RootSourceNode { source }, _list { &list }
     {
-        if (_previous != nullptr)
-            _previous->_next = this;
-        else
-            list._first = this;
-        list._last = this;
+        linkLast(list);
     }
 
     /// Unregisters it. Inline, as the inline constructor is. Precondition (checked): it is the latest, while
     /// a collection is paused (Unregistering::TailOnly).
-    ~RootSourceRegistration()
-    {
-        Require(_next == nullptr || _list->_unregistering == Unregistering::Any);
-        if (_previous != nullptr)
-            _previous->_next = _next;
-        else
-            _list->_first = _next;
-        if (_next != nullptr)
-            _next->_previous = _previous;
-        else
-            _list->_last = _previous;
-    }
+    ~RootSourceRegistration() { unlinkFrom(*_list); }
 
     RootSourceRegistration(RootSourceRegistration const&) = delete;
     RootSourceRegistration(RootSourceRegistration&&) = delete;
@@ -539,12 +579,59 @@ class RootSourceRegistration
     RootSourceRegistration& operator=(RootSourceRegistration&&) = delete;
 
   private:
-    friend class RootSourceList;
+    RootSourceList* _list; ///< The list it is registered with.
+};
 
-    RootSourceList* _list;                   ///< The list it is registered with.
-    IRootSource* _source;                    ///< The source.
-    RootSourceRegistration* _previous;       ///< The registration before it; non-owning.
-    RootSourceRegistration* _next = nullptr; ///< The registration after it; non-owning.
+/// Whether a RootSourceLink is linked into a list now.
+enum class RootSourceLinkState : uint8_t
+{
+    Unlinked, ///< In no list: between its holder's runs.
+    Linked,   ///< Last but for later registrations, while its holder runs.
+};
+
+/// Registers a root source with a RootSourceList for each run of its holder, rather than for as long as it
+/// lives: made once, unlinked, with the source, then linked last as a run begins and unlinked as it ends, as
+/// a RootSourceRegistration made and ended with each run would be, but with its source written once and no
+/// object begun or ended each time. The re-entry lane's root slots hold one per depth of a stack
+/// (execution::LaneRootSlot), whose calls back are many and short.
+class RootSourceLink final: private RootSourceNode
+{
+  public:
+    /// An unlinked registration of @p source.
+    /// @param source The source; it outlives the link.
+    explicit RootSourceLink(IRootSource& source) noexcept: RootSourceNode { source } {}
+
+    /// Requires (checked) that it is unlinked: its holder's last run ended.
+    ~RootSourceLink() { Require(_state == RootSourceLinkState::Unlinked); }
+
+    RootSourceLink(RootSourceLink const&) = delete;
+    RootSourceLink(RootSourceLink&&) = delete;
+    RootSourceLink& operator=(RootSourceLink const&) = delete;
+    RootSourceLink& operator=(RootSourceLink&&) = delete;
+
+    /// Registers the source with @p list, after every source registered before, as a run begins.
+    /// Precondition: it is unlinked.
+    /// @param list The list; it outlives the run.
+    void link(RootSourceList& list) noexcept
+    {
+        linkLast(list);
+        _state = RootSourceLinkState::Linked;
+    }
+
+    /// Unregisters the source from @p list, which link() registered it with, as the run ends. Precondition
+    /// (checked): it is the latest, while a collection is paused (Unregistering::TailOnly).
+    /// @param list The list.
+    void unlink(RootSourceList& list) noexcept
+    {
+        unlinkFrom(list);
+        _state = RootSourceLinkState::Unlinked;
+    }
+
+    /// Whether it is linked now.
+    [[nodiscard]] RootSourceLinkState state() const noexcept { return _state; }
+
+  private:
+    RootSourceLinkState _state = RootSourceLinkState::Unlinked; ///< state().
 };
 
 /// The kinds of root sources of a collection, in the order it visits them: copy order is root order, so the

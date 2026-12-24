@@ -98,7 +98,7 @@ LaneRootSlots::LaneRootSlots(CompiledCodeIndex const& index,
 LaneRootSlots::~LaneRootSlots()
 {
     auto const registered = [](LaneRootSlot const& slot) {
-        return slot.registration.has_value();
+        return slot.link->state() == garbagecollection::RootSourceLinkState::Linked;
     };
     Require(std::ranges::none_of(_inline, registered));
     for (auto const& chunk: _chunks)
@@ -110,6 +110,7 @@ void LaneRootSlots::make(LaneRootSlot& slot, std::size_t index) noexcept
     // The call at index begins with the stack's entries index + 1 (the invocation that called its callable
     // among them), and runs at the next depth.
     slot.roots.emplace(*_index, *_state, *_stack, static_cast<uint32_t>(index + 2));
+    slot.link.emplace(*slot.roots);
 }
 
 bool LaneRootSlots::grow(std::size_t index) noexcept
