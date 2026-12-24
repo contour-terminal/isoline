@@ -8,5 +8,7 @@ add_library(isoline_debug_fuzz STATIC
             "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/ReadEverything.cpp"
             "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/ReadEverything.cpp")
 target_include_directories(isoline_debug_fuzz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(isoline_debug_fuzz PUBLIC isoline::symbols isoline::json)
+target_link_libraries(isoline_debug_fuzz PUBLIC isoline::symbols isoline::json PRIVATE core::platform)
+# The debug guests, whose code the inputs choose.
+target_compile_definitions(isoline_debug_fuzz PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_debug_fuzz TEST)

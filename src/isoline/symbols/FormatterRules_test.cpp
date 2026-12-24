@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <filesystem>
 #include <format>
 #include <optional>
 #include <ranges>
@@ -207,8 +210,10 @@ TEST_CASE("FormatterRules.patternsThatDescribeNothing", "[symbols]")
         { "app::Json const", "expected `app::Json`" },
         { "const char[4]", "expected `char const[4]`" },
         // A bracket that opens nowhere.
-        { "const ]", "expected `]`" },
-        { "const app::Json]", "expected `app::Json]`" },
+        { "const ]", "not in pairs in `]`" },
+        { "const app::Json]", "not in pairs in `app::Json]`" },
+        { "app::Json] const", "not in pairs in `app::Json]`" },
+        { "app::Json]", "not in pairs in `app::Json]`" },
         { "app::Json volatile", "expected `app::Json`" },
         { "struct app::Json", "without `struct`: expected `app::Json`" },
         { "::app::Json", "expected `app::Json`" },
@@ -285,4 +290,20 @@ TEST_CASE("FormatterRules.theMostExactPatternWinsThenTheLaterOne", "[symbols]")
     CHECK(wordFor("A<int, char>") == "any");
     CHECK(wordFor("A") == std::nullopt);
     CHECK(wordFor("C<int>") == std::nullopt);
+}
+
+TEST_CASE("FormatterRules.everySeedOfTheFuzzTargetIsAFileOfRules", "[symbols]")
+{
+    // One that is refused would show no variable (tests/fuzz/DebugFuzzTargets.hpp).
+    auto const seeds =
+        std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz" / "seeds" / "formatter_rules";
+    for (auto const& seed: std::filesystem::directory_iterator { seeds })
+    {
+        CAPTURE(seed.path().string());
+        auto const input = core::platform::NativeFileSystem::instance().readFile(seed.path());
+        REQUIRE(input.has_value());
+        auto const rules = FormatterRules::read(std::string_view { *input }.substr(0, input->find('\0')));
+        INFO((rules.has_value() ? std::string {} : rules.error().message));
+        CHECK(rules.has_value());
+    }
 }

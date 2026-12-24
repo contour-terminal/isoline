@@ -59,8 +59,9 @@ CXX_RUNTIME = ROOT / "benchmarks" / "shim" / "cxx-runtime.c"
 
 # What CTest takes for a skipped test (SKIP_RETURN_CODE).
 SKIP_STATUS = 77
-# The committed files of a kind together stay below this many bytes, by the ends of their names.
-MAX_TOTAL_BYTES = {".wasm": 2_000_000, ".dwarfdump.json": 1_400_000}
+# The committed files of a kind together stay below this many bytes, by the ends of their names. Of the records,
+# containers-o0-v4 alone has 1.1 MB; the rest is room for small guests, each with less than 100 KB of them.
+MAX_TOTAL_BYTES = {".wasm": 2_000_000, ".dwarfdump.json": 1_600_000}
 
 # The host whose SDK the committed guests are built with, as tools.lock names it.
 BUILD_PLATFORM = "x86_64-linux"

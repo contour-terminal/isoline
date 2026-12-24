@@ -54,6 +54,11 @@ struct StringText
 /// @return It.
 [[nodiscard]] std::string shownName(std::string_view name);
 
+/// A text of any bytes as valid UTF-8.
+/// @param text The text.
+/// @return It, with U+FFFD for each byte that is part of no character.
+[[nodiscard]] std::string validUtf8(std::string_view text);
+
 /// Reads a character in quotes, as characterText() and C++ write one.
 /// @param text The text, `'A'` or `'\n'`.
 /// @param size The bytes a character of its type has: 1, 2 or 4.

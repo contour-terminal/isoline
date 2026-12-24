@@ -33,17 +33,44 @@ namespace
         return versions;
     }
 
-    /// Takes a name with arguments apart, an array of one dimension included.
-    [[nodiscard]] std::optional<TemplateName> split(std::string_view name)
+    /// Whether a name ends with the part of a pointer or a reference to what follows it: `int (*)` of
+    /// `int (*)[3]`. A lambda and a type without a name end with a parenthesis, too.
+    [[nodiscard]] bool endsWithPointer(std::string_view name)
     {
-        if (!name.ends_with(']'))
-            return splitTemplate(name);
-        auto const open = name.rfind('[');
-        if (open == std::string_view::npos || open == 0 || name[open - 1] == ']')
+        auto const open = name.ends_with(')') ? name.rfind('(') : std::string_view::npos;
+        if (open == std::string_view::npos)
+            return false;
+        auto const inside = name.substr(open + 1);
+        return inside.starts_with('*') || inside.starts_with('&') || inside.contains("::*");
+    }
+
+    /// Takes the name of an array apart. The first of its bounds is that of the array itself, and the others
+    /// are those of its elements: `int[2][3]` has two of `int[3]`.
+    /// @param element Receives the name of an element, if it does not stand in @p name in one piece.
+    [[nodiscard]] std::optional<TemplateName> splitArray(std::string_view name, std::string& element)
+    {
+        auto open = name.rfind('[');
+        while (open != std::string_view::npos && open > 0 && name[open - 1] == ']')
+            open = name.rfind('[', open - 1);
+        if (open == std::string_view::npos || open == 0)
             return std::nullopt;
-        auto const element = name.substr(0, name.find_last_not_of(' ', open - 1) + 1);
+        auto const base = name.substr(0, name.find_last_not_of(' ', open - 1) + 1);
+        if (endsWithPointer(base))
+            return std::nullopt;
+        auto const close = name.find(']', open);
+        auto const further = name.substr(close + 1);
+        if (!further.empty())
+            element = std::format("{}{}", base, further);
         return TemplateName { .base = ArrayKey,
-                              .arguments = { element, name.substr(open + 1, name.size() - open - 2) } };
+                              .arguments = { further.empty() ? base : std::string_view { element },
+                                             name.substr(open + 1, close - open - 1) } };
+    }
+
+    /// Takes a name with arguments apart, an array included.
+    /// @param element What a part of the result may lie in; it must live as long.
+    [[nodiscard]] std::optional<TemplateName> split(std::string_view name, std::string& element)
+    {
+        return name.ends_with(']') ? splitArray(name, element) : splitTemplate(name);
     }
 
     /// Whether a `*` stands where an argument begins, so that it was meant for one.
@@ -60,11 +87,15 @@ namespace
         return false;
     }
 
-    /// Whether a name's angle brackets are not in pairs. An operator's name may have a single one.
-    [[nodiscard]] bool isUnbalanced(std::string_view text)
+    /// The kind of brackets of which a name has not as many that open as that close, as text; empty if there
+    /// is none. An operator's name may have a single one.
+    [[nodiscard]] std::string_view unpairedIn(std::string_view text)
     {
-        return !text.contains("operator") && !text.contains('\'')
-               && std::ranges::count(text, '<') != std::ranges::count(text, '>');
+        if (text.contains("operator") || text.contains('\''))
+            return {};
+        if (std::ranges::count(text, '<') != std::ranges::count(text, '>'))
+            return "`<` and `>`";
+        return std::ranges::count(text, '[') != std::ranges::count(text, ']') ? "`[` and `]`" : "";
     }
 
 } // namespace
@@ -99,11 +130,12 @@ std::expected<TypePattern::Node, std::string> TypePattern::parse(std::string_vie
         ++_exactness.rests;
         return Node { .part = Part::Rest };
     }
-    auto const parts = split(text);
+    auto element = std::string {};
+    auto const parts = split(text, element);
     if (!parts.has_value())
     {
-        if (isUnbalanced(text))
-            return std::unexpected { std::format("`<` and `>` are not in pairs in `{}`", text) };
+        if (auto const brackets = unpairedIn(text); !brackets.empty())
+            return std::unexpected { std::format("{} are not in pairs in `{}`", brackets, text) };
         if (hasStrayAny(text))
             return std::unexpected { std::format(
                 "`*` stands for a whole template argument at the end of a type's name, not as in `{}`",
@@ -125,6 +157,11 @@ std::expected<TypePattern::Node, std::string> TypePattern::parse(std::string_vie
             return part;
         node.arguments.push_back(*std::move(part));
     }
+    // The bounds are compared from the last to the first, so `$N` would not count them as they are written.
+    if (node.text == ArrayKey && node.arguments.front().text == ArrayKey
+        && node.arguments.front().arguments.back().part == Part::Any)
+        return std::unexpected { std::format("only the first bound of an array may be `*`, not as in `{}`",
+                                             text) };
     return node;
 }
 
@@ -138,7 +175,8 @@ bool TypePattern::matches(Node const& node, std::string_view name, std::vector<s
         case Part::Rest: return true;
         case Part::Split: break;
     }
-    auto const parts = split(name);
+    auto element = std::string {};
+    auto const parts = split(name, element);
     if (!parts.has_value() || parts->base != node.text)
         return false;
     auto const hasRest = !node.arguments.empty() && node.arguments.back().part == Part::Rest;
@@ -161,7 +199,8 @@ std::optional<std::vector<std::string>> TypePattern::match(std::string_view name
 
 std::string TypePattern::keyOf(std::string_view name)
 {
-    auto const parts = split(name);
+    auto element = std::string {};
+    auto const parts = split(name, element);
     return std::string { parts.has_value() ? parts->base : name };
 }
 
