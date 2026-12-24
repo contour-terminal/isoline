@@ -159,6 +159,7 @@ Next up:
 |---|---|
 | build, install or link Isoline, or use it as a C++ module | [Building and installing](docs/building.md) |
 | run guests in your application | [Embedding Isoline](docs/embedding.md) |
+| debug a guest's C++ source from your application | [Debugging a guest's source](docs/debug-symbols.md) |
 | run guests from C, or bind Isoline to another language | [The C API](docs/c-api.md) |
 | use the `isoline` tool | [Command-line reference](docs/cli.md) |
 | know which standards and proposals are covered | [Conformance](docs/conformance.md) |

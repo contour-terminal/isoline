@@ -343,7 +343,9 @@ TEST_CASE("Roots.visitCountsEveryLogicalRoot")
     CHECK(visitor.logicalRoots() == 2 + 5 + 3);
     CHECK(tracer.forwarded.size() == 1);
     CHECK(tracer.exceptions == std::vector<uint32_t> { 5 });
-    CHECK(std::tuple { number, null, function, small, exception } == before);
+    // Compared outside the assertion: Clang with libstdc++ 14 instantiates tuple_size on Catch's decomposer.
+    auto const unchanged = std::tuple { number, null, function, small, exception } == before;
+    CHECK(unchanged);
 
     // A span of pending values is one ValueCell root per value, its references forwarded in place.
     auto pending = std::to_array<Value>({ I32 { 1 }, structAt(collecting.from), structAt(collecting.to) });

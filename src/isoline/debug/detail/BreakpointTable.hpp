@@ -89,6 +89,11 @@ class BreakpointTable
     /// @return Its location.
     [[nodiscard]] CodeLocation locationOf(runtime::DebugPosition const& position) const;
 
+    /// The body of the function of a position in an instance the table has (checked).
+    /// @param position The position.
+    /// @return Its bytes.
+    [[nodiscard]] OffsetRange bodyAt(runtime::DebugPosition const& position) const;
+
     /// Whether the instruction at a position in an instance the table has (checked) replaces its frame.
     /// @param position The position.
     /// @return TailCall for a tail call.

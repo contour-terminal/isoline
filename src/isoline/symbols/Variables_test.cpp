@@ -20,6 +20,7 @@
 #include <isoline/dwarf/testing/DebugGuest.hpp>
 #include <isoline/dwarf/testing/SectionBuilder.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/UnitIndex.hpp>
 #include <isoline/symbols/detail/VariableSource.hpp>
@@ -501,6 +502,14 @@ TEST_CASE("Variables.source", "[symbols]")
     CHECK(read(scopes[1]) == Texts { "value = 0", "value = 0", "result = 0", "late = not yet declared" });
     CHECK(read(scopes[2]).size() == 7);
     CHECK(symbols->variables(frame, scopes[2], guest, 2, 3).end == WalkEnd::PageFull);
+    // The same through rules of the embedder.
+    auto rules = FormatterRules::read(R"({ "version": 1, "rules": [
+        { "type": "int", "variants": [ { "when": ". > -1", "choice": { "text": "not negative" } } ] } ] })");
+    REQUIRE(rules.has_value());
+    auto const formatting =
+        DwarfSymbols::create(map, { .formatters = { .embedder = { *std::move(rules) } } }).value();
+    CHECK(shownAll(formatting->variables(frame, scopes[0], guest, 0, 100))
+          == Texts { "value = not negative" });
     // A line of another file says nothing about what is declared later.
     frame.position->path = "/elsewhere.c";
     CHECK(read(scopes[1]).back() == "late = 0");

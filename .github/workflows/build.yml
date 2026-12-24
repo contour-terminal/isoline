@@ -1266,7 +1266,7 @@ jobs:
   # one part). In one job the four trees, and thirteen runs in four waves on the four cores, passed the hour at
   # a1df7713f on both architectures: x86-64 built for 19 minutes (clang-fuzz-asan), 11 (the guard-page fuzzer)
   # and 11 (clang-fuzz-tsan); arm64 for 14, 8 and 8, fuzzed 20 and replayed for 7.
-  #   - libFuzzer + ASan: clang-fuzz-asan's ten runs (the threads target's t1, t2 and t2s among them) in three
+  #   - libFuzzer + ASan: clang-fuzz-asan's fifteen runs (the threads target's t1, t2 and t2s among them) in four
   #     waves, the tools' test, the object smoke and the Wasmtime threads runner for t2: some 39 minutes on
   #     x86-64, 34 on arm64.
   #   - guard pages + TSan: the guard-page lanes (clang-fuzz) and t2 under ThreadSanitizer (clang-fuzz-tsan) in
@@ -2724,8 +2724,14 @@ jobs:
           benchmarks/build-guests.sh --check "$WASI_SDK"
       - name: Rebuild the debug guests with the pinned wasi-sdk and compare
         # scripts/build-debug-guests.py --check: every guest of tests/debug-guests and llvm-dwarfdump's record of it,
-        # byte for byte against the committed files.
-        run: python3 -I scripts/build-debug-guests.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"
+        # byte for byte against the committed files; and the guest of examples/website/debug_source.cpp.
+        run: |
+          python3 -I scripts/build-debug-guests.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"
+          python3 -I scripts/build-debug-guests.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE" \
+            --guests examples/website/debug_source
+      - name: Rebuild the debug components with the pinned wasi-sdk and compare
+        # scripts/build-debug-components.py --check: every component of tests/debug-components, byte for byte.
+        run: python3 -I scripts/build-debug-components.py --check --cache "$GITHUB_WORKSPACE/$TOOLS_CACHE"
       # Saved from master alone (docs/ci.md, "The compile cache"): a pull request's or a queue entry's entry is
       # read by no other run, and would push master's compile-cache stores out of the repository's 10 GB.
       - name: Save the pinned tools' archives

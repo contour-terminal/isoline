@@ -14,7 +14,7 @@ How a guest is made reproducible, small and free of others' debug information:
   -nostdlib the driver adds no library of its own (its compiler-rt would bring units). So a guest has one unit
   for each of its sources.
 - --no-wasm-opt: the driver would run the SDK's or the PATH's wasm-opt, which fails on DWARF 5.
-- benchmarks/shim/cxx-runtime.c and library-stubs.c stand in for what would import from WASI.
+- benchmarks/shim/cxx-runtime.c and tests/debug-guests/library-stubs.c stand in for what would import from WASI.
 
 The record is one JSON object, a row a line:
   tool       what --version of the llvm-dwarfdump says
@@ -59,8 +59,9 @@ CXX_RUNTIME = ROOT / "benchmarks" / "shim" / "cxx-runtime.c"
 
 # What CTest takes for a skipped test (SKIP_RETURN_CODE).
 SKIP_STATUS = 77
-# The committed files of a kind together stay below this many bytes, by the ends of their names.
-MAX_TOTAL_BYTES = {".wasm": 2_000_000, ".dwarfdump.json": 1_300_000}
+# The committed files of a kind together stay below this many bytes, by the ends of their names. Of the records,
+# containers-o0-v4 alone has 1.1 MB; the rest is room for small guests, each with less than 100 KB of them.
+MAX_TOTAL_BYTES = {".wasm": 2_000_000, ".dwarfdump.json": 1_600_000}
 
 # The host whose SDK the committed guests are built with, as tools.lock names it.
 BUILD_PLATFORM = "x86_64-linux"
@@ -78,10 +79,12 @@ WARNINGS = ["-Wall", "-Wextra", "-Werror"]
 SYSROOT_LIBRARIES = ["crt1-reactor.o", "noeh/libc++.a", "noeh/libc++abi.a", "libc.a"]
 
 # The options a row of guests.txt may have after its flags: a module without its name section, and a record with an
-# expression's bytes but not its text.
+# expression's bytes but not its text. A guest that no test compares with LLVM's reading, such as that of an example,
+# has no record.
 WITHOUT_NAMES = "without names"
 WITHOUT_OPERATORS = "without operators"
-OPTIONS = {WITHOUT_NAMES, WITHOUT_OPERATORS}
+WITHOUT_RECORD = "without a record"
+OPTIONS = {WITHOUT_NAMES, WITHOUT_OPERATORS, WITHOUT_RECORD}
 
 
 class GuestError(Exception):
@@ -166,7 +169,7 @@ class Toolchain:
                 stripped = self.scratch / library.name
                 run([self.tool("llvm-objcopy"), "--strip-debug", library, stripped])
                 libraries.append(stripped)
-            for source in (CXX_RUNTIME, self.guests / "library-stubs.c"):
+            for source in (CXX_RUNTIME, GUESTS / "library-stubs.c"):
                 compiled = self.scratch / (source.stem + ".o")
                 run([self.tool("clang"), f"--target={DEFAULT_TARGET}", "-O2", "-std=c17", "-ffreestanding", *WARNINGS,
                      "-c", source, "-o", compiled])
@@ -184,7 +187,8 @@ class Toolchain:
             driver, language = LANGUAGES[pathlib.PurePath(source).suffix]
             compiled.append(self.scratch / f"{guest.name}-{source}.o")
             # In the sources' directory and by its bare name, so that no path depends on where the tree lies.
-            run([self.tool(driver), *flags, *language, *WARNINGS, f"-ffile-prefix-map={self.sdk}=/wasi-sdk",
+            # The guest's own flags come behind the language's: one of them may turn exceptions on.
+            run([self.tool(driver), *language, *flags, *WARNINGS, f"-ffile-prefix-map={self.sdk}=/wasi-sdk",
                  f"-ffile-prefix-map={self.guests}=/guest", "-c", source, "-o", compiled[-1]], cwd=self.guests)
         link = [self.tool("clang"), *flags, "--no-wasm-opt"]
         if guest.isFreestanding:
@@ -658,7 +662,8 @@ def buildAll(clang, directory, scratch):
         try:
             module = toolchain.build(guest)
             files[f"{guest.name}.wasm"] = module.read_bytes()
-            files[f"{guest.name}.dwarfdump.json"] = recordOf(toolchain, guest, module).encode("utf-8")
+            if WITHOUT_RECORD not in guest.options:
+                files[f"{guest.name}.dwarfdump.json"] = recordOf(toolchain, guest, module).encode("utf-8")
         except GuestError as error:
             raise GuestError(f"{guest.name}: {error}") from error
     checkSizes(files)
@@ -731,7 +736,7 @@ def main():
             (directory / name).unlink()
         for name, data in files.items():
             (directory / name).write_bytes(data)
-    print(f"{len(files) // 2} guests, {totalOf(files, '.wasm')} bytes of modules, "
+    print(f"{len([name for name in files if name.endswith('.wasm')])} guests, {totalOf(files, '.wasm')} bytes of modules, "
           f"{totalOf(files, '.dwarfdump.json')} of records")
     return 0
 

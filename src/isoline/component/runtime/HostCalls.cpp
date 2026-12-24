@@ -189,7 +189,9 @@ std::expected<void, CallError> HostCall::deliver(ComponentStore& store, HostOutc
                               removeReturnedEnds(_argumentEnds, results->values());
                               return _caller->resolve(std::move(*results));
                           },
-                          [](isoline::api::HostFailure& failure) -> std::expected<void, CallError> {
+                          [&](isoline::api::HostFailure& failure) -> std::expected<void, CallError> {
+                              if (_caller == nullptr && _detachedFailure == DetachedFailure::Dropped)
+                                  return {};
                               return std::unexpected { CallError { failure } };
                           },
                           [&](HostCancelled) -> std::expected<void, CallError> {
@@ -254,6 +256,13 @@ uint32_t HostCallTable::outstandingOf(uint32_t instance) const noexcept
     return static_cast<uint32_t>(std::ranges::count_if(_calls, [instance](auto const& entry) {
         return entry.second->_side.instance == instance && entry.second->settlement().isAwaited();
     }));
+}
+
+void HostCallTable::abandonNew() noexcept
+{
+    for (auto const& [id, call]: _calls)
+        if (id >= _firstNew)
+            call->dropFailure();
 }
 
 void HostCallTable::endAll() noexcept

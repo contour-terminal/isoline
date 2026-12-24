@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -233,7 +234,7 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<void, CallError> Scheduler::resumeWith(T
             {
                 release(current);
                 // At teardown it is dropped, as an outcome is: unwindAll() is noexcept.
-                if (_unwinding == Unwinding::No)
+                if (_mode != Mode::Unwinding)
                     std::rethrow_exception(escaped);
                 continue;
             }
@@ -304,6 +305,16 @@ std::expected<void, CallError> Scheduler::runOnlyUntil(uint32_t instance,
 {
     while (!isReady(done))
     {
+        if (_mode == Mode::Held) [[unlikely]]
+        {
+            // What the host completed is for after the stop, and no thread from before it runs.
+            auto* const made = resumes == Resumes::InstanceThreads ? firstReadySinceHold(instance) : nullptr;
+            if (made == nullptr)
+                return std::unexpected { CallError { refuseWait() } };
+            if (auto resumed = resume(*made); !resumed)
+                return resumed;
+            continue;
+        }
         if (auto drained = _completions->drain(); !drained)
             return drained;
         if (isReady(done))
@@ -325,6 +336,98 @@ std::expected<void, CallError> Scheduler::runOnlyUntil(uint32_t instance,
             return waited;
     }
     return {};
+}
+
+void Scheduler::hold() noexcept
+{
+    ISOLINE_PRECONDITION(_mode == Mode::Running);
+    _mode = Mode::Held;
+    _hold = Hold { .stopped = _current, .newest = _threads.empty() ? nullptr : &_threads.back() };
+}
+
+void Scheduler::letGo() noexcept
+{
+    ISOLINE_PRECONDITION(_mode == Mode::Held);
+    _mode = Mode::Running;
+}
+
+Trap Scheduler::refuseWait()
+{
+    Require(_mode == Mode::Held);
+    _hold.refusal = WaitRefusal::Refused;
+    return trapOf(TrapCode::BlockSync);
+}
+
+void Scheduler::unwindMadeSinceHold() noexcept
+{
+    ISOLINE_PRECONDITION(_mode == Mode::Held);
+    _mode = Mode::Unwinding;
+    // No older one is released meanwhile, as none runs.
+    while (!_threads.empty() && &_threads.back() != _hold.newest)
+        unwind(_threads.back());
+    _mode = Mode::Held;
+}
+
+void Scheduler::keepMadeSinceHold() noexcept
+{
+    ISOLINE_PRECONDITION(_mode == Mode::Held);
+    _hold.newest = _threads.empty() ? nullptr : &_threads.back();
+}
+
+WaitRefusal Scheduler::takeRefusal() noexcept
+{
+    return std::exchange(_hold.refusal, WaitRefusal::None);
+}
+
+bool Scheduler::isMadeSinceHold(Thread const& thread) const noexcept
+{
+    // In the order they were made; no older one is released while they are held, as none runs.
+    for (auto const& each: _threads | std::views::reverse)
+    {
+        if (&each == _hold.newest)
+            return false;
+        if (&each == &thread)
+            return true;
+    }
+    return false; // uncovered(unreachable)
+}
+
+Thread* Scheduler::firstReadySinceHold(uint32_t instance) const noexcept
+{
+    auto const isOne = [&](Thread const& thread) {
+        return thread.task().instance() == instance && thread.index().has_value() && isReady(thread._ready)
+               && isMadeSinceHold(thread);
+    };
+    auto* thread = _waitFirst;
+    while (thread != nullptr && !isOne(*thread))
+        thread = thread->_waitNext;
+    return thread;
+}
+
+std::optional<std::expected<WaitOutcome, Trap>> Scheduler::endBlockAtOnce(Thread const& thread,
+                                                                          WaitsForTurn waitsForTurn,
+                                                                          Thread const* switchTo)
+{
+    using Ended = std::expected<WaitOutcome, Trap>;
+    // The store unwinds: no frame of a thread suspends again.
+    if (_mode == Mode::Unwinding)
+        return Ended { std::unexpect, trapOf(TrapCode::Unwound) };
+    if (switchTo != nullptr && !isMadeSinceHold(*switchTo))
+        return Ended { std::unexpect, refuseWait() };
+    if (&thread != _hold.stopped)
+        return std::nullopt;
+    if (waitsForTurn == WaitsForTurn::Yes && switchTo == nullptr)
+        return Ended { WaitOutcome::Resumed };
+    return Ended { std::unexpect, refuseWait() };
+}
+
+std::optional<GuestThreadState> Scheduler::idleThreads() const noexcept
+{
+    ISOLINE_PRECONDITION(innermostThread() == nullptr);
+    if (_threads.empty())
+        return std::nullopt;
+    return std::ranges::any_of(_threads, &Thread::ready) ? GuestThreadState::Ready
+                                                         : GuestThreadState::Waiting;
 }
 
 Thread* Scheduler::firstReady(std::optional<uint32_t> instance) const noexcept
@@ -394,22 +497,24 @@ uint64_t Scheduler::nextRandom() noexcept
 void Scheduler::unwindAll() noexcept
 {
     ISOLINE_PRECONDITION(_current == nullptr);
-    _unwinding = Unwinding::Yes;
+    _mode = Mode::Unwinding;
     // Each pass releases the first live thread: a started one unwinds to its end (its blocks return
     // Unwound and suspend no more), a fresh one never runs, and a parked worker-fiber thread has no frames.
     while (!_threads.empty())
+        unwind(_threads.front());
+    _mode = Mode::Running;
+}
+
+void Scheduler::unwind(Thread& thread) noexcept
+{
+    if (thread._life == Thread::Life::Fresh || !thread._seat)
     {
-        auto& thread = _threads.front();
-        if (thread._life == Thread::Life::Fresh || !thread._seat)
-        {
-            release(thread);
-            continue;
-        }
-        // Its outcome is the Unwound trap or what its entry made of it, or what its entry threw: nobody is
-        // left to report either to.
-        std::ignore = resumeWith(thread, fiber::ResumeSignal::Unwind);
+        release(thread);
+        return;
     }
-    _unwinding = Unwinding::No;
+    // Its outcome is the Unwound trap or what its entry made of it, or what its entry threw: nobody is left
+    // to report either to.
+    std::ignore = resumeWith(thread, fiber::ResumeSignal::Unwind);
 }
 
 void Scheduler::startWaiting(Thread& thread) noexcept

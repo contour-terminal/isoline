@@ -45,6 +45,7 @@ VERSION_FILE = "version.json"
 ## (relative to the repository). Adding one is a row here, its stub, and its row of mkdocs.yml's nav.
 DOCUMENTS = {
     "reference/embedding.md": "docs/embedding.md",
+    "reference/debug-symbols.md": "docs/debug-symbols.md",
     "reference/c-api.md": "docs/c-api.md",
     "reference/cli.md": "docs/cli.md",
     "reference/cache.md": "docs/cache.md",

@@ -419,6 +419,34 @@ TEST_CASE("Value.pointers", "[symbols]")
     CHECK(stopped.text(text, 0xffff'fff0) == "0xfffffff0");
 }
 
+TEST_CASE("Value.pointersWithAnAddressClass", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    struct Row
+    {
+        Tag tag;
+        std::string_view text; ///< Of one to 0x100, where a 7 is.
+    };
+    auto const rows = std::to_array<Row>(
+        { { Tag::PointerType, "0x100" }, { Tag::ReferenceType, "7" }, { Tag::RvalueReferenceType, "7" } });
+    auto types = std::vector<std::pair<uint32_t, uint32_t>> {};
+    for (auto const& row: rows)
+        types.emplace_back(made.add(row.tag, { number(At::AddressClass, 0), ofType(integer) }),
+                           made.add(row.tag, { number(At::AddressClass, 1), ofType(integer) }));
+    // A class that is no number.
+    auto const unclear = made.add(Tag::PointerType, { named("0", At::AddressClass), ofType(integer) });
+    auto stopped = Stopped { made };
+    stopped.guest.put(0x100, 7, 4);
+    for (auto const index: std::views::iota(std::size_t { 0 }, rows.size()))
+    {
+        CAPTURE(index);
+        CHECK(stopped.text(types[index].first, 0x100) == rows[index].text);
+        CHECK(stopped.text(types[index].second, 0x100) == "not available");
+    }
+    CHECK(stopped.text(unclear, 0x100) == "not available");
+}
+
 TEST_CASE("Value.pointersOf64Bits", "[symbols]")
 {
     auto made = Description { { .addressSize = 8 } };
@@ -701,7 +729,8 @@ TEST_CASE("Value.hostileTypes", "[symbols]")
     auto const value = stopped.at(itself, 0x40);
     CHECK(value->childCount() == 4U);
     CHECK(shown(Value { value }, 1)
-          == "{ again = {\u2026}, Itself = {\u2026}, far = not available, farther = outside of the memory }");
+          == "{ again = {\u2026}, Itself = {\u2026}, far = outside of the memory, farther = outside of the "
+             "memory }");
     CHECK(value->member("missing") == nullptr);
     for (auto const type: { array, alias, nowhere, enumeration })
     {
@@ -807,7 +836,7 @@ TEST_CASE("Value.navigation", "[symbols]")
     auto const elements = stopped.at(toInteger, 0x80);
     CHECK(elements->element(4)->asSigned() == 14);
     CHECK(elements->element(~uint64_t { 0 }) == nullptr);
-    CHECK(elements->element(~uint64_t { 0 } / 4)->text() == "not available");
+    CHECK(elements->element(~uint64_t { 0 } / 4)->text() == "outside of the memory");
 
     auto const other = elements->objectAt("Node< int,3 >", 0x40);
     REQUIRE(other != nullptr);

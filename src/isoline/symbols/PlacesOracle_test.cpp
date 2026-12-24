@@ -88,14 +88,14 @@ struct Code
 using Expected = std::map<std::pair<std::string, uint64_t>, std::set<uint64_t>>;
 
 /// The first instruction from @p where on that opens no block: a branch back to a loop goes behind the
-/// `loop`.
+/// `loop`, and code within a try_table is where an exception is caught.
 [[nodiscard]] uint32_t insideOf(isoline::debug::CodeMap const& map, uint32_t where)
 {
     auto const function = map.codeOf(map.functionAt(where).value()).value();
     auto const& offsets = function.get().instructionOffsets;
     auto index = static_cast<std::size_t>(std::ranges::find(offsets, where) - offsets.begin());
     using enum isoline::binary::Opcode;
-    while (function.get().body[index].opcode == Block || function.get().body[index].opcode == Loop)
+    while (std::ranges::contains(std::array { Block, Loop, TryTable }, function.get().body[index].opcode))
         ++index;
     return offsets[index];
 }

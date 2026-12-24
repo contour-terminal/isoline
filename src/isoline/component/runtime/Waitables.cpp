@@ -331,6 +331,28 @@ void WaitableStore::destroy(WaitableSet& set) noexcept
     _budget->release(sizeof(WaitableSet));
 }
 
+void WaitableStore::keepAll() noexcept
+{
+    for (auto const& owned: _waitables)
+        owned.waitable->_age = WaitableAge::Kept;
+    for (auto const& set: _sets)
+        set->_age = WaitableAge::Kept;
+}
+
+void WaitableStore::abandonNew() noexcept
+{
+    for (auto const& owned: _waitables)
+        if (owned.waitable->_age == WaitableAge::New)
+            owned.waitable->abandon();
+    for (auto const& set: _sets)
+        if (set->_age == WaitableAge::New)
+        {
+            ISOLINE_PRECONDITION(set->_waiting == 0);
+            while (set->_first != nullptr)
+                set->_first->drop();
+        }
+}
+
 std::expected<void, Trap> WaitableStore::charge(uint64_t bytes)
 {
     if (auto charged = _budget->charge(bytes); !charged)
