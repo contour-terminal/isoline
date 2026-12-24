@@ -148,6 +148,12 @@ namespace
         return bytes;
     }
 
+    /// Whether there is anything to open in a value.
+    [[nodiscard]] bool hasContent(symbols::Value const& value)
+    {
+        return value.childCount() != uint64_t { 0 } || !value.raw().isSameAs(value);
+    }
+
     /// Something the server adds to the children of a value.
     [[nodiscard]] json::Object added(json::Object shown)
     {
@@ -239,11 +245,16 @@ Variables::Expected<json::Object> Variables::resultOf(ConsoleLine const& line, s
         return plainResult(why.empty() ? std::string { "its source has no rules to show values by" }
                                        : std::move(why));
     }
-    auto origin = originOf(*expression, place);
+    auto const raw = value.raw();
+    auto const isRawAsked = line.verb == ConsoleVerb::Raw && !raw.isSameAs(value);
+    // Only what the client can open has to be found again.
+    auto origin = Expected<Origin> {};
+    if (isRawAsked || hasContent(value))
+        origin = originOf(*expression, place);
     if (!origin.has_value())
         return std::unexpected { origin.error() };
     auto shown = Expected<json::Object> {};
-    if (auto const raw = value.raw(); line.verb == ConsoleVerb::Raw && !raw.isSameAs(value))
+    if (isRawAsked)
         shown = referenceFor(*origin, value).and_then([&](int64_t reference) {
             return described({}, { .kind = Origin::Kind::Raw, .parent = reference }, place, raw);
         });
@@ -263,23 +274,34 @@ Variables::Expected<json::Object> Variables::resultOf(ConsoleLine const& line, s
 Variables::Expected<symbols::ExpressionResult> Variables::evaluated(symbols::Expression const& expression,
                                                                     std::size_t place)
 {
+    auto const views = _frames->views(place);
     auto error = std::optional<symbols::ExpressionError> {};
-    for (auto const& view: _frames->views(place))
+    for (auto const& view: views)
     {
         auto result = expression.evaluate(*view.source, *view.frame, *view.guest);
         if (result.has_value())
             return *std::move(result);
-        // What the program does not know may be the machine's. Of a name that neither knows, the program's
-        // error may say more.
+        // A name that neither view knows is the program's to tell about.
         auto const isUnknown = result.error().code == symbols::ExpressionErrorCode::UnknownName;
         if (!isUnknown || !error.has_value())
             error = std::move(result).error();
-        if (!isUnknown)
+        // The machine is asked only for what the program is sure not to have: else a value of the machine
+        // could be taken for a variable that the source knows of and did not find.
+        if (!isUnknown || !error->detail.empty())
             break;
     }
-    return std::unexpected { failedExpression(error.has_value()
-                                                  ? symbols::describe(*error, expression.text())
-                                                  : std::string { "a frame of the host has no variables" }) };
+    if (!error.has_value())
+        return std::unexpected { failedExpression("nothing is known of the variables here: the frame is of "
+                                                  "the host, or of code without debug information") };
+    auto why = symbols::describe(*error, expression.text());
+    // Another view may have the name, but not all of the expression.
+    if (error->code == symbols::ExpressionErrorCode::UnknownName && error->detail.empty() && views.size() > 1)
+        if (auto const name =
+                symbols::Expression::parse(expression.text().substr(error->offset, error->length));
+            name.has_value()
+            && name->evaluate(*views.back().source, *views.back().frame, *views.back().guest).has_value())
+            why += ": it is of the machine, and those names cannot be in one expression with the program's";
+    return std::unexpected { failedExpression(std::move(why)) };
 }
 
 Variables::Expected<Origin> Variables::originOf(symbols::Expression const& expression, std::size_t place)
@@ -660,7 +682,7 @@ Variables::Expected<json::Object> Variables::described(json::Object shown,
     auto const count = value.childCount();
     auto const hasRaw = !value.raw().isSameAs(value);
     auto reference = Expected<int64_t> { 0 };
-    if (count != uint64_t { 0 } || hasRaw)
+    if (hasContent(value))
         reference = referenceFor(origin, value);
     if (!reference.has_value())
         return std::unexpected { reference.error() };
