@@ -429,9 +429,8 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   ```
 
   The same holds for every compiler that assigns to a variable in the local that it keeps it in.
-- **How much is lost** depends on the program. In ordinary code less than one value in a hundred is hidden that way at
-  `-O1` and `-O2`. In cryptographic code, which computes with many numbers at once and unrolls its loops, it is
-  between a few in a hundred and most of them.
+- **How much is lost** depends on the program: some values in ordinary code, and many in cryptographic code, which
+  computes with many numbers at once and unrolls its loops.
 - Of a function with so many writes that `SymbolOptions::memoryBudget` does not hold them, no variable in a local is
   available, and the explanation says that.
 - Variables that the optimiser keeps on WebAssembly's operand stack are `not available`.

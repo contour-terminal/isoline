@@ -305,12 +305,19 @@ struct Script
             { Stop { .offset = ScriptedSource::NotDone, .depth = 3 }, "over 2000" },
             { Stop { .offset = ScriptedSource::NotDone, .depth = 2 }, "over 2000" },
             { Stop { .frames = { inside("f", 4) }, .depth = 2 }, "shows f:4" } } },
-        { "aStepThatReturnedIsNotEvenWhereItGoesOn",
-          { { Stop { .reason = StopReason::Pause, .frames = { inside("g", 3) }, .depth = 3 }, "shows g:3" },
+        // Once for each time it comes back: where it goes on from there is the next code of the frame it is
+        // in.
+        { "aStepThatReturnedIsInTheFrameItCameBackTo",
+          { { Stop { .reason = StopReason::Pause, .frames = { inside("g", 3) }, .depth = 4 }, "shows g:3" },
             { Out, "out 1003" },
-            { Stop { .offset = ScriptedSource::NotDone, .depth = 2 }, "out 2100" },
-            { Stop { .offset = ScriptedSource::NotDone, .depth = 2 }, "out 2100" },
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 3 }, "out 2100" },
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 3 }, "out 2000" },
+            // By way of a call that it made there.
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 4 }, "out 2000" },
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 3 }, "out 2000" },
+            // Through two frames at once, as an exception takes it.
             { Stop { .offset = ScriptedSource::NotDone, .depth = 1 }, "out 2100" },
+            { Stop { .offset = ScriptedSource::NotDone, .depth = 1 }, "out 2000" },
             { Stop { .frames = { inside("f", 4) }, .depth = 1 }, "shows f:4" },
             // The next step begins here.
             { Over, "over 1004" },

@@ -124,12 +124,15 @@ std::optional<StepPlan> StepDriver::planBehind(Step& step, IPausedProgram& progr
         && (code.source == nullptr || !code.source->positionOf(*code.where).has_value()))
         return std::nullopt;
     if (code.source != nullptr)
-        // Against where the step began, not the stop before: a step may go on by itself several times in the
-        // code it came back to, and that is never the code of a frame that ended.
-        return code.source->finishStep(*code.where,
-                                       step.kind,
-                                       program.depth() < step.depth ? SteppedFrame::Ended
-                                                                    : SteppedFrame::Stands);
+    {
+        // Against the frame the step is in: the one it began in, and once that ended the one it came back to.
+        // Only the first stop there is one behind a call that returned. Whatever stops the step later, it
+        // came to by running on, and that is the calling code's own next statement.
+        auto const depth = program.depth();
+        auto const frame = depth < step.depth ? SteppedFrame::Ended : SteppedFrame::Stands;
+        step.depth = std::min(step.depth, depth);
+        return code.source->finishStep(*code.where, step.kind, frame);
+    }
     if (step.kind != ResumeKind::StepIn)
         return std::nullopt;
     step.passed = Passed::ForeignCode;

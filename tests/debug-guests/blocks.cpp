@@ -102,11 +102,9 @@ struct Filled
     return one + filled.part;
 }
 
-/// Two lines that a loop inlines in each of its turns.
-[[gnu::always_inline]] inline void link(int value)
+[[gnu::noinline]] void mark(int value)
 {
-    source = value;
-    sink = value + 1; // runs: link
+    sink = value + 1;
 }
 
 [[gnu::noinline]] void note(int value)
@@ -114,7 +112,15 @@ struct Filled
     sink = value;
 }
 
-/// It ends in a call, behind which the next turn of `link` begins.
+/// Two lines that a loop inlines in each of its turns, and a call at the end, behind which `obtain` begins.
+[[gnu::always_inline]] inline void link(int value)
+{
+    source = value;
+    mark(value); // runs: link
+}
+
+/// It ends in a call, behind which the next turn of `link` begins. Who steps out of `note` expects to come back
+/// to this line, in this turn or the next one, but never behind the loop while it turns.
 [[gnu::always_inline]] inline void obtain(int value)
 {
     note(value * 2);
