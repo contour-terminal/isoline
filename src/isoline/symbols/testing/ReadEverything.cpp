@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <functional>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -24,68 +25,13 @@
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
+#include <isoline/symbols/testing/MadeUpGuest.hpp>
 
 namespace isoline::symbols::testing
 {
 
 namespace
 {
-    /// A guest whose memory and locals follow from their address, their number and a seed.
-    class Numbers final: public IGuest
-    {
-      public:
-        explicit Numbers(uint32_t seed): _seed { seed } {}
-
-        [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t address,
-                                                                std::span<std::byte> into) override
-        {
-            if (!isInside(address, into.size()))
-                return std::unexpected { ReadError::OutsideMemory };
-            for (auto& byte: into)
-                byte = static_cast<std::byte>(((address++ * 2'654'435'761U) + _seed) >> 13U);
-            return {};
-        }
-
-        [[nodiscard]] std::optional<WasmBits> readWasm(WasmSpace space, uint32_t index) override
-        {
-            if (space == WasmSpace::Operand || index > 40)
-                return std::nullopt;
-            auto bits = WasmBits { .size = static_cast<uint8_t>(index % 3 == 0 ? 8 : 4) };
-            auto value = 0x1000U + (index * 0x40U) + (_seed & 0xfffU);
-            for (auto& byte: std::span { bits.bytes }.first<4>())
-                byte = static_cast<std::byte>(std::exchange(value, value >> 8U));
-            return bits;
-        }
-
-        [[nodiscard]] std::expected<void, WriteError> writeMemory(uint64_t address,
-                                                                  std::span<std::byte const> from) override
-        {
-            return isInside(address, from.size()) ? std::expected<void, WriteError> {}
-                                                  : std::unexpected { WriteError::OutsideMemory };
-        }
-
-        [[nodiscard]] std::expected<void, WriteError> writeWasm(WasmSpace /*space*/,
-                                                                uint32_t /*index*/,
-                                                                WasmBits const& /*value*/) override
-        {
-            return {};
-        }
-
-        [[nodiscard]] std::optional<uint64_t> functionAt(uint64_t tableIndex) override
-        {
-            return tableIndex < 64 ? std::optional { tableIndex * 16 } : std::nullopt;
-        }
-
-      private:
-        [[nodiscard]] static bool isInside(uint64_t address, std::size_t size) noexcept
-        {
-            constexpr auto Size = uint64_t { 0x2'0000 };
-            return address <= Size && size <= Size - address;
-        }
-
-        uint32_t _seed;
-    };
-
     /// A stack that is a list of places.
     class Places final: public IStack
     {
@@ -149,7 +95,10 @@ namespace
     {
       public:
         Asking(debug::CodeMap const& map, DwarfSymbols& symbols, Effort const& effort):
-            _map { &map }, _symbols { &symbols }, _effort { effort }, _guest { effort.seed }
+            _map { &map },
+            _symbols { &symbols },
+            _effort { effort },
+            _guest { std::in_place, effort.seed, effort.memory }
         {
         }
 
@@ -159,14 +108,19 @@ namespace
             constexpr auto Names = std::to_array<std::string_view>(
                 { "run", "length", "Point::length", "twice<int>", "::run()", "" });
             for (auto const name: Names | std::views::take(_effort.functions))
-                if (auto const found = _symbols->placesOfFunction(name))
+            {
+                auto const found = _symbols->placesOfFunction(name);
+                if (found.has_value())
                     check(*found);
+                else
+                    check(found.error());
+            }
             auto const places = instructions();
             for (auto const index: std::views::iota(std::size_t { 0 }, places.size()))
                 at(places[index], places[((index * 7) + _effort.seed) % places.size()]);
         }
 
-        uint64_t answers = 0;
+        WhatWasTold told;
         std::string finding {}; ///< The first thing that cannot be.
 
       private:
@@ -176,7 +130,8 @@ namespace
                 finding = std::move(what);
         }
 
-        /// Instructions from all over the module.
+        /// Instructions from all over the module: one of them all, and the others with a line, if there are
+        /// any.
         [[nodiscard]] std::vector<debug::CodeLocation> instructions() const
         {
             auto all = std::vector<debug::CodeLocation> {};
@@ -191,16 +146,35 @@ namespace
                     all.push_back(_map->locationOf(function, *count * each / 4).value());
             }
             auto chosen = std::vector<debug::CodeLocation> {};
-            auto const step = std::max<std::size_t>(1, all.size() / std::max<std::size_t>(1, _effort.places));
-            for (auto index = _effort.seed % step; index < all.size(); index += step)
-                chosen.push_back(all[index]);
+            if (all.empty() || _effort.places == 0)
+                return chosen;
+            // Most functions of some guests have no lines. A few hundred instructions tell where there are
+            // some.
+            auto withLine = std::vector<debug::CodeLocation> {};
+            for (auto const& each: spread(all, 500))
+                if (_symbols->positionOf(each).has_value())
+                    withLine.push_back(each);
+            chosen = spread(withLine, _effort.places - 1);
+            chosen.push_back(all[_effort.seed % all.size()]);
             return chosen;
+        }
+
+        /// At most so many of some instructions, at like distances.
+        [[nodiscard]] std::vector<debug::CodeLocation> spread(std::span<debug::CodeLocation const> all,
+                                                              std::size_t count) const
+        {
+            auto result = std::vector<debug::CodeLocation> {};
+            auto const wanted = std::min(count, all.size());
+            for (auto const index: std::views::iota(std::size_t { 0 }, wanted))
+                result.push_back(all[((index * all.size() / wanted) + _effort.seed) % all.size()]);
+            return result;
         }
 
         void files()
         {
             for (auto const& file: _symbols->files() | std::views::take(_effort.files))
             {
+                checkText("a file's path", file);
                 auto const lines = _symbols->linesWithCode(file, 1, 400);
                 auto wanted = std::vector<uint32_t> { 1, 7, 0, 0xffff'ffffU };
                 if (lines.has_value())
@@ -213,8 +187,8 @@ namespace
                 {
                     if (answer.has_value())
                         check(*answer);
-                    else if (describe(answer.error()).empty())
-                        fail("a refusal without a word");
+                    else
+                        check(answer.error());
                 }
             }
         }
@@ -222,7 +196,7 @@ namespace
         /// Checks that breakpoints can be set at the places.
         void check(BreakpointPlaces const& places)
         {
-            ++answers;
+            ++told.answers;
             if (places.places.empty())
                 fail("a line without places");
             for (auto const& place: places.places)
@@ -232,9 +206,9 @@ namespace
 
         void at(debug::CodeLocation const& where, debug::CodeLocation const& caller)
         {
-            answers += _symbols->positionOf(where).has_value() ? 1U : 0U;
-            answers += _symbols->prologueAt(where).has_value() ? 1U : 0U;
-            auto stack = Places { { where, std::nullopt, caller }, _guest };
+            told.answers += _symbols->positionOf(where).has_value() ? 1U : 0U;
+            told.answers += _symbols->prologueAt(where).has_value() ? 1U : 0U;
+            auto stack = Places { { where, std::nullopt, caller }, *_guest };
             auto const frames = _symbols->stack(stack);
             auto last = uint32_t { 0 };
             for (auto const& frame: frames)
@@ -242,8 +216,13 @@ namespace
                 if (frame.physicalFrame < last || frame.physicalFrame > last + 1)
                     fail("a frame of the stack is missing");
                 last = frame.physicalFrame;
-                check(frame);
                 steps(frame, where);
+            }
+            for (auto const memory: std::views::iota(0U, _effort.memories))
+            {
+                _guest.emplace((_effort.seed * 8) + memory, _effort.memory);
+                for (auto const& frame: frames)
+                    check(frame);
             }
             if (last != 2)
                 fail("the last frame of the stack is missing");
@@ -254,69 +233,149 @@ namespace
             using debug::ResumeKind;
             for (auto const kind: { ResumeKind::StepIn, ResumeKind::StepOver, ResumeKind::StepOut })
             {
-                answers += _symbols->stepPlan(frame, where, kind).within.size();
-                answers += _symbols->finishStep(where, kind).has_value() ? 1U : 0U;
+                told.answers += _symbols->stepPlan(frame, where, kind).within.size();
+                told.answers += _symbols->finishStep(where, kind).has_value() ? 1U : 0U;
             }
         }
 
         void check(LogicalFrame const& frame)
         {
-            ++answers;
+            ++told.answers;
+            checkText("a function's name", frame.function);
+            if (frame.position.has_value())
+                checkText("the path of a frame", frame.position->path);
             for (auto const& scope: _symbols->scopes(frame))
             {
-                auto const page = _symbols->variables(frame, scope, _guest, 0, 10);
+                checkText("a scope's name", scope.name);
+                auto const page = _symbols->variables(frame, scope, *_guest, 0, 10);
+                seen(page);
                 if (page.values.size() > 10)
                     fail("a page of variables is too long");
                 for (auto const& value: page.values)
                     check(value, 2);
-                answers += _symbols->variables(frame, scope, _guest, 1000, 5).values.size();
+                told.answers += _symbols->variables(frame, scope, *_guest, 1000, 5).values.size();
             }
         }
 
         void check(Value const& value, int depth)
         {
-            ++answers;
+            ++told.answers;
             auto const text = value.text();
             for (auto const& each:
                  { value.name(), value.typeName(), text, value.raw().text(), value.explanation() })
-                if (!isUtf8(each))
-                    fail("a text that is no UTF-8");
+                checkText("a text of a value", each);
             if (text.empty())
                 fail("a value without a text");
             if (depth == 0)
                 return;
             auto const count = value.childCount();
             auto const page = value.children(0, 5);
+            seen(page);
+            told.containers += text.starts_with("size ") && !page.values.empty() ? 1U : 0U;
             if (page.values.size() > 5 || (count.has_value() && page.values.size() > *count))
                 fail(std::format("a page has {} children", page.values.size()));
+            checkSecondPage(value, page);
             for (auto const& child: page.values)
                 check(child, depth - 1);
             if (count.has_value() && *count > 1000)
-                for (auto const& child: value.children(*count - 3, 5).values)
+            {
+                auto const last = value.children(*count - 3, 5);
+                seen(last);
+                for (auto const& child: last.values)
                     check(child, 0);
-            answers += value.write("1").has_value() ? 1U : 0U;
+            }
+            write(value);
+        }
+
+        void seen(Children const& page)
+        {
+            ++told.ends[static_cast<std::size_t>(std::to_underlying(page.end))];
+        }
+
+        /// Checks that two short pages have the children of a long one.
+        void checkSecondPage(Value const& value, Children const& whole)
+        {
+            constexpr auto First = uint32_t { 2 };
+            if (whole.values.size() <= First)
+                return;
+            auto const begin = value.children(0, First);
+            auto const rest = value.children(First, static_cast<uint32_t>(whole.values.size()) - First);
+            auto names = std::vector<std::string> {};
+            for (auto const* const page: { &begin, &rest })
+                for (auto const& child: page->values)
+                    names.push_back(child.name());
+            if (begin.end != WalkEnd::PageFull
+                || !std::ranges::equal(names, whole.values, {}, {}, &Value::name))
+                fail("the second page does not go on where the first ends");
+        }
+
+        /// Checks that a value which was changed is shown in a form it can be changed to. The text of a
+        /// pointer may be that of what it leads to instead.
+        void write(Value const& value)
+        {
+            if (!value.write("1").has_value())
+                return;
+            ++told.answers;
+            auto const text = value.text();
+            auto const isOfTarget = text.starts_with('"') || text.starts_with('&');
+            if (!isOfTarget && !value.write(text).has_value())
+                fail(std::format("`{}` was written to a `{}`, but is refused", text, value.typeName()));
+            else if (value.text() != text)
+                fail(std::format("`{}` was written, and `{}` is there", text, value.text()));
+            _guest->restore();
+        }
+
+        void checkText(std::string_view what, std::string_view text)
+        {
+            if (!isUtf8(text))
+                fail(std::format("{} is no UTF-8", what));
+        }
+
+        /// Checks why there is no answer.
+        void check(SymbolError const& error)
+        {
+            if (describe(error).empty())
+                fail("a refusal without a word");
+            checkText("a refusal", describe(error));
+            checkText("what a refusal says of the reason", error.detail);
+            for (auto const& file: error.files)
+                checkText("a file's path", file);
         }
 
         debug::CodeMap const* _map;
         DwarfSymbols* _symbols;
         Effort _effort;
-        Numbers _guest;
+        std::optional<MadeUpGuest> _guest; ///< Never empty: a guest is not assigned to.
     };
 } // namespace
 
-std::expected<uint64_t, std::string> readEverything(debug::CodeMap const& map,
-                                                    dwarf::Sections const& sections,
-                                                    SymbolOptions const& options,
-                                                    Effort const& effort)
+WhatWasTold& WhatWasTold::operator+=(WhatWasTold const& other) noexcept
+{
+    answers += other.answers;
+    containers += other.containers;
+    std::ranges::transform(ends, other.ends, ends.begin(), std::plus {});
+    return *this;
+}
+
+std::expected<WhatWasTold, std::string> readEverything(debug::CodeMap const& map,
+                                                       dwarf::Sections const& sections,
+                                                       SymbolOptions const& options,
+                                                       Effort const& effort)
 {
     auto const symbols = DwarfSymbols::createFrom(map, sections, options);
     if (!symbols.has_value())
-        return uint64_t { 0 };
+        return WhatWasTold {};
     auto asking = Asking { map, **symbols, effort };
     asking.all();
     if (!asking.finding.empty())
         return std::unexpected { std::move(asking.finding) };
-    return asking.answers + 1;
+    // The budget bounds what may grow. A few tables are kept beside it.
+    constexpr auto Beside = uint64_t { 64 } << 10U;
+    if (auto const kept = (*symbols)->keptBytes(); kept > options.memoryBudget + Beside)
+        return std::unexpected { std::format(
+            "{} bytes are kept, of a budget of {}", kept, options.memoryBudget) };
+    ++asking.told.answers;
+    return asking.told;
 }
 
 } // namespace isoline::symbols::testing
