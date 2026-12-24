@@ -532,6 +532,16 @@ namespace
 
         [[nodiscard]] Evaluated evaluate(NodeIndex index, NameNode const& node)
         {
+            // Rust writes the names of the program's own from `crate` on.
+            if (isRust() && node.name.starts_with("::"))
+            {
+                auto const inCrate = std::format("crate{}", node.name);
+                return refused(ExpressionErrorCode::UnknownName,
+                               index,
+                               _lookup(inCrate).value.has_value()
+                                   ? std::format("write {}", inBackquotes(inCrate))
+                                   : std::string {});
+            }
             auto found = _lookup(node.name);
             if (!found.value.has_value())
             {
