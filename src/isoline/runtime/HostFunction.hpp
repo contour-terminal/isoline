@@ -155,7 +155,9 @@ struct InvocationResult
 /// an InvocationScope and a RefusalScope of its own: an outermost call starts a fresh step budget, a
 /// nested one shares its caller's. A call that fails a check is HostFailure{ArgumentMismatch}, never a
 /// failed precondition: no guest code runs. A call past StoreLimits::maxNestedInvocations enters and
-/// traps with CallStackExhausted.
+/// traps with CallStackExhausted. A call made while the budget is lent to generated code (from a typed host
+/// function that settles nothing: a leaf, or a re-entry callable outside its ReentryContext) is refused
+/// first, HostFailure{LeafReentry}, nothing run or charged.
 /// @param store The store holding the function.
 /// @param executor What executes it.
 /// @param function Its address.

@@ -1138,6 +1138,72 @@ TEST_CASE("NestedTypedCall.anotherStoresTypedCallIsAnArgumentMismatch", "[typed-
     });
 }
 
+TEST_CASE("NestedTypedCall.aLeafThatReentersIsRefused", "[typed-host]")
+{
+    // Owner ruling 1 of #416 milestone 2: a typed leaf, whose call leaves the budget lent to the generated
+    // code that called it, captured the api::Store and calls into it: refused, HostFailure{LeafReentry},
+    // nothing run or charged, and the store goes on. A re-entry callable that calls back through the store,
+    // not its context, is refused alike. An interpreter lends no budget, so its call runs as a nested checked
+    // call.
+    auto const leaf = GENERATE(true, false);
+    CAPTURE(leaf);
+    onEveryEngine([leaf](EngineRow const& row, ExecutionMode mode) {
+        auto const setup = Setup { row, mode, StoreLimits {} };
+        auto const allocator = setup.engine().defaultMemoryAllocator();
+        auto store = Store { setup.engine(), *allocator };
+        auto down = std::optional<TypedCall<uint32_t(uint32_t)>> {};
+        auto seen = std::vector<std::expected<uint32_t, CallError>> {};
+        auto const reenter = [&](uint32_t value) {
+            seen.push_back(down->call(store, value - 1));
+            return value;
+        };
+        auto imports = Imports {};
+        auto const type =
+            FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } };
+        if (leaf)
+            imports.define("host",
+                           "h",
+                           type,
+                           isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                               [&](uint32_t value) noexcept { return reenter(value); }));
+        else
+            imports.define(
+                "host",
+                "h",
+                type,
+                isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                    [&](ReentryContext& /*context*/, uint32_t value) noexcept { return reenter(value); }));
+        imports.define(
+            "host",
+            "interrupt",
+            FuncType {},
+            isoline::api::makeHostFunction([](HostContext&, std::span<Value const>, std::span<Value>) noexcept
+                                               -> std::expected<void, Abrupt> { return {}; }));
+        auto const instance = store.instantiate(setup.module(), imports);
+        REQUIRE(instance.has_value());
+        down.emplace(*instance->typed<uint32_t(uint32_t)>("down"));
+        auto const result = down->call(store, 2);
+        REQUIRE(result.has_value());
+        CHECK(*result == 2U);
+        REQUIRE(seen.size() == (row.engine == ExecutionEngine::Compiled ? 1U : 2U));
+        if (row.engine == ExecutionEngine::Compiled)
+        {
+            REQUIRE_FALSE(seen[0].has_value());
+            CHECK(seen[0].error().detail
+                  == CallError::Detail {
+                      isoline::api::HostFailure { .kind = isoline::api::HostFailureKind::LeafReentry,
+                                                  .code = 0,
+                                                  .mismatch = std::nullopt } });
+            CHECK(seen[0].error().failure() == CallFailure::HostFailure);
+        }
+        CHECK(store.used(Limit::NestedInvocations) == 0);
+        CHECK(store.used(Limit::StackValues) == 0);
+        // The store goes on, by the checked path and by the typed lane.
+        CHECK(down->call(store, 0) == std::expected<uint32_t, CallError> { 0U });
+        CHECK(down->call(store, 0) == std::expected<uint32_t, CallError> { 0U });
+    });
+}
+
 namespace
 {
 

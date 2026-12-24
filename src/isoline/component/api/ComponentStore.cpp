@@ -55,6 +55,8 @@ namespace
             case isoline::api::HostFailureKind::Embedder: return "embedder failure";
             case isoline::api::HostFailureKind::ResultMismatch: return "results not of the function's type";
             case isoline::api::HostFailureKind::ArgumentMismatch: return "arguments not of their types";
+            case isoline::api::HostFailureKind::LeafReentry:
+                return "a call into the store with its budget lent";
         }
         return "host failure"; // uncovered(exhaustive-switch)
     }

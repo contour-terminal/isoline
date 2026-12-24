@@ -1094,10 +1094,13 @@ std::expected<void, CallError> Store::holdResults(std::span<Value> results,
 CallError Store::failedCall(runtime::InvocationResult const& invoked, GivenExceptions exceptions) noexcept
 {
     // A refused call ran nothing: what is wrong with it is the mismatch its checks found. A Function
-    // names a function its store holds, so the refusal always names one.
+    // names a function its store holds, so the refusal always names one; or it came from a typed host
+    // function that settles nothing (HostFailureKind::LeafReentry), which is the failure itself.
     if (invoked.entry == runtime::Entry::Refused)
     {
         auto const& failure = std::get<HostFailure>(invoked.outcome.error());
+        if (failure.kind == runtime::HostFailureKind::LeafReentry)
+            return CallError { .detail = failure, .refusedGrowth = invoked.refusedGrowth };
         ISOLINE_INVARIANT(failure.mismatch.has_value());
         return CallError { .detail = *failure.mismatch, .refusedGrowth = invoked.refusedGrowth };
     }

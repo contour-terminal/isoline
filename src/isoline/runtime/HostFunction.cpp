@@ -209,6 +209,16 @@ InvocationResult invokeChecked(Store& store,
                                std::span<Value const> const& args,
                                std::span<Value> const& results) noexcept
 {
+    // A typed host function that settles nothing (a leaf, a re-entry callable outside its context) runs
+    // with the budget lent to the generated code that called it: a call into the store from it is refused,
+    // before anything runs or is charged (owner ruling 1 of #416 milestone 2).
+    if (store.budgetState() == BudgetState::Lent) [[unlikely]]
+        return InvocationResult {
+            .entry = Entry::Refused,
+            .outcome = std::unexpected { Abrupt {
+                HostFailure { .kind = HostFailureKind::LeafReentry, .code = 0, .mismatch = std::nullopt } } },
+            .refusedGrowth = {}
+        };
     auto const checked = checkCall(store, function, args, results.size());
     if (!checked)
         return InvocationResult { .entry = Entry::Refused,
