@@ -244,6 +244,7 @@ namespace
     /// to read 4 bytes of the guest's stream to address 128, and waits in the same way.
     /// - `hears` writes 7 to address 64, calls callee, yields, and returns what is at address 64.
     /// - `waits` is `asks`, exported.
+    /// - `keeps-then-gets` does what `keeps` does, and calls the host's `get` before it waits.
     /// - `asks-sync` calls `later` and waits in the call, `reads-sync` reads the stream and waits in the
     /// read,
     ///   and `waits-back` waits for `later` between two calls of its callback.
@@ -352,6 +353,10 @@ namespace
           (call $waits-for (global.get $writable)))
         (func $keeps (result i32)
           (call $waits-for (i32.shr_u (call $keep (global.get $resource)) (i32.const 4))))
+        (func $keeps-then-gets (result i32) (local $kept i32)
+          (local.set $kept (i32.shr_u (call $keep (global.get $resource)) (i32.const 4)))
+          (drop (call $get))
+          (call $waits-for (local.get $kept)))
         (func $keep-ends (param $both i64)
           (global.set $readable (i32.wrap_i64 (local.get $both)))
           (global.set $writable (i32.wrap_i64 (i64.shr_u (local.get $both) (i64.const 32)))))
@@ -1429,6 +1434,68 @@ TEST_CASE("ComponentDebug.aSuspendedStackEndsAsTheGuestGoesOn", "[debug]")
     program.instance.reset();
     program.store.reset();
     checkEnded();
+}
+
+TEST_CASE("ComponentDebug.aStackOfAThreadThatAFailedCallMadeEndsWithTheCall", "[debug]")
+{
+    // The host, called by the handler's call, lists the thread which that call made and which ends as it
+    // fails.
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, {}, PendingGuest };
+    program.guest.breakAt(program.component, "callee");
+    auto const* stopped = static_cast<debug::PausedGuest const*>(nullptr);
+    auto kept = std::vector<debug::SuspendedStack> {};
+    auto wasGood = false;
+    program.onGet = [&] {
+        kept = stopped->suspended();
+        wasGood = kept.size() == 1 && kept[0].locals(1).has_value();
+    };
+    program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+        stopped = &paused;
+        auto const& module = *paused.moduleOf(paused.frames().front());
+        auto const call = callAtStop(paused, DebuggedComponent::functionNamed(module, "keeps-then-gets"));
+        CHECK((call.error && call.error->refusal == debug::CallRefusal::WouldWait));
+        REQUIRE(kept.size() == 1);
+        CHECK(kept[0].locals(1).error_or(debug::DebugError::NotOffered) == debug::DebugError::Expired);
+        CHECK(kept[0].store() == nullptr);
+        // Those that wait on are listed anew.
+        CHECK(paused.suspended().empty());
+        return std::nullopt;
+    };
+    auto pending = program.call("owns");
+    REQUIRE(pending.has_value());
+    CHECK_FALSE(program.drive().has_value());
+    CHECK(wasGood);
+    CHECK(pending->state() == PendingState::Returned);
+}
+
+TEST_CASE("ComponentDebug.anotherThreadReadsTheStacksWhileTheLoopIsParked", "[debug][gc]")
+{
+    // As a session does it, whose thread asks while the store's waits between two turns.
+    auto program = Program { isoline::api::availableDispatches().front(), {}, keepingGuest() };
+    auto pending = program.call("keeps");
+    REQUIRE(pending.has_value());
+    auto threads = std::vector<GuestThread> {};
+    auto stacks = std::vector<debug::SuspendedStack> {};
+    auto field = std::optional<isoline::api::Value> {};
+    std::thread { [&] {
+        threads = program.store->threads();
+        stacks = program.guest.debugger.suspended();
+        if (stacks.size() != 1)
+            return;
+        auto& core = *stacks[0].store();
+        auto const scope = isoline::api::RootScope { core };
+        if (auto const operands = stacks[0].operands(1); operands && !operands->empty())
+            field =
+                core.structGet(std::get<isoline::api::Ref>(std::get<isoline::api::Value>(operands->at(0))), 0)
+                    .value();
+    } }.join();
+    REQUIRE(stacks.size() == 1);
+    REQUIRE(threads.size() == 2);
+    CHECK(threads[0].stack == stacks[0].id());
+    CHECK(field == isoline::api::Value { isoline::api::I32 { 42 } });
+    CHECK_FALSE(program.drive().has_value());
+    CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 84);
 }
 
 TEST_CASE("ComponentDebug.aStackOfAnEarlierWaitIsNotTakenForOneOfALater", "[debug]")

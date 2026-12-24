@@ -1425,7 +1425,7 @@ ISOLINE_FIBER_SWITCH_SITE fiber::FiberState Store::resumeFiber([[maybe_unused]] 
     if (signal == fiber::ResumeSignal::Unwind)
         context.markUnwinding();
     if (_debugger != nullptr)
-        _debugger->guestGoesOn();
+        _debugger->stackResumed(signal);
     auto const on = runtime::ExecutionContextSwitch { _runtime, context };
     return fiber.resume(signal);
 }

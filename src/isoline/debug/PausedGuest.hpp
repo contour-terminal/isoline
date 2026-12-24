@@ -334,7 +334,7 @@ namespace detail
 /// It is used as the PausedGuest it is of, and good as long: until IDebugHandler::onStop() returns; between
 /// two turns until any guest code goes on. It may be kept longer: then id() and frames() are as they were,
 /// and every read is refused (DebugError::Expired), also once the store is gone. A call of the guest at a
-/// stop (PausedGuest::call()) ends none.
+/// stop (PausedGuest::call()) ends none, unless it fails and ends threads that it had made.
 class SuspendedStack
 {
   public:

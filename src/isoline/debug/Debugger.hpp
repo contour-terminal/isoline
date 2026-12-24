@@ -8,6 +8,7 @@
 
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/debug/PausedGuest.hpp>
+#include <isoline/fiber/Fiber.hpp>
 
 namespace isoline::api
 {
@@ -250,8 +251,9 @@ class Debugger
     void prepare(api::Store& store, api::Module const& module);
 
     /// Tells it that its store resumes a suspended stack, on which guest code goes on without another word of
-    /// the engine (SuspendedStack).
-    void guestGoesOn() noexcept;
+    /// the engine, or ends (SuspendedStack).
+    /// @param signal Whether it goes on or is unwound.
+    void stackResumed(fiber::ResumeSignal signal) noexcept;
 
     /// Detaches it from its store, whose instances are gone.
     void detach() noexcept;

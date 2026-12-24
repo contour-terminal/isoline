@@ -129,7 +129,8 @@ struct SubtaskResolved
 };
 
 /// Ready once the task resolved, or ended: the resumer of a thread that ended it unresolved reports that
-/// thread's error.
+/// thread's error. No thread waits for it, but the host's loop alone, on the host's stack
+/// (Scheduler::runUntil()): so no GuestThread is ever listed with it, and no test of the list has it.
 struct TaskResolved
 {
     TaskTable const* tasks = nullptr; ///< The table the task is in.

@@ -20,6 +20,7 @@
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/debug/detail/BreakpointTable.hpp>
 #include <isoline/debug/detail/Stepper.hpp>
+#include <isoline/fiber/Fiber.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/runtime/DebugHook.hpp>
 #include <isoline/runtime/ExecutionContext.hpp>
@@ -283,6 +284,17 @@ class Debugger::Hook final: public runtime::IDebugHook, public detail::ISuspende
     {
         if (_handling == Handling::No)
             _rest.reset();
+    }
+
+    /// Debugger::stackResumed().
+    void stackResumed(fiber::ResumeSignal signal) noexcept
+    {
+        // A call of the handler's that fails takes the threads it made with it, which a list made meanwhile,
+        // by a host function it called, may name.
+        if (signal == fiber::ResumeSignal::Unwind)
+            _rest.reset();
+        else
+            guestGoesOn();
     }
 
     /// Debugger::suspended().
@@ -602,9 +614,9 @@ void Debugger::prepare(api::Store& store, api::Module const& module)
     Require(added.has_value());
 }
 
-void Debugger::guestGoesOn() noexcept
+void Debugger::stackResumed(fiber::ResumeSignal signal) noexcept
 {
-    _hook->guestGoesOn();
+    _hook->stackResumed(signal);
 }
 
 void Debugger::detach() noexcept
