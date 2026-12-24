@@ -512,7 +512,7 @@ struct ReentryBracket
         auto context = ReentryContext { state, store, ReentryLane::stackOf(store) };
         auto result = outcome(context);
         state.stackValuesLeft += cost;
-        // The HostReturn poll's fast path, its step the one the adapter gave back: no interrupt, a step left.
+        // The HostReturn poll's fast path, its step the one the adapter left: no interrupt, a step left.
         if (result.has_value() && state.interruptFlag->load(std::memory_order_relaxed) == 0
             && state.stepsLeft != 0) [[likely]]
         {

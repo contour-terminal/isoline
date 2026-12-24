@@ -3914,16 +3914,23 @@ void emitHostAdapter(Assembler& assembler,
     emit(Mnemonic::Mov64RI, { gpr(Gpr::Rax), immediate(cost) });
     emit(Mnemonic::Cmp64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::StackValuesLeft)) });
     assembler.jumpTo(generic, ConditionCode::Above);
-    // 2. The FunctionEntry poll's fast path: no interrupt, and two steps left, which it takes, the HostReturn
-    // poll's too; with fewer, the generic path polls step by step. The HostReturn poll is then the flag's
-    // alone, its slow path giving the step back before PollSlow takes it.
+    // 2. The FunctionEntry poll's fast path: no interrupt, and two steps left, which a leaf takes, the
+    // HostReturn poll's too; with fewer, the generic path polls step by step. A leaf's HostReturn poll is
+    // then the flag's alone, its slow path giving the step back before PollSlow takes it.
     emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::InterruptFlag)) });
     emit(Mnemonic::Cmp8MI, { at(Gpr::Rax), immediate(0) });
     assembler.jumpTo(generic, ConditionCode::NotEqual);
     emit(Mnemonic::Mov64RM, { gpr(Gpr::Rax), at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)) });
     emit(Mnemonic::Sub64RI8, { gpr(Gpr::Rax), immediate(2) });
     assembler.jumpTo(generic, ConditionCode::Below);
+    // A context callable's record is tagged (runtime::TypedHostContextTag): out of line (contextEntry below),
+    // which takes the FunctionEntry poll's step alone, the thunk's frame taking the HostReturn poll's.
+    auto const contextEntry = assembler.label();
+    auto const entered = assembler.label();
+    emit(Mnemonic::Test64RI, { gpr(HostAdapterRecord), immediate(1) });
+    assembler.jumpTo(contextEntry, ConditionCode::NotEqual);
     emit(Mnemonic::Mov64MR, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), gpr(Gpr::Rax) });
+    assembler.bind(entered);
     // 3. The thunk's words under the host convention: thunk(callable, frame, words...), after Microsoft x64's
     // hidden result pointer.
     auto words = std::pmr::vector<ThunkWord> { &memory };
@@ -3948,20 +3955,6 @@ void emitHostAdapter(Assembler& assembler,
         emit(Mnemonic::Lea64RM, { gpr(registerOf(0)), at(Gpr::Rsp, resultArea) });
     constexpr auto CallableAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, callable));
     constexpr auto ThunkAt = static_cast<int64_t>(offsetof(runtime::TypedHostRecord, thunk));
-    // A context callable's record is tagged (runtime::TypedHostContextTag): untagged, and its caller, this
-    // instance's context, written where the executor's frame around its call reads it.
-    auto const untagged = assembler.label();
-    emit(Mnemonic::Test64RI, { gpr(HostAdapterRecord), immediate(1) });
-    assembler.jumpTo(untagged, ConditionCode::Equal);
-    emit(Mnemonic::Sub64RI8, { gpr(HostAdapterRecord), immediate(1) });
-    // Its HostReturn poll is the executor's frame's, through the store: the step taken for it given back.
-    emit(Mnemonic::Add64MI8, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), immediate(1) });
-    emit(Mnemonic::Mov64MR,
-         { at(Gpr::R15,
-              offsetOf(ExecutionStateField::TypedHostFrame)
-                  + static_cast<int64_t>(offsetof(runtime::TypedHostFrame, caller))),
-           gpr(Gpr::R14) });
-    assembler.bind(untagged);
     emit(Mnemonic::Mov64RM, { gpr(registerOf(lead)), at(HostAdapterRecord, CallableAt) });
     emit(Mnemonic::Lea64RM,
          { gpr(registerOf(lead + 1)), at(Gpr::R15, offsetOf(ExecutionStateField::TypedHostFrame)) });
@@ -4068,6 +4061,20 @@ void emitHostAdapter(Assembler& assembler,
     leave(HostAdapterStatus::Resumed);
     assembler.bind(generic);
     leave(HostAdapterStatus::Generic);
+    // A context callable's entry, out of line: its record untagged; one step taken, the FunctionEntry poll's,
+    // its HostReturn poll being the thunk's frame's (the executor's, or a re-entry callable's bracket),
+    // through the store; and its caller, this instance's context, written where that frame reads it. Neither
+    // rax nor r11 is an argument register, nor is r14, which the internal convention preserves.
+    assembler.bind(contextEntry);
+    emit(Mnemonic::Sub64RI8, { gpr(HostAdapterRecord), immediate(1) });
+    emit(Mnemonic::Add64RI8, { gpr(Gpr::Rax), immediate(1) });
+    emit(Mnemonic::Mov64MR, { at(Gpr::R15, offsetOf(ExecutionStateField::StepsLeft)), gpr(Gpr::Rax) });
+    emit(Mnemonic::Mov64MR,
+         { at(Gpr::R15,
+              offsetOf(ExecutionStateField::TypedHostFrame)
+                  + static_cast<int64_t>(offsetof(runtime::TypedHostFrame, caller))),
+           gpr(Gpr::R14) });
+    assembler.jumpTo(entered);
 }
 
 namespace

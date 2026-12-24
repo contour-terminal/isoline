@@ -260,7 +260,8 @@ either fails, so that the generic path then charges and polls in the reference's
 record's thunk under the host's convention (each number a 64-bit word; each `v128` a native vector in a vector register
 on arm64 and x86-64 System V, two words on Microsoft x64); calls it; takes the HostReturn poll; and puts the result
 where the internal convention wants it. A *leaf* (a callable without a `HostContext&`) needs nothing more. A *context*
-callable's record is tagged in its low bit: the adapter writes the caller's instance context to the execution state's
+callable's record is tagged in its low bit: out of line, the adapter takes the FunctionEntry poll's step alone, the
+HostReturn poll being the thunk's frame's, writes the caller's instance context to the execution state's
 `TypedHostFrame`, and the thunk runs the callable inside the executor's frame (`execution::runTypedContext()`), which
 settles the budget, keeps the stack's state for a switch below it and takes the polls through the store, as `CallHost`
 does. Where the function records exception sites, the call site records the exit frame before a context callable's
