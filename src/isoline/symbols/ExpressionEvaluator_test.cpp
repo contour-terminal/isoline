@@ -47,6 +47,7 @@ struct Made
     std::optional<std::string> string {};     ///< What quoted() gives, all of it.
     std::optional<std::string> quotedText {}; ///< What quoted() gives, as it is.
     bool isEndless = false;                   ///< Whether nobody can tell where the string ends.
+    bool isItsOwnTarget = false;              ///< Whether it is a pointer to itself.
     std::vector<Made> children {};
     std::vector<Made> elements {};   ///< What element() gives, from 0 on.
     std::vector<Made> before {};     ///< What element() gives for -1, if there is one.
@@ -99,6 +100,8 @@ class MadeValue final: public IValue
     }
     [[nodiscard]] Lookup child(std::string_view name) override
     {
+        if (_made.isItsOwnTarget && name == "*")
+            return { .value = Value { std::make_shared<MadeValue>("*", _made) } };
         auto found = IValue::child(name);
         if (!found.value.has_value() && !_made.unfound.empty())
             return { .certainty = Certainty::Uncertain, .detail = _made.unfound };
@@ -218,6 +221,20 @@ class MadeValue final: public IValue
             .number = Address { 16 },
             .children = { named("*", { .text = "{}", .children = { named("y", i(2)) } }) },
             .unfound = "a base cannot be read" } },
+        // As `&Box<Point>` and `&(i32, (i32, i32))` of Rust.
+        { "boxed", pointer(0x3000, { pointer(0x3010, { point }) }) },
+        { "lent", pointer(0x3100, { pointer(0x3110, { pair }) }) },
+        // What it points to has a member of the name as well.
+        { "shadowing",
+          { .text = "0x10",
+            .number = Address { 16 },
+            .children = { named("x", i(1)), named("*", pointer(0x3010, { point })) } } },
+        { "hidingDeeper",
+          { .text = "0x10",
+            .number = Address { 16 },
+            .children = { named("*", pointer(0x3010, { point })) },
+            .unfound = "a base cannot be read" } },
+        { "endless", { .text = "0x10", .number = Address { 16 }, .isItsOwnTarget = true } },
         { "tupleOfTwo",
           { .text = "(1)", .children = { named("__0", i(1)) }, .unfound = "a base cannot be read" } },
         { "keyed",
@@ -454,6 +471,53 @@ TEST_CASE("ExpressionEvaluator.followsMembersPointersAndElements")
     auto const number = frame.evaluate("p->x + 0");
     REQUIRE(number.has_value());
     CHECK_FALSE(number->value().has_value());
+}
+
+TEST_CASE("ExpressionEvaluator.aMemberIsFoundThroughTheReferencesOfRust")
+{
+    auto frame = Frame {};
+    frame.rules.language = SourceLanguage::Rust;
+    for (auto const& row: std::to_array<ResultRow>({
+             { "point.x", "3" },
+             { "tuple.0", "1" },
+             { "tuple.1.0", "2" },
+             { "p.x", "3" },
+             { "boxed.x", "3" },
+             { "boxed.x == 3 && (*boxed).y == -4", "true" },
+             { "(**boxed).x", "3" },
+             { "lent.1", "3" },
+             // The nearest one, as in Rust.
+             { "shadowing.x", "1" },
+             { "shadowing.y", "-4" },
+         }))
+    {
+        INFO("expression: " << row.text);
+        CHECK(frame.textOf(row.text) == row.result);
+    }
+    for (auto const* const text: { "boxed.z", "null_.x", "endless.x" })
+    {
+        INFO("expression: " << text);
+        auto const missing = frame.evaluate(text);
+        REQUIRE_FALSE(missing.has_value());
+        CHECK(missing.error().code == Code::UnknownMember);
+    }
+
+    // What is not certain on the way makes the member uncertain.
+    auto const doubted = frame.evaluate("hidingDeeper.x");
+    REQUIRE(doubted.has_value());
+    CHECK(doubted->text() == "3");
+    CHECK(doubted->doubt() == "`hidingDeeper.x` may be another one: a base cannot be read");
+
+    // C and C++ follow one pointer.
+    for (auto const language: { SourceLanguage::C, SourceLanguage::Unknown })
+    {
+        frame.rules.language = language;
+        CHECK(frame.textOf("p.x") == "3");
+        CHECK(frame.textOf("(*boxed).x") == "3");
+        auto const refused = frame.evaluate("boxed.x");
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().code == Code::UnknownMember);
+    }
 }
 
 TEST_CASE("ExpressionEvaluator.comparesStrings")
