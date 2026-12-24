@@ -323,7 +323,8 @@ namespace
 std::expected<LoadedComponent, Failure> loadComponent(VerbContext const& context,
                                                       VerbArguments arguments,
                                                       std::span<std::byte const> bytes,
-                                                      DebugSetup const* debugged)
+                                                      DebugSetup const* debugged,
+                                                      std::optional<wasi::Grants> given)
 {
     auto const& input = arguments.input;
     if (arguments.isGiven(VerbOption::Invoke))
@@ -333,7 +334,8 @@ std::expected<LoadedComponent, Failure> loadComponent(VerbContext const& context
                                 input));
     if (context.environment.loop == nullptr)
         return fail(Refusal::InternalError, std::format("{}: error: internal error: no event loop", input));
-    auto grants = grantsFrom(arguments, context.environment.processEnvironment, input);
+    auto grants = given.has_value() ? std::expected<wasi::Grants, std::string> { *std::move(given) }
+                                    : grantsFrom(arguments, context.environment.processEnvironment, input);
     if (!grants)
         return fail(Refusal::CommandLine, std::format("{}: error: {}", input, grants.error()));
     auto policy = networkPolicyFrom(arguments);

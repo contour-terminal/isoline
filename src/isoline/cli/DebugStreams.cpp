@@ -82,15 +82,14 @@ core::async::Task<std::expected<core::net::StreamRead, core::net::NetError>> Fil
     co_return core::net::StreamRead { .bytes = std::move(chunk->bytes), .end = end };
 }
 
-FileOutputStream::FileOutputStream(std::shared_ptr<core::fs::IDescriptor> file) noexcept:
-    _file { std::move(file) }
+FileOutputStream::FileOutputStream(std::shared_ptr<OutputFile const> file) noexcept: _file { std::move(file) }
 {
 }
 
 core::async::Task<std::expected<std::size_t, core::net::NetError>> FileOutputStream::write(
     std::vector<std::byte> bytes)
 {
-    auto const written = co_await _file->append(std::move(bytes));
+    auto const written = co_await _file->descriptor->append(std::move(bytes));
     if (!written)
         co_return std::unexpected { netErrorOf(written.error()) };
     co_return *written;
@@ -105,11 +104,15 @@ core::async::Task<std::expected<std::unique_ptr<core::net::IInputStream>, std::s
     auto file = co_await files->openHostFile(*host, core::fs::OpenFlags::None);
     if (!file)
         co_return cannotOpen(path, file.error().toString());
+    // A pipe has no place to read at, and would look like an empty file to the guest.
+    if (auto const first = co_await (*file)->read(1, 0); !first)
+        co_return std::unexpected { std::format(
+            "{} is no file that can be read from its start: {}", path, first.error().toString()) };
     co_return std::make_unique<FileInputStream>(*std::move(file));
 }
 
-core::async::Task<std::expected<std::shared_ptr<core::fs::IDescriptor>, std::string>> openOutputFile(
-    core::fs::IDescriptorFileSystem* files, std::string path)
+core::async::Task<std::expected<std::unique_ptr<core::fs::IDescriptor>, std::string>> openOutputFile(
+    core::fs::IDescriptorFileSystem* files, std::string path, OldContents old)
 {
     using core::fs::DescriptorFlags;
     using core::fs::OpenFlags;
@@ -124,11 +127,12 @@ core::async::Task<std::expected<std::shared_ptr<core::fs::IDescriptor>, std::str
     auto file = co_await (*directory)
                     ->openAt(core::fs::SymlinkPolicy::Follow,
                              core::pathToUtf8(host->filename()),
-                             OpenFlags::Create | OpenFlags::Truncate,
+                             old == OldContents::Emptied ? OpenFlags::Create | OpenFlags::Truncate
+                                                         : OpenFlags::Create,
                              DescriptorFlags::Write);
     if (!file)
         co_return cannotOpen(path, file.error().toString());
-    co_return std::shared_ptr<core::fs::IDescriptor> { *std::move(file) };
+    co_return *std::move(file);
 }
 
 } // namespace isoline::cli

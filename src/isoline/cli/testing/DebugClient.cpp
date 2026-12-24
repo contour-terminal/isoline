@@ -129,6 +129,16 @@ int64_t DebugClient::launch(json::Object arguments)
     return seq;
 }
 
+std::optional<json::Value> DebugClient::refusalOf(json::Object arguments)
+{
+    initialize();
+    auto const seq = send("launch", std::move(arguments));
+    auto message = await("answer to the launch", [&](json::Value const& each) {
+        return each["event"].asString() == "initialized" || each["request_seq"].asInteger() == seq;
+    });
+    return message["event"].asString().has_value() ? std::nullopt : std::optional { std::move(message) };
+}
+
 DebugClient::End DebugClient::runToEnd()
 {
     static_cast<void>(ask("configurationDone"));

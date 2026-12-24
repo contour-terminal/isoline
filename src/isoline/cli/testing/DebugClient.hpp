@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -62,6 +63,11 @@ class DebugClient
     /// @param arguments The launch's.
     /// @return The launch's number, whose response comes with configurationDone.
     int64_t launch(json::Object arguments);
+
+    /// Initializes the session, launches a program and waits until it can be configured, or is refused.
+    /// @param arguments The launch's.
+    /// @return The refusal; none where it can be configured.
+    [[nodiscard]] std::optional<json::Value> refusalOf(json::Object arguments);
 
     /// What the program ended with.
     struct End

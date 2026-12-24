@@ -12,6 +12,7 @@
 #include <utility>
 
 #include <isoline/cli/DebugLauncher.hpp>
+#include <isoline/cli/FileAccess.hpp>
 #include <isoline/cli/ServerThreads.hpp>
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/VerbSupport.hpp>
@@ -81,6 +82,20 @@ namespace
     [[nodiscard]] ExitCode serveClient(VerbContext const& context, VerbArguments const& arguments)
     {
         auto const& environment = context.environment;
+        auto const& log = arguments.option(VerbOption::Log);
+        if (log == StandardStreamPath)
+            return reported(
+                context,
+                fail(
+                    Refusal::CommandLine,
+                    std::format("{}: error: standard output is the client's; name a file (--log)", Subject)));
+        // A log nobody can write is told before a session, and a server that is killed leaves this line.
+        if (log.has_value())
+        {
+            auto const text = std::format("{}: the session has begun\n", Subject);
+            if (auto const begun = writeOutput(context, *log, std::as_bytes(std::span { text })); !begun)
+                return reported(context, begun);
+        }
         if (environment.debugClient == nullptr || environment.loop == nullptr)
             return reported(
                 context,
@@ -95,7 +110,7 @@ namespace
                                                     .serve = [&session] { session.serve(); },
                                                     .run = [&] { outcome = session.run(); },
                                                     .end = [&client] { client->close(); } });
-        auto const code = concluded(context, arguments.option(VerbOption::Log), failureOf(end, outcome));
+        auto const code = concluded(context, log, failureOf(end, outcome));
         // Before anything here is destroyed: a stuck thread still uses the client and the session.
         if (end.threads == ServerThreadsEnd::Stuck)
             endProcessAtOnce(context, code); // uncovered(stuck-client)

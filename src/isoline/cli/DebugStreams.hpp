@@ -73,33 +73,48 @@ class FileInputStream final: public core::net::IInputStream
     uint64_t _offset = 0; ///< Where the next read begins.
 };
 
+/// A file for the guest's output, whose stream is made before it is opened: a program is prepared with its
+/// streams, and a launch that fails must change no file.
+struct OutputFile
+{
+    std::unique_ptr<core::fs::IDescriptor> descriptor {}; ///< It, opened for writing before the guest runs.
+};
+
 /// Standard output or error into a file, each write behind the last one.
 class FileOutputStream final: public core::net::IOutputStream
 {
   public:
-    /// @param file The file, opened for writing; the other stream may write to it, too.
-    explicit FileOutputStream(std::shared_ptr<core::fs::IDescriptor> file) noexcept;
+    /// @param file The file, opened before the first write; the other stream may write to it, too.
+    explicit FileOutputStream(std::shared_ptr<OutputFile const> file) noexcept;
 
     [[nodiscard]] core::async::Task<std::expected<std::size_t, core::net::NetError>> write(
         std::vector<std::byte> bytes) override;
 
   private:
-    std::shared_ptr<core::fs::IDescriptor> _file;
+    std::shared_ptr<OutputFile const> _file;
 };
 
-/// Opens the file a launch names for the guest's standard input.
+/// Opens the file a launch names for the guest's standard input. What cannot be read from its start, as a
+/// pipe or a terminal, is refused.
 /// @param files The file system; outlives the task and the stream.
 /// @param path The file.
 /// @return The stream; or a sentence saying why not.
 [[nodiscard]] core::async::Task<std::expected<std::unique_ptr<core::net::IInputStream>, std::string>>
 openInputFile(core::fs::IDescriptorFileSystem* files, std::string path);
 
-/// Opens the file a launch names for the guest's output, made where it is missing and emptied where it is
-/// not.
+/// What becomes of what is in a file that is opened for output.
+enum class OldContents : uint8_t
+{
+    Kept,    ///< It stays.
+    Emptied, ///< It goes.
+};
+
+/// Opens the file a launch names for the guest's output, made where it is missing.
 /// @param files The file system; outlives the task and the file.
 /// @param path The file.
+/// @param old What becomes of what is in it.
 /// @return It; or a sentence saying why not.
-[[nodiscard]] core::async::Task<std::expected<std::shared_ptr<core::fs::IDescriptor>, std::string>>
-openOutputFile(core::fs::IDescriptorFileSystem* files, std::string path);
+[[nodiscard]] core::async::Task<std::expected<std::unique_ptr<core::fs::IDescriptor>, std::string>>
+openOutputFile(core::fs::IDescriptorFileSystem* files, std::string path, OldContents old);
 
 } // namespace isoline::cli

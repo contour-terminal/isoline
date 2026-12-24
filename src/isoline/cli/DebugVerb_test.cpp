@@ -31,6 +31,7 @@
 #include <isoline/cli/DebugStreams.hpp>
 #include <isoline/cli/HandleStream.hpp>
 #include <isoline/cli/Host.hpp>
+#include <isoline/cli/LaunchArguments.hpp>
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/cli/testing/ClientChannel.hpp>
@@ -212,6 +213,122 @@ constexpr auto Arithmetic = std::string_view { R"((module
   (func (export "divides") (param i32) (result i32) (i32.div_s (i32.const 1) (local.get 0)))
   (func $deep (export "deep") (call $deep))))" };
 
+/// Its results differ with how it is run.
+constexpr auto Effects = std::string_view { R"((module
+  (memory 1 1 shared)
+  (func (export "_start"))
+  (func (export "results") (result i32) (i32.const 7))
+  (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))
+  (func (export "loops") (local $left i32)
+    (local.set $left (i32.const 1000))
+    (loop $again
+      (br_if $again (local.tee $left (i32.sub (local.get $left) (i32.const 1))))))))" };
+
+/// A command that exits with what it was granted: a variable counts 1, a directory 8, a working directory 32
+/// and an argument 64.
+constexpr auto Grants = std::string_view { R"((component
+  (import "wasi:cli/environment@0.3.2" (instance $environment
+    (export "get-environment" (func (result (list (tuple string string)))))
+    (export "get-arguments" (func (result (list string))))
+    (export "get-initial-cwd" (func (result (option string))))))
+  (import "wasi:cli/exit@0.3.2" (instance $exit
+    (export "exit-with-code" (func (param "status-code" u8)))))
+  (import "wasi:filesystem/types@0.3.2" (instance $types (export "descriptor" (type $d (sub resource)))))
+  (alias export $types "descriptor" (type $descriptor))
+  (import "wasi:filesystem/preopens@0.3.2" (instance $preopens
+    (export "descriptor" (type $pd (eq $descriptor)))
+    (export "get-directories" (func (result (list (tuple (own $pd) string)))))))
+  (alias export $environment "get-environment" (func $variables))
+  (alias export $environment "get-arguments" (func $arguments))
+  (alias export $environment "get-initial-cwd" (func $cwd))
+  (alias export $exit "exit-with-code" (func $end))
+  (alias export $preopens "get-directories" (func $directories))
+  (core module $libc
+    (memory (export "mem") 1)
+    (global $next (mut i32) (i32.const 1024))
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+      (local $at i32)
+      (local.set $at (i32.and (i32.add (global.get $next) (i32.const 7)) (i32.const -8)))
+      (global.set $next (i32.add (local.get $at) (local.get 3)))
+      (local.get $at)))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "mem" (core memory $mem))
+  (alias core export $libc "realloc" (core func $realloc))
+  (core func $variables-l (canon lower (func $variables) (memory $mem) (realloc $realloc)))
+  (core func $arguments-l (canon lower (func $arguments) (memory $mem) (realloc $realloc)))
+  (core func $cwd-l (canon lower (func $cwd) (memory $mem) (realloc $realloc)))
+  (core func $directories-l (canon lower (func $directories) (memory $mem) (realloc $realloc)))
+  (core func $end-l (canon lower (func $end)))
+  (core module $m
+    (import "" "mem" (memory 1))
+    (import "" "variables" (func $variables (param i32)))
+    (import "" "arguments" (func $arguments (param i32)))
+    (import "" "cwd" (func $cwd (param i32)))
+    (import "" "directories" (func $directories (param i32)))
+    (import "" "end" (func $end (param i32)))
+    (func (export "run")
+      (call $variables (i32.const 0))
+      (call $directories (i32.const 16))
+      (call $cwd (i32.const 32))
+      (call $arguments (i32.const 48))
+      (call $end (i32.add
+        (i32.add (i32.load (i32.const 4)) (i32.mul (i32.const 8) (i32.load (i32.const 20))))
+        (i32.add (i32.mul (i32.const 32) (i32.load8_u (i32.const 32)))
+                 (i32.mul (i32.const 64) (i32.load (i32.const 52))))))))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "mem" (memory $mem))
+    (export "variables" (func $variables-l))
+    (export "arguments" (func $arguments-l))
+    (export "cwd" (func $cwd-l))
+    (export "directories" (func $directories-l))
+    (export "end" (func $end-l))))))
+  (func $run async (result (result)) (canon lift (core func $i "run") async))
+  (instance $run-instance (export "run" (func $run)))
+  (export "wasi:cli/run@0.3.2" (instance $run-instance))))" };
+
+/// A command that fails where it may not look up a name, and succeeds whatever comes of it where it may.
+constexpr auto Lookup = std::string_view { R"((component
+  (type $v4 (tuple u8 u8 u8 u8))
+  (type $v6 (tuple u16 u16 u16 u16 u16 u16 u16 u16))
+  (type $ip (variant (case "ipv4" $v4) (case "ipv6" $v6)))
+  (type $ec (variant (case "access-denied") (case "invalid-argument") (case "name-unresolvable")
+    (case "temporary-resolver-failure") (case "permanent-resolver-failure") (case "other" (option string))))
+  (import "wasi:sockets/types@0.3.2" (instance $types
+    (export "ipv4-address" (type $a (eq $v4)))
+    (export "ipv6-address" (type $b (eq $v6)))
+    (type $made (variant (case "ipv4" $a) (case "ipv6" $b)))
+    (export "ip-address" (type $c (eq $made)))))
+  (alias export $types "ip-address" (type $address))
+  (import "wasi:sockets/ip-name-lookup@0.3.2" (instance $lookup
+    (export "ip-address" (type $a (eq $address)))
+    (export "error-code" (type $e (eq $ec)))
+    (export "resolve-addresses" (func async (param "name" string) (result (result (list $a) (error $e)))))))
+  (alias export $lookup "resolve-addresses" (func $resolve))
+  (core module $libc
+    (memory (export "mem") 1)
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32) (i32.const 1024)))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "mem" (core memory $mem))
+  (alias core export $libc "realloc" (core func $realloc))
+  (core func $resolve-l (canon lower (func $resolve) (memory $mem) (realloc $realloc)))
+  (core func $return (canon task.return (result (result))))
+  (core module $m
+    (import "" "mem" (memory 1))
+    (import "" "resolve" (func $resolve (param i32 i32 i32)))
+    (import "" "return" (func $return (param i32)))
+    (data (i32.const 64) "localhost")
+    (func (export "run")
+      (call $resolve (i32.const 64) (i32.const 9) (i32.const 0))
+      ;; An error, whose code is the first, access-denied.
+      (call $return (i32.and (i32.load8_u (i32.const 0)) (i32.eqz (i32.load8_u (i32.const 4)))))))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "mem" (memory $mem))
+    (export "resolve" (func $resolve-l))
+    (export "return" (func $return))))))
+  (func $run async (result (result)) (canon lift (core func $i "run") async))
+  (instance $run-instance (export "run" (func $run)))
+  (export "wasi:cli/run@0.3.2" (instance $run-instance))))" };
+
 } // namespace
 
 TEST_CASE("Debug.aModuleEndsAsUnderRun")
@@ -383,7 +500,7 @@ TEST_CASE("Debug.aModuleWithoutDebugInformationShowsTheMachine")
     CHECK(client.asks("configurationDone"));
     CHECK(client.stopReason() == "function breakpoint");
     auto const stack = client.ask("stackTrace", json::Object { { "threadId", 1 } });
-    auto const frame = stack["body"]["stackFrames"][0]["id"];
+    auto const frame = stack["body"]["stackFrames"].asArray()->front()["id"];
     auto const scopes = client.ask("scopes", json::Object { { "frameId", frame } });
     CHECK_THAT(json::write(scopes), ContainsSubstring("Locals"));
     auto const second =
@@ -409,6 +526,188 @@ TEST_CASE("Debug.keysThatNothingReadAreNamed")
     CHECK_THAT(end.console, ContainsSubstring("`typo`"));
     CHECK_THAT(end.console, ContainsSubstring("`args`"));
     CHECK_THAT(end.console, !ContainsSubstring("`invoke`"));
+}
+
+TEST_CASE("Debug.aKeyThatSaysNothingToAModuleIsNamed")
+{
+    auto world = ToolWorld {};
+    world.files.add("a.wat", Arithmetic);
+    auto const end = debugged(world,
+                              json::Object { { "program", "a.wat" },
+                                             { "invoke", "fails" },
+                                             { "env", json::Object {} },
+                                             { "inheritNetwork", true } });
+    CHECK_THAT(end.console, ContainsSubstring("`env` has no effect on a core module"));
+    CHECK_THAT(end.console, ContainsSubstring("`inheritNetwork` has no effect on a core module"));
+    CHECK_THAT(end.console, !ContainsSubstring("nobody knows"));
+}
+
+TEST_CASE("Debug.everyKeyHasItsEffect")
+{
+    // A key is taken away from a launch, and what a person sees of the program must change with it. A key
+    // that is read and dropped fails here, and so does a new one without a row.
+    struct Row
+    {
+        std::string_view key;
+        json::Object launch; ///< With the key.
+    };
+    auto const home = ToolWorld::home();
+    auto const strings = [](std::string text) {
+        return json::Array { json::Value { std::move(text) } };
+    };
+    auto const command = [&](std::string_view key, json::Value value) {
+        auto launch = json::Object { { "program", "command.wasm" }, { "args", strings("read") } };
+        launch.set(std::string { key }, std::move(value));
+        return Row { .key = key, .launch = std::move(launch) };
+    };
+    auto const with = [](std::string_view key, std::string_view program, json::Value value) {
+        auto launch = json::Object { { "program", program } };
+        launch.set(std::string { key }, std::move(value));
+        return Row { .key = key, .launch = std::move(launch) };
+    };
+    auto const invoking = [](std::string_view key, std::string_view invoke, json::Value value) {
+        auto launch = json::Object { { "program", "a.wat" }, { "invoke", invoke } };
+        launch.set(std::string { key }, std::move(value));
+        return Row { .key = key, .launch = std::move(launch) };
+    };
+    auto const rows = std::vector<Row> {
+        with("program", "grants.wat", "grants.wat"),
+        with("cwd", "b.wat", "elsewhere"),
+        with("args", "grants.wat", strings("x")),
+        with("env", "grants.wat", json::Object { { "A", "1" } }),
+        with("dir", "grants.wat", strings(home)),
+        with("readOnlyDir", "grants.wat", strings(home)),
+        with("guestCwd", "grants.wat", "/x"),
+        with("wasiCallLog", "grants.wat", "log"),
+        with("allowLookup", "lookup.wat", strings("*")),
+        with("inheritNetwork", "lookup.wat", true),
+        // Refused by what makes the guest's network, which nothing but the option's value reaches.
+        with("allowConnect", "grants.wat", strings("nonsense")),
+        with("allowBind", "grants.wat", strings("nonsense")),
+        with("allowListen", "grants.wat", strings("nonsense")),
+        with("tlsTrust", "grants.wat", ""),
+        command("stdin", home + "/in"),
+        command("stdout", home + "/out"),
+        command("stderr", home + "/none/err"),
+        invoking("invoke", "results", "results"),
+        invoking("invokeArgs", "add", json::Array { json::Value { "2" }, json::Value { "3" } }),
+        invoking("features", "results", "wasm3"),
+        invoking("maxSteps", "loops", 1),
+        invoking("maxCompileBytes", "results", 1),
+        invoking("formatters", "results", strings("none.json")),
+        invoking("symbolFiles", "results", strings("other.wasm")),
+        { .key = "sourceMap",
+          .launch = { { "program", "command.wasm" },
+                      { "sourceMap", json::Object { { "/guest", "/mine" } } } } },
+    };
+    auto const seen = [&](json::Object launch) {
+        auto world = ToolWorld {};
+        addFile(world, "command.wasm", Command);
+        world.files.add("a.wat", Effects);
+        world.files.add("elsewhere/b.wat", Grants);
+        world.files.add("grants.wat", Grants);
+        world.files.add("lookup.wat", Lookup);
+        world.files.add("other.wasm", std::string_view { "\0asm\1\0\0\0", 8 });
+        world.fileSystem.addFile(ToolWorld::root() + "home/user/in", "x");
+        auto stream = MemoryStream {};
+        auto server = Server { world, stream };
+        auto client = clientOf(stream);
+        auto text = std::string {};
+        if (auto const refused = client.refusalOf(std::move(launch)); refused.has_value())
+        {
+            CHECK_FALSE((*refused)["success"].isTrue());
+            text = json::write((*refused)["body"]);
+            static_cast<void>(client.event("terminated"));
+            static_cast<void>(client.ask("disconnect"));
+        }
+        else
+        {
+            auto const sources = client.ask("loadedSources");
+            text = json::write(sources["body"]);
+            CHECK(client.asks("setExceptionBreakpoints", json::Object { { "filters", json::Array {} } }));
+            text += std::to_string(client.runToEnd().exitCode);
+        }
+        CHECK(server.join() == ExitCode::Success);
+        for (auto const category: { "stdout", "stderr", "console" })
+            text += client.outputOf(category);
+        if (world.files.files.contains("log"))
+            text += world.files.text("log");
+        return text;
+    };
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.key);
+        auto without = json::Object {};
+        for (auto const& member: row.launch)
+            if (member.name != row.key)
+                without.set(std::string { member.name }, member.value);
+        auto const text = seen(row.launch);
+        INFO(text);
+        CHECK(text != seen(std::move(without)));
+        CHECK_THAT(text, !ContainsSubstring("has no effect"));
+        CHECK_THAT(text, !ContainsSubstring("nobody knows"));
+    }
+    for (auto const& key: isoline::cli::launchKeys())
+    {
+        CAPTURE(key);
+        // How the interpreter runs shows nowhere but in its speed; applyDebugSetup() alone hands it on.
+        CHECK((key == "dispatch" || std::ranges::contains(rows, key, &Row::key)));
+    }
+}
+
+TEST_CASE("Debug.aDirectoryIsGrantedWhateverItIsCalled")
+{
+    // One whose name is cut at `::` would be another one, which is there, too.
+    auto const home = ToolWorld::home();
+    auto const launchIn = [&](std::string const& there) {
+        return json::Object { { "program", home + "/grants.wat" },
+                              { "cwd", home + "/a::b" },
+                              { "dir", json::Array { json::Value { there } } } };
+    };
+    auto world = ToolWorld {};
+    world.files.add(home + "/grants.wat", Grants);
+    world.fileSystem.addDirectory(ToolWorld::root() + "home/user/a");
+    CHECK_THAT(refusal(world, launchIn("data")), ContainsSubstring("a::b"));
+    world.fileSystem.addDirectory(ToolWorld::root() + "home/user/a::b/data");
+    // One argument, one directory.
+    CHECK(debugged(world, launchIn("data")).exitCode == 64 + 8);
+}
+
+TEST_CASE("Debug.aLaunchThatFailsLeavesTheOutputFilesAlone")
+{
+    auto const home = ToolWorld::home();
+    auto world = ToolWorld {};
+    world.files.add("a.wat", Arithmetic);
+    world.fileSystem.addFile(ToolWorld::root() + "home/user/keep", "old");
+    auto const launch = [&](std::string invoke, json::Object more) {
+        auto object =
+            json::Object { { "program", "a.wat" },
+                           { "invoke", std::move(invoke) },
+                           { "invokeArgs", json::Array { json::Value { "2" }, json::Value { "3" } } },
+                           { "stdout", home + "/keep" } };
+        for (auto const& member: more)
+            object.set(std::string { member.name }, member.value);
+        return object;
+    };
+    CHECK_THAT(refusal(world, launch("none", {})), ContainsSubstring("none"));
+    CHECK(fileText(world, home + "/keep") == "old");
+    CHECK_THAT(refusal(world, launch("add", { { "stderr", home + "/none/err" } })),
+               ContainsSubstring("cannot open"));
+    CHECK(fileText(world, home + "/keep") == "old");
+    CHECK(debugged(world, launch("add", {})).exitCode == 0);
+    CHECK(fileText(world, home + "/keep") == "5\n");
+    // Nor does one write over what it reads.
+    for (auto const key: { "stdout", "stderr", "wasiCallLog" })
+        CHECK_THAT(refusal(world, launch("add", { { key, "a.wat" } })), ContainsSubstring("overwrite"));
+}
+
+TEST_CASE("Debug.standardInputMustBeReadableFromItsStart")
+{
+    auto world = ToolWorld {};
+    addFile(world, "command.wasm", Command);
+    // A directory stands for a pipe, which the model of a file system does not have.
+    CHECK_THAT(refusal(world, json::Object { { "program", "command.wasm" }, { "stdin", ToolWorld::home() } }),
+               ContainsSubstring("is no file that can be read from its start"));
 }
 
 TEST_CASE("Debug.aModuleTakesTheSymbolFileItNames")
@@ -516,13 +815,22 @@ TEST_CASE("Debug.whatIsNoMessageIsToldToTheTerminal")
         CHECK(world.diagnostics.str().empty());
         CHECK_THAT(world.files.text("debug.log"), ContainsSubstring("isoline debug: error: "));
     }
+    SECTION("a log that would go to the client")
+    {
+        arguments.options[static_cast<std::size_t>(VerbOption::Log)] = "-";
+        auto stream = MemoryStream {};
+        auto server = Server { world, stream, arguments };
+        CHECK(server.join() == ExitCode::ToolFailure);
+        CHECK_THAT(world.diagnostics.str(), ContainsSubstring("--log"));
+        CHECK_FALSE(world.files.files.contains("-"));
+    }
     SECTION("a log that cannot be written")
     {
         world.files.unwritable.insert("debug.log");
         arguments.options[static_cast<std::size_t>(VerbOption::Log)] = "debug.log";
         auto stream = MemoryStream {};
+        // Told before a session, so nobody has to hang up.
         auto server = Server { world, stream, arguments };
-        stream.finish();
         CHECK(server.join() == ExitCode::ToolFailure);
         CHECK_THAT(world.diagnostics.str(), ContainsSubstring("debug.log"));
     }

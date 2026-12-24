@@ -42,11 +42,14 @@ struct LoadedComponent
 /// @param arguments The component's path, the engine, the grants and the guest's arguments.
 /// @param bytes The component's binary.
 /// @param debugged How it is debugged; null: it is not.
+/// @param given What it is granted, where that is no text of a command line; none: what @p arguments grant.
 /// @return The component; or the failure.
-[[nodiscard]] std::expected<LoadedComponent, Failure> loadComponent(VerbContext const& context,
-                                                                    VerbArguments arguments,
-                                                                    std::span<std::byte const> bytes,
-                                                                    DebugSetup const* debugged = nullptr);
+[[nodiscard]] std::expected<LoadedComponent, Failure> loadComponent(
+    VerbContext const& context,
+    VerbArguments arguments,
+    std::span<std::byte const> bytes,
+    DebugSetup const* debugged = nullptr,
+    std::optional<wasi::Grants> given = std::nullopt);
 
 /// A wasi:cli/command component with everything its run is given: the native WASI services over the tool's
 /// loop and file system, and its grants, opened.

@@ -274,7 +274,7 @@ Every option, the values it accepts, its default and the verbs that take it, fro
 | `--request-timeout DURATION` | any | `30s` | `serve` | A request's deadline: 30s by default; its store is interrupted past it. |
 | `--post-response-grace DURATION` | any | `1s` | `serve` | How long a store runs on after its response ended: 1s by default; then it goes. |
 | `--memory-budget BYTES` | any | `4GiB` | `serve` | The memory serve's stores may take together, each counted at its worst case: 4GiB by default (B, KiB, MiB or GiB). |
-| `--log FILE` | any | none | `debug` | Where debug writes how its session ended: standard error by default, and then only what went wrong. |
+| `--log FILE` | any | none | `debug` | Where debug writes how its session ended, once it has: standard error by default, and then only what went wrong. Not standard output, which is the client's. |
 <!-- cli-options:end -->
 
 ## Where the key and the cache live

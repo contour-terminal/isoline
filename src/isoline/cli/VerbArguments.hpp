@@ -390,8 +390,8 @@ inline constexpr auto VerbOptions = std::to_array<VerbOptionRow>({
       .defaultValue = {},
       .choices = {},
       .choiceName = {},
-      .help = "Where debug writes how its session ended: standard error by default, and then only what went "
-              "wrong." },
+      .help = "Where debug writes how its session ended, once it has: standard error by default, and then "
+              "only what went wrong. Not standard output, which is the client's." },
 });
 
 static_assert(meta::firstMisplacedRow<LastVerbOption>(VerbOptions, &VerbOptionRow::option)

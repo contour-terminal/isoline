@@ -16,11 +16,13 @@
 #include <vector>
 
 #include <isoline/cli/FileAccess.hpp>
+#include <isoline/cli/GrantOptions.hpp>
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/json/Value.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/wasi/Grants.hpp>
 
 namespace isoline::cli
 {
@@ -33,10 +35,9 @@ namespace
     /// What a value of an option names in the host's file system.
     enum class HostPath : uint8_t
     {
-        None,        ///< Nothing.
-        Whole,       ///< It is a path.
-        BeforeGuest, ///< What stands before `::` is, and the guest's name for it unless one follows.
-        NotSystem,   ///< It is a path unless it is `system`.
+        None,      ///< Nothing.
+        Whole,     ///< It is a path.
+        NotSystem, ///< It is a path unless it is `system`.
     };
 
     /// How an option differs in a launch from what its row in VerbOptions says.
@@ -47,17 +48,13 @@ namespace
         HostPath path;        ///< What its value names.
     };
 
-    /// The options that differ; every other one is its camel-cased name and names no path.
+    /// The options that differ; every other one is its camel-cased name and names no path. Those that grant
+    /// a directory or a variable are read as values (LaunchPlan::grants).
     constexpr auto LaunchOptionRows = std::to_array<LaunchOptionRow>({
         { .option = VerbOption::WorkingDirectory, .key = "guestCwd", .path = HostPath::None },
-        { .option = VerbOption::Directory, .key = {}, .path = HostPath::BeforeGuest },
-        { .option = VerbOption::ReadOnlyDirectory, .key = {}, .path = HostPath::BeforeGuest },
         { .option = VerbOption::WasiCallLog, .key = {}, .path = HostPath::Whole },
         { .option = VerbOption::TlsTrust, .key = {}, .path = HostPath::NotSystem },
     });
-
-    /// What separates a directory grant's host path from the guest's.
-    constexpr auto GuestPathSeparator = std::string_view { "::" };
 
     /// `--tls-trust`'s value that is no file.
     constexpr auto SystemTrust = std::string_view { "system" };
@@ -125,17 +122,16 @@ namespace
             {
                 case HostPath::None: return text;
                 case HostPath::Whole: return of(text);
-                case HostPath::NotSystem: return text == SystemTrust ? text : of(text);
-                case HostPath::BeforeGuest: break;
+                case HostPath::NotSystem: break;
             }
-            auto const separator = text.find(GuestPathSeparator);
-            auto const host = std::string_view { text }.substr(0, separator);
-            auto const guest = separator == std::string::npos
-                                   ? host
-                                   : std::string_view { text }.substr(separator + GuestPathSeparator.size());
-            // Both are written out, so that the guest's name for it is the launch's, not the resolved path;
-            // an empty one is refused as `run` refuses it.
-            return host.empty() ? text : std::format("{}{}{}", of(host), GuestPathSeparator, guest);
+            return text == SystemTrust ? text : of(text);
+        }
+
+        /// @param path A directory of the launch.
+        /// @return Where it is.
+        [[nodiscard]] std::filesystem::path directoryAt(std::filesystem::path const& path) const
+        {
+            return _base.has_value() ? *_base / path : path;
         }
 
       private:
@@ -173,8 +169,75 @@ namespace
         });
     }
 
+    /// The directory one element of `dir` or `readOnlyDir` names: HOST[::GUEST], as on `run`'s command line,
+    /// or an object, whose two paths may have any character in them.
+    /// @param key Which key. @param value The element. @param paths The launch's paths.
+    /// @param access What the guest may do there.
+    [[nodiscard]] std::expected<wasi::DirectoryGrant, std::string> directoryOf(std::string_view key,
+                                                                               json::Value const& value,
+                                                                               HostPaths const& paths,
+                                                                               wasi::DirectoryAccess access)
+    {
+        constexpr auto What = std::string_view { "an array of directories, each a string HOST[::GUEST] or an "
+                                                 "object with the strings `host` and `guest`" };
+        constexpr auto HostKey = std::string_view { "host" };
+        constexpr auto GuestKey = std::string_view { "guest" };
+        auto host = std::optional<std::string_view> {};
+        auto guest = std::optional<std::string_view> {};
+        if (auto const text = value.asString(); text.has_value())
+        {
+            auto const separator = text->find(GuestPathSeparator);
+            host = text->substr(0, separator);
+            guest = separator == std::string_view::npos ? host
+                                                        : text->substr(separator + GuestPathSeparator.size());
+        }
+        else if (auto const* const members = value.asObject(); members != nullptr)
+        {
+            for (auto const& member: *members)
+                if ((member.name != HostKey && member.name != GuestKey) || !member.value.asString())
+                    return notA(key, What);
+            host = value[HostKey].asString();
+            guest = members->find(GuestKey) == nullptr ? host : value[GuestKey].asString();
+        }
+        if (!host.has_value() || !guest.has_value())
+            return notA(key, What);
+        if (host->empty())
+            return std::unexpected { std::format("`{}` names no host directory", key) };
+        if (guest->empty())
+            return std::unexpected { std::format("`{}` names no guest path for {}", key, *host) };
+        auto const path = core::pathFromUtf8(*host);
+        if (!path)
+            return std::unexpected { std::format("`{}`: {} is no path", key, *host) };
+        // The guest's name for it is the launch's, not the resolved path.
+        return wasi::DirectoryGrant { .hostDirectory = paths.directoryAt(*path),
+                                      .guestPath = std::string { *guest },
+                                      .access = access };
+    }
+
+    /// Adds the directories of `dir` or `readOnlyDir`.
+    [[nodiscard]] Reading addDirectories(std::string_view key,
+                                         json::Value const& value,
+                                         HostPaths const& paths,
+                                         wasi::DirectoryAccess access,
+                                         std::vector<wasi::DirectoryGrant>& directories)
+    {
+        auto const* const array = value.asArray();
+        if (array == nullptr)
+            return notA(key, "an array of directories");
+        for (auto const& each: *array)
+        {
+            auto directory = directoryOf(key, each, paths, access);
+            if (!directory)
+                return std::unexpected { std::move(directory).error() };
+            directories.push_back(*std::move(directory));
+        }
+        return {};
+    }
+
     /// Adds `env`, an object as every editor writes it.
-    [[nodiscard]] Reading addEnvironment(json::Value const& value, std::vector<std::string>& tokens)
+    [[nodiscard]] Reading addEnvironment(json::Value const& value,
+                                         ::core::Environment const* environment,
+                                         std::vector<wasi::EnvironmentVariable>& granted)
     {
         constexpr auto What = std::string_view { "an object of strings, or null for the server's own value" };
         auto const* const variables = value.asObject();
@@ -185,9 +248,13 @@ namespace
             if (name.empty() || name.contains('='))
                 return std::unexpected { std::format("`env` has a variable called \"{}\"", name) };
             if (text.isNull())
-                tokens.push_back(std::format("--env={}", name));
+            {
+                // The guest has none where the server has none.
+                if (auto own = environment == nullptr ? std::nullopt : environment->get(name); own)
+                    granted.push_back({ .name = std::string { name }, .value = *std::move(own) });
+            }
             else if (auto const string = text.asString(); string.has_value())
-                tokens.push_back(std::format("--env={}={}", name, *string));
+                granted.push_back({ .name = std::string { name }, .value = std::string { *string } });
             else
                 return notA("env", What);
         }
@@ -210,6 +277,17 @@ namespace
     {
         return stringsOf(key, value).transform([&](std::vector<std::string> strings) {
             plan.*Member = std::move(strings);
+        });
+    }
+
+    /// Reads `args`.
+    [[nodiscard]] Reading readArguments(std::string_view key,
+                                        json::Value const& value,
+                                        HostPaths const& /*paths*/,
+                                        LaunchPlan& plan)
+    {
+        return stringsOf(key, value).transform([&](std::vector<std::string> strings) {
+            plan.grants.arguments = std::move(strings);
         });
     }
 
@@ -331,7 +409,7 @@ namespace
     /// `stopOnEntry` itself.
     constexpr auto LaunchKeyRows = std::to_array<LaunchKeyRow>({
         { .key = DirectoryKey, .read = &readNothing },
-        { .key = "args", .read = &readStrings<&LaunchPlan::arguments> },
+        { .key = "args", .read = &readArguments },
         { .key = "invokeArgs", .read = &readStrings<&LaunchPlan::invokeArguments> },
         { .key = "stdin", .read = &readPath<&LaunchPlan::input> },
         { .key = "stdout", .read = &readPath<&LaunchPlan::output> },
@@ -342,6 +420,32 @@ namespace
         { .key = "dispatch", .read = &readDispatch },
         { .key = "maxSteps", .read = &readNumber<&LaunchPlan::maxSteps> },
         { .key = "maxCompileBytes", .read = &readNumber<&LaunchPlan::maxCompileBytes> },
+    });
+
+    /// The options that a core module has no use for, as it reaches nothing of the host.
+    constexpr auto ComponentOptions = std::to_array<VerbOption>({ VerbOption::Directory,
+                                                                  VerbOption::ReadOnlyDirectory,
+                                                                  VerbOption::Environment,
+                                                                  VerbOption::WorkingDirectory,
+                                                                  VerbOption::WasiCallLog,
+                                                                  VerbOption::AllowConnect,
+                                                                  VerbOption::AllowBind,
+                                                                  VerbOption::AllowListen,
+                                                                  VerbOption::AllowLookup,
+                                                                  VerbOption::InheritNetwork,
+                                                                  VerbOption::TlsTrust });
+
+    /// The keys that are no options of `run` and speak to one kind of program alone.
+    struct KindKeyRow
+    {
+        std::string_view key; ///< The key.
+        ProgramKind kind;     ///< The kind that has a use for it.
+    };
+    constexpr auto KindKeyRows = std::to_array<KindKeyRow>({
+        { .key = "args", .kind = ProgramKind::Component },
+        { .key = "stdin", .kind = ProgramKind::Component },
+        { .key = "stderr", .kind = ProgramKind::Component },
+        { .key = "invokeArgs", .kind = ProgramKind::Module },
     });
 } // namespace
 
@@ -363,7 +467,32 @@ std::string launchKeyOf(VerbOption option)
     return key;
 }
 
-std::expected<LaunchPlan, std::string> launchPlanFrom(json::Value const& arguments)
+std::vector<std::string> launchKeys()
+{
+    auto keys = std::vector<std::string> { std::string { ProgramKey } };
+    for (auto const& row: LaunchKeyRows)
+        keys.emplace_back(row.key);
+    for (auto const option: RunOptions)
+        if (!std::ranges::contains(OptionsNoLaunchTakes, option))
+            keys.push_back(launchKeyOf(option));
+    return keys;
+}
+
+std::vector<std::string> keysWithoutEffect(LaunchPlan const& plan, ProgramKind kind)
+{
+    auto others = std::vector<std::string> {};
+    for (auto const& row: KindKeyRows)
+        if (row.kind != kind)
+            others.emplace_back(row.key);
+    if (kind == ProgramKind::Module)
+        for (auto const option: ComponentOptions)
+            others.push_back(launchKeyOf(option));
+    std::erase_if(others, [&](std::string const& key) { return !std::ranges::contains(plan.usedKeys, key); });
+    return others;
+}
+
+std::expected<LaunchPlan, std::string> launchPlanFrom(json::Value const& arguments,
+                                                      ::core::Environment const* environment)
 {
     auto const* const keys = arguments.asObject();
     if (keys == nullptr)
@@ -400,12 +529,16 @@ std::expected<LaunchPlan, std::string> launchPlanFrom(json::Value const& argumen
     {
         if (std::ranges::contains(OptionsNoLaunchTakes, option))
             continue;
-        if (auto done = read(launchKeyOf(option),
-                             [&](json::Value const& value) {
-                                 return option == VerbOption::Environment
-                                            ? addEnvironment(value, tokens)
-                                            : addOption(option, value, paths, tokens);
-                             });
+        auto const key = launchKeyOf(option);
+        if (auto done =
+                read(key,
+                     [&](json::Value const& value) -> Reading {
+                         if (option == VerbOption::Environment)
+                             return addEnvironment(value, environment, plan.grants.environment);
+                         if (auto const access = accessOf(option); access.has_value())
+                             return addDirectories(key, value, paths, *access, plan.grants.directories);
+                         return addOption(option, value, paths, tokens);
+                     });
             !done)
             return std::unexpected { std::move(done).error() };
     }
@@ -431,6 +564,13 @@ std::expected<LaunchPlan, std::string> launchPlanFrom(json::Value const& argumen
     if (!command)
         return std::unexpected { std::move(command).error() };
     plan.command = *std::move(command);
+    // What of the grants is a command line's too: the guest's name, and its directory.
+    auto const rest = grantsFrom(plan.command, environment, plan.command.input);
+    if (!rest)
+        return std::unexpected { rest.error() };
+    plan.grants.arguments.insert(
+        plan.grants.arguments.begin(), rest->arguments.begin(), rest->arguments.end());
+    plan.grants.initialWorkingDirectory = rest->initialWorkingDirectory;
     return plan;
 }
 

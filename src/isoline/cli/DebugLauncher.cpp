@@ -78,7 +78,7 @@ namespace
         /// @param category Which.
         /// @param file The file it goes to; null: the client's console.
         [[nodiscard]] std::unique_ptr<core::net::IOutputStream> stream(
-            dap::OutputCategory category, std::shared_ptr<core::fs::IDescriptor> file) const
+            dap::OutputCategory category, std::shared_ptr<OutputFile const> file) const
         {
             if (file != nullptr)
                 return std::make_unique<FileOutputStream>(std::move(file));
@@ -328,8 +328,13 @@ namespace
     class Loading
     {
       public:
-        Loading(VerbContext const& context, debug::Debugger& debugger, dap::IOutputSink& output):
-            _context { context },
+        /// @param context The verb's. @param plan The launch, whose features count and not the verb's.
+        Loading(VerbContext const& context,
+                LaunchPlan const& plan,
+                debug::Debugger& debugger,
+                dap::IOutputSink& output):
+            _context { contextOf(
+                context, context.output, featureChoiceNamed(plan.command.value(VerbOption::Features))) },
             _loop { context.environment.loop },
             _sink { &output },
             _output { *_loop, output }
@@ -356,6 +361,8 @@ namespace
             auto bytes = binaryOf(std::move(*read), _context, input);
             if (!bytes)
                 return std::unexpected { std::move(bytes).error() };
+            if (auto checked = checkOutputs(plan); !checked)
+                return std::unexpected { std::move(checked).error() };
             auto loaded = dap::Loaded {};
             for (auto const& path: plan.formatters)
             {
@@ -366,15 +373,19 @@ namespace
                 else
                     tell(std::format("{}. No rule of this file is used\n", text.error().message));
             }
-            if (auto opened = openStreams(plan); !opened)
-                return std::unexpected { std::move(opened).error() };
+            if (auto made = makeStreams(plan); !made)
+                return std::unexpected { std::move(made).error() };
             auto const isComponent = formatOf(*bytes).kind == BinaryKind::Component;
             auto program =
                 isComponent ? loadComponentProgram(plan, *bytes) : loadModuleProgram(plan, *std::move(bytes));
             if (!program)
                 return std::unexpected { std::move(program).error() };
-            // What only the other kind of program reads was not used, and the session says so.
-            std::erase(plan.usedKeys, isComponent ? "invokeArgs" : "args");
+            if (auto opened = openOutputs(); !opened)
+                return std::unexpected { std::move(opened).error() };
+            for (auto const& key:
+                 keysWithoutEffect(plan, isComponent ? ProgramKind::Component : ProgramKind::Module))
+                tell(std::format(
+                    "`{}` has no effect on a {}\n", key, isComponent ? "component" : "core module"));
             loaded.debuggee = *std::move(program);
             loaded.sourceMap = std::move(plan.sourceMap);
             loaded.usedKeys = std::move(plan.usedKeys);
@@ -389,8 +400,11 @@ namespace
             auto command = plan.command;
             command.trailing = plan.invokeArguments;
             auto results = std::make_unique<std::ostringstream>();
-            auto prepared = _loop->blockOn(prepareModule(
-                contextWith(*results), std::move(command), std::nullopt, std::move(bytes), &_setup));
+            auto prepared = _loop->blockOn(prepareModule(contextOf(_context, *results, _context.features),
+                                                         std::move(command),
+                                                         std::nullopt,
+                                                         std::move(bytes),
+                                                         &_setup));
             if (!prepared)
                 return std::unexpected { std::move(prepared).error() };
             auto const path = core::pathFromUtf8(plan.command.input);
@@ -411,9 +425,7 @@ namespace
 
         [[nodiscard]] Program loadComponentProgram(LaunchPlan const& plan, std::span<std::byte const> bytes)
         {
-            auto command = plan.command;
-            command.trailing = plan.arguments;
-            auto component = loadComponent(_context, std::move(command), bytes, &_setup);
+            auto component = loadComponent(_context, plan.command, bytes, &_setup, plan.grants);
             if (!component)
                 return std::unexpected { std::move(component).error() };
             auto modules = modulesOf(component->component);
@@ -428,16 +440,18 @@ namespace
                 std::move(modules), *std::move(symbols), *std::move(prepared), *_loop);
         }
 
-        /// The verb's context, whose output is @p results.
-        [[nodiscard]] VerbContext contextWith(std::ostream& results) const
+        /// @p context with another output and other features.
+        [[nodiscard]] static VerbContext contextOf(VerbContext const& context,
+                                                   std::ostream& output,
+                                                   FeatureChoice features)
         {
-            return VerbContext { .files = _context.files,
-                                 .output = results,
-                                 .diagnostics = _context.diagnostics,
-                                 .environment = _context.environment,
-                                 .features = _context.features,
-                                 .limits = _context.limits,
-                                 .objects = _context.objects };
+            return VerbContext { .files = context.files,
+                                 .output = output,
+                                 .diagnostics = context.diagnostics,
+                                 .environment = context.environment,
+                                 .features = features,
+                                 .limits = context.limits,
+                                 .objects = context.objects };
         }
 
         [[nodiscard]] std::expected<std::string, Failure> readText(std::string const& path)
@@ -449,42 +463,65 @@ namespace
             });
         }
 
-        /// Opens the guest's three streams.
-        [[nodiscard]] std::expected<void, Failure> openStreams(LaunchPlan const& plan)
+        /// Makes the guest's three streams. A file for output is opened by openOutputs() alone.
+        [[nodiscard]] std::expected<void, Failure> makeStreams(LaunchPlan const& plan)
         {
-            auto* const files = &_context.environment.fileSystem;
-            auto const refused = [](std::string message) {
-                return fail(Refusal::Unwritable, std::format("error: {}", message));
-            };
             if (plan.input.has_value())
             {
-                auto input = _loop->blockOn(openInputFile(files, *plan.input));
+                auto input = _loop->blockOn(openInputFile(&_context.environment.fileSystem, *plan.input));
                 if (!input)
                     return fail(Refusal::Unreadable, std::format("error: {}", input.error()));
                 _streams.input = *std::move(input);
             }
             else
                 _streams.input = std::make_unique<ClosedStandardInput>();
-            auto output = std::shared_ptr<core::fs::IDescriptor> {};
             if (plan.output.has_value())
-            {
-                auto file = _loop->blockOn(openOutputFile(files, *plan.output));
-                if (!file)
-                    return refused(file.error());
-                output = *std::move(file);
-            }
-            auto error = std::shared_ptr<core::fs::IDescriptor> {};
+                _outputs.push_back({ .path = *plan.output, .file = std::make_shared<OutputFile>() });
+            _streams.output = _output.stream(dap::OutputCategory::Stdout,
+                                             _outputs.empty() ? nullptr : _outputs.back().file);
+            auto error = std::shared_ptr<OutputFile> {};
             if (plan.error.has_value() && plan.error == plan.output)
-                error = output;
+                error = _outputs.back().file;
             else if (plan.error.has_value())
             {
-                auto file = _loop->blockOn(openOutputFile(files, *plan.error));
-                if (!file)
-                    return refused(file.error());
-                error = *std::move(file);
+                error = std::make_shared<OutputFile>();
+                _outputs.push_back({ .path = *plan.error, .file = error });
             }
-            _streams.output = _output.stream(dap::OutputCategory::Stdout, std::move(output));
             _streams.error = _output.stream(dap::OutputCategory::Stderr, std::move(error));
+            return {};
+        }
+
+        /// Refuses a launch that would write over what it reads.
+        [[nodiscard]] std::expected<void, Failure> checkOutputs(LaunchPlan const& plan) const
+        {
+            auto inputs = std::vector<std::string> { plan.command.input };
+            inputs.insert(inputs.end(), plan.symbolFiles.begin(), plan.symbolFiles.end());
+            inputs.insert(inputs.end(), plan.formatters.begin(), plan.formatters.end());
+            if (plan.input.has_value())
+                inputs.push_back(*plan.input);
+            for (auto const& output:
+                 { plan.output, plan.error, plan.command.option(VerbOption::WasiCallLog) })
+                if (output.has_value())
+                    for (auto const& input: inputs)
+                        if (auto checked = checkOutput(_context, input, *output, OutputContent::Text);
+                            !checked)
+                            return checked;
+            return {};
+        }
+
+        /// Opens the files for the guest's output, the last that can fail of a launch. All are opened before
+        /// the first is emptied.
+        [[nodiscard]] std::expected<void, Failure> openOutputs()
+        {
+            for (auto const old: { OldContents::Kept, OldContents::Emptied })
+                for (auto const& each: _outputs)
+                {
+                    auto opened =
+                        _loop->blockOn(openOutputFile(&_context.environment.fileSystem, each.path, old));
+                    if (!opened)
+                        return fail(Refusal::Unwritable, std::format("error: {}", opened.error()));
+                    each.file->descriptor = *std::move(opened);
+                }
             return {};
         }
 
@@ -542,12 +579,20 @@ namespace
             static_cast<void>(_sink->write(dap::OutputCategory::Console, std::as_bytes(std::span { text })));
         }
 
-        VerbContext const& _context;
+        /// A file for the guest's output.
+        struct NamedOutput
+        {
+            std::string path;                 ///< Its path.
+            std::shared_ptr<OutputFile> file; ///< Where it is opened into.
+        };
+
+        VerbContext _context;
         core::net::EventLoop* _loop;
         dap::IOutputSink* _sink; ///< The client's console.
         DebugSetup _setup {};
         GuestOutput _output;
         core::net::StandardStreams _streams {};
+        std::vector<NamedOutput> _outputs {}; ///< Those the launch names, each once.
     };
 } // namespace
 
@@ -555,10 +600,10 @@ std::expected<dap::Loaded, dap::LaunchError> DebugLauncher::load(json::Value con
                                                                  debug::Debugger& debugger,
                                                                  dap::IOutputSink& output)
 {
-    auto plan = launchPlanFrom(arguments);
+    auto plan = launchPlanFrom(arguments, _context.environment.processEnvironment);
     if (!plan)
         return std::unexpected { dap::LaunchError { .message = std::move(plan).error() } };
-    return Loading { _context, debugger, output }
+    return Loading { _context, *plan, debugger, output }
         .load(*std::move(plan))
         .transform_error(
             [](Failure const& failure) { return dap::LaunchError { .message = failure.message }; });
