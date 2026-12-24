@@ -444,6 +444,9 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 
 - **Values can be wrong.** At `-O1` and above clang describes some variables by a place that already holds something
   else, and in a loop some by the value of a neighbouring turn. No debugger can tell. Debug at `-O0` to be sure.
+- **An argument can show a stale or a foreign value**, in every language. LLVM may give it one place for the whole
+  function although it uses that local for something else further on. The debug information does not tell where that
+  begins.
 - Variables that the optimiser keeps on WebAssembly's operand stack are `not available`.
 - Steps follow the compiler's line table, which may go back and forth between lines.
 - A breakpoint can stop on a line that did not run: at `-Os` the compiler gives some of the code behind a loop to a line
@@ -470,8 +473,15 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 - DWARF 2 and 3, `.debug_types`, `.debug_frame`, `.debug_names` and `.debug_aranges`, compressed sections, and object
   files before they are linked.
 - Lines of a function whose code another tool rewrote, so that its rows do not fit any more.
-- Languages other than C and C++ are read as far as their compilers describe them in the same way. Lines and
-  functions work; names and values are written as C++ writes them.
+
+**Languages**
+
+- C and C++ are tested with real guests.
+- Rust was tried with real guests, but no test has one. Breakpoints, call stacks, steps, numbers, structures and pointers
+  work. Enums with data, `Option` and `Result` among them, show no contents yet. `String`, `Vec` and the like show their
+  inner members, as there are no rules for them.
+- Other languages are read as far as their compilers describe them in the same way.
+- Names and values of all of them are written as C++ writes them.
 
 **Damaged or hostile debug information** is safe to open. What cannot be read is left out, and everything is bounded.
 `SymbolOptions` has the bounds:

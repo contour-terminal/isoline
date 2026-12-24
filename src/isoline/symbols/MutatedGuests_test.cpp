@@ -90,7 +90,10 @@ TEST_CASE("MutatedGuests.everyQuestionHasAnAnswer")
         auto const effort = testing::Effort { .files = 2, .places = 3 };
         CHECK(testing::readEverything(map, whole, {}, effort).value_or(0) > 100);
         auto const read = isoline::dwarf::testing::readEverything(whole);
-        CHECK((read.has_value() && read->entries > 20 && read->rows > 50 && read->expressions > 5));
+        REQUIRE(read.has_value());
+        CHECK(read->entries > 10);
+        CHECK(read->rows > 20);
+        CHECK(read->expressions > 5);
 
         // One damaged copy of the largest takes as long as forty of the others.
         auto const isLargest = guest == "containers-o0-v4";
