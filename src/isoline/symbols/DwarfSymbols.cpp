@@ -860,10 +860,13 @@ Lookup DwarfSymbols::Reader::lookup(LogicalFrame const& frame, std::string_view 
 SourceLanguage DwarfSymbols::Reader::languageOf(LogicalFrame const& frame) const
 {
     auto const place = detail::placeOf(frame.token);
-    auto const* const unit = place.has_value() ? _info.unitAt(place->function) : nullptr;
-    if (unit == nullptr)
+    if (!place.has_value())
         return SourceLanguage::Unknown;
-    auto const root = unit->root();
+    // The copy of an inlined function stands in the unit of its caller, which may be of another language.
+    auto const scope = _info.entryAt(place->scope);
+    if (!scope.has_value())
+        return SourceLanguage::Unknown;
+    auto const root = detail::declarationOf(*scope).unit().root();
     auto const language = root.has_value() ? root->attribute(dwarf::At::Language)
                                            : std::expected<std::optional<dwarf::Attribute>, dwarf::Error> {};
     if (!language.has_value() || !language->has_value())
