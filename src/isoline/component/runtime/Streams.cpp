@@ -450,6 +450,7 @@ std::expected<void, canonical::Trap> End::copyAdmitted(std::unique_ptr<IElementB
                                                        CopyDirection direction)
 {
     Require(buffer != nullptr && direction == endKindRow(_kind).direction && _state == EndState::Idle);
+    setAge(WaitableAge::New);
     return copyLinked(std::move(buffer));
 }
 
@@ -537,6 +538,21 @@ std::expected<void, canonical::Trap> End::cancel(binary::Asyncness asyncness)
         return serveHost();
     notify(0);
     return {};
+}
+
+void End::abandonCopy() noexcept
+{
+    if (!copyingOrCancelling())
+        return;
+    if (_state == EndState::Copying)
+        // A host that fails to finish is not heard: the call that asked is gone.
+        std::ignore = cancel(binary::Asyncness::Async);
+    if (!hasPendingEvent())
+    {
+        resetBuffer();
+        notify(0);
+    }
+    std::ignore = takePendingEvent();
 }
 
 std::expected<void, canonical::Trap> End::admitDrop() const
@@ -871,6 +887,21 @@ void EndTable::endCopies() noexcept
     for (auto& slot: _slots)
         if (slot.end != nullptr)
             slot.end->resetBuffer();
+}
+
+void EndTable::keepCopies() noexcept
+{
+    for (auto const& slot: _slots)
+        if (slot.end != nullptr)
+            slot.end->setAge(WaitableAge::Kept);
+}
+
+void EndTable::abandonNewCopies() noexcept
+{
+    // By place: the host, asked to finish, may drop its end, which leaves the table.
+    for (auto const slot: std::views::iota(std::size_t { 0 }, _slots.size()))
+        if (auto* const end = _slots[slot].end.get(); end != nullptr && end->age() == WaitableAge::New)
+            end->abandonCopy();
 }
 
 void EndTable::destroyAll() noexcept

@@ -65,6 +65,14 @@ enum class SyncWaiter : uint8_t
     Waiting, ///< A thread waits for its event, outside any waitable set.
 };
 
+/// Whether a call a debugger's client made at a stop began something, which goes with the call where that
+/// fails (WaitableStore::abandonNew(), EndTable::abandonNewCopies()).
+enum class WaitableAge : uint8_t
+{
+    New,  ///< It began since the store last kept what it had: a waitable was made, or an end's copy begun.
+    Kept, ///< It was there before.
+};
+
 /// A pending waitable's place in its set's pending index: its join serial, which orders it, and itself.
 using PendingKey = std::pair<uint64_t, Waitable*>;
 
@@ -195,7 +203,18 @@ class Waitable
     /// Waitable.drop: leaves its set. Precondition (checked): no thread waits on it synchronously.
     void drop() noexcept;
 
+    /// Ends what it waits for, as nobody will take it: the call that made it failed at a debugger's stop
+    /// (WaitableStore::abandonNew()). It leaves its set. Precondition (checked): no thread waits on it
+    /// synchronously.
+    virtual void abandon() noexcept { drop(); }
+
   protected:
+    /// Whether it is new, or its copy for an end.
+    [[nodiscard]] WaitableAge age() const noexcept { return _age; }
+
+    /// Says whether it is.
+    void setAge(WaitableAge age) noexcept { _age = age; }
+
     /// A waitable in no set, with no pending event. It allocates nothing: a synchronous call's Subtask, which
     /// never joins a set, lives on the caller's stack for free.
     Waitable() noexcept;
@@ -217,6 +236,7 @@ class Waitable
     /// entering one again never allocates.
     PendingIndex::node_type _node {};
     SyncWaiter _syncWaiter = SyncWaiter::None;
+    WaitableAge _age = WaitableAge::New;
     std::size_t _storeSlot = 0; ///< Its place in its WaitableStore.
 };
 
@@ -294,6 +314,7 @@ class WaitableSet
     uint64_t _nextSerial = 0;
     uint64_t _comparisons = 0;
     uint32_t _waiting = 0;
+    WaitableAge _age = WaitableAge::New;
     std::size_t _storeSlot = 0; ///< Its place in its WaitableStore.
     PendingIndex _pending;
 };
@@ -467,6 +488,15 @@ class WaitableStore
     /// Destroys @p set, whose members then belong to no set, and releases its bytes.
     /// @param set One this store made and has not destroyed (checked).
     void destroy(WaitableSet& set) noexcept;
+
+    /// Counts everything it holds as WaitableAge::Kept: at a debugger's stop, and once a call made there
+    /// returned. O(its waitables and sets).
+    void keepAll() noexcept;
+
+    /// Abandons what was made since keepAll(), by a call that failed at a debugger's stop: each new waitable
+    /// (Waitable::abandon()), and each new set, whose members, ends among them, leave it. All stay where the
+    /// guest's handle tables name them. Precondition (checked): no thread waits on a new one.
+    void abandonNew() noexcept;
 
     /// The waitables it holds.
     /// @return Their count.
