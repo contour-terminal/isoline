@@ -205,14 +205,12 @@ namespace
     /// Whether a variable is where no frame counts: at an address, or a constant.
     [[nodiscard]] bool needsNoFrame(dwarf::Entry const& variable)
     {
-        auto const location = variable.attribute(At::Location);
+        auto const location = variable.attribute(At::Location).value_or(std::nullopt);
         if (!location.has_value())
-            return false;
-        if (!location->has_value())
             return attributeOf(variable, At::ConstValue).has_value();
         // DW_OP_addr and DW_OP_addrx.
         constexpr auto Addresses = std::to_array({ std::byte { 0x03 }, std::byte { 0xA1 } });
-        auto const expression = (*location)->asExpression();
+        auto const expression = location->asExpression();
         return expression.has_value() && !expression->empty()
                && std::ranges::contains(Addresses, expression->front());
     }
@@ -295,6 +293,7 @@ namespace
                         std::set<uint64_t>& seen,
                         uint32_t& share,
                         Found& result);
+        /// What a namespace has. There must be an index.
         [[nodiscard]] Found inNamespace(std::span<std::string_view const> path);
         [[nodiscard]] Found inOtherUnits(std::span<std::string_view const> path);
         [[nodiscard]] Found inUnit(dwarf::Unit const& unit, std::span<std::string_view const> path);
@@ -1060,8 +1059,6 @@ namespace
 
     Found Search::inNamespace(std::span<std::string_view const> path)
     {
-        if (_index == nullptr)
-            return { .missed = std::string { NotIndexed } };
         auto result = inUnit(*_unit, path);
         for (auto const place: _index->imports())
         {

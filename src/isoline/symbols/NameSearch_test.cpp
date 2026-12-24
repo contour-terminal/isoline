@@ -1385,3 +1385,43 @@ TEST_CASE("NameSearch.whatOtherUnitsHaveOfAName", "[symbols]")
     // Functions that other units have for themselves.
     CHECK(searched.shown("own", function) == "-");
 }
+
+TEST_CASE("NameSearch.whatHasTooManyEntriesLeavesADoubt", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "x", integer, 1);
+    auto const small = made.add(Tag::Subprogram, { named("small") });
+    made.begin(Tag::EnumerationType, { ofType(integer), number(At::ByteSize, 4) });
+    made.addMany(Tag::Enumerator, detail::Types::MostMembers + 1);
+    made.end();
+    made.unit();
+    constant(made, "x", made.integer(), 2);
+    auto const large = made.begin(Tag::Subprogram, { named("large") });
+    made.addMany(Tag::UnspecifiedType, detail::Types::MostEntries + 1);
+    made.end();
+    auto searched = Searched { made };
+    // One of the enumerators behind those that were looked at may have the name.
+    CHECK(searched.shown("x", small) == "?1");
+    CHECK(searched.shown("a::nothing", small) == "?-");
+    CHECK(searched.shown("x", large) == "?2");
+    CHECK(searched.find("x", large).detail == "the function cannot be read to its end");
+}
+
+TEST_CASE("NameSearch.aMemberOfAnInterfaceNeedsAnObject", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "member", integer, 1);
+    // No language that this library knows has such types.
+    auto const type = made.begin(Tag::InterfaceType, { named("I"), number(At::ByteSize, 4) });
+    made.member("member", integer, 0);
+    made.end();
+    auto const pointer = made.leading(Tag::PointerType, type);
+    auto const function = made.begin(Tag::Subprogram, { named("f") });
+    made.add(Tag::FormalParameter, { named("this"), ofType(pointer), flag(At::Artificial) });
+    made.end();
+    auto searched = Searched { made };
+    CHECK(searched.shown("member", function) == "?-");
+    CHECK(searched.find("member", function).detail == "it is a member, and `this` cannot be read");
+}
