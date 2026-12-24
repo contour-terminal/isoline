@@ -25,7 +25,10 @@ namespace
         {
             return frame == 0 ? _all->locationOf(frame) : std::nullopt;
         }
-        [[nodiscard]] symbols::IGuest& guest(uint32_t frame) override { return _all->guest(frame); }
+        [[nodiscard]] symbols::IGuest& guest(uint32_t frame) override
+        {                              // uncovered(stack-asks-no-guest)
+            return _all->guest(frame); // uncovered(stack-asks-no-guest)
+        } // uncovered(stack-asks-no-guest)
 
       private:
         symbols::IStack* _all;

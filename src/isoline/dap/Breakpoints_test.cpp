@@ -902,6 +902,108 @@ TEST_CASE("dap.Breakpoints: a source that cannot tell its files is asked for the
     }
 }
 
+TEST_CASE("dap.Breakpoints: what a source or the debugger refuses is told", "[dap]")
+{
+    using isoline::symbols::BreakpointPlaces;
+    using isoline::symbols::SymbolError;
+    using isoline::symbols::SymbolErrorCode;
+    /// Answers every question alike.
+    class OneAnswer final: public isoline::symbols::testing::EmptySource
+    {
+      public:
+        explicit OneAnswer(std::expected<BreakpointPlaces, SymbolError> answer): _answer { std::move(answer) }
+        {
+        }
+        [[nodiscard]] std::expected<isoline::symbols::FileFit, SymbolError> fitOf(
+            std::string_view path) override
+        {
+            if (path == "/unread.c")
+                return std::unexpected { SymbolError { .code = SymbolErrorCode::TooLarge } };
+            return isoline::symbols::FileFit { .sharedParts = isoline::symbols::FileFit::SamePath,
+                                               .files = { std::string { path } } };
+        }
+        [[nodiscard]] std::vector<std::expected<BreakpointPlaces, SymbolError>> placesOf(
+            std::string_view /*path*/, std::span<uint32_t const> lines) override
+        {
+            return { lines.size(), _answer };
+        }
+        [[nodiscard]] std::expected<BreakpointPlaces, SymbolError> placesOfFunction(
+            std::string_view /*name*/) override
+        {
+            return _answer;
+        }
+
+      private:
+        std::expected<BreakpointPlaces, SymbolError> _answer;
+    };
+    auto guest = isoline::symbols::testing::LiveGuest { "shapes-o0-v4" };
+    auto const good = guest.symbols().placesOfFunction("sumOf").value().places.front();
+    auto const nowhere =
+        isoline::symbols::BreakpointPlace { .location = { .function = 99'999, .offset = 1 } };
+    auto const asked = [&](std::expected<BreakpointPlaces, SymbolError> answer,
+                           BreakpointKind kind,
+                           std::string const& file) {
+        auto views = std::vector<detail::ModuleView> {};
+        views.push_back({ .name = "guest",
+                          .module = guest.module(),
+                          .map = isoline::debug::CodeMap::of(guest.module()).value(),
+                          .symbols = std::make_unique<OneAnswer>(std::move(answer)) });
+        auto files = detail::ClientFiles { views };
+        auto breakpoints = detail::Breakpoints { guest.debugger(), views, files, Limits {} };
+        auto const one = AskedBreakpoint { .line = 1, .name = "f" };
+        auto state = breakpoints.replace({ .kind = kind, .file = file }, std::span { &one, 1 })[0];
+        static_cast<void>(breakpoints.replace({ .kind = kind, .file = file }, {}));
+        return state;
+    };
+    for (auto const kind: { BreakpointKind::Line, BreakpointKind::Function })
+    {
+        CAPTURE(static_cast<int>(kind));
+        auto const tooLarge =
+            asked(std::unexpected { SymbolError { .code = SymbolErrorCode::TooLarge } }, kind, "/a.c");
+        CHECK(!isSet(tooLarge));
+        CHECK(tooLarge.message == isoline::symbols::describe({ .code = SymbolErrorCode::TooLarge }));
+        auto const partly =
+            asked(BreakpointPlaces { .places = { good, nowhere }, .detail = "a unit is lost" }, kind, "/a.c");
+        CHECK(isSet(partly));
+        CHECK(partly.message == "a unit is lost; 1 of its 2 places cannot be set: there is no such function");
+        auto const none = asked(BreakpointPlaces { .places = { nowhere } }, kind, "/a.c");
+        CHECK(!isSet(none));
+        CHECK(none.message == "there is no such function");
+    }
+    CHECK(asked(BreakpointPlaces { .places = { good } }, BreakpointKind::Line, "/unread.c").message
+          == "guest: " + isoline::symbols::describe({ .code = SymbolErrorCode::TooLarge }));
+}
+
+TEST_CASE("dap.Breakpoints: an address in a module without debug code says so", "[dap]")
+{
+    auto guest = isoline::symbols::testing::LiveGuest { "loops-o0-v4" };
+    auto views = std::vector<detail::ModuleView> {};
+    views.push_back({ .name = "guest", .module = guest.module() });
+    auto files = detail::ClientFiles { views };
+    auto breakpoints = detail::Breakpoints { guest.debugger(), views, files, Limits {} };
+    auto const asked = AskedBreakpoint { .address = CodeAddress { .module = 1, .offset = 100 } };
+    auto const state =
+        breakpoints.replace({ .kind = BreakpointKind::Instruction }, std::span { &asked, 1 })[0];
+    CHECK(state.message == "the module was made without debug code, so nothing in it stops");
+}
+
+TEST_CASE("dap.HitFrame: where the source knows no function nothing is known", "[dap]")
+{
+    auto guest = isoline::symbols::testing::LiveGuest { "shapes-o0-v4" };
+    guest.breakAt(guest.symbols().placesOfFunction("sumOf").value());
+    auto said = Texts {};
+    guest.onStopped = [&](isoline::debug::PausedGuest& paused) {
+        auto source = isoline::symbols::testing::EmptySource {};
+        auto frame = detail::HitFrame { paused, guest.module(), &source };
+        auto const result = frame.evaluate(isoline::symbols::Expression::parse("1").value(), {});
+        said.push_back(result.has_value() ? result->text() : result.error());
+        return isoline::debug::Resume {};
+    };
+    CHECK(guest.call("run").has_value());
+    REQUIRE(!said.empty());
+    CHECK(said.front() == "no function of the source is known there");
+}
+
 TEST_CASE("dap.Breakpoints: a mere name of more files than are listed says so", "[dap]")
 {
     /// Lists files of one name.
@@ -1198,6 +1300,9 @@ TEST_CASE("dap.Session: the lines that can have a breakpoint", "[dap]")
           == std::format(R"({{"breakpoints":[{{"line":{}}},{{"line":{}}}]}})", line - 1, line));
     CHECK(locations("/guest/shapes.cpp", line, line - 1) == R"({"breakpoints":[]})");
     CHECK(locations("/guest/nowhere.cpp", 1, 100) == R"({"breakpoints":[]})");
+    auto const nameless =
+        editor.ask("breakpointLocations", json::Object { { "source", json::Object {} }, { "line", 1 } });
+    CHECK(textAt(nameless, { "message" }).contains("the source has no `path`"));
 }
 
 TEST_CASE("dap.Session: conditions, hit conditions and log messages of one line, in a loop", "[dap]")

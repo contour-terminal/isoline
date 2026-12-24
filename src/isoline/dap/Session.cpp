@@ -176,13 +176,15 @@ class Session::Parts final:
         }
         catch (...)
         {
+            // uncovered-begin(run-out-of-memory)
             // The session is told, ends, and is waited for: until then it may use the debugger and the
             // program.
             _events.streamEnded(StreamError::Failed);
             _gate.endGuest();
             static_cast<void>(_ending.wait());
             throw;
-        }
+            // uncovered-end(run-out-of-memory)
+        } // uncovered(run-out-of-memory)
         return _ending.wait();
     }
 

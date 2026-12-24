@@ -50,6 +50,7 @@ class IdleProgram final: public IDebuggee
             .name = "a.wasm", .module = module, .role = role, .externalSections = sections } }
     {
     }
+    explicit IdleProgram(std::vector<ModuleEntry> modules): _modules { std::move(modules) } {}
 
     [[nodiscard]] std::span<ModuleEntry const> modules() const noexcept override { return _modules; }
     [[nodiscard]] GuestEnd run(IGuestGate& /*gate*/) override { return {}; }
@@ -154,4 +155,44 @@ TEST_CASE("dap.EngineHandlers: code that was made without debug code has no list
     REQUIRE(!answer.body.has_value());
     CHECK(answer.body.error().detail
           == "the module was made without debug code, so its instructions are not known");
+}
+
+TEST_CASE("dap.EngineHandlers: a module that is listed twice is known by the first", "[dap]")
+{
+    auto const module = emptyModule(isoline::api::DebugCode::Emitted);
+    auto program = IdleProgram { std::vector<ModuleEntry> { { .name = "one", .module = module },
+                                                            { .name = "two", .module = module } } };
+    auto guest = NoGuest {};
+    auto debugger = isoline::debug::Debugger { guest };
+    auto handlers = detail::EngineHandlers { program, debugger, guest, Limits {}, {}, {} };
+    auto const modules = handlers.answer(Command::Modules, {});
+    REQUIRE(modules.body.has_value());
+    CHECK(
+        isoline::json::write(*modules.body)
+        == R"({"modules":[{"id":1,"name":"one","symbolStatus":"the module has no debug information"},)"
+           R"({"id":2,"name":"two","symbolStatus":"the module has no debug information"}],"totalModules":2})");
+
+    // Without a function a listing has rows all the same.
+    auto const listed =
+        handlers.answer(Command::Disassemble,
+                        { .arguments = isoline::json::Object { { "memoryReference", "0x100000008" },
+                                                               { "instructionOffset", -1 },
+                                                               { "instructionCount", 2 } } });
+    REQUIRE(listed.body.has_value());
+    CHECK(
+        isoline::json::write(*listed.body)
+        == R"({"instructions":[{"address":"0x100000007","instruction":"no code","presentationHint":"invalid"},)"
+           R"({"address":"0x100000008","instruction":"no code","presentationHint":"invalid"}]})");
+}
+
+TEST_CASE("dap.EngineHandlers: the frames of a thread that did not stop are not known", "[dap]")
+{
+    auto program = IdleProgram { emptyModule(isoline::api::DebugCode::Emitted) };
+    auto guest = NoGuest {};
+    auto debugger = isoline::debug::Debugger { guest };
+    auto handlers = detail::EngineHandlers { program, debugger, guest, Limits {}, {}, {} };
+    auto const answer =
+        handlers.answer(Command::StackTrace, { .arguments = isoline::json::Object { { "threadId", 7 } } });
+    REQUIRE(!answer.body.has_value());
+    CHECK(answer.body.error().detail == "only the frames of the thread that stopped are known, which is 1");
 }

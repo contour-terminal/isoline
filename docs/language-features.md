@@ -771,6 +771,7 @@ and one that deletes a registered table's row, which must fail.
 - `cache/IdentityEncoding.cpp`: `IdentityFields`, indexed by FieldId, the encoding's own field ids; each row writes and reads one field, read by the file's encodeIdentity() and decodeIdentity() alone
 - `cache/KeyCustody.cpp`: `DirectoryRefusals`, indexed by detail::DirectoryRefusal; maps the shared walk's refusals to key errors, read by the file alone
 - `dap/detail/BreakpointRequests.cpp`: `Texts`, no enum: the members of a breakpoint that are texts, read by the file alone
+- `dap/detail/Breakpoints.cpp`: `Refusals`, keyed by the debugger's error code: what a person is told of a refused breakpoint, read by messageOf() alone
 - `dap/detail/EngineHandlers.cpp`: `Granularities`, keyed by the protocol's name: what a step's `granularity` is here, read by step() alone
 - `dap/detail/EngineHandlers.cpp`: `Rows`, EngineHandlers::rows()'s, keyed by Command, a subset: the requests the handlers answer, by private member functions
 - `dap/detail/HitCondition.cpp`: `Operators`, keyed by its text: the operators of a condition on hits, read by HitCondition::read() alone

@@ -1539,6 +1539,11 @@ exclude src/isoline/cli/ServeVerb.cpp host-undefinable defining the WASI and was
 exclude src/isoline/cli/ServeVerb.cpp lease-rearm-fails arming the post-response grace allocates a map node: only a host out of memory refuses it, and the store is then interrupted at once
 exclude src/isoline/cli/ServeVerb.cpp store-after-probe a request's store refused after the probe store of the same component, grants and limits was made before listening: only the host's memory or file system failing between them refuses it (Serve.firstStoreRefused covers the probe's refusals)
 exclude src/isoline/cli/ServeVerb.cpp thread-unprepared Engine::prepareThread() refused the loop's thread: only guard mode with an alternate stack the host refuses, which the tool's own process never does; Run.aThreadThatCannotBePreparedIsARefusalOfTheEngine covers the refusal for a module
+exclude src/isoline/dap/Session.cpp run-out-of-memory what Session::run() does with an exception that is neither the launcher's nor the guest's, both of which are taken where they are called: only std::bad_alloc is left, and no test makes the heap refuse it there
+exclude src/isoline/dap/detail/EngineHandlers.cpp breakpoint-kind kindOf() of StopReason::Breakpoint: decide() gives such a stop to decideBreakpoint(), which names it by what the breakpoint was set for; the case is there for the switch's exhaustiveness
+exclude src/isoline/dap/detail/HitFrame.cpp stack-asks-no-guest NewestAlone::guest(): ISymbolSource::stack() finds frames by their code alone and reads nothing of the guest; symbols::IStack wants the member
+exclude src/isoline/dap/detail/Memories.cpp within-the-memory a read or write that fails though rangeOf() has cut it to what the memory has: the guest is parked, so that nothing changes in between
+exclude src/isoline/dap/detail/StoppedException.cpp own-tag a throw of a tag that the module of its frame does not have, or in a module without debug code: only the instruction `throw` stops, which names a tag of its own module, and only debug code stops
 exclude src/isoline/wasi/NativeWasiServices.cpp no-native-file-system core::fs::makeNativeDescriptorFileSystem() refused: on Windows when the process token cannot be read, elsewhere only for a maxReadChunk of 0, which the defaults are not (as main.cpp's no-native-file-system)
 exclude src/isoline/wasi/Pump.hpp cancel-after-chunk a guest cancelling its write to a pump with no chunk in flight: the test guests cancel no write
 exclude src/isoline/wasi/Pump.hpp chunk-in-flight-reread the store asking a guest-to-host pump for more while the sink still writes the last chunk: the store asks again only once a write was heard, and no test's sink is slower than that
@@ -2047,27 +2052,44 @@ src/isoline/component/validate/Subtyping.hpp              100.00 100.00
 src/isoline/component/validate/Validator.cpp              98.81 92.31
 src/isoline/component/validate/Validator.hpp              100.00 -
 src/isoline/dap/Address.cpp                               100.00 100.00
+src/isoline/dap/Address.hpp                               100.00 -
 src/isoline/dap/ByteStream.cpp                            100.00 -
 src/isoline/dap/Debuggee.hpp                              100.00 -
 src/isoline/dap/Framing.cpp                               100.00 98.30
 src/isoline/dap/Framing.hpp                               100.00 -
 src/isoline/dap/Limits.hpp                                100.00 -
 src/isoline/dap/Protocol.hpp                              100.00 100.00
-src/isoline/dap/Session.cpp                               100.00 88.88
+src/isoline/dap/Session.cpp                               97.44 88.88
 src/isoline/dap/WaitClock.hpp                             100.00 -
-src/isoline/dap/detail/EngineHandlers.cpp                 100.00 88.09
+src/isoline/dap/detail/BreakpointRequests.cpp             100.00 94.44
+src/isoline/dap/detail/Breakpoints.cpp                    100.00 95.39
+src/isoline/dap/detail/Breakpoints.hpp                    100.00 -
+src/isoline/dap/detail/ClientFiles.cpp                    100.00 94.44
+src/isoline/dap/detail/ClientFiles.hpp                    100.00 -
+src/isoline/dap/detail/ClientPositions.hpp                100.00 66.66
+src/isoline/dap/detail/Disassembly.cpp                    100.00 100.00
+src/isoline/dap/detail/EngineHandlers.cpp                 99.78 88.09
 src/isoline/dap/detail/EngineHandlers.hpp                 100.00 -
 src/isoline/dap/detail/Events.cpp                         100.00 100.00
 src/isoline/dap/detail/Events.hpp                         100.00 -
 src/isoline/dap/detail/Gate.cpp                           100.00 92.59
 src/isoline/dap/detail/Gate.hpp                           100.00 -
+src/isoline/dap/detail/HitCondition.cpp                   100.00 91.66
+src/isoline/dap/detail/HitCondition.hpp                   100.00 -
+src/isoline/dap/detail/HitFrame.cpp                       90.00 90.00
+src/isoline/dap/detail/HitFrame.hpp                       100.00 -
+src/isoline/dap/detail/LogMessage.cpp                     100.00 100.00
+src/isoline/dap/detail/Memories.cpp                       97.80 95.45
+src/isoline/dap/detail/Memories.hpp                       100.00 -
+src/isoline/dap/detail/ModuleView.hpp                     100.00 -
 src/isoline/dap/detail/Output.cpp                         100.00 96.66
 src/isoline/dap/detail/Output.hpp                         100.00 -
 src/isoline/dap/detail/Reading.cpp                        100.00 100.00
 src/isoline/dap/detail/Requests.cpp                       100.00 98.75
-src/isoline/dap/detail/SessionLogic.cpp                   100.00 96.98
+src/isoline/dap/detail/SessionLogic.cpp                   100.00 96.66
 src/isoline/dap/detail/SessionLogic.hpp                   100.00 -
-src/isoline/dap/detail/StopFilter.hpp                     100.00 91.66
+src/isoline/dap/detail/StopFilter.hpp                     100.00 88.46
+src/isoline/dap/detail/StoppedException.cpp               91.04 84.37
 src/isoline/debug/BreakpointTable.cpp                     100.00 96.55
 src/isoline/debug/CodeLocation.hpp                        100.00 -
 src/isoline/debug/CodeMap.cpp                             100.00 86.95
