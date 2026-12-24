@@ -9,9 +9,10 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <isoline/symbols/FormatterRules.hpp>
-#include <isoline/symbols/detail/BuiltInRules.hpp>
+#include <isoline/symbols/detail/RuleReader.hpp>
 #include <isoline/symbols/detail/Rules.hpp>
 
 using namespace isoline::symbols;
@@ -41,7 +42,7 @@ namespace
 TEST_CASE("FormatterRules.builtIn", "[symbols]")
 {
     // The library holds the bytes as `char`, so they must be ASCII.
-    auto const text = detail::builtInRulesText();
+    auto const text = FormatterRules::builtInText();
     CHECK(std::ranges::all_of(text, [](char character) { return character > 0; }));
     auto const rules = FormatterRules::read(text);
     if (!rules.has_value())
@@ -259,7 +260,7 @@ TEST_CASE("FormatterRules.each pattern must have the arguments", "[symbols]")
 
 TEST_CASE("FormatterRules.the most exact pattern wins, then the later one", "[symbols]")
 {
-    auto const rules = FormatterRules::read(R"({ "version": 1, "rules": [
+    auto read = detail::readRules(R"({ "version": 1, "rules": [
         { "type": "A<int>", "variants": [{ "choice": { "text": "int" } }] },
         { "type": "A<*>", "variants": [{ "choice": { "text": "first" } }] },
         { "type": ["B", "A<*>"], "variants": [{ "choice": { "text": "second" } }] },
@@ -267,9 +268,10 @@ TEST_CASE("FormatterRules.the most exact pattern wins, then the later one", "[sy
         { "type": "A<C<*, *>>", "variants": [{ "choice": { "text": "inner" } }] },
         { "type": "A<C<**>>", "variants": [{ "choice": { "text": "inner any" } }] },
         { "type": "A<*>", "variants": [{ "choice": { "text": "last" } }] } ] })");
-    REQUIRE(rules.has_value());
+    REQUIRE(read.has_value());
+    auto const rules = detail::RuleSet { *std::move(read) };
     auto const wordFor = [&](std::string_view name) -> std::optional<std::string> {
-        auto const match = rules->rules().find(name);
+        auto const match = rules.find(name);
         if (!match.has_value())
             return std::nullopt;
         return std::get<detail::ChoiceKind>(match->rule->variants.front().kind).text;

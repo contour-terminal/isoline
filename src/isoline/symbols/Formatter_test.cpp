@@ -1054,6 +1054,9 @@ TEST_CASE("Formatter.which rule and which variant", "[symbols]")
     auto const vague = Layouts::rulesOf(word("std::pair<**>", "user"));
     auto const later = Layouts::rulesOf(word("std::pair<**>", "later"));
     auto const exact = Layouts::rulesOf(word("std::pair<int, int>", "embedder"));
+    CHECK(with({}) == "(0, 0)");
+    CHECK(with({ .builtIn = BuiltInRules::Ignored }) == "{\u2026}");
+    CHECK(with({ .embedder = { exact }, .builtIn = BuiltInRules::Ignored }) == "embedder");
     CHECK(with({ .embedder = { exact } }) == "embedder");
     CHECK(with({ .user = { vague }, .embedder = { exact } }) == "user");
     CHECK(with({ .user = { vague, later }, .embedder = { exact } }) == "later");

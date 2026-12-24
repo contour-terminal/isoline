@@ -292,7 +292,8 @@ A type of a program or a library is shown by its members, unless a rule says oth
 file of JSON, which `FormatterRules::read()` reads. `SymbolOptions::formatters` takes those of the person who debugs and
 those of the embedder. They come before the built-in ones, which are for the C++ library (libc++) of wasi-sdk 34:
 strings, views, spans, arrays, all sequences, maps and sets, `pair`, `tuple`, `optional`, `variant`, `expected`, the smart
-pointers and the adapters.
+pointers and the adapters. `FormatterRules::builtInText()` gives their file, which has an example of every kind. With
+`BuiltInRules::Ignored` in the options they do not count: for another library whose types have the same names.
 
 A rule names a type by a pattern, in which `*` stands for a template argument and `$1` for what the first `*` was. Its
 first variant whose members exist and whose conditions hold is taken. `when` tells variants apart; `valid` is what must be
