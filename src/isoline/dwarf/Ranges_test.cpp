@@ -110,6 +110,7 @@ void withRoot(SectionBuilder& builder,
     unit.attribute = At::Location;
     auto builder = SectionBuilder {};
     builder.section(unit.version == 5 ? SectionId::LocLists : SectionId::Loc).append(list);
+    static_cast<void>(builder.addresses(unit.addressSize, { 0x1000, 0x1010, Dead, 0x2000 }));
     auto result = std::optional<AddressRange> {};
     withRoot(builder, unit, [&](Entry const& root) {
         auto const found = locationAt(*root.attribute(At::Location).value(), pc);
