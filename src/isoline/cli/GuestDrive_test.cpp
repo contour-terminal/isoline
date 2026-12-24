@@ -3,7 +3,6 @@
 // by a loop nested in the verb's (NestedLoop_test.cpp), with a hook between the guest's turns. `run` itself
 // is RunVerb_test.cpp's and tests/cli/component_run.py's.
 #include <core/async/Task.hpp>
-#include <core/fs/testing/InMemoryDescriptorFileSystem.hpp>
 #include <core/net/EventLoop.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -11,11 +10,9 @@
 #include <chrono>
 #include <cstddef>
 #include <expected>
-#include <filesystem>
 #include <format>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,15 +21,10 @@
 #include <isoline/cli/ComponentRun.hpp>
 #include <isoline/cli/GuestDrive.hpp>
 #include <isoline/cli/ModuleRun.hpp>
-#include <isoline/cli/ToolEnvironment.hpp>
-#include <isoline/cli/ToolRuntime.hpp>
-#include <isoline/cli/UserDirectories.hpp>
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/VerbSupport.hpp>
 #include <isoline/cli/Verbs.hpp>
-#include <isoline/cli/testing/MemoryFiles.hpp>
-#include <isoline/cli/testing/ToolEnvironmentFixture.hpp>
-#include <isoline/text/TextLimits.hpp>
+#include <isoline/cli/testing/ToolWorld.hpp>
 
 using isoline::cli::ExitCode;
 using isoline::cli::GuestEndKind;
@@ -72,56 +64,9 @@ class CountingHook final: public ITurnHook
     int _asked = 0;
 };
 
-/// The tool's world on a real loop: a user with a home in an in-memory file system, and what was printed.
-struct World
+/// The tool's world, and guests given as text run in it.
+struct World: isoline::cli::testing::ToolWorld
 {
-    isoline::cli::ToolRuntime runtime {};
-    isoline::cli::testing::ToolEnvironmentFixture tool {};
-    core::fs::testing::InMemoryDescriptorFileSystem fileSystem { runtime.home(),
-                                                                 runtime.blocking(),
-                                                                 tool.files.clock() };
-    isoline::cli::testing::MemoryFiles files {};
-    std::ostringstream output {};
-    std::ostringstream diagnostics {};
-    isoline::cli::ToolEnvironment environment { .fileSystem = fileSystem,
-                                                .random = tool.random,
-                                                .clock = tool.files.clock(),
-                                                .cpuProbe = tool.cpuProbe,
-                                                .pageSizeProbe = tool.pageSizeProbe,
-                                                .faultHandlers = tool.faultHandlers,
-                                                .alternateStack = tool.alternateStack,
-                                                .directories = directories(),
-                                                .workingDirectory = std::nullopt,
-                                                .loop = &runtime.loop() };
-
-    World() { fileSystem.addDirectory(root() + "home/user"); }
-
-    /// @return The model's root in a path, which it spells without its leading slash.
-    [[nodiscard]] static std::string root()
-    {
-        return std::filesystem::path { "/" }.is_absolute() ? std::string {} : std::string { "C:/" };
-    }
-
-    [[nodiscard]] static isoline::cli::UserDirectories directories()
-    {
-        auto const home = root().empty() ? std::string { "/home/user" } : root() + "home/user";
-        return isoline::cli::UserDirectories { .keyBase = std::filesystem::path { home + "/.config" },
-                                               .keyPath = { "isoline" },
-                                               .cacheBase = std::filesystem::path { home + "/.cache" },
-                                               .cachePath = { "isoline" } };
-    }
-
-    [[nodiscard]] VerbContext context()
-    {
-        return VerbContext { .files = files,
-                             .output = output,
-                             .diagnostics = diagnostics,
-                             .environment = environment,
-                             .features = isoline::cli::FeatureChoice::All,
-                             .limits = {},
-                             .objects = {} };
-    }
-
     /// The binary of @p text.
     [[nodiscard]] std::vector<std::byte> binary(std::string_view text)
     {

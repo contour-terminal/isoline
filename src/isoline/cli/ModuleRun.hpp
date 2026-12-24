@@ -17,6 +17,7 @@
 #include <isoline/cli/ToolCache.hpp>
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/Verbs.hpp>
+#include <isoline/debug/Debugger.hpp>
 
 // `isoline run` for a core module and for an object `aot` made. In two steps, so that a debugger can come
 // between them: prepare, drive.
@@ -40,17 +41,22 @@ class PreparedModule
     /// @param engine The engine that loaded @p module.
     /// @param module The module.
     /// @param invocation The call, of @p module.
+    /// @param debugger Debugs its store; null: nobody does.
     PreparedModule(VerbContext const& context,
                    std::string input,
                    api::Engine engine,
                    api::Module const& module,
-                   ModuleInvocation invocation);
+                   ModuleInvocation invocation,
+                   debug::Debugger* debugger = nullptr);
 
     /// Instantiates the module in a store fitted to this thread and calls the export, printing its results.
     /// The call is one turn: @p turns is asked before the instantiation and before the call.
-    /// @param turns The hook; null: nobody is asked.
+    /// @param turns The hook, told of the store too; null: nobody is asked.
     /// @return The guest's end; or the failure: EngineRefused, Trapped, Unwritable.
     [[nodiscard]] GuestOutcome drive(ITurnHook* turns) const;
+
+    /// @return The module.
+    [[nodiscard]] api::Module const& module() const noexcept { return _module; }
 
   private:
     VerbContext _context;         ///< Where the results go.
@@ -58,6 +64,7 @@ class PreparedModule
     api::Engine _engine;          ///< The module's engine.
     api::Module _module;          ///< The module.
     ModuleInvocation _invocation; ///< The call.
+    debug::Debugger* _debugger;   ///< Debugs the store; null: nobody does.
 };
 
 /// Loads a core module, through the per-user cache where the compiled engine runs it, and checks the call
@@ -67,12 +74,14 @@ class PreparedModule
 /// @param arguments The module's path, the engine, the export and its arguments.
 /// @param cacheOptions How the cache is opened; none: without it.
 /// @param bytes The module's binary.
+/// @param debugged How it is debugged; null: it is not. Read until the task ends.
 /// @return It, prepared; or the failure.
 [[nodiscard]] core::async::Task<std::expected<PreparedModule, Failure>> prepareModule(
     VerbContext context,
     VerbArguments arguments,
     std::optional<ToolCacheOptions> cacheOptions,
-    std::vector<std::byte> bytes);
+    std::vector<std::byte> bytes,
+    DebugSetup const* debugged = nullptr);
 
 /// Loads an object `aot` made: verified under the per-user key, checked to run here before any engine exists,
 /// and loaded on the engine its identity names; then as prepareModule().

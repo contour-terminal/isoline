@@ -2,10 +2,12 @@
 #pragma once
 
 #include <core/async/Task.hpp>
+#include <core/net/StandardStreams.hpp>
 
 #include <cstddef>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -39,10 +41,12 @@ struct LoadedComponent
 /// @param context The environment (its loop and its file system), the features and the limits.
 /// @param arguments The component's path, the engine, the grants and the guest's arguments.
 /// @param bytes The component's binary.
+/// @param debugged How it is debugged; null: it is not.
 /// @return The component; or the failure.
 [[nodiscard]] std::expected<LoadedComponent, Failure> loadComponent(VerbContext const& context,
                                                                     VerbArguments arguments,
-                                                                    std::span<std::byte const> bytes);
+                                                                    std::span<std::byte const> bytes,
+                                                                    DebugSetup const* debugged = nullptr);
 
 /// A wasi:cli/command component with everything its run is given: the native WASI services over the tool's
 /// loop and file system, and its grants, opened.
@@ -53,11 +57,14 @@ class PreparedComponent
     /// makes the services, and opens every grant through the key-directory guard. No guest code runs. On the
     /// loop's thread (a checked precondition).
     /// @param given The component.
+    /// @param streams The guest's standard streams, made over the tool's loop and none of them a terminal;
+    /// none:
+    ///        the process's own.
     /// @return It, prepared; or NotACommand for a service, KeyUnavailable, or GrantRefused (the grant, the
     /// key
     ///         directory and why).
     [[nodiscard]] static core::async::Task<std::expected<PreparedComponent, Failure>> prepare(
-        LoadedComponent given);
+        LoadedComponent given, std::optional<core::net::StandardStreams> streams = std::nullopt);
 
     PreparedComponent(PreparedComponent const&) = delete;
     PreparedComponent(PreparedComponent&&) noexcept;
@@ -72,8 +79,8 @@ class PreparedComponent
     /// The guest's outcome is its exit status: `exit(ok)` 0, `exit(err)` 1, `exit-with-code(n)` n, `run`
     /// returning ok 0 and err 1. A trap is Trapped (134), a host failure with no exit asked HostFailure
     /// (125).
-    /// @param turns Asked between the guest's turns; null: nobody. Borrowed: it outlives the task, as this
-    /// does.
+    /// @param turns Asked between the guest's turns, and told of its store; null: nobody. Borrowed: it
+    /// outlives the task, as this does.
     /// @return The guest's end; or the failure.
     [[nodiscard]] core::async::Task<GuestOutcome> drive(ITurnHook* turns);
 

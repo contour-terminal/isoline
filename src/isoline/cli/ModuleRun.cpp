@@ -143,10 +143,13 @@ namespace
     std::expected<PreparedModule, Failure> preparedModule(VerbContext const& context,
                                                           VerbArguments const& arguments,
                                                           api::Engine const& engine,
-                                                          api::Module const& module)
+                                                          api::Module const& module,
+                                                          debug::Debugger* debugger = nullptr)
     {
         return invocationOf(module, arguments, context).transform([&](ModuleInvocation invocation) {
-            return PreparedModule { context, arguments.input, engine, module, std::move(invocation) };
+            return PreparedModule {
+                context, arguments.input, engine, module, std::move(invocation), debugger
+            };
         });
     }
 
@@ -291,12 +294,14 @@ PreparedModule::PreparedModule(VerbContext const& context,
                                std::string input,
                                api::Engine engine,
                                api::Module const& module,
-                               ModuleInvocation invocation):
+                               ModuleInvocation invocation,
+                               debug::Debugger* debugger):
     _context { context },
     _input { std::move(input) },
     _engine { std::move(engine) },
     _module { module },
-    _invocation { std::move(invocation) }
+    _invocation { std::move(invocation) },
+    _debugger { debugger }
 {
 }
 
@@ -314,9 +319,11 @@ GuestOutcome PreparedModule::drive(ITurnHook* turns) const
     auto const allocator = _engine.defaultMemoryAllocator();
     auto options = api::StoreOptions {};
     options.stackFit = api::StackFit::FitToThisThread;
+    options.debugger = _debugger;
     auto const store = api::Store::create(_engine, *allocator, options);
     if (!store)
         return std::unexpected { storeFailure(store.error(), _input) }; // uncovered(store-create)
+    auto const notice = StoreNotice { turns, GuestStore { .interrupter = (*store)->interrupter() } };
     // Its start function is guest code.
     if (askBetweenTurns(turns) == Turn::End)
         return GuestEnd { .kind = GuestEndKind::Stopped };
@@ -342,12 +349,14 @@ core::async::Task<std::expected<PreparedModule, Failure>> prepareModule(
     VerbContext context,
     VerbArguments arguments,
     std::optional<ToolCacheOptions> cacheOptions,
-    std::vector<std::byte> bytes)
+    std::vector<std::byte> bytes,
+    DebugSetup const* debugged)
 {
     auto const& input = arguments.input;
-    auto const choice = engineConfigFrom(arguments, context.features, context.limits, context.environment);
+    auto choice = engineConfigFrom(arguments, context.features, context.limits, context.environment);
     if (!choice)
         co_return std::unexpected { choice.error() };
+    applyDebugSetup(debugged, choice->config);
     auto const& config = choice->config;
     // The engine's limit, before anything decodes it: a binary read as possible text may be larger.
     if (bytes.size() > config.load.maxModuleBytes)
@@ -367,7 +376,8 @@ core::async::Task<std::expected<PreparedModule, Failure>> prepareModule(
                             : moduleOrFailure(engine.load(bytes), input);
     if (!loaded)
         co_return std::unexpected { loaded.error() };
-    co_return preparedModule(context, arguments, engine, *loaded);
+    co_return preparedModule(
+        context, arguments, engine, *loaded, debugged == nullptr ? nullptr : debugged->debugger);
 }
 
 core::async::Task<std::expected<PreparedModule, Failure>> prepareObject(VerbContext context,
