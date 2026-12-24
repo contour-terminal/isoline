@@ -51,7 +51,7 @@ if(NOT TARGET core::base)
     endif()
     # A fetched libunicode generates its tables from Unicode data its configure downloads from www.unicode.org;
     # the copy scripts/fetch-tools.py pinned and cached is handed to it instead (cmake/IsolineUnicodeData.cmake).
-    if(CORE_CPP_FETCH_DEPS AND NOT TARGET unicode::unicode)
+    if(CORE_CPP_WITH_TEXT AND CORE_CPP_FETCH_DEPS AND NOT TARGET unicode::unicode)
         include(IsolineUnicodeData)
         isoline_use_pinned_unicode_data()
     endif()
