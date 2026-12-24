@@ -363,7 +363,7 @@ namespace
         auto const& enumerators = *list;
         auto const bits = value.lowest(type.bits);
         auto const row = std::ranges::find(enumerators, bits, &Enumerator::value);
-        auto const number = value.decimal(type.signedness);
+        auto number = value.decimal(type.signedness);
         if (row == enumerators.end() || !hasName(*row))
             return flagsText(enumerators, bits).value_or(number);
         // One with a `|` may read as others.

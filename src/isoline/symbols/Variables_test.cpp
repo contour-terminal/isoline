@@ -463,8 +463,8 @@ TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
         for (auto const& [local, size, first]: parts)
             result.append(valueOfLocal(local))
                 .u8(std::to_underlying(Op::BitPiece))
-                .uleb(8 * size)
-                .uleb(8 * first);
+                .uleb(uint64_t { 8 } * size)
+                .uleb(uint64_t { 8 } * first);
         return result;
     };
     /// A list, and what is shown at 0x130 or where it says.
