@@ -8,6 +8,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -206,6 +207,9 @@ void addFile(ToolWorld& world, std::string const& path, std::string_view from)
     return world.runtime.run(isoline::cli::runVerb(world.context(), std::move(arguments)));
 }
 
+/// The launch keys that let a guest connect to itself.
+constexpr auto NetworkKeys = std::to_array<std::string_view>({ "allowBind", "allowListen", "allowConnect" });
+
 constexpr auto Arithmetic = std::string_view { R"((module
   (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))
   (func $inner unreachable)
@@ -281,6 +285,97 @@ constexpr auto Grants = std::string_view { R"((component
     (export "arguments" (func $arguments-l))
     (export "cwd" (func $cwd-l))
     (export "directories" (func $directories-l))
+    (export "end" (func $end-l))))))
+  (func $run async (result (result)) (canon lift (core func $i "run") async))
+  (instance $run-instance (export "run" (func $run)))
+  (export "wasi:cli/run@0.3.2" (instance $run-instance))))" };
+
+/// A command that binds a socket of the loopback, listens on it and connects another one to it. It exits with
+/// the first of the three that it may not do, counted from 1, and with 0 where the connection stands.
+constexpr auto Connecting = std::string_view { R"((component
+  (type $ec (variant (case "access-denied") (case "not-supported") (case "invalid-argument")
+    (case "out-of-memory") (case "timeout") (case "invalid-state") (case "address-not-bindable")
+    (case "address-in-use") (case "remote-unreachable") (case "connection-refused") (case "connection-broken")
+    (case "connection-reset") (case "connection-aborted") (case "datagram-too-large")
+    (case "other" (option string))))
+  (type $v4 (record (field "port" u16) (field "address" (tuple u8 u8 u8 u8))))
+  (type $v6 (record (field "port" u16) (field "flow-info" u32)
+    (field "address" (tuple u16 u16 u16 u16 u16 u16 u16 u16)) (field "scope-id" u32)))
+  (type $family (enum "ipv4" "ipv6"))
+  (import "wasi:sockets/types@0.3.2" (instance $types
+    (export "tcp-socket" (type $tcp (sub resource)))
+    (export "error-code" (type $e (eq $ec)))
+    (export "ip-address-family" (type $f (eq $family)))
+    (export "ipv4-socket-address" (type $a4 (eq $v4)))
+    (export "ipv6-socket-address" (type $a6 (eq $v6)))
+    (type $either (variant (case "ipv4" $a4) (case "ipv6" $a6)))
+    (export "ip-socket-address" (type $a (eq $either)))
+    (export "[static]tcp-socket.create"
+      (func (param "address-family" $f) (result (result (own $tcp) (error $e)))))
+    (export "[method]tcp-socket.bind"
+      (func (param "self" (borrow $tcp)) (param "local-address" $a) (result (result (error $e)))))
+    (export "[method]tcp-socket.listen"
+      (func (param "self" (borrow $tcp)) (result (result (stream (own $tcp)) (error $e)))))
+    (export "[method]tcp-socket.connect"
+      (func async (param "self" (borrow $tcp)) (param "remote-address" $a) (result (result (error $e)))))
+    (export "[method]tcp-socket.get-local-address"
+      (func (param "self" (borrow $tcp)) (result (result $a (error $e)))))))
+  (import "wasi:cli/exit@0.3.2" (instance $exit
+    (export "exit-with-code" (func (param "status-code" u8)))))
+  (alias export $types "[static]tcp-socket.create" (func $create))
+  (alias export $types "[method]tcp-socket.bind" (func $bind))
+  (alias export $types "[method]tcp-socket.listen" (func $listen))
+  (alias export $types "[method]tcp-socket.connect" (func $connect))
+  (alias export $types "[method]tcp-socket.get-local-address" (func $local))
+  (alias export $exit "exit-with-code" (func $end))
+  (core module $libc
+    (memory (export "mem") 1)
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32) (i32.const 1024)))
+  (core instance $libc (instantiate $libc))
+  (alias core export $libc "mem" (core memory $mem))
+  (alias core export $libc "realloc" (core func $realloc))
+  (core func $create-l (canon lower (func $create) (memory $mem) (realloc $realloc)))
+  (core func $bind-l (canon lower (func $bind) (memory $mem) (realloc $realloc)))
+  (core func $listen-l (canon lower (func $listen) (memory $mem) (realloc $realloc)))
+  (core func $connect-l (canon lower (func $connect) (memory $mem) (realloc $realloc)))
+  (core func $local-l (canon lower (func $local) (memory $mem) (realloc $realloc)))
+  (core func $end-l (canon lower (func $end)))
+  (core module $m
+    (import "" "mem" (memory 1))
+    (import "" "create" (func $create (param i32 i32)))
+    (import "" "bind" (func $bind (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)))
+    (import "" "listen" (func $listen (param i32 i32)))
+    (import "" "connect" (func $connect (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32)))
+    (import "" "local" (func $local (param i32 i32)))
+    (import "" "end" (func $end (param i32)))
+    ;; Every result is written to address 0: a byte that is 1 for an error, and behind it, at 4, the value.
+    (func $check (param $step i32)
+      (if (i32.load8_u (i32.const 0)) (then (call $end (local.get $step)))))
+    (func $socket (result i32)
+      (call $create (i32.const 0) (i32.const 0))
+      (call $check (i32.const 9))
+      (i32.load (i32.const 4)))
+    (func (export "run") (local $server i32) (local $port i32)
+      (local.set $server (call $socket))
+      (call $bind (local.get $server) (i32.const 0) (local.get $port) (i32.const 127) (i32.const 0) (i32.const 0) (i32.const 1)
+        (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0))
+      (call $check (i32.const 1))
+      (call $listen (local.get $server) (i32.const 0))
+      (call $check (i32.const 2))
+      (call $local (local.get $server) (i32.const 0))
+      (call $check (i32.const 9))
+      (local.set $port (i32.load16_u (i32.const 8)))
+      (call $connect (call $socket) (i32.const 0) (local.get $port) (i32.const 127) (i32.const 0) (i32.const 0) (i32.const 1)
+        (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0) (i32.const 0))
+      (call $check (i32.const 3))
+      (call $end (i32.const 0))))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "mem" (memory $mem))
+    (export "create" (func $create-l))
+    (export "bind" (func $bind-l))
+    (export "listen" (func $listen-l))
+    (export "connect" (func $connect-l))
+    (export "local" (func $local-l))
     (export "end" (func $end-l))))))
   (func $run async (result (result)) (canon lift (core func $i "run") async))
   (instance $run-instance (export "run" (func $run)))
@@ -570,6 +665,12 @@ TEST_CASE("Debug.everyKeyHasItsEffect")
         launch.set(std::string { key }, std::move(value));
         return Row { .key = key, .launch = std::move(launch) };
     };
+    auto const connecting = [&](std::string_view key) {
+        auto launch = json::Object { { "program", "connecting.wat" } };
+        for (auto const each: NetworkKeys)
+            launch.set(std::string { each }, strings("127.0.0.1:*"));
+        return Row { .key = key, .launch = std::move(launch) };
+    };
     auto const rows = std::vector<Row> {
         with("program", "grants.wat", "grants.wat"),
         with("cwd", "b.wat", "elsewhere"),
@@ -581,10 +682,10 @@ TEST_CASE("Debug.everyKeyHasItsEffect")
         with("wasiCallLog", "grants.wat", "log"),
         with("allowLookup", "lookup.wat", strings("*")),
         with("inheritNetwork", "lookup.wat", true),
-        // Refused by what makes the guest's network, which nothing but the option's value reaches.
-        with("allowConnect", "grants.wat", strings("nonsense")),
-        with("allowBind", "grants.wat", strings("nonsense")),
-        with("allowListen", "grants.wat", strings("nonsense")),
+        connecting("allowBind"),
+        connecting("allowListen"),
+        connecting("allowConnect"),
+        // Refused by what makes the guest's TLS, which nothing but the option's value reaches.
         with("tlsTrust", "grants.wat", ""),
         command("stdin", home + "/in"),
         command("stdout", home + "/out"),
@@ -607,6 +708,7 @@ TEST_CASE("Debug.everyKeyHasItsEffect")
         world.files.add("elsewhere/b.wat", Grants);
         world.files.add("grants.wat", Grants);
         world.files.add("lookup.wat", Lookup);
+        world.files.add("connecting.wat", Connecting);
         world.files.add("other.wasm", std::string_view { "\0asm\1\0\0\0", 8 });
         world.fileSystem.addFile(ToolWorld::root() + "home/user/in", "x");
         auto stream = MemoryStream {};
@@ -653,6 +755,24 @@ TEST_CASE("Debug.everyKeyHasItsEffect")
         // How the interpreter runs shows nowhere but in its speed; applyDebugSetup() alone hands it on.
         CHECK((key == "dispatch" || std::ranges::contains(rows, key, &Row::key)));
     }
+}
+
+TEST_CASE("Debug.aConnectionNeedsEachOfItsGrants")
+{
+    // What stops the guest is the one it was not given: it exits with that one's place.
+    auto const endWithout = [](std::string_view missing) {
+        auto world = ToolWorld {};
+        world.files.add("connecting.wat", Connecting);
+        auto launch = json::Object { { "program", "connecting.wat" } };
+        for (auto const key: NetworkKeys)
+            launch.set(std::string { key },
+                       json::Array { json::Value { key == missing ? "127.0.0.2:*" : "127.0.0.1:*" } });
+        return debugged(world, std::move(launch)).exitCode;
+    };
+    CHECK(endWithout("none") == 0);
+    CHECK(endWithout("allowBind") == 1);
+    CHECK(endWithout("allowListen") == 2);
+    CHECK(endWithout("allowConnect") == 3);
 }
 
 TEST_CASE("Debug.aDirectoryIsGrantedWhateverItIsCalled")
