@@ -780,9 +780,11 @@ TEST_CASE("NestedTypedCall.reentryRootSlotsNeverMoveAsTheyGrow", "[typed-host]")
 
 TEST_CASE("NestedTypedCall.reentryCallsBackPastTheInlineRootSlots", "[typed-host]")
 {
-    // A re-entry callable's calls back through the lane, 40 deep: past the stack's inline root slots, each
-    // depth's roots registered from its own slot as its call begins and unregistered as it ends, so that the
-    // run returns 40 every time, and a deeper run after a shallower one reuses the slots it made.
+    // A re-entry callable's calls back through the lane, 80 deep, under the default nesting limit (100): past
+    // the stack's 64 inline root slots into a chunk, each depth's roots registered from its own slot as its
+    // call begins and unregistered as it ends, so that the run returns 80 every time, and a deeper run after
+    // a shallower one reuses the slots it made.
+    static_assert(isoline::execution::LaneRootSlots::InlineSlots < 80);
     auto const rows = isoline::api::testing::engineRows();
     auto const compiled = std::ranges::find(rows, ExecutionEngine::Compiled, &EngineRow::engine);
     if (compiled == rows.end())
@@ -817,7 +819,7 @@ TEST_CASE("NestedTypedCall.reentryCallsBackPastTheInlineRootSlots", "[typed-host
         auto const typed = instance->typed<uint32_t(uint32_t)>("down");
         REQUIRE(typed.has_value());
         down.emplace(*typed);
-        for (auto const depth: { uint32_t { 3 }, uint32_t { 40 }, uint32_t { 40 }, uint32_t { 12 } })
+        for (auto const depth: { uint32_t { 3 }, uint32_t { 80 }, uint32_t { 80 }, uint32_t { 12 } })
         {
             CAPTURE(depth);
             auto const result = down->call(store, depth);
