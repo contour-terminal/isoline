@@ -338,6 +338,9 @@ class IValue
 /// the latest until debug::IDebugHandler::onStop() returns. After a write, or a call of the guest, values
 /// read before are read again from the frame. Copies are the same value.
 ///
+/// It uses its source, too, for the names of types and functions. So the values of one source are used by one
+/// thread at a time, even those of guests that are stopped at once in two threads.
+///
 /// Every text it gives is valid UTF-8. What cannot be read is no failure: the text says so.
 class Value
 {

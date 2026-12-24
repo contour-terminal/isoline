@@ -200,9 +200,15 @@ void print(symbols::Value const& value, std::size_t indent)
     std::println("{:{}}{} = {}", "", indent, value.name(), value.text());
     if (value.childCount() == 0)
         return;
-    // A page of them: a container may have millions. Behind them, end says whether there are more.
-    for (auto const& child: value.children(0, 10).values)
+    // A page of them: a container may have millions.
+    auto const page = value.children(0, 10);
+    for (auto const& child: page.values)
         print(child, indent + 2);
+    // A list may be broken behind sound elements, and only the end of the page tells.
+    auto const& end = symbols::WalkEndTable.at(static_cast<std::size_t>(page.end));
+    auto const note = page.end == symbols::WalkEnd::PageFull ? std::string_view { "more" } : end.message;
+    if (!note.empty())
+        std::println("{:{}}({})", "", indent + 2, note);
 }
 ```
 
@@ -247,10 +253,12 @@ Some rules a client keeps:
 - The driver always shows a stop that answers a `Debugger::requestPause()`, whatever its reason is.
   `PausedGuest::answersPauseRequest()` tells the client that it was one. A client that also pauses the guest for reasons
   of its own, such as to set a breakpoint, tells the driver of a person's pauses alone
-  (`IStoppedProgram::answersPauseRequest()`), or a step ends early.
+  (`IPausedProgram::answersPauseRequest()`), or a step ends early.
 - A step that comes to no line for 10,000 turns is given up (`StepLimits::turns`), and `hasGivenUp()` says so. A step out
   helps from there.
-- One source, and one `StepDriver` for each thread of the guest, are used by one thread at a time.
+- One source, and one `StepDriver` for each thread of the guest, are used by one thread at a time. A `Value` uses its
+  source: where two threads of the guest are stopped at once, their values are not shown side by side, but one after the
+  other.
 
 ## What a value says
 
@@ -259,6 +267,17 @@ Some rules a client keeps:
 | `not available` | The compiler left the variable no place here, or none that is sure; or the function is still setting its variables up. |
 | `not yet declared` | The program has not come to the declaration. |
 | `outside of the memory`, `no memory` | The variable, or what a pointer leads to, is not in the guest's memory. |
+| `damaged, or not constructed` | A container whose members cannot be right: it is broken, or its constructor has not run. Its children are its plain members. |
+| `…` | Something is left out here, as the text would get too long; `{…}` is a structure. `children()` gives it. |
+
+A list or a map can be broken behind elements that are sound. Then its text and those elements look as ever, and only the
+end of the page that `children()` gives tells it:
+
+| `Children::end` | Meaning |
+|---|---|
+| `Complete` | There are no more children. |
+| `PageFull` | There may be more: ask for the children behind these. |
+| `SizeReached`, `StepLimit`, `Cycle`, `OutsideMemory`, `Damaged` | The children end here for a reason that a person should see. `WalkEndTable` has a text for each, to show behind the last child. |
 
 An answer that is not sure is not given: `not available` is better than a wrong value. What the compiler itself says
 wrongly nobody can know; see [the limits](#limits).
@@ -273,7 +292,8 @@ A type of a program or a library is shown by its members, unless a rule says oth
 file of JSON, which `FormatterRules::read()` reads. `SymbolOptions::formatters` takes those of the person who debugs and
 those of the embedder. They come before the built-in ones, which are for the C++ library (libc++) of wasi-sdk 34:
 strings, views, spans, arrays, all sequences, maps and sets, `pair`, `tuple`, `optional`, `variant`, `expected`, the smart
-pointers and the adapters.
+pointers and the adapters. `FormatterRules::builtInText()` gives their file, which has an example of every kind. With
+`BuiltInRules::Ignored` in the options they do not count: for another library whose types have the same names.
 
 A rule names a type by a pattern, in which `*` stands for a template argument and `$1` for what the first `*` was. Its
 first variant whose members exist and whose conditions hold is taken. `when` tells variants apart; `valid` is what must be
@@ -326,7 +346,8 @@ constexpr auto Segments = std::string_view { R"({ "version": 1, "rules": [
                                   "blockBytes": 4096, "blockLeast": 1 } } ] } ] })" };
 ```
 
-**`fields`**: some members, with other names or without the unimportant ones. `summary` is the text of the value.
+**`fields`**: some members, with other names or without the unimportant ones. `summary` is the text of the value; it may
+stand in the rule, too, for all variants without one.
 
 <!-- example: examples/website/formatter_rules.cpp#fields -->
 ```cpp
@@ -394,6 +415,9 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 
 - **Values can be wrong.** At `-O1` and above clang describes some variables by a place that already holds something
   else, and in a loop some by the value of a neighbouring turn. No debugger can tell. Debug at `-O0` to be sure.
+- **An argument can show a stale or a foreign value**, in every language. LLVM may give it one place for the whole
+  function although it uses that local for something else further on. The debug information does not tell where that
+  begins.
 - Variables that the optimiser keeps on WebAssembly's operand stack are `not available`.
 - Steps follow the compiler's line table, which may go back and forth between lines.
 - A breakpoint can stop on a line that did not run: at `-Os` the compiler gives some of the code behind a loop to a line
@@ -420,8 +444,15 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 - DWARF 2 and 3, `.debug_types`, `.debug_frame`, `.debug_names` and `.debug_aranges`, compressed sections, and object
   files before they are linked.
 - Lines of a function whose code another tool rewrote, so that its rows do not fit any more.
-- Languages other than C and C++ are read as far as their compilers describe them in the same way. Lines and
-  functions work; names and values are written as C++ writes them.
+
+**Languages**
+
+- C and C++ are tested with real guests.
+- Rust was tried with real guests, but no test has one. Breakpoints, call stacks, steps, numbers, structures and pointers
+  work. Enums with data, `Option` and `Result` among them, show no contents yet. `String`, `Vec` and the like show their
+  inner members, as there are no rules for them.
+- Other languages are read as far as their compilers describe them in the same way.
+- Names and values of all of them are written as C++ writes them.
 
 **Damaged or hostile debug information** is safe to open. What cannot be read is left out, and everything is bounded.
 `SymbolOptions` has the bounds:

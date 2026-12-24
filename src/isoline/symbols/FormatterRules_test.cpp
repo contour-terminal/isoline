@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <filesystem>
 #include <format>
 #include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <isoline/symbols/FormatterRules.hpp>
-#include <isoline/symbols/detail/BuiltInRules.hpp>
+#include <isoline/symbols/detail/RuleReader.hpp>
 #include <isoline/symbols/detail/Rules.hpp>
 
 using namespace isoline::symbols;
@@ -41,7 +45,7 @@ namespace
 TEST_CASE("FormatterRules.builtIn", "[symbols]")
 {
     // The library holds the bytes as `char`, so they must be ASCII.
-    auto const text = detail::builtInRulesText();
+    auto const text = FormatterRules::builtInText();
     CHECK(std::ranges::all_of(text, [](char character) { return character > 0; }));
     auto const rules = FormatterRules::read(text);
     if (!rules.has_value())
@@ -51,7 +55,7 @@ TEST_CASE("FormatterRules.builtIn", "[symbols]")
     CHECK(FormatterRules {}.size() == 0);
 }
 
-TEST_CASE("FormatterRules.every kind is read", "[symbols]")
+TEST_CASE("FormatterRules.everyKindIsRead", "[symbols]")
 {
     auto const variants = std::to_array<std::string_view>({
         R"({ "when": "a & 0x10", "items": { "data": "a.b", "size": 3 } })",
@@ -79,7 +83,7 @@ TEST_CASE("FormatterRules.every kind is read", "[symbols]")
     }
 }
 
-TEST_CASE("FormatterRules.errors of a file", "[symbols]")
+TEST_CASE("FormatterRules.errorsOfAFile", "[symbols]")
 {
     CHECK(errorIn("{") == RuleError { .line = 1, .column = 2, .message = "the text ends too early" });
     CHECK(errorIn("[]") == RuleError { 1, 1, "expected an object for the file, not an array" });
@@ -102,7 +106,7 @@ TEST_CASE("FormatterRules.errors of a file", "[symbols]")
           == RuleError { 1, 38, "`**` must be the last argument in `A<**, int>`" });
 }
 
-TEST_CASE("FormatterRules.errors of a variant", "[symbols]")
+TEST_CASE("FormatterRules.errorsOfAVariant", "[symbols]")
 {
     struct Row
     {
@@ -189,7 +193,7 @@ TEST_CASE("FormatterRules.errors of a variant", "[symbols]")
     }
 }
 
-TEST_CASE("FormatterRules.patterns that describe nothing", "[symbols]")
+TEST_CASE("FormatterRules.patternsThatDescribeNothing", "[symbols]")
 {
     struct Row
     {
@@ -206,8 +210,10 @@ TEST_CASE("FormatterRules.patterns that describe nothing", "[symbols]")
         { "app::Json const", "expected `app::Json`" },
         { "const char[4]", "expected `char const[4]`" },
         // A bracket that opens nowhere.
-        { "const ]", "expected `]`" },
-        { "const app::Json]", "expected `app::Json]`" },
+        { "const ]", "not in pairs in `]`" },
+        { "const app::Json]", "not in pairs in `app::Json]`" },
+        { "app::Json] const", "not in pairs in `app::Json]`" },
+        { "app::Json]", "not in pairs in `app::Json]`" },
         { "app::Json volatile", "expected `app::Json`" },
         { "struct app::Json", "without `struct`: expected `app::Json`" },
         { "::app::Json", "expected `app::Json`" },
@@ -250,31 +256,54 @@ TEST_CASE("FormatterRules.limits", "[symbols]")
     CHECK_FALSE(detail::parseNumber("-9223372036854775809").has_value());
 }
 
-TEST_CASE("FormatterRules.each pattern must have the arguments", "[symbols]")
+TEST_CASE("FormatterRules.eachPatternMustHaveTheArguments", "[symbols]")
 {
     auto const error = errorIn(R"({ "version": 1, "rules": [ { "type": ["A<*, *>", "B<*>"],
 "variants": [{ "items": { "data": "a", "size": "$2" } }] } ] })");
     CHECK(error == RuleError { 2, 48, "there is no `$2`: the type's pattern has 1 `*`" });
 }
 
-TEST_CASE("FormatterRules.the most exact pattern wins, then the later one", "[symbols]")
+TEST_CASE("FormatterRules.theMostExactPatternWinsThenTheLaterOne", "[symbols]")
 {
-    auto const rules = FormatterRules::read(R"({ "version": 1, "rules": [
+    auto read = detail::readRules(R"({ "version": 1, "rules": [
         { "type": "A<int>", "variants": [{ "choice": { "text": "int" } }] },
         { "type": "A<*>", "variants": [{ "choice": { "text": "first" } }] },
         { "type": ["B", "A<*>"], "variants": [{ "choice": { "text": "second" } }] },
-        { "type": "A<**>", "variants": [{ "choice": { "text": "any" } }] } ] })");
-    REQUIRE(rules.has_value());
+        { "type": "A<**>", "variants": [{ "choice": { "text": "any" } }] },
+        { "type": "A<C<*, *>>", "variants": [{ "choice": { "text": "inner" } }] },
+        { "type": "A<C<**>>", "variants": [{ "choice": { "text": "inner any" } }] },
+        { "type": "A<*>", "variants": [{ "choice": { "text": "last" } }] } ] })");
+    REQUIRE(read.has_value());
+    auto const rules = detail::RuleSet { *std::move(read) };
     auto const wordFor = [&](std::string_view name) -> std::optional<std::string> {
-        auto const match = rules->rules().find(name);
+        auto const match = rules.find(name);
         if (!match.has_value())
             return std::nullopt;
         return std::get<detail::ChoiceKind>(match->rule->variants.front().kind).text;
     };
     CHECK(wordFor("A<int>") == "int");
-    CHECK(wordFor("A<char>") == "second");
+    CHECK(wordFor("A<char>") == "last");
+    // What a pattern names counts first, however many `*` stand beside it, and wherever its rule is.
+    CHECK(wordFor("A<C<int, char>>") == "inner");
+    CHECK(wordFor("A<C<int>>") == "inner any");
     CHECK(wordFor("B") == "second");
     CHECK(wordFor("A<int, char>") == "any");
     CHECK(wordFor("A") == std::nullopt);
     CHECK(wordFor("C<int>") == std::nullopt);
+}
+
+TEST_CASE("FormatterRules.everySeedOfTheFuzzTargetIsAFileOfRules", "[symbols]")
+{
+    // One that is refused would show no variable (tests/fuzz/DebugFuzzTargets.hpp).
+    auto const seeds =
+        std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "fuzz" / "seeds" / "formatter_rules";
+    for (auto const& seed: std::filesystem::directory_iterator { seeds })
+    {
+        CAPTURE(seed.path().string());
+        auto const input = core::platform::NativeFileSystem::instance().readFile(seed.path());
+        REQUIRE(input.has_value());
+        auto const rules = FormatterRules::read(std::string_view { *input }.substr(0, input->find('\0')));
+        INFO((rules.has_value() ? std::string {} : rules.error().message));
+        CHECK(rules.has_value());
+    }
 }

@@ -39,6 +39,11 @@ FormatterRules const& FormatterRules::builtIn()
     return rules;
 }
 
+std::string_view FormatterRules::builtInText() noexcept
+{
+    return detail::builtInRulesText();
+}
+
 std::size_t FormatterRules::size() const noexcept
 {
     return _rules->size();

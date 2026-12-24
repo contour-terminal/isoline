@@ -283,11 +283,16 @@ files that resolve are also generated at build time and compiled as one translat
 Four targets read what a debugger reads of a guest (`DebugFuzzTargets.hpp`), and share the component targets' mains.
 `isoline_dwarf_fuzzer` (row `dwarf`) takes the debug sections of each input, a Wasm module that need not be whole, and
 reads every unit, entry, attribute, line table and range, and evaluates every expression. `isoline_symbols_fuzzer`
-(row `symbols`) loads each input as a module and asks `DwarfSymbols` for its files, lines, functions, stacks, steps and
-variables, against a guest made of numbers, for some inputs under small limits; each place must be one to stop at, and
-each text UTF-8. The seeds of both are the debug guests (`tests/debug-guests/`). `isoline_json_fuzzer` (row `json`)
+(row `symbols`) takes the same input and asks `DwarfSymbols` for its files, lines, functions, stacks, steps and
+variables, for some inputs under small limits; each place must be one to stop at, each text UTF-8, a value that was
+written one that can be written again, and the memory kept within its budget. The code is what the input has before its
+debug information; an input that does not begin with a module's first four bytes, or whose code does not load, is asked
+about the code of a debug guest instead, which its first byte chooses. Bytes 4 to 7 are the seed of the questions and
+of the guest's memory, whose words lead along chains and trees, or anywhere, so that the formatters have containers to
+walk over. The seeds of both are the debug guests (`tests/debug-guests/`); the only one with containers that
+`-max_len` leaves whole is `library-o0-v4`. CI's smoke run fuzzes these two rows. `isoline_json_fuzzer` (row `json`)
 reads each input as JSON, and reads what it writes of it again; `isoline_formatter_rules_fuzzer` (row
-`formatter-rules`) reads each as a file of formatter rules, and where a byte 0 and a module follow shows the module's
+`formatter-rules`) reads each as a file of formatter rules, and where a byte 0 and an input of `symbols` follow shows its
 variables by them. An error of either must be at a place of its text. `MutatedGuests.everyQuestionHasAnAnswer`, a unit
 test, asks the same of guests with some 2,000 changes, the same ones each time.
 

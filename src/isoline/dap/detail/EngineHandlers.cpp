@@ -69,7 +69,7 @@ namespace
     /// The program as the step driver sees it. A pause that a person asked for never comes to a step's own
     /// stop (SessionLogic), so whatever pause such a stop answers was the session's, to change breakpoints
     /// say, and the step goes on.
-    class SteppedProgram final: public symbols::IStoppedProgram
+    class SteppedProgram final: public symbols::IPausedProgram
     {
       public:
         SteppedProgram(debug::PausedGuest& guest, std::span<symbols::ModuleSymbols const> modules):

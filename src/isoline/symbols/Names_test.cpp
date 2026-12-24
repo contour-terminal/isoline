@@ -400,7 +400,7 @@ TEST_CASE("Names.guests", "[symbols]")
     }
 }
 
-TEST_CASE("Names.types of one name", "[symbols]")
+TEST_CASE("Names.typesOfOneName", "[symbols]")
 {
     // Types within functions are named without them, so instances of a template made with them share a name.
     auto made = Description {};
@@ -465,7 +465,7 @@ TEST_CASE("Names.types of one name", "[symbols]")
     CHECK(nodeFor(user, "Packed<Local>") == packed);
 }
 
-TEST_CASE("Names.each way to a type within the arguments", "[symbols]")
+TEST_CASE("Names.eachWayToATypeWithinTheArguments", "[symbols]")
 {
     // For each way there are two users of types that differ only behind it. Without going there, the wanted
     // type could not be told.
@@ -542,7 +542,7 @@ TEST_CASE("Names.each way to a type within the arguments", "[symbols]")
         }
 }
 
-TEST_CASE("Names.types of one name whose arguments are just declared", "[symbols]")
+TEST_CASE("Names.typesOfOneNameWhoseArgumentsAreJustDeclared", "[symbols]")
 {
     // As clang writes the nodes of two maps: the type that both are made with is declared once, without its
     // arguments, but what is in the nodes, in a union without a name, is of different types.
@@ -586,7 +586,7 @@ TEST_CASE("Names.types of one name whose arguments are just declared", "[symbols
     CHECK_FALSE(nodeFor(maps[2]).has_value());
 }
 
-TEST_CASE("Names.instances of a template", "[symbols]")
+TEST_CASE("Names.instancesOfATemplate", "[symbols]")
 {
     auto made = Description {};
     auto const space = made.begin(Tag::Namespace, { named("app") });

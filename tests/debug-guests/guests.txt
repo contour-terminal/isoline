@@ -56,4 +56,9 @@ loops-o3-v5       | loops.c        | -O3 -gdwarf-5 -nostdlib
 loops-os-v5       | loops.c        | -Os -gdwarf-5 -nostdlib
 linked-o0-v5      | linked.cpp linked-other.cpp | -O0 -gdwarf-5
 stack-o0-v5       | stack.c        | -O0 -gdwarf-5 -nostdlib -mexception-handling
+catching-o0-v5    | catching.cpp   | -O0 -gdwarf-5 -nostdlib -fexceptions -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -Wno-unused-command-line-argument
+catching-o2-v5    | catching.cpp   | -O2 -gdwarf-5 -nostdlib -fexceptions -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -Wno-unused-command-line-argument
 containers-o0-v4  | containers.cpp | -O0 -gdwarf-4 | without names, without operators
+# Below 64 KiB, as much as the fuzz targets take: without the declarations of functions that nobody calls. Its types
+# are described though the constructors are not, which clang would take for a sign that another unit does it.
+library-o0-v4 | library.cpp | -O0 -gdwarf-4 -Xclang -gomit-unreferenced-methods -Xclang -fno-use-ctor-homing | without names, without operators

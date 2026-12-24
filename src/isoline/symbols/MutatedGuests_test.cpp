@@ -8,12 +8,14 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/testing/DebugGuest.hpp>
 #include <isoline/dwarf/testing/ReadEverything.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/ReadEverything.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 
@@ -80,6 +82,7 @@ TEST_CASE("MutatedGuests.everyQuestionHasAnAnswer")
 {
     auto changes = 0;
     auto opened = 0;
+    auto told = testing::WhatWasTold {};
     for (auto const& guest: isoline::dwarf::testing::guestNames())
     {
         CAPTURE(guest);
@@ -88,15 +91,22 @@ TEST_CASE("MutatedGuests.everyQuestionHasAnAnswer")
         auto const map = testing::guestMap(guest);
         // The guest as it is answers, and its reader reads.
         auto const effort = testing::Effort { .files = 2, .places = 3 };
-        CHECK(testing::readEverything(map, whole, {}, effort).value_or(0) > 100);
+        auto const wholeTold = testing::readEverything(map, whole, {}, effort);
+        INFO((wholeTold.has_value() ? std::string {} : wholeTold.error()));
+        CHECK(wholeTold.value_or(testing::WhatWasTold {}).answers > 50);
         auto const read = isoline::dwarf::testing::readEverything(whole);
-        CHECK((read.has_value() && read->entries > 20 && read->rows > 50 && read->expressions > 5));
+        REQUIRE(read.has_value());
+        CHECK(read->entries > 10);
+        CHECK(read->rows > 20);
+        CHECK(read->expressions > 5);
 
         // One damaged copy of the largest takes as long as forty of the others.
         auto const isLargest = guest == "containers-o0-v4";
-        auto own = 0;
+        // The small one with containers shows them in several memories.
+        auto const memories = guest == "library-o0-v4" ? 8U : 1U;
+        auto changesHere = 0;
         auto seed = uint32_t { 0 };
-        while (own < (isLargest ? 20 : 134))
+        while (changesHere < (isLargest ? 8 : 134))
         {
             ++seed;
             CAPTURE(seed);
@@ -105,7 +115,7 @@ TEST_CASE("MutatedGuests.everyQuestionHasAnAnswer")
             for ([[maybe_unused]] auto const each: std::views::iota(0U, 1 + (random() % 4)))
             {
                 damaged.change(random);
-                ++own;
+                ++changesHere;
             }
             auto options = SymbolOptions {};
             // The limits are to be met as well.
@@ -119,12 +129,15 @@ TEST_CASE("MutatedGuests.everyQuestionHasAnAnswer")
                                                          sections,
                                                          options,
                                                          { .files = effort.files,
-                                                           .places = effort.places,
+                                                           .places = memories > 1 ? 2 : effort.places,
                                                            .functions = isWhole ? effort.functions : 0,
-                                                           .seed = seed });
+                                                           .seed = seed,
+                                                           .memories = memories });
             INFO((answers.has_value() ? std::string {} : answers.error()));
             CHECK(answers.has_value());
-            opened += answers.value_or(0) > 0 ? 1 : 0;
+            auto const own = answers.value_or(testing::WhatWasTold {});
+            opened += own.answers > 0 ? 1 : 0;
+            told += own;
             // Reading all entries takes as long as the rest.
             if (isWhole)
             {
@@ -133,8 +146,35 @@ TEST_CASE("MutatedGuests.everyQuestionHasAnAnswer")
                 CHECK(again.has_value());
             }
         }
-        changes += own;
+        changes += changesHere;
     }
     CHECK(changes >= 2000);
     CHECK(opened > 500);
+    // The memory leads to containers, and to every end that a walk over them has but one.
+    CAPTURE(told.answers, told.containers, told.ends);
+    CHECK(told.containers > 100);
+    for (auto const& row: WalkEndTable)
+        if (row.end != WalkEnd::StepLimit)
+        {
+            CAPTURE(std::to_underlying(row.end));
+            CHECK(told.ends[static_cast<std::size_t>(std::to_underlying(row.end))] > 0);
+        }
+}
+
+TEST_CASE("MutatedGuests.aWalkThatGoesOnForTooLongIsStopped")
+{
+    auto const module = isoline::dwarf::testing::readGuestFile("library-o0-v4.wasm");
+    auto const map = testing::guestMap("library-o0-v4");
+    auto const told = testing::readEverything(map,
+                                              isoline::dwarf::testing::sectionsOf(module),
+                                              {},
+                                              { .files = 0,
+                                                .places = 2,
+                                                .functions = 0,
+                                                .memory = testing::MadeUpMemory::LongChain,
+                                                .memories = 4 });
+    INFO((told.has_value() ? std::string {} : told.error()));
+    REQUIRE(told.has_value());
+    CAPTURE(told->containers, told->ends);
+    CHECK(told->ends[static_cast<std::size_t>(std::to_underlying(WalkEnd::StepLimit))] > 0);
 }

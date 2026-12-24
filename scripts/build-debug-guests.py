@@ -59,8 +59,9 @@ CXX_RUNTIME = ROOT / "benchmarks" / "shim" / "cxx-runtime.c"
 
 # What CTest takes for a skipped test (SKIP_RETURN_CODE).
 SKIP_STATUS = 77
-# The committed files of a kind together stay below this many bytes, by the ends of their names.
-MAX_TOTAL_BYTES = {".wasm": 2_000_000, ".dwarfdump.json": 1_400_000}
+# The committed files of a kind together stay below this many bytes, by the ends of their names. Of the records,
+# containers-o0-v4 alone has 1.1 MB; the rest is room for small guests, each with less than 100 KB of them.
+MAX_TOTAL_BYTES = {".wasm": 2_000_000, ".dwarfdump.json": 1_600_000}
 
 # The host whose SDK the committed guests are built with, as tools.lock names it.
 BUILD_PLATFORM = "x86_64-linux"
@@ -186,7 +187,8 @@ class Toolchain:
             driver, language = LANGUAGES[pathlib.PurePath(source).suffix]
             compiled.append(self.scratch / f"{guest.name}-{source}.o")
             # In the sources' directory and by its bare name, so that no path depends on where the tree lies.
-            run([self.tool(driver), *flags, *language, *WARNINGS, f"-ffile-prefix-map={self.sdk}=/wasi-sdk",
+            # The guest's own flags come behind the language's: one of them may turn exceptions on.
+            run([self.tool(driver), *language, *flags, *WARNINGS, f"-ffile-prefix-map={self.sdk}=/wasi-sdk",
                  f"-ffile-prefix-map={self.guests}=/guest", "-c", source, "-o", compiled[-1]], cwd=self.guests)
         link = [self.tool("clang"), *flags, "--no-wasm-opt"]
         if guest.isFreestanding:

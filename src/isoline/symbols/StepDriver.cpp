@@ -54,7 +54,7 @@ std::span<LogicalFrame const> shownFrames(std::span<LogicalFrame const> frames,
     return frames.subspan(std::min(static_cast<std::size_t>(first - frames.begin()), frames.size() - 1));
 }
 
-std::optional<StepPlan> StepDriver::stopped(IStoppedProgram& program,
+std::optional<StepPlan> StepDriver::stopped(IPausedProgram& program,
                                             StopReason reason,
                                             std::span<SourcePosition const> breakpoints)
 {
@@ -107,9 +107,7 @@ std::optional<StepPlan> StepDriver::step(ResumeKind kind)
     return plan;
 }
 
-std::optional<StepPlan> StepDriver::planBehind(Step& step,
-                                               IStoppedProgram& program,
-                                               InnermostCode const& code)
+std::optional<StepPlan> StepDriver::planBehind(Step& step, IPausedProgram& program, InnermostCode const& code)
 {
     if (!code.where.has_value())
         return std::nullopt;

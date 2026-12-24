@@ -20,8 +20,8 @@ namespace isoline::fuzz::debug
 [[nodiscard]] std::expected<void, std::string> runJson(std::span<std::byte const> input);
 
 /// formatter_rules: reads @p input, up to its first byte 0, as a file of formatter rules. An error must be at
-/// a place of the file, and have a message. What follows the 0 is a Wasm module with debug information, if
-/// there is something: its variables are shown by the rules.
+/// a place of the file, and have a message. What follows the 0, if something does, is an input of symbols:
+/// its variables are shown by the rules.
 /// @param input The file, and maybe a 0 and a module.
 /// @return Nothing, or the oracle it broke.
 [[nodiscard]] std::expected<void, std::string> runFormatterRules(std::span<std::byte const> input);
@@ -32,10 +32,13 @@ namespace isoline::fuzz::debug
 /// @return Nothing, or the oracle it broke.
 [[nodiscard]] std::expected<void, std::string> runDwarf(std::span<std::byte const> input);
 
-/// symbols: loads @p input as a module, and asks for files, lines, functions, stacks, steps and variables of
-/// its debug information (isoline::symbols::testing::readEverything()), sometimes under small limits. A
-/// module that does not load is no finding: the load target is for that.
-/// @param input The module.
+/// symbols: takes the debug sections as dwarf does, and asks for files, lines, functions, stacks, steps and
+/// variables (isoline::symbols::testing::readEverything()), for some inputs under small limits.
+///
+/// The first 8 bytes choose. Where the first 4 are those of a Wasm module, the debug information is asked
+/// about the code before it. If they are not, or that is no module, it is asked about the code of a debug
+/// guest, whose number the first byte is. The other 4 are the seed of the questions and of the made-up guest.
+/// @param input The 8 bytes, and sections as in a module.
 /// @return Nothing, or the oracle it broke.
 [[nodiscard]] std::expected<void, std::string> runSymbols(std::span<std::byte const> input);
 

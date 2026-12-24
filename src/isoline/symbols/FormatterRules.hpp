@@ -14,6 +14,7 @@ namespace isoline::symbols
 
 namespace detail
 {
+    class FormatContext;
     class RuleSet;
 } // namespace detail
 
@@ -46,11 +47,12 @@ struct RuleError
 ///
 /// **Which rule.** `type` is a pattern, or an array of them, for the name of a type without typedefs,
 /// `const`, `struct` and inline namespaces, but with all template arguments. `*` stands for any one argument,
-/// `**` at the end for any number of further ones, also none; `char[*]` is an array of any size. Of several
-/// rules the one of the more important source is taken (Formatters), then the one with fewer `**`, then with
-/// fewer `*`, then the later one. Its first variant whose members all exist and whose conditions hold says
-/// what is shown; if there is none, the value is shown as the language has it. A rule without variants asks
-/// for just that.
+/// `**` at the end for any number of further ones, also none; `char[*]` is an array of any size,
+/// and `*[*]` one of any elements, which may be arrays: of `int[2][3]` there are two of `int[3]`. Of several
+/// rules the one of the more important source is taken (Formatters), then the one whose pattern has more
+/// names in it (`A<B<*, *>>` before `A<*>`), then with fewer `**`, then with fewer `*`, then the later one.
+/// Its first variant whose members all exist and whose conditions hold says what is shown; if there is none,
+/// the value is shown as the language has it. A rule without variants asks for just that.
 ///
 /// **Paths** are names of members joined by `.`, `.` alone being the value itself. A member of a base or of
 /// an unnamed member is found by its name alone, and a pointer on the way is followed; a `*` before the path
@@ -64,7 +66,8 @@ struct RuleError
 /// finished making: where it is not, the value says that it is damaged and has its plain members as children.
 /// So what may be true of another library belongs into `when`.
 ///
-/// **Summaries** are the text of the value: `{PATH}` is the text of a member, `{$N}` an argument, and
+/// **Summaries** (`summary`, of a variant or, for all of its variants without one, of the rule) are the text
+/// of the value: `{PATH}` is the text of a member, `{$N}` an argument, and
 /// `{size}` the number of children; `{{` and `}}` are braces.
 ///
 /// **Kinds**, one a variant:
@@ -109,26 +112,38 @@ class FormatterRules
     /// @return The rules.
     [[nodiscard]] static FormatterRules const& builtIn();
 
+    /// The file that builtIn() was read from: an example of every kind of rule, and a start for the rules of
+    /// another library.
+    /// @return The text, as read() takes it, which lives as long as the program.
+    [[nodiscard]] static std::string_view builtInText() noexcept;
+
     /// How many rules there are.
     /// @return Their count.
     [[nodiscard]] std::size_t size() const noexcept;
 
-    /// The rules, for Isoline's own use.
-    /// @return Them, as long as this object or a copy of it lives.
-    [[nodiscard]] detail::RuleSet const& rules() const noexcept { return *_rules; }
-
   private:
+    /// It looks for the rule of a type.
+    friend class detail::FormatContext;
+
     explicit FormatterRules(std::shared_ptr<detail::RuleSet const> rules) noexcept;
 
     std::shared_ptr<detail::RuleSet const> _rules; ///< Never null.
 };
 
-/// The rules a source shows values by, beside the built-in ones. Those of the user come first, then the
+/// Whether the built-in rules are used.
+enum class BuiltInRules : uint8_t
+{
+    Ignored, ///< They are not: for a guest with another library whose types have the same names and members.
+    Used,    ///< They are, behind all others.
+};
+
+/// The rules a source shows values by. Those of the user come first, then the
 /// embedder's, then the built-in ones; of one kind, the later file first.
 struct Formatters
 {
-    std::vector<FormatterRules> user {};     ///< From the files of the person who debugs.
-    std::vector<FormatterRules> embedder {}; ///< From the program that hosts the guest, for its own types.
+    std::vector<FormatterRules> user {};       ///< From the files of the person who debugs.
+    std::vector<FormatterRules> embedder {};   ///< From the program that hosts the guest, for its own types.
+    BuiltInRules builtIn = BuiltInRules::Used; ///< Whether FormatterRules::builtIn() counts, too.
 };
 
 } // namespace isoline::symbols

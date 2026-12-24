@@ -46,7 +46,7 @@ class VariableSource
     /// @param limits What to read of a unit for its index, and to keep of names.
     /// @param locationBudget How many bytes of location lists the variables of one stop may read.
     /// @param functionName Names the function at an address, as DWARF counts, for pointers to functions.
-    /// @param formatters The rules to show values by, beside the built-in ones.
+    /// @param formatters The rules to show values by.
     VariableSource(dwarf::DebugInfo const& info,
                    NameLimits const& limits,
                    uint64_t locationBudget,

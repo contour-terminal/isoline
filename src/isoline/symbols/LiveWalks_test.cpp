@@ -92,11 +92,14 @@ struct Entered
 
 constexpr auto EnteredFunctions = std::to_array<Entered>({
     { "blocks", "run inABlock first second inARow put inALoop behindCalls nothing" },
+    { "catching", "run guarded leave" },
     { "computed",
       "run scaled scaledMore widenedHalf shiftedSign shiftedTwice largeQuotient smallQuotient oddRemainder "
       "inBounds beyond signedQuotient signedRemainder signedLess unsignedLess wideSignedQuotient "
       "wideSignedRemainder wideSignedLess wideUnsignedLess wideShift wideProduct" },
     { "inlined", "run outer middle innermost looped pieces partial templates scaled twoCalls constant" },
+    // Of the library, what the compiler makes itself is described all the same.
+    { "library", "run ~tuple ~__tuple_impl ~__tuple_leaf" },
     { "linked", "run larger otherSource sameName countCall" },
     { "loops", "run reset unrolled split collatz sorted peeled leaving copied put parted doubled listed" },
     { "scalars",
