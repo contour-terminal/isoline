@@ -317,6 +317,38 @@ TEST_CASE("CompiledGc.movedRootReloadedAfterAllocation")
     }
 }
 
+TEST_CASE("CompiledGc.movedRootBeforeATailCall")
+{
+    // A struct only the frame of $wrap holds while its allocation collects, and which its tail call passes
+    // on. The allocation's out-of-line path lies past the tail call's branch, on arm64 in a range of its own:
+    // the collection finds the cell there, moves the struct and rewrites the cell the tail call reads. The
+    // array takes most of the bytes each iteration allocates, so most collections are its allocation's.
+    skipUnlessRunnable();
+    constexpr auto Wat = std::string_view { R"((module
+      (type $s (struct (field i32)))
+      (type $a (array (mut i64)))
+      (func $first (param $x (ref $s)) (param $all (ref $a)) (result i32)
+        (i32.add (struct.get $s 0 (local.get $x))
+                 (i32.wrap_i64 (array.get $a (local.get $all) (i32.const 7)))))
+      (func $wrap (param $x (ref $s)) (result i32)
+        (return_call $first (local.get $x) (array.new_fixed $a 8
+          (i64.const 0) (i64.const 1) (i64.const 2) (i64.const 3)
+          (i64.const 4) (i64.const 5) (i64.const 6) (i64.const 7))))
+      (func (param $count i32) (result i32)
+        (local $wrong i32)
+        (loop $l
+          (local.set $wrong (i32.add (local.get $wrong)
+            (i32.ne (i32.add (local.get $count) (i32.const 7))
+                    (call $wrap (struct.new $s (local.get $count))))))
+          (br_if $l (local.tee $count (i32.sub (local.get $count) (i32.const 1)))))
+        (local.get $wrong)))
+    )" };
+    auto instance = gcInstance(Wat);
+    auto const arguments = std::array<Value, 1> { I32 { 200'000 } };
+    CHECK(i32Of(instance->call(2, arguments)) == 0U);
+    CHECK(instance->store().completedCollections() > 4);
+}
+
 namespace
 {
 

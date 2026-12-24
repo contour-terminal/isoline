@@ -34,8 +34,8 @@ WebAssembly from your terminal.
 - **Safe for code you don't trust.** A guest sees only what you give it. You cap its memory and how long it
   runs, and you can stop it from another thread at any time. When it crashes, you get an error value and your
   application carries on.
-- **Modern standards only.** WebAssembly 3.0, its garbage collection on the interpreters so far (compiled code
-  follows), plus threads and the component model with async, and all of WASI 0.3: command line, clocks,
+- **Modern standards only.** WebAssembly 3.0 including its garbage collection, on the interpreters and in
+  compiled code, plus threads and the component model with async, and all of WASI 0.3: command line, clocks,
   randomness, files, sockets and HTTP. The older WASI versions are left out on purpose.
 - **Tested hard.** The official WebAssembly test suites, fuzzing that compares the engines with each other, and
   sanitizer builds.
@@ -149,7 +149,8 @@ WebAssembly: Isoline is to replace the two runtimes Contour carries today.
 
 Next up:
 
-- **A complete C API**: [its foundation](docs/c-api.md) is in place
+- **The C API's second part**: components, async and WASI 0.3 from C; [the C API](docs/c-api.md) for core
+  modules, `wasm.h` and `isoline.h`, is complete
 - **The first stable release**
 
 ## Learn more
@@ -158,6 +159,8 @@ Next up:
 |---|---|
 | build, install or link Isoline, or use it as a C++ module | [Building and installing](docs/building.md) |
 | run guests in your application | [Embedding Isoline](docs/embedding.md) |
+| debug a guest's C++ source from your application | [Debugging a guest's source](docs/debug-symbols.md) |
+| run guests from C, or bind Isoline to another language | [The C API](docs/c-api.md) |
 | use the `isoline` tool | [Command-line reference](docs/cli.md) |
 | know which standards and proposals are covered | [Conformance](docs/conformance.md) |
 | know what a WASI guest may do, and what it is told | [WASI](docs/wasi.md) |

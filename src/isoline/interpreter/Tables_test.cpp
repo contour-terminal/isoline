@@ -24,6 +24,7 @@
 #include <isoline/interpreter/Listing.hpp>
 #include <isoline/interpreter/testing/Engines.hpp>
 #include <isoline/interpreter/testing/Lowering.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
@@ -67,6 +68,7 @@ using isoline::interpreter::testing::op;
 using isoline::interpreter::testing::prefixed;
 using isoline::interpreter::testing::Reference;
 using isoline::runtime::BulkPollElements;
+using isoline::runtime::DebugCode;
 using isoline::runtime::I32;
 using isoline::runtime::I64;
 using isoline::runtime::Limit;
@@ -465,10 +467,10 @@ TEST_CASE("Tables.table32OperandsIgnoreTheSlotsHighBits")
         auto const byHand = [dispatch](LoweredModule const& lowered) {
             REQUIRE(lowered.functions().front().frameSlots >= 3);
             return handWritten(lowered,
-                               { headerWord(dispatch, OperationId::TableGet),
+                               { headerWord(dispatch, OperationId::TableGet, DebugCode::Omitted),
                                  indexPairWord(1, 0),
                                  0,
-                                 headerWord(dispatch, OperationId::Return),
+                                 headerWord(dispatch, OperationId::Return, DebugCode::Omitted),
                                  1 });
         };
         auto harness = Harness { module, interpreterUnder(dispatch), byHand };
@@ -493,11 +495,11 @@ TEST_CASE("Tables.table32OperandsIgnoreTheSlotsHighBits")
         auto const byHand = [dispatch](LoweredModule const& lowered) {
             REQUIRE(lowered.functions().front().frameSlots >= 2);
             return handWritten(lowered,
-                               { headerWord(dispatch, OperationId::CallIndirect),
+                               { headerWord(dispatch, OperationId::CallIndirect, DebugCode::Omitted),
                                  indexPairWord(1, 0),
                                  0,
                                  0,
-                                 headerWord(dispatch, OperationId::Return),
+                                 headerWord(dispatch, OperationId::Return, DebugCode::Omitted),
                                  1 });
         };
         auto harness = Harness { module, interpreterUnder(dispatch), byHand };
@@ -520,11 +522,11 @@ TEST_CASE("Tables.table32OperandsIgnoreTheSlotsHighBits")
         auto const byHand = [dispatch](LoweredModule const& lowered) {
             REQUIRE(lowered.functions().front().frameSlots >= 4);
             return handWritten(lowered,
-                               { headerWord(dispatch, OperationId::TableCopy),
+                               { headerWord(dispatch, OperationId::TableCopy, DebugCode::Omitted),
                                  indexPairWord(0, 1),
                                  2,
                                  indexPairWord(0, 1),
-                                 headerWord(dispatch, OperationId::Return),
+                                 headerWord(dispatch, OperationId::Return, DebugCode::Omitted),
                                  3 });
         };
         auto harness = Harness { module, interpreterUnder(dispatch), byHand };
@@ -550,11 +552,11 @@ TEST_CASE("Tables.table32OperandsIgnoreTheSlotsHighBits")
             auto const byHand = [dispatch](LoweredModule const& lowered) {
                 REQUIRE(lowered.functions().front().frameSlots >= 5);
                 return handWritten(lowered,
-                                   { headerWord(dispatch, OperationId::TableFill),
+                                   { headerWord(dispatch, OperationId::TableFill, DebugCode::Omitted),
                                      indexPairWord(0, 1),
                                      3,
                                      0,
-                                     headerWord(dispatch, OperationId::Return),
+                                     headerWord(dispatch, OperationId::Return, DebugCode::Omitted),
                                      4 });
             };
             auto harness = Harness { module, interpreterUnder(dispatch), byHand };
@@ -578,11 +580,11 @@ TEST_CASE("Tables.table32OperandsIgnoreTheSlotsHighBits")
             auto const byHand = [dispatch](LoweredModule const& lowered) {
                 REQUIRE(lowered.functions().front().frameSlots >= 4);
                 return handWritten(lowered,
-                                   { headerWord(dispatch, OperationId::TableInit),
+                                   { headerWord(dispatch, OperationId::TableInit, DebugCode::Omitted),
                                      indexPairWord(0, 1),
                                      2,
                                      indexPairWord(1, 0),
-                                     headerWord(dispatch, OperationId::Return),
+                                     headerWord(dispatch, OperationId::Return, DebugCode::Omitted),
                                      3 });
             };
             auto harness = Harness { module, interpreterUnder(dispatch), byHand };
@@ -602,11 +604,11 @@ TEST_CASE("Tables.table32OperandsIgnoreTheSlotsHighBits")
         auto const byHand = [dispatch](LoweredModule const& lowered) {
             REQUIRE(lowered.functions().front().frameSlots >= 4);
             return handWritten(lowered,
-                               { headerWord(dispatch, OperationId::TableGrow),
+                               { headerWord(dispatch, OperationId::TableGrow, DebugCode::Omitted),
                                  indexPairWord(3, 0),
                                  2,
                                  0,
-                                 headerWord(dispatch, OperationId::Return),
+                                 headerWord(dispatch, OperationId::Return, DebugCode::Omitted),
                                  3 });
         };
         auto harness = Harness { module, interpreterUnder(dispatch), byHand };

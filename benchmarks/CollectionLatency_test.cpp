@@ -35,6 +35,7 @@
 #include <isoline/execution/testing/EnvironmentNumber.hpp>
 #include <isoline/garbagecollection/Heap.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/testing/JoiningThread.hpp>
 #include <isoline/text/TopLevel.hpp>
 
 // The interrupt latency inside a collection (P20 D7, Task 19 Step 2b; spec §7): an interrupt raised at a
@@ -344,7 +345,7 @@ Latencies interruptLatencies(Engine& engine, isoline::api::Module const& module,
         watch.reset(0);
         auto interruptedAt = std::atomic<Clock::time_point> { Clock::time_point {} };
         auto const wait = Clock::duration { delay(random) };
-        auto watcher = std::jthread { [&] {
+        auto watcher = isoline::testing::JoiningThread { [&] {
             auto const deadline = Clock::now() + RoundDeadline;
             while (watch.state() == CollectionState::Outside && Clock::now() < deadline)
                 std::this_thread::yield();

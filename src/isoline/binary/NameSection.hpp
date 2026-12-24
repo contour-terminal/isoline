@@ -25,6 +25,8 @@
 namespace isoline::binary
 {
 
+struct Module;
+
 /// The name of the custom section that holds a module's names.
 inline constexpr auto NameSectionName = std::string_view { "name" };
 
@@ -143,6 +145,14 @@ struct NameSection
 ///         MalformedUtf8Encoding, NameSubsectionSizeMismatch, or UnexpectedEnd and the other errors of
 ///         ByteReader.
 [[nodiscard]] std::expected<NameSection, DecodeError> decodeNameSection(std::span<std::byte const> payload);
+
+/// The function names @p module's name section gives, by ascending function index: none when it has no
+/// name section, or one whose subsections or function names do not decode (names are advisory). The
+/// contents of the other subsections are not read, so a malformation there hides no function's name.
+/// Of several name sections the first counts. An index may name no function of the module.
+/// @param module The module.
+/// @return The names.
+[[nodiscard]] std::vector<NameAssoc> functionNamesOf(Module const& module);
 
 /// Encodes a name section's payload: the inverse of decodeNameSection on what it accepts.
 ///

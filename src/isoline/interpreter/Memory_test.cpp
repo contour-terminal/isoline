@@ -31,6 +31,7 @@
 #include <isoline/interpreter/testing/Lowering.hpp>
 #include <isoline/reference/ReferenceInterpreter.hpp>
 #include <isoline/runtime/Abrupt.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Instantiate.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
@@ -73,6 +74,7 @@ using isoline::interpreter::testing::Reference;
 using isoline::interpreter::testing::referenceAndInterpreterOfEachDispatch;
 using isoline::interpreter::testing::validated;
 using isoline::runtime::Abrupt;
+using isoline::runtime::DebugCode;
 using isoline::runtime::ExternValue;
 using isoline::runtime::FuncAddr;
 using isoline::runtime::HeapMemoryAllocator;
@@ -1053,12 +1055,13 @@ TEST_CASE("Memory.i32AddressIgnoresTheSlotsHighBits")
         REQUIRE(lowered.functions().front().frameSlots >= 2);
         using isoline::interpreter::headerWord;
         using isoline::interpreter::OperationId;
-        return isoline::interpreter::testing::handWritten(lowered,
-                                                          { headerWord(dispatch, OperationId::I32Load),
-                                                            1,
-                                                            0,
-                                                            headerWord(dispatch, OperationId::Return),
-                                                            1 });
+        return isoline::interpreter::testing::handWritten(
+            lowered,
+            { headerWord(dispatch, OperationId::I32Load, DebugCode::Omitted),
+              1,
+              0,
+              headerWord(dispatch, OperationId::Return, DebugCode::Omitted),
+              1 });
     };
     auto harness = Harness { module, interpreterUnder(dispatch), byHand };
     CHECK(harness.trap(0, { I64 { 0xFFFF'FFFF'FFFF'FFFE } }) == TrapCode::OutOfBoundsMemoryAccess);

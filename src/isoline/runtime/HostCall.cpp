@@ -138,7 +138,8 @@ namespace
 
     /// callHostFunction() in a store without object types, where no value is a GC object: no handles, no
     /// root scope, no safepoint at the host's return (it would prove handles rooted, and there are none),
-    /// the results checked in the frame, as before GC.
+    /// the results checked in the frame, as before GC. Such a store has exceptions all the same: those the
+    /// host borrows are pinned for the call alone (BorrowedRoots).
     [[nodiscard]] std::expected<void, Abrupt> callWithoutObjects(Store& store,
                                                                  ICodeExecutor& executor,
                                                                  FunctionInstance const& function,
@@ -153,7 +154,8 @@ namespace
             std::ranges::transform(type.results, results.begin(), [](binary::ValueType const& result) {
                 return defaultValue(result, functionKind);
             });
-            auto context = HostContext { store, executor, caller };
+            auto borrowed = BorrowedRoots { store.innermostRootScope() };
+            auto context = HostContext { store, executor, caller, &borrowed };
             auto const outcome = function.host->call(context, args, results);
             if (store.hasObjectTypes()) [[unlikely]]
                 return takeFirstObjectResults(store, type, outcome, results);
@@ -226,7 +228,11 @@ std::expected<void, Abrupt> callTypedHost(Store& store,
 {
     auto const frame = [&] {
         return runHostFrame(store, cost, HostOrigin::Embedder, [&] {
-            auto context = HostContext { store, executor, caller };
+            // Its results are numbers, so of what it borrows only an exception it throws is needed past its
+            // return, unpinned: no allocation, and no collection the call survives, comes before the executor
+            // unwinds with it.
+            auto borrowed = BorrowedRoots { store.innermostRootScope() };
+            auto context = HostContext { store, executor, caller, &borrowed };
             // Its numbers need no check, their types being static; an exception it throws does
             // (checkHostAbrupt()), as checkHostOutcome() checks a generic host function's.
             return body(context, data).transform_error([&](Abrupt abrupt) {
@@ -234,10 +240,10 @@ std::expected<void, Abrupt> callTypedHost(Store& store,
             });
         });
     };
-    // In a store without object types it pays nothing for GC, as callWithoutObjects() pays nothing. In one
-    // with them it opens the call's own root scope, as callWithObjects() does: what the host takes during the
-    // call (the handle of an object a re-entry returned, an exception a re-entry threw, pinned for the host's
-    // frame) is released when the call returns, not kept for the store's life (D9). And its return is a
+    // The exceptions it borrows are pinned for the call alone (BorrowedRoots), in every store. In a store
+    // without object types it pays nothing more for GC, as callWithoutObjects() does not. In one with them it
+    // opens the call's own root scope, as callWithObjects() does: the handle of an object a re-entry returned
+    // is released when the call returns, not kept for the store's life (D9). And its return is a
     // safepoint (D5), as a generic host function's is (takeHostResults()); its numbers hold no handle.
     if (!store.hasObjectTypes()) [[likely]]
         return frame();

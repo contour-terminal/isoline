@@ -54,6 +54,11 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::CpuFeature` | [`isoline::compiler::machine::CpuFeature`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1compiler_1_1machine.html) |
 | `isoline::api::CpuFeatureChoice` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::CpuFeatures` | [`isoline::compiler::machine::CpuFeatures`](https://contour-terminal.github.io/isoline/api/classisoline_1_1compiler_1_1machine_1_1CpuFeatures.html) |
+| `isoline::api::CustomSection` | [`isoline::binary::CustomSection`](https://contour-terminal.github.io/isoline/api/structisoline_1_1binary_1_1CustomSection.html) |
+| `isoline::api::DebugCode` | [`isoline::runtime::DebugCode`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |
+| `isoline::api::DebuggerCallEnd` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
+| `isoline::api::DebuggerCallOutcome` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
+| `isoline::api::DebuggerKey` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1DebuggerKey.html) |
 | `isoline::api::DecodeError` | [`isoline::binary::DecodeError`](https://contour-terminal.github.io/isoline/api/structisoline_1_1binary_1_1DecodeError.html) |
 | `isoline::api::DecodeLimits` | [`isoline::binary::DecodeLimits`](https://contour-terminal.github.io/isoline/api/structisoline_1_1binary_1_1DecodeLimits.html) |
 | `isoline::api::DefaultParkSpin` | [`isoline::runtime::DefaultParkSpin`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |
@@ -121,6 +126,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::IAlternateStack` | [`isoline::platform::IAlternateStack`](https://contour-terminal.github.io/isoline/api/classisoline_1_1platform_1_1IAlternateStack.html) |
 | `isoline::api::ICodeMemory` | [`isoline::execution::ICodeMemory`](https://contour-terminal.github.io/isoline/api/classisoline_1_1execution_1_1ICodeMemory.html) |
 | `isoline::api::ICpuFeatureProbe` | [`isoline::execution::ICpuFeatureProbe`](https://contour-terminal.github.io/isoline/api/classisoline_1_1execution_1_1ICpuFeatureProbe.html) |
+| `isoline::api::IDebuggerStops` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1IDebuggerStops.html) |
 | `isoline::api::IFaultHandlerProvider` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1IFaultHandlerProvider.html) |
 | `isoline::api::IFaultInterception` | [`isoline::platform::IFaultInterception`](https://contour-terminal.github.io/isoline/api/classisoline_1_1platform_1_1IFaultInterception.html) |
 | `isoline::api::IHostFunction` | [`isoline::runtime::IHostFunction`](https://contour-terminal.github.io/isoline/api/classisoline_1_1runtime_1_1IHostFunction.html) |
@@ -150,6 +156,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::InvocationScope` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1InvocationScope.html) |
 | `isoline::api::LastCallFailure` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastCompileLimit` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
+| `isoline::api::LastEngineChoiceError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastEngineUnavailableReason` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastExportAccessError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastFunctionRefError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
@@ -159,6 +166,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::LastMemoryAccessError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastPrecompiledRefusal` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastPrepareError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
+| `isoline::api::LastStoreError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LastTableAccessError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::LayoutRow` | [`isoline::runtime::LayoutRow`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |
 | `isoline::api::Limit` | [`isoline::runtime::Limit`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |
@@ -205,6 +213,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::RootScope` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1RootScope.html) |
 | `isoline::api::RowContextEntry` | [`isoline::compiler::RowContextEntry`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1compiler.html) |
 | `isoline::api::SealRequest` | [`isoline::execution::SealRequest`](https://contour-terminal.github.io/isoline/api/structisoline_1_1execution_1_1SealRequest.html) |
+| `isoline::api::SectionAnchor` | [`isoline::binary::SectionAnchor`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1binary.html) |
 | `isoline::api::SharedAtomicValue` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::SharedMemory` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1SharedMemory.html) |
 | `isoline::api::SharedMemoryError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
@@ -273,12 +282,14 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::engineUnavailableRow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::engines::CodeOutcome` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::CompileUse` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
+| `isoline::api::engines::DebugCodeUse` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::DispatchUse` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::EngineRow` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1api_1_1engines_1_1EngineRow.html) |
 | `isoline::api::engines::EngineUseRow` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1api_1_1engines_1_1EngineUseRow.html) |
 | `isoline::api::engines::EngineUseTable` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::ExecutorOutcome` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::ExecutorRequest` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1api_1_1engines_1_1ExecutorRequest.html) |
+| `isoline::api::engines::admitsDebugCode` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::bestExecutionEngineFor` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::checkCompiledHere` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
 | `isoline::api::engines::checkCompiledHost` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api_1_1engines.html) |
@@ -314,6 +325,35 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::config::versionMajor` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
 | `isoline::config::versionMinor` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
 | `isoline::config::versionPatch` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1config.html) |
+| `isoline::debug::BorrowedException` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1BorrowedException.html) |
+| `isoline::debug::BreakpointError` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1BreakpointError.html) |
+| `isoline::debug::BreakpointErrorCode` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::BreakpointId` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1BreakpointId.html) |
+| `isoline::debug::CallRefusal` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::CodeLocation` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1CodeLocation.html) |
+| `isoline::debug::CodeMap` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1CodeMap.html) |
+| `isoline::debug::DebugError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::DebugValue` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::Debugger` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1Debugger.html) |
+| `isoline::debug::DebuggerOptions` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1DebuggerOptions.html) |
+| `isoline::debug::ExceptionInfo` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1ExceptionInfo.html) |
+| `isoline::debug::FrameInfo` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1FrameInfo.html) |
+| `isoline::debug::FrameKind` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::FunctionDefinition` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1FunctionDefinition.html) |
+| `isoline::debug::GuestCallError` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1GuestCallError.html) |
+| `isoline::debug::IDebugHandler` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1IDebugHandler.html) |
+| `isoline::debug::OffsetRange` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1OffsetRange.html) |
+| `isoline::debug::PausedGuest` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1PausedGuest.html) |
+| `isoline::debug::Resume` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1Resume.html) |
+| `isoline::debug::ResumeKind` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::StepBudget` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1StepBudget.html) |
+| `isoline::debug::StopAtEntry` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::StopOnThrow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::StopOnTrap` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::StopReason` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::StoppedThread` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::ThrowInstruction` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::ThrownException` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1ThrownException.html) |
 | `isoline::featureRow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline.html) |
 | `isoline::version` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline.html) |
 <!-- api-names:end -->

@@ -44,8 +44,8 @@ struct ValueKindRow
     KindOrigin origin;      ///< Whose number the kind is.
 };
 
-/// The kinds of value: wasm.h's six and Isoline's two. A reference type's kind is the row of its hierarchy's
-/// top (HeapRows), so (ref func) and (ref $t) report WASM_FUNCREF.
+/// The kinds of value: wasm.h's six and Isoline's three. A reference type's kind is the row of its
+/// hierarchy's top (HeapRows), so (ref func) and (ref $t) report WASM_FUNCREF.
 inline constexpr auto ValueKindRows = std::to_array<ValueKindRow>({
     { WASM_I32, binary::I32, KindOrigin::Upstream },
     { WASM_I64, binary::I64, KindOrigin::Upstream },
@@ -55,6 +55,11 @@ inline constexpr auto ValueKindRows = std::to_array<ValueKindRow>({
     { WASM_FUNCREF, binary::FuncRef, KindOrigin::Upstream },
     { ISOLINE_VALKIND_V128, binary::V128, KindOrigin::Isoline },
     { ISOLINE_VALKIND_EXNREF, binary::ExnRef, KindOrigin::Isoline },
+    { ISOLINE_VALKIND_ANYREF,
+      binary::ValueType { .kind = binary::ValueKind::Ref,
+                          .nullable = binary::Nullable::Yes,
+                          .heap = { .kind = binary::AbstractHeapType::Any } },
+      KindOrigin::Isoline },
 });
 
 /// One heap of a reference type.
@@ -66,9 +71,8 @@ struct HeapRow
 };
 
 /// The heaps a value type of the C API may have: every heap a module declares. The validator's bottom heap
-/// (AbstractHeapType::Bot), which no module may declare, has no row, and so no C form. GC's heaps have rows,
-/// so that a module's types read in C, but no value of them crosses C until P17b: the type constructors
-/// refuse them (ISOLINE_INVALID_TYPE_GARBAGE_COLLECTION_HEAP), and their kind is ISOLINE_VALKIND_INVALID.
+/// (AbstractHeapType::Bot), which no module may declare, has no row, and so no C form. GC's heaps are of the
+/// any hierarchy, whose kind is ISOLINE_VALKIND_ANYREF.
 inline constexpr auto HeapRows = std::to_array<HeapRow>({
     { binary::AbstractHeapType::Func, ISOLINE_HEAP_FUNC, binary::AbstractHeapType::Func },
     { binary::AbstractHeapType::Extern, ISOLINE_HEAP_EXTERN, binary::AbstractHeapType::Extern },

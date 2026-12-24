@@ -6,6 +6,7 @@
 #include <optional>
 #include <utility>
 
+#include <isoline/api/EngineUse.hpp>
 #include <isoline/api/RunnableHere.hpp>
 #include <isoline/compiler/CompilerFeatureTable.hpp>
 #include <isoline/execution/CompiledExecutor.hpp>
@@ -79,11 +80,16 @@ std::expected<EngineChoice, EngineChoiceFailure> chooseEngine(EngineChoiceReques
     if (guardPages && request.engine != ExecutionEngine::Compiled)
         return std::unexpected { EngineChoiceFailure {
             .reason = EngineChoiceError::GuardPagesNeedCompiledEngine } };
+    if (!engines::admitsDebugCode(request.engine, request.debugCode))
+        return std::unexpected { EngineChoiceFailure { .reason =
+                                                           EngineChoiceError::DebugCodeNeedsInterpreter } };
     auto config = EngineConfig { .features = request.features,
                                  .engine = request.engine,
                                  .dispatch = request.dispatch,
+                                 .debugCode = request.debugCode,
                                  .mode = request.mode,
                                  .load = request.load,
+                                 .store = request.store,
                                  .profilerOutput = request.profilerOutput,
                                  .profilerSink = request.profilerSink };
     if (config.engine == ExecutionEngine::Compiled)

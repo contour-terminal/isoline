@@ -94,8 +94,10 @@ using DisplayIndex = std::span<TypeDisplay const* const>;
     return superDepth <= lower.depth && lower.ancestors[superDepth] == super;
 }
 
+class IDebugHook;    // DebugHook.hpp
 class IHostFunction; // HostFunction.hpp
 class Store;
+struct InstanceDebugState; // DebugHook.hpp
 
 /// A table's slots as generated code reads them: where they start and how many there are. Laid out
 /// for generated code, which loads both fields at fixed offsets. Each table instance keeps its own at a
@@ -443,6 +445,10 @@ struct ModuleInstance
 
     /// Its exports, in the module's order.
     std::vector<std::pair<std::string, ExternValue>> exports;
+
+    /// What the stops of its debug code read; null where its store has no debugger, and nothing stops. Set by
+    /// its executor before any of its code runs (ICodeExecutor::prepareInstance()).
+    InstanceDebugState const* debug = nullptr;
 };
 
 /// The services a store reaches the host through, injected at construction.
@@ -459,6 +465,10 @@ struct StoreServices
 
     /// Observes every poll (Store::poll()); none when null. Referenced, so it must outlive the store.
     IPollObserver* pollObserver = nullptr;
+
+    /// What an executor of debug code (DebugCode::Emitted) tells of the guest; none when null. Referenced, so
+    /// it must outlive the store.
+    IDebugHook* debugHook = nullptr;
 
     /// How the invocations' floating-point scopes read and set the rounding mode: the C library's,
     /// unless a test stands in another (FloatEnvironmentScope). Referenced, so it must outlive the store.
@@ -1214,6 +1224,10 @@ class Store
     /// @return Whether it has one.
     [[nodiscard]] bool isObserved() const noexcept { return _pollObserver != nullptr; }
 
+    /// What an executor of debug code tells of the guest (StoreServices::debugHook), fixed at construction.
+    /// @return The hook; null where the store has no debugger.
+    [[nodiscard]] IDebugHook* debugHook() const noexcept { return _debugHook; }
+
     /// What the store's waits do when a guest would park, fixed at construction.
     /// @return The policy.
     [[nodiscard]] WaitPolicy waitPolicy() const noexcept { return _waitPolicy; }
@@ -1273,6 +1287,11 @@ class Store
     /// depth.
     /// @return Whether one is.
     [[nodiscard]] bool isInvocationHeld() const noexcept { return _context->_heldDepth.has_value(); }
+
+    /// Whether an invocation is in progress or held on the current stack: whether there is a step budget that
+    /// host work polls against.
+    /// @return Whether one is.
+    [[nodiscard]] bool isInvoking() const noexcept { return invocationDepth() != 0 || isInvocationHeld(); }
 
     /// The invocation depth (invocationDepth()) at which the innermost SharedInvocationScope holding a
     /// record was opened: the calls made at that depth record into its record.
@@ -1531,6 +1550,7 @@ class Store
     friend class InvocationScope;
     friend class ExecutionContextSwitch;
     friend class SharedInvocationScope;
+    friend class StepBudgetScope;
     friend class PollGate;
     friend class execution::TypedLane; // a typed call's entry: the scopes' work, its checks made ahead
 
@@ -1874,6 +1894,7 @@ class Store
     /// inline allocations and the runtime's of WindowDemand::Counted. How far the next publish zeroes ahead
     /// (InlineAllocationMinimumWindowBytes).
     uint64_t _zeroDemandSincePublish = 0;
+    IDebugHook* _debugHook; ///< StoreServices::debugHook.
 };
 
 /// A store's types as subtyping reads them (validate::ITypeContext), every concrete type index a TypeId:
@@ -2092,6 +2113,35 @@ class SharedInvocationScope
     uint32_t _depth;                     ///< The invocation depth it was opened at.
     std::optional<uint32_t> _outerDepth; ///< The held depth it found, given back when it ends.
     GrowthRecord _outer;                 ///< The record saved when it began holding.
+};
+
+/// Lends the calls made while it lives a step budget of their own, within a call in progress: what a debugger
+/// calls the paused guest under, so that evaluating an expression uses up none of the guest's steps. The
+/// steps taken are put back as it ends. Scopes nest, each lending its own.
+///
+/// Meanwhile Store::used(Limit::Steps) reads as if all of StoreLimits::maxSteps but the budget were taken. It
+/// costs only who opens one: a poll counts as it always does.
+class StepBudgetScope
+{
+  public:
+    /// Lends @p steps, or StoreLimits::maxSteps where that is less. Preconditions (checked): a step budget is
+    /// running (Store::isStepBudgetRunning()), as the next call would begin one of its own otherwise, and it
+    /// is Settled (Store::budgetState()), as in every host call.
+    /// @param store The store; must outlive the scope.
+    /// @param steps The steps the calls may take together.
+    StepBudgetScope(Store& store, uint64_t steps) noexcept;
+
+    /// Puts back the steps taken before. Precondition (checked): the budget is Settled.
+    ~StepBudgetScope();
+
+    StepBudgetScope(StepBudgetScope const&) = delete;
+    StepBudgetScope(StepBudgetScope&&) = delete;
+    StepBudgetScope& operator=(StepBudgetScope const&) = delete;
+    StepBudgetScope& operator=(StepBudgetScope&&) = delete;
+
+  private:
+    Store* _store;
+    uint64_t _taken; ///< The steps the call in progress took before.
 };
 
 /// Who defined a host function (IHostFunction::origin()): whether its locals may hold exceptions no sweep

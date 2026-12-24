@@ -1846,6 +1846,44 @@ TEST_CASE("Differential.compiledJoinsGcLanes")
     CHECK(agreed == Seeds);
 }
 
+TEST_CASE("Differential.debugCodeAgreesOnGeneratedModules")
+{
+    // Debug code on generated modules: its outcomes are the reference's, and so is its state before every
+    // instruction (differential::debugCodeParticipants()), in every active lane; on GC modules on either
+    // collector.
+    struct Row
+    {
+        std::string_view features;
+        std::string_view collector;
+    };
+    auto const row = GENERATE(Row { .features = "full", .collector = "copying" },
+                              Row { .features = "gc", .collector = "copying" },
+                              Row { .features = "gc", .collector = "stress" });
+    CAPTURE(row.features, row.collector);
+    auto const featuresFlag = std::format("-isoline_features={}", row.features);
+    auto const collectorFlag = std::format("-isoline_collector={}", row.collector);
+    auto const options = fuzz::parseFuzzRowOptions(std::to_array<std::string_view>(
+        { "-isoline_participants=reference,debug-code", featuresFlag, collectorFlag }));
+    REQUIRE(options.has_value());
+    REQUIRE(fuzz::checkParticipants(*options, fuzz::thisParticipantHost(differential::EngineSet::Explicit))
+                .has_value());
+    auto const selection = fuzz::selectionFor(*options, differential::EngineSet::Explicit);
+
+    constexpr auto Seeds = uint32_t { 24 };
+    for (auto const index: std::views::iota(uint32_t { 3 }, Seeds + 3))
+    {
+        auto input = std::vector<std::byte>(fuzz::ArgumentSeedBytes);
+        std::ranges::copy(differential::seedBytes(index), input.begin());
+        std::ranges::copy(entropyOf(index), std::back_inserter(input));
+        auto const verdict = fuzz::runDifferential(input, selection);
+        if (!verdict)
+            UNSCOPED_INFO("entropy " << index << ": " << verdict.error().participant << " differs in "
+                                     << verdict.error().field << ": expected " << verdict.error().expected
+                                     << ", actual " << verdict.error().actual);
+        CHECK(verdict == differential::Verdict::Agree);
+    }
+}
+
 TEST_CASE("Differential.interpreterJoinsGcLanes")
 {
     // P20 Task 17: the fast interpreter runs GC, so a gc row may name it, on either collector; on the stress

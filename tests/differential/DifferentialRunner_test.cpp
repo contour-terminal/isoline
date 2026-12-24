@@ -1381,10 +1381,13 @@ TEST_CASE("Differential.comparesEveryObservable")
 {
     auto const module = compiled(PerturbedModule);
     auto const rows = perturbations();
-    // One perturbation per field, and a field per perturbation.
-    REQUIRE(rows.size() == ObservationFields.size());
+    // One perturbation per field, and a field per perturbation; but for "states", which only a traced
+    // participant has (Differential.findsAStateThatDiffers).
+    REQUIRE(rows.size() + 1 == ObservationFields.size());
     for (auto const& field: ObservationFields)
     {
+        if (field.name == "states")
+            continue;
         auto const row = std::ranges::find(rows, field.name, &PerturbationRow::field);
         REQUIRE(row != rows.end());
         INFO("field " << field.name);
@@ -1398,6 +1401,112 @@ TEST_CASE("Differential.comparesEveryObservable")
         CHECK(outcome.error().field == field.name);
         CHECK(outcome.error().expected != outcome.error().actual);
     }
+}
+
+TEST_CASE("Differential.findsAStateThatDiffers")
+{
+    // The reference, and the reference whose observer is told a depth too large at one instruction: every
+    // outcome is equal, and only the states tell them apart.
+    class WrongDepth final: public runtime::ICodeExecutor, public reference::IInstructionObserver
+    {
+      public:
+        explicit WrongDepth(reference::IInstructionObserver& observer): _observer { observer } {}
+
+        void before(runtime::IDebuggedInvocation& invocation, uint32_t depth) override
+        {
+            constexpr auto Wrong = 5;
+            _observer.before(invocation, depth + (_stop++ == Wrong ? 1 : 0));
+        }
+
+        void ended(runtime::IDebuggedInvocation const& invocation) noexcept override
+        {
+            _observer.ended(invocation);
+        }
+
+        [[nodiscard]] runtime::ExecutionEngine engine() const noexcept override { return _inner.engine(); }
+
+        [[nodiscard]] std::expected<void, runtime::Abrupt> invoke(
+            runtime::Store& store,
+            runtime::FuncAddr function,
+            std::span<runtime::Value const> const& args,
+            std::span<runtime::Value> const& results) override
+        {
+            return _inner.invoke(store, function, args, results);
+        }
+
+      private:
+        reference::IInstructionObserver& _observer;
+        int _stop = 0;
+        reference::ReferenceInterpreter _inner { static_cast<reference::IInstructionObserver&>(*this) };
+    };
+    auto participants = std::vector { debugCodeParticipants(Lane::Deterministic).front() };
+    participants.push_back(participants.front());
+    participants.back().name = "wrong-depth";
+    participants.back().makeTracedExecutor = [](runtime::StoreLimits const& /*limits*/,
+                                                reference::IInstructionObserver& observer) {
+        return std::make_unique<WrongDepth>(observer);
+    };
+    auto const runner =
+        DifferentialRunner { std::move(participants), Lane::Deterministic, FuzzLimits, InterruptionPlan {} };
+    auto const outcome = runner.run(compiled(PerturbedModule), seedBytes(1));
+    REQUIRE_FALSE(outcome.has_value());
+    CHECK(outcome.error().field == "states");
+    CHECK(outcome.error().expected.contains("; stop 5: depth 1\n"));
+    CHECK(outcome.error().actual.contains("; stop 5: depth 2\n"));
+}
+
+TEST_CASE("Differential.debugCodeAgreesInOutcomesAndStates")
+{
+    // Every engine's outcomes, and debug code's states beside them.
+    for (auto const lane: { Lane::Deterministic, Lane::Production })
+    {
+        auto participants = debugCodeParticipants(lane);
+        CHECK(participants.size() == interpreter::availableDispatches().size() + 1);
+        participants.insert(participants.begin(), referenceParticipant());
+        auto const runner = DifferentialRunner { participants, lane, FuzzLimits, InterruptionPlan {} };
+        auto const module = compiled(PerturbedModule);
+        requireNoFinding(runner.run(module, seedBytes(1)), "the perturbed module");
+        auto const observed = runner.observe(module, seedBytes(1));
+        REQUIRE(observed.has_value());
+        for (auto const& observation: *observed)
+        {
+            REQUIRE(observation.observation.has_value());
+            auto const& states = observation.observation->calls.back().states;
+            CHECK(states.has_value() == (observation.participant != "reference"));
+            CHECK((!states || states->count > 5));
+        }
+    }
+}
+
+TEST_CASE("Differential.debugCodeAgreesOnAtomics")
+{
+    // Debug code takes no Atomic poll: beside the plain reference, which takes them when it is observed, the
+    // module is not observed at all. run() compares no module with atomics, so it is loaded here.
+    auto const bytes = compiled(R"((module (memory 1)
+        (func (export "add") (param i32) (result i32)
+            (i32.atomic.rmw.add (i32.const 8) (local.get 0)))))");
+    auto const module = isoline::validate::ValidatedModule::load(bytes,
+                                                                 isoline::FeatureSet::all(),
+                                                                 isoline::binary::DecodeLimits {},
+                                                                 isoline::validate::BodyOrder::InSectionOrder,
+                                                                 isoline::FeatureSet::none());
+    REQUIRE(module.has_value());
+    auto const seed = seedBytes(1);
+    auto const runnerOf = [](std::vector<Participant> participants) {
+        return DifferentialRunner {
+            std::move(participants), Lane::Deterministic, FuzzLimits, InterruptionPlan {}
+        };
+    };
+    // Alone, the reference is observed too.
+    CHECK(runnerOf({ referenceParticipant() }).observe(*module, seed).size() == 2);
+
+    auto participants = debugCodeParticipants(Lane::Deterministic);
+    participants.insert(participants.begin(), referenceParticipant());
+    auto const count = participants.size();
+    auto const runner = runnerOf(std::move(participants));
+    auto const observed = runner.observe(*module, seed);
+    CHECK(observed.size() == count);
+    requireNoFinding(runner.compare(bytes, seed, observed), "a module with an atomic");
 }
 
 TEST_CASE("Differential.agreesWithItself")

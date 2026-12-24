@@ -224,7 +224,8 @@ sde.sha256.x86_64-linux = 94e97d623fec54385686e1e7ba65ebc9941748c05ee45142394833
 
 # The C API of the same Wasmtime release, for the threads oracle and benchmarks (benchmarks/WasmtimeThreadsRunner.cpp):
 # several stores, each on its own thread, import one shared memory, which the CLI cannot do without wasi-threads.
-# Only a Release runner process without sanitizers links it, never an Isoline test binary. A library, not a tool:
+# Only a Release runner process without sanitizers links it, never an Isoline test binary; it also cross-checks five
+# wasm-c-api example goldens (scripts/cross-check-wasm-c-api-goldens.py, P17a D11). A library, not a tool:
 # `executable` names the static library the runner links. Each SHA-256 equals the digest GitHub reports for the
 # release asset.
 wasmtime-c-api.version = 50.0.3
@@ -481,3 +482,28 @@ doxygen.executable.x86_64-windows = doxygen.exe
 doxygen.sha256.x86_64-linux = 14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90
 doxygen.sha256.aarch64-macos = 31d1c74467a9f6f456b4e6a4eff0c03e93d1ffa92da5fdf2d53a2f14ebaabbd7
 doxygen.sha256.x86_64-windows = e84f54cfd49ef06b0b16536056dbec0c496323de28abcce53a4269463de35eaf
+
+# The Unicode data libunicode generates its tables from (libunicode 0.10.0, the release core-cpp's CPM row pins for
+# core::text): the UCD and UTS #46's IDNA mapping table and conformance test, of the Unicode version libunicode
+# builds (its LIBUNICODE_UCD_VERSION). Without them, libunicode's configure downloads them from www.unicode.org,
+# which times out or refuses GitHub's runners; with them fetched here, cmake/IsolineUnicodeData.cmake hands them
+# to libunicode (LIBUNICODE_UCD_DIR, LIBUNICODE_IDNA_DIR) and nothing is downloaded at configure time. The same
+# files on every host: the `any` platform. The IDNA digests are libunicode's own pins
+# (LIBUNICODE_IDNA_MAPPING_TABLE_SHA256, LIBUNICODE_IDNA_TEST_SHA256); UCD.zip's is of the archive whose MD5 is
+# libunicode's LIBUNICODE_UCD_MD5 (aa35d214bbc24b3b8d07b96bb9db7dca). All three were verified by
+# scripts/fetch-tools.py on 2026-12-22. The `executable` of each is a file the tree must hold.
+unicode-ucd.version = 17.0.0
+unicode-ucd.url = https://www.unicode.org/Public/{version}/ucd/{archive}
+unicode-ucd.archive.any = UCD.zip
+unicode-ucd.executable.any = UnicodeData.txt
+unicode-ucd.sha256.any = 2066d1909b2ea93916ce092da1c0ee4808ea3ef8407c94b4f14f5b7eb263d28e
+unicode-idna-mapping.version = 17.0.0
+unicode-idna-mapping.url = https://www.unicode.org/Public/{version}/idna/{archive}
+unicode-idna-mapping.archive.any = IdnaMappingTable.txt
+unicode-idna-mapping.executable.any = IdnaMappingTable.txt
+unicode-idna-mapping.sha256.any = 87f05505dc026fdb2bff16132bdc68a8014675836882a9a2b1844540ad3be382
+unicode-idna-test.version = 17.0.0
+unicode-idna-test.url = https://www.unicode.org/Public/{version}/idna/{archive}
+unicode-idna-test.archive.any = IdnaTestV2.txt
+unicode-idna-test.executable.any = IdnaTestV2.txt
+unicode-idna-test.sha256.any = beb5d0be20e896189b03209a82fdc34f06351502bbd4b8e2523583fc2954d9cf

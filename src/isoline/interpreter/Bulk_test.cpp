@@ -22,6 +22,7 @@
 #include <isoline/interpreter/Dispatch.hpp>
 #include <isoline/interpreter/testing/Engines.hpp>
 #include <isoline/interpreter/testing/Lowering.hpp>
+#include <isoline/runtime/DebugCode.hpp>
 #include <isoline/runtime/Interrupt.hpp>
 #include <isoline/runtime/Limits.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -55,6 +56,7 @@ using isoline::interpreter::testing::op;
 using isoline::interpreter::testing::prefixed;
 using isoline::interpreter::testing::Reference;
 using isoline::runtime::BulkPollBytes;
+using isoline::runtime::DebugCode;
 using isoline::runtime::I32;
 using isoline::runtime::I64;
 using isoline::runtime::Limit;
@@ -408,14 +410,14 @@ TEST_CASE("Bulk.memory32OperandsIgnoreTheSlotsHighBits")
     auto const byHand = [dispatch](LoweredModule const& lowered) {
         REQUIRE(lowered.functions().front().frameSlots >= 4);
         return handWritten(lowered,
-                           { headerWord(dispatch, OperationId::MemoryFill),
+                           { headerWord(dispatch, OperationId::MemoryFill, DebugCode::Omitted),
                              isoline::interpreter::indexPairWord(0, 1),
                              2,
                              0,
-                             headerWord(dispatch, OperationId::I32Load),
+                             headerWord(dispatch, OperationId::I32Load, DebugCode::Omitted),
                              isoline::interpreter::indexPairWord(3, 0),
                              0,
-                             headerWord(dispatch, OperationId::Return),
+                             headerWord(dispatch, OperationId::Return, DebugCode::Omitted),
                              3 });
     };
     auto harness = Harness { module, interpreterUnder(dispatch), byHand };
@@ -439,10 +441,10 @@ TEST_CASE("Bulk.memoryGrowReadsAnI32DeltaAs32Bits")
     auto const byHand = [dispatch](LoweredModule const& lowered) {
         REQUIRE(lowered.functions().front().frameSlots >= 2);
         return handWritten(lowered,
-                           { headerWord(dispatch, OperationId::MemoryGrow),
+                           { headerWord(dispatch, OperationId::MemoryGrow, DebugCode::Omitted),
                              isoline::interpreter::indexPairWord(1, 0),
                              0,
-                             headerWord(dispatch, OperationId::Return),
+                             headerWord(dispatch, OperationId::Return, DebugCode::Omitted),
                              1 });
     };
     auto harness = Harness { module, interpreterUnder(dispatch), byHand };
@@ -504,9 +506,9 @@ TEST_CASE("Bulk.everyMemory32OperandIgnoresTheSlotsHighBits")
         // By hand: the operation over s0, s1, s2; return s3.
         auto const byHand = [dispatch, &row](LoweredModule const& lowered) {
             REQUIRE(lowered.functions().front().frameSlots >= 4);
-            auto const header = headerWord(dispatch, row.id);
+            auto const header = headerWord(dispatch, row.id, DebugCode::Omitted);
             auto const slots = isoline::interpreter::indexPairWord(0, 1);
-            auto const ret = headerWord(dispatch, OperationId::Return);
+            auto const ret = headerWord(dispatch, OperationId::Return, DebugCode::Omitted);
             if (row.indices)
                 return handWritten(lowered, { header, slots, 2, *row.indices, ret, 3 });
             return handWritten(lowered, { header, slots, 2, ret, 3 });

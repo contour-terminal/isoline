@@ -48,22 +48,6 @@ namespace
         });
     }
 
-    /// Pins the exception @p exception for the host frame it is borrowed by (D9): in the current stack's
-    /// innermost root scope, the host call's own, so that a collection under the host does not reclaim it
-    /// before the host throws or escapes it. Only under an embedder's host function: the component runtime's
-    /// own hold no exception past what they hand on (HostOrigin::Component), as the sweep gate they did not
-    /// hold off before collections ran under host functions.
-    /// @return Whether it is kept: pinned, or needing no pin; false once StoreLimits::maxHostRoots are held.
-    [[nodiscard]] bool pinBorrowed(Store& store, ExnAddr exception)
-    {
-        if (store.hostCallsInProgress() == 0)
-            return true;
-        auto const reference = Ref { .kind = RefKind::Exn,
-                                     .heap = { .kind = binary::AbstractHeapType::Exn },
-                                     .address = exception };
-        return store.hostRoots().pin(reference, store.innermostRootScope()).has_value();
-    }
-
     /// Whether a call's arguments may hold a reference, as checkCall() found them: what decides whether a
     /// null among them has to be normalized on entry (invokeChecked()).
     enum class ReferenceArguments : uint8_t
@@ -104,11 +88,17 @@ namespace
     }
 } // namespace
 
-HostContext::HostContext(Store& store,
-                         ICodeExecutor& executor,
-                         std::optional<uint32_t> callerInstance) noexcept:
-    _store { &store }, _executor { &executor }, _callerInstance { callerInstance }
+bool HostContext::pinBorrowed(ExnAddr exception)
 {
+    if (_store->hostCallsInProgress() == 0)
+        return true;
+    auto const reference =
+        Ref { .kind = RefKind::Exn, .heap = { .kind = binary::AbstractHeapType::Exn }, .address = exception };
+    auto& roots = _store->hostRoots();
+    auto* const innermost = _store->innermostRootScope();
+    auto const pinned =
+        _borrowed != nullptr ? _borrowed->pin(roots, reference, innermost) : roots.pin(reference, innermost);
+    return pinned.has_value();
 }
 
 Store const& HostContext::store() const noexcept
@@ -143,17 +133,17 @@ std::expected<void, Abrupt> HostContext::invoke(FuncAddr function,
     auto outcome = invokeChecked(*_store, *_executor, function, entryArgs, results).outcome;
     // The results reach the host as handles, in its innermost scope: the host call's own, or a RootScope it
     // opened. An exception among them, or the one the call threw, is borrowed for the host's frame (D9):
-    // pinned in that scope, so that a collection under the host does not reclaim it before the host is done.
+    // pinned (pinBorrowed()), so that a collection under the host does not reclaim it before the host is
+    // done.
     auto const pinned = [&](Value const& value) {
         auto const* const reference = std::get_if<Ref>(&value);
-        return reference == nullptr || reference->kind != RefKind::Exn
-               || pinBorrowed(*_store, reference->address);
+        return reference == nullptr || reference->kind != RefKind::Exn || pinBorrowed(reference->address);
     };
     auto const rooted =
         outcome ? rootForHost(_store->hostRoots(), _store->innermostRootScope(), results).has_value()
                       && std::ranges::all_of(results, pinned)
                 : !std::holds_alternative<Thrown>(outcome.error())
-                      || pinBorrowed(*_store, std::get<Thrown>(outcome.error()).exception);
+                      || pinBorrowed(std::get<Thrown>(outcome.error()).exception);
     if (!rooted)
         return std::unexpected { Abrupt { Trap { TrapCode::AllocationLimitExceeded } } };
     return outcome;
@@ -178,7 +168,7 @@ std::expected<ExnAddr, Abrupt> HostContext::addException(TagAddr tag, std::vecto
                 .transform_error([](Trap trap) { return Abrupt { trap }; })
                 .and_then([&](ExnAddr address) -> std::expected<ExnAddr, Abrupt> {
                     // Borrowed for the host's frame: pinned for it.
-                    if (!pinBorrowed(*_store, address))
+                    if (!pinBorrowed(address))
                         return std::unexpected { Abrupt { Trap { TrapCode::AllocationLimitExceeded } } };
                     return address;
                 });

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # modules-off-build: a build with ISOLINE_MODULES OFF builds nothing of C++ modules. Its Ninja build files
-# (build.ninja, or build-<config>.ninja of a multi-config generator) name no module target (*_module), no
+# (build.ninja, or build-<config>.ninja of a multi-config generator) name no module target (isoline_*_module,
+# what isoline_add_module() makes of a library; the C API's test program c_api_module is none), no
 # scan output (*.ddi), and no flag by which a compiler scans for module dependencies or compiles a module
 # consumer. CMake's rules.ninja defines its scan rules whether or not a target uses them, so it is not read.
 #
@@ -18,7 +19,7 @@ if(NOT buildFiles)
 endif()
 # (what, regular expression) rows: the traces a module build leaves in a build file.
 set(traces
-    "a module target"   "_module(\\.dir/|:| |$)"
+    "a module target"   "isoline_[A-Za-z0-9_]*_module(\\.dir/|:| |$)"
     "a scan output"     "\\.ddi[ :|]"
     "a scanning flag"   "clang-scan-deps|-fdeps-format=|-fmodules-ts|-fmodule-mapper=|/scanDependencies|/ifcOutput")
 set(found "")

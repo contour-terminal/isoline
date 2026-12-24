@@ -33,6 +33,28 @@ enum class StoreState : uint8_t
     LockedDown,    ///< A trap ended a call or an instantiation: no guest code of it runs again.
 };
 
+/// Whether a wait was refused while a scheduler's threads were held (Scheduler::hold()).
+enum class WaitRefusal : uint8_t
+{
+    None,    ///< None was.
+    Refused, ///< One was.
+};
+
+/// Whether a block is a yield: it waits for the thread's turn, and for nothing else.
+enum class WaitsForTurn : uint8_t
+{
+    No,  ///< It waits for more.
+    Yes, ///< It is.
+};
+
+/// What a thread of the guest does, as a debugger's client shows it.
+enum class GuestThreadState : uint8_t
+{
+    Waiting, ///< It waits for the host, or for another thread.
+    Ready,   ///< It waits for its turn alone: the store's loop resumes it.
+    Running, ///< Its code runs, or is stopped at.
+};
+
 /// Whether a tick found a thread to run.
 enum class TickOutcome : uint8_t
 {
@@ -328,7 +350,43 @@ class Scheduler
 
     /// Whether the scheduler unwinds its threads (unwindAll()): a block then returns Unwound at once.
     /// @return Whether it does.
-    [[nodiscard]] bool isUnwinding() const noexcept { return _unwinding == Unwinding::Yes; }
+    [[nodiscard]] bool isUnwinding() const noexcept { return _mode == Mode::Unwinding; }
+
+    /// Holds the threads for a stop of a debugger, whose client may call the guest on the current stack:
+    /// until letGo(), only that stack and the threads such a call makes run. What would wait for the host or
+    /// for another thread is refused (BlockSync) instead of suspending the stopped thread, or of parking the
+    /// store's thread, on which the host may have to run; a yield returns at once. Precondition (checked):
+    /// the store neither unwinds nor is held.
+    void hold() noexcept;
+
+    /// Ends hold().
+    void letGo() noexcept;
+
+    /// Whether the threads are held (hold()).
+    /// @return Whether they are.
+    [[nodiscard]] bool isHeld() const noexcept { return _mode == Mode::Held; }
+
+    /// Refuses a wait while the threads are held, and notes it (takeRefusal()).
+    /// @return BlockSync.
+    /// @throws std::bad_alloc When the trap cannot be stored.
+    [[nodiscard]] canonical::Trap refuseWait();
+
+    /// Unwinds the threads made since hold(), or since keepMadeSinceHold(), as unwindAll() does all: those of
+    /// a call that failed. Precondition (checked): the threads are held.
+    void unwindMadeSinceHold() noexcept;
+
+    /// Counts the threads made so far among those from before hold(): a call that returned leaves them to the
+    /// guest. Precondition (checked): the threads are held.
+    void keepMadeSinceHold() noexcept;
+
+    /// Whether a wait was refused (refuseWait()) since the last time this was asked, or since hold().
+    /// @return Whether one was.
+    [[nodiscard]] WaitRefusal takeRefusal() noexcept;
+
+    /// What the live threads do, taken together. Precondition (checked): no thread runs, on a fiber or on the
+    /// host's stack. O(threads).
+    /// @return Ready where any is; Waiting where all wait; nothing where none lives.
+    [[nodiscard]] std::optional<GuestThreadState> idleThreads() const noexcept;
 
     /// @return The live threads.
     [[nodiscard]] std::size_t liveThreads() const noexcept { return _threads.size(); }
@@ -352,12 +410,40 @@ class Scheduler
                                                               Resumes resumes,
                                                               ReadyPredicate done);
 
-    /// Whether the scheduler unwinds: a block then returns Unwound without suspending.
-    enum class Unwinding : uint8_t
+    /// Whether the threads may run and wait.
+    enum class Mode : uint8_t
     {
-        No,  ///< It runs threads normally.
-        Yes, ///< unwindAll() runs.
+        Running,   ///< They may.
+        Unwinding, ///< unwindAll() runs.
+        Held,      ///< A debugger's client is asked (hold()).
     };
+
+    /// What hold() keeps.
+    struct Hold
+    {
+        Thread* stopped = nullptr; ///< The thread whose fiber was stopped; null for the host's stack.
+        Thread* newest = nullptr;  ///< The last thread made before; null for none.
+        WaitRefusal refusal = WaitRefusal::None; ///< takeRefusal().
+    };
+
+    /// Whether @p thread was made since hold().
+    [[nodiscard]] bool isMadeSinceHold(Thread const& thread) const noexcept;
+
+    /// The first ready thread of @p instance that was made since hold(); null for none.
+    [[nodiscard]] Thread* firstReadySinceHold(uint32_t instance) const noexcept;
+
+    /// Ends @p thread, whose frames' blocks return Unwound, or which never runs, and releases it. The threads
+    /// unwind (Mode::Unwinding).
+    void unwind(Thread& thread) noexcept;
+
+    /// How a thread's block ends at once, where the threads unwind or are held (Thread::block()).
+    /// @param thread The thread that would block.
+    /// @param waitsForTurn Whether it would wait for its turn alone, a yield.
+    /// @param switchTo The thread it would switch to; null for none.
+    /// @return Its end; nothing where it blocks after all, a thread made since hold().
+    /// @throws std::bad_alloc When a trap cannot be stored.
+    [[nodiscard]] std::optional<std::expected<WaitOutcome, canonical::Trap>> endBlockAtOnce(
+        Thread const& thread, WaitsForTurn waitsForTurn, Thread const* switchTo);
 
     /// resume() with @p signal for the first thread of the chain.
     [[nodiscard]] std::expected<void, CallError> resumeWith(Thread& thread, fiber::ResumeSignal signal);
@@ -408,7 +494,8 @@ class Scheduler
     Thread* _hostThread = nullptr; ///< The innermost call's seatless thread on the host's stack, if any.
     Thread* _waitFirst = nullptr;  ///< The thread that began to wait first.
     Thread* _waitLast = nullptr;   ///< The thread that began to wait last.
-    Unwinding _unwinding = Unwinding::No;
+    Mode _mode = Mode::Running;
+    Hold _hold {};    ///< What hold() keeps, while Held.
     uint64_t _random; ///< The seeded generator's state.
 };
 

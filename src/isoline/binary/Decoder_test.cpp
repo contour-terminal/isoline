@@ -24,6 +24,7 @@
 #include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/binary/testing/OpcodeRowModules.hpp>
+#include <isoline/platform/VirtualMemory.hpp>
 
 using isoline::Feature;
 using isoline::FeatureSet;
@@ -37,6 +38,7 @@ using isoline::binary::Function;
 using isoline::binary::FuncType;
 using isoline::binary::importModuleOf;
 using isoline::binary::Instruction;
+using isoline::binary::InstructionOffsets;
 using isoline::binary::labelsOf;
 using isoline::binary::Limits;
 using isoline::binary::localType;
@@ -1085,6 +1087,88 @@ std::vector<Opcode> opcodesOf(std::span<Instruction const> body)
 }
 
 } // namespace
+
+TEST_CASE("Decoder.recordsInstructionOffsetsOnRequest")
+{
+    // i32.const 1, drop, end
+    auto const bytes = functionWith({ 0x41, 0x01, 0x1A });
+    auto const module = decodeModule(bytes, FeatureSet::wasm2(), {}, InstructionOffsets::Recorded);
+    REQUIRE(module.has_value());
+    auto const& function = module->code.at(0);
+    auto const start = static_cast<uint32_t>(function.bodyOffset);
+    CHECK(function.instructionOffsets == std::vector<uint32_t> { start, start + 2, start + 3 });
+
+    // The code section's count, the body's size and the count of its local runs take a byte each.
+    CHECK(module->codeSectionOffset == start - 3);
+    auto const empty =
+        decodeModule(ModuleBuilder {}.build(), FeatureSet::wasm2(), {}, InstructionOffsets::Recorded);
+    REQUIRE(empty.has_value());
+    CHECK_FALSE(empty->codeSectionOffset.has_value());
+
+    // Nothing by default.
+    auto const byDefault = decoded(bytes);
+    CHECK(byDefault.code.at(0).instructionOffsets.empty());
+    CHECK_FALSE(byDefault.codeSectionOffset.has_value());
+}
+
+TEST_CASE("Decoder.recordsTheOffsetsOfEveryShape")
+{
+    struct Encoded
+    {
+        std::vector<uint8_t> bytes;
+    };
+    // Every shape readExpression() tells apart, and immediates of several lengths.
+    auto const instructions = std::vector<Encoded> {
+        { { 0x02, 0x40 } },                   // block
+        { { 0x41, 0x01 } },                   // i32.const 1
+        { { 0x04, 0x40 } },                   // if
+        { { 0x01 } },                         // nop
+        { { 0x05 } },                         // else
+        { { 0x43, 0x00, 0x00, 0x80, 0x3F } }, // f32.const 1
+        { { 0xFC, 0x00 } },                   // i32.trunc_sat_f32_s, prefixed
+        { { 0x1A } },                         // drop
+        { { 0x0B } },                         // end of the if
+        { { 0x41, 0xAC, 0x02 } },             // i32.const 300
+        { { 0x0E, 0x02, 0x00, 0x01, 0x00 } }, // br_table 0 1 0
+        { { 0x0B } },                         // end of the block
+    };
+    auto body = std::vector<uint8_t> {};
+    auto expected = std::vector<uint32_t> {};
+    for (auto const& instruction: instructions)
+    {
+        expected.push_back(static_cast<uint32_t>(body.size()));
+        body.insert(body.end(), instruction.bytes.begin(), instruction.bytes.end());
+    }
+    expected.push_back(static_cast<uint32_t>(body.size())); // the end of the function
+
+    auto const module =
+        decodeModule(functionWith(std::move(body)), FeatureSet::wasm2(), {}, InstructionOffsets::Recorded);
+    REQUIRE(module.has_value());
+    auto const& function = module->code.at(0);
+    auto offsets = function.instructionOffsets;
+    for (auto& offset: offsets)
+        offset -= static_cast<uint32_t>(function.bodyOffset);
+    CHECK(offsets == expected);
+    CHECK(offsets.size() == function.body.size());
+}
+
+TEST_CASE("Decoder.refusesOffsetsPast32Bits")
+{
+    // Address space alone: the module is refused before a byte of it is read.
+    constexpr auto Bytes = uint64_t { 1 } << 32;
+    auto memory = isoline::platform::SystemVirtualMemory {};
+    auto const region = memory.reserve(Bytes);
+    if (!region)
+        SKIP("the host reserves no 4 GiB of address space");
+    auto const module = decodeModule(std::span { region->base, static_cast<std::size_t>(region->bytes) },
+                                     FeatureSet::wasm2(),
+                                     {},
+                                     InstructionOffsets::Recorded);
+    CHECK(memory.release(*region).has_value());
+    REQUIRE_FALSE(module.has_value());
+    CHECK(module.error().code == DecodeErrorCode::ImplementationLimitExceeded);
+    CHECK(module.error().offset == 0);
+}
 
 TEST_CASE("Decoder.blockMatching")
 {

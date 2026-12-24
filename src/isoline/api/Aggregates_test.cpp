@@ -4,6 +4,8 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -34,6 +36,7 @@
 #include <isoline/garbagecollection/Collector.hpp>
 #include <isoline/garbagecollection/testing/StressCollector.hpp>
 #include <isoline/runtime/Interrupt.hpp>
+#include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/text/TopLevel.hpp>
 
 // The host's side of garbage collection (P20 Task 13, D9): handles, the struct and array accessors, and the
@@ -379,6 +382,32 @@ void matchesAsRefTest(CollectorFactory collector)
                     .value());
 }
 
+void sameReferenceIsRefEq(CollectorFactory collector)
+{
+    // Two handles to one object compare unequal as values, and the same as ref.eq finds them, across a
+    // collection that moves the object; i31s by value, nulls of one hierarchy alike.
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto const box = fixture.newBox(1);
+    auto const other = fixture.newBox(1);
+    auto const kept = store.own(box);
+    REQUIRE(kept.has_value());
+    CHECK(kept->ref() != box);
+    REQUIRE(store.collect().has_value());
+    CHECK(store.sameReference(box, kept->ref()).value());
+    CHECK_FALSE(store.sameReference(box, other).value());
+    auto const i31 = Ref { .kind = RefKind::I31, .heap = { .kind = AbstractHeap::I31 }, .address = 5 };
+    CHECK(store.sameReference(i31, i31).value());
+    CHECK_FALSE(store.sameReference(i31, box).value());
+    auto released = Ref {};
+    {
+        auto const inner = RootScope { store };
+        released = fixture.newBox(2);
+    }
+    CHECK(store.sameReference(released, box).error() == isoline::api::RefError::Released);
+}
+
 void typedCallsTakeHandles(CollectorFactory collector)
 {
     // A typed call whose signature has a reference takes the checked path (Store::call()), so a handle
@@ -521,6 +550,16 @@ TEST_CASE("ApiAggregates.matchesAsRefTest")
 TEST_CASE("ApiAggregates.stress.matchesAsRefTest")
 {
     matchesAsRefTest(stress);
+}
+
+TEST_CASE("ApiAggregates.sameReferenceIsRefEq")
+{
+    sameReferenceIsRefEq(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.sameReferenceIsRefEq")
+{
+    sameReferenceIsRefEq(stress);
 }
 
 TEST_CASE("ApiAggregates.hostCallsCrossAsHandles")
@@ -1591,4 +1630,519 @@ TEST_CASE("HostCall.resultsStartAsDefaultsWithoutObjects")
     CHECK(results
           == std::vector<Value> {
               I32 {}, I64 {}, isoline::api::F32 {}, isoline::api::F64 {}, isoline::api::V128 {} });
+}
+
+// --- Bulk copies between the host and an array of numbers
+// ---------------------------------------------------------------------------------
+
+namespace
+{
+
+using isoline::api::ArrayTypeHandle;
+using isoline::api::BulkPollBytes;
+using isoline::api::PollSite;
+using isoline::runtime::testing::PollCounter;
+using isoline::runtime::testing::PollTrigger;
+
+/// One element type the bulk copies take.
+struct ElementRow
+{
+    std::string_view name;          ///< How a report names it.
+    FieldType element;              ///< The element, mutable.
+    std::size_t bytes;              ///< Its size.
+    uint64_t (*bits)(Value const&); ///< The bits arrayGet() reads of it.
+};
+
+/// The bits of the @p Number that @p value holds.
+template <typename Number>
+uint64_t bitsOf(Value const& value)
+{
+    return std::get<Number>(value).bits;
+}
+
+/// Every element type the bulk copies take, one row each.
+std::vector<ElementRow> elementRows()
+{
+    using isoline::api::F32;
+    using isoline::api::F64;
+    return {
+        { .name = "i8", .element = packedField(PackedType::I8), .bytes = 1, .bits = bitsOf<I32> },
+        { .name = "i16", .element = packedField(PackedType::I16), .bytes = 2, .bits = bitsOf<I32> },
+        { .name = "i32", .element = fieldOf(isoline::binary::I32), .bytes = 4, .bits = bitsOf<I32> },
+        { .name = "i64", .element = fieldOf(isoline::binary::I64), .bytes = 8, .bits = bitsOf<I64> },
+        { .name = "f32", .element = fieldOf(isoline::binary::F32), .bytes = 4, .bits = bitsOf<F32> },
+        { .name = "f64", .element = fieldOf(isoline::binary::F64), .bytes = 8, .bits = bitsOf<F64> },
+    };
+}
+
+/// @p count bytes that differ from their neighbours and, a prime period apart, from granule to granule.
+std::vector<std::byte> patterned(std::size_t count, std::size_t seed = 0)
+{
+    auto bytes = std::vector<std::byte>(count);
+    for (auto const index: std::views::iota(std::size_t { 0 }, count))
+        bytes[index] = static_cast<std::byte>(((index + seed) % 251) + 1);
+    return bytes;
+}
+
+/// The number whose little-endian bytes are @p bytes, whatever the host's byte order.
+uint64_t littleEndian(std::span<std::byte const> bytes)
+{
+    auto value = uint64_t { 0 };
+    for (auto const byte: bytes | std::views::reverse)
+        value = (value << 8U) | std::to_integer<uint64_t>(byte);
+    return value;
+}
+
+/// (array (mut i8)) of @p store.
+ArrayTypeHandle bytesType(Store& store)
+{
+    return store.defineArrayType(ArrayType { .element = packedField(PackedType::I8) }).value();
+}
+
+/// Every byte of the array @p array of @p size bytes.
+std::vector<std::byte> bytesOf(Store& store, Ref const& array, std::size_t size)
+{
+    auto bytes = std::vector<std::byte>(size);
+    REQUIRE(store.arrayReadBytes(array, 0, bytes).has_value());
+    return bytes;
+}
+
+void arrayBytesRoundTrip(CollectorFactory collector)
+{
+    // For every element type: an array made of bytes reads back as them, whole and in part, after a
+    // collection moved it; each element is the number its little-endian bytes make; and a write changes its
+    // range alone.
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    for (auto const& row: elementRows())
+    {
+        CAPTURE(row.name);
+        auto const type = store.defineArrayType(ArrayType { .element = row.element }).value();
+        auto expected = patterned(4 * row.bytes);
+        auto const made = store.newArrayFromBytes(type, expected);
+        REQUIRE(made.has_value());
+        REQUIRE(store.collect().has_value());
+        CHECK(store.arrayLength(*made).value() == 4);
+        CHECK(bytesOf(store, *made, expected.size()) == expected);
+
+        auto part = std::vector<std::byte>(2 * row.bytes);
+        REQUIRE(store.arrayReadBytes(*made, 1, part).has_value());
+        CHECK(std::ranges::equal(part, std::span { expected }.subspan(row.bytes, part.size())));
+
+        auto const written = patterned(2 * row.bytes, 100);
+        REQUIRE(store.arrayWriteBytes(*made, 1, written).has_value());
+        std::ranges::copy(written, std::span { expected }.subspan(row.bytes).begin());
+        REQUIRE(store.collect().has_value());
+        CHECK(bytesOf(store, *made, expected.size()) == expected);
+        for (auto const index: std::views::iota(uint32_t { 0 }, uint32_t { 4 }))
+            CHECK(row.bits(store.arrayGet(*made, index).value())
+                  == littleEndian(std::span { expected }.subspan(index * row.bytes, row.bytes)));
+    }
+}
+
+void arrayBytesOfEverySize(CollectorFactory collector)
+{
+    // No element, one, and one past a poll granule, of every element type.
+    auto fixture = GcFixture { collector };
+    auto& store = *fixture.store;
+    for (auto const& row: elementRows())
+        for (auto const count:
+             { std::size_t { 0 }, std::size_t { 1 }, std::size_t { (BulkPollBytes / row.bytes) + 1 } })
+        {
+            CAPTURE(row.name, count);
+            auto const scope = RootScope { store };
+            auto const type = store.defineArrayType(ArrayType { .element = row.element }).value();
+            auto const first = patterned(count * row.bytes);
+            auto const made = store.newArrayFromBytes(type, first);
+            REQUIRE(made.has_value());
+            CHECK(store.arrayLength(*made).value() == count);
+            CHECK(bytesOf(store, *made, first.size()) == first);
+            auto const second = patterned(first.size(), 7);
+            REQUIRE(store.arrayWriteBytes(*made, 0, second).has_value());
+            CHECK(bytesOf(store, *made, second.size()) == second);
+        }
+}
+
+void arrayBytesRefusals(CollectorFactory collector)
+{
+    auto fixture = GcFixture { collector };
+    auto other = GcFixture { collector };
+    auto& store = *fixture.store;
+    auto const scope = RootScope { store };
+    auto const otherScope = RootScope { *other.store };
+    // Both directions refuse alike, and copy nothing.
+    auto const refusalsOf = [&store](Ref const& array, uint32_t first, std::size_t size) {
+        auto const untouched = patterned(size, 50);
+        auto buffer = untouched;
+        auto const read = refusalOf(store.arrayReadBytes(array, first, buffer));
+        CHECK(buffer == untouched);
+        CHECK(refusalOf(store.arrayWriteBytes(array, first, buffer)) == read);
+        return read;
+    };
+
+    auto const shorts = store.defineArrayType(ArrayType { .element = packedField(PackedType::I16) }).value();
+    auto const contents = patterned(6);
+    auto const array = store.newArrayFromBytes(shorts, contents).value(); // three elements
+    CHECK(refusalsOf(array, 0, 8) == RefError::OutOfBounds);
+    CHECK(refusalsOf(array, 2, 4) == RefError::OutOfBounds);
+    CHECK(refusalsOf(array, 3, 2) == RefError::OutOfBounds);
+    CHECK(refusalsOf(array, UINT32_MAX, 2) == RefError::OutOfBounds); // first + count wraps a u32
+    CHECK(refusalsOf(array, 4, 0) == RefError::OutOfBounds);
+    CHECK(refusalsOf(array, 3, 0) == std::nullopt); // an empty range at the end
+    CHECK(refusalsOf(array, 0, 0) == std::nullopt);
+    // No whole number of elements.
+    CHECK(refusalsOf(array, 0, 3) == RefError::TypeMismatch);
+    CHECK(refusalOf(store.newArrayFromBytes(shorts, patterned(3))) == RefError::TypeMismatch);
+    CHECK(bytesOf(store, array, contents.size()) == contents);
+
+    // References are no bytes, whatever the size, and v128s are not carried.
+    for (auto const& element: { fieldOf(nullableRef(AbstractHeap::Struct)), fieldOf(isoline::binary::V128) })
+    {
+        auto const type = store.defineArrayType(ArrayType { .element = element }).value();
+        auto const zero =
+            element.storage.value.kind == isoline::binary::ValueKind::Ref
+                ? Value { Ref { .kind = RefKind::Null, .heap = { .kind = AbstractHeap::Struct } } }
+                : Value { isoline::api::V128 {} };
+        auto const refused = store.newArray(type, 2, zero).value();
+        CHECK(refusalsOf(refused, 0, 16) == RefError::TypeMismatch);
+        CHECK(refusalsOf(refused, 0, 0) == RefError::TypeMismatch);
+        CHECK(refusalOf(store.newArrayFromBytes(type, patterned(16))) == RefError::TypeMismatch);
+    }
+
+    // An immutable array is made and read, never written.
+    auto const constants =
+        store.defineArrayType(ArrayType { .element = fieldOf(isoline::binary::I32, Mutability::Const) })
+            .value();
+    auto const immutable = store.newArrayFromBytes(constants, patterned(8)).value();
+    CHECK(refusalOf(store.arrayWriteBytes(immutable, 0, patterned(4, 9))) == RefError::Immutable);
+    CHECK(bytesOf(store, immutable, 8) == patterned(8));
+
+    // Handles, as arrayGet() refuses them.
+    auto released = Ref {};
+    {
+        auto const inner = RootScope { store };
+        released = store.newArrayFromBytes(shorts, contents).value();
+    }
+    CHECK(refusalsOf(released, 0, 2) == RefError::Released);
+    CHECK(refusalsOf(Ref {}, 0, 2) == RefError::NotAnObject);
+    CHECK(refusalsOf(fixture.newBox(1), 0, 4) == RefError::TypeMismatch);
+    auto const theirs = bytesType(*other.store);
+    CHECK(refusalsOf(other.store->newArrayFromBytes(theirs, contents).value(), 0, 2) == RefError::WrongStore);
+    CHECK(refusalOf(store.newArrayFromBytes(theirs, contents)) == RefError::WrongStore);
+}
+
+void arrayBytesInHostFunctions(CollectorFactory collector)
+{
+    // On every engine: a host function reads the bytes of the guest's array, writes them, and returns a new
+    // array, whose allocation may collect, and does under the stress collector; the guest sees the write in
+    // the array its frame holds, and the new array's bytes.
+    constexpr auto Text = std::string_view { R"((module
+        (type $bytes (array (mut i8)))
+        (import "env" "exchange" (func $exchange (param arrayref) (result arrayref)))
+        (func (export "run") (result i32) (local $mine (ref null $bytes)) (local $theirs (ref null $bytes))
+            (local.set $mine (array.new_fixed $bytes 3 (i32.const 1) (i32.const 2) (i32.const 3)))
+            (local.set $theirs (ref.cast (ref $bytes) (call $exchange (local.get $mine))))
+            (i32.or
+                (i32.shl (array.get_u $bytes (local.get $mine) (i32.const 1)) (i32.const 16))
+                (i32.or
+                    (i32.shl (array.get_u $bytes (local.get $theirs) (i32.const 1)) (i32.const 8))
+                    (array.len (local.get $theirs))))))
+    )" };
+    auto const row = GENERATE(from_range(isoline::api::testing::engineRows()));
+    CAPTURE(row.name);
+    auto const engine = Engine { isoline::api::testing::contract::configOf(
+        isoline::api::StoreLimits { .maxNestedInvocations = 4 }, row) };
+    auto allocator = HeapMemoryAllocator {};
+    auto const store = isoline::api::testing::RuntimeAccess::storeWithCollector(engine, allocator, collector);
+    auto const compiled = isoline::text::compileText(Text, isoline::text::TextLimits {});
+    REQUIRE(compiled.has_value());
+    auto module = engine.load(*compiled);
+    REQUIRE(module.has_value());
+    auto const type = bytesType(*store);
+    auto seen = std::vector<std::byte>(3);
+    auto imports = Imports {};
+    imports.define(
+        "env",
+        "exchange",
+        FuncType { .params = { nullableRef(AbstractHeap::Array) },
+                   .results = { nullableRef(AbstractHeap::Array) } },
+        makeHostFunction([&](HostContext&, std::span<Value const> args, std::span<Value> results) noexcept {
+            auto const array = std::get<Ref>(args[0]);
+            CHECK(store->arrayReadBytes(array, 0, seen).has_value());
+            auto const made = store->newArrayFromBytes(type, std::array { std::byte { 4 }, std::byte { 5 } });
+            REQUIRE(made.has_value());
+            CHECK(store->arrayWriteBytes(array, 1, std::array { std::byte { 0xF0 } }).has_value());
+            results[0] = *made;
+            return std::expected<void, isoline::api::Abrupt> {};
+        }));
+    auto const instance = store->instantiate(*module, imports);
+    REQUIRE(instance.has_value());
+    auto results = std::vector<Value>(1);
+    REQUIRE(store->call(instance->function("run").value(), {}, results).has_value());
+    CHECK(seen == std::vector { std::byte { 1 }, std::byte { 2 }, std::byte { 3 } });
+    CHECK(std::get<I32>(results[0]).bits == 0x00F0'0502U);
+}
+
+/// A store of the reference interpreter whose polls are counted.
+struct PolledFixture
+{
+    explicit PolledFixture(std::optional<PollTrigger> trigger = std::nullopt,
+                           isoline::api::StoreLimits const& limits = {}):
+        polls { trigger },
+        store { engine, allocator, isoline::api::StoreOptions { .limits = limits, .observer = &polls } }
+    {
+        polls.interruptAtTrigger(store.interrupter());
+    }
+
+    Engine engine { EngineConfig { .engine = ExecutionEngine::Reference } };
+    HeapMemoryAllocator allocator;
+    PollCounter polls;
+    Store store;
+};
+
+/// The bytes of three poll granules, the last of one byte.
+constexpr auto ThreeGranules = std::size_t { (2 * BulkPollBytes) + 1 };
+
+/// Checks that a poll stopped a read into @p buffer, before all zero, after its first granule.
+void checkStoppedAfterOneGranule(std::span<std::byte const> buffer, std::span<std::byte const> source)
+{
+    CHECK(std::ranges::equal(buffer.first(BulkPollBytes), source.first(BulkPollBytes)));
+    CHECK(std::ranges::all_of(buffer.subspan(BulkPollBytes),
+                              [](std::byte byte) { return byte == std::byte { 0 }; }));
+}
+
+} // namespace
+
+TEST_CASE("ApiAggregates.arrayBytesRoundTrip")
+{
+    arrayBytesRoundTrip(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.arrayBytesRoundTrip")
+{
+    arrayBytesRoundTrip(stress);
+}
+
+TEST_CASE("ApiAggregates.arrayBytesOfEverySize")
+{
+    arrayBytesOfEverySize(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.arrayBytesOfEverySize")
+{
+    arrayBytesOfEverySize(stress);
+}
+
+TEST_CASE("ApiAggregates.arrayBytesRefusals")
+{
+    arrayBytesRefusals(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.arrayBytesRefusals")
+{
+    arrayBytesRefusals(stress);
+}
+
+TEST_CASE("ApiAggregates.arrayBytesInHostFunctions")
+{
+    arrayBytesInHostFunctions(copying);
+}
+
+TEST_CASE("ApiAggregates.stress.arrayBytesInHostFunctions")
+{
+    arrayBytesInHostFunctions(stress);
+}
+
+TEST_CASE("ApiAggregates.arrayBytesLimits")
+{
+    // Past the heap's limit, whether or not the allocation is tried, and past the host's roots.
+    auto small = LimitedFixture { isoline::api::StoreLimits { .maxGcHeapBytes = 64 } };
+    auto const type = bytesType(small.store);
+    CHECK(refusalOf(small.store.newArrayFromBytes(type, patterned(40))) == RefError::LimitExceeded);
+    CHECK(refusalOf(small.store.newArrayFromBytes(type, patterned(49))) == RefError::LimitExceeded);
+    CHECK(small.store.newArrayFromBytes(type, patterned(16)).has_value());
+    auto rootless = LimitedFixture { isoline::api::StoreLimits { .maxHostRoots = 0 } };
+    CHECK(refusalOf(rootless.store.newArrayFromBytes(bytesType(rootless.store), patterned(1)))
+          == RefError::LimitExceeded);
+}
+
+TEST_CASE("ApiAggregates.arrayBytesPollInAnInvocation")
+{
+    // As host work does: before every BulkPollBytes bytes of a copy of more than that, a step each, and only
+    // in an invocation, which has a budget. Making the array polls at its allocation alone, as newArray().
+    auto fixture = PolledFixture {};
+    auto& store = fixture.store;
+    auto const scope = RootScope { store };
+    auto const type = bytesType(store);
+    auto const source = patterned(ThreeGranules);
+    auto buffer = std::vector<std::byte>(ThreeGranules);
+    auto const outside = store.newArrayFromBytes(type, source).value();
+    REQUIRE(store.arrayReadBytes(outside, 0, buffer).has_value());
+    REQUIRE(store.arrayWriteBytes(outside, 0, buffer).has_value());
+    CHECK(fixture.polls.count(PollSite::Allocation) == 0);
+    CHECK(fixture.polls.count(PollSite::HostBulk) == 0);
+
+    auto const invocation = store.openInvocation();
+    auto const array = store.newArrayFromBytes(type, source).value();
+    CHECK(fixture.polls.count(PollSite::Allocation) == 1);
+    CHECK(fixture.polls.count(PollSite::HostBulk) == 0);
+    REQUIRE(store.arrayReadBytes(array, 0, std::span { buffer }.first(BulkPollBytes)).has_value());
+    REQUIRE(store.arrayWriteBytes(array, 0, std::span { buffer }.first(BulkPollBytes)).has_value());
+    CHECK(fixture.polls.count(PollSite::HostBulk) == 0);
+    REQUIRE(store.arrayReadBytes(array, 0, buffer).has_value());
+    CHECK(fixture.polls.count(PollSite::HostBulk) == 3);
+    REQUIRE(store.arrayWriteBytes(array, 0, buffer).has_value());
+    CHECK(fixture.polls.count(PollSite::HostBulk) == 6);
+    CHECK(buffer == source);
+}
+
+TEST_CASE("ApiAggregates.arrayBytesInGranulesOfEveryElement")
+{
+    // The copy in granules, from an element past the first, of every element size: it lands where one
+    // unpolled copy would, and leaves the element before the range and the one after it alone.
+    for (auto const& row: elementRows())
+    {
+        CAPTURE(row.name);
+        auto fixture = PolledFixture {};
+        auto& store = fixture.store;
+        auto const scope = RootScope { store };
+        auto const type = store.defineArrayType(ArrayType { .element = row.element }).value();
+        auto const size = std::size_t { 2 * BulkPollBytes } + row.bytes;
+        auto expected = patterned(size + (2 * row.bytes));
+        auto const array = store.newArrayFromBytes(type, expected).value();
+        auto const invocation = store.openInvocation();
+        auto buffer = std::vector<std::byte>(size);
+        REQUIRE(store.arrayReadBytes(array, 1, buffer).has_value());
+        CHECK(fixture.polls.count(PollSite::HostBulk) == 3);
+        CHECK(std::ranges::equal(buffer, std::span { expected }.subspan(row.bytes, size)));
+
+        auto const written = patterned(size, 100);
+        REQUIRE(store.arrayWriteBytes(array, 1, written).has_value());
+        CHECK(fixture.polls.count(PollSite::HostBulk) == 6);
+        std::ranges::copy(written, std::span { expected }.subspan(row.bytes).begin());
+        CHECK(bytesOf(store, array, expected.size()) == expected);
+    }
+}
+
+TEST_CASE("ApiAggregates.arrayBytesChargeTheirAllocation")
+{
+    // A step per 64 bytes of the array, its 16-byte header included, rounded up, as newArray() charges: a
+    // budget of exactly that many makes one array, by either, and one step fewer makes none.
+    for (auto const& [size, steps]:
+         { std::pair { 0U, 1U }, std::pair { 48U, 1U }, std::pair { 49U, 2U }, std::pair { 1000U, 16U } })
+        for (auto const budget: { steps - 1, steps })
+        {
+            CAPTURE(size, budget);
+            auto const refusal = budget == steps ? std::nullopt : std::optional { RefError::LimitExceeded };
+            auto const limits = isoline::api::StoreLimits { .maxSteps = budget };
+            auto copied = PolledFixture { std::nullopt, limits };
+            auto const copiedScope = RootScope { copied.store };
+            auto const copiedInvocation = copied.store.openInvocation();
+            CHECK(refusalOf(copied.store.newArrayFromBytes(bytesType(copied.store), patterned(size)))
+                  == refusal);
+            auto filled = PolledFixture { std::nullopt, limits };
+            auto const filledScope = RootScope { filled.store };
+            auto const filledInvocation = filled.store.openInvocation();
+            CHECK(refusalOf(filled.store.newArray(bytesType(filled.store), size, I32 { 0 })) == refusal);
+        }
+}
+
+TEST_CASE("ApiAggregates.arrayBytesPastTheHeapPollNothing")
+{
+    // An array larger than the heap's whole limit is refused by its size, ahead of the allocation and its
+    // poll.
+    auto fixture = PolledFixture { std::nullopt, isoline::api::StoreLimits { .maxGcHeapBytes = 1 << 20 } };
+    auto& store = fixture.store;
+    auto const scope = RootScope { store };
+    auto const type = bytesType(store);
+    auto const invocation = store.openInvocation();
+    CHECK(refusalOf(store.newArrayFromBytes(type, patterned(1 << 20))) == RefError::LimitExceeded);
+    CHECK(fixture.polls.count(PollSite::Allocation) == 0);
+}
+
+TEST_CASE("ApiAggregates.arrayBytesStoppedByAnInterrupt")
+{
+    // Interrupted at the poll before its second granule, a copy is refused, its first granule copied; and an
+    // allocation of an interrupted store makes nothing.
+    auto const secondGranule = PollTrigger { .site = PollSite::HostBulk, .ordinal = 2 };
+    auto const source = patterned(ThreeGranules);
+    {
+        auto fixture = PolledFixture { secondGranule };
+        auto& store = fixture.store;
+        auto const scope = RootScope { store };
+        auto const type = bytesType(store);
+        auto const array = store.newArrayFromBytes(type, source).value();
+        auto buffer = std::vector<std::byte>(ThreeGranules);
+        auto const invocation = store.openInvocation();
+        CHECK(refusalOf(store.arrayReadBytes(array, 0, buffer)) == RefError::LimitExceeded);
+        checkStoppedAfterOneGranule(buffer, source);
+        auto const& heap = isoline::api::testing::runtimeOf(store).heap();
+        auto const used = heap.usedBytes();
+        CHECK(used > source.size());
+        CHECK(refusalOf(store.newArrayFromBytes(type, source)) == RefError::LimitExceeded);
+        CHECK(heap.usedBytes() == used);
+    }
+    auto fixture = PolledFixture { secondGranule };
+    auto& store = fixture.store;
+    auto const scope = RootScope { store };
+    auto const array =
+        store.newArrayFromBytes(bytesType(store), std::vector<std::byte>(ThreeGranules)).value();
+    {
+        auto const invocation = store.openInvocation();
+        CHECK(refusalOf(store.arrayWriteBytes(array, 0, source)) == RefError::LimitExceeded);
+    }
+    checkStoppedAfterOneGranule(bytesOf(store, array, ThreeGranules), source);
+}
+
+TEST_CASE("ApiAggregates.arrayBytesStoppedByTheStepBudget")
+{
+    // A step per granule: a budget of one step stops the copy before its second.
+    auto fixture = PolledFixture { std::nullopt, isoline::api::StoreLimits { .maxSteps = 1 } };
+    auto& store = fixture.store;
+    auto const scope = RootScope { store };
+    auto const source = patterned(ThreeGranules);
+    auto const array = store.newArrayFromBytes(bytesType(store), source).value();
+    auto buffer = std::vector<std::byte>(ThreeGranules);
+    auto const invocation = store.openInvocation();
+    CHECK(refusalOf(store.arrayReadBytes(array, 0, buffer)) == RefError::LimitExceeded);
+    checkStoppedAfterOneGranule(buffer, source);
+}
+
+TEST_CASE("ApiAggregates.arrayBytesCompleteAPausedCollection")
+{
+    // D7: each of the three completes an interrupted collection first, unpolled, and then does its work.
+    using Access = bool (*)(Store&, ArrayTypeHandle const&, Ref const&);
+    auto const accesses = std::array<Access, 3> {
+        [](Store& store, ArrayTypeHandle const&, Ref const& array) {
+            return bytesOf(store, array, 5) == patterned(5);
+        },
+        [](Store& store, ArrayTypeHandle const&, Ref const& array) {
+            return store.arrayWriteBytes(array, 0, patterned(5)).has_value();
+        },
+        [](Store& store, ArrayTypeHandle const& type, Ref const&) {
+            return store.newArrayFromBytes(type, patterned(5)).has_value();
+        },
+    };
+    for (auto const access: accesses)
+    {
+        auto fixture = GcFixture {};
+        auto& store = *fixture.store;
+        auto const& runtime = isoline::api::testing::runtimeOf(store);
+        auto const scope = RootScope { store };
+        auto const type = bytesType(store);
+        auto const array = store.newArrayFromBytes(type, patterned(5)).value();
+        auto const owned = pauseCollectionOver(fixture, 12);
+        store.interrupter()->interrupt();
+        {
+            auto const invocation = store.openInvocation();
+            REQUIRE_FALSE(store.collect().has_value());
+        }
+        REQUIRE(runtime.isCollectionPaused());
+        auto const before = runtime.completedCollections();
+        CHECK(access(store, type, array));
+        CHECK_FALSE(runtime.isCollectionPaused());
+        CHECK(runtime.completedCollections() == before + 1);
+        CHECK(bytesOf(store, array, 5) == patterned(5));
+    }
 }

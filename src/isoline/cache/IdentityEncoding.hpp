@@ -35,7 +35,7 @@ namespace isoline::cache
 ///         value that is no enumerator or holds a bit no feature names, a varint that is overlong or does not
 ///         fit its field, a byte after the last field, a feature set without its prerequisites, an ill-formed
 ///         layout, or an identity api::identityOf() would not build (an interpreting engine with a target, a
-///         layout, a guard, caps, a dispatch or observer polls it does not depend on).
+///         layout, a guard, caps, a dispatch, observer polls or debug code it does not depend on).
 [[nodiscard]] std::expected<api::EngineIdentity, ObjectError> decodeIdentity(
     std::span<std::byte const> bytes);
 

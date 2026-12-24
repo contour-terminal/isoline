@@ -159,6 +159,9 @@ ISOLINE_LAYOUT_SCALAR(isoline_heap_t, 1)
 ISOLINE_LAYOUT_SCALAR(isoline_nullability_t, 1)
 ISOLINE_LAYOUT_SCALAR(isoline_maximum_kind_t, 1)
 
+// store.h: how a store's nestings meet the creating thread's stack.
+ISOLINE_LAYOUT_SCALAR(isoline_stack_fit_t, 1)
+
 // val.h: the 64-bit limits of a memory or table, size first; reserved pads it to its alignment.
 ISOLINE_LAYOUT_STRUCT(isoline_limits64_t, 32, 8)
 ISOLINE_LAYOUT_FIELD(isoline_limits64_t, struct_size, 0, 8)
@@ -171,6 +174,34 @@ ISOLINE_LAYOUT_FIELD(isoline_limits64_t, maximum_kind, 24, 1)
 ISOLINE_LAYOUT_FIELD_TYPE(isoline_limits64_t, maximum_kind, isoline_maximum_kind_t)
 ISOLINE_LAYOUT_FIELD(isoline_limits64_t, reserved, 25, 7)
 ISOLINE_LAYOUT_FIELD_TYPE(isoline_limits64_t, reserved, uint8_t[7])
+
+// cache.h: what a cache has done, size first; every field 8 bytes, so no padding.
+ISOLINE_LAYOUT_STRUCT(isoline_cache_statistics_t, 48, 8)
+ISOLINE_LAYOUT_FIELD(isoline_cache_statistics_t, struct_size, 0, 8)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_cache_statistics_t, struct_size, size_t)
+ISOLINE_LAYOUT_FIELD(isoline_cache_statistics_t, hits, 8, 8)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_cache_statistics_t, hits, uint64_t)
+ISOLINE_LAYOUT_FIELD(isoline_cache_statistics_t, misses, 16, 8)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_cache_statistics_t, misses, uint64_t)
+ISOLINE_LAYOUT_FIELD(isoline_cache_statistics_t, removed_corrupt, 24, 8)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_cache_statistics_t, removed_corrupt, uint64_t)
+ISOLINE_LAYOUT_FIELD(isoline_cache_statistics_t, evicted, 32, 8)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_cache_statistics_t, evicted, uint64_t)
+ISOLINE_LAYOUT_FIELD(isoline_cache_statistics_t, store_failures, 40, 8)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_cache_statistics_t, store_failures, uint64_t)
+
+ISOLINE_LAYOUT_STRUCT(isoline_val_t, 24, 8)
+ISOLINE_LAYOUT_FIELD(isoline_val_t, kind, 0, 1)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_val_t, kind, wasm_valkind_t)
+ISOLINE_LAYOUT_FIELD(isoline_val_t, reserved, 1, 7)
+ISOLINE_LAYOUT_FIELD_TYPE(isoline_val_t, reserved, uint8_t[7])
+ISOLINE_LAYOUT_FIELD(isoline_val_t, of, 8, 16)
+ISOLINE_LAYOUT_UNION_MEMBER_TYPE(isoline_val_t, of, i32, int32_t)
+ISOLINE_LAYOUT_UNION_MEMBER_TYPE(isoline_val_t, of, i64, int64_t)
+ISOLINE_LAYOUT_UNION_MEMBER_TYPE(isoline_val_t, of, f32, float32_t)
+ISOLINE_LAYOUT_UNION_MEMBER_TYPE(isoline_val_t, of, f64, float64_t)
+ISOLINE_LAYOUT_UNION_MEMBER_TYPE(isoline_val_t, of, v128, uint8_t[16])
+ISOLINE_LAYOUT_UNION_MEMBER_TYPE(isoline_val_t, of, ref, struct wasm_ref_t*)
 
 #ifdef ISOLINE_LAYOUT_FIELD_TYPE_IS_DEFAULTED
     #undef ISOLINE_LAYOUT_FIELD_TYPE

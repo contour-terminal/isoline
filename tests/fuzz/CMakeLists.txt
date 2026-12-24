@@ -235,3 +235,6 @@ include(ObjectFuzzers.cmake)
 
 # The WIT reader's and the binding generator's fuzz targets, which share them too (WitFuzzers.cmake).
 include(WitFuzzers.cmake)
+
+# The fuzz targets of the debug information, which share them too (DebugFuzzers.cmake).
+include(DebugFuzzers.cmake)

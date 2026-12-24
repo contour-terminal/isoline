@@ -249,10 +249,12 @@ the records claim, as the rest of the structure checks do, and do not vouch for 
   (`ParentNotBeforeIndex`); its clauses lie inside the clause table, its label depth is past its parent's
   (at least 1 for a root), and a clause that catches by tag names a tag of the module (`IndexOutOfRange`);
   handlers appear only in code that keeps its context slot (`ValueMismatch`);
-- the stack maps ascend strictly; every safepoint lies inside its function's own frame
-  (`SafepointOutsideFrame`); each map's slots are the run after the previous map's (`CountMismatch`); its
-  slots and opaque items are no more than its function's frame cost (`IndexOutOfRange`); every slot is a
-  whole word inside that frame's spill range (`SlotOutsideSpillRange`);
+- the stack maps ascend strictly; every safepoint lies inside its function's own frame or a range the
+  function opens past it (`SafepointOutsideFrame`); each map's slots are the run after the previous map's
+  (`CountMismatch`); its slots and opaque items are no more than its function's frame cost
+  (`IndexOutOfRange`); every slot is a whole word inside the spill range of the function's own frame, and
+  its safepoint in that frame or in a range whose prologue records describe the same body, as the code
+  arm64 emits past a tail call's branch does (`SlotOutsideSpillRange`);
 - the sites ascend strictly and each lies inside its function's own frame (`SafepointOutsideFrame`); its
   function, innermost handler, stack map and landing pads are in range, its label depth is within what its
   function's body can open, and its innermost handler's within its own (`IndexOutOfRange`); its stack map is
@@ -379,6 +381,7 @@ owns (the text format, the tool, the C API, the test binaries) needs no row.
 | reflection-checks | the reflection checks, built where reflection is native, read the libraries' headers and are linked into nothing | `^src/isoline/meta/reflection/` |
 | configure-probe | a configure-time probe is compiled by try_compile alone, and decides which of the engine's files compile, each hashed where it does | `^src/isoline/interpreter/ThreadedProbe[.]cpp$` |
 | enum-tables | the table of enum-first tables is read by the reflection checks alone | `^src/isoline/meta/EnumTables[.]def$` |
+| beside-the-engine | a library that neither links the engine nor is linked by it, and the hash refuses this row should the engine ever link it | `^src/isoline/(dwarf\|json)/` |
 <!-- build-identity-exclusions:end -->
 
 The lint `build-identity-complete` checks that every file under `src/isoline/` is hashed, owned by a target

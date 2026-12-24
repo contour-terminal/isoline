@@ -26,6 +26,9 @@ on:
       - "scripts/tools.lock"
       - "docs/Doxyfile"
       - "docs/doxygen-surface.cfg"
+      # The documents the site shows as they stand (website/hooks/isoline.py, DOCUMENTS), and the announcements its
+      # news pages include (docs/announcements/).
+      - "docs/**.md"
       - "src/isoline/**/*.hpp"
       - "scripts/site-unreachable.txt"
       - "scripts/check-site-pages_test.py"
@@ -52,6 +55,11 @@ concurrency:
   group: website-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # A configure that would download libunicode's Unicode data from www.unicode.org fails instead
+  # (cmake/IsolineUnicodeData.cmake): each job fetches it first, pinned and cached (.github/actions/unicode-data).
+  ISOLINE_REQUIRE_UNICODE_DATA: "1"
+
 jobs:
   site:
     name: Website
@@ -65,6 +73,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/unicode-data
       - name: Install Ninja
         run: |
           scripts/drop-unused-apt-sources.sh
@@ -106,6 +115,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/unicode-data
       - name: Build the site
         run: scripts/site-gate.sh --pages-only --build-dir "$RUNNER_TEMP/site-gate"
       - name: Check its external links

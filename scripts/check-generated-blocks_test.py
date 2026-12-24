@@ -5,6 +5,7 @@
 import dataclasses
 import importlib.util
 import pathlib
+import shlex
 import sys
 import tempfile
 import unittest
@@ -34,8 +35,9 @@ class Blocks(unittest.TestCase):
                 for item in checker.checkRow(row, self.root, update=update)]
 
     def printer(self, text):
-        """A generator row's command that prints @p text."""
-        return f'{sys.executable} -I -c "print({text!r})"'
+        """A generator row's command that prints @p text. The interpreter's path is quoted: the registry splits a
+        command as a POSIX shell would, which drops the backslashes of a Windows path (C:\\...\\python.exe)."""
+        return f'{shlex.quote(sys.executable)} -I -c "print({text!r})"'
 
     def test_clean(self):
         self.assertEqual(self.findings("table page.md owner -\n"), [])
@@ -60,6 +62,13 @@ class Blocks(unittest.TestCase):
     def test_update_rewrites(self):
         self.assertEqual(self.findings(f"table page.md owner {self.printer('| b |')}\n", update=True), [])
         self.assertIn("| b |", (self.root / "page.md").read_text(encoding="utf-8"))
+
+    def test_cross_built_generator(self):
+        """A build for Windows names its program {bin}/tool.exe, and --emulator runs it (a script stands for both)."""
+        (self.root / "tool.exe").write_text("print('| a |')\n", encoding="utf-8")
+        rows = checker.readRows("table page.md owner {bin}/tool\n")
+        emulator = f"{shlex.quote(sys.executable)} -I"
+        self.assertEqual(checker.checkRow(rows[0], self.root, binDirectory=self.root, emulator=emulator), [])
 
     def test_broken_row(self):
         with self.assertRaises(checker.RowError):

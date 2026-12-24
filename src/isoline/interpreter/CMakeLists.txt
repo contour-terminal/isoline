@@ -11,12 +11,13 @@ set(isolineInterpreterAvailabilityHeader "${PROJECT_BINARY_DIR}/include/isoline/
 # compiles. Where none passes, TailCallUnavailable.cpp stands in for their entry points.
 set(isolineTailCallFamilyFiles
     TailCallControl.cpp TailCallNumeric.cpp TailCallMemory.cpp TailCallSimd.cpp TailCallExceptions.cpp
-    TailCallAtomics.cpp TailCallAggregates.cpp)
+    TailCallAtomics.cpp TailCallAggregates.cpp TailCallDebug.cpp)
 set(isolineTailCallUnavailableFiles TailCallUnavailable.cpp)
 
-# The threaded dispatch's file, compiled only where the threaded probe passes (ThreadedProbe.cpp is the file it
-# compiles, never part of a build); where it does not, ThreadedUnavailable.cpp stands in for its entry points.
-set(isolineThreadedFiles ThreadedDispatch.cpp)
+# The threaded dispatch's files, of production code and of debug code, compiled only where the threaded probe
+# passes (ThreadedProbe.cpp is the file it compiles, never part of a build); where it does not,
+# ThreadedUnavailable.cpp stands in for their entry points.
+set(isolineThreadedFiles ThreadedDispatch.cpp ThreadedDebugDispatch.cpp)
 set(isolineThreadedUnavailableFiles ThreadedUnavailable.cpp)
 
 # The compiler's front end, as the threaded probe rows name it (ISOLINE_THREADED_PROBE_FRONTENDS): what CMake
@@ -140,7 +141,7 @@ function(isoline_dispatch_probe_errors optionsVar)
 endfunction()
 
 ## @brief Sets @p resultVar to whether the threaded probe passes: whether ThreadedProbe.cpp, labels as values
-## spelled as ThreadedDispatch.cpp spells them, compiles with the target policy's flags (-Wpedantic among them)
+## spelled as ThreadedFunction.inc spells them, compiles with the target policy's flags (-Wpedantic among them)
 ## and warnings as errors. A front end no threaded probe row names is not probed at all.
 function(isoline_probe_threaded resultVar)
     set(${resultVar} OFF PARENT_SCOPE)
@@ -266,7 +267,7 @@ isoline_write_dispatch_availability("${isolineInterpreterAvailabilityHeader}" "$
 
 # The dispatch rows: the dispatches this build compiles, from the most portable to the fastest, and their
 # sources. Switch is portable C++ and always the first row.
-set(isolineDispatchSources SwitchDispatch.cpp SwitchDispatchCold.cpp)
+set(isolineDispatchSources SwitchDispatch.cpp SwitchDebugDispatch.cpp SwitchDispatchCold.cpp)
 set(isolineCompiledDispatches Switch)
 if(isolineThreadedPassed)
     list(APPEND isolineDispatchSources ${isolineThreadedFiles})
@@ -326,6 +327,51 @@ if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU" OR (NOT CMAKE_CXX_COMPILER
     set_property(SOURCE ${isolineScalarDispatchSources} TARGET_DIRECTORY isoline_core
                  APPEND PROPERTY COMPILE_OPTIONS ${isolineNoSlpOption})
 endif()
+# The dispatch loops' layout, so that how fast one runs does not hang on what is linked before it. Clang merges the
+# ends the switch's cases share into one block, a store and an advance of pc, that runs into the dispatch. The front
+# end fetches the two fast only where both lie in one 64-byte line, one function address in four; at the others a
+# guest took up to a third more cycles for the same instructions. Unmerged, every case has its own end and jumps to
+# the dispatch, which lies on a line of its own; and the loops' functions start on a line, so that code linked before
+# them moves nothing within its line. scripts/check-dispatch-layout.py holds Clang's x86-64 objects to it. MSVC has
+# no option for either. The option that keeps the ends apart is LLVM's own, with no promise to stay, so it is probed:
+# a Clang without it builds without it, and the check is skipped (tests/CMakeLists.txt).
+# The trusted header words (ISOLINE_INTERPRETER_TRUSTED_HEADER_WORDS): the switch is told that no other word comes,
+# and drops its range check on every operation: 9 % fewer cycles with the above under Clang, 5 % under GCC 16
+# (geomeans over the shootout guests). MSVC's loop took 3 to 5 % more with it, so it keeps the check.
+include(CheckCXXSourceCompiles)
+set(isolineSwitchLoopSources SwitchDispatch.cpp SwitchDebugDispatch.cpp)
+set(isolineLoopSources ${isolineSwitchLoopSources})
+if(isolineThreadedPassed)
+    list(APPEND isolineLoopSources ${isolineThreadedFiles})
+endif()
+set(isolineLoopLayoutOptions -falign-functions=64)
+set(isolineSwitchLayoutOptions -falign-loops=64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        # clang-cl takes Clang's own spellings behind /clang:, and -mllvm as it is.
+        list(TRANSFORM isolineLoopLayoutOptions PREPEND "/clang:")
+        list(TRANSFORM isolineSwitchLayoutOptions PREPEND "/clang:")
+    endif()
+    # LLVM refuses an option it does not know, whatever the source.
+    set(isolineRequiredFlags "${CMAKE_REQUIRED_FLAGS}")
+    string(APPEND CMAKE_REQUIRED_FLAGS " -mllvm -enable-tail-merge=0")
+    check_cxx_source_compiles("int main() { return 0; }" ISOLINE_CLANG_KEEPS_CASE_ENDS)
+    set(CMAKE_REQUIRED_FLAGS "${isolineRequiredFlags}")
+    if(ISOLINE_CLANG_KEEPS_CASE_ENDS)
+        list(APPEND isolineSwitchLayoutOptions -mllvm -enable-tail-merge=0)
+    else()
+        message(STATUS "[isoline] switch dispatch: this Clang has no -mllvm -enable-tail-merge, so the loop's speed "
+                       "depends on where it is linked")
+    endif()
+    set_property(SOURCE ${isolineSwitchLoopSources} TARGET_DIRECTORY isoline_core
+                 APPEND PROPERTY COMPILE_OPTIONS ${isolineSwitchLayoutOptions})
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set_property(SOURCE ${isolineLoopSources} TARGET_DIRECTORY isoline_core
+                 APPEND PROPERTY COMPILE_OPTIONS ${isolineLoopLayoutOptions})
+    set_property(SOURCE SwitchDispatch.cpp TARGET_DIRECTORY isoline_core
+                 APPEND PROPERTY COMPILE_DEFINITIONS ISOLINE_INTERPRETER_TRUSTED_HEADER_WORDS)
+endif()
 # The forced-body row: the files whose operation bodies and call steps are always inlined
 # (ISOLINE_INTERPRETER_BODY, DispatchAvailability.hpp): the dispatch files and the call path's
 # (Interpreter.cpp), in an optimized build without sanitizers or coverage only, under every compiler. There every
@@ -371,6 +417,7 @@ target_sources(isoline_core
             SlotCodec.hpp
             TailCall.hpp
             Threaded.hpp
+            ThreadedFunction.inc
             "${isolineInterpreterAvailabilityHeader}")
 
 
