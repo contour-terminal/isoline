@@ -1089,6 +1089,18 @@ TEST_CASE("ComponentDebug.whatARefusedCallBeganDoesNotReachTheGuest", "[debug]")
         CHECK_FALSE(isAsked);
         CHECK(program.guest.events == Events { "Breakpoint callee hears" });
     }
+    SECTION("a call of the host that fails afterwards")
+    {
+        callAtStopOf("asks");
+        auto pending = program.call("hears");
+        REQUIRE(pending.has_value());
+        REQUIRE(program.later->completions.size() == 1);
+        program.later->completions.front()->fail(runtime::testing::embedderFailure());
+        CHECK_FALSE(program.drive().has_value());
+        REQUIRE(pending->state() == PendingState::Returned);
+        CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 7);
+        CHECK_FALSE(program.store->isLockedDown());
+    }
     SECTION("a read of a stream that another writes to afterwards")
     {
         callAtStopOf("reads");
@@ -1174,6 +1186,33 @@ TEST_CASE("ComponentDebug.aHostThatServesARefusedCallsReadIsAskedToFinish", "[de
         CHECK(finishes == 1);
         checkReadByGuest(*pending);
         CHECK(program.guest.events == Events { "Breakpoint callee served" });
+    }
+    SECTION("a read whose host calls the guest at the same stop, which is refused as well")
+    {
+        auto* stopped = static_cast<debug::PausedGuest*>(nullptr);
+        auto inner = 0;
+        program.producer->body = [&, answer = answering(Progress::Pending)](
+                                     Destination<uint8_t>& destination, Finish finish, Waker const& wakes) {
+            if (auto* const paused = std::exchange(stopped, nullptr))
+            {
+                auto const& module = *paused->moduleOf(paused->frames().front());
+                auto const call = callAtStop(*paused, DebuggedComponent::functionNamed(module, "asks"));
+                inner += call.error.has_value() ? 1 : 0;
+            }
+            return answer(destination, finish, wakes);
+        };
+        program.guest.breakAt(program.component, "callee");
+        program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+            stopped = &paused;
+            auto const& module = *paused.moduleOf(paused.frames().front());
+            auto const call = callAtStop(paused, DebuggedComponent::functionNamed(module, "reads"));
+            CHECK((call.error && call.error->refusal == debug::CallRefusal::WouldWait));
+            return std::nullopt;
+        };
+        auto pending = program.call("served");
+        REQUIRE(pending.has_value());
+        CHECK(inner == 1);
+        checkReadByGuest(*pending);
     }
     SECTION("but the guest's own read, which it serves as the call is refused, goes on")
     {
