@@ -917,7 +917,7 @@ TEST_CASE("dap.Session: a component stops at a breakpoint, and a step continued 
             CHECK(isSuccess(editor.ask("pause", threadOne())));
             static_cast<void>(editor.event("stopped"));
             auto const stack = editor.ask("stackTrace", threadOne());
-            isInWait = json::write(stack["body"]).contains("waits for the host");
+            isInWait = json::write(stack["body"]).contains("[waits for an event]");
         }
     CHECK(isInWait);
     // The step is still the engine's, and ends behind the sleep.
@@ -1050,5 +1050,5 @@ TEST_CASE("dap.Session: an exception is that of the thread that stopped", "[dap]
     editor.run("traps.wat");
     static_cast<void>(editor.event("stopped"));
     CHECK(textAt(editor.ask("exceptionInfo", json::Object { { "threadId", 2 } }), { "message" })
-          == "only the thread that stopped can have an exception, which is 1");
+          == "there is no thread 2");
 }

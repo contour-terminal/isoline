@@ -185,6 +185,39 @@ class PausedGuestStack::Functions
     std::optional<debug::CodeMap> _map; ///< Nothing before the first function is found.
 };
 
+namespace
+{
+    /// What a frame has between two turns: nothing.
+    class NothingToRead final: public IGuest
+    {
+      public:
+        [[nodiscard]] std::expected<void, ReadError> readMemory(uint64_t /*address*/,
+                                                                std::span<std::byte> /*into*/) override
+        {
+            return std::unexpected { ReadError::NoMemory };
+        }
+        [[nodiscard]] std::optional<WasmBits> readWasm(WasmSpace /*space*/, uint32_t /*index*/) override
+        {
+            return std::nullopt;
+        }
+        [[nodiscard]] std::expected<void, WriteError> writeMemory(
+            uint64_t /*address*/, std::span<std::byte const> /*from*/) override
+        {
+            return std::unexpected { WriteError::NotWritable };
+        }
+        [[nodiscard]] std::expected<void, WriteError> writeWasm(WasmSpace /*space*/,
+                                                                uint32_t /*index*/,
+                                                                WasmBits const& /*value*/) override
+        {
+            return std::unexpected { WriteError::NotWritable };
+        }
+        [[nodiscard]] std::optional<uint64_t> functionAt(uint64_t /*tableIndex*/) override
+        {
+            return std::nullopt;
+        }
+    };
+} // namespace
+
 /// The guest as one frame sees it.
 class PausedGuestStack::Frame final: public IGuest
 {
@@ -339,18 +372,32 @@ class PausedGuestStack::Frame final: public IGuest
 };
 
 PausedGuestStack::PausedGuestStack(debug::PausedGuest& guest, api::Module const& module):
-    _guest { &guest }, _functions { std::make_unique<Functions>(guest, module) }
+    _guest { &guest }, _module { module }, _functions { std::make_unique<Functions>(guest, module) }
 {
 }
 
 PausedGuestStack::PausedGuestStack(debug::PausedGuest& guest,
                                    debug::SuspendedStack const& waiting,
                                    api::Module const& module):
-    _guest { &guest }, _waiting { &waiting }, _functions { std::make_unique<Functions>(guest, module) }
+    _guest { &guest },
+    _waiting { &waiting },
+    _module { module },
+    _functions { std::make_unique<Functions>(guest, module) }
+{
+}
+
+PausedGuestStack::PausedGuestStack(debug::SuspendedStack const& waiting, api::Module const& module):
+    _guest { nullptr }, _waiting { &waiting }, _module { module }
 {
 }
 
 PausedGuestStack::~PausedGuestStack() = default;
+
+bool PausedGuestStack::isOfModule(debug::FrameInfo const& frame) const
+{
+    auto const* const module = _waiting != nullptr ? _waiting->moduleOf(frame) : _guest->moduleOf(frame);
+    return module != nullptr && module->code() == _module.code();
+}
 
 std::span<debug::FrameInfo const> PausedGuestStack::frames() const noexcept
 {
@@ -367,7 +414,7 @@ std::optional<debug::CodeLocation> PausedGuestStack::locationOf(uint32_t frame) 
     if (frame >= count())
         return std::nullopt;
     auto const& info = frames()[frame];
-    if (info.kind == debug::FrameKind::Host || !_functions->isOfModule(info.instance))
+    if (info.kind == debug::FrameKind::Host || !isOfModule(info))
         return std::nullopt;
     return info.location;
 }
@@ -375,6 +422,11 @@ std::optional<debug::CodeLocation> PausedGuestStack::locationOf(uint32_t frame) 
 IGuest& PausedGuestStack::guest(uint32_t frame)
 {
     Require(locationOf(frame).has_value());
+    if (_guest == nullptr)
+    {
+        static auto nothing = NothingToRead {};
+        return nothing;
+    }
     auto& found = _frames[frame];
     if (found == nullptr)
         found = std::make_unique<Frame>(*_guest, _waiting, *_functions, frame, frames()[frame].instance);

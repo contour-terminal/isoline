@@ -42,6 +42,15 @@ PausedProgram::PausedProgram(debug::PausedGuest& guest,
                            .stack = std::make_unique<PausedGuestStack>(guest, waiting, each.module) });
 }
 
+PausedProgram::PausedProgram(debug::SuspendedStack const& waiting, std::span<ModuleSymbols const> modules):
+    _guest { nullptr }, _waiting { &waiting }
+{
+    _parts.reserve(modules.size());
+    for (auto const& each: modules)
+        _parts.push_back({ .source = &each.source.get(),
+                           .stack = std::make_unique<PausedGuestStack>(waiting, each.module) });
+}
+
 PausedProgram::~PausedProgram() = default;
 
 std::span<debug::FrameInfo const> PausedProgram::physicalFrames() const noexcept

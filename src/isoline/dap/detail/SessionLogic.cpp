@@ -239,6 +239,10 @@ std::expected<CommandRow const*, RequestError> SessionLogic::admit(Request const
             return refuse(RequestErrorCode::NotStopped);
         if (_shown == Shown::Wait && row->whileWaiting == WhileWaiting::Refused)
             return refuse(RequestErrorCode::WaitsForHost);
+        // One that ended since is not taken for another.
+        if (auto const thread = request.arguments["threadId"].asInteger();
+            thread.has_value() && !std::ranges::contains(_threads, *thread, &ThreadEntry::id))
+            return refuse(RequestErrorCode::BadValue, std::format("there is no thread {}", *thread));
     }
     return row;
 }
@@ -251,7 +255,6 @@ std::span<SessionLogic::OwnRequest const> SessionLogic::ownRequests() noexcept
         { .command = Command::ConfigurationDone, .take = &SessionLogic::configurationDone },
         { .command = Command::SetExceptionBreakpoints, .take = &SessionLogic::setExceptionBreakpoints },
         { .command = Command::Threads, .take = &SessionLogic::threads },
-        { .command = Command::StackTrace, .take = &SessionLogic::stackTrace },
         { .command = Command::Continue, .take = &SessionLogic::resume },
         { .command = Command::Pause, .take = &SessionLogic::pause },
         { .command = Command::Terminate, .take = &SessionLogic::terminate },
@@ -379,26 +382,6 @@ SessionLogic::Outcome SessionLogic::threads(Request const& request)
     for (auto const& thread: _threads)
         list.emplace_back(json::Object { { "id", thread.id }, { "name", shownName(thread) } });
     send(success(request, json::Object { { "threads", std::move(list) } }));
-    return {};
-}
-
-SessionLogic::Outcome SessionLogic::stackTrace(Request const& request)
-{
-    auto const thread = request.arguments["threadId"].asInteger().value_or(0);
-    if (!std::ranges::contains(_threads, thread, &ThreadEntry::id))
-        return std::unexpected { RequestError { .code = RequestErrorCode::BadValue,
-                                                .detail = std::format("there is no thread {}", thread) } };
-    if (_shown == Shown::Stop)
-        return serveByHandlers(Command::StackTrace, request);
-    // The guest waits for the host, and has no frame that could be read.
-    auto frames = json::Array {};
-    if (request.arguments["startFrame"].asInteger().value_or(0) == 0)
-        frames.emplace_back(json::Object { { "id", 0 },
-                                           { "name", "[waits for the host]" },
-                                           { "line", 0 },
-                                           { "column", 0 },
-                                           { "presentationHint", "label" } });
-    send(success(request, json::Object { { "stackFrames", std::move(frames) }, { "totalFrames", 1 } }));
     return {};
 }
 

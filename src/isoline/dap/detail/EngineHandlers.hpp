@@ -96,9 +96,66 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
         {
         }
 
+        /// Of a thread that waits. @param guest The paused guest; null between two turns.
+        PausedViews(debug::PausedGuest* guest,
+                    debug::SuspendedStack const& waiting,
+                    std::span<symbols::ModuleSymbols const> sources,
+                    std::span<symbols::ModuleSymbols const> machines):
+            program { programOf(guest, waiting, sources) },
+            machine { programOf(guest, waiting, machines) },
+            machineFrames { machine.frames() }
+        {
+        }
+
+        [[nodiscard]] static symbols::PausedProgram programOf(debug::PausedGuest* guest,
+                                                              debug::SuspendedStack const& waiting,
+                                                              std::span<symbols::ModuleSymbols const> modules)
+        {
+            if (guest == nullptr)
+                return symbols::PausedProgram { waiting, modules };
+            return symbols::PausedProgram { *guest, waiting, modules };
+        }
+
         symbols::PausedProgram program;                   ///< By the sources there are.
         symbols::PausedProgram machine;                   ///< By symbols::WasmSymbols.
         std::vector<symbols::LogicalFrame> machineFrames; ///< Its frames: one for each physical one.
+    };
+
+    /// A thread that waits while another stopped, or between two turns, whose stack the client was shown.
+    struct WaitingThread
+    {
+        /// @param guest The paused guest; null between two turns.
+        /// @param thread The thread.
+        /// @param itsStack Its stack.
+        /// @param place The place of its newest frame.
+        /// @param sources Of the program, as PausedViews has them.
+        /// @param machines Of the machine, likewise.
+        WaitingThread(debug::PausedGuest* guest,
+                      ThreadEntry thread,
+                      debug::SuspendedStack itsStack,
+                      std::size_t place,
+                      std::span<symbols::ModuleSymbols const> sources,
+                      std::span<symbols::ModuleSymbols const> machines):
+            entry { std::move(thread) },
+            stack { std::move(itsStack) },
+            firstPlace { place },
+            views { guest, stack, sources, machines },
+            frames { views.program.frames() }
+        {
+        }
+
+        ThreadEntry entry;           ///< It.
+        debug::SuspendedStack stack; ///< Its stack, which the views refer to.
+        std::size_t firstPlace;      ///< The place of its newest frame, behind those given before.
+        PausedViews views;           ///< It in both views.
+        std::vector<symbols::LogicalFrame> frames; ///< The program's view of its frames.
+    };
+
+    /// A frame the client was shown.
+    struct ShownFrame
+    {
+        WaitingThread* thread = nullptr;              ///< The thread it is of; null for the one that stopped.
+        symbols::LogicalFrame const* frame = nullptr; ///< It.
     };
 
     /// A request that is answered here.
@@ -130,6 +187,26 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
 
     [[nodiscard]] std::vector<FrameView> views(std::size_t place) override;
     [[nodiscard]] std::optional<std::string> memoryReference(std::size_t place, uint64_t address) override;
+    [[nodiscard]] std::optional<std::string> whyReadOnly(std::size_t place) override;
+
+    /// The frame at a place; nothing where none is.
+    [[nodiscard]] std::optional<ShownFrame> frameAt(std::size_t place);
+
+    /// The stack of a thread that did not stop, from the first request for it until the guest goes on.
+    /// @param thread The client's number of it.
+    /// @return It; null where it has none now.
+    [[nodiscard]] WaitingThread* waitingThread(int64_t thread);
+
+    /// Answers `stackTrace` for a thread that did not stop.
+    [[nodiscard]] Answer waitingTrace(Request const& request, int64_t thread);
+
+    /// The answer to `stackTrace`.
+    /// @param request What part of the stack is asked for.
+    /// @param waiting The thread it is of; null for the one that stopped.
+    [[nodiscard]] Answer traceOf(Request const& request, WaitingThread const* waiting) const;
+
+    /// What a thread that does not run is shown to be in: `[waits for an event]`.
+    [[nodiscard]] static std::string waitOf(ThreadEntry const& thread);
 
     /// The place in the stack of a frame that a client names by its id.
     [[nodiscard]] std::expected<std::size_t, RequestError> placeOfFrame(int64_t id) const;
@@ -207,10 +284,12 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
 
     /// One frame of a stack trace.
     /// @param id The frame's id.
-    /// @param guest The paused guest.
+    /// @param physical Where it stands.
+    /// @param module The module it is of; null for the host's.
     /// @param frame The frame.
     [[nodiscard]] json::Object frameOf(int64_t id,
-                                       debug::PausedGuest& guest,
+                                       debug::FrameInfo const& physical,
+                                       api::Module const* module,
                                        symbols::LogicalFrame const& frame) const;
 
     /// The protocol's `Source` of a file of the symbol sources.
@@ -231,6 +310,7 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
 
     IDebuggee* _program;                             ///< The program.
     IGuestAccess* _guest;                            ///< Its guest.
+    debug::Debugger* _debugger;                      ///< Its debugger.
     Limits _limits;                                  ///< What an answer may cost.
     ClientPositions _positions;                      ///< How the client counts lines.
     std::vector<json::Object> _introduction {};      ///< introduction().
@@ -248,9 +328,12 @@ class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
     /// The first frame id of the stop that is shown; ids are never used again in a session. Those from here
     /// on, as many as the driver shows frames, are the stop's; any other is stale.
     int64_t _firstFrame = 1;
-    std::size_t _framesGiven = 0; ///< How many ids the stop took.
+    /// How many ids the stop took: those of the thread that stopped, and behind them those of each thread
+    /// that waits, in the order the client asked for them.
+    std::size_t _framesGiven = 0;
     /// What variables are read through, from the first that is read at a stop until the guest goes on.
     std::optional<PausedViews> _paused {};
+    std::vector<std::unique_ptr<WaitingThread>> _waiting {}; ///< waitingThread()'s, which stay in place.
     Variables _variables; ///< The scopes and variables of the stop, which refers to this for its frames.
 };
 

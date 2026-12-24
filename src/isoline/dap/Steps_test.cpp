@@ -455,7 +455,7 @@ TEST_CASE("dap.Steps: a step that cannot be is refused, and the stop stays with 
     stopAt(editor, "inlined-o2-v5.wasm", atFunctions({ "outer" }));
     auto const before = firstFrame(editor);
     CHECK(textAt(editor.ask("next", json::Object { { "threadId", 2 } }), { "body", "error", "format" })
-          == "only the thread that stopped can step, which is 1");
+          == "there is no thread 2");
     CHECK(textAt(editor.ask("next", json::Object { { "threadId", 1 }, { "granularity", "file" } }),
                  { "body", "error", "format" })
           == "there is no granularity `file`");

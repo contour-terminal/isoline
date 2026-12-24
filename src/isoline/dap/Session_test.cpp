@@ -41,10 +41,10 @@ namespace json = isoline::json;
 namespace
 {
 
-/// The frames of the paused guest, each as its name.
-std::vector<std::string> frameNames(Editor& editor)
+/// The frames of a thread of the paused guest, each as its name.
+std::vector<std::string> frameNames(Editor& editor, int64_t thread = 1)
 {
-    auto const answer = editor.ask("stackTrace", threadOne());
+    auto const answer = editor.ask("stackTrace", json::Object { { "threadId", thread } });
     auto names = std::vector<std::string> {};
     auto const* const frames = answer["body"]["stackFrames"].asArray();
     REQUIRE(frames != nullptr);
@@ -64,6 +64,38 @@ std::vector<std::string> threadNames(Editor& editor)
         names.push_back(
             std::format("{} {}", thread["id"].asInteger().value_or(0), textAt(thread, { "name" })));
     return names;
+}
+
+/// The frame called @p name of a thread: its id; 0 where there is none.
+int64_t frameCalled(Editor& editor, int64_t thread, std::string_view name)
+{
+    auto const answer = editor.ask("stackTrace", json::Object { { "threadId", thread } });
+    auto const* const frames = answer["body"]["stackFrames"].asArray();
+    REQUIRE(frames != nullptr);
+    for (auto const& frame: *frames)
+        if (textAt(frame, { "name" }) == name)
+            return frame["id"].asInteger().value_or(0);
+    return 0;
+}
+
+/// What an expression is in a frame, or why it is not.
+std::string evaluated(Editor& editor, int64_t frame, std::string_view expression)
+{
+    auto const answer =
+        editor.ask("evaluate", json::Object { { "expression", expression }, { "frameId", frame } });
+    return isSuccess(answer) ? textAt(answer, { "body", "result" }) : textAt(answer, { "message" });
+}
+
+/// Has the guest stop at functions, and lets it run.
+void runTo(Editor& editor, std::vector<std::string_view> const& functions)
+{
+    auto breakpoints = json::Array {};
+    for (auto const name: functions)
+        breakpoints.emplace_back(json::Object { { "name", name } });
+    auto const set =
+        editor.ask("setFunctionBreakpoints", json::Object { { "breakpoints", std::move(breakpoints) } });
+    CHECK(isSuccess(set));
+    CHECK(isSuccess(editor.ask("configurationDone")));
 }
 
 /// Why the guest stopped, once it has.
@@ -559,15 +591,14 @@ TEST_CASE("dap.Session: what is no message ends the session", "[dap]")
 
 TEST_CASE("dap.Session: a pause in a wait shows a thread that waits, which only continue lets go on", "[dap]")
 {
-    for (auto const& [program, name]:
-         { std::pair { "sleeps", "main (waits for another thread to resume it)" },
-           std::pair { "command sleep", "main (waits for an event)" } })
+    for (auto const& [program, wait]: { std::pair { "sleeps", "waits for another thread to resume it" },
+                                        std::pair { "command sleep", "waits for an event" } })
     {
         INFO(program);
         auto editor = Editor {};
         editor.run(program);
-        pauseIn(editor, "[waits for the host]");
-        CHECK(json::write(editor.ask("threads")).contains(name));
+        pauseIn(editor, std::format("[{}]", wait));
+        CHECK(json::write(editor.ask("threads")).contains(std::format("main ({})", wait)));
         CHECK(textAt(editor.ask("next", threadOne()), { "message" })
               == "the program waits for the host and can only be continued");
         CHECK(isSuccess(editor.ask("continue", threadOne())));
@@ -581,7 +612,7 @@ TEST_CASE("dap.Session: a pause that was shown in a wait stops nothing once the 
 {
     auto editor = Editor {};
     editor.run("command sleep");
-    pauseIn(editor, "[waits for the host]");
+    pauseIn(editor, "[waits for an event]");
     // The debugger's request still stands, and meets the first instruction behind the sleep.
     editor.endSleep();
     CHECK(isSuccess(editor.ask("continue", threadOne())));
@@ -630,10 +661,7 @@ TEST_CASE("dap.Session: a stop names the thread it is in, beside the others that
     // Two instances of the program run beside each other. Each comes to `twice` two times and sleeps.
     auto editor = Editor {};
     editor.launch("two commands sleep");
-    CHECK(isSuccess(editor.ask(
-        "setFunctionBreakpoints",
-        json::Object { { "breakpoints", json::Array { json::Object { { "name", "twice" } } } } })));
-    CHECK(isSuccess(editor.ask("configurationDone")));
+    runTo(editor, { "twice" });
     for (auto const thread: { 1, 1, 3, 3 })
     {
         auto const stopped = editor.event("stopped");
@@ -662,6 +690,148 @@ TEST_CASE("dap.Session: a stop names the thread it is in, beside the others that
               .contains("there is no thread 2"));
     editor.endSleep();
     CHECK(isSuccess(editor.ask("continue", json::Object { { "threadId", 3 } })));
+    CHECK(exitCode(editor) == 0);
+}
+
+TEST_CASE("dap.Session: a thread that waits shows its stack and variables, which are read alone", "[dap]")
+{
+    auto editor = Editor {};
+    editor.launch("two commands sleep");
+    runTo(editor, { "twice" });
+    for ([[maybe_unused]] auto const stop: { 1, 2 })
+    {
+        CHECK(stopReason(editor) == "function breakpoint");
+        CHECK(isSuccess(editor.ask("continue", threadOne())));
+    }
+    // The second instance comes to its first `twice`, as the first one sleeps behind both of its own.
+    auto const stopped = editor.event("stopped");
+    REQUIRE(stopped["threadId"].asInteger() == 3);
+    auto const names = frameNames(editor, 1);
+    CHECK(names.front() == "[waits for an event]");
+    CHECK(std::ranges::contains(names, "main"));
+    CHECK_FALSE(std::ranges::contains(names, "twice"));
+    CHECK(frameNames(editor, 3).front() == "twice");
+
+    auto const waiting = frameCalled(editor, 1, "main");
+    auto const running = frameCalled(editor, 3, "main");
+    REQUIRE(waiting != 0);
+    REQUIRE(running != 0);
+    CHECK(waiting != running);
+    // Asked again, a frame is the same one.
+    CHECK(frameCalled(editor, 1, "main") == waiting);
+    CHECK(evaluated(editor, waiting, "sum") == "6");
+    CHECK(evaluated(editor, waiting, "argc") == "2");
+    CHECK(evaluated(editor, waiting, "how").contains("sleep"));
+    CHECK(evaluated(editor, running, "argc") == "2");
+    CHECK(evaluated(editor, running, "sum") != "6");
+
+    auto const scopes = editor.ask("scopes", json::Object { { "frameId", waiting } });
+    auto const* const list = scopes["body"]["scopes"].asArray();
+    REQUIRE(list != nullptr);
+    auto reference = int64_t { 0 };
+    for (auto const& scope: *list)
+    {
+        auto const each = scope["variablesReference"].asInteger().value_or(0);
+        auto const variables = editor.ask("variables", json::Object { { "variablesReference", each } });
+        if (json::write(variables).contains(R"("name":"sum","value":"6")"))
+            reference = each;
+    }
+    REQUIRE(reference != 0);
+    CHECK(textAt(editor.ask("setVariable",
+                            json::Object {
+                                { "variablesReference", reference }, { "name", "sum" }, { "value", "1" } }),
+                 { "body", "error", "format" })
+          == "the variables of a thread that waits can only be read; the thread that stopped is 3");
+    CHECK(evaluated(editor, waiting, "sum") == "6");
+    for (auto const step: { "next", "stepIn", "stepOut" })
+        CHECK(textAt(editor.ask(step, threadOne()), { "body", "error", "format" })
+              == "only the thread that stopped can step, which is 3");
+    CHECK(textAt(editor.ask("exceptionInfo", threadOne()), { "message" })
+          == "only the thread that stopped can have an exception, which is 3");
+
+    // What was given goes with the stop.
+    CHECK(isSuccess(editor.ask("continue", threadOne())));
+    CHECK(stopReason(editor) == "function breakpoint");
+    CHECK(textAt(editor.ask("scopes", json::Object { { "frameId", waiting } }), { "message" })
+          == "it belongs to an earlier stop");
+    CHECK(evaluated(editor, waiting, "sum") != "6");
+    CHECK(evaluated(editor, frameCalled(editor, 1, "main"), "sum") == "6");
+    leave(editor, Leaving::Terminate);
+}
+
+TEST_CASE("dap.Session: threads that all wait show where they stand", "[dap]")
+{
+    auto editor = Editor {};
+    editor.run("two commands sleep");
+    while (true)
+    {
+        CHECK(isSuccess(editor.ask("pause", threadOne())));
+        CHECK(stopReason(editor) == "pause");
+        if (threadNames(editor)
+            == std::vector<std::string> { "1 main (waits for an event)",
+                                          "3 run, thread 3 (waits for an event)" })
+            break;
+        CHECK(isSuccess(editor.ask("continue", threadOne())));
+    }
+    auto ids = std::vector<int64_t> {};
+    for (auto const thread: { 1, 3 })
+    {
+        auto const answer = editor.ask("stackTrace", json::Object { { "threadId", thread } });
+        auto const* const frames = answer["body"]["stackFrames"].asArray();
+        REQUIRE(frames != nullptr);
+        CHECK(textAt(frames->front(), { "name" }) == "[waits for an event]");
+        auto const main = std::ranges::find_if(
+            *frames, [](json::Value const& frame) { return textAt(frame, { "name" }) == "main"; });
+        REQUIRE(main != frames->end());
+        CHECK(textAt(*main, { "source", "path" }).ends_with("command.c"));
+        CHECK((*main)["line"].asInteger().value_or(0) > 0);
+        ids.push_back((*main)["id"].asInteger().value_or(0));
+        // Lines alone: what is in the frames is not read between two turns.
+        CHECK(textAt(editor.ask("scopes", json::Object { { "frameId", ids.back() } }), { "message" })
+              == "the program waits for the host and can only be continued");
+    }
+    CHECK(ids.front() != ids.back());
+    editor.endSleep();
+    CHECK(isSuccess(editor.ask("continue", threadOne())));
+    CHECK(exitCode(editor) == 0);
+}
+
+TEST_CASE("dap.Session: a thread that ended is none, and no other is taken for it", "[dap]")
+{
+    auto editor = Editor {};
+    editor.launch("two commands sleep");
+    runTo(editor, { "waited" });
+    // Both sleep, and one after the other comes to `waited`.
+    editor.endSleep();
+    auto const atFirst = editor.event("stopped");
+    auto const first = atFirst["threadId"].asInteger().value_or(0);
+    CHECK(threadNames(editor).size() == 2);
+    CHECK(isSuccess(editor.ask("continue", json::Object { { "threadId", first } })));
+    auto const atSecond = editor.event("stopped");
+    auto const second = atSecond["threadId"].asInteger().value_or(0);
+    CHECK(first != second);
+    CHECK(frameNames(editor, second).front() == "waited");
+    // The first writes its line yet, and ends as the second waits for its own, in a step over printf().
+    auto const frame = frameCalled(editor, first, "main");
+    CHECK(frame != 0);
+    auto const ofSecond = json::Object { { "threadId", second } };
+    for ([[maybe_unused]] auto const step: std::views::iota(0, 8))
+    {
+        if (threadNames(editor).size() == 1)
+            break;
+        CHECK(isSuccess(editor.ask("next", ofSecond)));
+        auto const stepped = editor.event("stopped");
+        CHECK(stepped["reason"].asString() == "step");
+        CHECK(stepped["threadId"].asInteger() == second);
+    }
+    CHECK(threadNames(editor).size() == 1);
+    CHECK(frameNames(editor, second).front() == "main");
+    for (auto const request: { "stackTrace", "next", "exceptionInfo" })
+        CHECK(textAt(editor.ask(request, json::Object { { "threadId", first } }), { "message" })
+              == std::format("there is no thread {}", first));
+    CHECK(textAt(editor.ask("scopes", json::Object { { "frameId", frame } }), { "message" })
+          == "it belongs to an earlier stop");
+    CHECK(isSuccess(editor.ask("continue", ofSecond)));
     CHECK(exitCode(editor) == 0);
 }
 

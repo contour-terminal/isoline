@@ -55,6 +55,10 @@ namespace isoline::symbols
 /// where a person looks at it. Its newest frame is the host function's it waits in, as a rule, and has no
 /// location. Once the stack is no longer good (debug::SuspendedStack), no value is there.
 ///
+/// **Between two turns** of a component store's loop nothing is paused, and debug::Debugger::suspended() has
+/// the stacks. The third constructor takes one alone: then the frames have their locations, and nothing is
+/// read through them, as nobody reads the guest's memory meanwhile.
+///
 /// **Threads.** As debug::PausedGuest: the thread that runs the guest, or any other while that one waits in
 /// onStop(), one at a time.
 ///
@@ -80,6 +84,10 @@ class PausedGuestStack final: public IStack
                      debug::SuspendedStack const& waiting,
                      api::Module const& module);
 
+    /// @param waiting The stack of a thread between two turns, which must outlive this.
+    /// @param module The module of the source.
+    PausedGuestStack(debug::SuspendedStack const& waiting, api::Module const& module);
+
     PausedGuestStack(PausedGuestStack const&) = delete;
     PausedGuestStack& operator=(PausedGuestStack const&) = delete;
     PausedGuestStack(PausedGuestStack&&) = delete;
@@ -103,9 +111,13 @@ class PausedGuestStack final: public IStack
     /// All frames of the stack.
     [[nodiscard]] std::span<debug::FrameInfo const> frames() const noexcept;
 
-    debug::PausedGuest* _guest;
+    /// Whether a frame is of the module.
+    [[nodiscard]] bool isOfModule(debug::FrameInfo const& frame) const;
+
+    debug::PausedGuest* _guest;                      ///< Null between two turns.
     debug::SuspendedStack const* _waiting = nullptr; ///< Whose frames they are; null for the guest's own.
-    std::unique_ptr<Functions> _functions;           ///< Finds functions; never null, and stays where it is.
+    api::Module _module;
+    std::unique_ptr<Functions> _functions; ///< Finds functions, and stays where it is; null without a guest.
     std::map<uint32_t, std::unique_ptr<Frame>> _frames; ///< Those asked for, by their number.
 };
 

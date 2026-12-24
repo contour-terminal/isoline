@@ -29,6 +29,7 @@
 #include <isoline/dap/detail/StoppedException.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Sections.hpp>
+#include <isoline/meta/Check.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/PausedProgram.hpp>
 #include <isoline/symbols/StepDriver.hpp>
@@ -146,6 +147,7 @@ EngineHandlers::EngineHandlers(IDebuggee& program,
                                std::vector<symbols::FormatterRules> const& embedderRules):
     _program { &program },
     _guest { &guest },
+    _debugger { &debugger },
     _limits { limits },
     _positions { client },
     _modules { openedModules(optionsOf(settings, embedderRules)) },
@@ -569,6 +571,7 @@ void EngineHandlers::resumed()
     // The values first: they read the guest through the other.
     _variables.resumed();
     _paused.reset();
+    _waiting.clear();
 }
 
 std::expected<std::size_t, RequestError> EngineHandlers::placeOfFrame(int64_t id) const
@@ -591,28 +594,39 @@ Answer EngineHandlers::evaluate(Request const& request)
     return _variables.evaluate(*place, request);
 }
 
+std::optional<EngineHandlers::ShownFrame> EngineHandlers::frameAt(std::size_t place)
+{
+    if (auto const frames = _driver.shown(); place < frames.size())
+        return ShownFrame { .frame = &frames[place] };
+    for (auto const& each: _waiting)
+        if (place >= each->firstPlace && place - each->firstPlace < each->frames.size())
+            return ShownFrame { .thread = each.get(), .frame = &each->frames[place - each->firstPlace] };
+    return std::nullopt;
+}
+
 std::vector<FrameView> EngineHandlers::views(std::size_t place)
 {
-    auto const frames = _driver.shown();
-    if (place >= frames.size())
+    auto const shown = frameAt(place);
+    if (!shown.has_value())
         return {};
-    if (!_paused.has_value())
+    if (shown->thread == nullptr && !_paused.has_value())
         _paused.emplace(*_guest->pausedGuest(), _sources, _machineSources);
-    auto const physical = frames[place].physicalFrame;
+    auto& paused = shown->thread != nullptr ? shown->thread->views : *_paused;
+    auto const physical = shown->frame->physicalFrame;
     auto views = std::vector<FrameView> {};
-    if (auto* const source = _paused->program.sourceOf(physical); source != nullptr)
+    if (auto* const source = paused.program.sourceOf(physical); source != nullptr)
         views.push_back({ .level = FrameView::Level::Program,
                           .source = source,
-                          .frame = &frames[place],
-                          .guest = &_paused->program.guest(physical) });
+                          .frame = shown->frame,
+                          .guest = &paused.program.guest(physical) });
     auto const frame =
-        std::ranges::find(_paused->machineFrames, physical, &symbols::LogicalFrame::physicalFrame);
-    if (auto* const source = _paused->machine.sourceOf(physical);
-        source != nullptr && frame != _paused->machineFrames.end())
+        std::ranges::find(paused.machineFrames, physical, &symbols::LogicalFrame::physicalFrame);
+    if (auto* const source = paused.machine.sourceOf(physical);
+        source != nullptr && frame != paused.machineFrames.end())
         views.push_back({ .level = FrameView::Level::Machine,
                           .source = source,
                           .frame = &*frame,
-                          .guest = &_paused->machine.guest(physical) });
+                          .guest = &paused.machine.guest(physical) });
     return views;
 }
 
@@ -620,8 +634,20 @@ std::optional<std::string> EngineHandlers::memoryReference(std::size_t place, ui
 {
     // The memory that symbols::PausedGuestStack reads.
     constexpr auto Memory = uint32_t { 0 };
-    auto const& frame = _guest->pausedGuest()->frames()[_driver.shown()[place].physicalFrame];
-    return _memories.referenceTo(frame.instance, Memory, address);
+    auto const shown = frameAt(place);
+    ISOLINE_PRECONDITION(shown.has_value());
+    auto const stack =
+        shown->thread != nullptr ? shown->thread->stack.frames() : _guest->pausedGuest()->frames();
+    return _memories.referenceTo(stack[shown->frame->physicalFrame].instance, Memory, address);
+}
+
+std::optional<std::string> EngineHandlers::whyReadOnly(std::size_t place)
+{
+    auto const shown = frameAt(place);
+    if (!shown.has_value() || shown->thread == nullptr)
+        return std::nullopt;
+    return std::format("the variables of a thread that waits can only be read; the thread that stopped is {}",
+                       _stoppedThread);
 }
 
 Answer EngineHandlers::scopes(Request const& request)
@@ -634,32 +660,96 @@ Answer EngineHandlers::scopes(Request const& request)
 
 Answer EngineHandlers::stackTrace(Request const& request)
 {
-    // The driver has the frames of the thread that stopped alone.
-    if (request.arguments["threadId"].asInteger() != _stoppedThread)
-        return refused(
-            std::format("only the frames of the thread that stopped are known, which is {}", _stoppedThread));
-    auto& guest = *_guest->pausedGuest();
-    auto const frames = _driver.shown();
+    auto const thread = request.arguments["threadId"].asInteger().value_or(0);
+    auto* const guest = _guest->pausedGuest();
+    if (guest == nullptr || thread != _stoppedThread)
+        return waitingTrace(request, thread);
+    // Those of the threads that wait come behind them.
+    _framesGiven = std::max(_framesGiven, _driver.shown().size());
+    return traceOf(request, nullptr);
+}
+
+EngineHandlers::WaitingThread* EngineHandlers::waitingThread(int64_t thread)
+{
+    auto const known =
+        std::ranges::find_if(_waiting, [thread](auto const& each) { return each->entry.id == thread; });
+    if (known != _waiting.end())
+        return known->get();
+    auto const threads = this->threads();
+    auto const entry = std::ranges::find(threads, thread, &ThreadEntry::id);
+    if (entry == threads.end() || !entry->stack.has_value())
+        return nullptr;
+    auto* const guest = _guest->pausedGuest();
+    auto stacks = guest != nullptr ? guest->suspended() : _debugger->suspended();
+    auto const stack = std::ranges::find(stacks, *entry->stack, &debug::SuspendedStack::id);
+    // One that has not run any code yet has a stack without frames.
+    if (stack == stacks.end())
+        return nullptr;
+    auto const place = guest != nullptr ? std::max(_framesGiven, _driver.shown().size()) : _framesGiven;
+    auto& made = *_waiting.emplace_back(
+        std::make_unique<WaitingThread>(guest, *entry, std::move(*stack), place, _sources, _machineSources));
+    _framesGiven = made.firstPlace + made.frames.size();
+    return &made;
+}
+
+Answer EngineHandlers::waitingTrace(Request const& request, int64_t thread)
+{
+    auto const threads = this->threads();
+    auto const entry = std::ranges::find(threads, thread, &ThreadEntry::id);
+    if (entry == threads.end())
+        return refused(std::format("there is no thread {}", thread));
+    if (auto const* const waiting = waitingThread(thread); waiting != nullptr)
+        return traceOf(request, waiting);
+    // It has no frame to show, and says why.
+    auto frames = json::Array {};
+    if (countIn(request.arguments["startFrame"], 0) == 0)
+        frames.emplace_back(json::Object { { "id", 0 },
+                                           { "name", waitOf(*entry) },
+                                           { "line", 0 },
+                                           { "column", 0 },
+                                           { "presentationHint", "label" } });
+    return { .body = json::Object { { "stackFrames", std::move(frames) }, { "totalFrames", 1 } } };
+}
+
+std::string EngineHandlers::waitOf(ThreadEntry const& thread)
+{
+    return std::format("[waits for {}]",
+                       thread.waitsFor.empty() ? std::string_view { "the host" } : thread.waitsFor);
+}
+
+Answer EngineHandlers::traceOf(Request const& request, WaitingThread const* waiting) const
+{
+    auto* const guest = _guest->pausedGuest();
+    auto const frames = waiting != nullptr ? std::span { waiting->frames } : _driver.shown();
+    auto const stack = waiting != nullptr ? waiting->stack.frames() : guest->frames();
+    auto const first = _firstFrame + static_cast<int64_t>(waiting != nullptr ? waiting->firstPlace : 0);
     auto const start = std::min(countIn(request.arguments["startFrame"], 0), frames.size());
     // No count, and 0, are all frames.
     auto const asked = countIn(request.arguments["levels"], 0);
     auto const count =
         std::min({ frames.size() - start, asked == 0 ? frames.size() : asked, _limits.framesOfAnswer });
-    _framesGiven = frames.size();
     auto shown = json::Array {};
     shown.reserve(count);
     for (auto const index: std::views::iota(start, start + count))
-        shown.emplace_back(frameOf(_firstFrame + static_cast<int64_t>(index), guest, frames[index]));
+    {
+        auto const& physical = stack[frames[index].physicalFrame];
+        auto const* const module =
+            waiting != nullptr ? waiting->stack.moduleOf(physical) : guest->moduleOf(physical);
+        auto each = frameOf(first + static_cast<int64_t>(index), physical, module, frames[index]);
+        // The function it waits in, of which no more is known than what for.
+        if (waiting != nullptr && index == 0 && module == nullptr)
+            each.set("name", waitOf(waiting->entry));
+        shown.emplace_back(std::move(each));
+    }
     return { .body = json::Object { { "stackFrames", std::move(shown) }, { "totalFrames", frames.size() } } };
 }
 
 json::Object EngineHandlers::frameOf(int64_t id,
-                                     debug::PausedGuest& guest,
+                                     debug::FrameInfo const& physical,
+                                     api::Module const* module,
                                      symbols::LogicalFrame const& frame) const
 {
     auto shown = json::Object { { "id", id }, { "name", "[host]" }, { "line", 0 }, { "column", 0 } };
-    auto const& physical = guest.frames()[frame.physicalFrame];
-    auto const* const module = guest.moduleOf(physical);
     if (module == nullptr)
     {
         shown.set("presentationHint", "label");

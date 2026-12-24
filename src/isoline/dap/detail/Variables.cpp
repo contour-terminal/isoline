@@ -437,6 +437,8 @@ Answer Variables::setVariable(Request const& request)
         auto const container = containerOf(reference);
         if (!container.has_value())
             return std::unexpected { container.error() };
+        if (auto why = _frames->whyReadOnly(container->frame); why.has_value())
+            return std::unexpected { badValue(*std::move(why)) };
         auto sent = childNamed(*container, *request.arguments["name"].asString());
         if (!sent.has_value())
             return sent;
