@@ -793,3 +793,595 @@ TEST_CASE("NameSearch.anIndexKnowsWhichNamesItLost", "[symbols]")
     CHECK(large.values(nameOf(Many - 1)).size() == 1);
     CHECK_FALSE(large.lostValue(nameOf(Many - 1)).has_value());
 }
+
+namespace
+{
+
+/// A tag that no version of DWARF has.
+constexpr auto UnknownTag = static_cast<Tag>(0x5001);
+
+/// Lets nobody read the entry at @p place, nor what stands behind it in its unit.
+void damage(Description& made, uint32_t place)
+{
+    // No abbreviation has this code.
+    made.builder().section(dwarf::SectionId::Info).patch(place, 0x7F, 1);
+}
+
+/// Adds a type with a name.
+uint32_t beginType(Description& made, std::string_view name)
+{
+    return made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4) });
+}
+
+/// Adds the declaration of a method, to look for names in.
+uint32_t method(Description& made)
+{
+    return made.add(Tag::Subprogram, { named("method"), flag(At::Declaration) });
+}
+
+} // namespace
+
+TEST_CASE("NameSearch.aTypeInAFunctionSeesWhatTheFunctionHas", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    for (auto const* const name:
+         { "argument", "stat", "artificial", "later", "laterType", "blockwise", "brought" })
+        constant(made, name, integer, 1);
+    auto const space = made.begin(Tag::Namespace, { named("n") });
+    constant(made, "brought", integer, 2);
+    constant(made, "broughtAlone", integer, 3);
+    made.end();
+    auto const function = [&](bool isKnown) {
+        made.begin(Tag::Subprogram, { named("around") });
+        made.add(Tag::FormalParameter, { named("argument"), ofType(integer) });
+        constant(made, "stat", integer, 4);
+        made.add(Tag::Variable,
+                 { named("artificial"), ofType(integer), flag(At::Artificial), negative(At::ConstValue, 5) });
+        made.begin(Tag::LexicalBlock, {});
+        constant(made, "blockwise", integer, 6);
+        made.end();
+        made.add(Tag::Variable, { named("later"), ofType(integer), onLine(20), negative(At::ConstValue, 7) });
+        made.add(Tag::StructureType, { named("laterType"), onLine(20), number(At::ByteSize, 1) });
+        made.add(Tag::ImportedModule, { refers(At::Import, space) });
+        if (!isKnown)
+            made.add(UnknownTag, {});
+        beginType(made, "Beside");
+        constant(made, "shared", integer, 8);
+        made.end();
+        made.begin(Tag::StructureType, { named("Local"), onLine(10), number(At::ByteSize, 1) });
+        auto const inside = method(made);
+        made.end();
+        made.end();
+        return inside;
+    };
+    auto const known = function(true);
+    auto const unknown = function(false);
+    auto searched = Searched { made };
+
+    // A variable of a frame that nobody can find.
+    CHECK(searched.shown("argument", known) == "?not available");
+    CHECK(searched.find("argument", known).detail.contains("whose frame is not known"));
+    // One that needs no frame. Its block may be another one.
+    CHECK(searched.shown("stat", known) == "?4");
+    CHECK(searched.shown("artificial", known) == "?5");
+    CHECK(searched.shown("blockwise", known) == "?6");
+    // What stands behind the type is not meant in it.
+    CHECK(searched.shown("later", known) == "1");
+    CHECK(searched.shown("laterType", known) == "1");
+    // There is no other one that could be meant.
+    CHECK(searched.shown("broughtAlone", known) == "3");
+    CHECK(searched.shown("Beside::shared", known) == "8");
+    CHECK(searched.shown("later", unknown) == "?1");
+    CHECK(searched.shown("Beside::shared", unknown) == "?8");
+}
+
+TEST_CASE("NameSearch.aTypeWithoutANameIsNoLambdaUnlessItIsCalled", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "x", integer, 1);
+    made.begin(Tag::StructureType, { number(At::ByteSize, 4) });
+    constant(made, "x", integer, 2);
+    auto const small = method(made);
+    made.end();
+    made.begin(Tag::StructureType, { number(At::ByteSize, 4) });
+    for ([[maybe_unused]] auto const index: std::views::iota(0U, detail::Types::MostMembers + 1))
+        made.member("m", integer, 0);
+    constant(made, "x", integer, 3);
+    auto const large = method(made);
+    made.end();
+    auto searched = Searched { made };
+    CHECK(searched.shown("x", small) == "2");
+    CHECK(searched.shown("x", large) == "3");
+}
+
+TEST_CASE("NameSearch.whatAUsingLeadsTo", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "called", integer, 1);
+    constant(made, "x", integer, 1);
+    made.begin(Tag::Namespace, { named("n") });
+    auto const called = made.add(Tag::Subprogram, { named("called") });
+    auto const variable = constant(made, "x", integer, 2);
+    made.end();
+    auto const function = made.begin(Tag::Subprogram, { named("f") });
+    // A function, which is no value and hides one.
+    made.add(Tag::ImportedDeclaration, { refers(At::Import, called) });
+    // In a block of which nobody knows whether the frame stands in it.
+    made.begin(Tag::LexicalBlock, {});
+    made.add(Tag::ImportedDeclaration, { refers(At::Import, variable) });
+    made.end();
+    made.end();
+    auto const plain = made.add(Tag::Subprogram, { named("g") });
+    auto searched = Searched { made };
+    CHECK(searched.shown("called", function) == "-");
+    CHECK(searched.shown("called", plain) == "1");
+    CHECK(searched.shown("x", function) == "?2");
+    CHECK(searched.find("x", function).detail
+          == "the debug information does not tell in which block of the function it is, and there is another "
+             "one");
+
+    // One that names no entry.
+    auto other = Description {};
+    constant(other, "x", other.integer(), 1);
+    other.add(Tag::ImportedDeclaration, { named("broken"), number(At::Import, 5) });
+    auto const beside = other.add(Tag::Subprogram, { named("g") });
+    auto also = Searched { other };
+    CHECK(also.shown("broken::x", beside) == "-");
+    CHECK(also.shown("x", beside) == "?1");
+}
+
+TEST_CASE("NameSearch.whatATypeHasIsNearerThanWhatIsAround", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    for (auto const* const name: { "function", "type", "both", "nothing", "gone", "brought" })
+        constant(made, name, integer, 1);
+    auto const root = beginType(made, "Root");
+    constant(made, "both", integer, 2);
+    auto const hidden = constant(made, "brought", integer, 3);
+    made.end();
+    auto const deriving = [&](std::string_view name, std::initializer_list<uint32_t> bases) {
+        auto const type = beginType(made, name);
+        for (auto const base: bases)
+            made.add(Tag::Inheritance, { ofType(base), number(At::DataMemberLocation, 0) });
+        return type;
+    };
+    auto const left = deriving("Left", { root });
+    made.end();
+    auto const right = deriving("Right", { root });
+    made.end();
+    deriving("Bottom", { left, right });
+    made.add(Tag::Subprogram, { named("function"), flag(At::Declaration) });
+    made.add(Tag::StructureType, { named("type"), number(At::ByteSize, 1) });
+    made.add(Tag::Variable, { named("gone"), ofType(integer), flag(At::Declaration) });
+    made.add(Tag::ImportedDeclaration, { refers(At::Import, hidden) });
+    beginType(made, "Nested");
+    constant(made, "shared", integer, 4);
+    made.end();
+    made.begin(Tag::EnumerationType, { named("E"), ofType(integer), number(At::ByteSize, 4) });
+    made.add(Tag::Enumerator, { named("InE"), negative(At::ConstValue, 5) });
+    made.end();
+    auto const bottom = method(made);
+    made.end();
+    auto searched = Searched { made };
+
+    // A base that two others have is searched once.
+    CHECK(searched.shown("both", bottom) == "2");
+    CHECK(searched.shown("nothing", bottom) == "1");
+    CHECK(searched.shown("function", bottom) == "-");
+    CHECK(searched.shown("type", bottom) == "?1");
+    CHECK(searched.shown("brought", bottom) == "3");
+    // A static that no unit defines.
+    CHECK(searched.shown("gone", bottom) == "not available");
+    CHECK(searched.shown("Nested::shared", bottom) == "4");
+    CHECK(searched.shown("Root::both", bottom) == "2");
+    CHECK(searched.shown("E::InE", bottom) == "InE");
+    CHECK(searched.shown("E::Other::x", bottom) == "-");
+    CHECK(searched.shown("Bottom::Other::x", bottom) == "-");
+}
+
+TEST_CASE("NameSearch.whatCannotBeReadInATypeLeavesADoubt", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "x", integer, 1);
+    beginType(made, "WithoutType");
+    made.add(Tag::Member, {});
+    auto const withoutType = method(made);
+    made.end();
+    beginType(made, "WithoutBase");
+    made.add(Tag::Inheritance, { number(At::Type, 5) });
+    auto const withoutBase = method(made);
+    made.end();
+    // The object is of a type of another unit, which is damaged behind its first member.
+    auto const toDamaged = made.leading(Tag::PointerType, 0);
+    auto const withThis = [&](std::initializer_list<Given> attributes) {
+        auto const function = made.begin(Tag::Subprogram, { named("f") });
+        made.add(Tag::FormalParameter, attributes);
+        made.end();
+        return function;
+    };
+    auto const ofDamaged = withThis({ named("this"), ofType(toDamaged), flag(At::Artificial) });
+    // Nor does anything tell what this one leads to.
+    auto const ofNothing = withThis({ named("this"), flag(At::Artificial) });
+    auto const enumerated = made.add(Tag::ImportedDeclaration, { named("Alias"), refers(At::Import, 0) });
+    auto const plain = made.add(Tag::Subprogram, { named("g") });
+    made.unit();
+    auto const other = made.integer();
+    auto const enumeration =
+        made.begin(Tag::EnumerationType, { named("E"), ofType(other), number(At::ByteSize, 4) });
+    made.add(Tag::Enumerator, { named("First"), negative(At::ConstValue, 1) });
+    auto const second = made.add(Tag::Enumerator, { named("Second"), negative(At::ConstValue, 2) });
+    made.end();
+    made.unit();
+    auto const type = beginType(made, "Damaged");
+    made.member("first", made.integer(), 0);
+    auto const last = made.member("last", integer, 0);
+    made.end();
+    made.retarget(toDamaged, type);
+    made.retarget(enumerated, enumeration);
+    damage(made, second);
+    damage(made, last);
+    auto searched = Searched { made };
+
+    for (auto const scope: { withoutType, withoutBase, ofDamaged, ofNothing })
+    {
+        CAPTURE(scope);
+        CHECK(searched.shown("x", scope) == "?1");
+    }
+    CHECK(searched.find("x", withoutType).detail == "a member without a name cannot be read");
+    CHECK(searched.find("x", withoutBase).detail == "a base cannot be read");
+    CHECK(searched.find("x", ofNothing).detail == "what `this` leads to is not known");
+    // Its text is its number, as not all enumerators of the type are known.
+    CHECK(searched.shown("Alias::First", plain) == "?1");
+    CHECK(searched.shown("Alias::Second", plain) == "?-");
+    CHECK(searched.find("Alias::Second", plain).detail == "an enumeration cannot be read to its end");
+}
+
+TEST_CASE("NameSearch.aFunctionThatCannotBeReadToItsEndLeavesADoubt", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "x", integer, 1);
+    auto const outer = made.begin(Tag::Subprogram, { named("outer") });
+    auto const copy = made.add(Tag::InlinedSubroutine, { refers(At::AbstractOrigin, 0) });
+    made.end();
+    // The template is declared in another unit.
+    auto const instance = made.add(Tag::Subprogram, { refers(At::Specification, 0) });
+    auto const whole = made.add(Tag::Subprogram, { refers(At::Specification, 0) });
+    beginType(made, "S");
+    auto const declared = made.begin(Tag::Subprogram, { named("whole"), flag(At::Declaration) });
+    made.add(Tag::TemplateValueParameter, { named("K"), ofType(integer), negative(At::ConstValue, 9) });
+    made.end();
+    made.end();
+    made.retarget(whole, declared);
+    made.unit();
+    auto const origin = made.begin(Tag::Subprogram, { named("inlined") });
+    auto const inOrigin = constant(made, "other", integer, 2);
+    made.end();
+    made.unit();
+    auto const declaration = made.begin(Tag::Subprogram, { named("instance"), flag(At::Declaration) });
+    auto const parameter = made.add(Tag::TemplateValueParameter, { named("K"), ofType(integer) });
+    made.end();
+    made.retarget(copy, origin);
+    made.retarget(instance, declaration);
+    damage(made, inOrigin);
+    damage(made, parameter);
+    auto searched = Searched { made };
+    // Names are looked for in the unit where the function was written, which cannot be read here.
+    CHECK(searched.shown("x", copy, outer) == "?-");
+    CHECK(searched.find("x", copy, outer).detail == "the function cannot be read to its end");
+    CHECK(searched.shown("x", instance) == "?-");
+    CHECK(searched.shown("K", whole) == "9");
+}
+
+TEST_CASE("NameSearch.whatIsNamedInWhatIsOfNoUse", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "x", integer, 1);
+    made.add(Tag::Typedef, { named("Number"), ofType(integer) });
+    auto const held = beginType(made, "Held");
+    constant(made, "shared", integer, 2);
+    made.end();
+    auto const function = made.begin(Tag::Subprogram, { named("f") });
+    made.add(Tag::TemplateTypeParameter, { named("T"), ofType(integer) });
+    made.add(Tag::TemplateTypeParameter, { named("Q"), ofType(held) });
+    made.end();
+    beginType(made, "Holder<Held>");
+    made.add(Tag::TemplateTypeParameter, { named("U"), ofType(held) });
+    auto const inHolder = method(made);
+    made.end();
+    made.begin(Tag::Namespace, {});
+    constant(made, "nameless", integer, 3);
+    made.end();
+    auto const hides = made.begin(Tag::Subprogram, { named("g") });
+    made.add(Tag::Subprogram, { named("x"), flag(At::Declaration) });
+    made.end();
+    auto searched = Searched { made };
+    CHECK(searched.shown("T::x", function) == "?-");
+    CHECK(searched.find("T::x", function).detail.contains("parameter of a template, or no type"));
+    CHECK(searched.shown("Q::shared", function) == "2");
+    CHECK(searched.shown("U::shared", inHolder) == "2");
+    CHECK(searched.shown("Number::x", function) == "-");
+    CHECK(searched.shown("(anonymous namespace)::nameless", function) == "3");
+    CHECK(searched.shown("x", hides) == "-");
+}
+
+TEST_CASE("NameSearch.whatIsInABlockThatNobodyKnows", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "x", integer, 1);
+    auto const space = made.begin(Tag::Namespace, { named("n") });
+    constant(made, "x", integer, 2);
+    constant(made, "only", integer, 3);
+    beginType(made, "InN");
+    constant(made, "shared", integer, 4);
+    made.end();
+    made.end();
+    beginType(made, "Both");
+    constant(made, "shared", integer, 5);
+    made.end();
+    auto const function = made.begin(Tag::Subprogram, { named("f") });
+    made.begin(Tag::LexicalBlock, {});
+    made.add(Tag::ImportedModule, { refers(At::Import, space) });
+    made.end();
+    beginType(made, "Both");
+    constant(made, "shared", integer, 6);
+    made.end();
+    made.add(Tag::Variable,
+             { named("standsFor"), flag(At::Artificial), ofType(integer), negative(At::ConstValue, 7) });
+    made.end();
+    // One that the copy leaves out, and an enumerator of a block that nobody knows.
+    auto const origin = made.begin(Tag::Subprogram, { named("inlined") });
+    made.add(Tag::Variable, { named("e"), ofType(integer) });
+    made.begin(Tag::EnumerationType, { ofType(integer), number(At::ByteSize, 4) });
+    made.add(Tag::Enumerator, { named("e"), negative(At::ConstValue, 8) });
+    made.end();
+    made.end();
+    auto const outer = made.begin(Tag::Subprogram, { named("outer") });
+    auto const copy = made.add(Tag::InlinedSubroutine, { refers(At::AbstractOrigin, origin) });
+    made.end();
+    auto searched = Searched { made };
+    CHECK(searched.shown("only", function) == "3");
+    CHECK(searched.find("x", function).certainty == Certainty::Uncertain);
+    CHECK(searched.find("x", function).detail.contains("`using namespace`"));
+    CHECK(searched.shown("InN::shared", function) == "4");
+    CHECK(searched.shown("Both::shared", function) == "?6");
+    CHECK(searched.shown("standsFor", function) == "7");
+    CHECK(searched.shown("e", copy, outer) == "?e");
+}
+
+TEST_CASE("NameSearch.whatIsFartherOffIsNamedWithItsEnumeration", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    made.begin(Tag::Namespace, { named("a") });
+    made.begin(Tag::EnumerationType,
+               { named("E"), ofType(integer), number(At::ByteSize, 4), flag(At::EnumClass) });
+    made.add(Tag::Enumerator, { named("On"), negative(At::ConstValue, 1) });
+    made.end();
+    made.end();
+    auto const other = made.begin(Tag::Namespace, { named("b") });
+    constant(made, "inB", integer, 2);
+    made.end();
+    // It has nothing itself.
+    made.begin(Tag::Namespace, { named("empty") });
+    made.add(Tag::ImportedModule, { refers(At::Import, other) });
+    made.end();
+    constexpr auto TooMany = 70;
+    for (auto const index: std::views::iota(0, TooMany))
+        beginType(made, std::format("S{}", index));
+    constant(made, "deep", integer, 3);
+    for ([[maybe_unused]] auto const index: std::views::iota(0, TooMany))
+        made.end();
+    auto const plain = made.add(Tag::Subprogram, { named("main") });
+    auto searched = Searched { made };
+    CHECK(searched.shown("E::On", plain) == "?On");
+    CHECK(searched.find("E::On", plain).detail.contains("`a::E::On`"));
+    CHECK(searched.shown("On", plain) == "-");
+    // C++ finds it. This search does not, and says so.
+    CHECK(searched.shown("empty::inB", plain) == "?-");
+    CHECK(searched.shown("empty::nothing", plain) == "?-");
+    CHECK(searched.shown("deep", plain) == "?-");
+    CHECK(searched.find("deep", plain).detail.contains("nested"));
+
+    auto small = Searched { made, { .unitBytes = 8 } };
+    CHECK(small.shown("a::x", plain) == "?-");
+}
+
+TEST_CASE("NameSearch.tooManyOfOneTypeLeaveADoubt", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "Many", integer, 1);
+    for (auto const index: std::views::iota(std::size_t { 0 }, detail::Names::MostOfAName + 1))
+    {
+        made.begin(Tag::Namespace, { named(std::format("n{}", index)) });
+        made.add(Tag::StructureType, { named("Many"), number(At::ByteSize, 1) });
+        made.end();
+    }
+    made.begin(Tag::Namespace, { named("near") });
+    made.add(Tag::StructureType, { named("stat"), number(At::ByteSize, 1) });
+    auto const inNear = made.add(Tag::Subprogram, { named("f") });
+    made.end();
+    constant(made, "stat", integer, 2);
+    beginType(made, "S");
+    auto const inType = method(made);
+    made.end();
+    auto searched = Searched { made };
+    CHECK(searched.shown("Many", inNear) == "?1");
+    CHECK(searched.find("Many", inNear).detail == "there are too many types of this name");
+    CHECK(searched.shown("Many::x", inNear) == "?-");
+    CHECK(searched.shown("Many::x", inType) == "?-");
+    // A type that is nearer than the variable.
+    CHECK(searched.shown("stat", inNear) == "?2");
+}
+
+TEST_CASE("NameSearch.whatAnIndexOfAllUnitsSaysIsChecked", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const definition =
+        made.add(Tag::Variable, { negative(At::ConstValue, 1), refers(At::Specification, 0) });
+    auto const function = made.add(Tag::Subprogram, { named("f"), inFile(1), onLine(1) });
+    made.unit();
+    auto const declared = made.add(Tag::Variable, { named("declared"), ofType(integer), flag(At::External) });
+    auto const large =
+        made.add(Tag::Variable,
+                 { named("far"), ofType(made.integer()), flag(At::External), negative(At::ConstValue, 2) });
+    for (auto const index: std::views::iota(0, 100))
+        constant(made, std::format("filler{}", index), integer, index);
+    made.retarget(definition, declared);
+    auto answer = detail::NamesInUnits { .values = { large }, .functions = { large, 0x7FFF'FFFF } };
+    auto const ask = [&answer](detail::QualifiedName const&) {
+        return answer;
+    };
+    auto searched = Searched { made, {}, ask };
+    CHECK(searched.shown("far", function) == "?2");
+    answer.functions = { large };
+    CHECK(searched.shown("far", function) == "2");
+    answer.values = std::vector<uint32_t>(detail::Names::MostOfAName + 1, large);
+    CHECK(searched.shown("far", function) == "?2");
+    CHECK(searched.shown("nowhere::far", function) == "?-");
+    CHECK(searched.find("nowhere::far", function).detail == "there are too many of this name");
+    answer.missed = "the names are too many";
+    CHECK(searched.find("nowhere::far", function).detail == answer.missed);
+
+    // The other unit is too large for an index of its own.
+    answer = { .values = { large } };
+    auto small = Searched { made, { .unitBytes = 200 }, ask };
+    CHECK(small.shown("far", function) == "?-");
+    CHECK(small.find("far", function).detail.contains("too much debug information"));
+    auto alone = Searched { made };
+    CHECK(alone.shown("nowhere::x", function) == "?-");
+}
+
+TEST_CASE("NameSearch.typesOfCHideNoVariable", "[symbols]")
+{
+    constexpr auto C11 = uint64_t { 0x1D };
+    auto made = Description { {}, { number(At::Language, C11) } };
+    auto const integer = made.integer();
+    for (auto const* const name: { "stat", "local", "inner" })
+        constant(made, name, integer, 1);
+    made.add(Tag::StructureType, { named("stat"), number(At::ByteSize, 1) });
+    auto const function = made.begin(Tag::Subprogram, { named("f") });
+    made.add(Tag::StructureType, { named("local"), number(At::ByteSize, 1) });
+    made.add(Tag::Typedef, { named("Number"), ofType(integer) });
+    made.end();
+    auto searched = Searched { made };
+    // `struct stat` is another name than `stat`.
+    CHECK(searched.shown("stat", function) == "1");
+    CHECK(searched.shown("local", function) == "1");
+}
+
+TEST_CASE("NameSearch.whatStandsBehindTheFramesLineIsNotMeant", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    for (auto const* const name: { "called", "twice", "x", "E" })
+        constant(made, name, integer, 1);
+    auto const space = made.begin(Tag::Namespace, { named("n") });
+    constant(made, "x", integer, 2);
+    made.end();
+    auto const function = made.begin(Tag::Subprogram, { named("f"), inFile(1), onLine(1) });
+    auto const behind = [&](Tag tag, std::string_view name) {
+        made.add(tag, { named(name), inFile(1), onLine(20), flag(At::Declaration) });
+    };
+    behind(Tag::Subprogram, "called");
+    made.add(Tag::ImportedModule, { refers(At::Import, space), inFile(1), onLine(20) });
+    for (auto const value: { 3, 4 })
+        made.add(Tag::Variable,
+                 { named("twice"), ofType(integer), inFile(1), onLine(20), negative(At::ConstValue, value) });
+    made.begin(Tag::StructureType, { named("S"), inFile(1), onLine(20), number(At::ByteSize, 1) });
+    constant(made, "shared", integer, 5);
+    made.end();
+    made.begin(Tag::EnumerationType,
+               { named("E"), ofType(integer), number(At::ByteSize, 4), flag(At::EnumClass) });
+    made.add(Tag::Enumerator, { named("x"), negative(At::ConstValue, 6) });
+    made.end();
+    made.end();
+    auto searched = Searched { made };
+    CHECK(searched.shown("called", function, {}, 10) == "1");
+    CHECK(searched.shown("called", function, {}, 30) == "-");
+    // Neither the `using namespace` nor the enumeration, whose enumerators need its name, brings one.
+    CHECK(searched.shown("x", function, {}, 10) == "1");
+    CHECK(searched.shown("twice", function, {}, 10) == "1");
+    CHECK(searched.shown("S::shared", function, {}, 10) == "-");
+    CHECK(searched.shown("S::shared", function, {}, 30) == "5");
+}
+
+TEST_CASE("NameSearch.theObjectThatALambdaCapturedNeedsTheLambda", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "member", integer, 1);
+    auto const type = beginType(made, "S");
+    made.member("member", integer, 0);
+    auto const around = made.add(Tag::Subprogram, { named("around"), flag(At::Declaration) });
+    made.end();
+    auto const pointer = made.leading(Tag::PointerType, type);
+    made.begin(Tag::Subprogram, { refers(At::Specification, around) });
+    made.begin(Tag::StructureType, { number(At::ByteSize, 4) });
+    made.member("other", integer, 0);
+    made.member("this", pointer, 0);
+    // The compiler left out the argument that is the lambda.
+    auto const call = made.add(Tag::Subprogram, { named("operator()"), flag(At::Declaration) });
+    made.end();
+    made.end();
+    auto searched = Searched { made };
+    CHECK(searched.find("member", call).certainty == Certainty::Uncertain);
+    CHECK_FALSE(searched.find("member", call).value.has_value());
+    CHECK(searched.find("member", call).detail == "it is a member, and there is no object here");
+}
+
+TEST_CASE("NameSearch.aVariableWhosePlaceCannotBeReadHasNoValue", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const function = made.begin(Tag::Subprogram, { named("f") });
+    // Its expression is longer than what is left of the unit.
+    made.add(Tag::Variable,
+             { named("x"),
+               ofType(integer),
+               { At::Location, dwarf::Form::Exprloc, dwarf::testing::Bytes {}.uleb(1000) } });
+    made.end();
+    auto searched = Searched { made };
+    CHECK(searched.shown("x", function) == "?not available");
+}
+
+TEST_CASE("NameSearch.whatOtherUnitsHaveOfAName", "[symbols]")
+{
+    auto made = Description {};
+    auto const definition =
+        made.add(Tag::Variable, { negative(At::ConstValue, 1), refers(At::Specification, 0) });
+    beginType(made, "S");
+    made.add(Tag::Variable, { named("gone"), flag(At::Declaration), flag(At::External) });
+    auto const inType = method(made);
+    made.end();
+    auto const function = made.add(Tag::Subprogram, { named("f"), inFile(1), onLine(1) });
+    made.unit();
+    auto const declared =
+        made.add(Tag::Variable, { named("declared"), ofType(made.integer()), flag(At::Declaration) });
+    made.retarget(definition, declared);
+    auto answer = detail::NamesInUnits {};
+    beginType(made, "S");
+    answer.values.push_back(
+        made.add(Tag::Variable,
+                 { named("gone"), ofType(made.integer()), flag(At::External), negative(At::ConstValue, 2) }));
+    made.end();
+    answer.functions.push_back(made.add(Tag::Subprogram, { named("own") }));
+    made.begin(Tag::Namespace, {});
+    answer.functions.push_back(made.add(Tag::Subprogram, { named("own"), flag(At::External) }));
+    made.end();
+    auto searched = Searched { made, {}, [&answer](detail::QualifiedName const&) { return answer; } };
+    // Declared in one unit and defined in another.
+    CHECK(searched.shown("declared", function) == "1");
+    CHECK(searched.shown("gone", inType) == "2");
+    // Functions that other units have for themselves.
+    CHECK(searched.shown("own", function) == "-");
+}

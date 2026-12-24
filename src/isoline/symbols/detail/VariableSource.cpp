@@ -173,18 +173,18 @@ Lookup VariableSource::lookup(LogicalFrame const& frame,
         return answer.doubt.empty() ? Lookup { .value = std::move(value) }
                                     : uncertain(std::move(value), std::move(answer.doubt));
     };
-    if (!answer.meaning.has_value())
+    if (!answer.meaning.has_value() || answer.meaning->kind == Meaning::Kind::NoValue)
         return finished(std::nullopt);
     auto const& meaning = *answer.meaning;
     switch (meaning.kind)
     {
-        case Meaning::Kind::NoValue: return finished(std::nullopt);
         case Meaning::Kind::OfTheFrame: return finished(reader.valueOf(meaning.entry));
         case Meaning::Kind::OfAnotherFrame: return finished(reader.withoutValue(meaning.entry));
         case Meaning::Kind::Outside: return finished(outside(meaning.entry));
         case Meaning::Kind::Enumerator:
             return finished(reader.enumeratorOf(meaning.entry, *meaning.enumeration));
-        case Meaning::Kind::Member: break;
+        case Meaning::Kind::Member:
+        case Meaning::Kind::NoValue: break;
     }
     if (!meaning.object.has_value())
         return uncertain(std::nullopt, "it is a member, and there is no object here");
