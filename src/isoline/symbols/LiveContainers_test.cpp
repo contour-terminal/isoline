@@ -131,7 +131,8 @@ constexpr auto NotOne = "damaged, or not constructed";
         case WalkEnd::PageFull:
         case WalkEnd::StepLimit:
         case WalkEnd::Cycle:
-        case WalkEnd::OutsideMemory: break;
+        case WalkEnd::OutsideMemory:
+        case WalkEnd::NotReadable: break;
     }
     return text + " !Unexpected";
 }

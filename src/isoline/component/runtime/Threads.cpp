@@ -314,9 +314,13 @@ ISOLINE_FIBER_SWITCH_SITE std::expected<WaitOutcome, Trap> Thread::block(std::op
         return std::unexpected { trapOf(TrapCode::BlockSync) };
     // Checked before anything changes: a thread blocks only on its own fiber, as the innermost thread there.
     Require(_scheduler->_current == this && _innermost == nullptr);
-    // The store unwinds: no frame of a thread suspends again.
-    if (isUnwinding())
-        return std::unexpected { trapOf(TrapCode::Unwound) };
+    // The store unwinds, or a debugger's client made the call that blocks.
+    if (_scheduler->_mode != Scheduler::Mode::Running) [[unlikely]]
+        if (auto ended = _scheduler->endBlockAtOnce(
+                *this,
+                ready && std::holds_alternative<Always>(*ready) ? WaitsForTurn::Yes : WaitsForTurn::No,
+                switchTo))
+            return *std::move(ended);
     if (ready)
         startWaiting(*ready);
     else

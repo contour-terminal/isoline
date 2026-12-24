@@ -15,6 +15,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <variant>
+#include <vector>
 
 #include <isoline/Inline.hpp>
 #include <isoline/api/Engine.hpp>
@@ -38,6 +39,8 @@ struct StoreState;
 class Linker;
 
 using canonical::ResourceValue;
+using runtime::GuestThread;
+using runtime::GuestThreadState;
 using runtime::HostResourceIdentity;
 using runtime::IHostResourceDestructor;
 
@@ -596,6 +599,7 @@ class ComponentStore
     ///        (checked): checkStoreLimits() accepts the limits, which otherwise would refuse every thread the
     ///        store made. An embedder that takes its limits from a user asks checkStoreLimits() first, to
     ///        refuse the configuration with its text instead.
+    ///        The store must be able to have the config's debugger (checked), which create() refuses instead.
     /// @param observer Observes every poll; none when null; outlives the store.
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     ComponentStore(isoline::api::Engine const& engine,
@@ -611,6 +615,25 @@ class ComponentStore
                    ComponentConfig const& config,
                    std::unique_ptr<IEmbedderState> embedderState,
                    isoline::api::IPollObserver* observer = nullptr);
+
+    /// The constructor's store, once it is known that it can have the debugger @p config names: what an
+    /// embedder that debugs a component calls, so that a refusal is a value.
+    /// @param engine As the constructor's.
+    /// @param allocator As the constructor's.
+    /// @param config As the constructor's, its limits' precondition too.
+    /// @param embedderState What the embedder keeps per store; null for nothing.
+    /// @param observer As the constructor's.
+    /// @return The store; or, of the debugger, DebugCodeMissing for an engine without debug code
+    ///         (EngineConfig::debugCode), DebuggerWithObserver, or DebuggerInUse where another live store has
+    ///         it. Two stores must not be made with one debugger at once: the later one would break the
+    ///         constructor's precondition.
+    /// @throws std::bad_alloc When the host has no memory for the empty store.
+    [[nodiscard]] static std::expected<ComponentStore, isoline::api::StoreError> create(
+        isoline::api::Engine const& engine,
+        isoline::api::IMemoryAllocator& allocator,
+        ComponentConfig const& config,
+        std::unique_ptr<IEmbedderState> embedderState = nullptr,
+        isoline::api::IPollObserver* observer = nullptr);
 
     ComponentStore(ComponentStore const&) = delete;
     ComponentStore& operator=(ComponentStore const&) = delete;
@@ -703,6 +726,23 @@ class ComponentStore
     /// still take.
     /// @return The count; 0 for a moved-from store.
     [[nodiscard]] uint32_t hostHolds(ResourceValue const& own) const noexcept;
+
+    /// The threads of the guests, for the client of the store's debugger to list, on the store's thread, or
+    /// on another while that one waits: at a stop, or between two turns of the store's loop. For now one at
+    /// most: the one whose code runs or is stopped at, else one that stands for all that live. It is ready
+    /// if any of them is, as guest code runs then without the host's doing.
+    /// @return It, and what it does; none where no call is in progress, or for a moved-from store.
+    /// @throws std::bad_alloc When the list cannot be stored.
+    [[nodiscard]] std::vector<GuestThread> threads() const;
+
+    /// Why the component trapped, for the client of the store's debugger at a stop for
+    /// debug::StopReason::Trap, on the store's thread or on another while that one waits: a trap of the
+    /// component model reaches the core code as TrapCode::HostTrap, which is all debug::PausedGuest::trap()
+    /// can say.
+    /// @return The trap's message; empty where the core code itself trapped, whose trap says why, at a stop
+    ///         for another reason, and outside of a stop.
+    /// @throws std::bad_alloc When the message cannot be stored.
+    [[nodiscard]] std::string trapMessage() const;
 
     /// Whether a trap locked the store down (D6): no guest code of it runs again.
     [[nodiscard]] bool isLockedDown() const noexcept;

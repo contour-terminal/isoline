@@ -7,6 +7,7 @@
 #include <expected>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include <isoline/debug/CodeLocation.hpp>
 
@@ -30,6 +31,52 @@ struct WasmBits
     std::array<std::byte, WasmValueSize> bytes {}; ///< The value, little endian, from the first byte on.
     uint8_t size = 0;                              ///< How many bytes it has: those of its type.
 };
+
+/// What a value of the machine is: a number or a vector by its type, a reference by what it refers to.
+enum class WasmValueKind : uint8_t
+{
+    I32,
+    I64,
+    F32,
+    F64,
+    V128,
+    Null,      ///< A reference to nothing.
+    Function,  ///< A reference to a function.
+    Host,      ///< A reference to something of the embedder's (externref).
+    Exception, ///< A reference to an exception.
+    Struct,    ///< A reference to a struct.
+    Array,     ///< A reference to an array.
+    I31,       ///< A reference that is a number of 31 bits itself.
+};
+
+/// The last WasmValueKind enumerator; it must name whichever enumerator is listed last above.
+inline constexpr auto LastWasmValueKind = WasmValueKind::I31;
+
+/// A value as the machine has it, copied: nothing in it leads to the guest's object, so that it may be kept
+/// when the guest goes on.
+struct WasmValue
+{
+    WasmValueKind kind = WasmValueKind::Null; ///< What it is.
+    WasmBits bits {};                         ///< That of a number or a vector; of size 0 for a reference.
+};
+
+/// Why the values that IGuest::wasmValues() gives end.
+enum class WasmValuesEnd : uint8_t
+{
+    NotReadable, ///< Those behind them are there, or may be, but cannot be read.
+    Complete,    ///< There are no more.
+    More,        ///< There are more: ask for those behind these.
+};
+
+/// Some values of a space, one behind the other.
+struct WasmValues
+{
+    std::vector<WasmValue> values {};               ///< The values.
+    WasmValuesEnd end = WasmValuesEnd::NotReadable; ///< Why there are no more of them.
+};
+
+/// The most values that IGuest::wasmValues() gives at once.
+inline constexpr auto MostWasmValues = uint32_t { 1000 };
 
 /// Why memory cannot be read.
 enum class ReadError : uint8_t
@@ -75,6 +122,20 @@ class IGuest
     /// @return The value; nothing where there is none.
     [[nodiscard]] virtual std::optional<WasmBits> readWasm(WasmSpace space, uint32_t index) = 0;
 
+    /// Some of the values of a space as the machine has them: with references, which readWasm() has not, and
+    /// with operands, which it refuses.
+    ///
+    /// It is for a source that shows the machine (WasmSymbols). A source for a language must not call it: a
+    /// variable may be described by an operand that the code has used up, and nobody can say whether the
+    /// value that lies there now is still the variable's. It would be shown as if it were, and be wrong.
+    ///
+    /// The default can read none.
+    /// @param space Which of them.
+    /// @param first The number of the first one.
+    /// @param count How many at most; no more than MostWasmValues are given at once.
+    /// @return The values, in their order, and why they end.
+    [[nodiscard]] virtual WasmValues wasmValues(WasmSpace space, uint32_t first, uint32_t count);
+
     /// Writes memory.
     /// @param address The first byte.
     /// @param from The bytes.
@@ -99,6 +160,11 @@ class IGuest
     ///         table, and a function that is not of the frame's module.
     [[nodiscard]] virtual std::optional<uint64_t> functionAt(uint64_t tableIndex) = 0;
 };
+
+inline WasmValues IGuest::wasmValues(WasmSpace /*space*/, uint32_t /*first*/, uint32_t /*count*/)
+{
+    return {};
+}
 
 /// The physical call stack of a paused guest, as a symbol source for one module sees it: the frames the
 /// engine has, the newest first, numbered as debug::PausedGuest::frames().
