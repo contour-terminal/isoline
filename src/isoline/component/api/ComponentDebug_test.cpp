@@ -215,16 +215,110 @@ namespace
       (func (export "plain") (result u32) (canon lift (core func $i "steps")))
     ))" };
 
+    /// A guest whose functions a handler calls to leave something pending behind: `asks` begins a call of the
+    /// host's `later`, its result to go to address 64, and waits for it in a set of its own; `reads` begins
+    /// to read 4 bytes of the guest's stream to address 128, and waits in the same way.
+    /// - `hears` writes 7 to address 64, calls callee, yields, and returns what is at address 64.
+    /// - `streams` makes the stream and calls callee. Then it reads 4 bytes to address 192, cancels that,
+    /// which
+    ///   traps where the end copies already or is in a set, reads again, writes the byte 42 and three zeros,
+    ///   and returns what it read, plus 1000 times what is at address 128.
+    constexpr auto PendingGuest = std::string_view { R"((component
+      (import "later" (func $later-host async (result u32)))
+      (core module $libc (memory (export "mem") 1))
+      (core instance $libc (instantiate $libc))
+      (alias core export $libc "mem" (core memory $mem))
+      (type $s (stream u8))
+      (core func $later (canon lower (func $later-host) async (memory $mem)))
+      (core func $yield (canon thread.yield))
+      (core func $set-new (canon waitable-set.new))
+      (core func $join (canon waitable.join))
+      (core func $wait (canon waitable-set.wait (memory $mem)))
+      (core func $stream-new (canon stream.new $s))
+      (core func $read (canon stream.read $s async (memory $mem)))
+      (core func $write (canon stream.write $s async (memory $mem)))
+      (core func $cancel-read (canon stream.cancel-read $s))
+      (core module $m
+        (import "" "mem" (memory 1))
+        (import "" "later" (func $later (param i32) (result i32)))
+        (import "" "yield" (func $yield (result i32)))
+        (import "" "set-new" (func $set-new (result i32)))
+        (import "" "join" (func $join (param i32 i32)))
+        (import "" "wait" (func $wait (param i32 i32) (result i32)))
+        (import "" "stream-new" (func $stream-new (result i64)))
+        (import "" "read" (func $read (param i32 i32 i32) (result i32)))
+        (import "" "write" (func $write (param i32 i32 i32) (result i32)))
+        (import "" "cancel-read" (func $cancel-read (param i32) (result i32)))
+        (global $readable (mut i32) (i32.const 0))
+        (global $writable (mut i32) (i32.const 0))
+        (func $callee (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+        (func $waits-for (param $waitable i32) (result i32) (local $set i32)
+          (local.set $set (call $set-new))
+          (call $join (local.get $waitable) (local.get $set))
+          (call $wait (local.get $set) (i32.const 80)))
+        (func $asks (result i32) (call $waits-for (i32.shr_u (call $later (i32.const 64)) (i32.const 4))))
+        (func $reads (result i32)
+          (drop (call $read (global.get $readable) (i32.const 128) (i32.const 4)))
+          (call $waits-for (global.get $readable)))
+        (func $hears (export "hears") (result i32)
+          (i32.store (i32.const 64) (i32.const 7))
+          (drop (call $callee (i32.const 1)))
+          (drop (call $yield))
+          (i32.load (i32.const 64)))
+        (func $streams (export "streams") (result i32) (local $both i64)
+          (local.set $both (call $stream-new))
+          (global.set $readable (i32.wrap_i64 (local.get $both)))
+          (global.set $writable (i32.wrap_i64 (i64.shr_u (local.get $both) (i64.const 32))))
+          (drop (call $callee (i32.const 1)))
+          (drop (call $read (global.get $readable) (i32.const 192) (i32.const 4)))
+          (drop (call $cancel-read (global.get $readable)))
+          (drop (call $read (global.get $readable) (i32.const 192) (i32.const 4)))
+          (i32.store (i32.const 256) (i32.const 42))
+          (drop (call $write (global.get $writable) (i32.const 256) (i32.const 4)))
+          (i32.add (i32.load (i32.const 192)) (i32.mul (i32.load (i32.const 128)) (i32.const 1000)))))
+      (core instance $i (instantiate $m (with "" (instance
+        (export "mem" (memory $mem))
+        (export "later" (func $later))
+        (export "yield" (func $yield))
+        (export "set-new" (func $set-new))
+        (export "join" (func $join))
+        (export "wait" (func $wait))
+        (export "stream-new" (func $stream-new))
+        (export "read" (func $read))
+        (export "write" (func $write))
+        (export "cancel-read" (func $cancel-read))))))
+      (func (export "hears") async (result u32) (canon lift (core func $i "hears")))
+      (func (export "streams") async (result u32) (canon lift (core func $i "streams")))
+    ))" };
+
+    /// The host function `later`: it keeps its completions for the test to settle.
+    class Later final: public IAsyncHostComponentFunction
+    {
+      public:
+        [[nodiscard]] std::expected<void, isoline::api::HostFailure> start(
+            HostComponentContext& /*context*/,
+            canonical::Values /*args*/,
+            std::shared_ptr<IHostCompletion> completion) noexcept override
+        {
+            completions.push_back(std::move(completion));
+            return {};
+        }
+
+        std::vector<std::shared_ptr<IHostCompletion>> completions; ///< Of every call, unsettled.
+    };
+
     /// The guest under a debugger, in a store.
     struct Program
     {
-        explicit Program(interpreter::Dispatch dispatch, debug::DebuggerOptions const& options = {}):
+        explicit Program(interpreter::Dispatch dispatch,
+                         debug::DebuggerOptions const& options = {},
+                         std::string_view text = Guest):
             guest { dispatch, options },
             config { .features = runtime::testing::asyncOptions(isoline::api::ExecutionEngine::Interpreter)
                                      .features.with(ComponentFeature::Threading)
                                      .with(ComponentFeature::MoreAsyncBuiltins),
                      .debugger = &guest.debugger },
-            component { guest.load(runtime::testing::componentOfText(Guest), config) }
+            component { guest.load(runtime::testing::componentOfText(text), config) }
         {
         }
 
@@ -234,7 +328,16 @@ namespace
             auto made = ComponentStore::create(guest.engine, guest.allocator, config);
             REQUIRE(made.has_value());
             store.emplace(std::move(*made));
-            instance.emplace(testing::instanceOf(store->instantiate(component, Linker { config })));
+            auto linker = Linker { config };
+            REQUIRE(linker
+                        .defineAsyncFunction(
+                            "later",
+                            FunctionTypeSpec { .params = {},
+                                               .result = testing::primitive(linker, types::ValueKind::U32),
+                                               .asyncness = binary::Asyncness::Async },
+                            later)
+                        .has_value());
+            instance.emplace(testing::instanceOf(store->instantiate(component, linker)));
         }
 
         /// Starts the export @p name, after start() where that was not called yet.
@@ -279,6 +382,7 @@ namespace
         DebuggedComponent guest;
         ComponentConfig config;
         Component component;
+        std::shared_ptr<Later> later = std::make_shared<Later>(); ///< The host's function of that name.
         std::optional<ComponentStore> store {};
         std::optional<ComponentInstance> instance {};
     };
@@ -821,6 +925,53 @@ TEST_CASE("ComponentDebug.aCallAtAStopLeavesNothingBehind", "[debug]")
         CHECK(pending->state() == PendingState::Returned);
         REQUIRE((call && call->error));
         CHECK(call->error->refusal == debug::CallRefusal::OtherThread);
+    }
+}
+
+TEST_CASE("ComponentDebug.whatARefusedCallBeganDoesNotReachTheGuest", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes }, PendingGuest };
+    program.guest.breakAt(program.component, "callee");
+    /// Has the stop call function @p name, which is refused.
+    auto const callAtStopOf = [&](std::string_view name) {
+        program.guest.answer = [&, name](debug::PausedGuest& paused) -> std::optional<Resume> {
+            auto const& module = *paused.moduleOf(paused.frames().front());
+            auto const call = callAtStop(paused, DebuggedComponent::functionNamed(module, name));
+            CHECK((call.error && call.error->refusal == debug::CallRefusal::WouldWait));
+            return std::nullopt;
+        };
+    };
+
+    SECTION("a call of the host that ends afterwards")
+    {
+        callAtStopOf("asks");
+        auto pending = program.call("hears");
+        REQUIRE(pending.has_value());
+        REQUIRE(pending->state() == PendingState::Running);
+        REQUIRE(program.later->completions.size() == 1);
+        auto isAsked = false;
+        program.later->completions.front()->resolve(
+            [&isAsked](canonical::ValueBuilder& results) -> std::expected<void, isoline::api::HostFailure> {
+                isAsked = true;
+                results.scalar(uint32_t { 42 });
+                return {};
+            });
+        CHECK_FALSE(program.drive().has_value());
+        REQUIRE(pending->state() == PendingState::Returned);
+        CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 7);
+        CHECK_FALSE(isAsked);
+        CHECK(program.guest.events == Events { "Breakpoint callee hears" });
+    }
+    SECTION("a read of a stream that another writes to afterwards")
+    {
+        callAtStopOf("reads");
+        auto pending = program.call("streams");
+        REQUIRE(pending.has_value());
+        CHECK_FALSE(program.drive().has_value());
+        REQUIRE(pending->state() == PendingState::Returned);
+        CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 42);
+        CHECK(program.guest.events == Events { "Breakpoint callee streams" });
     }
 }
 

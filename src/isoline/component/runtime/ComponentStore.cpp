@@ -1034,6 +1034,13 @@ void ComponentStore::stopBegan() noexcept
 {
     _stop = Stop { .trap = _pendingTrap.take(), .state = _state };
     _scheduler.hold();
+    keepPending();
+}
+
+void ComponentStore::keepPending() noexcept
+{
+    _ends.keepCopies();
+    _waitables.keepAll();
 }
 
 isoline::api::DebuggerCallEnd ComponentStore::callEnded(isoline::api::DebuggerCallOutcome outcome) noexcept
@@ -1045,6 +1052,14 @@ isoline::api::DebuggerCallEnd ComponentStore::callEnded(isoline::api::DebuggerCa
     else
         _scheduler.keepMadeSinceHold();
     _state = _stop->state;
+    if (outcome == isoline::api::DebuggerCallOutcome::Failed)
+    {
+        // Once the threads that waited are gone. What the host completes from now on finds nobody.
+        _ends.abandonNewCopies();
+        _waitables.abandonNew();
+        std::ignore = _pendingTrap.take();
+    }
+    keepPending();
     return _scheduler.takeRefusal() == WaitRefusal::Refused ? isoline::api::DebuggerCallEnd::WaitRefused
                                                             : isoline::api::DebuggerCallEnd::Ended;
 }

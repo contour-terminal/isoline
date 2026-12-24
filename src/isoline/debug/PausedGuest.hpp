@@ -221,7 +221,8 @@ enum class CallRefusal : uint8_t
     None, ///< It was not.
     /// It would have waited: for the host, for another thread of a component, or in an atomic wait that may
     /// not park. It ended there. What it did until then stays done, a call of the host it began included,
-    /// whose result nobody gets.
+    /// which may go on: its result is dropped, and nothing of it reaches the guest's memory
+    /// (PausedGuest::call()).
     WouldWait,
     OtherThread, ///< It was not made on the thread that runs the guest: nothing was called.
 };
@@ -455,6 +456,12 @@ class PausedGuest
     /// does that sleeps, reads or writes: the thread it would suspend is the one that is stopped, and the
     /// store's other threads stay where they are. A trap of the component model ends the call alone, too: the
     /// component store is afterwards no more locked down than before.
+    ///
+    /// Where such a call fails, what it had begun and not finished is ended with it: the threads it made, its
+    /// reads and writes of streams and futures, and its interest in the calls of the host and of other
+    /// instances it made, which may themselves go on. So nothing of it changes the guest later. What it had
+    /// changed by then stays: memory, bytes it took from a stream, handles it holds, and that a stream it
+    /// read from is in no waitable set any more, where it had put it into one of its own.
     ///
     /// An object among the results or in an uncaught exception's payload is a handle in the innermost
     /// api::RootScope, as DebugValue says: a client that evaluates much at one stop opens a scope around each

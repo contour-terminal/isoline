@@ -1585,6 +1585,24 @@ class AsyncLowerSubtask final: public Subtask, public ITaskCaller
         return {};
     }
 
+    /// Its call reports to it no more, so nothing is lowered where its out pointer points, whatever the host
+    /// or the callee still does; the handles it borrows are free again; and to a guest that asks, it was
+    /// cancelled.
+    void abandon() noexcept override
+    {
+        if (!resolved())
+        {
+            if (auto const handle = onCancel())
+                detachCaller(*_lower->_store, *handle);
+            progress();
+            Subtask::resolve(state() == State::Starting ? State::CancelledBeforeStarted
+                                                        : State::CancelledBeforeReturned,
+                             {});
+        }
+        deliverResolve(_lower->_store->resources().instances());
+        Subtask::abandon();
+    }
+
     /// Its handle is at @p index of the caller's table: from now on, its progress is an event there.
     /// @param index The handle's index.
     void attach(uint32_t index) noexcept { _index = index; }

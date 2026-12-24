@@ -2334,8 +2334,9 @@ then, and besides:
   breakpoints, and a step asked for there is a `Continue`. `IDebugHandler::onUndebuggedContext()` tells the client once
   that such code runs.
 - **`PausedGuest::call()` may not wait.** A guest function that sleeps, reads or writes is refused where it would wait,
-  with `CallRefusal::WouldWait`: the thread it would suspend is the one that is stopped. What it did until then stays
-  done. The program itself goes on as if nothing had been called, also where a trap of the component model ended the call.
+  with `CallRefusal::WouldWait`: the thread it would suspend is the one that is stopped. What it changed until
+  then stays changed, but nothing it began reaches the guest later: a call of the host may go on, its result is dropped.
+  The same holds where a trap of the component model ended the call, which then ends the call alone.
 - **`onStop()` runs on a fiber's stack** as a rule, the stopped thread's: `ComponentLimits::fiberHostReserveBytes`, 1 MiB
   unless set. At a breakpoint of a plain program all but some 11 KB of it is left, but a guest that nests calls through
   the host deeply takes nearly all, and past the end the process ends. So neither recurse deeply there nor keep large

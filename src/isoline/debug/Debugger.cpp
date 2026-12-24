@@ -444,7 +444,9 @@ class Debugger::Hook final: public runtime::IDebugHook
     }
 
     /// A trap that is no news ends the outermost call of a stack, and with it a call another thread may wait
-    /// for: any of them, as which one does is the component store's to know.
+    /// for: any of them, as which one does is the component store's to know. Nothing checks it: it holds as
+    /// every such end locks a component store down before other guest code runs, and a core store has no
+    /// other stack.
     void expectPassedOn() noexcept
     {
         for (auto& running: _running)

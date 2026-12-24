@@ -61,6 +61,10 @@ enum class StopText : uint8_t
     NewestFrame, ///< The newest alone.
 };
 
+/// The steps an entry into a debugged component may take: no test's guest needs as many, so that one that
+/// loops for ever because nothing stopped it fails its test (Trap{StepLimitExceeded}), and does not hang it.
+inline constexpr auto DebuggedSteps = uint64_t { 1'000'000 };
+
 /// A debugger whose handler records each stop as text, "Breakpoint callee f", its reason and the names of its
 /// frames' functions, and answers as the test says; and an engine of debug code for the components it debugs.
 class DebuggedComponent final: public debug::IDebugHandler
@@ -77,7 +81,8 @@ class DebuggedComponent final: public debug::IDebugHandler
                                StopText text = StopText::AllFrames):
         engine { isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Interpreter,
                                               .dispatch = dispatch,
-                                              .debugCode = isoline::api::DebugCode::Emitted } },
+                                              .debugCode = isoline::api::DebugCode::Emitted,
+                                              .store = { .maxSteps = DebuggedSteps } } },
         debugger { *this, options },
         _text { text }
     {

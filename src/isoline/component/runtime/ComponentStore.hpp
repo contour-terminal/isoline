@@ -775,10 +775,13 @@ class ComponentStore final: public IBuiltinHost, private isoline::api::IDebugger
     void stopBegan() noexcept override;
 
     /// Undoes what a failed call of the client's did to the store, as it ended that call alone: the trap on
-    /// its way, the lockdown, and the threads it made. No other thread ran in it, whose trap would have
-    /// locked the store down with reason.
+    /// its way, the lockdown, the threads it made, and what it left pending (abandonNew()). No other thread
+    /// ran in it, whose trap would have locked the store down with reason.
     [[nodiscard]] isoline::api::DebuggerCallEnd callEnded(
         isoline::api::DebuggerCallOutcome outcome) noexcept override;
+
+    /// Counts what is in progress as the guest's own, not a call's of the debugger's client.
+    void keepPending() noexcept;
 
     /// Gives back what stopBegan() set aside, in place of a trap the client left behind by calling through
     /// the store itself.
