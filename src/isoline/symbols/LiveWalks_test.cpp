@@ -101,7 +101,7 @@ constexpr auto EnteredFunctions = std::to_array<Entered>({
     { "loops", "run reset unrolled split collatz sorted peeled leaving copied put parted doubled listed" },
     { "names",
       "run Derived Base keep ofBases ofUnion inLambda operator() inNested withUsing withDirective withAlias "
-      "inBlocks withUnion inLocalType method declares inOne useElsewhere function usingInBlocks inlinedOne "
+      "inBlocks withUnion inLocalType method declares inOne function usingInBlocks inlinedOne ofValue inner "
       "user part before useOwnOfOther" },
     { "scalars",
       "run integers floats pointers shadowed structures tripleFrom sumOf mixed counted summed changeable" },

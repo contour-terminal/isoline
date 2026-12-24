@@ -45,6 +45,7 @@ struct FrameStanding
 {
     std::vector<uint64_t> files {};       ///< The numbers its position's file has in its unit's line table.
     FrameBase frameBase = FrameBase::Set; ///< Whether it stands behind its function's prologue.
+    std::vector<uint64_t> sourceFiles {}; ///< The numbers of the unit's own source file there.
 };
 
 /// The variables of frames, for DwarfSymbols: finds the entries a frame's token names, and keeps what reading

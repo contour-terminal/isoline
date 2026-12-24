@@ -66,6 +66,10 @@ class UnitIndex
     /// @return The places of the entries that say so, rising.
     [[nodiscard]] std::span<uint32_t const> imports() const noexcept { return _imports; }
 
+    /// What has a name outside of functions and is of a kind that is none of the others.
+    /// @return The places of the entries, rising.
+    [[nodiscard]] std::span<uint32_t const> others() const noexcept { return _others; }
+
     /// The inline namespaces with what they are in, such as `std::__2`, the longest first.
     /// @return Their names.
     [[nodiscard]] std::span<std::string const> inlineNamespaces() const noexcept { return _inlineNamespaces; }
@@ -110,6 +114,7 @@ class UnitIndex
     std::vector<uint32_t> _enumerations;
     std::vector<uint32_t> _namespaces;
     std::vector<uint32_t> _imports;
+    std::vector<uint32_t> _others;
     std::vector<std::string> _inlineNamespaces;
 };
 
