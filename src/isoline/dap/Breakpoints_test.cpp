@@ -375,7 +375,11 @@ TEST_CASE("dap.Breakpoints: one that cannot be set says why", "[dap]")
              { inFile("/guest/inlined.cpp"),
                { .line = 41, .hitCondition = "often" },
                "`often` is no condition on hits, which is one of N, >= N, > N, == N, < N, <= N or % N" },
-             { { .kind = BreakpointKind::Function }, { .name = "nobody" }, "there is no function `nobody`" },
+             { { .kind = BreakpointKind::Function },
+               { .name = "nobody" },
+               "no function `nobody` has code: there is none of that name, or the compiler left nothing of "
+               "it; "
+               "set a breakpoint on a line that calls it instead" },
              { { .kind = BreakpointKind::Instruction }, {}, "it is not the address of an instruction" },
              { { .kind = BreakpointKind::Instruction },
                { .address = CodeAddress { .module = 2, .offset = 1 } },
@@ -503,28 +507,84 @@ TEST_CASE("dap.Breakpoints: a condition, then the hits, then the log message of 
     CHECK(second.notes[0].position.line == states[2].position.line);
 }
 
-TEST_CASE("dap.Breakpoints: a condition that is not known to hold stops the guest, and is told once", "[dap]")
+TEST_CASE("dap.Breakpoints: a condition that is not known to hold stops the guest, but at a log point, and "
+          "is told once",
+          "[dap]")
 {
     auto rig = Rig { "shapes-o0-v4" };
-    auto const states =
-        rig.set(BreakpointKind::Function,
-                { { .name = "sumOf", .condition = "x", .hitCondition = "> 9", .logMessage = "y" },
-                  { .name = "sumOf", .condition = "1" } });
+    auto const states = rig.set(BreakpointKind::Function,
+                                { { .name = "sumOf", .condition = "x", .hitCondition = "> 99" },
+                                  { .name = "sumOf", .condition = "y", .logMessage = "never" },
+                                  { .name = "sumOf", .condition = "1" } });
     auto const where = states[0].address.value();
+    auto const textOf = [](int id, std::string_view what, std::string_view name, int asked) {
+        return std::format("breakpoint {} {} here: whether `{}` holds is not known: no `{}` #{}",
+                           id,
+                           what,
+                           name,
+                           name,
+                           asked);
+    };
     auto told = std::size_t { 0 };
-    for (auto const count: std::views::iota(1, 21))
+    for (auto const count: std::views::iota(0, 20))
     {
         auto const hit = rig.hit(where);
-        CHECK(hit.ids == std::vector { states[0].id.value(), states[1].id.value() });
-        auto const why =
-            std::format("breakpoint 1 stops here: whether `x` holds is not known: no `x` #{}", count);
+        CHECK(hit.ids == std::vector { states[0].id.value(), states[2].id.value() });
+        auto const why = textOf(1, "stops", "x", (2 * count) + 1);
         CHECK(hit.description == why);
         if (!hit.notes.empty())
-            CHECK(hit.notes.front().text == why);
+        {
+            REQUIRE(hit.notes.size() == 2);
+            CHECK(hit.notes[0].text == why);
+            CHECK(hit.notes[1].text == textOf(2, "logs nothing", "y", (2 * count) + 2));
+        }
         told += hit.notes.size();
     }
     // Each time there was another reason, and the console is not flooded with them.
-    CHECK(told == 16);
+    CHECK(told == 32);
+}
+
+TEST_CASE("dap.Breakpoints: a hit does not count where its condition is not known to hold", "[dap]")
+{
+    /// Knows nothing at first, and then that everything holds.
+    class LateFrame final: public detail::IHitFrame
+    {
+      public:
+        [[nodiscard]] std::expected<isoline::symbols::ExpressionResult, std::string> evaluate(
+            isoline::symbols::Expression const& /*expression*/,
+            isoline::symbols::SourcePosition const& /*line*/) override
+        {
+            if (_asked++ < 2)
+                return std::unexpected { std::string { "not yet" } };
+            return isoline::symbols::ExpressionResult { std::nullopt, "1", true, "" };
+        }
+
+      private:
+        int _asked = 0;
+    };
+    auto rig = Rig { "shapes-o0-v4" };
+    auto const where = rig.set(BreakpointKind::Function,
+                               { { .name = "sumOf", .condition = "x", .hitCondition = "== 2" } })[0]
+                           .address.value();
+    auto frame = LateFrame {};
+    auto stops = std::vector<bool> {};
+    for ([[maybe_unused]] auto const turn: std::views::iota(0, 5))
+        stops.push_back(!rig.breakpoints.hit(where, frame).ids.empty());
+    CHECK(stops == std::vector { true, true, false, true, false });
+}
+
+TEST_CASE("dap.Breakpoints: a function that the compiler left nothing of is not said not to be there",
+          "[dap]")
+{
+    auto rig = Rig { "inlined-o2-v5" };
+    auto const states = rig.set(BreakpointKind::Function,
+                                { { .name = "dropped" }, { .name = "innermost" }, { .name = "func[999]" } });
+    CHECK(!isSet(states[0]));
+    CHECK(states[0].message.starts_with("no function `dropped` has code: there is none of that name, or the "
+                                        "compiler left nothing of it"));
+    // One that is inlined everywhere has places in its copies.
+    CHECK(isSet(states[1]));
+    CHECK(states[2].message == "there is no function `func[999]`");
 }
 
 TEST_CASE("dap.Breakpoints: what cannot be read is refused when it is set", "[dap]")
@@ -538,8 +598,12 @@ TEST_CASE("dap.Breakpoints: what cannot be read is refused when it is set", "[da
     for (auto const& row:
          std::vector<Row> { { { .name = "sumOf", .condition = "factor = 1" },
                               "the condition cannot be read: column 8: assignments are not supported" },
-                            { { .name = "sumOf", .condition = " " },
-                              "the condition cannot be read: column 2: there is no expression" },
+                            { { .name = "sumOf", .condition = "a b", .hitCondition = "x", .logMessage = "{" },
+                              "the condition cannot be read: column 3: an operator is missing here: before "
+                              "`b`; `x` is no condition "
+                              "on hits, which is one of N, >= N, > N, == N, < N, <= N or % N; the log "
+                              "message cannot be read: "
+                              "column 2: there is no expression" },
                             { { .name = "sumOf", .logMessage = "f is {factor} or {f(1)}" },
                               "the log message cannot be read: column 19: calls are not supported" },
                             { { .name = "sumOf", .logMessage = "f is {factor" },
@@ -550,6 +614,11 @@ TEST_CASE("dap.Breakpoints: what cannot be read is refused when it is set", "[da
         CAPTURE(state.message);
         CHECK(state.message.starts_with(row.message));
     }
+    // Blanks are nothing.
+    auto const plain = AskedBreakpoint { .name = "sumOf", .condition = " ", .hitCondition = "\t" };
+    auto const state = rig.set(BreakpointKind::Function, { plain })[0];
+    CHECK(isSet(state));
+    CHECK(rig.hit(state.address.value()).ids.size() == 1);
 }
 
 TEST_CASE("dap.LogMessage: values stand where the braces were, cleaned and cut", "[dap]")
@@ -936,7 +1005,10 @@ TEST_CASE("dap.Session: what is answered to breakpoints of each kind, word for w
     CHECK(answered(editor, atFunctions({ "outer", "scaled", "nobody" }))
           == Texts { setText(2, "64", "0x1000000a0"),
                      setText(3, "", "0x100000190"),
-                     failedText(4, "there is no function `nobody`") });
+                     failedText(4,
+                                "no function `nobody` has code: there is none of that name, or the compiler "
+                                "left nothing of it; "
+                                "set a breakpoint on a line that calls it instead") });
     CHECK(answered(editor,
                    { .command = "setInstructionBreakpoints",
                      .arguments =

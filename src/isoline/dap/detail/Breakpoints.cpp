@@ -203,10 +203,16 @@ BreakpointHit Breakpoints::hit(CodeAddress const& where, IHitFrame& frame)
             continue;
         if (judgement.holds == Holds::NotKnown)
         {
-            auto why = std::format("breakpoint {} stops here: {}", id, judgement.reason);
-            hit.description += (hit.description.empty() ? "" : "; ") + why;
+            // Who asks for a message does not want the program to stop, whatever the reason.
+            auto const isLogPoint = row.logMessage.has_value();
+            auto why = std::format(
+                "breakpoint {} {} here: {}", id, isLogPoint ? "logs nothing" : "stops", judgement.reason);
+            if (!isLogPoint)
+                hit.description += (hit.description.empty() ? "" : "; ") + why;
             if (row.told.size() < MostReasons && row.told.insert(std::move(judgement.reason)).second)
                 hit.notes.push_back({ .text = std::move(why) });
+            if (isLogPoint)
+                continue;
         }
         if (hit.ids.empty())
             hit.kind = row.group.kind;
@@ -246,22 +252,29 @@ Breakpoints::Judgement Breakpoints::judge(Row& row,
 Breakpoints::Row Breakpoints::rowOf(int64_t id, BreakpointGroup const& group, AskedBreakpoint const& asked)
 {
     auto row = Row { .group = group, .asked = asked, .state = { .id = id } };
-    // What cannot be read is refused now: at a hit nobody could say what was meant.
-    if (!asked.condition.empty())
+    // What cannot be read is refused now: at a hit nobody could say what was meant. Of several mistakes a
+    // person is told all.
+    auto const refuse = [&row](std::string_view why) {
+        row.refusal.append(row.refusal.empty() ? "" : "; ").append(why);
+    };
+    auto const isBlank = [](std::string_view text) {
+        return text.find_first_not_of(" \t") == std::string::npos;
+    };
+    if (!isBlank(asked.condition))
     {
         auto condition = symbols::Expression::parse(asked.condition);
         if (condition.has_value())
             row.condition = *std::move(condition);
         else
-            row.refusal = std::format("the condition cannot be read: {}",
-                                      symbols::describe(condition.error(), asked.condition));
+            refuse(std::format("the condition cannot be read: {}",
+                               symbols::describe(condition.error(), asked.condition)));
     }
-    if (!asked.hitCondition.empty())
+    if (!isBlank(asked.hitCondition))
     {
         row.hitCondition = HitCondition::read(asked.hitCondition);
         if (!row.hitCondition.has_value())
-            row.refusal = std::format(
-                "`{}` is no condition on hits, which is one of {}", asked.hitCondition, HitConditionForms);
+            refuse(std::format(
+                "`{}` is no condition on hits, which is one of {}", asked.hitCondition, HitConditionForms));
     }
     if (!asked.logMessage.empty())
     {
@@ -269,7 +282,7 @@ Breakpoints::Row Breakpoints::rowOf(int64_t id, BreakpointGroup const& group, As
         if (message.has_value())
             row.logMessage = *std::move(message);
         else
-            row.refusal = std::format("the log message cannot be read: {}", message.error());
+            refuse(std::format("the log message cannot be read: {}", message.error()));
     }
     return row;
 }
@@ -378,7 +391,13 @@ Breakpoints::Found Breakpoints::placesOfFunction(std::string_view name) const
                 { .module = module, .location = place.location, .position = place.position });
     }
     if (found.places.empty() && found.notes.empty())
-        found.notes.push_back(std::format("there is no function `{}`", name));
+        found.notes.push_back(
+            indexIn(name).has_value()
+                ? std::format("there is no function `{}`", name)
+                : std::format(
+                      "no function `{}` has code: there is none of that name, or the compiler left nothing "
+                      "of it; set a breakpoint on a line that calls it instead",
+                      name));
     return found;
 }
 

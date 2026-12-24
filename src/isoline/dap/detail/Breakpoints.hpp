@@ -186,7 +186,7 @@ class Breakpoints
     {
         No,
         Yes,
-        NotKnown, ///< The guest stops, and the person is told why.
+        NotKnown, ///< The guest stops, unless there is a log message, and the person is told why.
     };
 
     /// What a breakpoint says of a hit.
