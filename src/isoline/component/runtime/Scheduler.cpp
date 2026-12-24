@@ -353,7 +353,7 @@ void Scheduler::letGo() noexcept
 
 Trap Scheduler::refuseWait()
 {
-    ISOLINE_PRECONDITION(_mode == Mode::Held);
+    Require(_mode == Mode::Held);
     _hold.refusal = WaitRefusal::Refused;
     return trapOf(TrapCode::BlockSync);
 }

@@ -156,6 +156,7 @@ component/runtime/Resources.cpp | ResourceOperations::liftEnd | 1 | allocates (s
 component/runtime/Scheduler.cpp | Scheduler::resumeWith | 1 | a throwing interface
 component/runtime/Scheduler.cpp | Scheduler::tick | 1 | a throwing interface
 component/runtime/Scheduler.cpp | Scheduler::seat | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+component/runtime/Scheduler.cpp | Scheduler::refuseWait | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/StreamBuiltins.cpp | deliverEvent | 1 | calls a function that may throw
 component/runtime/StreamBuiltins.cpp | streamNew | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 component/runtime/StreamBuiltins.cpp | dropEnd | 1 | calls a function that may throw
