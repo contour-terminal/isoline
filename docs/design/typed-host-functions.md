@@ -213,9 +213,11 @@ host path's context branch, as a context callable (the exit frame recorded, the 
 values (the adapter checked that it fits), runs the `HostReturn` poll's fast path inline, and spends the exit frame.
 Anything else (an abrupt end, the poll's slow path, an observed store's polls) replays through the context callable's
 frame (`runTypedContext`) with a body that ends as the callable did, so trap, interrupt, `Thrown` unwinding, the
-paused-collection completion and the stress safepoint are exactly a context callable's. Called any other way (an
-interpreter, the generic host path), its context holds the call's `HostContext`, and every call back takes
-`HostContext::invoke()`.
+paused-collection completion and the stress safepoint are exactly a context callable's. A call back the lane does not
+take returns its results as `HostContext::invoke()` does, an object among them a handle: the first such call back in a
+store with object types opens the call's own root scope, which ends with the call, as a context callable's call opens
+one (findings D and E). Called any other way (an interpreter, the generic host path), its context holds the call's
+`HostContext`, and every call back takes `HostContext::invoke()`.
 
 **Admission** (D1, D4). One test, a compare per condition; each condition has a case that violates it alone
 (`NestedTypedCall.eachRefusalAloneTakesTheCheckedPathWithTheSameResult`):

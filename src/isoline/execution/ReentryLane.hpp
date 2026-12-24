@@ -175,8 +175,8 @@ class ReentryContext
     [[nodiscard]] runtime::Store const& store() const noexcept;
 
     /// HostContext::invoke() of @p function: for a call from compiled code, inside a host call's frame
-    /// opened for it (the budget settled, the exit frame parked, the call counted), an exception it throws
-    /// pinned for this call (pinThrown()).
+    /// opened for it (the budget settled, the exit frame parked, the call counted), the handles of its
+    /// results in this call's root scope, and an exception it throws pinned for this call (pinThrown()).
     /// @param function The function, of this context's store.
     /// @param args Its arguments.
     /// @param results Its results.
@@ -200,7 +200,25 @@ class ReentryContext
     runtime::Store* _store = nullptr;            ///< See _state.
     runtime::ExecutionContext* _stack = nullptr; ///< See _state.
     runtime::HostContext* _host = nullptr;       ///< The generic path's context; null from compiled code.
-    std::optional<runtime::BorrowedRoots> _borrowed {}; ///< The exceptions pinned for the call, once one is.
+    /// What a call from compiled code holds for its calls back that the lane does not take, from the first of
+    /// them or the first exception pinned (pinThrown()) on, released when the call returns.
+    struct CheckedRoots
+    {
+        /// @param store The call's store.
+        /// @param stack The context of the stack the call runs on.
+        CheckedRoots(runtime::Store& store, runtime::ExecutionContext& stack) noexcept;
+
+        /// The call's own root scope, where the handles of a call back's results go (HostContext::invoke())
+        /// until the call returns, as a context callable's call opens one (runtime::callTypedHost(), findings
+        /// D and E of tests/fuzz/campaigns/p20b.json); none in a store without object types. A call back the
+        /// lane takes has no reference among its values, so it takes no handle.
+        std::optional<runtime::HostRootScope> scope;
+        runtime::BorrowedRoots borrowed; ///< The exceptions pinned for the call.
+    };
+
+    /// What the call holds for its checked calls back, once one is made: one optional, so that a call whose
+    /// calls back all take the lane pays for one flag.
+    std::optional<CheckedRoots> _checked {};
 };
 
 /// The re-entry lane (#416 milestone 2, D8 C): a typed call back from a re-entry callable that compiled code

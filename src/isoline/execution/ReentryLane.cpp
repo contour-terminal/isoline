@@ -69,21 +69,41 @@ std::expected<void, runtime::Abrupt> ReentryContext::invoke(runtime::FuncAddr fu
         auto const open = runtime::CallsInScope { *_host, runtime::CallsIn::Open };
         return _host->invoke(function, args, results);
     }
-    if (!_borrowed)
-        _borrowed.emplace(_store->innermostRootScope());
-    return reenterChecked(*_state, *_borrowed, function, args, results);
+    if (!_checked)
+        _checked.emplace(*_store, *_stack);
+    return reenterChecked(*_state, _checked->borrowed, function, args, results);
 }
 
 bool ReentryContext::pinThrown(runtime::ExnAddr exception)
 {
     ISOLINE_PRECONDITION(_state != nullptr);
     auto& store = *_store;
-    if (!_borrowed)
-        _borrowed.emplace(store.innermostRootScope());
+    if (!_checked)
+        _checked.emplace(store, *_stack);
     auto const reference = runtime::Ref { .kind = runtime::RefKind::Exn,
                                           .heap = { .kind = binary::AbstractHeapType::Exn },
                                           .address = exception };
-    return _borrowed->pin(store.hostRoots(), reference, store.innermostRootScope()).has_value();
+    return _checked->borrowed.pin(store.hostRoots(), reference, store.innermostRootScope()).has_value();
+}
+
+namespace
+{
+    /// A root scope opened on @p stack, the innermost of it, in a store with object types; none in one
+    /// without.
+    [[nodiscard]] std::optional<runtime::HostRootScope> rootScopeOf(runtime::Store& store,
+                                                                    runtime::ExecutionContext& stack) noexcept
+    {
+        if (!store.hasObjectTypes())
+            return std::nullopt;
+        return std::optional<runtime::HostRootScope> { std::in_place,
+                                                       store.hostRoots(),
+                                                       stack.innermostRootScope() };
+    }
+} // namespace
+
+ReentryContext::CheckedRoots::CheckedRoots(runtime::Store& store, runtime::ExecutionContext& stack) noexcept:
+    scope { rootScopeOf(store, stack) }, borrowed { stack.innermostRootScope() }
+{
 }
 
 void LaneRootSlotsDelete::operator()(LaneRootSlots* slots) const noexcept
