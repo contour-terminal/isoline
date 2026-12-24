@@ -34,6 +34,7 @@
 #include <isoline/cache/ObjectError.hpp>
 #include <isoline/cli/EngineChoice.hpp>
 #include <isoline/cli/GuestDrive.hpp>
+#include <isoline/cli/Reactor.hpp>
 #include <isoline/cli/RunFailures.hpp>
 #include <isoline/cli/ToolCache.hpp>
 #include <isoline/cli/ValueText.hpp>
@@ -332,6 +333,15 @@ GuestOutcome PreparedModule::drive(ITurnHook* turns) const
         return std::unexpected { instantiateFailure(instance.error(), _input) };
     if (askBetweenTurns(turns) == Turn::End)
         return GuestEnd { .kind = GuestEndKind::Stopped };
+    // A reactor is initialized once, before the export it is run for.
+    if (initializesBefore(_module, _invocation.name))
+    {
+        auto const initialize = instance->function(ReactorInitializer);
+        if (auto const called = instance->call(*initialize, {}, {}); !called)
+            return std::unexpected { callFailure(called.error(), _input) };
+        if (askBetweenTurns(turns) == Turn::End)
+            return GuestEnd { .kind = GuestEndKind::Stopped };
+    }
     auto const function = instance->function(_invocation.name);
     auto results = std::vector<api::Value>(_invocation.type->results.size());
     if (auto const called = instance->call(*function, _invocation.arguments, results); !called)

@@ -46,14 +46,18 @@ namespace
         VerbOption option;    ///< The option.
         std::string_view key; ///< Its key; empty: its long name in camel case.
         HostPath path;        ///< What its value names.
+        FileUse use;          ///< What is done with that.
     };
 
     /// The options that differ; every other one is its camel-cased name and names no path. Those that grant
     /// a directory or a variable are read as values (LaunchPlan::grants).
     constexpr auto LaunchOptionRows = std::to_array<LaunchOptionRow>({
-        { .option = VerbOption::WorkingDirectory, .key = "guestCwd", .path = HostPath::None },
-        { .option = VerbOption::WasiCallLog, .key = {}, .path = HostPath::Whole },
-        { .option = VerbOption::TlsTrust, .key = {}, .path = HostPath::NotSystem },
+        { .option = VerbOption::WorkingDirectory,
+          .key = "guestCwd",
+          .path = HostPath::None,
+          .use = FileUse::None },
+        { .option = VerbOption::WasiCallLog, .key = {}, .path = HostPath::Whole, .use = FileUse::Written },
+        { .option = VerbOption::TlsTrust, .key = {}, .path = HostPath::NotSystem, .use = FileUse::Read },
     });
 
     /// `--tls-trust`'s value that is no file.
@@ -96,22 +100,26 @@ namespace
         return strings;
     }
 
-    /// Paths as the tool opens them: from the launch's directory, where it names one.
+    /// The paths of one key, as the tool opens them: from the launch's directory, where it names one. Every
+    /// file is noted in the plan as it is read here, so that no key can keep one to itself.
     class HostPaths
     {
       public:
-        /// @param base The launch's `cwd`; none: the server's own directory.
-        explicit HostPaths(std::optional<std::filesystem::path> base): _base { std::move(base) } {}
+        /// @param base The launch's `cwd`; none: the server's own directory. @param plan Where files are
+        /// noted. Both outlive this.
+        /// @param use What is done with the key's files. One of a key that should have none counts as read,
+        /// which protects it.
+        HostPaths(std::optional<std::filesystem::path> const& base, LaunchPlan& plan, FileUse use):
+            _base { &base }, _files { use == FileUse::Written ? &plan.writtenFiles : &plan.readFiles }
+        {
+        }
 
         /// @param text A path of the launch.
         /// @return It, for the tool's file access, where `-` would be a standard stream: that is the
         /// client's.
         [[nodiscard]] std::string of(std::string_view text) const
         {
-            auto const path = core::pathFromUtf8(text);
-            if (_base.has_value() && path.has_value() && !text.empty())
-                return core::pathToUtf8(*_base / *path);
-            return text == StandardStreamPath ? std::format("./{}", text) : std::string { text };
+            return _files->emplace_back(resolved(text));
         }
 
         /// @param text An option's value. @param kind What it names.
@@ -131,11 +139,20 @@ namespace
         /// @return Where it is.
         [[nodiscard]] std::filesystem::path directoryAt(std::filesystem::path const& path) const
         {
-            return _base.has_value() ? *_base / path : path;
+            return _base->has_value() ? **_base / path : path;
         }
 
       private:
-        std::optional<std::filesystem::path> _base;
+        [[nodiscard]] std::string resolved(std::string_view text) const
+        {
+            auto const path = core::pathFromUtf8(text);
+            if (_base->has_value() && path.has_value() && !text.empty())
+                return core::pathToUtf8(**_base / *path);
+            return text == StandardStreamPath ? std::format("./{}", text) : std::string { text };
+        }
+
+        std::optional<std::filesystem::path> const* _base;
+        std::vector<std::string>* _files;
     };
 
     /// Adds one option of `run`, as the launch gives it, to a command line.
@@ -404,9 +421,10 @@ namespace
     /// One key of a launch that is no option of `run`.
     struct LaunchKeyRow
     {
-        std::string_view key; ///< The key.
-        KeyReader read;       ///< What reads it.
-        KeyWords words;       ///< What the documentation says of it.
+        std::string_view key;        ///< The key.
+        KeyReader read;              ///< What reads it.
+        KeyWords words;              ///< What the documentation says of it.
+        FileUse use = FileUse::None; ///< What is done with the files it names.
     };
 
     /// The key the program is named by, which is `run`'s operand.
@@ -440,31 +458,36 @@ namespace
           .words = { .type = "string",
                      .fallback = "empty: the input is at its end",
                      .does = "The file a component reads as its standard input.",
-                     .example = R"("input.txt")" } },
+                     .example = R"("input.txt")" },
+          .use = FileUse::Read },
         { .key = "stdout",
           .read = &readPath<&LaunchPlan::output>,
           .words = { .type = "string",
                      .fallback = "the editor's console",
                      .does = "The file the standard output is written to.",
-                     .example = R"("output.txt")" } },
+                     .example = R"("output.txt")" },
+          .use = FileUse::Written },
         { .key = "stderr",
           .read = &readPath<&LaunchPlan::error>,
           .words = { .type = "string",
                      .fallback = "the editor's console",
                      .does = "The file a component's standard error is written to.",
-                     .example = R"("errors.txt")" } },
+                     .example = R"("errors.txt")" },
+          .use = FileUse::Written },
         { .key = "formatters",
           .read = &readPaths<&LaunchPlan::formatters>,
           .words = { .type = "array of strings",
                      .fallback = "none",
                      .does = "Files of rules that say how values of your types are shown.",
-                     .example = R"(["rules.json"])" } },
+                     .example = R"(["rules.json"])" },
+          .use = FileUse::Read },
         { .key = "symbolFiles",
           .read = &readPaths<&LaunchPlan::symbolFiles>,
           .words = { .type = "array of strings",
                      .fallback = "none",
                      .does = "Files with the debug information that a module names but does not hold.",
-                     .example = R"(["shop.debug.wasm"])" } },
+                     .example = R"(["shop.debug.wasm"])" },
+          .use = FileUse::Read },
         { .key = "sourceMap",
           .read = &readSourceMap,
           .words = { .type = "object, or array of pairs",
@@ -683,6 +706,20 @@ std::vector<std::string> launchKeys()
     return keys;
 }
 
+std::vector<std::string> launchKeysWith(FileUse use)
+{
+    auto keys = std::vector<std::string> {};
+    if (use == FileUse::Read)
+        keys.emplace_back(ProgramKey);
+    for (auto const& row: LaunchKeyRows)
+        if (row.use == use)
+            keys.emplace_back(row.key);
+    for (auto const& row: LaunchOptionRows)
+        if (row.use == use)
+            keys.push_back(launchKeyOf(row.option));
+    return keys;
+}
+
 std::vector<std::string> keysWithoutEffect(LaunchPlan const& plan, ProgramKind kind)
 {
     auto others = std::vector<std::string> {};
@@ -714,8 +751,6 @@ std::expected<LaunchPlan, std::string> launchPlanFrom(json::Value const& argumen
         if (!path->empty())
             directory = *std::move(path);
     }
-    auto const paths = HostPaths { std::move(directory) };
-
     auto plan = LaunchPlan {};
     auto tokens = std::vector<std::string> { "--engine=interpreter" };
     auto const read = [&](std::string_view key, auto const& reader) -> Reading {
@@ -726,8 +761,11 @@ std::expected<LaunchPlan, std::string> launchPlanFrom(json::Value const& argumen
         return reader(*value);
     };
     for (auto const& row: LaunchKeyRows)
-        if (auto done = read(row.key,
-                             [&](json::Value const& value) { return row.read(row.key, value, paths, plan); });
+        if (auto done =
+                read(row.key,
+                     [&](json::Value const& value) {
+                         return row.read(row.key, value, HostPaths { directory, plan, row.use }, plan);
+                     });
             !done)
             return std::unexpected { std::move(done).error() };
     for (auto const option: RunOptions)
@@ -735,6 +773,9 @@ std::expected<LaunchPlan, std::string> launchPlanFrom(json::Value const& argumen
         if (std::ranges::contains(OptionsNoLaunchTakes, option))
             continue;
         auto const key = launchKeyOf(option);
+        auto const* const difference = differenceOf(option);
+        auto const paths =
+            HostPaths { directory, plan, difference == nullptr ? FileUse::None : difference->use };
         if (auto done =
                 read(key,
                      [&](json::Value const& value) -> Reading {
@@ -761,7 +802,7 @@ std::expected<LaunchPlan, std::string> launchPlanFrom(json::Value const& argumen
     // Read as `run` reads its own command line, so that a value is refused as there. A path like an option's
     // name stands behind the `--`.
     tokens.emplace_back("--");
-    tokens.push_back(paths.of(*name));
+    tokens.push_back(HostPaths { directory, plan, FileUse::Read }.of(*name));
     auto const views = std::vector<std::string_view>(tokens.begin(), tokens.end());
     auto command = parseVerbArguments(
         VerbSyntax { .verb = "launch", .options = RunOptions, .trailing = TrailingArguments::Refused },

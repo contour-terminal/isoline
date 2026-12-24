@@ -117,6 +117,12 @@ namespace
         }
     }
 
+    /// Whether an enumerator has a name to show; one of blanks would be no text to write.
+    [[nodiscard]] bool hasName(Enumerator const& enumerator)
+    {
+        return !trimmed(enumerator.name).empty();
+    }
+
     /// The enumerators a value is made of, if the enumeration is one of flags: two of its values at least are
     /// single bits, and all others are made of these.
     /// @return Their names joined by `|`; nothing for another enumeration, and for a value with other bits.
@@ -124,7 +130,7 @@ namespace
                                                        Wide const& value)
     {
         auto const isFlag = [](Enumerator const& each) {
-            return std::popcount(each.value.low) + std::popcount(each.value.high) == 1;
+            return hasName(each) && std::popcount(each.value.low) + std::popcount(each.value.high) == 1;
         };
         auto all = Wide {};
         for (auto const& flag: enumerators | std::views::filter(isFlag))
@@ -154,7 +160,7 @@ namespace
         auto const& enumerators = *list;
         auto const bits = value.lowest(type.bits);
         auto const row = std::ranges::find(enumerators, bits, &Enumerator::value);
-        if (row != enumerators.end() && !row->name.empty())
+        if (row != enumerators.end() && hasName(*row))
             return shownName(row->name);
         return flagsText(enumerators, bits).value_or(value.decimal(type.signedness));
     }
@@ -265,10 +271,30 @@ namespace
         return Wide { .low = std::bit_cast<uint32_t>(std::copysign(single, isNegative ? -1.0F : 1.0F)) };
     }
 
+    /// The enumerator whose name is shown as @p text is, so that what is shown can be written as it stands.
+    /// @return Its value; nothing if there is none; or that nobody can tell which of several is meant.
+    [[nodiscard]] std::expected<std::optional<Wide>, SymbolError> enumeratorShownAs(
+        std::span<Enumerator const> enumerators, std::string_view text)
+    {
+        auto const shown = shownName(text);
+        auto result = std::optional<Wide> {};
+        for (auto const& each: enumerators)
+        {
+            if (shown.empty() || trimmed(shownName(each.name)) != shown)
+                continue;
+            if (result.has_value() && *result != each.value)
+                return std::unexpected { SymbolError {
+                    .code = SymbolErrorCode::OutOfRange,
+                    .detail = std::format("several of its enumerators are shown as `{}`", shown) } };
+            result = each.value;
+        }
+        return result;
+    }
+
     /// The enumerator a person means by @p text, which may stand behind the name of its enumeration.
-    [[nodiscard]] std::optional<Wide> enumeratorNamed(std::span<Enumerator const> enumerators,
-                                                      std::string_view enumeration,
-                                                      std::string_view text)
+    [[nodiscard]] std::expected<Wide, SymbolError> enumeratorNamed(std::span<Enumerator const> enumerators,
+                                                                   std::string_view enumeration,
+                                                                   std::string_view text)
     {
         auto const colons = text.rfind("::");
         auto const name = colons == std::string_view::npos ? text : text.substr(colons + 2);
@@ -280,10 +306,32 @@ namespace
                 && (enumeration.size() == scope.size()
                     || enumeration.substr(0, enumeration.size() - scope.size()).ends_with("::"));
             if (!isTail)
-                return std::nullopt;
+                return refused(SymbolErrorCode::OutOfRange);
         }
-        auto const row = std::ranges::find(enumerators, name, &Enumerator::name);
-        return row != enumerators.end() && !name.empty() ? std::optional { row->value } : std::nullopt;
+        auto const value = enumeratorShownAs(enumerators, name);
+        if (!value.has_value())
+            return std::unexpected { value.error() };
+        return value->has_value() ? std::expected<Wide, SymbolError> { **value }
+                                  : refused(SymbolErrorCode::OutOfRange);
+    }
+
+    /// What @p text means that names enumerators with a `|` between them.
+    [[nodiscard]] std::expected<Wide, SymbolError> flagsNamed(std::span<Enumerator const> enumerators,
+                                                              std::string_view enumeration,
+                                                              std::string_view text)
+    {
+        if (text.empty())
+            return refused(SymbolErrorCode::OutOfRange);
+        auto result = Wide {};
+        for (auto const part: std::views::split(text, '|'))
+        {
+            auto const value = enumeratorNamed(
+                enumerators, enumeration, trimmed(std::string_view { part.begin(), part.end() }));
+            if (!value.has_value())
+                return value;
+            result = { .low = result.low | value->low, .high = result.high | value->high };
+        }
+        return result;
     }
 
     [[nodiscard]] std::expected<Wide, SymbolError> parseEnumeration(Types const& types,
@@ -291,24 +339,23 @@ namespace
                                                                     uint32_t count,
                                                                     std::string_view text)
     {
-        auto const isNumber = !text.empty() && std::string_view { "+-0123456789" }.contains(text.front());
-        if (isNumber)
-            return parseNumber(text, count, type.signedness);
         auto const list = types.enumeratorsOf(type);
         auto const& enumerators = *list;
+        // The whole text first: a damaged name may have anything in it, also what stands between two names.
+        auto const whole = enumeratorShownAs(enumerators, text);
+        if (!whole.has_value())
+            return std::unexpected { whole.error() };
+        auto const isNumber = !text.empty() && std::string_view { "+-0123456789" }.contains(text.front());
+        if (isNumber && !whole->has_value())
+            return parseNumber(text, count, type.signedness);
         auto const enumeration = types.nameOf(Type { .written = type.actual, .actual = type.actual });
-        auto result = Wide {};
-        for (auto const part: std::views::split(text, '|'))
-        {
-            auto const value = enumeratorNamed(
-                enumerators, enumeration, trimmed(std::string_view { part.begin(), part.end() }));
-            if (!value.has_value())
-                return refused(SymbolErrorCode::OutOfRange);
-            result = { .low = result.low | value->low, .high = result.high | value->high };
-        }
-        auto const bits = result.lowest(count);
+        auto const result = whole->has_value() ? std::expected<Wide, SymbolError> { **whole }
+                                               : flagsNamed(enumerators, enumeration, text);
+        if (!result.has_value())
+            return result;
+        auto const bits = result->lowest(count);
         // A bit field may be too narrow for the enumerator.
-        if (text.empty() || bits.extended(count, type.signedness).lowest(type.bits) != result)
+        if (bits.extended(count, type.signedness).lowest(type.bits) != *result)
             return refused(SymbolErrorCode::OutOfRange);
         return bits;
     }

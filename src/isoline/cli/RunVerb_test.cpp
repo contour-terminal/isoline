@@ -275,6 +275,57 @@ std::vector<std::string_view> runnableEngines()
 
 } // namespace
 
+TEST_CASE("Run.aReactorIsInitializedBeforeAnExport")
+{
+    // `_initialize` traps where it is called again; `count` tells that it ran.
+    constexpr auto Reactor = std::string_view { R"((module
+  (global $count (mut i32) (i32.const 0))
+  (func (export "_initialize")
+    (if (global.get $count) (then unreachable))
+    (global.set $count (i32.add (global.get $count) (i32.const 1))))
+  (func (export "count") (result i32) (global.get $count))))" };
+    auto harness = Harness {};
+    harness.files.add("a.wat", Reactor);
+    SECTION("before another export, once")
+    {
+        CHECK(harness.run("a.wat", "count") == ExitCode::Success);
+        CHECK(harness.output.str() == "1\n");
+        CHECK(harness.diagnostics.str().empty());
+    }
+    SECTION("not where it is what is invoked")
+    {
+        CHECK(harness.run("a.wat", "_initialize") == ExitCode::Success);
+        CHECK(harness.diagnostics.str().empty());
+    }
+    SECTION("a command is not initialized")
+    {
+        harness.files.add("b.wat", R"((module
+  (global $count (mut i32) (i32.const 0))
+  (func (export "_initialize") (global.set $count (i32.const 1)))
+  (func (export "_start"))
+  (func (export "count") (result i32) (global.get $count))))");
+        CHECK(harness.run("b.wat", "count") == ExitCode::Success);
+        CHECK(harness.output.str() == "0\n");
+    }
+    SECTION("one that takes or returns something is no initializer")
+    {
+        harness.files.add("b.wat", R"((module
+  (func (export "_initialize") (result i32) unreachable)
+  (func (export "count") (result i32) (i32.const 0))))");
+        CHECK(harness.run("b.wat", "count") == ExitCode::Success);
+        CHECK(harness.output.str() == "0\n");
+    }
+    SECTION("its trap ends the run as the export's does")
+    {
+        harness.files.add("b.wat", R"((module
+  (func (export "_initialize") unreachable)
+  (func (export "count") (result i32) (i32.const 0))))");
+        CHECK(harness.run("b.wat", "count") == ExitCode::Trapped);
+        CHECK(harness.diagnostics.str() == "b.wat: trap: unreachable\n");
+        CHECK(harness.output.str().empty());
+    }
+}
+
 TEST_CASE("Run.invokesAnExport")
 {
     auto harness = Harness {};

@@ -38,6 +38,7 @@ target_sources(isoline_cli
         ComponentRun.cpp
         ComponentSupport.cpp
         DebugLauncher.cpp
+        DebugLog.cpp
         DebugStreams.cpp
         DebugVerb.cpp
         EngineChoice.cpp
@@ -72,6 +73,7 @@ target_sources(isoline_cli
             ComponentRun.hpp
             ComponentSupport.hpp
             DebugLauncher.hpp
+            DebugLog.hpp
             DebugStreams.hpp
             EngineChoice.hpp
             FaultHandlerProvider.hpp
@@ -83,6 +85,7 @@ target_sources(isoline_cli
             IsolineApp.hpp
             LaunchArguments.hpp
             ModuleRun.hpp
+            Reactor.hpp
             NetworkOptions.hpp
             Reference.hpp
             RequestWatchdog.hpp

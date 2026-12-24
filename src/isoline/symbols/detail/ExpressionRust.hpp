@@ -36,7 +36,8 @@ class RustReading
 
     /// Reads a literal, or computes an operator that is no `&&` or `||`. The operands were given or computed
     /// before.
-    /// @param node The node: an IntegerNode, a RealNode, a UnaryNode or a BinaryNode.
+    /// @param node The node: an IntegerNode, a RealNode, a UnaryNode or a BinaryNode. Any other has no
+    /// number.
     /// @return Nothing, or why Rust has no number for it.
     [[nodiscard]] std::expected<void, ExpressionError> compute(NodeIndex node);
 
@@ -79,6 +80,7 @@ class RustReading
     [[nodiscard]] Computed literalLike(NodeIndex index, IntegerNode const& node, Number const& like) const;
     /// Calls itself for the operands of an open operation, of which the tree's depth bounds how many there
     /// are.
+    /// @param index A node that is open.
     [[nodiscard]] Computed openLike(NodeIndex index, Number const& like) const;
     [[nodiscard]] Computed unary(NodeIndex index, Operator op, Number const& operand) const;
     [[nodiscard]] Computed infix(NodeIndex index, Operator op, Number const& left, Number const& right) const;

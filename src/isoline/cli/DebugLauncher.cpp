@@ -29,6 +29,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/cli/ComponentRun.hpp>
 #include <isoline/cli/ComponentSupport.hpp>
+#include <isoline/cli/DebugLog.hpp>
 #include <isoline/cli/DebugStreams.hpp>
 #include <isoline/cli/FeatureChoices.hpp>
 #include <isoline/cli/GuestDrive.hpp>
@@ -494,18 +495,10 @@ namespace
         /// Refuses a launch that would write over what it reads.
         [[nodiscard]] std::expected<void, Failure> checkOutputs(LaunchPlan const& plan) const
         {
-            auto inputs = std::vector<std::string> { plan.command.input };
-            inputs.insert(inputs.end(), plan.symbolFiles.begin(), plan.symbolFiles.end());
-            inputs.insert(inputs.end(), plan.formatters.begin(), plan.formatters.end());
-            if (plan.input.has_value())
-                inputs.push_back(*plan.input);
-            for (auto const& output:
-                 { plan.output, plan.error, plan.command.option(VerbOption::WasiCallLog) })
-                if (output.has_value())
-                    for (auto const& input: inputs)
-                        if (auto checked = checkOutput(_context, input, *output, OutputContent::Text);
-                            !checked)
-                            return checked;
+            for (auto const& output: plan.writtenFiles)
+                for (auto const& input: plan.readFiles)
+                    if (auto checked = checkOutput(_context, input, output, OutputContent::Text); !checked)
+                        return checked;
             return {};
         }
 
@@ -603,6 +596,9 @@ std::expected<dap::Loaded, dap::LaunchError> DebugLauncher::load(json::Value con
     auto plan = launchPlanFrom(arguments, _context.environment.processEnvironment);
     if (!plan)
         return std::unexpected { dap::LaunchError { .message = std::move(plan).error() } };
+    if (_log != nullptr)
+        if (auto begun = _log->begin(plan->readFiles); !begun)
+            return std::unexpected { dap::LaunchError { .message = std::move(begun).error().message } };
     return Loading { _context, *plan, debugger, output }
         .load(*std::move(plan))
         .transform_error(

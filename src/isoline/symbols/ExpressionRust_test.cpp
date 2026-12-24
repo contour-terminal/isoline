@@ -145,6 +145,18 @@ TEST_CASE("ExpressionRust.agreesWithTheCompiler")
     CHECK(compared > 4000);
 }
 
+TEST_CASE("ExpressionRust.aNodeThatIsNoNumberHasNone")
+{
+    auto const tree = parseExpression("name + 1");
+    REQUIRE(tree.has_value());
+    auto reading = RustReading { *tree, 32 };
+    for (auto const node: { NodeIndex { 0 }, NodeIndex { 1 }, NodeIndex { 2 } })
+        CHECK(reading.compute(node).has_value());
+    CHECK(reading.numberOf(0).error().code == Code::NoNumber);
+    CHECK(reading.numberOf(1) == Number { int32_t { 1 } });
+    CHECK(reading.numberOf(2).error().code == Code::NoNumber);
+}
+
 TEST_CASE("ExpressionRust.saysWhatDoesNotFit")
 {
     auto const variables = Variables { { "byte", uint8_t { 200 } },
@@ -164,6 +176,11 @@ TEST_CASE("ExpressionRust.saysWhatDoesNotFit")
              { "byte == half", Code::MixedTypes, "byte == half", "`u8` and `u16`" },
              { "byte == 256", Code::NumberTooLarge, "256", "it is no `u8`" },
              { "byte == 1 + (2 << 1) + 300", Code::NumberTooLarge, "300", "it is no `u8`" },
+             { "byte == 300 + 1", Code::NumberTooLarge, "300", "it is no `u8`" },
+             { "p << 1", Code::PointerArithmetic, "p << 1", "an element is written `p[1]`" },
+             { "1 + p", Code::PointerArithmetic, "1 + p", "an element is written `p[1]`" },
+             { "byte << p", Code::PointerArithmetic, "byte << p", "an element is written `p[1]`" },
+             { "yes << 1", Code::MixedTypes, "yes << 1", "`bool` has no `<<`" },
              { "ratio == 1", Code::MixedTypes, "1", "write a fraction, as in `1.0`" },
              { "neg == 1.0", Code::MixedTypes, "1.0", "the other side is `i32`" },
              { "1 + 1.0", Code::MixedTypes, "1 + 1.0", "write a fraction, as in `1.0`" },

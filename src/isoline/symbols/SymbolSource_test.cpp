@@ -138,10 +138,11 @@ class Keyed final: public Named
   public:
     explicit Keyed(std::vector<std::string> names): Named { "keyed" }, _names { std::move(names) } {}
 
-    [[nodiscard]] Children children(uint64_t first, uint32_t /*count*/) override
+    [[nodiscard]] Children children(uint64_t first, uint32_t count) override
     {
-        auto result = Children {};
-        for (auto const& name: _names | std::views::drop(first))
+        auto result =
+            Children { .end = first + count < _names.size() ? WalkEnd::PageFull : WalkEnd::Complete };
+        for (auto const& name: _names | std::views::drop(first) | std::views::take(count))
             result.values.emplace_back(std::make_shared<Named>(name));
         return result;
     }
@@ -223,6 +224,7 @@ TEST_CASE("SymbolSource.aValueThatKnowsNoMoreFindsItsChildrenByAWalk")
     CHECK_FALSE(whole.number().has_value());
     CHECK_FALSE(whole.element(0).has_value());
     CHECK_FALSE(whole.quoted(9).has_value());
+    CHECK(whole.numberRole() == NumberRole::Plain);
     CHECK_FALSE(whole.address().has_value());
 
     // Where the walk broke off there may be one.
@@ -296,6 +298,11 @@ TEST_CASE("SymbolSource.aKeyWhoseNameIsCutMayBeTheOneMeant")
     CHECK(map.child(R"(["short"])").certainty == Certainty::Certain);
     CHECK_FALSE(map.child(R"(["a long key"])").value.has_value());
     CHECK(map.child(R"(["a long key"])").certainty == Certainty::Uncertain);
+    // The one that is cut may be on an earlier page.
+    auto names = std::vector<std::string>(250, "other");
+    names.front() = R"(["a long"...])";
+    CHECK(Value { std::make_shared<Keyed>(names) }.child(R"(["a long key"])").certainty
+          == Certainty::Uncertain);
     CHECK(map.child(R"(["a long key"])").detail == "it may be one whose name is cut");
     // What is no key is not cut.
     CHECK(map.child("other").certainty == Certainty::Certain);

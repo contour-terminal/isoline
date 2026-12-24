@@ -27,6 +27,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/cli/Reactor.hpp>
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
@@ -298,9 +299,10 @@ namespace
             auto const function = instance->function("run");
             if (!function.has_value())
                 throw std::runtime_error { "there is no `run`" };
-            // A program of the SDK without `main` wants that called first.
-            if (auto const initialize = instance->function("_initialize"); initialize.has_value())
-                if (!instance->call(*initialize, {}, {}).has_value())
+            // As the CLI's launcher does it.
+            if (cli::initializesBefore(module, "run"))
+                if (auto const initialize = instance->function(cli::ReactorInitializer);
+                    !instance->call(*initialize, {}, {}).has_value())
                     return { .exitCode = TrapExit, .error = "_initialize did not return" };
             // The debug guests give a number, which is the exit code here.
             auto results = std::vector<api::Value>(function->type().results.size());

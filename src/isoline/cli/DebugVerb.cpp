@@ -12,7 +12,7 @@
 #include <utility>
 
 #include <isoline/cli/DebugLauncher.hpp>
-#include <isoline/cli/FileAccess.hpp>
+#include <isoline/cli/DebugLog.hpp>
 #include <isoline/cli/ServerThreads.hpp>
 #include <isoline/cli/VerbArguments.hpp>
 #include <isoline/cli/VerbSupport.hpp>
@@ -56,53 +56,46 @@ namespace
                                                                  : std::string_view { outcome->reason }) };
     }
 
-    /// Writes what the verb has to say, to the log where the command line names one.
-    /// @param context The verb's. @param log `--log`'s file; none: standard error.
+    /// Writes what the verb has to say, to the log where there is one.
+    /// @param context The verb's. @param log The log; null: standard error.
     /// @param failure What was wrong; none: nothing was.
     /// @return What the verb exits with.
     [[nodiscard]] ExitCode concluded(VerbContext const& context,
-                                     std::optional<std::string> const& log,
+                                     DebugLog* log,
                                      std::optional<Failure> const& failure)
     {
         auto const code = failure.has_value() ? exitCodeOf(failure->refusal) : ExitCode::Success;
-        if (!log.has_value())
-        {
-            if (failure.has_value())
-                context.diagnostics << failure->message << '\n';
-            return code;
-        }
-        auto const text = std::format(
-            "{}\n", failure.has_value() ? failure->message : std::format("{}: the session is over", Subject));
-        auto const written = writeOutput(context, *log, std::as_bytes(std::span { text }));
+        auto const written =
+            log == nullptr
+                ? std::expected<void, Failure> {}
+                : log->conclude(failure.has_value() ? failure->message
+                                                    : std::format("{}: the session is over", Subject));
         // The log's own failure is told where a person may still see it, and does not hide the session's.
-        return written || failure.has_value() ? code : reported(context, written);
+        if (failure.has_value() && (log == nullptr || !written))
+            context.diagnostics << failure->message << '\n';
+        return failure.has_value() ? code : reported(context, written);
     }
 
     /// Serves one client, on this thread and two of its own.
     [[nodiscard]] ExitCode serveClient(VerbContext const& context, VerbArguments const& arguments)
     {
         auto const& environment = context.environment;
-        auto const& log = arguments.option(VerbOption::Log);
-        if (log == StandardStreamPath)
-            return reported(
-                context,
-                fail(
-                    Refusal::CommandLine,
-                    std::format("{}: error: standard output is the client's; name a file (--log)", Subject)));
-        // A log nobody can write is told before a session, and a server that is killed leaves this line.
-        if (log.has_value())
-        {
-            auto const text = std::format("{}: the session has begun\n", Subject);
-            if (auto const begun = writeOutput(context, *log, std::as_bytes(std::span { text })); !begun)
-                return reported(context, begun);
-        }
         if (environment.debugClient == nullptr || environment.loop == nullptr)
             return reported(
                 context,
                 fail(Refusal::InternalError,
                      std::format("{}: error: internal error: no client or no event loop", Subject)));
+        auto log = std::optional<DebugLog> {};
+        if (auto const& path = arguments.option(VerbOption::Log); path.has_value())
+        {
+            auto opened = DebugLog::open(context, *path);
+            if (!opened)
+                return reported(context, std::unexpected { std::move(opened).error() });
+            log.emplace(*std::move(opened));
+        }
+        auto* const logOrNone = log.has_value() ? &*log : nullptr;
         auto const client = environment.debugClient();
-        auto launcher = DebugLauncher { context };
+        auto launcher = DebugLauncher { context, logOrNone };
         auto clock = dap::SteadyWaitClock {};
         auto session = dap::Session { *client, launcher, clock };
         auto outcome = std::optional<dap::SessionOutcome> {};
@@ -110,7 +103,7 @@ namespace
                                                     .serve = [&session] { session.serve(); },
                                                     .run = [&] { outcome = session.run(); },
                                                     .end = [&client] { client->close(); } });
-        auto const code = concluded(context, log, failureOf(end, outcome));
+        auto const code = concluded(context, logOrNone, failureOf(end, outcome));
         // Before anything here is destroyed: a stuck thread still uses the client and the session.
         if (end.threads == ServerThreadsEnd::Stuck)
             endProcessAtOnce(context, code); // uncovered(stuck-client)
