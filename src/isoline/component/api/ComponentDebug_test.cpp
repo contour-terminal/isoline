@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -476,6 +477,53 @@ namespace
         (export "resume-later" (func $resume-later))
         (export "yield" (func $yield))))))
       (func (export "hands") async (result u32) (canon lift (core func $i "hands")))
+    ))" };
+
+    /// A guest that waits in one thread, with frames, locals and operands to read, while another, `beside`,
+    /// runs. Each export starts that one and waits.
+    /// - `nests` has 3 on its operand stack and calls `inner`, which has the locals 11 and 9 and the operands
+    ///   21 and 2.5, and yields.
+    /// - `tails` has 4 there and calls `tail`, whose place the yield takes by a tail call.
+    /// - `gone` has a yield take its own place.
+    /// - `atomic` has 5 there and waits in memory.atomic.wait32, until `beside` notifies it.
+    constexpr auto WaitingGuest = std::string_view { R"((component
+      (core type $start (func (param i32)))
+      (core module $libc (table (export "t") 1 funcref))
+      (core instance $libc (instantiate $libc))
+      (alias core export $libc "t" (core table $t))
+      (core func $new (canon thread.new-indirect $start (core table $libc "t")))
+      (core func $resume-later (canon thread.resume-later))
+      (core func $yield (canon thread.yield))
+      (core module $m
+        (import "" "t" (table 1 funcref))
+        (import "" "new" (func $new (param i32 i32) (result i32)))
+        (import "" "resume-later" (func $resume-later (param i32)))
+        (import "" "yield" (func $yield (result i32)))
+        (memory 1 1 shared)
+        (elem (i32.const 0) func $beside)
+        (func $beside (param i32) (drop (memory.atomic.notify (i32.const 0) (i32.const 1))))
+        (func $begin (call $resume-later (call $new (i32.const 0) (i32.const 0))))
+        (func $inner (param i32) (result i32) (local i64)
+          (local.set 1 (i64.const 9))
+          (i32.const 21) (f64.const 2.5) (drop (call $yield)) (drop))
+        (func $nests (export "nests") (result i32)
+          (call $begin) (i32.add (i32.const 3) (call $inner (i32.const 11))))
+        (func $tail (param i32) (result i32) (return_call $yield))
+        (func $tails (export "tails") (result i32)
+          (call $begin) (i32.add (i32.const 4) (call $tail (i32.const 12))))
+        (func $gone (export "gone") (result i32) (call $begin) (return_call $yield))
+        (func $atomic (export "atomic") (result i32)
+          (call $begin)
+          (i32.add (i32.const 5) (memory.atomic.wait32 (i32.const 0) (i32.const 0) (i64.const -1)))))
+      (core instance $i (instantiate $m (with "" (instance
+        (export "t" (table $t))
+        (export "new" (func $new))
+        (export "resume-later" (func $resume-later))
+        (export "yield" (func $yield))))))
+      (func (export "nests") async (result u32) (canon lift (core func $i "nests")))
+      (func (export "tails") async (result u32) (canon lift (core func $i "tails")))
+      (func (export "gone") async (result u32) (canon lift (core func $i "gone")))
+      (func (export "atomic") async (result u32) (canon lift (core func $i "atomic")))
     ))" };
 
     /// The host function `later`: it keeps its completions for the test to settle.
@@ -1218,6 +1266,96 @@ TEST_CASE("ComponentDebug.aThreadThatWaitsForAnotherIsListedAsWaiting", "[debug]
     }
 }
 
+TEST_CASE("ComponentDebug.theStackOfAWaitingThreadIsRead", "[debug]")
+{
+    /// A frame of the thread that waits: what it runs, the instruction it stands at, and its values.
+    struct Told
+    {
+        std::string function;
+        uint32_t instruction = 0;
+        std::vector<isoline::api::Value> locals {};
+        std::vector<isoline::api::Value> operands {};
+    };
+    struct Row
+    {
+        std::string_view name;
+        std::vector<Told> frames;
+        uint32_t result;
+    };
+    using isoline::api::F64;
+    using isoline::api::I32;
+    using isoline::api::I64;
+    auto const row = GENERATE(
+        Row { .name = "nests",
+              .frames = { { .function = "host" },
+                          { .function = "inner",
+                            .instruction = 4,
+                            .locals = { I32 { 11 }, I64 { 9 } },
+                            .operands = { I32 { 21 }, F64 { std::bit_cast<uint64_t>(2.5) } } },
+                          { .function = "nests", .instruction = 3, .operands = { I32 { 3 } } } },
+              .result = 24 },
+        Row { .name = "tails",
+              .frames = { { .function = "host" },
+                          { .function = "tails", .instruction = 3, .operands = { I32 { 4 } } } },
+              .result = 4 },
+        Row { .name = "gone", .frames = { { .function = "host" } }, .result = 0 },
+        // It waits in no host function, and stands at the wait itself, which took its three operands.
+        Row { .name = "atomic",
+              .frames = { { .function = "atomic", .instruction = 5, .operands = { I32 { 5 } } } },
+              .result = 5 });
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, {}, WaitingGuest };
+    program.guest.breakAt(program.component, "beside");
+    auto const same = [](std::expected<std::vector<debug::DebugValue>, debug::DebugError> const& read,
+                         std::vector<isoline::api::Value> const& expected) {
+        return read
+               && std::ranges::equal(*read, expected, [](debug::DebugValue const& one, auto const& other) {
+                      auto const* const value = std::get_if<isoline::api::Value>(&one);
+                      return value != nullptr && *value == other;
+                  });
+    };
+    program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+        auto const stacks = paused.suspended();
+        REQUIRE(stacks.size() == 1);
+        auto const& stack = stacks.front();
+        auto const threads = program.store->threads();
+        REQUIRE(threads.size() == 2);
+        CHECK(threads.front().stack == stack.id());
+        CHECK(threads.back().stack == paused.stack());
+        REQUIRE(stack.frames().size() == row.frames.size());
+        for (auto const index: std::views::iota(uint32_t { 0 }, static_cast<uint32_t>(row.frames.size())))
+        {
+            auto const& frame = stack.frames()[index];
+            auto const& told = row.frames[index];
+            if (told.function == "host")
+            {
+                CHECK(frame.kind == debug::FrameKind::Host);
+                CHECK(stack.locals(index).error_or(debug::DebugError::Expired)
+                      == debug::DebugError::NoSuchFrame);
+                CHECK(stack.operands(index).error_or(debug::DebugError::Expired)
+                      == debug::DebugError::NoSuchFrame);
+                continue;
+            }
+            auto const& module = *paused.moduleOf(frame);
+            CHECK(testing::functionName(module, frame.location.function) == told.function);
+            auto const map = debug::CodeMap::of(module);
+            REQUIRE(map.has_value());
+            CHECK(frame.location == map->locationOf(frame.location.function, told.instruction).value());
+            CHECK(stack.bodyOf(index).value() == map->bodyOf(frame.location.function).value());
+            CHECK(same(stack.locals(index), told.locals));
+            CHECK(same(stack.operands(index), told.operands));
+        }
+        CHECK_FALSE(stack.locals(static_cast<uint32_t>(row.frames.size())).has_value());
+        return std::nullopt;
+    };
+    auto pending = program.call(row.name);
+    REQUIRE(pending.has_value());
+    CHECK_FALSE(program.drive().has_value());
+    REQUIRE(pending->state() == PendingState::Returned);
+    CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == row.result);
+    CHECK(program.guest.events == Events { "Breakpoint beside" });
+}
+
 TEST_CASE("ComponentDebug.stoppingAtEveryInstructionOfTwoThreadsChangesNothing", "[debug][gc]")
 {
     auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
@@ -1239,6 +1377,7 @@ TEST_CASE("ComponentDebug.stoppingAtEveryInstructionOfTwoThreadsChangesNothing",
     auto debugged = Program { dispatch, {}, HandingGuest, Limits };
     auto stops = std::map<GuestThreadId, std::size_t> {};
     auto isStepping = false;
+    auto reads = std::size_t { 0 }; // of the thread that waits
     debugged.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
         for (auto const& thread: debugged.store->threads())
             if (thread.state == GuestThreadState::Running)
@@ -1248,6 +1387,16 @@ TEST_CASE("ComponentDebug.stoppingAtEveryInstructionOfTwoThreadsChangesNothing",
         {
             CHECK(paused.locals(index).has_value());
             CHECK(paused.operands(index).has_value());
+        }
+        for (auto const& stack: paused.suspended())
+        {
+            ++reads;
+            auto const count = static_cast<uint32_t>(stack.frames().size());
+            for (auto const index: std::views::iota(uint32_t { 1 }, count))
+            {
+                CHECK(stack.locals(index).has_value());
+                CHECK(stack.operands(index).has_value());
+            }
         }
         if (isStepping)
             return Resume { .kind = ResumeKind::StepIn };
@@ -1270,6 +1419,7 @@ TEST_CASE("ComponentDebug.stoppingAtEveryInstructionOfTwoThreadsChangesNothing",
         debugged.guest.breakAt(debugged.component, "takes-turns");
         CHECK(run(debugged) == expected);
         CHECK(stops.size() == 2);
+        CHECK(reads > 0);
     }
 }
 

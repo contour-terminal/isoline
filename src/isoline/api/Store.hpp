@@ -31,6 +31,11 @@ class Debugger;
 class PausedGuest;
 } // namespace isoline::debug
 
+namespace isoline::debug::detail
+{
+class StackReader;
+} // namespace isoline::debug::detail
+
 namespace isoline::fiber
 {
 class Fiber;
@@ -534,14 +539,15 @@ class CollectorKey
 };
 
 /// The key to what a debugger alone does to its store, a passkey: only debug::Debugger makes one, which asks
-/// what stack the store runs on, and debug::PausedGuest, which checks every value it writes, and reads and
-/// calls a paused guest without keeping its exceptions alive (Store::runtimeStore(), callForDebugger()), so
-/// that looking does not change what the guest does next.
+/// what stack the store runs on, and debug::PausedGuest with its detail::StackReader, which checks every
+/// value it writes, and reads and calls a paused guest without keeping its exceptions alive
+/// (Store::runtimeStore(), callForDebugger()), so that looking does not change what the guest does next.
 class DebuggerKey
 {
   private:
     friend class debug::Debugger;
     friend class debug::PausedGuest;
+    friend class debug::detail::StackReader;
 
     DebuggerKey() noexcept = default;
 };

@@ -396,6 +396,7 @@ using isoline::debug::StopAtEntry;
 using isoline::debug::StopOnThrow;
 using isoline::debug::StopOnTrap;
 using isoline::debug::StopReason;
+using isoline::debug::SuspendedStack;
 using isoline::debug::ThrowInstruction;
 using isoline::debug::ThrownException;
 } // namespace isoline::debug

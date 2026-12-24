@@ -2333,6 +2333,8 @@ then, and besides:
   calls in progress. `PausedGuest::frames()` is the stack of the thread that stopped, which is the one that
   `ComponentStore::threads()` lists as `GuestThreadState::Running`. The list has every thread, with an id that stays the
   same as long as the thread lives, the export whose call it belongs to, and what it waits for (`GuestWaitTable`).
+  `PausedGuest::suspended()` has the stacks of the threads that wait, with frames, locals and operands to read. An
+  entry's `stack` tells which is whose, as `PausedGuest::stack()` does for the one that stopped.
   A step belongs to its thread: what other threads run meanwhile does not end it, but a breakpoint there does, unless it
   is answered with `Proceed`. `requestPause()` is answered by whichever thread runs next. `Continue` lets all of them go
   on, in their turns; one cannot go on alone, as it would soon wait for another. A function lifted with a callback runs

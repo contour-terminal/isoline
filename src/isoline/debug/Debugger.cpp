@@ -83,7 +83,7 @@ namespace
 } // namespace
 
 /// What the engine of a debugger's store tells it, and what it answers.
-class Debugger::Hook final: public runtime::IDebugHook
+class Debugger::Hook final: public runtime::IDebugHook, public detail::ISuspendedStacks
 {
   public:
     /// @param handler The client; must outlive it.
@@ -259,6 +259,19 @@ class Debugger::Hook final: public runtime::IDebugHook
         noteReportedTraps();
     }
 
+    [[nodiscard]] std::vector<SuspendedStack> suspendedBeside(api::StackId stopped) const override
+    {
+        auto stacks = std::vector<SuspendedStack> {};
+        for (auto const& running: _running)
+        {
+            auto const id = api::StackId { *running.context };
+            if (id != stopped && !std::ranges::contains(stacks, id, &SuspendedStack::id))
+                stacks.push_back(
+                    SuspendedStack { id, invocationsOn(*running.context), _table, *_store, _period });
+        }
+        return stacks;
+    }
+
   private:
     /// Whether a trap that was reported in a guest call an invocation's host function made may yet end the
     /// invocation too, passed on by that function.
@@ -338,6 +351,17 @@ class Debugger::Hook final: public runtime::IDebugHook
     [[nodiscard]] bool isTerminating(runtime::ExecutionContext const& context) noexcept
     {
         return outermostOf(context).termination == Termination::Asked;
+    }
+
+    /// The invocations in progress on the stack @p context, the newest first.
+    [[nodiscard]] std::vector<runtime::IDebuggedInvocation*> invocationsOn(
+        runtime::ExecutionContext const& context) const
+    {
+        auto invocations = std::vector<runtime::IDebuggedInvocation*> {};
+        for (auto const& running: _running | std::views::reverse)
+            if (running.context == &context)
+                invocations.push_back(running.invocation);
+        return invocations;
     }
 
     /// The record of @p invocation, which is in progress (checked). The one that runs is the newest, or was
@@ -449,7 +473,10 @@ class Debugger::Hook final: public runtime::IDebugHook
         auto told = cause;
         if (stop.requests != 0)
             told.pauseRequest = PausedGuest::PauseRequest::Answered;
-        auto guest = PausedGuest { told, stackFrom(*stop.invocation), _table, *_store, _period };
+        auto guest = PausedGuest { told,   api::StackId { currentContext() },
+                                   *this,  stackFrom(*stop.invocation),
+                                   _table, *_store,
+                                   _period };
         _handling = Handling::InProgress;
         auto const resume = _handler->onStop(guest);
         _handling = Handling::No;

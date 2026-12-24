@@ -83,10 +83,12 @@ class DebuggedComponent final: public debug::IDebugHandler
                                StopText text = StopText::AllFrames,
                                isoline::api::StoreLimits const& limits = { .maxSteps = DebuggedSteps },
                                isoline::api::DebugCode code = isoline::api::DebugCode::Emitted):
-        engine { isoline::api::EngineConfig { .engine = isoline::api::ExecutionEngine::Interpreter,
-                                              .dispatch = dispatch,
-                                              .debugCode = code,
-                                              .store = limits } },
+        engine { isoline::api::EngineConfig {
+            .features = isoline::FeatureSet::wasm3().with(isoline::Feature::Threads),
+            .engine = isoline::api::ExecutionEngine::Interpreter,
+            .dispatch = dispatch,
+            .debugCode = code,
+            .store = limits } },
         debugger { *this, options },
         _text { text }
     {

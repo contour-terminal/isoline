@@ -12,6 +12,7 @@
 
 #include <isoline/api/CallError.hpp>
 #include <isoline/api/Extern.hpp>
+#include <isoline/api/StackId.hpp>
 #include <isoline/api/Types.hpp>
 #include <isoline/debug/CodeLocation.hpp>
 #include <isoline/runtime/Abrupt.hpp>
@@ -40,6 +41,7 @@ namespace testing
 namespace detail
 {
     class BreakpointTable;
+    class StackReader;
 } // namespace detail
 
 /// Why the guest is paused. Of several reasons at one instruction, the first of Breakpoint, Throw, Entry,
@@ -143,6 +145,7 @@ class BorrowedException
 
   private:
     friend class PausedGuest;
+    friend class detail::StackReader;
 
     /// For how long it is good: as long as none of these changes. No two stores have the same, ever.
     struct Loan
@@ -237,6 +240,184 @@ struct GuestCallError: api::CallError
     CallRefusal refusal = CallRefusal::None;
 };
 
+namespace detail
+{
+    /// Reads the frames of one stack of a guest that does not run. What it takes must outlive it, but the
+    /// list of the invocations.
+    class StackReader
+    {
+      public:
+        /// @param invocations Those in progress on the stack, the newest first.
+        /// @param table What names their positions.
+        /// @param store The guest's store.
+        /// @param period What counts the stops and the calls into the guest (BorrowedException).
+        /// @param top Whether the newest invocation stopped in guest code, or waits in a host function.
+        StackReader(std::span<runtime::IDebuggedInvocation* const> invocations,
+                    BreakpointTable const& table,
+                    api::Store& store,
+                    uint64_t const& period,
+                    FrameKind top) noexcept:
+            _invocations { invocations },
+            _table { &table },
+            _store { &store },
+            _period { &period },
+            _top { top }
+        {
+        }
+
+        /// A frame of the guest, as its invocation names it.
+        struct WasmFrame
+        {
+            runtime::IDebuggedInvocation* invocation = nullptr; ///< The invocation it is of.
+            uint32_t frame = 0;                                 ///< Its place there, the newest 0.
+        };
+
+        /// The invocations.
+        [[nodiscard]] std::span<runtime::IDebuggedInvocation* const> invocations() const noexcept
+        {
+            return _invocations;
+        }
+
+        /// The frames, the newest first, a host frame between two invocations, and above the newest where
+        /// that waits in a host function.
+        [[nodiscard]] std::vector<FrameInfo> frames() const;
+
+        /// The frame @p frame of frames(), without listing them; NoSuchFrame where there is none or it is a
+        /// host frame.
+        [[nodiscard]] std::expected<WasmFrame, DebugError> wasmFrame(uint32_t frame) const;
+
+        /// PausedGuest::bodyOf().
+        [[nodiscard]] std::expected<OffsetRange, DebugError> bodyOf(uint32_t frame) const;
+
+        /// PausedGuest::locals().
+        [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> locals(uint32_t frame) const;
+
+        /// PausedGuest::operands().
+        [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> operands(uint32_t frame) const;
+
+        /// The store proper, once a paused collection is complete: what every read of the heap or of a
+        /// frame's values, and every handle made or resolved, comes after.
+        [[nodiscard]] runtime::Store& settledStore() const;
+
+        /// @p values, in store form, as the client gets them: an object as a handle in the innermost root
+        /// scope, an exception lent. The store must be settled (settledStore()).
+        /// @return Them; HostRootLimit, with no handle taken, where the handles left are too few.
+        [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> present(
+            std::span<runtime::Value const> values) const;
+
+        /// @p value, an object in it a handle already, as the client gets it: an exception lent from now on.
+        /// The store must be settled (settledStore()).
+        [[nodiscard]] DebugValue lent(api::Value const& value) const;
+
+        /// What an exception read now is lent for.
+        [[nodiscard]] BorrowedException::Loan currentLoan() const;
+
+      private:
+        std::span<runtime::IDebuggedInvocation* const> _invocations;
+        BreakpointTable const* _table;
+        api::Store* _store;
+        uint64_t const* _period;
+        FrameKind _top;
+    };
+
+    class ISuspendedStacks;
+} // namespace detail
+
+/// The stack of a thread of a component store that waits while the guest is stopped in another
+/// (PausedGuest::suspended()). It is read, and not written; memories, globals, tables and objects are the
+/// PausedGuest's to read, as they are no thread's own.
+///
+/// It is valid, and used, as the PausedGuest it is of.
+class SuspendedStack
+{
+  public:
+    SuspendedStack(SuspendedStack&&) = default;
+    SuspendedStack& operator=(SuspendedStack&&) = default;
+    SuspendedStack(SuspendedStack const&) = delete;
+    SuspendedStack& operator=(SuspendedStack const&) = delete;
+    ~SuspendedStack() = default;
+
+    /// Which stack it is.
+    /// @return Its name, as component::api::GuestThread::stack is one.
+    [[nodiscard]] api::StackId id() const noexcept { return _id; }
+
+    /// Its frames, as PausedGuest::frames(), but that the newest is a host frame, of the function the thread
+    /// waits in. Only where it waits in `memory.atomic.wait` the newest is the guest's, at that instruction.
+    /// @return The frames, the newest first, valid as long as this is.
+    [[nodiscard]] std::span<FrameInfo const> frames() const noexcept { return _frames; }
+
+    /// Where the body of a frame's function is.
+    /// @param frame The frame, by its place in frames(), as everywhere here.
+    /// @return As PausedGuest::bodyOf().
+    [[nodiscard]] std::expected<OffsetRange, DebugError> bodyOf(uint32_t frame) const
+    {
+        return reader().bodyOf(frame);
+    }
+
+    /// A frame's locals.
+    /// @param frame The frame.
+    /// @return As PausedGuest::locals().
+    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> locals(uint32_t frame) const
+    {
+        return reader().locals(frame);
+    }
+
+    /// A frame's operand stack, below what the call or the wait it is in took.
+    /// @param frame The frame.
+    /// @return As PausedGuest::operands().
+    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> operands(uint32_t frame) const
+    {
+        return reader().operands(frame);
+    }
+
+  private:
+    friend class Debugger;
+
+    /// @param id The stack.
+    /// @param invocations Those in progress on it, the newest first.
+    /// @param table What names their positions; must outlive this, as what follows.
+    /// @param store The guest's store.
+    /// @param period As detail::StackReader's.
+    SuspendedStack(api::StackId id,
+                   std::vector<runtime::IDebuggedInvocation*> invocations,
+                   detail::BreakpointTable const& table,
+                   api::Store& store,
+                   uint64_t const& period);
+
+    [[nodiscard]] detail::StackReader reader() const noexcept
+    {
+        return detail::StackReader { _invocations, *_table, *_store, *_period, _top };
+    }
+
+    api::StackId _id;
+    std::vector<runtime::IDebuggedInvocation*> _invocations;
+    detail::BreakpointTable const* _table;
+    api::Store* _store;
+    uint64_t const* _period;
+    FrameKind _top;
+    std::vector<FrameInfo> _frames;
+};
+
+namespace detail
+{
+    /// What lists the stacks beside the one that stopped: the debugger.
+    class ISuspendedStacks
+    {
+      public:
+        virtual ~ISuspendedStacks() = default;
+
+        /// Every stack with guest code in progress but @p stopped, in the order their code began.
+        [[nodiscard]] virtual std::vector<SuspendedStack> suspendedBeside(api::StackId stopped) const = 0;
+
+      protected:
+        ISuspendedStacks() = default;
+        ISuspendedStacks(ISuspendedStacks const&) = default;
+        ISuspendedStacks& operator=(ISuspendedStacks const&) = default;
+        ISuspendedStacks(ISuspendedStacks&&) = default;
+        ISuspendedStacks& operator=(ISuspendedStacks&&) = default;
+    };
+} // namespace detail
+
 /// How long a call of the paused guest may run (PausedGuest::call()).
 struct StepBudget
 {
@@ -274,6 +455,15 @@ class PausedGuest
     {
         return _cause.pauseRequest == PauseRequest::Answered;
     }
+
+    /// The stack of the thread that stopped, which frames() is of.
+    /// @return Its name, as component::api::GuestThread::stack is one.
+    [[nodiscard]] api::StackId stack() const noexcept { return _stack; }
+
+    /// The stacks of the threads that wait meanwhile, those that have guest code in progress. None but in a
+    /// component store. They are put together at each call; running out of memory terminates.
+    /// @return Them, in the order their code began.
+    [[nodiscard]] std::vector<SuspendedStack> suspended() const { return _others->suspendedBeside(_stack); }
 
     /// The breakpoint it stopped at.
     /// @return For StopReason::Breakpoint, the one set first of those at the instruction, and the next each
@@ -314,7 +504,10 @@ class PausedGuest
     /// Where the body of a frame's function is, without a debug::CodeMap of the whole module.
     /// @param frame The frame.
     /// @return Its bytes, as CodeMap::bodyOf(); NoSuchFrame, also for a host frame.
-    [[nodiscard]] std::expected<OffsetRange, DebugError> bodyOf(uint32_t frame) const;
+    [[nodiscard]] std::expected<OffsetRange, DebugError> bodyOf(uint32_t frame) const
+    {
+        return _reader.bodyOf(frame);
+    }
 
     /// The values the exception it is about to throw carries, beside thrown().
     /// @return Them, of the tag's parameters' types; NotOffered for any reason but StopReason::Throw;
@@ -325,7 +518,10 @@ class PausedGuest
     /// not set yet, which its code cannot read, is shown as null.
     /// @param frame The frame.
     /// @return Them; NoSuchFrame, also for a host frame; HostRootLimit.
-    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> locals(uint32_t frame);
+    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> locals(uint32_t frame)
+    {
+        return _reader.locals(frame);
+    }
 
     /// A frame's operand stack: before the instruction it stopped at in the newest, below the arguments of
     /// the call it is in in every other.
@@ -334,7 +530,10 @@ class PausedGuest
     ///         StopReason::Trap for the newest frame, whose instruction may have used them. Where that
     ///         instruction's own frame is gone (StopReason::Trap), the newest left has them as every other
     ///         frame does, unless it had caught the exception.
-    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> operands(uint32_t frame);
+    [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> operands(uint32_t frame)
+    {
+        return _reader.operands(frame);
+    }
 
     /// Sets a local of a frame, which the frame's code reads from then on. A copy of it already on the
     /// operand stack stays as it is.
@@ -540,13 +739,6 @@ class PausedGuest
     friend class Debugger;
     friend struct testing::DebuggerAccess;
 
-    /// A frame of the guest, as its invocation names it.
-    struct WasmFrame
-    {
-        runtime::IDebuggedInvocation* invocation = nullptr; ///< The invocation it is of.
-        uint32_t frame = 0;                                 ///< Its place there, the newest 0.
-    };
-
     /// Whether a stop answers a request to pause.
     enum class PauseRequest : uint8_t
     {
@@ -566,18 +758,24 @@ class PausedGuest
 
     /// A stopped guest.
     /// @param cause Why.
-    /// @param invocations The invocations in progress, the stopped one first; must outlive this.
+    /// @param stack The stack it stopped on.
+    /// @param others What lists the other stacks; must outlive this.
+    /// @param invocations The invocations in progress on the stack, the stopped one first; must outlive this.
     /// @param table What names their positions; must outlive this.
     /// @param store The guest's store; must outlive this.
     /// @param period What counts the stops and the calls into the guest (BorrowedException); must outlive
     ///        this.
     PausedGuest(Cause const& cause,
+                api::StackId stack,
+                detail::ISuspendedStacks const& others,
                 std::span<runtime::IDebuggedInvocation* const> invocations,
                 detail::BreakpointTable const& table,
                 api::Store& store,
                 uint64_t& period) noexcept:
         _cause { cause },
-        _invocations { invocations },
+        _stack { stack },
+        _others { &others },
+        _reader { invocations, table, store, period, FrameKind::Wasm },
         _table { &table },
         _store { &store },
         _period { &period },
@@ -587,24 +785,23 @@ class PausedGuest
 
     /// The store proper, once a paused collection is complete: what every read of the heap or of a frame's
     /// values, and every handle made or resolved, comes after.
-    [[nodiscard]] runtime::Store& settledStore();
-
-    /// The frame @p frame of frames(), without listing them; NoSuchFrame where there is none or it is a host
-    /// frame.
-    [[nodiscard]] std::expected<WasmFrame, DebugError> wasmFrame(uint32_t frame) const;
+    [[nodiscard]] runtime::Store& settledStore() { return _reader.settledStore(); }
 
     /// @p values, in store form, as the client gets them: an object as a handle in the innermost root scope,
     /// an exception lent. The store must be settled (settledStore()).
     /// @return Them; HostRootLimit, with no handle taken, where the handles left are too few.
     [[nodiscard]] std::expected<std::vector<DebugValue>, DebugError> present(
-        std::span<runtime::Value const> values);
+        std::span<runtime::Value const> values)
+    {
+        return _reader.present(values);
+    }
 
     /// present() of one value.
     [[nodiscard]] std::expected<DebugValue, DebugError> present(runtime::Value const& value);
 
     /// @p value, an object in it a handle already, as the client gets it: an exception lent from now on. The
     /// store must be settled (settledStore()).
-    [[nodiscard]] DebugValue lent(api::Value const& value) const;
+    [[nodiscard]] DebugValue lent(api::Value const& value) const { return _reader.lent(value); }
 
     /// @p value from the client in store form, checked to be of @p type, which is in store form.
     /// @return It; TypeMismatch, ForeignReference or Expired.
@@ -615,10 +812,12 @@ class PausedGuest
     [[nodiscard]] DebugError refusalOf(api::Value const& value, binary::ValueType const& type);
 
     /// What an exception read now is lent for.
-    [[nodiscard]] BorrowedException::Loan currentLoan() const;
+    [[nodiscard]] BorrowedException::Loan currentLoan() const { return _reader.currentLoan(); }
 
     Cause _cause;
-    std::span<runtime::IDebuggedInvocation* const> _invocations;
+    api::StackId _stack;
+    detail::ISuspendedStacks const* _others;
+    detail::StackReader _reader; ///< Of the stack that stopped.
     detail::BreakpointTable const* _table;
     api::Store* _store;
     uint64_t* _period;
