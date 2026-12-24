@@ -338,7 +338,8 @@ namespace
                              guardPageLayoutOf(request.config),
                              // Guard-page code takes its faults on the thread's alternate signal stack: a
                              // thread resuming it must have been prepared (Engine::prepareThread()).
-                             request.config.guardPages ? request.alternateStack : nullptr },
+                             request.config.guardPages ? request.alternateStack : nullptr,
+                             request.shadowStacks },
                          request.limits,
                          request.stackBounds)
                   .transform([](std::unique_ptr<execution::CompiledExecutor> executor) {

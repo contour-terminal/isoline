@@ -5,6 +5,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <iterator>
 #include <memory_resource>
 #include <optional>
@@ -15,9 +16,11 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Types.hpp>
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/CompileLimits.hpp>
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/FeatureSupport.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
@@ -482,5 +485,48 @@ TEST_CASE("Target.hostAdapterCallsItsThunkThroughARegister")
         CHECK(std::prev(thunk)->starts_with("mov rax, qword ptr [r11"));
         // The first call is the thunk's: no call through memory before it.
         CHECK(std::ranges::none_of(texts.begin(), thunk, callsThroughMemory));
+    }
+}
+
+TEST_CASE("Target.typedEntryReadsTheShadowStackPointerWhereTheStateAsks")
+{
+    // rdsspq, microcoded on Zen 5 even where shadow stacks are off, only where the execution state says the
+    // process may run on one (compiler::ShadowStackSave::Read); the slot gets rax either way, 0 where
+    // skipped. Once r15 holds the state, before the call into the function.
+    static_assert(std::to_underlying(isoline::compiler::ShadowStackSave::Skipped) == 0);
+    auto const offset =
+        isoline::compiler::layoutOf(isoline::compiler::ExecutionStateField::ShadowStackSave).offset;
+    for (auto const abi: { OperatingSystemAbi::SystemV, OperatingSystemAbi::Windows })
+    {
+        CAPTURE(static_cast<int>(abi));
+        auto const target =
+            X64Target::create(TargetDescription { .architecture = Architecture::X64, .abi = abi });
+        REQUIRE(target.has_value());
+        auto arena = std::pmr::monotonic_buffer_resource {};
+        auto buffer = CodeBuffer { arena };
+        auto const type = isoline::binary::FuncType { .params = { isoline::binary::I32 },
+                                                      .results = { isoline::binary::I32 } };
+        REQUIRE(target->hasTypedEntry(type));
+        auto const trapExit = buffer.createLabel();
+        target->emitTypedEntry(type, buffer, trapExit);
+        // The trap exit is the trampoline's, which this buffer lacks: its jumps land past the entry.
+        buffer.bind(trapExit);
+        auto const texts = instructionsOf(buffer);
+        auto const compare = std::ranges::find(texts, std::format("cmp byte ptr [r15 + {}], 0", offset));
+        REQUIRE(compare != texts.end());
+        auto const index = static_cast<std::size_t>(compare - texts.begin());
+        REQUIRE((index >= 3 && index + 3 < texts.size()));
+        CHECK(texts[index - 3].starts_with("mov r15, qword ptr [r10"));
+        CHECK(texts[index - 2].starts_with("mov r14, qword ptr [r10"));
+        CHECK(texts[index - 1] == "xor eax, eax");
+        CHECK(texts[index + 1].starts_with("je "));
+        CHECK(texts[index + 2] == "rdsspq rax");
+        CHECK(texts[index + 3] == "mov qword ptr [rsp], rax");
+        // The one read: the frame no longer reads it before the state is known.
+        CHECK(std::ranges::count(texts, std::string_view { "rdsspq rax" }) == 1);
+        auto const call =
+            std::ranges::find_if(texts, [](std::string const& text) { return text.starts_with("call "); });
+        REQUIRE(call != texts.end());
+        CHECK(compare < call);
     }
 }

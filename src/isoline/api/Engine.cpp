@@ -36,6 +36,7 @@
 #include <isoline/object/Payload.hpp>
 #include <isoline/object/Structure.hpp>
 #include <isoline/platform/AlternateStack.hpp>
+#include <isoline/platform/ShadowStackStatus.hpp>
 #include <isoline/platform/VirtualMemory.hpp>
 #include <isoline/runtime/LinearMemory.hpp>
 #include <isoline/runtime/MemoryLayout.hpp>
@@ -225,6 +226,7 @@ Engine::Engine(EngineConfig config) noexcept:
             ? _config.alternateStack
             : std::shared_ptr<platform::IAlternateStack> { platform::makeSystemAlternateStack() }
     },
+    _shadowStacks { platform::makeSystemShadowStackStatus()->enforcement() },
     _sharedMemoryAllocator { std::make_shared<runtime::ReservedSharedMemoryAllocator>(_virtualMemory) },
     _dispatchRowPool { std::make_shared<runtime::DispatchRowPool>(_virtualMemory, _config.dispatchRowPool) }
 {
