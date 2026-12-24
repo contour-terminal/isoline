@@ -253,8 +253,10 @@ Type Types::look(std::optional<dwarf::Entry> const& entry, uint32_t depth)
         case Tag::PointerType:
         case Tag::ReferenceType:
         case Tag::RvalueReferenceType:
-            // A pointer into another address space, such as a reference of WebAssembly, is no address.
-            if (mayHave(actual, At::AddressClass) || mayHave(actual, At::LLVMAddressSpace))
+            // A pointer into another address space, such as a reference of WebAssembly, is no address. Class
+            // 0 is the ordinary one: rustc writes it on each pointer.
+            if ((mayHave(actual, At::AddressClass) && numberOf(actual, At::AddressClass) != uint64_t { 0 })
+                || mayHave(actual, At::LLVMAddressSpace))
                 break;
             type.bytes = type.bytes.value_or(actual.unit().addressSize());
             if (*type.bytes != actual.unit().addressSize())

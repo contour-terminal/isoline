@@ -22,6 +22,9 @@ namespace isoline::symbols::detail
 /// client not, or the reverse. `.` and empty parts go, `..` takes the part before it with it, and nothing
 /// goes above the root. A drive letter becomes upper case; other letters stay as they are. The file system is
 /// not asked, so links are not followed.
+///
+/// A byte that is part of no character becomes U+FFFD. So two files of a directory whose names differ in such
+/// bytes alone are taken for one, and a breakpoint in it is one in both.
 /// @param path The path, absolute or not.
 /// @return Its form; empty for a path that names no file.
 [[nodiscard]] std::string normalizedPath(std::string_view path);

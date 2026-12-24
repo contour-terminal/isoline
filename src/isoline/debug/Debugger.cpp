@@ -325,7 +325,10 @@ class Debugger::Hook final: public runtime::IDebugHook
         ++_period;
         // The handles the client takes end with the stop.
         auto const scope = api::RootScope { *_store };
-        auto guest = PausedGuest { cause, stackFrom(*stop.invocation), _table, *_store, _period };
+        auto told = cause;
+        if (stop.requests != 0)
+            told.pauseRequest = PausedGuest::PauseRequest::Answered;
+        auto guest = PausedGuest { told, stackFrom(*stop.invocation), _table, *_store, _period };
         _handling = Handling::InProgress;
         auto const resume = _handler->onStop(guest);
         _handling = Handling::No;

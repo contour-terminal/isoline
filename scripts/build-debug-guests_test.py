@@ -37,11 +37,12 @@ def customSection(name, contents):
 
 class GuestTable(unittest.TestCase):
     def test_rowsHaveASourceFlagsAndOptions(self):
-        guests = builder.parseGuests("# text\n\na | a.c | -O0 -g\nb | b.cpp c.c | -nostdlib | without names\n")
+        guests = builder.parseGuests("# text\n\na | a.c | -O0 -g\nb | b.cpp c.c | -nostdlib | without names, "
+                                     "without a record\n")
         self.assertEqual([(guest.name, guest.sources, guest.flags) for guest in guests],
                          [("a", ["a.c"], ["-O0", "-g"]), ("b", ["b.cpp", "c.c"], ["-nostdlib"])])
         self.assertEqual([guest.isFreestanding for guest in guests], [False, True])
-        self.assertEqual([guest.options for guest in guests], [set(), {builder.WITHOUT_NAMES}])
+        self.assertEqual([guest.options for guest in guests], [set(), {builder.WITHOUT_NAMES, builder.WITHOUT_RECORD}])
 
     def test_badRowsAreRefusedWithTheirLine(self):
         for text, message in [("a | a.c", "guests.txt:1: expected"), ("a | a.c | ", "guests.txt:1: expected"),
@@ -286,7 +287,7 @@ CHARACTER = r"'(?:[^'\\]|\\.[0-9a-f]*)'"
 NUMBER = r"-?(?:0x[0-9a-f]+|inf|\d+(?:\.\d+)?(?:e[+-]\d+)?)"
 STRING = r'"(?:[^"\\]|\\.)*"'
 NAME = r"[A-Za-z_]\w*"
-TEXT = re.compile(rf"not available|size \d+|&{NAME}|{NUMBER}(?: {CHARACTER})?|{STRING}|{NAME}(?: \| {NAME})*")
+TEXT = re.compile(rf"not available|may have expired|size \d+|&{NAME}|{NUMBER}(?: {CHARACTER})?|{STRING}|{NAME}(?: \| {NAME})*")
 CHILD = re.compile(rf"\*|\[(?:\d+|{STRING})\]|\(anonymous (?:union|struct)\)|{NAME}(?:::{NAME})*")
 
 
@@ -427,7 +428,7 @@ class Grammar(unittest.TestCase):
 
     def test_everyKindOfTextIsRead(self):
         for text in ["-5 '\\xfb'", "10 '\\n'", "39 '\\''", "0 '\\0'", "8364 '€'", "0xfffffff0", "1e+100", "-0", "inf",
-                     "-2.25", "Read | Execute", "null", "not available", 'error "bad"', "()", '(1, 2.5, "z")', '""']:
+                     "-2.25", "Read | Execute", "null", "not available", "may have expired", 'error "bad"', "()", '(1, 2.5, "z")', '""']:
             with self.subTest(text):
                 self.assertEqual(ValueParser(text).parse().text, text)
 

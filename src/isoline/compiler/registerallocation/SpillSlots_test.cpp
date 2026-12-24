@@ -124,6 +124,51 @@ TEST_CASE("SpillSlots.aSlotIsKeptForALaterPartner")
     CHECK(packing.slotCount == 2);
 }
 
+TEST_CASE("SpillSlots.aLoopParameterKeepsItsSlotToTheBackEdge")
+{
+    // A loop header's parameter, last read mid-loop, is written again by the back edge at the loop's end: an
+    // argument of that edge other than its own (spilled by then) taking its slot would make the edge's moves
+    // a cycle through the scratch slot. Its own argument shares it, so that the edge moves nothing; a value
+    // past the loop takes it from the heap.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    using isoline::compiler::registerallocation::NoSlotPartner;
+    auto const lifetimes = std::to_array<SlotLifetime>({
+        { .start = 0, .end = 10, .partner = 3, .reservedUntil = 40 },             // 0: P, the parameter
+        { .start = 0, .end = 12, .partner = NoSlotPartner, .reservedUntil = 40 }, // 1: Q, another one
+        { .start = 15, .end = 45, .partner = NoSlotPartner },                     // 2: B, another argument
+        { .start = 20, .end = 45, .partner = 0 },                                 // 3: A, P's argument
+        { .start = 46, .end = 50, .partner = NoSlotPartner },                     // 4: past the loop
+    });
+    auto const packing = packSpillSlots(lifetimes, memory);
+    CHECK(packing.slots[2] != packing.slots[0]);
+    CHECK(packing.slots[2] != packing.slots[1]); // free by 12, but Q's back edge writes it at 40
+    CHECK(packing.slots[3] == packing.slots[0]); // P's own argument: the edge's move is onto itself
+    CHECK(packing.slots[4] == packing.slots[1]);
+    CHECK(packing.slotCount == 3);
+}
+
+TEST_CASE("SpillSlots.theHeaviestSlotsSitNearestTheBase")
+{
+    // Three 8-byte slots, all live at once, the last the hottest and the first the coldest: the hottest takes
+    // offset 0, the coldest the last. Two lifetimes sharing a slot add up: the slot of the cold pair past the
+    // others outweighs the middle one. The 16-byte slots still come first.
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto const lifetimes = std::to_array<SlotLifetime>({
+        { .start = 0, .end = 10, .weight = 1 },                            // 0: the coldest
+        { .start = 0, .end = 12, .weight = 64 },                           // 1
+        { .start = 0, .end = 20, .weight = 512 },                          // 2: the hottest
+        { .start = 10, .end = 20, .weight = 64 },                          // 3: takes 0's slot (1 + 64)
+        { .start = 0, .end = 20, .size = SlotSize::Bytes16, .weight = 0 }, // 4: a v128, cold
+    });
+    auto const packing = packSpillSlots(lifetimes, memory);
+    CHECK(packing.offsets[4] == 0);
+    CHECK(packing.offsets[2] == 16);
+    CHECK(packing.offsets[3] == packing.offsets[0]);
+    CHECK(packing.offsets[0] == 24);
+    CHECK(packing.offsets[1] == 32);
+    CHECK(packing.bytes == 40);
+}
+
 TEST_CASE("SpillSlots.workIsNLogN")
 {
     // The crafted worst cases, counted rather than timed: n lifetimes live at once (a new slot each, a push

@@ -151,7 +151,7 @@ std::unique_ptr<int> emptyGlobalUniquePointer;
 std::shared_ptr<int> globalSharedPointer = std::make_shared<int>(31);
 // shows: emptyGlobalSharedPointer = null
 std::shared_ptr<int> emptyGlobalSharedPointer;
-// shows: globalWeakPointer = 31
+// shows: globalWeakPointer = may have expired { * = 31 }
 std::weak_ptr<int> globalWeakPointer { globalSharedPointer };
 // shows: emptyGlobalWeakPointer = null
 std::weak_ptr<int> emptyGlobalWeakPointer;
@@ -333,7 +333,7 @@ int locals()
     std::shared_ptr<int> localSharedPointer = std::make_shared<int>(32);
     // shows: emptyLocalSharedPointer = null
     std::shared_ptr<int> emptyLocalSharedPointer;
-    // shows: localWeakPointer = 32
+    // shows: localWeakPointer = may have expired { * = 32 }
     std::weak_ptr<int> localWeakPointer { localSharedPointer };
     // shows: emptyLocalWeakPointer = null
     std::weak_ptr<int> emptyLocalWeakPointer;
@@ -462,6 +462,110 @@ int nested(std::vector<Item> const& items)
     return 0;
 }
 
+/// Types within functions are in the debug information by their bare names, so these containers of two
+/// functions, and of two instances of a template, are of types with the same names.
+int firstLocal()
+{
+    struct Local
+    {
+        int a;
+    };
+    // shows: firstList = size 1 { [0] = { a = 11 } }
+    std::list<Local> firstList { { 11 } };
+    EXPECT(firstList.front().a == 11); // stop: first-local
+    return 0;
+}
+
+int secondLocal()
+{
+    struct Local
+    {
+        long long z;
+        short b;
+    };
+    // shows: secondList = size 1 { [0] = { z = 21, b = 22 } }
+    std::list<Local> secondList { { 21, 22 } };
+    EXPECT(secondList.front().z == 21); // stop: second-local
+    return 0;
+}
+
+template <typename T>
+int cached(T value)
+{
+    struct Entry
+    {
+        T value;
+        int hits;
+    };
+    // shows at instance: cache = size 1 { [1] = { value = 8589934592, hits = 7 } }
+    std::map<int, Entry> cache { { 1, { value, 7 } } };
+    // Only the second instance comes to the stop.
+    if constexpr (sizeof(T) > 1)
+        EXPECT(cache.at(1).value == value && cache.at(1).hits == 7); // stop: instance
+    return 0;
+}
+
+int ofInstances()
+{
+    int failure = cached('x');
+    if (failure == 0)
+        failure = cached(8589934592LL);
+    return failure;
+}
+
+/// Keys whose texts do not tell which they are, and a deque that was larger once.
+int unusual()
+{
+    // shows: lengths = size 2 { [0] = (size 2, 1) { first = size 2 { [0] = 1, [1] = 2 }, second = 1 },
+    // [1] = (size 2, 2) { first = size 2 { [0] = 3, [1] = 4 }, second = 2 } }
+    std::map<std::vector<int>, int> lengths { { { 1, 2 }, 1 }, { { 3, 4 }, 2 } };
+    // shows: many = size 9
+    std::deque<int> many;
+    for (int index = 0; index < 1500; ++index)
+        many.push_back(index);
+    while (many.size() > 9)
+        many.pop_front();
+    EXPECT(lengths.size() == 2 && many[0] == 1491); // stop: unusual
+    return 0;
+}
+
+/// Each line marked `changes:` changes one container, and a test looks at it at every line of the library on
+/// the way.
+int changing()
+{
+    std::vector<int> row { 1, 2, 3 };                                        // changes: row
+    row.erase(row.begin());                                                  // changes: row
+    row.insert(row.begin(), 4);                                              // changes: row
+    row.push_back(5);                                                        // changes: row
+    std::list<int> chain { 1, 2, 3 };                                        // changes: chain
+    chain.erase(chain.begin());                                              // changes: chain
+    chain.push_front(5);                                                     // changes: chain
+    std::map<int, std::string> names { { 1, "a" }, { 2, "b" }, { 3, "c" } }; // changes: names
+    names.erase(2);                                                          // changes: names
+    names.insert({ 4, "a text too long to lie in the string" });             // changes: names
+    std::unordered_set<int> hashed { 1, 2 };                                 // changes: hashed
+    hashed.insert(3);                                                        // changes: hashed
+    hashed.rehash(20);                                                       // changes: hashed
+    hashed.erase(2);                                                         // changes: hashed
+    std::deque<int> both { 1, 2 };                                           // changes: both
+    both.push_front(0);                                                      // changes: both
+    both.pop_back();                                                         // changes: both
+    std::string text = "short";                                              // changes: text
+    text += ", and then too long to lie in the string";                      // changes: text
+    std::optional<std::string> maybe = "set";                                // changes: maybe
+    maybe.reset();                                                           // changes: maybe
+    std::variant<int, std::string> either = 1;                               // changes: either
+    either = "other";                                                        // changes: either
+    EXPECT(row.size() == 4 && row[0] == 4 && row[3] == 5);                   // stop: changed
+    EXPECT(chain.size() == 3 && chain.front() == 5);
+    EXPECT(names.size() == 3 && names.rbegin()->first == 4);
+    EXPECT(hashed.size() == 2 && hashed.bucket_count() >= 20);
+    EXPECT(both.size() == 2 && both.back() == 1);
+    EXPECT(text.size() == 45);
+    EXPECT(!maybe && either.index() == 1);
+    return 0;
+} // changes: names
+
 } // namespace
 
 /// Nobody calls it: the linker drops its code, and its debug information stays.
@@ -481,6 +585,16 @@ extern "C" __attribute__((export_name("run"))) int run()
         failure = growing();
     if (failure == 0)
         failure = nested({ { .id = 1, .name = "first" }, { .id = 2, .name = std::nullopt } });
+    if (failure == 0)
+        failure = firstLocal();
+    if (failure == 0)
+        failure = secondLocal();
+    if (failure == 0)
+        failure = ofInstances();
+    if (failure == 0)
+        failure = unusual();
+    if (failure == 0)
+        failure = changing();
     if (failure != 0)
         return failure;
     return 63; // stop: run

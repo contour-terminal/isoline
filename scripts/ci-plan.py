@@ -166,12 +166,14 @@ MATRICES = {
         "full": shardRows(4, lane="full", **MACOS_CLANG),
         "quick": shardRows(3, lane="quick", **MACOS_CLANG),
     },
-    # The coverage group's: x86-64 and arm64, four shards each, in either lane. Its ratchet holds the whole suite,
+    # The coverage group's: four x86-64 shards and six arm64 ones, in either lane. Its ratchet holds the whole suite,
     # so a quick run that enables the group (ci:coverage) runs the same shards, every entry (the shard job passes
-    # --lane full whatever its row's lane).
+    # --lane full whatever its row's lane). arm64's hosted runners take about 1.7 times x86-64's time over the same
+    # entries: at four shards they ran 1 h 40 to over 2 h against the jobs' 2-hour cap (master's nightly of
+    # 2026-12-23 and #469's runs timed out in shards 2 and 4); six bring each to about 75 minutes.
     "coverage": {
-        "full": shardRows(4, lane="full", **COVERAGE_X64) + shardRows(4, lane="full", **COVERAGE_ARM64),
-        "quick": shardRows(4, lane="quick", **COVERAGE_X64) + shardRows(4, lane="quick", **COVERAGE_ARM64),
+        "full": shardRows(4, lane="full", **COVERAGE_X64) + shardRows(6, lane="full", **COVERAGE_ARM64),
+        "quick": shardRows(4, lane="quick", **COVERAGE_X64) + shardRows(6, lane="quick", **COVERAGE_ARM64),
     },
 }
 
@@ -389,7 +391,7 @@ GROUPS = (
     # Built once per architecture and tested in shards (BUILD_JOBS["coverage"]).
     Group("coverage", "full", "ci:coverage",
           ("linux-clang-coverage-build", "linux-clang-coverage-shard", "linux-clang-coverage"),
-          "Linux Clang coverage, x86-64 and arm64: one build and four shards each, and the ratchet", "56–86 min",
+          "Linux Clang coverage, x86-64 and arm64: one build each, four and six shards, and the ratchet", "56–86 min",
           paths=("coverage-baseline*.txt", "scripts/coverage-check.py", "scripts/coverage-test-times.txt")),
     Group("fuzz-smoke", "full", "ci:fuzz", ("linux-clang-fuzz-smoke",),
           "fuzz smoke, x86-64 and arm64", "41–60 min",
@@ -493,9 +495,9 @@ DOCS_ONLY_EVENTS = ("pull_request", "merge_group")
 # comment or a docstring (documentsNamedBySources) and fails until it is listed here or in DOCS_NAMED_NOT_READ.
 DOCS_READ_BY_TESTS = (
     "CONTRIBUTING.md", "README.md", "docs/c-api.md", "docs/cache.md", "docs/cli.md", "docs/compiler.md",
-    "docs/conformance.md", "docs/cross-compiling.md", "docs/design/component-model.md", "docs/embedding.md",
-    "docs/fuzzing.md", "docs/interpreter.md", "docs/language-features.md", "docs/modules.md", "docs/performance.md",
-    "docs/platform.md", "docs/project-board.md", "docs/wasi.md",
+    "docs/conformance.md", "docs/cross-compiling.md", "docs/debug-symbols.md", "docs/design/component-model.md",
+    "docs/embedding.md", "docs/fuzzing.md", "docs/interpreter.md", "docs/language-features.md", "docs/modules.md",
+    "docs/performance.md", "docs/platform.md", "docs/project-board.md", "docs/wasi.md",
     "scripts/testdata/mkdocs-snippets/pages/index.md", "website/news/index.md", "website/reference/api-names.md",
 )
 # Documents the sources name without reading them, each with where and why.

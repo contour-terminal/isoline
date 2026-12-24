@@ -1,0 +1,8 @@
+items: 1 rule
+list: 1 rule
+tree: 1 rule
+segments: 1 rule
+fields: 1 rule
+choice: 1 rule
+adapter: 1 rule
+line 3, column 49: unknown key `length` in `items`: expected one of `data`, `array`, `size`, `end`, `text`, `textEnd`

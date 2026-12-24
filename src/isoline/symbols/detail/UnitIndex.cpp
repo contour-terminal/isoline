@@ -138,8 +138,8 @@ void UnitIndex::add(dwarf::Entry const& entry, std::optional<uint32_t> scope, Wi
 
     if (role == ScopeRole::Type || std::ranges::contains(OtherTypeTags, tag))
     {
-        if (!nameOf(entry).empty() && !hasFlag(entry, At::Declaration))
-            _types.push_back(offset);
+        if (!nameOf(entry).empty())
+            (hasFlag(entry, At::Declaration) ? _declaredTypes : _types).push_back(offset);
     }
     if (tag != Tag::Variable || hasFlag(entry, At::Declaration))
         return;
@@ -203,7 +203,7 @@ void UnitIndex::nameInlineNamespaces(std::span<uint32_t const> places)
 uint64_t UnitIndex::keptBytes() const noexcept
 {
     auto total = sizeof(UnitIndex) + ((_scopes.capacity() + _definitions.capacity()) * sizeof(Link))
-                 + ((_statics.capacity() + _types.capacity()) * sizeof(uint32_t));
+                 + ((_statics.capacity() + _types.capacity() + _declaredTypes.capacity()) * sizeof(uint32_t));
     for (auto const& name: _inlineNamespaces)
         total += sizeof(std::string) + name.capacity();
     return total;

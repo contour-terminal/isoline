@@ -232,3 +232,17 @@ TEST_CASE("SourceFiles.countsWhatItKeeps")
     files.add("", { .table = 0, .number = 1 });
     CHECK(files.paths().size() == 1);
 }
+
+TEST_CASE("SourceFiles.givesPathsAsTextWhateverTheirBytesAre")
+{
+    // One in Latin-1, one cut off within a character, and one in order.
+    auto files = SourceFiles { {} };
+    files.add("/src/caf\xe9.c", { .table = 0, .number = 1 });
+    files.add("/src/cut\xe2\x82", { .table = 0, .number = 2 });
+    files.add("/src/\u00e9.c", { .table = 0, .number = 3 });
+    CHECK(files.paths()
+          == std::vector<std::string> { "/src/caf\ufffd.c", "/src/cut\ufffd\ufffd", "/src/\u00e9.c" });
+    // Each is found by the path it was given with, and by its own bytes.
+    for (auto const* const path: { "/src/caf\ufffd.c", "/src/caf\xe9.c" })
+        CHECK(files.find(path).value().path == "/src/caf\ufffd.c");
+}

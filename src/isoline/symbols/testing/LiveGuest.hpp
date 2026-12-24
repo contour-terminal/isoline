@@ -19,6 +19,7 @@
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/PausedProgram.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 
 namespace isoline::symbols::testing
@@ -80,6 +81,10 @@ class LiveGuest final: public debug::IDebugHandler
 
     /// The guest's instance, made by the first call of this, which calls _initialize.
     [[nodiscard]] api::Instance const& instance();
+
+    /// The guest at a stop, whose only module with a source is this one.
+    /// @param paused The paused guest, which must outlive the result.
+    [[nodiscard]] PausedProgram program(debug::PausedGuest& paused);
 
     Look onStopped; ///< Asked at each stop; the guest goes on where it is empty.
 
