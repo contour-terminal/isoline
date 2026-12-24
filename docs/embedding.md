@@ -2295,7 +2295,8 @@ next stop.
 
 **Pausing a running guest.** `Debugger::requestPause()` may be called from any thread at any time. The guest stops
 before its next instruction, with `StopReason::Pause`. It does not interrupt a host function or an atomic wait the
-guest is in; the stop comes after it. With no guest running, the next call stops at once.
+guest is in; the stop comes after it. With no guest running, the next call stops at once. If the guest stops for another
+reason first, that stop answers the request, and `PausedGuest::answersPauseRequest()` says so.
 
 **Breakpoints from another thread.** The debugger locks nothing, so one thread at a time uses it. Another thread than
 the store's may set and clear breakpoints at two times only: while there is no store or it is idle, and while its

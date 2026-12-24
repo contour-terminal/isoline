@@ -4,6 +4,7 @@
 # debugger's client. A library of its own on isoline::core and isoline::dwarf, so that an embedder that debugs no
 # guest never links it; isoline_core never links it back.
 add_library(isoline_symbols STATIC)
+
 add_library(isoline::symbols ALIAS isoline_symbols)
 target_sources(isoline_symbols
     PRIVATE
@@ -63,12 +64,16 @@ target_sources(isoline_symbols
         detail/Wide.hpp
         DwarfSymbols.cpp
         PausedGuestStack.cpp
+        PausedProgram.cpp
+        StepDriver.cpp
         SymbolSource.cpp
     PUBLIC FILE_SET HEADERS
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             DwarfSymbols.hpp
             PausedGuestStack.hpp
+            PausedProgram.hpp
+            StepDriver.hpp
             SymbolSource.hpp
             Target.hpp)
 target_link_libraries(isoline_symbols PUBLIC isoline::core isoline::dwarf PRIVATE isoline::json)
@@ -82,8 +87,8 @@ if(ISOLINE_TESTING)
     add_executable(isoline_symbols_test ${isolineSymbolsTestSources}
                    "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp"
                    testing/LiveGuest.cpp
-                   testing/SourceClient.cpp
                    testing/SourceComments.cpp
+                   testing/SourceText.cpp
                    testing/TestModule.cpp)
     # isoline::json reads the records of the debug guests, isoline::text makes modules.
     target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols isoline::json isoline::text core::platform
@@ -91,12 +96,13 @@ if(ISOLINE_TESTING)
     # Where tests/debug-guests/ is.
     target_compile_definitions(isoline_symbols_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     isoline_apply_target_policy(isoline_symbols_test TEST)
-    # Five minutes natively, which ISOLINE_TEST_TIMEOUT_FACTOR multiplies under a sanitizer or an emulator.
-    math(EXPR isolineSymbolsTestTimeout "300 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
-    add_test(NAME isoline_symbols_test COMMAND isoline_symbols_test "~[oracle]")
+    add_test(NAME isoline_symbols_test
+             COMMAND isoline_symbols_test "~[oracle]")
     # The [oracle] cases compare every line, function and instruction of the debug guests with LLVM's records:
     # about half of the time, so they run apart, and a slow lane shows which half is slow.
     add_test(NAME isoline_symbols_oracle_test COMMAND isoline_symbols_test "[oracle]")
+    # Five minutes natively, which ISOLINE_TEST_TIMEOUT_FACTOR multiplies under a sanitizer or an emulator.
+    math(EXPR isolineSymbolsTestTimeout "300 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
     set_tests_properties(isoline_symbols_test isoline_symbols_oracle_test
                          PROPERTIES LABELS unit TIMEOUT ${isolineSymbolsTestTimeout})
 endif()

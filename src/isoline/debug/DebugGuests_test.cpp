@@ -82,10 +82,10 @@ struct GuestRow
     return rows;
 }
 
-/// What run() returns by the line `/// returns: N` of @p source.
+/// What run() returns by the line `// returns: N` of @p source, whose comment may have a third slash.
 [[nodiscard]] std::optional<int32_t> statedResult(std::string_view source)
 {
-    constexpr auto Marker = std::string_view { "\n/// returns: " };
+    constexpr auto Marker = std::string_view { "// returns: " };
     auto const marker = source.find(Marker);
     if (marker == std::string_view::npos)
         return std::nullopt;

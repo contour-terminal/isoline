@@ -23,11 +23,12 @@
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/dwarf/testing/DebugGuest.hpp>
 #include <isoline/symbols/PausedGuestStack.hpp>
+#include <isoline/symbols/StepDriver.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/LiveGuest.hpp>
 #include <isoline/symbols/testing/MadeUp.hpp>
-#include <isoline/symbols/testing/SourceClient.hpp>
 #include <isoline/symbols/testing/SourceComments.hpp>
+#include <isoline/symbols/testing/SourceText.hpp>
 
 // Every stop of every debug guest while it runs: the line, the call stack and the variables of each frame,
 // against what the comments in the sources state (guests.txt).
@@ -125,6 +126,7 @@ struct Unstated
 };
 
 constexpr auto UnstatedVariables = std::to_array<Unstated>({
+    { "catching", "run.returned run.thrown" },
     { "inlined",
       "looped.index middle.shifted middle.value pieces.left pieces.right templates.narrow twoCalls.both" },
     { "linked", "run.counted run.there run.total" },
@@ -156,6 +158,13 @@ struct Seen
     std::set<std::string> unstated {};
 };
 
+/// Whether the statics that a frame shows are looked at.
+enum class Statics : uint8_t
+{
+    PassedOver,
+    Compared,
+};
+
 /// Checks the variables of a frame against what is stated where it stands.
 /// @param run Receives what was compared, and what was not.
 /// @param addresses Receives the texts of the addresses, each with the name of what is there.
@@ -164,10 +173,12 @@ void checkVariables(LiveGuest& live,
                     LogicalFrame const& frame,
                     Comments const& comments,
                     std::string_view stop,
+                    Statics statics,
                     Seen& run,
                     std::vector<std::pair<std::string, std::string>>& addresses)
 {
-    if (!frame.position.has_value())
+    // The library's functions between those of the guest state nothing.
+    if (!frame.position.has_value() || !comments.contains(frame.position->path))
         return;
     auto const& stated = comments.at(frame.position->path);
     auto const line = frame.position->line;
@@ -178,6 +189,8 @@ void checkVariables(LiveGuest& live,
     std::ranges::stable_partition(scopes, [](Scope const& scope) { return scope.kind == ScopeKind::Locals; });
     for (auto const& scope: scopes)
     {
+        if (scope.kind == ScopeKind::Statics && statics == Statics::PassedOver)
+            continue;
         auto const page =
             live.symbols().variables(frame, scope, physical.guest(frame.physicalFrame), 0, 1000);
         CHECK(page.end == WalkEnd::Complete);
@@ -223,15 +236,15 @@ void checkVariables(LiveGuest& live,
 TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
 {
     auto const guest = GENERATE(from_range(guestRows()));
+    // What a guest shows is no matter of the dispatch, as is what stops it: one is enough for the largest.
     // containers.cpp states what formatters show.
     auto const hasValues = guest.name != "containers-o0-v4";
-    // What a guest shows is no matter of the dispatch, as is what stops it: one is enough for the largest.
     auto const dispatches = hasValues ? api::availableDispatches() : api::availableDispatches().last(1);
     for (auto const dispatch: dispatches)
     {
         INFO(guest.name << " dispatch " << static_cast<int>(dispatch));
         auto live = LiveGuest { guest.name, dispatch };
-        auto client = SourceClient { live.symbols(), live.module() };
+        auto driver = StepDriver {};
         auto comments = Comments {};
         auto stops =
             std::map<SourcePosition, std::string, decltype([](auto const& left, auto const& right) {
@@ -255,8 +268,9 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
         auto run = Seen {};
         live.onStopped = [&](debug::PausedGuest& paused) {
             auto const lines = live.linesAt(paused.frames().front().location);
-            CHECK_FALSE(client.stopped(paused, lines).has_value());
-            auto const& front = client.shown().front();
+            auto program = live.program(paused);
+            CHECK_FALSE(driver.stopped(program, paused.reason(), lines).has_value());
+            auto const& front = driver.shown().front();
             auto const where = front.position.value_or(SourcePosition {});
             auto const stop = stops.find(where);
             CAPTURE(front.function, where.path, where.line);
@@ -266,12 +280,20 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
             if (stop == stops.end() || !met.insert(stop->second).second)
                 return debug::Resume {};
             CAPTURE(stop->second);
-            checkStack(client.shown());
+            checkStack(driver.shown());
             auto physical = PausedGuestStack { paused, live.module() };
             auto addresses = std::vector<std::pair<std::string, std::string>> {};
-            if (hasValues)
-                for (auto const& frame: client.shown())
-                    checkVariables(live, physical, frame, comments, stop->second, run, addresses);
+            // The statics are the same in every frame of a source.
+            auto withStatics = std::set<std::string> {};
+            for (auto const& frame: driver.shown())
+            {
+                if (!hasValues)
+                    break;
+                auto const kinds = withStatics.insert(frame.position.value_or(SourcePosition {}).path).second
+                                       ? Statics::Compared
+                                       : Statics::PassedOver;
+                checkVariables(live, physical, frame, comments, stop->second, kinds, run, addresses);
+            }
             // One name has one address, and no two have the same.
             auto byName = std::map<std::string, std::string> {};
             auto byAddress = std::map<std::string, std::string> {};

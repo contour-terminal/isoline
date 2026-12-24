@@ -35,7 +35,7 @@
 # VALUE is the text a debugger shows, then, optionally, `{ CHILD = VALUE, … }` with children in their order; children
 # without a stated value (a pointer to the virtual functions, the raw view) are not in the list. A text is one of
 #   a number, `true`, `false`, `null`, `empty`; a number and its character, 65 'A'; a string, "text", with C's escapes;
-#   `size N`; enumerators, Read | Execute; `error TEXT`; or a list in parentheses, (1, 2.5, "z"). In it,
+#   `size N`; `may have expired`, for a weak_ptr; enumerators, Read | Execute; `error TEXT`; or a list in parentheses, (1, 2.5, "z"). In it,
 #   &NAME               is the address of the variable or the function NAME,
 #   *                   as a child's name is what a pointer points to, and
 #   not available       says that the optimiser left the variable no place there.
@@ -56,4 +56,6 @@ loops-o3-v5       | loops.c        | -O3 -gdwarf-5 -nostdlib
 loops-os-v5       | loops.c        | -Os -gdwarf-5 -nostdlib
 linked-o0-v5      | linked.cpp linked-other.cpp | -O0 -gdwarf-5
 stack-o0-v5       | stack.c        | -O0 -gdwarf-5 -nostdlib -mexception-handling
+catching-o0-v5    | catching.cpp   | -O0 -gdwarf-5 -nostdlib -fexceptions -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -Wno-unused-command-line-argument
+catching-o2-v5    | catching.cpp   | -O2 -gdwarf-5 -nostdlib -fexceptions -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -Wno-unused-command-line-argument
 containers-o0-v4  | containers.cpp | -O0 -gdwarf-4 | without names, without operators

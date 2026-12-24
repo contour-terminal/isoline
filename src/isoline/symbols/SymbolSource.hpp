@@ -205,7 +205,9 @@ struct LogicalFrame
     ///
     /// An inlined call has no instruction of its own that calls it, so a stop on its line is already in it.
     /// A client therefore hides the frames that are AtEntry, behind a step, a prologue, and whatever else
-    /// stops the guest. The innermost frame it shows is then the caller, on the line of the call, and that is
+    /// stops the guest but a trap or a throw, which the instruction there makes: that call has begun.
+    /// shownFrames() and StepDriver do what follows
+    /// for it. The innermost frame it shows is then the caller, on the line of the call, and that is
     /// the frame it asks stepPlan() with. It shows hidden frames after all, from the outermost of them on,
     /// - at a breakpoint: down to the innermost one that stands on the breakpoint's line
     ///   (BreakpointPlace::position);
@@ -480,14 +482,16 @@ class ISymbolSource
 
     /// How to step by a line.
     ///
-    /// What a client does for a step, whose kind stays the one its user asked for:
+    /// What a client does for a step, whose kind stays the one its user asked for, and what StepDriver does
+    /// for it:
     /// 1. it answers its debugger with stepPlan() of the innermost frame it shows (LogicalFrame::entry);
     /// 2. at the next stop, if that is for the step's end (debug::StopReason::Step), it asks finishStep();
     /// 3. it answers with the plan it gets, and goes on with 2;
     /// 4. where there is none the step is done, and it shows the stop.
     ///
     /// It bounds the turns of 2 and 3 itself, or a guest that never comes to a line keeps its user waiting. A
-    /// step that begins in code without source is of one instruction, or out, and done without 2 and 3.
+    /// step that begins in code without source is of one instruction, or out, and done without 2 and 3 where
+    /// it ends in such code, too.
     /// @param frame The innermost frame shown, which the step is seen from. One that does not stand at
     ///              @p where counts as the innermost one there.
     /// @param where Where the guest stands.
