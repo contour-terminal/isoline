@@ -10,7 +10,7 @@ surface (CHECKS):
   page of every type the API re-exports;
 - no class the cfg excludes has a page: no internal helper is documented;
 - isoline::config has its page, and so has the C API's isoline.h;
-- no page names isoline::cli or isoline::text, which are not part of the API.
+- no page names isoline::cli, isoline::dwarf, isoline::json, isoline::symbols or isoline::text, which are not part of the API.
 
 Usage: docs-doxygen.py --doxygen <doxygen> --build-dir <configured tree> --site <site directory>
 Exit 0: the reference is written and holds; 1: each finding is printed; 2: Doxygen failed.
@@ -37,6 +37,9 @@ REQUIRED_PAGES = {
 ## Names no page of the reference may mention, and why.
 FORBIDDEN_NAMES = {
     "isoline::cli": "the command-line tool's code is no part of the API",
+    "isoline::dwarf": "the DWARF reader serves the debugger's symbol support, and is no part of the engine's API",
+    "isoline::json": "JSON serves the debugger's symbol support, and is no part of the engine's API",
+    "isoline::symbols": "the symbol support is no part of the engine's API",
     "isoline::text": "the text format is internal (P16 ruling, 2026-11-27)",
 }
 

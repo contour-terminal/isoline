@@ -69,6 +69,7 @@ using isoline::debug::DebuggerOptions;
 using isoline::debug::DebugValue;
 using isoline::debug::ExceptionInfo;
 using isoline::debug::FrameKind;
+using isoline::debug::FunctionDefinition;
 using isoline::debug::PausedGuest;
 using isoline::debug::Resume;
 using isoline::debug::ResumeKind;
@@ -771,6 +772,47 @@ TEST_CASE("PausedGuest.reachesUnexportedEntities")
             CHECK(errorOf(guest.readMemory(1'000, 0, 0, byte)) == NoSuchInstance);
         });
     CHECK(outcome == 1'230);
+}
+
+TEST_CASE("PausedGuest.tellsWhereAFunctionIsDefined")
+{
+    auto debugged = DebuggedGuest { eachDispatch() };
+    auto const library = debugged.load("lib", R"((module
+        (func (export "other") (result i32) (i32.const 1)) (func (export "f") (result i32) (i32.const 2))))");
+    auto const exporter = debugged.instantiate(library);
+    debugged.imports.define("lib", "f", exporter.function("f").value());
+    debugged.defineHost({});
+    auto const outcome = lookAt(
+        debugged,
+        R"((module (import "host" "call" (func $host (param i32) (result i32)))
+            (import "lib" "f" (func $f (result i32))) (table $t 4 funcref) (table $objects 1 externref)
+            (func $own (export "main") (param i32) (result i32) nop (local.get 0))
+            (elem (table $t) (i32.const 0) func $host $f $own)))",
+        7,
+        1,
+        [&](PausedGuest& guest) {
+            using enum DebugError;
+            auto const instance = guest.frames()[0].instance;
+            auto const definitionIn = [&](uint64_t element) {
+                return guest.definitionOf(refOf(guest.tableElement(instance, 0, element).value()));
+            };
+            CHECK(errorOf(definitionIn(0)) == NoSuchEntity);
+            CHECK(definitionIn(1)
+                  == FunctionDefinition {
+                      .instance = isoline::api::testing::RuntimeAccess::addressOf(exporter), .function = 1 });
+            CHECK(guest.moduleOf(definitionIn(1).value().instance)->code() == library.module.code());
+            CHECK(guest.moduleOf(instance) == guest.moduleOf(guest.frames()[0]));
+            CHECK(guest.moduleOf(uint32_t { 1'000 }) == nullptr);
+            // The imports come first.
+            CHECK(definitionIn(2) == FunctionDefinition { .instance = instance, .function = 2 });
+            CHECK(guest.frames()[0].location.function == 2);
+            CHECK(errorOf(definitionIn(3)) == TypeMismatch);
+            CHECK(errorOf(guest.definitionOf(Ref { .kind = RefKind::Extern, .address = 0 })) == TypeMismatch);
+            auto stranger = refOf(guest.tableElement(instance, 0, 2).value());
+            stranger.address = 1'000'000;
+            CHECK(errorOf(guest.definitionOf(stranger)) == ForeignReference);
+        });
+    CHECK(outcome == 7);
 }
 
 TEST_CASE("PausedGuest.indicesAreNotNarrowed")

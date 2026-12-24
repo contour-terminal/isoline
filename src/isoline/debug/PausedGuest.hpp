@@ -179,15 +179,27 @@ struct ExceptionInfo
     std::vector<DebugValue> payload {}; ///< The values it carries, of the tag's parameters' types.
 };
 
+/// The function of a module that a reference leads to (PausedGuest::definitionOf()).
+struct FunctionDefinition
+{
+    uint32_t instance = 0; ///< The instance whose module defines it, as FrameInfo::instance.
+    uint32_t function = 0; ///< Its index in that module, the imported functions first.
+
+    /// Equal when both are.
+    bool operator==(FunctionDefinition const&) const = default;
+};
+
 /// Why a paused guest was not read or written; nothing was changed.
 enum class DebugError : uint8_t
 {
     NoSuchFrame,    ///< The call stack has no such frame, or it is a host function's, which has no values.
     NoSuchLocal,    ///< The frame's function has no such local.
     NoSuchInstance, ///< The store has no such instance.
-    NoSuchEntity,   ///< The instance has no such function, global, table, memory or tag.
-    /// The value is not of the type of what it was to be written to, or the reference names no struct or
-    /// array, as the read needs one.
+    /// The instance has no such function, global, table, memory or tag; or no module defines the function, as
+    /// it is a host's (PausedGuest::definitionOf()).
+    NoSuchEntity,
+    /// The value is not of the type of what it was to be written to, or the reference names no struct, array
+    /// or function, as the read needs one.
     TypeMismatch,
     /// The reference is another store's, or names nothing in this one; or it was to be written and names an
     /// exception, which is only lent.
@@ -263,6 +275,11 @@ class PausedGuest
     /// @param frame One of frames().
     /// @return The module, valid as long as the store lives, and longer as a copy; null for a host frame.
     [[nodiscard]] api::Module const* moduleOf(FrameInfo const& frame) const noexcept;
+
+    /// The module of an instance, such as one that definitionOf() gives.
+    /// @param instance The instance.
+    /// @return The module, valid as moduleOf() of a frame; null where the store has no such instance.
+    [[nodiscard]] api::Module const* moduleOf(uint32_t instance) const noexcept;
 
     /// The values the exception it is about to throw carries, beside thrown().
     /// @return Them, of the tag's parameters' types; NotOffered for any reason but StopReason::Throw;
@@ -393,6 +410,14 @@ class PausedGuest
     /// @param index The function, by its index in the instance's module, the imported ones first.
     /// @return It; NoSuchInstance or NoSuchEntity.
     [[nodiscard]] std::expected<api::Function, DebugError> function(uint32_t instance, uint32_t index);
+
+    /// Which function a reference leads to, such as an element of a table: the opposite of function(). An
+    /// imported function is that of the instance that defines it.
+    /// @param function The reference.
+    /// @return Its instance and index, whose code CodeMap::bodyOf() finds; TypeMismatch for null and for a
+    ///         reference to anything else, ForeignReference where the store has no such function, or
+    ///         NoSuchEntity for a host's, which no module defines.
+    [[nodiscard]] std::expected<FunctionDefinition, DebugError> definitionOf(api::Ref const& function);
 
     /// A tag, exported or not, whose address() compares with the tag of an exception (ThrownException::tag,
     /// ExceptionInfo::tag), and whose type() has the types of the values it carries.

@@ -16,7 +16,8 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
   traps and at throws. While it is stopped, its client, an `IDebugHandler`, reads and changes locals, globals, tables,
   memories and GC objects, reads the operand stack and exceptions, and calls guest functions. It needs an engine that
   makes debug code (`EngineConfig::debugCode`), which the interpreter alone does; every other engine runs the code it
-  ran before. No source lines, no Debug Adapter Protocol and no components yet (issue #17).
+  ran before. Source files, lines, the call stack with its inlined calls, steps and variables come from the module's
+  DWARF through a library of its own, `isoline::symbols`. No Debug Adapter Protocol and no components yet (issue #17).
 - **WASI 0.3's network: `wasi:sockets` and `wasi:http`** ([docs/wasi.md](docs/wasi.md)). TCP, UDP and name
   lookup, and an HTTP/1.1 client, service and middleware over core-cpp's `core::http`, all behind one network
   policy per `WasiHost` (`policy::NetworkPolicy`) that denies everything by default and is checked on the address

@@ -83,7 +83,7 @@ enum class EngineChoiceError : uint8_t
 
 /// The last EngineChoiceError enumerator; it must name whichever enumerator is listed last above. The C API's
 /// error rows (c/detail/ErrorRows.hpp) hold one row per enumerator up to it.
-inline constexpr auto LastEngineChoiceError = EngineChoiceError::IdentityLayoutNotThisHost;
+inline constexpr auto LastEngineChoiceError = EngineChoiceError::DebugCodeNeedsInterpreter;
 
 /// A refused choice: why, and for a fault handler that could not be had, what the handler said.
 struct EngineChoiceFailure

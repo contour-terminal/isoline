@@ -75,6 +75,24 @@ the two has its own column there: the inline atomics stay in the threaded dispat
 loop, where their cases cost every guest without one; so do the memory64 accesses (`OperationFamily::Memory64`),
 which MSVC, the compiler of the builds that ship the switch loop, otherwise pays for on every guest.
 
+**The loops' speed does not depend on where they are linked.** Clang used to merge the ends the switch's cases share
+into one block that ran into the dispatch, and an x86-64 front end fetches the two fast only where they lie in one
+64-byte line: at three function addresses of four (modulo 64) shootout guests took up to a third more cycles for the
+same instructions, so a change of code elsewhere could slow the switch without touching it, and no instruction count
+showed it. `interpreter/CMakeLists.txt` keeps the ends apart and starts the loops' functions on a line, and
+`scripts/check-dispatch-layout.py` (test `interpreter-dispatch-layout`) checks Clang's optimized x86-64 objects.
+The price is code: `runSwitch()` grew from 31 KB to 54 KB (Clang 22, `-O2 -fPIE`), and to 77 KB at `-O3`, where every
+case ends in a dispatch of its own. One copy of a binary can still run a guest 40 % slower than the next, byte for byte
+the same, probably by the physical pages it lies in: compare cycles over several fresh copies of each binary, never
+over one.
+
+**Header words are trusted.** No production loop checks that the word at `pc` names an operation: the threaded dispatch
+jumps to its base label plus the word, the tail-call dispatch calls the word, and the switch, built by Clang or GCC,
+indexes its jump table with it (MSVC's keeps a range check, being slower without). Every header comes from
+`headerWord()`, which takes an `OperationId` and refuses a debug stop in production code, and `loweredModuleOf()`
+refuses code of another engine or another dispatch, and debug code in a production interpreter (and the reverse), both
+in release builds too. So a wrong word at `pc` is a defect of the interpreter, never something a guest can write.
+
 **The threaded dispatch is position-independent.** Its header words hold offsets, never addresses, so lowered code is
 alike in every process. They come from the dispatch function itself: a one-time call publishes every label's offset
 from the base label and runs nothing (`threadedHeaderWords()`; debug code's function has offsets of its own,
