@@ -48,6 +48,15 @@ if (!run)
 auto const result = run->call(store, 42); // std::expected<int32_t, CallError>
 ```
 
+**A reactor is initialized first.** A module that exports `_initialize` and no `_start` (WASI's reactor, what a C++
+module built without a `main` is) needs `_initialize` called once before any other export of the instance, else its
+global constructors never run. That is the embedder's to do; `isoline run --invoke` does it for itself:
+
+```cpp
+if (auto const initialize = instance->typed<void()>("_initialize"); initialize && !initialize->call(store))
+    return fail("_initialize trapped");
+```
+
 1. **`Engine`** holds an `EngineConfig`, and the memory its lowered code comes from: the features modules
    are decoded and validated with, the execution engine and mode, the interpreter's `Dispatch`, the
    `LoadLimits`, and the `StoreLimits` every store made for it keeps to unless it overrides them
