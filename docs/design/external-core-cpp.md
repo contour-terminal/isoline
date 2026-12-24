@@ -1,6 +1,6 @@
 # core-cpp as an external dependency
 
-Status: draft, 2026-12-24, for the owner's approval. Nothing described here is built yet.
+Status: approved by the owner on 2026-12-24. Nothing described here is built yet.
 
 ## Intent
 
