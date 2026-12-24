@@ -8,6 +8,7 @@
 #include <expected>
 #include <format>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -82,8 +83,14 @@ class FakeTarget final: public ITarget
         return {};
     }
 
+    void beginPiece(uint64_t bit) override { _bit = bit; }
+
+    /// The piece that each Wasm value was read for, by where it begins.
+    [[nodiscard]] std::vector<uint64_t> const& readFor() const noexcept { return _readFor; }
+
     [[nodiscard]] std::optional<WasmBits> readWasm(WasmSpace space, uint32_t index) override
     {
+        _readFor.push_back(_bit);
         auto const found = _values.find({ space, index });
         return found != _values.end() ? std::optional { found->second } : std::nullopt;
     }
@@ -115,6 +122,8 @@ class FakeTarget final: public ITarget
     std::map<std::pair<WasmSpace, uint32_t>, WasmBits> _values;
     std::map<uint64_t, RegisterBits> _registers;
     std::optional<uint64_t> _callFrame;
+    uint64_t _bit = 0;
+    std::vector<uint64_t> _readFor;
 };
 
 /// A target that says of registers what ITarget does.
@@ -812,6 +821,56 @@ TEST_CASE("DwarfExpression.pieces", "[dwarf]")
           join({ value({ local(1) }), op(Op::StackValue) }),
           nowhere({ Reason::Malformed }) },
     });
+}
+
+TEST_CASE("DwarfExpression.whichPieceAValueIsReadFor", "[dwarf]")
+{
+    auto const units = Units {};
+    auto const first = join({ value({ local(1) }), piece(4) });
+    auto const none = piece(4);
+    auto const third = join({ value({ local(2) }), op(Op::BitPiece).uleb(3).uleb(1) });
+    auto const last = join({ value({ local(1) }), piece(1) });
+    auto const all = join({ first, none, third, last });
+
+    auto target = FakeTarget {};
+    target.set(WasmSpace::Local, 1, 1, 4);
+    target.set(WasmSpace::Local, 2, 2, 4);
+    static_cast<void>(evaluate(all.view(), units.unitOf(4), std::nullopt, target, std::nullopt, {}));
+    CHECK(target.readFor() == std::vector<uint64_t> { 0, 64, 67 });
+
+    // piecesOf() counts the same.
+    struct Found
+    {
+        uint64_t bit;
+        uint64_t size;
+        uint64_t from;
+        std::vector<std::byte> operators;
+        [[nodiscard]] bool operator==(Found const&) const = default;
+    };
+    auto const bytesOf = [](std::span<std::byte const> bytes) {
+        return std::vector<std::byte> { bytes.begin(), bytes.end() };
+    };
+    auto const taken = [&](Bytes const& expression) {
+        auto result = std::vector<Found> {};
+        for (auto const& each: piecesOf(expression.view(), units.unitOf(4)))
+            result.push_back({ each.bit, each.size, each.from, bytesOf(each.operators) });
+        return result;
+    };
+    auto const one = bytesOf(value({ local(1) }).view());
+    auto const two = bytesOf(value({ local(2) }).view());
+    CHECK(
+        taken(all)
+        == std::vector<Found> { { 0, 32, 0, one }, { 32, 32, 0, {} }, { 64, 3, 1, two }, { 67, 8, 0, one } });
+    // What has no pieces, or nobody can take apart, is one.
+    for (auto const& whole: { Bytes {},
+                              value({ local(1) }),
+                              join({ first, local(1) }),
+                              join({ op(Op::Skip).u16(0), first }),
+                              join({ first, op(Op::Piece) }),
+                              op(Op::Piece).uleb(uint64_t { 1 } << 40U) })
+        CHECK(
+            taken(whole)
+            == std::vector<Found> { { 0, std::numeric_limits<uint64_t>::max(), 0, bytesOf(whole.view()) } });
 }
 
 TEST_CASE("DwarfExpression.jumps", "[dwarf]")

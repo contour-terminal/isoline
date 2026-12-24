@@ -320,9 +320,9 @@ constexpr auto KnownLines = std::to_array<KnownStops>({
     { "o2", "blocks.cpp", "run", "// runs: first", [](int) { return 1; } },
     { "o2", "computed.c", "run", "// stop: large-quotient", [](int) { return 1; } },
     { "o2", "computed.c", "run", "// stop: small-quotient", [](int) { return 1; } },
-    { "o2", "inlined.cpp", "run", "// stop: innermost", [](int) { return 6; } },
-    { "o2", "inlined.cpp", "run", "T const result = value *", [](int) { return 2; } },
-    { "o2", "inlined.cpp", "run", "Pair pair {", [](int) { return 1; } },
+    { "o1 o2", "inlined.cpp", "run", "// stop: innermost", [](int) { return 6; } },
+    { "o1 o2", "inlined.cpp", "run", "T const result = value *", [](int) { return 2; } },
+    { "o1 o2", "inlined.cpp", "run", "Pair pair {", [](int) { return 1; } },
     // The line of a class is that of the constructors the compiler made: behind the members they come back to
     // it only to return.
     { "o0", "shapes.cpp", "run", "struct Animal", [](int) { return 1; } },

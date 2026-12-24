@@ -2,8 +2,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -14,6 +16,8 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Expression.hpp>
@@ -324,6 +328,337 @@ TEST_CASE("Variables.scopesEndByTheirDepth", "[symbols]")
     auto const index = stopped.names.indexOf(stopped.info.units().front());
     REQUIRE(index->statics().size() == 1);
     CHECK(stopped.names.variableName(stopped.info.entryAt(index->statics().front()).value()) == "statical");
+}
+
+TEST_CASE("Variables.inAnOverwrittenLocal", "[symbols]")
+{
+    // Code at 0x100: four instructions of 0x10 bytes each, of which the second writes local 1.
+    using enum isoline::binary::Opcode;
+    auto code = isoline::binary::Function {};
+    for (auto const index: std::views::iota(0U, 4U))
+    {
+        code.body.push_back({ .opcode = index == 1 ? LocalSet : Nop, .a = 1 });
+        code.instructionOffsets.push_back(0x100 + (0x10 * index));
+    }
+    code.body.back().opcode = End;
+
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    auto const in = [&](std::string_view name, Bytes const& where) {
+        made.add(Tag::Variable, { named(name), ofType(integer), expression(At::Location, where) });
+    };
+    auto const pair = made.begin(Tag::StructureType, { named("Pair"), number(At::ByteSize, 8) });
+    made.member("first", integer, 0);
+    made.member("second", integer, 4);
+    made.end();
+    // The frame base is in the same local.
+    auto const function =
+        made.begin(Tag::Subprogram,
+                   { named("f"), from(0x100), length(0x40), expression(At::FrameBase, valueOfLocal(1)) });
+    in("inIt", valueOfLocal(1));
+    in("inAnother", valueOfLocal(2));
+    made.add(Tag::Variable, { named("onFrame"), ofType(integer), onFrame(4) });
+    auto const local = [](uint32_t index) {
+        return Bytes {}.u8(std::to_underlying(Op::WASMLocation)).u8(0).uleb(index);
+    };
+    in("behindIt", local(1).u8(std::to_underlying(Op::PlusUconst)).uleb(4));
+    in("computed",
+       local(1).u8(std::to_underlying(Op::PlusUconst)).uleb(4).u8(std::to_underlying(Op::StackValue)));
+    made.add(Tag::Variable,
+             { named("inTwo"),
+               ofType(pair),
+               expression(At::Location,
+                          local(1)
+                              .u8(std::to_underlying(Op::StackValue))
+                              .u8(std::to_underlying(Op::Piece))
+                              .uleb(4)
+                              .append(local(2))
+                              .u8(std::to_underlying(Op::StackValue))
+                              .u8(std::to_underlying(Op::Piece))
+                              .uleb(4)) });
+    // In a block that begins behind the write, the local has the variable of the block.
+    made.begin(Tag::LexicalBlock, { from(0x120), length(0x20) });
+    in("later", valueOfLocal(1));
+    made.end();
+    made.end();
+    auto stopped = Stopped { made };
+    stopped.guest.setLocal(1, 0x80, 4);
+    stopped.guest.setLocal(2, 5, 4);
+    stopped.guest.put(0x84, 7, 4);
+
+    auto mostBytes = uint64_t { 1000 };
+    auto const entry = stopped.info.entryAt(function).value();
+    auto view =
+        FrameView { .scope = entry, .function = entry, .pc = 0x110, .writes = [&] {
+                       return std::make_shared<LocalWrites const>(LocalWrites::of(code, 0, mostBytes));
+                   } };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
+    auto const formats = std::make_shared<FormatContext>(Formatters {});
+    auto const locals = [&] {
+        return VariableReader { stopped.context, lists, view, formats }.page(
+            variablesOf(view).locals, 0, 100);
+    };
+    CHECK(shownAll(locals())
+          == Texts { "inIt = 128",
+                     "inAnother = 5",
+                     "onFrame = 7",
+                     "behindIt = 7",
+                     "computed = 132",
+                     "inTwo = { first = 128, second = 5 }" });
+    view.pc = 0x120;
+    auto const behind = locals();
+    CHECK(shownAll(behind)
+          == Texts { "later = 128",
+                     "inIt = not available",
+                     "inAnother = 5",
+                     "onFrame = 7",
+                     "behindIt = not available",
+                     "computed = not available",
+                     "inTwo = { first = not available, second = 5 }" });
+    CHECK(behind.values.at(1).explanation().contains("may have been overwritten"));
+    CHECK_FALSE(behind.values.at(2).explanation().contains("may have been overwritten"));
+    CHECK(
+        behind.values.at(6).children(0, 1).values.at(0).explanation().contains("may have been overwritten"));
+    // It is not the variable's any more.
+    CHECK(behind.values.at(1).write("1").error().code == SymbolErrorCode::NotWritable);
+    // Where the writes are too many to look at, nobody can tell, and it says so.
+    mostBytes = 1;
+    auto const unjudged = locals();
+    CHECK(shownAll(unjudged).at(1) == "inIt = not available");
+    CHECK(shownAll(unjudged).at(2) == "inAnother = not available");
+    CHECK(shownAll(unjudged).at(3) == "onFrame = 7");
+    CHECK(unjudged.values.at(1).explanation().contains("memoryBudget"));
+    CHECK(unjudged.values.at(1).write("1").error().detail.contains("memoryBudget"));
+    // Who does not know the writes shows what the debug information says.
+    view.writes = nullptr;
+    CHECK(shownAll(locals()).at(1) == "inIt = 128");
+}
+
+TEST_CASE("Variables.piecesOfOverwrittenLocals", "[symbols]")
+{
+    // Instructions of 0x10 bytes each from 0x100 on, of which the one at 0x120 writes local 1.
+    using enum isoline::binary::Opcode;
+    auto code = isoline::binary::Function {};
+    for (auto const index: std::views::iota(0U, 9U))
+    {
+        code.body.push_back({ .opcode = index == 2 ? LocalSet : Nop, .a = 1 });
+        code.instructionOffsets.push_back(0x100 + (0x10 * index));
+    }
+    code.body.back().opcode = End;
+    // A structure whose two members are each in a local, or nowhere.
+    auto const in = [](std::optional<uint32_t> first, std::optional<uint32_t> second) {
+        auto result = Bytes {};
+        for (auto const& local: { first, second })
+        {
+            if (local.has_value())
+                result.append(valueOfLocal(*local));
+            result.u8(std::to_underlying(Op::Piece)).uleb(4);
+        }
+        return result;
+    };
+    /// Parts of a structure, each a local, a size in bytes and the first of these in the local.
+    using Part = std::array<uint32_t, 3>;
+    auto const cut = [](std::vector<Part> const& parts) {
+        auto result = Bytes {};
+        for (auto const& [local, size, first]: parts)
+            result.append(valueOfLocal(local))
+                .u8(std::to_underlying(Op::BitPiece))
+                .uleb(uint64_t { 8 } * size)
+                .uleb(uint64_t { 8 } * first);
+        return result;
+    };
+    /// A list, and what is shown at 0x130 or where it says.
+    struct Row
+    {
+        std::string_view what;
+        std::vector<Description::ListRow> list;
+        std::string_view shown;
+        std::string_view why {}; ///< What is said of the one that is hidden.
+        uint64_t pc = 0x130;
+    };
+    constexpr auto Overwritten = std::string_view { "it was overwritten" };
+    constexpr auto Maybe = std::string_view { "it may have been overwritten" };
+    auto const rows = std::vector<Row> {
+        { "the entry before the write has the piece, too",
+          { { 0x100, 0x130, in(2, 1) }, { 0x130, 0x180, in(3, 1) } },
+          "{ first = 13, second = not available }",
+          Maybe },
+        { "over several entries",
+          { { 0x100, 0x110, in(2, 1) }, { 0x110, 0x130, in(4, 1) }, { 0x130, 0x180, in(3, 1) } },
+          "{ first = 13, second = not available }",
+          Maybe },
+        { "over an entry behind the write",
+          { { 0x100, 0x128, in(2, 1) }, { 0x128, 0x130, in(4, 1) }, { 0x130, 0x180, in(3, 1) } },
+          "{ first = 13, second = not available }",
+          Maybe },
+        // The entry begins right behind the write, which is of the first piece's new value.
+        { "for the write",
+          { { 0x100, 0x122, in(2, 1) }, { 0x122, 0x180, in(1, 1) } },
+          "{ first = 11, second = not available }",
+          Overwritten },
+        { "two entries behind the write",
+          { { 0x100, 0x122, in(2, 1) }, { 0x122, 0x128, in(1, 1) }, { 0x128, 0x180, in(3, 1) } },
+          "{ first = 13, second = not available }",
+          Overwritten },
+        // As a hash permutes its state: the write is of the piece's own next value, and right.
+        { "permuted in place, with an entry for another piece",
+          { { 0x100, 0x118, in(2, 1) }, { 0x118, 0x180, in(3, 1) } },
+          "{ first = 13, second = not available }",
+          Maybe },
+        { "with a gap",
+          { { 0x100, 0x120, in(2, 1) }, { 0x130, 0x180, in(3, 1) } },
+          "{ first = 13, second = 11 }" },
+        { "it was elsewhere in between, and came back",
+          { { 0x100, 0x110, in(2, 1) }, { 0x110, 0x130, in(2, 4) }, { 0x130, 0x180, in(2, 1) } },
+          "{ first = 12, second = 11 }" },
+        { "it was nowhere in between",
+          { { 0x100, 0x110, in(2, 1) }, { 0x110, 0x130, in(2, {}) }, { 0x130, 0x180, in(2, 1) } },
+          "{ first = 12, second = 11 }" },
+        { "the entry begins behind the write",
+          { { 0x100, 0x130, in(2, 4) }, { 0x130, 0x180, in(2, 1) } },
+          "{ first = 12, second = 11 }" },
+        { "the entry begins at the write",
+          { { 0x100, 0x120, in(2, 4) }, { 0x120, 0x180, in(2, 1) } },
+          "{ first = 12, second = not available }",
+          Maybe },
+        { "at the write, which has not run",
+          { { 0x100, 0x120, in(2, 1) }, { 0x120, 0x180, in(3, 1) } },
+          "{ first = 13, second = 11 }",
+          {},
+          0x120 },
+        { "the same local for another piece",
+          { { 0x100, 0x130, in(1, 2) }, { 0x130, 0x180, in(2, 1) } },
+          "{ first = 12, second = 11 }" },
+        { "a whole variable, then pieces",
+          { { 0x100, 0x130, valueOfLocal(1) }, { 0x130, 0x180, in(1, 2) } },
+          "{ first = not available, second = 12 }",
+          Maybe },
+        { "pieces, then a whole variable",
+          { { 0x100, 0x130, in(1, 2) }, { 0x130, 0x180, valueOfLocal(1) } },
+          "not available",
+          Maybe },
+        { "a whole variable, then its other half from the local's beginning",
+          { { 0x100, 0x130, valueOfLocal(1) }, { 0x130, 0x180, in(2, 1) } },
+          "{ first = 12, second = 11 }" },
+        { "cut otherwise",
+          { { 0x100, 0x130, cut({ { 1, 4, 0 }, { 1, 4, 4 } }) },
+            { 0x130, 0x180, cut({ { 1, 2, 0 }, { 1, 6, 2 } }) } },
+          "not available",
+          Maybe },
+        { "cut otherwise, and one half moved",
+          { { 0x100, 0x130, cut({ { 1, 4, 0 }, { 2, 4, 4 } }) },
+            { 0x130, 0x180, cut({ { 2, 4, 0 }, { 2, 2, 4 }, { 1, 2, 6 } }) } },
+          "{ first = 12, second = 0 }" },
+        // Nobody knows where the pieces of one with a jump end: it is judged as a whole.
+        { "with a jump",
+          { { 0x100, 0x130, Bytes {}.u8(std::to_underlying(Op::Skip)).u16(0).append(in(2, 1)) },
+            { 0x130, 0x180, Bytes {}.u8(std::to_underlying(Op::Skip)).u16(0).append(in(2, 1)) } },
+          "{ first = 12, second = not available }",
+          Maybe },
+    };
+    for (auto const& row: rows)
+    {
+        CAPTURE(row.what);
+        auto made = Description { { .version = 4 } };
+        auto const integer = made.integer();
+        auto const pair = made.begin(Tag::StructureType, { named("Pair"), number(At::ByteSize, 8) });
+        made.member("first", integer, 0);
+        made.member("second", integer, 4);
+        made.end();
+        auto const function = made.begin(Tag::Subprogram, { named("f"), from(0x100), length(0x80) });
+        made.add(Tag::Variable, { named("pair"), ofType(pair), made.listed(row.list) });
+        made.end();
+        auto stopped = Stopped { made };
+        for (auto const local: std::views::iota(1U, 5U))
+            stopped.guest.setLocal(local, 10 + local, 8);
+        auto const entry = stopped.info.entryAt(function).value();
+        auto const view =
+            FrameView { .scope = entry, .function = entry, .pc = row.pc, .writes = [&] {
+                           return std::make_shared<LocalWrites const>(LocalWrites::of(code, 0, 1000));
+                       } };
+        auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
+        auto reader = VariableReader { stopped.context, lists, view };
+        CHECK(shownAll(reader.page(variablesOf(view).locals, 0, 1))
+              == Texts { std::format("pair = {}", row.shown) });
+        auto const formats = std::make_shared<FormatContext>(Formatters {});
+        // Each member that is hidden says why, and so does a write that is refused.
+        auto const pairs =
+            VariableReader { stopped.context, lists, view, formats }.page(variablesOf(view).locals, 0, 1);
+        for (auto const& member: pairs.values.at(0).children(0, 2).values)
+        {
+            auto const explanation = member.explanation();
+            auto const isHidden = member.text() == "not available";
+            CHECK(explanation.contains("overwritten") == isHidden);
+            if (!isHidden)
+                continue;
+            CHECK(explanation.starts_with(row.why));
+            auto const written = member.write("1");
+            REQUIRE_FALSE(written.has_value());
+            CHECK(written.error().code == SymbolErrorCode::NotWritable);
+            CHECK(written.error().detail == explanation);
+        }
+        // Without a budget for the lists nothing is shown, and nothing is wrong.
+        auto none = LocationLists { stopped.info.counters(), 1 };
+        CHECK(shownAll(VariableReader { stopped.context, none, view }.page(variablesOf(view).locals, 0, 1))
+              == Texts { "pair = not available" });
+        // Nor where it ends between the two looks at a list, which says so.
+        auto one = LocationLists { stopped.info.counters(), 12 };
+        auto const untraced =
+            VariableReader { stopped.context, one, view, formats }.page(variablesOf(view).locals, 0, 1);
+        for (auto const& member: untraced.values.at(0).children(0, 2).values)
+            CHECK(member.explanation().contains("locationBudget"));
+    }
+}
+
+TEST_CASE("Variables.limbsOfOneOverwrittenLocal", "[symbols]")
+{
+    // As clang has the limbs of an ed25519 field element: three pieces of one entry are masked from local 1,
+    // the first of them new, the others from before.
+    using enum isoline::binary::Opcode;
+    auto code = isoline::binary::Function {};
+    code.body = { { .opcode = Nop }, { .opcode = LocalSet, .a = 1 }, { .opcode = Nop }, { .opcode = End } };
+    code.instructionOffsets = { 0x100, 0x110, 0x112, 0x140 };
+    auto const masked = [](uint8_t mask) {
+        return Bytes {}
+            .u8(std::to_underlying(Op::WASMLocation))
+            .u8(0)
+            .uleb(1)
+            .u8(std::to_underlying(Op::Const1u))
+            .u8(mask)
+            .u8(std::to_underlying(Op::And))
+            .u8(std::to_underlying(Op::StackValue))
+            .u8(std::to_underlying(Op::Piece))
+            .uleb(4);
+    };
+    auto const nothing = Bytes {}.u8(std::to_underlying(Op::Piece)).uleb(4);
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    auto const limbs = made.array(integer, { 3 });
+    auto const function = made.begin(Tag::Subprogram, { named("f"), from(0x100), length(0x40) });
+    made.add(
+        Tag::Variable,
+        { named("t"),
+          ofType(limbs),
+          made.listed({ { 0x100, 0x112, Bytes {}.append(nothing).append(masked(0x0f)).append(masked(0x3f)) },
+                        { 0x112,
+                          0x140,
+                          Bytes {}.append(masked(0x7f)).append(masked(0x0f)).append(masked(0x3f)) } }) });
+    made.end();
+    auto stopped = Stopped { made };
+    stopped.guest.setLocal(1, 0x55, 4);
+    auto const entry = stopped.info.entryAt(function).value();
+    auto const view =
+        FrameView { .scope = entry, .function = entry, .pc = 0x112, .writes = [&] {
+                       return std::make_shared<LocalWrites const>(LocalWrites::of(code, 0, 1000));
+                   } };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
+    auto const page =
+        VariableReader { stopped.context, lists, view, std::make_shared<FormatContext>(Formatters {}) }.page(
+            variablesOf(view).locals, 0, 1);
+    auto const limb = page.values.at(0).children(0, 3);
+    CHECK(shownAll(limb) == Texts { "[0] = 85", "[1] = not available", "[2] = not available" });
+    CHECK(limb.values.at(1).explanation().starts_with("it was overwritten"));
+    CHECK(limb.values.at(2).explanation().starts_with("it was overwritten"));
 }
 
 TEST_CASE("Variables.statics", "[symbols]")
