@@ -825,10 +825,15 @@ detail::FrameStanding DwarfSymbols::Reader::standingOf(LogicalFrame const& frame
     if (index.has_value() && unit != nullptr && frame.position.has_value())
     {
         auto const table = index->get().tableOf(*unit);
-        if (auto const file = index->get().files().find(frame.position->path); file.has_value())
-            for (auto const& use: file->uses)
-                if (use.table == table)
-                    result.files.push_back(use.number);
+        auto const addNumbers = [&](std::string_view path, std::vector<uint64_t>& numbers) {
+            if (auto const file = index->get().files().find(path); file.has_value())
+                for (auto const& use: file->uses)
+                    if (use.table == table)
+                        numbers.push_back(use.number);
+        };
+        addNumbers(frame.position->path, result.files);
+        if (auto const root = unit->root(); root.has_value())
+            addNumbers(detail::nameOf(*root), result.sourceFiles);
     }
     auto const offset = _map.codeSectionOffset() + place.pc;
     auto const function = _map.functionAt(offset);

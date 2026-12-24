@@ -96,26 +96,57 @@ namespace
         return !ranges.has_value() || ranges->empty();
     }
 
-    /// Whether an entry gives a name to something, and is no variable that the source has.
-    [[nodiscard]] bool isOtherName(dwarf::Entry const& entry)
+    /// What an entry of a function means for the names in it.
+    enum class NameRole : uint8_t
     {
-        constexpr auto Tags = std::to_array<Tag>({ Tag::EnumerationType,
-                                                   Tag::StructureType,
-                                                   Tag::ClassType,
-                                                   Tag::UnionType,
-                                                   Tag::Typedef,
-                                                   Tag::ImportedDeclaration,
-                                                   Tag::ImportedModule,
-                                                   Tag::Variable });
-        return std::ranges::contains(Tags, entry.tag())
-               && (entry.tag() != Tag::Variable || !nameOf(declarationOf(entry)).empty());
+        Unknown, ///< It is of a kind that is not known here, and may have names in it.
+        None,    ///< It gives none, or one that hides no other.
+        Name,
+    };
+
+    /// A new kind of entry is Unknown until someone has looked at what it means: the tags told here are
+    /// those that are known.
+    [[nodiscard]] NameRole roleOf(dwarf::Entry const& entry)
+    {
+        // An argument is told by itself; the name of a label is one of its own kind.
+        constexpr auto WithoutName = std::to_array<Tag>({ Tag::FormalParameter, Tag::UnspecifiedParameters,
+                                                          Tag::Label,           Tag::InlinedSubroutine,
+                                                          Tag::CallSite,        Tag::CallSiteParameter,
+                                                          Tag::GNUCallSite,     Tag::GNUCallSiteParameter,
+                                                          Tag::BaseType,        Tag::PointerType,
+                                                          Tag::ReferenceType,   Tag::RvalueReferenceType,
+                                                          Tag::PtrToMemberType, Tag::ArrayType,
+                                                          Tag::SubroutineType,  Tag::ConstType,
+                                                          Tag::VolatileType,    Tag::RestrictType,
+                                                          Tag::AtomicType,      Tag::UnspecifiedType,
+                                                          Tag::LLVMAnnotation });
+        // What has none itself may bring others.
+        constexpr auto WithOthers = std::to_array<Tag>({ Tag::EnumerationType,
+                                                         Tag::StructureType,
+                                                         Tag::ClassType,
+                                                         Tag::UnionType,
+                                                         Tag::ImportedDeclaration,
+                                                         Tag::ImportedModule });
+        constexpr auto WithTheirOwn = std::to_array<Tag>({ Tag::Variable,
+                                                           Tag::Typedef,
+                                                           Tag::Subprogram,
+                                                           Tag::TemplateTypeParameter,
+                                                           Tag::TemplateValueParameter,
+                                                           Tag::GNUTemplateTemplateParam,
+                                                           Tag::GNUTemplateParameterPack });
+        auto const tag = entry.tag();
+        if (std::ranges::contains(WithoutName, tag))
+            return NameRole::None;
+        if (std::ranges::contains(WithOthers, tag) || !nameOf(declarationOf(entry)).empty())
+            return NameRole::Name;
+        return std::ranges::contains(WithTheirOwn, tag) ? NameRole::None : NameRole::Unknown;
     }
 
     /// Whether the block of such an entry is the one it is written in. Clang puts the types of every block
     /// into the function itself.
     [[nodiscard]] InBlock blockOf(dwarf::Entry const& entry, uint16_t depth)
     {
-        auto const isMoved = depth <= FunctionDepth && isScope(entry.tag());
+        auto const isMoved = depth <= FunctionDepth && isScope(entry.tag()) && entry.tag() != Tag::Subprogram;
         return isMoved || entry.tag() == Tag::Typedef ? InBlock::Unknown : InBlock::Known;
     }
 
@@ -145,6 +176,29 @@ namespace
         return SearchExtent::Partly;
     }
 
+    /// How deep the block is that something in a function counts as in: the parameters of a template are
+    /// further out than its arguments.
+    [[nodiscard]] uint16_t depthOf(dwarf::Entry const& entry)
+    {
+        return isTemplateParameter(entry.tag()) ? 0 : entry.depth();
+    }
+
+    /// Adds the parameters of a template that only the declaration of a function has: a member of a class.
+    void addTemplateParameters(dwarf::Entry const& function, FrameVariables& to)
+    {
+        auto const isParameter = [](OtherName const& other) {
+            return isTemplateParameter(other.entry.tag());
+        };
+        auto const declaration = declarationOf(function);
+        if (!hasFlag(declaration, At::Declaration) || std::ranges::any_of(to.others, isParameter))
+            return;
+        auto const declared = templateParametersOf(declaration);
+        if (declared.extent == SearchExtent::Partly)
+            to.extent = SearchExtent::Partly;
+        for (auto const& parameter: declared.entries)
+            to.others.emplace_back(parameter, 0, InBlock::Known);
+    }
+
     [[nodiscard]] std::optional<dwarf::Entry> originOf(dwarf::Entry const& entry)
     {
         auto const attribute = entry.attribute(At::AbstractOrigin);
@@ -167,6 +221,9 @@ namespace
                 visitBlocks(_frame->scope, [this](dwarf::Entry const& entry) { return visitInCode(entry); });
             if (_origin.has_value())
                 addOrigin();
+            if (_hasUnknown)
+                _result.extent = SearchExtent::Partly;
+            addTemplateParameters(_frame->scope, _result);
             // Nobody can tell whether the frame stands in the block of one that is left out. So these come
             // last, and hide none of their name that the copy has.
             for (auto* const list: { &_locals, &_leftOut })
@@ -210,9 +267,12 @@ namespace
             }
             auto const isHere = !_outside.has_value();
             auto const isVariable = tag == Tag::Variable && isOfTheSource(entry);
-            if (isOtherName(entry) && (isHere ? !isVariable : _withoutCode.has_value()))
+            auto const isInPlace = isHere || _withoutCode.has_value();
+            auto const role = isInPlace ? roleOf(entry) : NameRole::None;
+            _hasUnknown = _hasUnknown || role == NameRole::Unknown;
+            if (role == NameRole::Name && !(isHere && isVariable))
                 _result.others.emplace_back(
-                    entry, entry.depth(), isHere ? blockOf(entry, entry.depth()) : InBlock::Unknown);
+                    entry, depthOf(entry), isHere ? blockOf(entry, entry.depth()) : InBlock::Unknown);
             if (tag != Tag::FormalParameter && tag != Tag::Variable)
                 return false;
             if (auto const origin = originOf(entry))
@@ -241,9 +301,11 @@ namespace
             if (!isVariable)
             {
                 // Of a variable the copy tells the block, by having it or not.
-                if (isOtherName(entry) && copy == _copies.end())
+                auto const role = roleOf(entry);
+                _hasUnknown = _hasUnknown || role == NameRole::Unknown;
+                if (role == NameRole::Name && copy == _copies.end())
                     _result.others.emplace_back(entry,
-                                                entry.depth(),
+                                                depthOf(entry),
                                                 entry.depth() <= FunctionDepth ? blockOf(entry, entry.depth())
                                                                                : InBlock::Unknown);
                 return false;
@@ -273,6 +335,7 @@ namespace
         }
 
         FrameView const* _frame;
+        bool _hasUnknown = false;            ///< Whether something is NameRole::Unknown.
         std::optional<dwarf::Entry> _origin; ///< The function that is copied; nothing if there is none.
         FrameVariables _result {};
         std::vector<Local> _locals {};
@@ -323,6 +386,23 @@ dwarf::Expected<std::optional<std::span<std::byte const>>> LocationLists::at(dwa
     return result;
 }
 
+bool isTemplateParameter(Tag tag) noexcept
+{
+    return tag == Tag::TemplateTypeParameter || tag == Tag::TemplateValueParameter
+           || tag == Tag::GNUTemplateTemplateParam || tag == Tag::GNUTemplateParameterPack;
+}
+
+TemplateParameters templateParametersOf(dwarf::Entry const& holder)
+{
+    auto result = TemplateParameters {};
+    result.extent = visitBlocks(holder, [&result](dwarf::Entry const& entry) {
+        if (isTemplateParameter(entry.tag()) && !nameOf(entry).empty())
+            result.entries.push_back(entry);
+        return false;
+    });
+    return result;
+}
+
 FrameVariables variablesOf(FrameView const& frame)
 {
     return FrameWalk { frame }.variables();
@@ -331,9 +411,12 @@ FrameVariables variablesOf(FrameView const& frame)
 FrameVariables everythingIn(dwarf::Entry const& function)
 {
     auto result = FrameVariables {};
-    result.extent = visitBlocks(function, [&result](dwarf::Entry const& entry) {
+    auto hasUnknown = false;
+    result.extent = visitBlocks(function, [&](dwarf::Entry const& entry) {
         if (entry.tag() == Tag::LexicalBlock)
             return true;
+        auto const role = roleOf(entry);
+        hasUnknown = hasUnknown || role == NameRole::Unknown;
         if (entry.tag() == Tag::FormalParameter)
             result.arguments.push_back(entry);
         else if (entry.tag() == Tag::Variable && isOfTheSource(entry))
@@ -341,10 +424,13 @@ FrameVariables everythingIn(dwarf::Entry const& function)
             result.locals.push_back(entry);
             result.depths.push_back(entry.depth());
         }
-        else if (isOtherName(entry))
-            result.others.emplace_back(entry, entry.depth());
+        else if (role == NameRole::Name)
+            result.others.emplace_back(entry, depthOf(entry));
         return false;
     });
+    if (hasUnknown)
+        result.extent = SearchExtent::Partly;
+    addTemplateParameters(function, result);
     return result;
 }
 

@@ -9,13 +9,17 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/detail/FunctionIndex.hpp>
 #include <isoline/symbols/detail/NameSearch.hpp>
 #include <isoline/symbols/detail/Names.hpp>
+#include <isoline/symbols/detail/QualifiedName.hpp>
+#include <isoline/symbols/detail/ReadMeter.hpp>
 #include <isoline/symbols/detail/Type.hpp>
 #include <isoline/symbols/detail/VariableSource.hpp>
 #include <isoline/symbols/testing/Description.hpp>
@@ -462,8 +466,6 @@ TEST_CASE("NameSearch.namespacesThatAreBroughtBringOthers", "[symbols]")
     made.add(Tag::ImportedModule, { refers(At::Import, second) });
     made.add(Tag::ImportedModule, { refers(At::Import, third) });
     made.end();
-    // One that leads nowhere.
-    made.add(Tag::ImportedModule, {});
     auto const enumeration =
         made.begin(Tag::EnumerationType,
                    { named("State"), ofType(integer), number(At::ByteSize, 4), flag(At::EnumClass) });
@@ -495,6 +497,15 @@ TEST_CASE("NameSearch.aUsingThatCannotBeReadLeavesADoubt", "[symbols]")
     auto searched = Searched { made };
     CHECK(searched.shown("x", function) == "?1");
     CHECK(searched.find("x", function).detail.contains("`using`"));
+
+    // Nor does a `using namespace`, wherever it stands.
+    auto other = Description {};
+    constant(other, "x", other.integer(), 1);
+    other.add(Tag::ImportedModule, {});
+    auto const plain = other.add(Tag::Subprogram, { named("f") });
+    auto also = Searched { other };
+    CHECK(also.shown("x", plain) == "?1");
+    CHECK(also.find("x", plain).detail.contains("`using namespace`"));
 }
 
 TEST_CASE("NameSearch.whatABlockWithoutCodeHasMayBeMeant", "[symbols]")
@@ -582,4 +593,199 @@ TEST_CASE("NameSearch.variablesOfOtherUnits", "[symbols]")
     CHECK(searched.shown("same", function) == "?0");
     CHECK(searched.shown("nothing", function) == "?-");
     CHECK(searched.find("nothing", function).detail == everywhere.missed);
+}
+
+TEST_CASE("NameSearch.parametersOfTemplates", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    for (auto const* const name: { "value", "type", "pack", "untold", "both", "last" })
+        constant(made, name, integer, 100);
+    auto const parameter = [&](std::string_view name, int64_t value) {
+        made.add(Tag::TemplateValueParameter,
+                 { named(name), ofType(integer), negative(At::ConstValue, value) });
+    };
+    auto const function = made.begin(Tag::Subprogram, { named("f") });
+    parameter("value", 7);
+    made.add(Tag::TemplateTypeParameter, { named("type"), ofType(integer) });
+    made.begin(Tag::GNUTemplateParameterPack, { named("pack") });
+    made.add(Tag::TemplateValueParameter, { ofType(integer), negative(At::ConstValue, 1) });
+    made.end();
+    made.add(Tag::TemplateValueParameter, { named("untold"), ofType(integer) });
+    made.end();
+    auto const base = made.begin(Tag::StructureType, { named("Base"), number(At::ByteSize, 4) });
+    made.member("both", integer, 0);
+    made.end();
+    made.begin(Tag::StructureType, { named("S<3>"), number(At::ByteSize, 4) });
+    made.add(Tag::Inheritance, { ofType(base), number(At::DataMemberLocation, 0) });
+    parameter("last", 3);
+    parameter("both", 4);
+    auto const method = made.add(Tag::Subprogram, { named("g"), flag(At::Declaration) });
+    made.end();
+    auto searched = Searched { made };
+
+    CHECK(searched.shown("value", function) == "7");
+    // No value, and no global of the name either.
+    CHECK(searched.shown("type", function) == "-");
+    CHECK(searched.shown("pack", function) == "?100");
+    CHECK(searched.shown("untold", function) == "?100");
+    CHECK(searched.find("untold", function).detail.contains("template"));
+    CHECK(searched.shown("last", method) == "3");
+    CHECK(searched.find("both", method).certainty == Certainty::Uncertain);
+}
+
+TEST_CASE("NameSearch.whatIsOfAnUnknownKindLeavesADoubt", "[symbols]")
+{
+    // A tag that no version of DWARF has.
+    constexpr auto Unknown = static_cast<Tag>(0x5001);
+    auto made = Description {};
+    auto const integer = made.integer();
+    for (auto const* const name: { "inFunction", "inType", "inNamespace", "other" })
+        constant(made, name, integer, 1);
+    auto const function = made.begin(Tag::Subprogram, { named("f") });
+    made.add(Unknown, { named("inFunction") });
+    made.end();
+    auto const nameless = made.begin(Tag::Subprogram, { named("g") });
+    made.add(Unknown, {});
+    made.end();
+    made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 1) });
+    made.add(Unknown, { named("inType") });
+    auto const method = made.add(Tag::Subprogram, { named("h"), flag(At::Declaration) });
+    made.end();
+    made.begin(Tag::Namespace, { named("n") });
+    made.add(Unknown, { named("inNamespace") });
+    auto const inNamespace = made.add(Tag::Subprogram, { named("i") });
+    made.end();
+    auto searched = Searched { made };
+
+    CHECK(searched.shown("inFunction", function) == "?1");
+    CHECK(searched.find("inFunction", function).detail.contains("kind"));
+    CHECK(searched.shown("other", function) == "1");
+    CHECK(searched.shown("inType", method) == "?1");
+    CHECK(searched.shown("other", method) == "1");
+    CHECK(searched.shown("inNamespace", inNamespace) == "?1");
+    CHECK(searched.shown("other", inNamespace) == "1");
+    // It may have the name in it.
+    CHECK(searched.shown("other", nameless) == "?1");
+}
+
+TEST_CASE("NameSearch.whatIsTooMuchLeavesADoubt", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "x", integer, 1);
+    constexpr auto Many = 70;
+    auto const many = std::views::iota(0, Many);
+    auto spaces = std::vector<uint32_t> {};
+    for (auto const index: many)
+    {
+        spaces.push_back(made.begin(Tag::Namespace, { named(std::format("n{}", index)) }));
+        made.end();
+    }
+    auto const directed = made.begin(Tag::Subprogram, { named("f") });
+    for (auto const space: spaces)
+        made.add(Tag::ImportedModule, { refers(At::Import, space) });
+    made.end();
+    for (auto const index: many)
+        made.begin(Tag::StructureType, { named(std::format("S{}", index)), number(At::ByteSize, 1) });
+    auto const nested = made.add(Tag::Subprogram, { named("g"), flag(At::Declaration) });
+    for ([[maybe_unused]] auto const index: many)
+        made.end();
+    auto searched = Searched { made };
+
+    CHECK(searched.shown("x", directed) == "?1");
+    CHECK(searched.find("x", directed).detail.contains("too many"));
+    CHECK(searched.find("x", nested).certainty == Certainty::Uncertain);
+    CHECK(searched.find("nothing", nested).detail.contains("nested"));
+
+    // An index that names a place where nothing is.
+    auto astray = Searched { made, {}, [](detail::QualifiedName const&) {
+                                return detail::NamesInUnits { .values = { 0x7FFF'FFFF } };
+                            } };
+    auto const plain = astray.find("nothing", spaces.front());
+    CHECK(plain.certainty == Certainty::Uncertain);
+    CHECK(plain.detail.contains("cannot be read"));
+}
+
+TEST_CASE("NameSearch.namespacesThatOnlyOtherUnitsOrAliasesName", "[symbols]")
+{
+    auto made = Description {};
+    auto const deepest = made.begin(Tag::Namespace, { named("deepest") });
+    constant(made, "x", made.integer(), 3);
+    made.end();
+    auto const first = made.add(Tag::ImportedDeclaration, { refers(At::Import, deepest), named("one") });
+    made.add(Tag::ImportedDeclaration, { refers(At::Import, first), named("two") });
+    // One that leads to itself.
+    auto const circle = made.add(Tag::ImportedDeclaration, { named("circle"), refers(At::Import, first) });
+    made.retarget(circle, circle);
+    auto const function = made.add(Tag::Subprogram, { named("f") });
+    made.unit();
+    made.begin(Tag::Namespace, { named("lib") });
+    made.begin(Tag::Namespace, { named("v2"), flag(At::ExportSymbols) });
+    auto const newest = made.add(
+        Tag::Variable,
+        { named("newest"), ofType(made.integer()), flag(At::External), negative(At::ConstValue, 4) });
+    made.end();
+    made.end();
+    auto searched = Searched { made, {}, [newest](detail::QualifiedName const& name) {
+                                  return name.parts().back() == "newest"
+                                             ? detail::NamesInUnits { .values = { newest } }
+                                             : detail::NamesInUnits {};
+                              } };
+
+    CHECK(searched.shown("one::x", function) == "3");
+    CHECK(searched.shown("two::x", function) == "3");
+    CHECK(searched.shown("lib::newest", function) == "4");
+    CHECK(searched.shown("lib::v2::newest", function) == "4");
+    CHECK(searched.shown("lib::v3::newest", function) == "-");
+    CHECK(searched.shown("circle::x", function) == "-");
+}
+
+TEST_CASE("NameSearch.aNamespaceHasWhatItsUsingBrings", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "x", integer, 1);
+    made.begin(Tag::Namespace, { named("a") });
+    auto const brought = constant(made, "x", integer, 2);
+    made.end();
+    made.begin(Tag::Namespace, { named("n") });
+    made.add(Tag::ImportedDeclaration, { refers(At::Import, brought) });
+    auto const function = made.add(Tag::Subprogram, { named("f") });
+    made.end();
+    auto searched = Searched { made };
+    CHECK(searched.shown("x", function) == "2");
+    CHECK(searched.shown("n::x", function) == "2");
+}
+
+TEST_CASE("NameSearch.anIndexKnowsWhichNamesItLost", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constexpr auto Many = 100;
+    for (auto const index: std::views::iota(0, Many))
+        constant(made, std::format("v{}", index), integer, index);
+    auto const info = made.open();
+    auto const index = [&info](uint64_t allowance) {
+        return detail::FunctionIndex::of(
+            info, detail::ReadMeter { info.counters(), uint64_t { 1 } << 20U }, allowance);
+    };
+    auto const nameOf = [](int at) {
+        return detail::QualifiedName { std::format("v{}", at) };
+    };
+
+    // Room for some of them.
+    auto const small = index(uint64_t { 2 } << 10U);
+    CHECK(small.values(nameOf(0)).size() == 1);
+    CHECK_FALSE(small.lostValue(nameOf(0)).has_value());
+    CHECK(small.values(nameOf(Many - 1)).empty());
+    CHECK(small.lostValue(nameOf(Many - 1)).has_value());
+    // A name that the program does not have was not lost.
+    CHECK_FALSE(small.lostValue(detail::QualifiedName { "nothing" }).has_value());
+    CHECK_FALSE(small.firstFailure().has_value());
+    CHECK(small.keptBytes() > index(uint64_t { 1 } << 20U).keptBytes());
+
+    auto const large = index(uint64_t { 1 } << 20U);
+    CHECK(large.values(nameOf(Many - 1)).size() == 1);
+    CHECK_FALSE(large.lostValue(nameOf(Many - 1)).has_value());
 }

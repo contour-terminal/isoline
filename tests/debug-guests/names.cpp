@@ -22,6 +22,9 @@ int deep = 111;
 int own = 112;
 int plain = 113;
 int picked = 114;
+int value = 115;
+int room = 116;
+int inHeader = 117;
 
 enum Size
 {
@@ -272,7 +275,7 @@ namespace split
 
 [[gnu::noinline]] int inOne(int argument)
 {
-    sink = elsewhere + argument + Counted::total + onlyElsewhere;
+    sink = elsewhere + argument + Counted::total + onlyElsewhere + inHeader;
     return argument; // stop: other-source
 }
 
@@ -298,6 +301,33 @@ int Outer::deep = 32;
 
 } // namespace split
 
+/// What a template was instantiated with is nearer than what is around it.
+template <int value>
+[[gnu::noinline]] int ofValue(int argument)
+{
+    sink = value + argument;
+    return argument; // stop: function-template
+}
+
+template <typename T, int room>
+struct Buffer
+{
+    T kept = 5;
+
+    [[gnu::noinline]] int method(int argument)
+    {
+        sink = kept + room + argument;
+        return argument; // stop: class-template
+    }
+
+    template <int value>
+    [[gnu::noinline]] int inner(int argument)
+    {
+        sink = kept + room + value + argument;
+        return argument; // stop: member-template
+    }
+};
+
 namespace withdirective
 {
 
@@ -312,12 +342,12 @@ using namespace a;
 } // namespace withdirective
 
 /// The linker would drop what nobody reads.
-[[gnu::used]] int const* const globals[] = { &count,     &part,   &hidden,      &step,
-                                             &limit,     &shared, &v,           &only,
-                                             &elsewhere, &total,  &deep,        &own,
-                                             &plain,     &picked, &later::only, &a::inner::brought };
+[[gnu::used]] int const* const globals[] = {
+    &count, &part, &hidden, &step,   &limit,       &shared, &v,    &only,     &elsewhere,        &total,
+    &deep,  &own,  &plain,  &picked, &later::only, &value,  &room, &inHeader, &a::inner::brought
+};
 
-/// returns: 191
+/// returns: 188
 extern "C" __attribute__((export_name("run"))) int run()
 {
     auto derived = Derived {};
@@ -326,8 +356,10 @@ extern "C" __attribute__((export_name("run"))) int run()
     sum = sum + derived.inLambda(one) + derived.inNested(one);
     sum = sum + withUsing(one) + withDirective(one) + withAlias(one);
     sum = sum + inBlocks(one) + withUnion(one) + inLocalType(one) + declares(one);
-    sum = sum + split::inOne(one) + split::Outer::Inner::method(one) + split::useElsewhere();
+    sum = sum + split::inOne(one) + split::Outer::Inner::method(one);
     sum = sum + withdirective::function(one) + usingInBlocks(one) + inlinedOne(one);
+    auto buffer = Buffer<int, 9> {};
+    sum = sum + ofValue<8>(one) + buffer.method(one) + buffer.inner<10>(one);
     sum = sum + hides::user(one) + later::before(one) + useOwnOfOther();
     return sum;
 }
