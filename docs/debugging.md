@@ -210,9 +210,8 @@ Some things follow the language of the frame:
 A `wasm32-wasip3` program is a component. The editor's module list shows its own code and two small modules that the SDK
 adds, named `component glue`.
 
-A program of the wasi-sdk has one thread. A component may start more. Every thread stops at breakpoints, and the editor
-lists them all; one that is waiting says what it waits for. You can read the variables of a waiting thread, but not
-change them. Only the thread that stopped can step.
+A program of the wasi-sdk has one thread. A component may start more. Breakpoints hold in every thread, and a hit
+count counts the hits of all of them together. The editor still shows one thread, `main`.
 
 > Not run: no program of the wasi-sdk starts a second thread.
 
