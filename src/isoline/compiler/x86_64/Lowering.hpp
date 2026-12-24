@@ -614,7 +614,8 @@ struct CallConventions
 
 // --- Selection-time sequences -----------------------------------------------------------------------------
 
-/// @p value in a new General register: mov r32, imm32 or a 64-bit form, the shortest that holds it.
+/// @p value in a new General register: mov r32, imm32 or a 64-bit form, the shortest that holds it, noted as
+/// the register's constant (MachineFunction::noteRegisterConstant()).
 /// @param width The register's width; a 32-bit value is zero-extended.
 [[nodiscard]] machine::VirtualRegister materializeInteger(Writer const& writer,
                                                           IntegerWidth width,

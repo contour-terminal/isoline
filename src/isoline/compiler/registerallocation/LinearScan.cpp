@@ -2072,6 +2072,11 @@ namespace
         /// from @p slotsFrom on.
         /// @param positions What the layout's positions lie below.
         /// @param roots Per virtual register, its index among the roots, or None.
+        /// @param constants Per virtual register, the index of the constant it is emitted again as where it
+        ///                  is spilled (rematerializableOf()), or None: such a register takes no slot.
+        /// @param loopEnds Per virtual register, the end of the loop whose header takes it as a parameter
+        ///                 (loopEndsOfParameters()), or 0: its slot stays reserved to there.
+        /// @param layout The blocks in their order, which weighs each use by its loop depth (useWeight()).
         /// @param rootCells Per root, its cell (packRootCells()).
         /// @param poll The allocation's cancellation: each child, register and lifetime is counted on it, and
         ///             so is the count that orders the children.
@@ -2082,6 +2087,7 @@ namespace
                                                                         uint32_t slotsFrom,
                                                                         uint64_t positions,
                                                                         std::span<uint32_t const> roots,
+                                                                        std::span<uint32_t const> constants,
                                                                         std::span<uint32_t const> loopEnds,
                                                                         Layout const& layout,
                                                                         RootCells const& rootCells,
@@ -2090,6 +2096,7 @@ namespace
         {
             auto placements = Placements { facts, registers, memory };
             placements._roots.assign(roots.begin(), roots.end());
+            placements._constants.assign(constants.begin(), constants.end());
             using Keyed = std::pair<uint32_t, Child>;
             auto keyed = std::pmr::vector<Keyed> { &memory };
             for (auto const& child: children)
@@ -2121,8 +2128,8 @@ namespace
                 if (auto polled = poll.step(1 + parts.size()); !polled)
                     return std::unexpected { polled.error() };
                 auto const ranges = facts.ranges.of(reg);
-                // A root's slot is its root cell, laid out past the packed slots.
-                if (roots[reg] != None || ranges.empty()
+                // A root's slot is its root cell, laid out past the packed slots; a constant takes none.
+                if (roots[reg] != None || constants[reg] != None || ranges.empty()
                     || std::ranges::none_of(
                         parts, [](Child const& part) { return part.placement == Placement::Slot; }))
                     continue;
@@ -2197,6 +2204,8 @@ namespace
         {
             if (part.placement == Placement::Register)
                 return Location::of(part.physical, _facts.widths[part.reg]);
+            if (_constants[part.reg] != None)
+                return Location::constant(_constants[part.reg], _facts.widths[part.reg]);
             return Location::slot(_facts.classes[part.reg], _slots[part.reg], _facts.widths[part.reg]);
         }
 
@@ -2207,7 +2216,11 @@ namespace
 
       private:
         Placements(Facts const& facts, uint32_t registers, std::pmr::memory_resource& memory):
-            _facts { facts }, _children { memory }, _slots(registers, None, &memory), _roots(&memory)
+            _facts { facts },
+            _children { memory },
+            _slots(registers, None, &memory),
+            _roots(&memory),
+            _constants(&memory)
         {
         }
 
@@ -2215,7 +2228,10 @@ namespace
         Runs<Child> _children;
         std::pmr::vector<uint32_t> _slots; ///< Per virtual register, its slot's offset, or None.
         std::pmr::vector<uint32_t> _roots; ///< Per virtual register, its index among the roots, or None.
-        uint64_t _slotBytes = 0;           ///< The bytes the spill slots take together (SlotPacking::bytes).
+        /// Per virtual register, the index of the constant its Slot children are (LocationKind::Constant), or
+        /// None.
+        std::pmr::vector<uint32_t> _constants;
+        uint64_t _slotBytes = 0; ///< The bytes the spill slots take together (SlotPacking::bytes).
     };
 
     /// Where each register is taken after the scan: the live ranges of the values placed in it (clipped to
@@ -2395,9 +2411,11 @@ namespace
         }
 
       private:
+        /// Adds the move of @p from to @p to at @p gap in @p phase: none where both are one place, nor into a
+        /// constant, which is emitted again where it is read, so that nothing stores it.
         void add(uint32_t gap, Phase phase, Location from, Location to)
         {
-            if (!from.samePlace(to))
+            if (!from.samePlace(to) && to.kind != LocationKind::Constant)
                 _moves.push_back(
                     GapMove { .gap = gap, .phase = phase, .move = Move { .from = from, .to = to } });
         }
@@ -2952,6 +2970,49 @@ namespace
             work->phase = phase;
     }
 
+    /// Per virtual register of @p function, the index of the constant it holds (MachineFunction::
+    /// registerConstants()) where it is emitted again rather than spilled, else None: a word-wide General
+    /// register noted to hold one (noteRegisterConstant()), set by one instruction alone (one write, no copy
+    /// out of a fixed register, no block parameter), and no safepoint's root, whose cell a stack map reads.
+    /// Its Slot children take no slot and store nothing; a reload, or an edge that reads it there, emits the
+    /// constant (LocationKind::Constant). A loop's value defined at its top and read only past its exits is
+    /// then stored nowhere, where it was stored on every iteration (shootout-base64's decoder, #42).
+    /// @param roots Per virtual register, its index among the roots, or None.
+    /// @return The indices; or Cancelled, each register counted on @p poll.
+    [[nodiscard]] std::expected<std::pmr::vector<uint32_t>, CompileError> rematerializableOf(
+        MachineFunction const& function,
+        Facts const& facts,
+        std::span<uint32_t const> roots,
+        CancellationPoll& poll,
+        std::pmr::memory_resource& memory)
+    {
+        auto const registers = function.virtualRegisterCount();
+        auto constants = std::pmr::vector<uint32_t>(registers, None, &memory);
+        if (function.registerConstants().empty())
+            return constants;
+        auto isParameter = std::pmr::vector<uint8_t>(registers, 0, &memory);
+        for (auto const block: std::views::iota(uint32_t { 0 }, function.blockCount()))
+            for (auto const parameter: function.parameters(BlockId { block }))
+                isParameter[std::to_underlying(parameter)] = 1;
+        for (auto const reg: std::views::iota(uint32_t { 0 }, registers))
+        {
+            auto const constant = function.registerConstantOf(VirtualRegister { reg });
+            if (!constant)
+                continue;
+            auto const uses = facts.uses.of(reg);
+            if (auto polled = poll.step(1 + uses.size()); !polled)
+                return std::unexpected { polled.error() };
+            auto const writes =
+                std::ranges::count(uses, UseKind::Write, [](UseSite const& use) { return use.kind; });
+            if (writes == 1 && roots[reg] == None && isParameter[reg] == 0
+                && facts.classes[reg] == RegisterClass::General
+                && facts.widths[reg] == machine::ValueWidth::Word
+                && std::ranges::equal_range(facts.copiesOut, reg, {}, &FixedCopy::reg).empty())
+                constants[reg] = *constant;
+        }
+        return constants;
+    }
+
     /// Per virtual register, the end of the loop whose header takes it as a parameter: the loop's back edges
     /// write it there, past its last read. 0 for every other register.
     [[nodiscard]] std::pmr::vector<uint32_t> loopEndsOfParameters(MachineFunction const& function,
@@ -3123,6 +3184,9 @@ namespace
             return std::unexpected { CompileError { .code = CompileErrorCode::TooManyRootCells,
                                                     .requested = rootCount,
                                                     .limit = in.limits.maxRootCells } };
+        auto const constants = rematerializableOf(function, facts, roots, poll, memory);
+        if (!constants)
+            return std::unexpected { constants.error() };
         auto const loopEnds = loopEndsOfParameters(function, layout, memory);
         auto const rootLifetimes = rootCellLifetimes(RootCellFacts { .function = function,
                                                                      .facts = facts,
@@ -3145,6 +3209,7 @@ namespace
                                            static_cast<uint32_t>(outgoing),
                                            uint64_t { layout.end() } + 1,
                                            roots,
+                                           *constants,
                                            loopEnds,
                                            layout,
                                            *rootCells,
