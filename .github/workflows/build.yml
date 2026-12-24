@@ -1270,7 +1270,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Ninja
-        run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build
+        run: |
+          scripts/drop-unused-apt-sources.sh
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: emscripten-core/emsdk
