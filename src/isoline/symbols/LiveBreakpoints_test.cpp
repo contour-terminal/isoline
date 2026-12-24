@@ -320,6 +320,9 @@ constexpr auto KnownLines = std::to_array<KnownStops>({
     { "o2", "blocks.cpp", "run", "// runs: first", [](int) { return 1; } },
     // The piece of the constructor behind the call.
     { "o2", "blocks.cpp", "run", "int part = 1;", [](int) { return 1; } },
+    // As often as the loop turns, though the compiler goes back and forth between the two lines.
+    { "o2", "blocks.cpp", "run", "source = value;", [](int) { return 3; } },
+    { "o2", "blocks.cpp", "run", "// runs: link", [](int) { return 3; } },
     { "o2", "computed.c", "run", "// stop: large-quotient", [](int) { return 1; } },
     { "o2", "computed.c", "run", "// stop: small-quotient", [](int) { return 1; } },
     { "o1 o2", "inlined.cpp", "run", "// stop: innermost", [](int) { return 6; } },
