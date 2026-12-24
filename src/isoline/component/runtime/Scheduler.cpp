@@ -418,12 +418,13 @@ std::optional<std::expected<WaitOutcome, Trap>> Scheduler::endBlockAtOnce(Thread
     return Ended { std::unexpect, refuseWait() };
 }
 
-std::optional<GuestThreadState> Scheduler::oldestThread() const noexcept
+std::optional<GuestThreadState> Scheduler::idleThreads() const noexcept
 {
     ISOLINE_PRECONDITION(innermostThread() == nullptr);
     if (_threads.empty())
         return std::nullopt;
-    return _threads.front().ready() ? GuestThreadState::Ready : GuestThreadState::Waiting;
+    return std::ranges::any_of(_threads, &Thread::ready) ? GuestThreadState::Ready
+                                                         : GuestThreadState::Waiting;
 }
 
 Thread* Scheduler::firstReady(std::optional<uint32_t> instance) const noexcept

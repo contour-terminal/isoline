@@ -57,13 +57,12 @@ namespace
     /// - `traps` runs into an unreachable, and `drops` drops a handle it does not have.
     /// - `yields` calls it, yields and calls it again; `sleeps` calls it and suspends for good.
     /// - `threads` starts a thread that runs `worker`, calls callee, yields, and calls it again. `worker`
-    /// calls
-    ///   callee, yields three times, and calls it again: the first time in the turn after `threads` yielded.
+    ///   calls callee, yields three times, and calls it again: the first time in the turn after `threads`
+    ///   yielded.
     /// - `crowd` starts two such threads and yields.
     /// - `traps-beside` starts one, yields, and runs into an unreachable.
     /// - `spins` never ends. `spins-beside` starts a thread that never ends and suspends, `trapped-beside`
-    /// one
-    ///   that runs into an unreachable; `brief-beside` starts one that calls callee, and yields to it.
+    ///   one that runs into an unreachable; `brief-beside` starts one that calls callee, and yields to it.
     /// - `lends` starts a thread that calls callee 2,000 times, for a later turn, and calls it itself.
     /// - `plain` is `steps`, not `async`: a call of it runs on the host's stack.
     ///
@@ -226,19 +225,15 @@ namespace
     /// to read 4 bytes of the guest's stream to address 128, and waits in the same way.
     /// - `hears` writes 7 to address 64, calls callee, yields, and returns what is at address 64.
     /// - `streams` makes the stream and calls callee. Then it reads 4 bytes to address 192, cancels that,
-    /// which
-    ///   traps where the end copies already or is in a set, reads again, writes the byte 42 and three zeros,
-    ///   and returns what it read, plus 1000 times what is at address 128.
+    ///   which traps where the end copies already or is in a set, reads again, writes the byte 42 and three
+    ///   zeros, and returns what it read, plus 1000 times what is at address 128.
     /// - `served` does it with a stream the host's `get` gives: it calls callee, reads, yields, and returns
-    /// the
-    ///   same sum. `touch` calls callee, for the host to call while it serves that read.
+    ///   the same sum. `touch` calls callee, for the host to call while it serves that read.
     /// - `futures` makes a future, calls callee, reads it to address 192, writes 42 to it, and returns the
-    /// same
-    ///   sum. `reads-future` and `writes-future` leave a read of it to address 128, and a write of 9,
+    ///   same sum. `reads-future` and `writes-future` leave a read of it to address 128, and a write of 9,
     ///   pending.
     /// - `owns` makes a resource of another instance, calls callee, and drops the resource, which traps where
-    /// it
-    ///   is lent; `keeps` lends it to a function that suspends for good.
+    ///   it is lent; `keeps` lends it to a function that suspends for good.
     constexpr auto PendingGuest = std::string_view { R"((component
       (type $s (stream u8))
       (type $f (future u32))
@@ -650,6 +645,17 @@ TEST_CASE("ComponentDebug.betweenTwoTurnsTheStoreIsIdle", "[debug]")
     CHECK_FALSE(program.drive().has_value());
     CHECK(pending->state() == PendingState::Returned);
     CHECK(program.guest.events == Events { "Breakpoint callee yields" });
+}
+
+TEST_CASE("ComponentDebug.aReadyThreadBesideAWaitingOneIsNoWaitForTheHost", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch };
+    // The first thread, the older one, suspended for good; the second has not had its turn.
+    auto const pending = program.call("spins-beside");
+    REQUIRE(pending.has_value());
+    CHECK(pending->state() == PendingState::Running);
+    CHECK(program.threads() == States { GuestThreadState::Ready });
 }
 
 TEST_CASE("ComponentDebug.aStepGoesOnThroughAWait", "[debug]")

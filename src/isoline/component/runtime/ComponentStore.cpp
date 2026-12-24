@@ -1025,8 +1025,8 @@ std::vector<GuestThread> ComponentStore::guestThreads() const
     // A direct call on the host's stack has no thread's record (canonLiftDirect()).
     if (_stop || _scheduler.innermostThread() != nullptr)
         return { GuestThread { .state = GuestThreadState::Running } };
-    if (auto const oldest = _scheduler.oldestThread())
-        return { GuestThread { .state = *oldest } };
+    if (auto const idle = _scheduler.idleThreads())
+        return { GuestThread { .state = *idle } };
     return {};
 }
 
