@@ -2778,8 +2778,10 @@ GUEST_CALL_ROWS = (
 # The nested-call benchmark (#416, milestone 2): guest to host to guest, NestedCallsModule's hops
 # (benchmarks/CallGuest.hpp) at depth 1 and NESTED_CALLS_DEEP_DEPTH, each row's nanoseconds and checksum per hop.
 # Each depth is held against Wasmtime's wasmtime_func_new_unchecked() host function calling back through
-# wasmtime_func_call_unchecked(). Every row is published, none held yet: until TypedCall::call(HostContext&, ...)
-# exists (Task 6), nested-typed-* calls back through the checked HostContext::invoke().
+# wasmtime_func_call_unchecked(). The re-entry rows are blocking: a typed re-entry callable calling back through
+# TypedCall::call(ReentryContext&, ...), the re-entry lane (#416 milestone 2, the owner's option A). The others are
+# published: nested-typed-* calls back through TypedCall::call(HostContext&, ...), the general form, which calls
+# as HostContext::invoke() does; nested-typed-store-1 through the store form, nested-generic-1 a generic host.
 NESTED_CALLS_DEEP_DEPTH = 32
 NESTED_CALL_DEPTHS = (1, NESTED_CALLS_DEEP_DEPTH)
 NESTED_CALL_ROWS = (
@@ -2787,6 +2789,8 @@ NESTED_CALL_ROWS = (
                   against=f"wasmtime-nested-unchecked-{depth}") for depth in NESTED_CALL_DEPTHS),
     HostCallRow("isoline-nested-typed-store-1", "benchmarks/isoline-calls-runner", "nested-typed-store-1",
                 against="wasmtime-nested-unchecked-1"),
+    *(HostCallRow(f"isoline-nested-reentry-{depth}", "benchmarks/isoline-calls-runner", f"nested-reentry-{depth}",
+                  blocking=True, against=f"wasmtime-nested-unchecked-{depth}") for depth in NESTED_CALL_DEPTHS),
     HostCallRow("isoline-nested-generic-1", "benchmarks/isoline-calls-runner", "nested-generic-1",
                 against="wasmtime-nested-unchecked-1"),
     # The floor: the same hops in C++, two functions calling each other through function pointers.
