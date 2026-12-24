@@ -3,6 +3,8 @@
 
 #include <array>
 #include <bit>
+#include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <expected>
 #include <format>
@@ -89,7 +91,10 @@ using Variables = std::map<std::string, Number, std::less<>>;
     return std::visit(
         [&]<typename Type>(Type value) {
             auto const* const other = std::get_if<Type>(&right);
-            return other != nullptr && (value == *other || (value != value && *other != *other));
+            if constexpr (std::floating_point<Type>)
+                if (other != nullptr && std::isnan(value) && std::isnan(*other))
+                    return true;
+            return other != nullptr && value == *other;
         },
         left);
 }
