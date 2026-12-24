@@ -15,6 +15,7 @@
 #include <isoline/dap/Address.hpp>
 #include <isoline/dap/Limits.hpp>
 #include <isoline/dap/Protocol.hpp>
+#include <isoline/dap/detail/ClientFiles.hpp>
 #include <isoline/dap/detail/HitCondition.hpp>
 #include <isoline/dap/detail/ModuleView.hpp>
 #include <isoline/debug/CodeLocation.hpp>
@@ -36,7 +37,8 @@ enum class BreakpointKind : uint8_t
 struct BreakpointGroup
 {
     BreakpointKind kind = BreakpointKind::Line; ///< Their kind.
-    std::string file {};                        ///< For lines, their file, as the client has it.
+    /// For lines, their file. A client may call one file by several paths: they are of one group.
+    std::string file {};
 
     /// Equal when both are.
     [[nodiscard]] bool operator==(BreakpointGroup const&) const = default;
@@ -67,10 +69,11 @@ struct BreakpointState
         Yes,
     };
 
-    Set set = Set::No;                     ///< Whether it does. Where not, `message` says why.
-    std::optional<int64_t> id {};          ///< Its id; nothing for one beyond the limits, which is not kept.
-    std::string message {};                ///< What a person should know: why it is not set, or what is lost.
-    symbols::SourcePosition position {};   ///< The line really used; line 0 where there is none.
+    Set set = Set::No;            ///< Whether it does. Where not, `message` says why.
+    std::optional<int64_t> id {}; ///< Its id; nothing for one beyond the limits, which is not kept.
+    std::string message {};       ///< What a person should know: why it is not set, or what is lost.
+    symbols::SourcePosition
+        position {}; ///< The line really used, 0 where there is none; and of lines the client's file.
     std::optional<CodeAddress> address {}; ///< Its first instruction.
 };
 
@@ -88,14 +91,21 @@ struct BreakpointHit
 ///
 /// A breakpoint that cannot be set says so: it is never dropped silently.
 ///
+/// One that is set at the instruction before which the guest is parked for that very change is for the next
+/// time the guest comes there: this time it was there already.
+///
 /// Used while the debugger may be (debug::Debugger).
 class Breakpoints
 {
   public:
     /// @param debugger Where they are set; must outlive it.
     /// @param modules The program's modules, in the order of CodeAddress::module; must outlive it, and stay.
+    /// @param files Which files paths mean; must outlive it.
     /// @param limits How many there may be.
-    Breakpoints(debug::Debugger& debugger, std::span<ModuleView const> modules, Limits const& limits);
+    Breakpoints(debug::Debugger& debugger,
+                std::span<ModuleView const> modules,
+                ClientFiles& files,
+                Limits const& limits);
 
     /// Sets the breakpoints of a group, in place of those it had. One that it had already keeps its id and
     /// the count of its hits.
@@ -168,8 +178,16 @@ class Breakpoints
     [[nodiscard]] static Judgement judge(Row& row);
 
     /// The places of breakpoints on lines of a file, one answer for each.
-    [[nodiscard]] std::vector<Found> placesOfLines(std::string_view file,
+    [[nodiscard]] std::vector<Found> placesOfLines(FileChoice const& file,
                                                    std::span<AskedBreakpoint const* const> asked) const;
+    /// Adds those that one module has for a file.
+    /// @param file The file.
+    /// @param module The module.
+    /// @param lines The lines, each with whom it is for.
+    void addPlacesOfLines(std::string const& file,
+                          std::size_t module,
+                          std::span<uint32_t const> lines,
+                          std::span<Found> found) const;
     [[nodiscard]] Found placesOfFunction(std::string_view name) const;
     [[nodiscard]] Found placeOfInstruction(std::optional<CodeAddress> const& address) const;
 
@@ -193,6 +211,7 @@ class Breakpoints
 
     debug::Debugger* _debugger;
     std::span<ModuleView const> _modules;
+    ClientFiles* _files;
     std::size_t _most;               ///< The most rows.
     std::size_t _mostOfRequest;      ///< The most of one replace().
     std::map<int64_t, Row> _rows {}; ///< By id, which is the order they were asked for in.

@@ -14,6 +14,7 @@
 #include <isoline/dap/Limits.hpp>
 #include <isoline/dap/Protocol.hpp>
 #include <isoline/dap/detail/Breakpoints.hpp>
+#include <isoline/dap/detail/ClientFiles.hpp>
 #include <isoline/dap/detail/ClientPositions.hpp>
 #include <isoline/dap/detail/Disassembly.hpp>
 #include <isoline/dap/detail/Memories.hpp>
@@ -150,6 +151,12 @@ class EngineHandlers final: public IRequestHandlers
     [[nodiscard]] ModuleView opened(ModuleEntry const& module,
                                     std::vector<symbols::PathPrefix> const& sourceMap);
 
+    /// The symbols of a module, be they those of an earlier one with its code; null for none.
+    [[nodiscard]] symbols::ISymbolSource* symbolsOf(std::size_t module) const
+    {
+        return _modules[firstWithCodeOf(_modules, module)].symbols.get();
+    }
+
     /// Decides a stop at a breakpoint.
     [[nodiscard]] Decision decideBreakpoint();
 
@@ -172,6 +179,12 @@ class EngineHandlers final: public IRequestHandlers
                                        debug::PausedGuest& guest,
                                        symbols::LogicalFrame const& frame) const;
 
+    /// The protocol's `Source` of a file of the symbol sources.
+    [[nodiscard]] json::Object sourceOf(std::string const& file) const
+    {
+        return ClientPositions::sourceOf(_files.shown(file));
+    }
+
     /// The place of @p module among the program's.
     /// @return It; nothing where it is none of them.
     [[nodiscard]] std::optional<std::size_t> placeOf(api::Module const& module) const;
@@ -187,6 +200,7 @@ class EngineHandlers final: public IRequestHandlers
     std::vector<json::Object> _introduction {};      ///< introduction().
     std::vector<ModuleView> _modules;                ///< One for each of the program's; it stays as it is.
     std::vector<symbols::ModuleSymbols> _sources {}; ///< Those of them that have a source.
+    ClientFiles _files;                              ///< What the client's paths mean.
     Breakpoints _breakpoints;                        ///< The client's.
     std::map<std::size_t, Disassembly> _listings {}; ///< By the module's place; see listingOf().
     Memories _memories;                              ///< Those the client was told of.

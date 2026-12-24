@@ -208,8 +208,7 @@ namespace
                       std::atomic<bool> const& isAtWork):
             _engine { debugEngine() }, _debugger { &debugger }
         {
-            _modules.push_back({ .name = std::string { name },
-                                 .module = valueOf(_engine.load(bytes), "the module does not load") });
+            add(name, bytes);
             auto const type = binary::FuncType { .params = { binary::I32 }, .results = {} };
             _imports.define(
                 "host",
@@ -255,6 +254,13 @@ namespace
             return _modules.front().name == "unlisted.wat" ? std::span<ModuleEntry const> {} : _modules;
         }
 
+        /// Adds a module, which is instantiated and run once those before it have returned.
+        void add(std::string_view name, std::span<std::byte const> bytes)
+        {
+            _modules.push_back({ .name = std::string { name },
+                                 .module = valueOf(_engine.load(bytes), "the module does not load") });
+        }
+
         [[nodiscard]] GuestEnd run(IGuestGate& gate) override
         {
             if (gate.betweenTurns() == Turn::End)
@@ -273,7 +279,16 @@ namespace
                 if (_isToEnd)
                     _interrupter->interrupt();
             }
-            auto const instance = store->instantiate(_modules.front().module, _imports);
+            auto end = GuestEnd {};
+            for (auto const& each: _modules)
+                if (end.error.empty())
+                    end = runModule(*store, each.module, gate);
+            return end;
+        }
+
+        [[nodiscard]] GuestEnd runModule(api::Store& store, api::Module const& module, IGuestGate& gate)
+        {
+            auto const instance = store.instantiate(module, _imports);
             if (!instance.has_value())
                 return { .exitCode = TrapExit, .error = "the start function did not return" };
             if (gate.betweenTurns() == Turn::End)
@@ -536,8 +551,25 @@ namespace
                                      IOutputSink& output,
                                      std::atomic<bool> const& isAtWork)
     {
+        auto const fileOfGuest = [](std::string_view guest) {
+            return fileOf(std::format("debug-guests/{}.wasm", guest));
+        };
+        // Of several, the first makes the program, and the others are added.
+        auto rest = name.substr(0, name.size() - std::string_view { ".wasm" }.size());
+        auto const takeFirst = [&rest] {
+            auto const first = rest.substr(0, rest.find('+'));
+            rest.remove_prefix(std::min(first.size() + 1, rest.size()));
+            return first;
+        };
+        auto const isAlone = !name.contains('+');
+        auto const first = takeFirst();
         auto program = std::make_unique<ModuleProgram>(
-            name, fileOf(std::format("debug-guests/{}", name)), debugger, output, isAtWork);
+            isAlone ? name : first, fileOfGuest(first), debugger, output, isAtWork);
+        while (!rest.empty())
+        {
+            auto const next = takeFirst();
+            program->add(next, fileOfGuest(next));
+        }
         auto loaded = Loaded { .debuggee = std::move(program), .usedKeys = { "program", "sourceMap" } };
         if (auto const* const pairs = arguments["sourceMap"].asObject(); pairs != nullptr)
             for (auto const& pair: *pairs)

@@ -508,6 +508,8 @@ void SessionLogic::show(Shown what, ShownStop const& stop)
 {
     _shown = what;
     _pause = PauseAsked::No;
+    if (what == Shown::Stop)
+        _actions.emplace_back(UseUpEntry {});
     send(stoppedEvent(stop));
 }
 
