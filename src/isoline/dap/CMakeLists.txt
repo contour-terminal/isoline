@@ -50,6 +50,7 @@ if(ISOLINE_TESTING)
                    testing/Programs.cpp testing/World.cpp
                    # The debug guests, and the walks through them.
                    "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp"
+                   "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/LiveGuest.cpp"
                    "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/SourceText.cpp"
                    "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/TestModule.cpp"
                    "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/Walks.cpp")

@@ -10,17 +10,28 @@
 #include <cstdint>
 #include <format>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
+#include <isoline/dap/Debuggee.hpp>
+#include <isoline/dap/Limits.hpp>
+#include <isoline/dap/Protocol.hpp>
 #include <isoline/dap/Session.hpp>
+#include <isoline/dap/detail/EngineHandlers.hpp>
+#include <isoline/dap/detail/Requests.hpp>
+#include <isoline/dap/detail/SessionLogic.hpp>
 #include <isoline/dap/testing/Editor.hpp>
 #include <isoline/debug/Debugger.hpp>
+#include <isoline/debug/PausedGuest.hpp>
 #include <isoline/json/Value.hpp>
 #include <isoline/json/Writer.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/testing/LiveGuest.hpp>
+#include <isoline/symbols/testing/MadeUp.hpp>
 #include <isoline/symbols/testing/SourceText.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 #include <isoline/symbols/testing/Walks.hpp>
@@ -63,11 +74,11 @@ constexpr auto StepRequests = std::to_array<StepRequest>({
     return { { "source", walk.source }, { "lines", json::Array { json::Value { line } } } };
 }
 
-/// What a person sees at the stop: how many frames there are, the innermost function and its line.
-[[nodiscard]] std::string seenIn(Editor& editor)
+/// What a person sees at a stop: how many frames there are, the innermost function and its line.
+/// @param stack The body of the answer to `stackTrace`.
+[[nodiscard]] std::string seenOf(json::Value const& stack)
 {
-    auto const answer = editor.ask("stackTrace", threadOne());
-    auto const* const frames = answer["body"]["stackFrames"].asArray();
+    auto const* const frames = stack["stackFrames"].asArray();
     REQUIRE(frames != nullptr);
     REQUIRE(!frames->empty());
     auto const& frame = frames->front();
@@ -80,9 +91,15 @@ constexpr auto StepRequests = std::to_array<StepRequest>({
             .line = static_cast<uint32_t>(frame["line"].asInteger().value_or(0)),
         };
     return std::format("{} {}: {}",
-                       answer["body"]["totalFrames"].asInteger().value_or(-1),
+                       stack["totalFrames"].asInteger().value_or(-1),
                        std::string_view { name }.substr(name.starts_with(Nameless) ? Nameless.size() : 0),
                        isoline::symbols::testing::lineOf(shown));
+}
+
+[[nodiscard]] std::string seenIn(Editor& editor)
+{
+    auto const answer = editor.ask("stackTrace", threadOne());
+    return seenOf(answer["body"]);
 }
 
 /// What the client does while a step runs.
@@ -119,6 +136,99 @@ enum class Meanwhile : uint8_t
     CHECK(editor.join() == SessionEnd::Disconnected);
     return seen;
 }
+
+/// The handlers of a session over a debug guest without the session: whatever stops the guest answers a
+/// request to pause too, as if the session parked it at every instruction.
+class ParkedEverywhere final: public detail::IGuestAccess, private IDebuggee
+{
+  public:
+    explicit ParkedEverywhere(Walk const& walk):
+        _walk { &walk },
+        _guest { walk.guest },
+        _modules { ModuleEntry { .name = "guest", .module = _guest.module() } },
+        _handlers { *this, Limits {} }
+    {
+        // It counts lines and columns from 1.
+        auto features = ClientFeatures {};
+        features.fill(Support::Yes);
+        _handlers.clientIs(features);
+        CHECK(_handlers.programLoaded({}).size() == 1);
+        _guest.onStopped = [this](isoline::debug::PausedGuest& guest) {
+            return onStop(guest);
+        };
+        auto const places = walk.start.function.empty()
+                                ? isoline::symbols::testing::placesOf(_guest.symbols(),
+                                                                      std::format("/guest/{}", walk.source),
+                                                                      lineWith(walk.source, walk.start.line))
+                                : _guest.symbols().placesOfFunction(walk.start.function);
+        REQUIRE(places.has_value());
+        REQUIRE(
+            _guest.debugger().setBreakpoint(_guest.module(), places->places.front().location).has_value());
+    }
+
+    /// Takes the walk.
+    /// @return What a person sees at each stop.
+    [[nodiscard]] Texts walked()
+    {
+        CHECK(_guest.run() > 0);
+        return std::move(_seen);
+    }
+
+    // detail::IGuestAccess.
+    [[nodiscard]] IDebuggee* debuggee() noexcept override { return this; }
+    [[nodiscard]] isoline::debug::PausedGuest* pausedGuest() override { return _paused; }
+
+  private:
+    [[nodiscard]] std::span<ModuleEntry const> modules() const noexcept override { return _modules; }
+    [[nodiscard]] GuestEnd run(IGuestGate& /*gate*/) override { return {}; }
+    void wake() noexcept override {}
+    void end() noexcept override {}
+    [[nodiscard]] std::vector<ThreadEntry> threads() const override
+    {
+        return { { .id = 1, .name = "main" } };
+    }
+    [[nodiscard]] std::string trapText() const override { return {}; }
+
+    [[nodiscard]] isoline::debug::Resume onStop(isoline::debug::PausedGuest& guest)
+    {
+        // The breakpoint may be met again after the last step.
+        if (_seen.size() > _walk->steps.size())
+            return {};
+        _paused = &guest;
+        auto resume = guest.reason() == isoline::debug::StopReason::Pause
+                          ? isoline::debug::Resume { .kind = ResumeKind::Proceed }
+                          : answered(_handlers.decide(guest.reason()));
+        if (_seen.size() <= _walk->steps.size())
+            _guest.debugger().requestPause();
+        return resume;
+    }
+
+    /// Does what a session and a client do, until the guest goes on.
+    [[nodiscard]] isoline::debug::Resume answered(detail::StopVerdict verdict)
+    {
+        while (std::holds_alternative<detail::ShownStop>(verdict))
+        {
+            auto const stack = _handlers.answer(Command::StackTrace, {});
+            _seen.push_back(seenOf(stack.body.value()));
+            if (_seen.size() > _walk->steps.size())
+                return {};
+            auto const kind = _walk->steps[_seen.size() - 1];
+            auto const row = std::ranges::find(StepRequests, kind, &StepRequest::kind);
+            auto step = _handlers.answer(findCommand(row->command)->command, { .arguments = threadOne() });
+            REQUIRE(step.next.has_value());
+            verdict = *std::move(step.next);
+            _handlers.resumed();
+        }
+        return std::get<isoline::debug::Resume>(std::move(verdict));
+    }
+
+    Walk const* _walk;
+    isoline::symbols::testing::LiveGuest _guest;
+    std::vector<ModuleEntry> _modules;
+    detail::EngineHandlers _handlers;
+    isoline::debug::PausedGuest* _paused = nullptr;
+    Texts _seen {};
+};
 
 /// The walks that begin in an inlined call that is about to begin. The frames of such a stop are hidden down
 /// to the line the breakpoint was set for, and the session does not know the breakpoints' lines yet.
@@ -187,7 +297,8 @@ void stopIn(Editor& editor, std::string_view guest, std::vector<std::string_view
                                   std::string_view command,
                                   json::Object arguments = threadOne())
 {
-    CHECK(isSuccess(editor.ask(command, std::move(arguments))));
+    auto const answer = editor.ask(command, std::move(arguments));
+    CHECK(isSuccess(answer));
     return textAt(editor.event("stopped"), { "reason" });
 }
 
@@ -234,6 +345,16 @@ TEST_CASE("dap.Steps: a breakpoint that is set while a step runs does not end it
             DYNAMIC_SECTION(walk.name)
             {
                 CHECK(walked(walk, Meanwhile::SetsBreakpoints) == walk.seen);
+            }
+}
+
+TEST_CASE("dap.Steps: a park of the session at every instruction ends no step", "[dap]")
+{
+    for (auto const& walk: walks())
+        if (!std::ranges::contains(WantsBreakpointLines, walk.name))
+            DYNAMIC_SECTION(walk.name)
+            {
+                CHECK(ParkedEverywhere { walk }.walked() == walk.seen);
             }
 }
 
@@ -350,11 +471,9 @@ TEST_CASE("dap.Steps: a trap within a step is shown, or passed as the filter say
         {
             auto editor = Editor {};
             editor.launch("traps.wat", { { "stopOnEntry", true } });
-            auto filters = json::Array {};
-            if (stops)
-                filters.emplace_back("trap");
-            CHECK(isSuccess(
-                editor.ask("setExceptionBreakpoints", json::Object { { "filters", std::move(filters) } })));
+            auto const filters = stops ? json::Array { json::Value { "trap" } } : json::Array {};
+            CHECK(isSuccess(editor.ask("setExceptionBreakpoints",
+                                       json::Object { { "filters", json::Value { filters } } })));
             CHECK(isSuccess(editor.ask("configurationDone")));
             CHECK(textAt(editor.event("stopped"), { "reason" }) == "entry");
             CHECK(isSuccess(editor.ask("next", threadOne())));
