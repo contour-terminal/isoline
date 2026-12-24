@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <compare>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <string>
 
 #include <isoline/symbols/Expression.hpp>
@@ -48,6 +50,12 @@ struct NumberError
 /// @param number The number.
 /// @return true if it does.
 [[nodiscard]] bool isTrue(Number const& number);
+
+/// How two integers are ordered by their values, whatever their types.
+/// @param left The left one.
+/// @param right The right one.
+/// @return Their order; nothing if one is a real number or an Address.
+[[nodiscard]] std::optional<std::strong_ordering> orderByValue(Number const& left, Number const& right);
 
 /// Computes a prefix operator.
 /// @param op Not, Negate or Complement.

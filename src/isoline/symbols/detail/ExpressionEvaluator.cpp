@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <compare>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include <vector>
 
 #include <isoline/symbols/detail/Characters.hpp>
+#include <isoline/symbols/detail/ExpressionArithmetic.hpp>
 #include <isoline/symbols/detail/ExpressionNumber.hpp>
 #include <isoline/symbols/detail/ExpressionOperators.hpp>
 #include <isoline/symbols/detail/ExpressionRust.hpp>
@@ -51,6 +53,14 @@ namespace
     {
         Value value;
         std::optional<std::optional<Number>> number {}; ///< The number, if it is one, once it was read.
+    };
+
+    /// What a value of Rust leads to through references and boxes.
+    struct Referent
+    {
+        std::optional<Value> value {};  ///< The end of the way; nothing for what is no value of the guest.
+        std::vector<NumberRole> way {}; ///< What was followed: each a Reference or a Box.
+        NumberRole role = NumberRole::Plain; ///< Of the value.
     };
 
     /// What a node is: a value of the guest, a number, or a string of the expression.
@@ -204,12 +214,123 @@ namespace
         /// The number that a node is, or that it is none.
         [[nodiscard]] std::expected<Number, ExpressionError> numberAt(NodeIndex node)
         {
-            if (auto const number = numberIn(node))
-                return *number;
             auto const* const value = valueAt(node);
+            if (auto const number = numberIn(node))
+            {
+                if (isRust() && value != nullptr && std::holds_alternative<Address>(*number))
+                    if (auto const checked = checkRawPointer(node, *value); !checked)
+                        return std::unexpected { checked.error() };
+                return *number;
+            }
             return refused(ExpressionErrorCode::NoNumber,
                            node,
                            value != nullptr ? inBackquotes(value->text()) : std::string {});
+        }
+
+        /// Refuses a pointer that is no address to Rust.
+        [[nodiscard]] std::expected<void, ExpressionError> checkRawPointer(NodeIndex node, Value const& value)
+        {
+            auto const role = value.numberRole();
+            if (role == NumberRole::RawPointer)
+                return {};
+            if (role == NumberRole::Plain)
+                return refused(ExpressionErrorCode::UnknownPointer, node);
+            return referentOf(node).and_then(
+                [&](Referent const& referent) -> std::expected<void, ExpressionError> {
+                    return refusedReference(node, referent.way.size());
+                });
+        }
+
+        /// The error for a reference where a number is needed.
+        /// @param levels How many `*` lead to one.
+        [[nodiscard]] std::unexpected<ExpressionError> refusedReference(NodeIndex node,
+                                                                        std::size_t levels) const
+        {
+            return refused(
+                ExpressionErrorCode::Reference,
+                node,
+                std::format("write {}",
+                            inBackquotes(std::format("{}{}",
+                                                     std::string(levels, '*'),
+                                                     partOf(_tree.text, _tree.nodes[node].range)))));
+        }
+
+        /// Follows the references and boxes that a node is, as long as there are any.
+        [[nodiscard]] std::expected<Referent, ExpressionError> referentOf(NodeIndex node)
+        {
+            auto const* const value = valueAt(node);
+            if (value == nullptr)
+                return Referent {};
+            auto referent = Referent { .value = *value, .role = value->numberRole() };
+            while (referent.role == NumberRole::Reference || referent.role == NumberRole::Box)
+            {
+                auto const target = referent.value->child("*");
+                if (!target.value.has_value() || referent.way.size() == MaxRustPointers)
+                    return refused(ExpressionErrorCode::NoNumber, node, inBackquotes(referent.value->text()));
+                remember(node, target);
+                referent.way.push_back(referent.role);
+                referent.value = target.value;
+                referent.role = target.value->numberRole();
+            }
+            return referent;
+        }
+
+        /// Puts what references lead to in the place of both sides of a comparison, which is what Rust
+        /// compares. Those of a number must be as many on both sides; strings are compared through any.
+        [[nodiscard]] std::expected<void, ExpressionError> followReferences(NodeIndex index,
+                                                                            BinaryNode const& node)
+        {
+            auto const left = referentOf(node.left);
+            if (!left)
+                return std::unexpected { left.error() };
+            auto const right = referentOf(node.right);
+            if (!right)
+                return std::unexpected { right.error() };
+            if (left->way.empty() && right->way.empty())
+                return {};
+            if (!isText(node.left, *left) || !isText(node.right, *right))
+            {
+                auto const isRaw = [](Referent const& side) {
+                    return side.role == NumberRole::RawPointer;
+                };
+                // A reference on the right becomes a pointer, and not one on the left.
+                if (isRaw(*left) && !isRaw(*right) && left->way.empty()
+                    && right->way == std::vector { NumberRole::Reference })
+                    if (auto const address = numberIn(node.right))
+                    {
+                        _items[node.right] = *address;
+                        return {};
+                    }
+                if (left->value.has_value() && right->value.has_value() && isRaw(*left) != isRaw(*right))
+                    return refused(ExpressionErrorCode::MixedTypes, index, "one side alone is a raw pointer");
+                auto const levels = std::minmax({ left->way.size(), right->way.size() });
+                if (levels.first != levels.second)
+                    return refusedReference(left->way.size() > right->way.size() ? node.left : node.right,
+                                            levels.second - levels.first);
+                if (left->way != right->way)
+                    return refused(ExpressionErrorCode::MixedTypes, index, "a `Box` and a reference");
+            }
+            for (auto const& [side, referent]: { std::pair { node.left, &*left }, { node.right, &*right } })
+                if (!referent->way.empty())
+                    _items[side] = Operand { .value = *referent->value };
+            return {};
+        }
+
+        /// Whether a side of a comparison in Rust is a string, of the guest or of the expression.
+        [[nodiscard]] bool isText(NodeIndex node, Referent const& referent) const
+        {
+            if (!referent.value.has_value())
+                return std::holds_alternative<std::string>(itemOf(node));
+            return referent.role != NumberRole::RawPointer && referent.value->quoted(1).has_value();
+        }
+
+        /// Whether both sides of a comparison are strings of the guest; followReferences() was called before.
+        [[nodiscard]] bool areStrings(BinaryNode const& node) const
+        {
+            return std::ranges::all_of(std::array { node.left, node.right }, [&](NodeIndex side) {
+                auto const* const value = valueAt(side);
+                return value != nullptr && isText(side, { .value = *value, .role = value->numberRole() });
+            });
         }
 
         /// The error for a comparison on which C and Rust do not agree.
@@ -251,10 +372,40 @@ namespace
             return isTrue(*number);
         }
 
-        /// Refuses the number that a `!x` is, but in Rust (UnaryNode).
+        /// Refuses an integer of 128 bits, of which only the value is known and not what becomes of it.
+        [[nodiscard]] std::expected<void, ExpressionError> checkWidth(NodeIndex node) const
+        {
+            return isWide(node) ? refused(ExpressionErrorCode::WideNumber, node)
+                                : std::expected<void, ExpressionError> {};
+        }
+
+        [[nodiscard]] bool isWide(NodeIndex node) const
+        {
+            auto const* const value = valueAt(node);
+            return value != nullptr && value->numberRole() == NumberRole::Wide;
+        }
+
+        /// Compares an integer of 128 bits with another integer, by their values.
+        [[nodiscard]] Evaluated comparedWide(NodeIndex index,
+                                             BinaryNode const& node,
+                                             Number const& left,
+                                             Number const& right)
+        {
+            // One without a sign makes a negative one beside it a number that nothing here holds.
+            auto const isBeyond = [this](NodeIndex wide, Number const& number, Number const& other) {
+                return isWide(wide) && std::holds_alternative<uint64_t>(number)
+                       && orderByValue(other, Number { false }) == std::strong_ordering::less;
+            };
+            if (isBeyond(node.left, left, right) || isBeyond(node.right, right, left))
+                return refused(ExpressionErrorCode::NumberTooLarge, index, "one side is negative");
+            return truth(index, comparisonOf(node.op)->holds(*orderByValue(left, right)));
+        }
+
+        /// Refuses the number that a `!x` is where the language is not known (UnaryNode).
         [[nodiscard]] std::expected<void, ExpressionError> checkNumeric(Operator op, NodeIndex node) const
         {
-            if (isRust() || rowOf(op).operands != OperatorOperands::Numbers || !negatedBy(_tree.nodes[node]))
+            if (isRust() || isC() || rowOf(op).operands != OperatorOperands::Numbers
+                || !negatedBy(_tree.nodes[node]))
                 return {};
             return refused(
                 ExpressionErrorCode::MisplacedNot, node, insteadOfNot(_tree.text, _tree.nodes, node));
@@ -373,6 +524,10 @@ namespace
             auto const operand = numberAt(node.operand);
             if (!operand)
                 return std::unexpected { operand.error() };
+            // Whether it is 0 is known.
+            if (node.op != Operator::Not || isRust())
+                if (auto const checked = checkWidth(node.operand); !checked)
+                    return std::unexpected { checked.error() };
             return computed(index, [&] { return compute(node.op, *operand); });
         }
 
@@ -386,14 +541,20 @@ namespace
             // Its left side was read when it did not decide, so the right one does.
             if (isLogical(node.op))
                 return truthAt(node.right).transform([&](bool isTrue) { return truth(index, isTrue); });
-            if (rowOf(node.op).mixing == OperatorMixing::Comparison)
+            auto const comparison = comparisonOf(node.op);
+            if (comparison.has_value())
             {
                 for (auto const operand: { node.left, node.right })
                     if (auto const checked = checkNegation(operand); !checked)
                         return std::unexpected { checked.error() };
+                if (isRust())
+                    if (auto const followed = followReferences(index, node); !followed)
+                        return std::unexpected { followed.error() };
                 if (std::holds_alternative<std::string>(itemOf(node.left))
                     || std::holds_alternative<std::string>(itemOf(node.right)))
                     return comparedStrings(index, node);
+                if (isRust() && areStrings(node))
+                    return comparedValues(index, node);
             }
             auto const left = numberAt(node.left);
             if (!left)
@@ -401,14 +562,30 @@ namespace
             auto const right = numberAt(node.right);
             if (!right)
                 return std::unexpected { right.error() };
+            if (comparison.has_value())
+            {
+                // Beside a literal, Rust reads it in the type that holds the number.
+                auto const isOfValues = valueAt(node.left) != nullptr && valueAt(node.right) != nullptr;
+                if ((isWide(node.left) || isWide(node.right)) && orderByValue(*left, *right).has_value()
+                    && (isOfValues || !isRust()))
+                    return comparedWide(index, node, *left, *right);
+            }
+            else
+                for (auto const operand: { node.left, node.right })
+                    if (auto const checked = checkWidth(operand); !checked)
+                        return std::unexpected { checked.error() };
             auto result = computed(index, [&] { return compute(node.op, *left, *right); });
-            if (!result || rowOf(node.op).mixing != OperatorMixing::Comparison
-                || _rules.language != SourceLanguage::Unknown)
+            if (!result || !comparison.has_value() || _rules.language != SourceLanguage::Unknown)
                 return result;
             // Rust may have none, as for two types; then the code is not Rust's.
             auto const inC = isTrue(std::get<Number>(*result));
             if (_rust.truthOf(index).value_or(inC) != inC)
                 return languagesDiffer(index, inC);
+            // C makes a negative number a large one beside one without a sign. Swift and Zig do not.
+            if (auto const order = orderByValue(*left, *right); order && comparison->holds(*order) != inC)
+                return refused(ExpressionErrorCode::LanguagesDiffer,
+                               index,
+                               std::format("it is {} in C and {} by the values", inC, !inC));
             _rust.set(index, inC);
             return result;
         }
@@ -558,11 +735,11 @@ namespace
             return keys;
         }
 
-        /// Refuses a `!x` of a number that is compared: C and Rust read it differently (UnaryNode).
+        /// Refuses a `!x` of a number that is compared where the language is not known (UnaryNode).
         [[nodiscard]] std::expected<void, ExpressionError> checkNegation(NodeIndex node)
         {
             auto negated = negatedBy(_tree.nodes[node]);
-            if (!negated || isRust())
+            if (!negated || isRust() || isC())
                 return {};
             while (auto const inner = negatedBy(_tree.nodes[*negated]))
                 negated = inner;
@@ -583,6 +760,24 @@ namespace
                 left != nullptr && right != nullptr ? *left == *right : isString(other, *string);
             return isSame.transform(
                 [&](bool same) { return truth(index, same == (node.op == Operator::Equal)); });
+        }
+
+        /// Compares two strings of the guest.
+        [[nodiscard]] Evaluated comparedValues(NodeIndex index, BinaryNode const& node)
+        {
+            // Their texts are escaped, which has another order.
+            if (node.op != Operator::Equal && node.op != Operator::NotEqual)
+                return refused(ExpressionErrorCode::MisplacedString, index);
+            auto const left = valueAt(node.left)->quoted(LongestQuoted);
+            auto const right = valueAt(node.right)->quoted(LongestQuoted);
+            if (!left || !right)
+                return refused(ExpressionErrorCode::NoString, left ? node.right : node.left);
+            auto const mayGoOnAs = [](QuotedString const& string, QuotedString const& other) {
+                return string.extent == TextExtent::Cut && other.text.starts_with(string.text);
+            };
+            if (mayGoOnAs(*left, *right) || mayGoOnAs(*right, *left))
+                return refused(ExpressionErrorCode::StringTooLong, index);
+            return truth(index, (left->text == right->text) == (node.op == Operator::Equal));
         }
 
         /// Whether a node is a certain string: one of the guest, or an enumerator by its name.

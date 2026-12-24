@@ -420,6 +420,34 @@ TEST_CASE("Value.pointers", "[symbols]")
     CHECK(stopped.text(text, 0xffff'fff0) == "0xfffffff0");
 }
 
+TEST_CASE("Value.numberRole", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const wide = made.base("u128", Encoding::Unsigned, 16);
+    auto const pointerCalled = [&](std::string_view name) {
+        return made.add(Tag::PointerType, { named(name), ofType(integer) });
+    };
+    auto const plain = made.leading(Tag::PointerType, integer);
+    auto const reference = pointerCalled("&i32");
+    auto const box = pointerCalled("alloc::boxed::Box<i32, alloc::alloc::Global>");
+    auto const raw = pointerCalled("*mut i32");
+    auto const alias = made.add(Tag::Typedef, { named("Alias"), ofType(reference) });
+    auto stopped = Stopped { made };
+    auto const roleOf = [&](uint32_t type, uint64_t address = 0x40) {
+        return Value { stopped.at(type, address) }.numberRole();
+    };
+    CHECK(roleOf(integer) == NumberRole::Plain);
+    CHECK(roleOf(plain) == NumberRole::Plain);
+    CHECK(roleOf(wide) == NumberRole::Wide);
+    CHECK(roleOf(reference) == NumberRole::Reference);
+    CHECK(roleOf(alias) == NumberRole::Reference);
+    CHECK(roleOf(box) == NumberRole::Box);
+    CHECK(roleOf(raw) == NumberRole::RawPointer);
+    // Also where it cannot be read.
+    CHECK(roleOf(reference, 0xffff'fff0) == NumberRole::Reference);
+}
+
 TEST_CASE("Value.pointersOf64Bits", "[symbols]")
 {
     auto made = Description { { .addressSize = 8 } };

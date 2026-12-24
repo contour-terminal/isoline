@@ -14,6 +14,7 @@
 #include <isoline/symbols/detail/Wide.hpp>
 
 using namespace isoline::symbols::detail;
+using isoline::symbols::NumberRole;
 using isoline::symbols::SourceLanguage;
 
 namespace
@@ -127,6 +128,17 @@ TEST_CASE("Characters.parse", "[symbols]")
     for (auto const* const text:
          { "", "'", "''", "'''", "'ab'", "'a", "a'", "'\\'", "'\\q'", "'\\x'", "'\\x123'", "'\xff'" })
         CHECK_FALSE(parseCharacter(text, 1).has_value());
+}
+
+TEST_CASE("Scalars.pointerRoleOf", "[symbols]")
+{
+    for (auto const* const name: { "&i32", "&mut i32", "&&u8", "&*const i32" })
+        CHECK(pointerRoleOf(name) == NumberRole::Reference);
+    CHECK(pointerRoleOf("alloc::boxed::Box<i32, alloc::alloc::Global>") == NumberRole::Box);
+    for (auto const* const name: { "*const i32", "*mut &i32" })
+        CHECK(pointerRoleOf(name) == NumberRole::RawPointer);
+    for (auto const* const name: { "", "int*", "fn(i32) -> i32", "Box<i32>", "*" })
+        CHECK(pointerRoleOf(name) == NumberRole::Plain);
 }
 
 TEST_CASE("Scalars.languageOf", "[symbols]")

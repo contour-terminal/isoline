@@ -79,15 +79,20 @@ enum class ExpressionErrorCode : uint8_t
     PointerArithmetic,
     /// A signed result that its type does not hold: C has none for it, and Rust panics.
     Overflow,
+    /// An operator that computes, and an integer of 128 bits.
+    WideNumber,
     /// A pointer compared with a negative number.
     NegativeAddress,
-    /// Code whose language is not known, and a condition that is true in C and false in Rust, or the other
-    /// way.
+    /// Code whose language is not known, and a condition that is true in one language and false in another.
     LanguagesDiffer,
     /// Rust: two numbers of different types, or an operator that a type has not.
     MixedTypes,
     /// Rust: a number where only a `bool` can hold.
     NoTruth,
+    /// Rust: a reference or a `Box`, where only what it leads to is a number.
+    Reference,
+    /// Rust: a pointer of which the debug information does not tell whether it is a reference.
+    UnknownPointer,
     UnknownName,
     UnknownMember,
     UnknownElement,
@@ -136,7 +141,8 @@ inline constexpr auto ExpressionErrorTable = std::to_array<ExpressionErrorRow>({
     { .code = ExpressionErrorCode::ChainedComparison, .message = "comparisons cannot be chained" },
     { .code = ExpressionErrorCode::MisplacedString,
       .message = "a string can only be compared by `==` and `!=`, or be a key in `[]`" },
-    { .code = ExpressionErrorCode::MisplacedNot, .message = "C and Rust read `!` of a number differently" },
+    { .code = ExpressionErrorCode::MisplacedNot,
+      .message = "C and Rust read `!` of a number differently, and the language of the code is not known" },
     { .code = ExpressionErrorCode::Assignment, .message = "assignments are not supported" },
     { .code = ExpressionErrorCode::Increment, .message = "`++` and `--` are not supported" },
     { .code = ExpressionErrorCode::Conditional, .message = "`?:` is not supported" },
@@ -155,11 +161,15 @@ inline constexpr auto ExpressionErrorTable = std::to_array<ExpressionErrorRow>({
     { .code = ExpressionErrorCode::NeedsInteger, .message = "this operator works on integers only" },
     { .code = ExpressionErrorCode::PointerArithmetic, .message = "arithmetic on pointers is not supported" },
     { .code = ExpressionErrorCode::Overflow, .message = "the result is too large for its type" },
+    { .code = ExpressionErrorCode::WideNumber, .message = "integers of 128 bits can only be compared" },
     { .code = ExpressionErrorCode::NegativeAddress, .message = "an address is never negative" },
     { .code = ExpressionErrorCode::LanguagesDiffer,
-      .message = "C and Rust do not agree on this, and the language of the code is not known" },
+      .message = "languages do not agree on this, and that of the code is not known" },
     { .code = ExpressionErrorCode::MixedTypes, .message = "the types do not fit in Rust" },
     { .code = ExpressionErrorCode::NoTruth, .message = "only a `bool` is true or false in Rust" },
+    { .code = ExpressionErrorCode::Reference, .message = "in Rust a reference is not what it leads to" },
+    { .code = ExpressionErrorCode::UnknownPointer,
+      .message = "the debug information does not tell whether this is a reference" },
     { .code = ExpressionErrorCode::UnknownName, .message = "no such name was found" },
     { .code = ExpressionErrorCode::UnknownMember, .message = "no such member was found" },
     { .code = ExpressionErrorCode::UnknownElement, .message = "no such element was found" },
@@ -243,8 +253,7 @@ class ExpressionResult
 /// watch: `a.b[3] > 5 && *p == 2`. It runs none of the guest's code and changes nothing.
 ///
 /// Its operators are those that C, C++ and Rust share, in the order that these agree on. Where they do not,
-/// at `&`, `^` or `|` beside a comparison, it asks for parentheses: `(flags & 4) == 0`. A `!x` that is not
-/// asked for its truth alone, as in `flags & !4`, is refused: it is `4 == 0` in C and `~4` in Rust.
+/// at `&`, `^` or `|` beside a comparison, it asks for parentheses: `(flags & 4) == 0`.
 ///
 /// Copies are the same expression and share its memory. One that was moved from can only be assigned to or
 /// destroyed.
@@ -273,11 +282,13 @@ class Expression
     /// largest unsigned size, and `i < size` is false for an i of -1. An unsigned result wraps.
     ///
     /// In Rust each integer keeps its own type, a literal has that of what it is computed with, and two types
-    /// are not mixed. `!x` is Rust's there, also of an integer.
+    /// are not mixed. `!x` is Rust's there, also of an integer. Two references or boxes are compared by what
+    /// they lead to, numbers or strings, and `*const T` and `*mut T` by their addresses.
     ///
     /// A result that has no meaning in the language, such as a signed one that is too large, is an error.
-    /// Where the language is not known it is taken for C, and a comparison on which Rust disagrees is an
-    /// error.
+    /// So is all but a comparison of an integer of 128 bits. Where the language is not known it is taken for
+    /// C, and a comparison on which Rust or the plain values disagree is an error, as is a `!x` that is not
+    /// asked for its truth alone: in `flags & !4` it is `4 == 0` in C and `~4` in Rust.
     ///
     /// `!x` of a number is whether it is 0 in all but Rust, also as the whole expression: a watch on `!5`
     /// shows true or false. `&&` and `||` leave out their right side where the left one decides.

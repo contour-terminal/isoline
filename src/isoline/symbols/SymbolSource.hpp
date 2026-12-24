@@ -331,6 +331,16 @@ using AnyNumber = std::variant<bool,
                                double,
                                Address>;
 
+/// What the type of a number says that AnyNumber does not, for one who computes with it.
+enum class NumberRole : uint8_t
+{
+    Plain,      ///< Nothing. Of an Address: nothing tells what the pointer is to its language.
+    Wide,       ///< An integer of more than 64 bits, which AnyNumber holds as it is small enough.
+    RawPointer, ///< An address to its language: `*const T` and `*mut T` of Rust.
+    Reference,  ///< It stands for what it leads to: `&T` and `&mut T` of Rust.
+    Box,        ///< The same of what it owns: `Box<T>` of Rust.
+};
+
 /// The language that code was written in, as far as its numbers behave by it.
 enum class SourceLanguage : uint8_t
 {
@@ -402,6 +412,8 @@ class IValue
 
     /// Value::number(): nothing.
     [[nodiscard]] virtual std::optional<AnyNumber> number() { return std::nullopt; }
+    /// Value::numberRole(): Plain.
+    [[nodiscard]] virtual NumberRole numberRole() { return NumberRole::Plain; }
     /// Value::quoted(): nothing.
     [[nodiscard]] virtual std::optional<QuotedString> quoted(uint32_t longest);
     /// Value::child(): a walk over the children, by their names.
@@ -474,6 +486,10 @@ class Value
     /// @return It; nothing for a structure or an array, for what cannot be read (text() says why), and for a
     ///         number that none of these types holds.
     [[nodiscard]] std::optional<AnyNumber> number() const { return _value->number(); }
+
+    /// What its type says of the number beyond number(). It is known where the number cannot be read, too.
+    /// @return It; Plain where there is nothing to say, as for every pointer of C.
+    [[nodiscard]] NumberRole numberRole() const { return _value->numberRole(); }
 
     /// The string it is: one of characters up to a zero that a pointer leads to, or what a formatter shows as
     /// a string. It is for one who compares it, as text() cuts a long one.

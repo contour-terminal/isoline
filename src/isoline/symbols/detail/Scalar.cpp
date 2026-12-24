@@ -338,6 +338,24 @@ std::optional<AnyNumber> realNumber(uint32_t count, Wide const& value) noexcept
     }
 }
 
+NumberRole pointerRoleOf(std::string_view name) noexcept
+{
+    struct RoleRow
+    {
+        std::string_view prefix;
+        NumberRole role;
+    };
+    constexpr auto Roles = std::to_array<RoleRow>({
+        { .prefix = "&", .role = NumberRole::Reference },
+        { .prefix = "alloc::boxed::Box<", .role = NumberRole::Box },
+        { .prefix = "*const ", .role = NumberRole::RawPointer },
+        { .prefix = "*mut ", .role = NumberRole::RawPointer },
+    });
+    auto const row =
+        std::ranges::find_if(Roles, [&](RoleRow const& each) { return name.starts_with(each.prefix); });
+    return row == Roles.end() ? NumberRole::Plain : row->role;
+}
+
 SourceLanguage languageOf(uint64_t code) noexcept
 {
     struct LanguageRow

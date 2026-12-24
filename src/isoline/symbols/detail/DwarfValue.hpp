@@ -75,6 +75,7 @@ class DwarfValue final: public ITypedValue
     [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) override;
     [[nodiscard]] std::optional<Value> raw() override { return std::nullopt; }
     [[nodiscard]] std::optional<AnyNumber> number() override;
+    [[nodiscard]] NumberRole numberRole() override;
     [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) override;
     [[nodiscard]] Lookup child(std::string_view name) override;
     [[nodiscard]] std::optional<Value> elementAt(int64_t index) override;

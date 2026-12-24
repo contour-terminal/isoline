@@ -1619,6 +1619,13 @@ namespace
                 return shown.held->pointer != nullptr ? shown.held->pointer->number() : std::nullopt;
             return shown.shape == nullptr ? shown.value->number() : std::nullopt;
         }
+        [[nodiscard]] NumberRole numberRole() override
+        {
+            auto const shown = this->shown();
+            if (shown.held.has_value())
+                return shown.held->pointer != nullptr ? shown.held->pointer->numberRole() : NumberRole::Plain;
+            return shown.shape == nullptr ? shown.value->numberRole() : NumberRole::Plain;
+        }
         [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) override
         {
             auto const shown = this->shown();
