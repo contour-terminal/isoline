@@ -147,6 +147,99 @@ inline constexpr auto GuestCallsImportName = std::string_view { "f" };
 /// GuestCallsModule's export.
 inline constexpr auto GuestCallsExport = std::string_view { "run" };
 
+/// The nested-call benchmark's guest (#416, milestone 2): guest to host to guest. run(n) calls its import h n
+/// times, each given the last result plus one, as GuestCallsModule's run does; h calls the export down back,
+/// and down(k) returns k at k == 0, else what h(k) returns. NestedHops is the host's side of h.
+///     (module
+///       (import "host" "h" (func $h (param i32) (result i32)))
+///       (func (export "run") (param $n i32) (result i32) (local $value i32)
+///         (block (loop
+///           (br_if 1 (i32.eqz (local.get $n)))
+///           (local.set $value (call $h (i32.add (local.get $value) (i32.const 1))))
+///           (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+///           (br 0)))
+///         (local.get $value))
+///       (func (export "down") (param $k i32) (result i32)
+///         (if (result i32) (i32.eqz (local.get $k))
+///           (then (local.get $k))
+///           (else (call $h (local.get $k))))))
+inline constexpr auto NestedCallsModule = std::to_array<uint8_t>({
+    // clang-format off
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,             // magic, version
+    0x01, 0x06, 0x01, 0x60, 0x01, 0x7F, 0x01, 0x7F,             // type: (i32) -> i32
+    0x02, 0x0A, 0x01, 0x04, 'h', 'o', 's', 't', 0x01, 'h', 0x00, 0x00, // import "host" "h": type 0
+    0x03, 0x03, 0x02, 0x00, 0x00,                               // functions 1 and 2: type 0
+    0x07, 0x0E, 0x02,                                           // two exports:
+    0x03, 'r', 'u', 'n', 0x00, 0x01,                            //   "run": function 1
+    0x04, 'd', 'o', 'w', 'n', 0x00, 0x02,                       //   "down": function 2
+    0x0A, 0x35, 0x02,                                           // code: two bodies
+    0x23, 0x01, 0x01, 0x7F,                                     // run: one i32 local
+    0x02, 0x40, 0x03, 0x40,                                     // block, loop
+    0x20, 0x00, 0x45, 0x0D, 0x01,                               // br_if 1 (i32.eqz n)
+    0x20, 0x01, 0x41, 0x01, 0x6A, 0x10, 0x00, 0x21, 0x01,       // value = h(value + 1)
+    0x20, 0x00, 0x41, 0x01, 0x6B, 0x21, 0x00,                   // n = n - 1
+    0x0C, 0x00, 0x0B, 0x0B,                                     // br 0, end, end
+    0x20, 0x01, 0x0B,                                           // value
+    0x0F, 0x00,                                                 // down: no locals
+    0x20, 0x00, 0x45, 0x04, 0x7F,                               // if (result i32) (i32.eqz k)
+    0x20, 0x00,                                                 //   k
+    0x05, 0x20, 0x00, 0x10, 0x00,                               // else h(k)
+    0x0B, 0x0B,                                                 // end, end
+    // clang-format on
+});
+
+/// NestedCallsModule's import's module name.
+inline constexpr auto NestedCallsImportModule = std::string_view { "host" };
+/// NestedCallsModule's import's name.
+inline constexpr auto NestedCallsImportName = std::string_view { "h" };
+/// NestedCallsModule's export that loops over the calls of its import.
+inline constexpr auto NestedCallsRunExport = std::string_view { "run" };
+/// NestedCallsModule's export that the import calls back.
+inline constexpr auto NestedCallsDownExport = std::string_view { "down" };
+/// The deep nested-call kinds' depth: below the default StoreLimits::maxNestedInvocations (100), and far
+/// inside Wasmtime's default stack.
+inline constexpr auto NestedCallsDeepDepth = uint32_t { 32 };
+
+/// The host's side of NestedCallsModule's import h, at a depth: one call of run's makes depth hops, each a
+/// call of h and the call of down it makes. The first hop, h's call from run, calls down(depth - 1); every
+/// other, h(k) from down(k), calls down(k - 1), so down(k) returns k. The first returns its argument plus
+/// depth - 1, so that each of run's calls adds depth to its value: run(n) returns its hop count, n × depth.
+class NestedHops
+{
+  public:
+    /// @param depth The hops per call of run's; at least 1.
+    explicit NestedHops(uint32_t depth) noexcept: _depth { depth } {}
+
+    /// One call of h.
+    /// @param argument h's argument.
+    /// @param down Calls down: `uint32_t(uint32_t k)`.
+    /// @return What h returns.
+    template <typename Down>
+    [[nodiscard]] uint32_t operator()(uint32_t argument, Down&& down)
+    {
+        if (_openChains != 0)
+            return 1 + down(argument - 1);
+        ++_openChains;
+        auto const below = down(_depth - 1);
+        --_openChains;
+        return argument + below;
+    }
+
+  private:
+    uint32_t _depth;
+    uint32_t _openChains = 0; ///< The calls of run's under way: 1 inside one, else 0.
+};
+
+/// Whether @p hops hops can be timed at @p depth by timeNestedCalls(): its short run and its long run each a
+/// whole number of run's calls.
+/// @param hops How many hops.
+/// @param depth The hops per call of run's.
+/// @return Whether @p hops is a positive multiple of 10 × @p depth.
+[[nodiscard]] constexpr bool isNestedHopCount(uint32_t hops, uint32_t depth) noexcept
+{
+    return hops != 0 && depth != 0 && hops % (10 * depth) == 0;
+}
+
 /// What timeCalls() measured.
 struct CallTime
 {
@@ -196,6 +289,18 @@ template <typename Run>
     auto const longRun = timed(calls);
     return CallTime { .nanoseconds = (longRun.first - shortRun.first).count() / (calls - few),
                       .checksum = longRun.second };
+}
+
+/// Times one hop of NestedCallsModule (NestedHops) as timeGuestCalls() times a guest-to-host call: @p run,
+/// `uint32_t(uint32_t n)`, makes n calls of run's, each @p depth hops, and returns the checksum.
+/// @param hops How many; isNestedHopCount() of @p hops and @p depth.
+/// @param depth The hops per call of run's.
+/// @param run `uint32_t(uint32_t)`.
+/// @return The time of one hop, and the long run's checksum: @p hops.
+template <typename Run>
+[[nodiscard]] CallTime timeNestedCalls(uint32_t hops, uint32_t depth, Run&& run)
+{
+    return timeGuestCalls(hops, [&](uint32_t count) { return run(count / depth); });
 }
 
 /// A runner's command line: `<kind> <calls>`.
