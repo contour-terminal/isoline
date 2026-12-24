@@ -48,6 +48,7 @@ struct Made
     std::optional<std::string> string {};     ///< What quoted() gives, all of it.
     std::optional<std::string> quotedText {}; ///< What quoted() gives, as it is.
     bool isEndless = false;                   ///< Whether nobody can tell where the string ends.
+    bool isFleeting = false;                  ///< Whether quoted() gives no more than a character of it.
     bool isItsOwnTarget = false;              ///< Whether it is a pointer to itself.
     std::vector<Made> children {};
     std::vector<Made> elements {};   ///< What element() gives, from 0 on.
@@ -93,6 +94,8 @@ class MadeValue final: public IValue
     [[nodiscard]] NumberRole numberRole() override { return _made.role; }
     [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) override
     {
+        if (_made.isFleeting && longest > 1)
+            return std::nullopt;
         if (_made.quotedText.has_value())
             return QuotedString { .text = *_made.quotedText, .extent = TextExtent::Whole };
         if (!_made.string.has_value())
@@ -266,6 +269,8 @@ class MadeValue final: public IValue
         { "unstated", pointer(0x3250, { i(3) }, NumberRole::Plain) },
         { "raw", pointer(0x3200, { i(3) }) },
         { "cutToo", { .text = "shown", .string = "abc", .isEndless = true } },
+        { "fleeting", { .text = "shown", .string = "abc", .isFleeting = true } },
+        { "constant", { .type = "const ns::State", .text = "Stopped", .number = int32_t { 0 } } },
         { "abd", { .text = "shown", .string = "abd" } },
         // Of 128 bits, that 64 hold.
         { "wideOne", { .text = "1", .number = uint64_t { 1 }, .role = NumberRole::Wide } },
@@ -668,6 +673,7 @@ TEST_CASE("ExpressionEvaluator.comparesControlCharactersOfWideStrings")
     // Those of one byte a character are `\x1b` in text(), and wider ones `\u001b`. A `b` behind `\x1b` would
     // be a digit of it in C, so the parser asks for the other form.
     CHECK(Frame {}.textOf(R"(wide16 == "a\u{1b}b")") == "true");
+    CHECK(Frame {}.textOf(R"(wide16 == "a\u{1b}\u{e4}")") == "false");
 }
 
 TEST_CASE("ExpressionEvaluator.readsMoreOfAStringThanIsShown")
@@ -707,6 +713,9 @@ TEST_CASE("ExpressionEvaluator.saysWhatHasNoResult")
         { "*3", Code::NoPointer, "*3" },
         { "point + 1", Code::NoNumber, "point", "`{ x = 3, y = -4 }`" },
         { "1 < gone", Code::NoNumber, "gone", "`not available`" },
+        { "-point", Code::NoNumber, "point", "`{ x = 3, y = -4 }`" },
+        { "map[p]", Code::UnknownElement, "map[p]", "in `size 5`" },
+        { "map[0xffffffffffffffff]", Code::UnknownElement, "map[0xffffffffffffffff]", "in `size 5`" },
         { "gone && i", Code::NoNumber, "gone", "`not available`" },
         { "i && gone", Code::NoNumber, "gone", "`not available`" },
         { "1 + i / (size - 3)", Code::DivisionByZero, "i / (size - 3)" },
@@ -955,6 +964,10 @@ TEST_CASE("ExpressionEvaluator.referencesOfRustAreComparedByWhatTheyLeadTo")
              { "name != quote", "true" },
              { "cut == cutToo", "column 1: the string is too long to compare" },
              { "cut == abd", "false" },
+             { "abd == cut", "false" },
+             { "fleeting == abd", "column 1: this cannot be compared with a string" },
+             { "abd == fleeting", "column 8: this cannot be compared with a string" },
+             { "ref == lost", "column 8: this is no number: `not available`" },
              { "name < quote",
                "column 1: a string can only be compared by `==` and `!=`, or be a key in `[]`" },
          }))
@@ -1088,6 +1101,7 @@ TEST_CASE("ExpressionEvaluator.comparesEnumeratorsByName")
         { "state == \"ns::State::Running\"", "true" },
         { "state == \"Stopped\"", "false" },
         { "state != \"State::Stopped\"", "true" },
+        { "constant == \"Running\"", "false" },
         // A number that is no enumerator is not this one either.
         { "odd == \"Running\"", "false" },
     }));

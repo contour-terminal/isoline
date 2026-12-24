@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cmath>
+#include <compare>
 #include <cstdint>
 #include <format>
 #include <limits>
@@ -15,6 +16,7 @@
 #include <isoline/symbols/Expression.hpp>
 #include <isoline/symbols/detail/ExpressionNumber.hpp>
 #include <isoline/symbols/detail/ExpressionOperators.hpp>
+#include <isoline/symbols/detail/ExpressionParser.hpp>
 
 using namespace isoline::symbols;
 using namespace isoline::symbols::detail;
@@ -219,6 +221,83 @@ TEST_CASE("ExpressionNumber.integersHaveTheTypesOfC")
     }));
 }
 
+TEST_CASE("ExpressionNumber.everyPairOfIntegersComputesAlike")
+{
+    using enum Operator;
+    /// The operator's result for 6 and 2.
+    struct SampleRow
+    {
+        Operator op;
+        int32_t result;
+    };
+    auto const samples = std::to_array<SampleRow>({ { Add, 8 },
+                                                    { Subtract, 4 },
+                                                    { Multiply, 12 },
+                                                    { Divide, 3 },
+                                                    { Remainder, 0 },
+                                                    { BitAnd, 2 },
+                                                    { BitOr, 6 },
+                                                    { BitXor, 4 },
+                                                    { ShiftLeft, 24 },
+                                                    { ShiftRight, 1 } });
+    auto const inEachType = [](int32_t value) {
+        return std::to_array<Number>({ static_cast<int8_t>(value),
+                                       static_cast<uint8_t>(value),
+                                       static_cast<int16_t>(value),
+                                       static_cast<uint16_t>(value),
+                                       i(value),
+                                       u(static_cast<uint32_t>(value)),
+                                       ll(value),
+                                       ull(static_cast<uint64_t>(value)) });
+    };
+    for (auto const& left: inEachType(6))
+    {
+        for (auto const& right: inEachType(2))
+            for (auto const& row: samples)
+            {
+                INFO(textOf(left) << ' ' << rowOf(row.op).text << ' ' << textOf(right));
+                auto const result = compute(row.op, left, right);
+                REQUIRE(result.has_value());
+                CHECK(orderByValue(*result, row.result) == std::strong_ordering::equal);
+            }
+        for (auto const& zero: inEachType(0))
+            for (auto const op: { Divide, Remainder })
+                CHECK(compute(op, left, zero).error().code == Code::DivisionByZero);
+        for (auto const& count: inEachType(64))
+            for (auto const op: { ShiftLeft, ShiftRight })
+                CHECK(compute(op, left, count).error().code == Code::ShiftOutOfRange);
+        CHECK(compute(ShiftLeft, left, ll(-1)).error().code == Code::ShiftOutOfRange);
+    }
+}
+
+TEST_CASE("ExpressionNumber.literalsHaveTheTypeOfTheirSuffix")
+{
+    struct LiteralRow
+    {
+        std::string_view text;
+        Number number;     ///< Where an address has 32 bits.
+        Number wideNumber; ///< Where it has 64.
+    };
+    for (auto const& row: std::to_array<LiteralRow>({
+             { "5i8", int8_t { 5 }, int8_t { 5 } },
+             { "5u8", uint8_t { 5 }, uint8_t { 5 } },
+             { "5i16", int16_t { 5 }, int16_t { 5 } },
+             { "5u16", uint16_t { 5 }, uint16_t { 5 } },
+             { "5", i(5), i(5) },
+             { "5l", i(5), ll(5) },
+             { "5ul", u(5), ull(5) },
+             { "5ll", ll(5), ll(5) },
+         }))
+    {
+        INFO(row.text);
+        auto const tree = parseExpression(row.text);
+        REQUIRE(tree.has_value());
+        auto const& literal = std::get<IntegerNode>(tree->nodes.front().content);
+        CHECK(numberOf(literal, 32) == row.number);
+        CHECK(numberOf(literal, 64) == row.wideNumber);
+    }
+}
+
 TEST_CASE("ExpressionNumber.realsAreFloatsAmongFloats")
 {
     using enum Operator;
@@ -343,6 +422,14 @@ TEST_CASE("ExpressionNumber.integersAreOrderedByTheirValues")
     CHECK(orderByValue(int32_t { -1 }, uint32_t { 5 }) == Order::less);
     CHECK(orderByValue(std::numeric_limits<uint64_t>::max(), int64_t { -1 }) == Order::greater);
     CHECK(orderByValue(int8_t { 1 }, true) == Order::equal);
+    // Of every two types that count.
+    auto const numbers = std::to_array<Number>({ i(1), u(2), ll(3), ull(4) });
+    for (auto const& left: numbers)
+        for (auto const& right: numbers)
+            CHECK(orderByValue(left, right) == left.index() <=> right.index());
+    for (auto const& left: { i(7), u(7), ll(7), ull(7) })
+        for (auto const& right: { i(7), u(7), ll(7), ull(7) })
+            CHECK(orderByValue(left, right) == Order::equal);
     CHECK_FALSE(orderByValue(1.0, int32_t { 1 }).has_value());
     CHECK_FALSE(orderByValue(int32_t { 1 }, Address { 1 }).has_value());
 }
@@ -430,6 +517,7 @@ TEST_CASE("ExpressionNumber.truth")
         { i(2), LogicalAnd, i(0), "false" },
         { 0.0, LogicalOr, i(4), "true" },
         { false, LogicalOr, at(0), "false" },
+        { i(0), LogicalAnd, i(1), "false" },
     }));
 }
 
