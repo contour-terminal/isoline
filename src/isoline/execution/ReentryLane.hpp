@@ -261,7 +261,8 @@ class ReentryLane
     }
 
     /// Whether a call back from @p stack may take the lane now (D4): a byte or word compared per condition,
-    /// each of which, failing, sends the call to the checked path.
+    /// each of which, failing, sends the call to the checked path. A poll observer (D13), a store's for good,
+    /// is asked when the lane is prepared (prepare()), which an observed store's never is.
     /// @param reentry The context of the callable's call, from compiled code of this lane's (serves()).
     /// @param stack The caller's stack pointer (stackPointerNow()).
     /// @return Whether it may.
@@ -273,8 +274,8 @@ class ReentryLane
         return std::bit_cast<uint16_t>(store._frameAdmission) == LentAndIdle // lent, no observer running
                && context._invocationDepth < context._nestingLimit           // one more may nest
                && (!context._heldDepth.has_value() || *context._heldDepth != context._invocationDepth)
-               && !store.isStepBudgetHeld() && !context.isUnwinding()               // P12 D13
-               && store._pollObserver == nullptr && !store._pausedCause.has_value() // D11, D13
+               && !store.isStepBudgetHeld() && !context.isUnwinding() // P12 D13
+               && !store._pausedCause.has_value()                     // D11
                && store._callableGeneration == _generation // D9: code and host scratch as last prepared
                && stack >= reentry._state->nativeStackFloor + EntryBytes; // D7
     }

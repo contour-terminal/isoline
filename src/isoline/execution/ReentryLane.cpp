@@ -172,7 +172,9 @@ runtime::Abrupt ReentryLane::abandon(ReentryEntry& entry) noexcept
 
 void ReentryLane::prepare(CompiledModuleCode const& code) noexcept
 {
-    if (storeOutgrewHostScratch(*_record))
+    // A store's poll observer is its for good (Store's services): an observed store's lane is never
+    // prepared, so that admits() need not ask (D13), as the outermost lane's is not (TypedLane::prepare()).
+    if (_store->_pollObserver != nullptr || storeOutgrewHostScratch(*_record))
         return;
     code.synchronizeThisThread();
     _generation = _store->_callableGeneration;
