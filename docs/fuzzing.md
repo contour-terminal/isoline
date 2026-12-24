@@ -280,6 +280,23 @@ vendored WIT, the wit-parser corpus, and what campaigns added (`tests/fuzz/seeds
 files that resolve are also generated at build time and compiled as one translation unit under `-Werror`
 (`Generator.generatedCodeAlwaysCompiles`, `WriteWitBindingBatch.cpp`).
 
+Four targets read what a debugger reads of a guest (`DebugFuzzTargets.hpp`), and share the component targets' mains.
+`isoline_dwarf_fuzzer` (row `dwarf`) takes the debug sections of each input, a Wasm module that need not be whole, and
+reads every unit, entry, attribute, line table and range, and evaluates every expression. `isoline_symbols_fuzzer`
+(row `symbols`) takes the same input and asks `DwarfSymbols` for its files, lines, functions, stacks, steps and
+variables, for some inputs under small limits; each place must be one to stop at, each text UTF-8, a value that was
+written one that can be written again, and the memory kept within its budget. The code is what the input has before its
+debug information; an input that does not begin with a module's first four bytes, or whose code does not load, is asked
+about the code of a debug guest instead, which its first byte chooses. Bytes 4 to 7 are the seed of the questions and
+of the guest's memory, whose words lead along chains and trees, or anywhere, so that the formatters have containers to
+walk over; an ordinary module's four bytes there mean one memory of each kind. The seeds of both are the debug guests
+(`tests/debug-guests/`). `-max_len` leaves all whole but `containers-o0-v4`, in whose place `library-o0-v4` and
+`kinds-o0-v4` have a type for each kind of formatter rule. CI's smoke run fuzzes these two rows. `isoline_json_fuzzer` (row `json`)
+reads each input as JSON, and reads what it writes of it again; `isoline_formatter_rules_fuzzer` (row
+`formatter-rules`) reads each as a file of formatter rules, and where a byte 0 and an input of `symbols` follow shows its
+variables by them. An error of either must be at a place of its text. `MutatedGuests.everyQuestionHasAnAnswer`, a unit
+test, asks the same of guests with some 2,000 changes, the same ones each time.
+
 `isoline_wasi_http_fields_fuzzer` (row `wasi-http-fields`; P14b Task 19) runs each input as a program of wasi:http
 `fields` operations and of the requests that take fields as their headers and hand out immutable children
 (`WasiHttpFieldsFuzzer.cpp`), against a model written apart from the host: RFC 9110's name and value syntax, WASI's

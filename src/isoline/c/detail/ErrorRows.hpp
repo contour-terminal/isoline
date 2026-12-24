@@ -485,6 +485,9 @@ struct EnumErrorRows<api::EngineChoiceError>
         { api::EngineChoiceError::IdentityLayoutNotThisHost,
           ISOLINE_ERROR_ENGINE_UNAVAILABLE,
           "the identity's guard-page layout does not fit this host's page size" },
+        { api::EngineChoiceError::DebugCodeNeedsInterpreter,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "debug code needs the interpreter" },
     });
 };
 
@@ -506,6 +509,15 @@ struct EnumErrorRows<api::StoreError>
         { api::StoreError::HostMemory,
           ISOLINE_ERROR_HOST_MEMORY_EXHAUSTED,
           "the host refused the address space of the store's dispatch rows" },
+        { api::StoreError::DebugCodeMissing,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "a debugger needs an engine that makes debug code" },
+        { api::StoreError::DebuggerWithObserver,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "a store has a debugger or a poll observer, not both" },
+        { api::StoreError::DebuggerInUse,
+          ISOLINE_ERROR_INVALID_ARGUMENT,
+          "the debugger is attached to another store" },
     });
 };
 

@@ -133,6 +133,30 @@ class PointerFromFind(unittest.TestCase):
         self.assertEqual(pointersIn('puts("auto const* row = std::ranges::find(rows, key);");'), [])
 
 
+def namesUsedIn(text):
+    return [finding[2] for finding in check.nameFindingsIn(text, pathlib.Path("fixture.cpp"))]
+
+
+class MissingNames(unittest.TestCase):
+    def test_theTwoThatBrokeMacOS(self):
+        # #457's DispatchRows_test.cpp and P17a's c/Cache_test.cpp.
+        self.assertEqual(namesUsedIn("auto threads = std::vector<std::jthread> {};"), ["jthread"])
+        self.assertEqual(namesUsedIn("auto watcher = std::jthread { [&] { run(); } };"), ["jthread"])
+
+    def test_theAlgorithmThatBrokeMacOS(self):
+        # compiler/registerallocation/SpillSlots.cpp; the adaptor of the same name is in every library.
+        self.assertEqual(namesUsedIn("std::ranges::iota(order, uint32_t { 0 });"), ["ranges::iota"])
+        self.assertEqual(namesUsedIn("for (auto const i: std::views::iota(0, 3)) {}"), [])
+        self.assertEqual(namesUsedIn("auto r = std::ranges::views::iota(0, 3);"), [])
+        self.assertEqual(namesUsedIn("std::ranges::copy(std::views::iota(0, n), order.begin());"), [])
+
+    def test_commentsAndOtherNamesAreNoFinding(self):
+        self.assertEqual(namesUsedIn("// Apple's libc++ has no std::jthread."), [])
+        self.assertEqual(namesUsedIn("auto t = std::thread { f };  // not a std::jthread"), [])
+        self.assertEqual(namesUsedIn("auto t = isoline::testing::JoiningThread { f };"), [])
+        self.assertEqual(namesUsedIn("auto t = std::jthreads;"), [])
+
+
 class Tree(unittest.TestCase):
     def test_mainReportsAndFailsOnAFixtureTree(self):
         with tempfile.TemporaryDirectory() as directory:

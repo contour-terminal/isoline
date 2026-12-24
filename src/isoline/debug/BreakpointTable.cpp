@@ -199,6 +199,11 @@ CodeLocation BreakpointTable::locationOf(runtime::DebugPosition const& position)
     return rowOfInstance(position.instance).map.locationAt(position.codeIndex, position.instruction);
 }
 
+OffsetRange BreakpointTable::bodyAt(runtime::DebugPosition const& position) const
+{
+    return rowOfInstance(position.instance).map.bodyAt(position.codeIndex);
+}
+
 FrameEnd BreakpointTable::frameEndAt(runtime::DebugPosition const& position) const
 {
     using enum binary::Opcode;

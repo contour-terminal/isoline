@@ -1,0 +1,5 @@
+# The debug components' sources are line-pinned to their prebuilt .wasm files (components.txt): each DWARF line
+# table names lines of these files, and scripts/build-debug-components.py --check compares the bytes, so a reformat
+# would need them built anew. clang-format leaves them as they are, locally and in CI's "Check formatting" step.
+DisableFormat: true
+SortIncludes: Never

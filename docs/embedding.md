@@ -2102,8 +2102,9 @@ watchdog thread interrupts, and prints the p50, p99 and maximum.
 
 An embedder can stop its guest at any instruction, step it, read and change its state, and call its functions
 while it is paused. The API is in `isoline::debug`, and works for every module: it knows instructions, locals and
-memory, not source lines or variable names. It is a library, not a debugger for users: no Debug Adapter Protocol,
-no command line, no DWARF.
+memory, not source lines or variable names. Those come from a module's debug information through a library on top of it,
+`isoline::symbols`: [debug-symbols.md](debug-symbols.md) shows a debugger for C++ source with it. Both are libraries, not
+a debugger for users: there is no Debug Adapter Protocol and no command line.
 
 Three things take part:
 
@@ -2295,12 +2296,14 @@ next stop.
 
 **Pausing a running guest.** `Debugger::requestPause()` may be called from any thread at any time. The guest stops
 before its next instruction, with `StopReason::Pause`. It does not interrupt a host function or an atomic wait the
-guest is in; the stop comes after it. With no guest running, the next call stops at once.
+guest is in; the stop comes after it. With no guest running, the next call stops at once. If the guest stops for another
+reason first, that stop answers the request, and `PausedGuest::answersPauseRequest()` says so.
 
 **Breakpoints from another thread.** The debugger locks nothing, so one thread at a time uses it. Another thread than
 the store's may set and clear breakpoints at two times only: while there is no store or it is idle, and while its
 thread waits in `onStop()`. Idle means that no call into the store runs, that nothing is being instantiated, and that
-the store is neither being made nor destroyed. It is not enough that no guest code runs: `Store::instantiate()` and
+the store is neither being made nor destroyed. A component store is idle between two turns of its loop, too. It is
+not enough that no guest code runs: `Store::instantiate()` and
 the end of the store write the same tables, and a breakpoint set meanwhile is a data race.
 
 A debug adapter gets this right by its order. Breakpoints usually arrive before the program starts. Load the module,
@@ -2311,6 +2314,35 @@ that arrives later waits in the queue. Call `requestPause()`, carry the request 
 **Watchdogs.** A paused guest takes no steps, but the clock goes on. An interrupt raised during a pause ends the
 guest as soon as it goes on, and is final for the store (*Interrupts and poll sites*, above). So stop a wall-clock
 watchdog when `onStop()` begins, and start it again when it returns.
+
+### Debugging a component
+
+A component store takes a debugger as `ComponentConfig::debugger`. Make the store with `ComponentStore::create()`,
+which refuses with the `StoreError`s of `Store::create()` what the constructor takes for a broken precondition.
+Breakpoints go into the component's core modules, `Component::coreModules()`. All that this section says of a call holds
+then, and besides:
+
+- **A guest that waits for the host is not stopped.** `requestPause()` stops it once it goes on. An embedder that drives
+  the store with `tick()` may set and clear breakpoints between two turns, on the store's thread or while that waits.
+  `ComponentStore::threads()` says there whether the guest waits for the host or only for its turn.
+- **A trap of the component model** is `TrapCode::HostTrap` to `PausedGuest::trap()`. `ComponentStore::trapMessage()`
+  says at that stop what it is; it is empty where the core code itself trapped.
+- **Every trap ends the store,** as it does without a debugger, and so does `ResumeKind::Terminate`. The threads that
+  still wait are taken off their stacks then, which is no stop.
+- **One thread is debugged,** which is all a program of the wasi-sdk has. A component may start more, or have several
+  calls in progress. The thread whose guest code is in progress the longest is debugged, until its outermost call ended;
+  the next one follows. The others stop only for a trap and for `requestPause()`, which whichever thread runs next
+  answers. `PausedGuest::thread()` is `StoppedThread::Another` then, and `frames()` is that thread's stack. They pass
+  breakpoints, and a step asked for there is a `Continue`. `IDebugHandler::onUndebuggedContext()` tells the client once
+  that such code runs.
+- **`PausedGuest::call()` may not wait.** A guest function that sleeps, reads or writes is refused where it would wait,
+  with `CallRefusal::WouldWait`: the thread it would suspend is the one that is stopped. What it changed until
+  then stays changed, but nothing it began reaches the guest later: a call of the host may go on, its result is dropped.
+  The same holds where a trap of the component model ended the call, which then ends the call alone.
+- **`onStop()` runs on a fiber's stack** as a rule, the stopped thread's: `ComponentLimits::fiberHostReserveBytes`, 1 MiB
+  unless set. At a breakpoint of a plain program all but some 11 KB of it is left, but a guest that nests calls through
+  the host deeply takes nearly all, and past the end the process ends. So neither recurse deeply there nor keep large
+  arrays. Hand work such as reading debug information to another thread, and wait for it.
 
 ### Why it stopped
 
@@ -2450,7 +2482,8 @@ one.
 - **Only guests started for it.** The debugger is part of the store from its creation. It cannot be attached to a
   running store, nor to another process.
 - **Only the interpreter.** Neither compiled code nor the reference interpreter can be debugged.
-- **No components, no suspended fibers.** A component store takes no debugger.
+- **One thread of a component.** A second one that runs guest code beside the first stops at no breakpoint and cannot be
+  stepped (*Debugging a component*). What a thread that waits for the host is in the middle of cannot be seen while it waits.
 - **Threads one by one.** Each thread of a guest is a store, with a debugger of its own. Pausing one leaves the others
   running, and they may change a shared memory while you look at it.
 - **A tail call hides the frame it replaced.** Where a tail call itself traps, by the step limit or an interrupt, say,

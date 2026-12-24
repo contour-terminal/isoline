@@ -33,3 +33,6 @@ compiler/arm64/EncodingSamples.cpp | 1 | an assembler buffer, not a memory's byt
 compiler/arm64/Hardening.cpp | 1 | the code buffer being hardened, not a memory's bytes
 compiler/arm64/Target.cpp | 3 | the code buffer being encoded, its exclusive pairs (verifyExclusivePairs()) and its tail branches (directTailBranchesOf(), verifyTailBranches()) verified, not a memory's bytes
 c/Func.cpp | 1 | isoline_caller_memory(): HostContext::callerMemory() returns nullopt for a shared memory before it reads bytes(), which the function reports as no memory
+symbols/WasmSymbols.cpp | 1 | the bytes of a number of 128 bits, not a memory's
+symbols/detail/DwarfValue.cpp | 1 | the bytes of a number of 128 bits, not a memory's
+symbols/detail/Place.cpp | 1 | the bytes of a number of 128 bits, not a memory's

@@ -9,6 +9,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -98,6 +99,15 @@ namespace
             return std::unexpected { DebugError::NoSuchLocal };
         return binary::mapTypeIndex(*type, [&](uint32_t index) { return instance.types[index]; });
     }
+
+    /// The error of a call refused for @p refusal before it began.
+    [[nodiscard]] GuestCallError refusedCall(CallRefusal refusal)
+    {
+        return GuestCallError { api::CallError { .detail =
+                                                     runtime::Trap { runtime::TrapCode::WaitNotAllowed },
+                                                 .refusedGrowth = {} },
+                                refusal };
+    }
 } // namespace
 
 std::span<FrameInfo const> PausedGuest::frames() const noexcept
@@ -122,7 +132,18 @@ std::span<FrameInfo const> PausedGuest::frames() const noexcept
 
 api::Module const* PausedGuest::moduleOf(FrameInfo const& frame) const noexcept
 {
-    return frame.kind == FrameKind::Host ? nullptr : _table->moduleOf(frame.instance);
+    return frame.kind == FrameKind::Host ? nullptr : moduleOf(frame.instance);
+}
+
+api::Module const* PausedGuest::moduleOf(uint32_t instance) const noexcept
+{
+    return _table->moduleOf(instance);
+}
+
+std::expected<OffsetRange, DebugError> PausedGuest::bodyOf(uint32_t frame) const
+{
+    return wasmFrame(frame).transform(
+        [this](WasmFrame const& found) { return _table->bodyAt(found.invocation->position(found.frame)); });
 }
 
 std::expected<std::vector<DebugValue>, DebugError> PausedGuest::thrownPayload()
@@ -327,6 +348,22 @@ std::expected<api::Function, DebugError> PausedGuest::function(uint32_t instance
         });
 }
 
+std::expected<FunctionDefinition, DebugError> PausedGuest::definitionOf(api::Ref const& function)
+{
+    if (function.kind != runtime::RefKind::Func)
+        return std::unexpected { DebugError::TypeMismatch };
+    auto const& store = settledStore();
+    if (function.address >= store.functionCount())
+        return std::unexpected { DebugError::ForeignReference };
+    auto const& found = store.function(function.address);
+    if (found.isHost())
+        return std::unexpected { DebugError::NoSuchEntity };
+    auto const& module = *store.moduleInstance(found.moduleInstance).module;
+    return FunctionDefinition { .instance = found.moduleInstance,
+                                .function = static_cast<uint32_t>(module.importedCount(ExternKind::Func))
+                                            + found.codeIndex };
+}
+
 std::expected<api::Tag, DebugError> PausedGuest::tag(uint32_t instance, uint32_t index)
 {
     return addressOf(settledStore(), instance, &ModuleInstance::tags, index).transform([&](uint32_t address) {
@@ -334,11 +371,13 @@ std::expected<api::Tag, DebugError> PausedGuest::tag(uint32_t instance, uint32_t
     });
 }
 
-std::expected<void, api::CallError> PausedGuest::call(api::Function const& function,
+std::expected<void, GuestCallError> PausedGuest::call(api::Function const& function,
                                                       std::span<api::Value const> args,
                                                       std::span<api::Value> results,
                                                       StepBudget budget)
 {
+    if (std::this_thread::get_id() != _runsOn)
+        return std::unexpected { refusedCall(CallRefusal::OtherThread) };
     // Every loan ends first, also where no debug code is entered, which the debugger would be told of.
     ++*_period;
     _given.clear();
@@ -352,10 +391,18 @@ std::expected<void, api::CallError> PausedGuest::call(api::Function const& funct
                 _given.push_back(std::get<BorrowedException>(lent(value)));
     };
     if (outcome)
+    {
         lend(results);
-    else if (auto const* const thrown = std::get_if<api::UncaughtException>(&outcome.error().detail))
+        return {};
+    }
+    auto& detail = outcome.error().detail;
+    if (auto const* const thrown = std::get_if<api::UncaughtException>(&detail))
         lend(thrown->payload);
-    return outcome;
+    auto const* const trap = std::get_if<runtime::Trap>(&detail);
+    auto const refusal = trap != nullptr && trap->code == runtime::TrapCode::WaitNotAllowed
+                             ? CallRefusal::WouldWait
+                             : CallRefusal::None;
+    return std::unexpected { GuestCallError { std::move(outcome.error()), refusal } };
 }
 
 std::expected<BorrowedException, DebugError> PausedGuest::borrow(api::Ref const& given) const
@@ -406,8 +453,12 @@ std::expected<std::vector<DebugValue>, DebugError> PausedGuest::present(
     if (objects > store.limits().maxHostRoots - roots.used()
         || !runtime::rootForHost(roots, store.innermostRootScope(), held))
         return std::unexpected { DebugError::HostRootLimit };
-    return held | std::views::transform([this](runtime::Value const& value) { return lent(value); })
-           | std::ranges::to<std::vector>();
+    // A loop, not views::transform | ranges::to: Clang rejects that pipe over libstdc++ 14's adaptor closure.
+    auto presented = std::vector<DebugValue> {};
+    presented.reserve(held.size());
+    for (auto const& value: held)
+        presented.push_back(lent(value));
+    return presented;
 }
 
 DebugValue PausedGuest::lent(api::Value const& value) const
