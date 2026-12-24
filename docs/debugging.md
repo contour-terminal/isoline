@@ -176,8 +176,7 @@ The scopes are those of the source (arguments, locals, statics) and three `WebAs
 globals), which show the machine. They help where optimised code has lost a variable.
 
 In a watch or in the console you can also type the machine's names, such as `local0` and `global0`, to see their
-values. Where the source has debug information they answer only if it surely has no variable of that name; in a program
-without it they always do.
+values. Where the source has debug information they answer only if it surely has no variable of that name.
 
 You can change a number, `true`, `'x'`, an enumerator or a pointer's `null` in the variables view. A structure as a
 whole cannot be changed: the editor shows
@@ -257,10 +256,13 @@ Some things follow the language of the frame:
 A `wasm32-wasip3` program is a component. The editor's module list shows its own code and two small modules that the SDK
 adds, named `component glue`.
 
-A program of the wasi-sdk has one thread. A component may start more. The editor lists them all: the first is `main`,
-the others have names such as `threaded, thread 3`, and a thread that is waiting says what for. Breakpoints hold in
-every thread, and a hit count counts the hits of all of them together. A log message begins with the name of its
-thread where the program has more than one. The stacks and variables of the threads that did not stop are not there yet.
+A program of the wasi-sdk has one thread. A component may start more, and both `isoline run` and `isoline debug` take
+such components; `isoline serve` does not.
+
+The editor lists every thread: the first is `main`, the others have names such as `threaded, thread 3`, and a thread
+that is waiting says what for. Breakpoints, conditions, hit counts and log points work in each. Hits count over all
+threads together, and a log message begins with the name of its thread where there are several. Steps are those of the
+thread that stopped.
 
 > Not run: no program of the wasi-sdk starts a second thread.
 
@@ -427,6 +429,14 @@ with `invoke` and `invokeArgs`; its result is printed to the console. A module w
 
 **The server never calls your program.** No expression runs a function, so no getter and no `size()`.
 
+**Threads.** The stack and the variables of a thread that is waiting are not shown yet.
+
+**Machine names.** A condition or a log message cannot use `local0` and the like yet. In a program built without `-g`
+whose libraries have debug information, as with the wasi-sdk's, a watch may not find them either; the variables view
+still shows them.
+
+**Rust.** Enums with data, `Option` and `Result` among them, `String` and `Vec` show no contents yet.
+
 **Exit codes.** A code other than 0 that `main` returns arrives as 1; `exit()` arrives with its own code. A trap arrives
 as 134.
 
@@ -436,3 +446,5 @@ goes on; the console says so after a second.
 
 **Not there:** data breakpoints, stepping back, changing the next statement, restarting a frame, casts in expressions,
 and a stack that goes across components.
+
+What is planned is listed under [issue #17](https://github.com/contour-terminal/isoline/issues/17).
