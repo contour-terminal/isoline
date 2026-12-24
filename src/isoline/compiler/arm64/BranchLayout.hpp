@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory_resource>
 #include <vector>
 
@@ -24,7 +25,9 @@
 namespace isoline::compiler::arm64
 {
 
+class IAssembler;
 class IPseudoExpander;
+enum class LocalLabel : uint32_t;
 
 /// How a conditional branch is emitted.
 enum class BranchForm : uint8_t
@@ -72,5 +75,20 @@ struct BranchLayout
     std::pmr::memory_resource& memory,
     CancellationPoll& poll,
     IPseudoExpander* lowering = nullptr);
+
+/// Emits code outside any function, a stub (a host adapter), into the assembler it is given, from @p entry,
+/// a label of that assembler's that it binds first: each relaxable branch to one of its own labels as a far
+/// branch (IAssembler::farBranchTo()). Every call emits the same far branches in the same order, and its
+/// size depends on nothing but their forms.
+using StubEmitter = std::function<void(IAssembler& assembler, LocalLabel entry)>;
+
+/// Lays out the far branches of a stub, as layoutBranches() lays out a function's: sized with every far
+/// branch short, and each one out of its reach relaxed, to a fixed point; past MaximumRelaxationPasses every
+/// one relaxed. A stub whose branches all reach keeps them short, so its bytes are as without a layout.
+/// @param emit The stub, sized into a SizingAssembler once per pass.
+/// @param memory What the forms and the passes allocate from.
+/// @return Per far branch, by its index in emission order: its form, for a FarBranchAssembler that emits it.
+[[nodiscard]] std::pmr::vector<BranchForm> layoutStubBranches(StubEmitter const& emit,
+                                                              std::pmr::memory_resource& memory);
 
 } // namespace isoline::compiler::arm64

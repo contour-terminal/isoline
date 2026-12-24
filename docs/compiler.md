@@ -1629,7 +1629,10 @@ pool's range limit.
 branch layout sizes every instruction by the encoder's own expansion and relaxes a short branch whose block
 is out of reach into its inverse over a `b` (±128 MiB), until a fixed point. The encoder `Require`s that it
 emitted the bytes the layout sized. A function whose end would pass `codeLimit()` is refused with
-`ArtifactTooLarge` before it is encoded, so every `b` and `bl` of a module reaches its target.
+`ArtifactTooLarge` before it is encoded, so every `b` and `bl` of a module reaches its target. A host adapter is
+laid out the same way (`layoutStubBranches()`): its out-of-line paths lie past the moves of its arguments and
+results, so a large signature's tag test, a `tbnz` to the context entry, becomes a `tbz` over a `b`, and a small
+one keeps its bytes.
 
 <!-- arm64-relaxation:begin -->
 - `BCond`: relaxed to its inverted condition over a `b`.
