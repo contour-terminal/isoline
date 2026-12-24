@@ -21,6 +21,7 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/CallSides.hpp>
+#include <isoline/component/runtime/GuestThreads.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
 #include <isoline/component/runtime/PassedValues.hpp>
 #include <isoline/fiber/Fiber.hpp>
@@ -128,7 +129,8 @@ struct SubtaskResolved
 };
 
 /// Ready once the task resolved, or ended: the resumer of a thread that ended it unresolved reports that
-/// thread's error.
+/// thread's error. No thread waits for it, but the host's loop alone, on the host's stack
+/// (Scheduler::runUntil()): so no GuestThread is ever listed with it, and no test of the list has it.
 struct TaskResolved
 {
     TaskTable const* tasks = nullptr; ///< The table the task is in.
@@ -514,6 +516,13 @@ class Thread
     ///         only within a core call, a seatless thread never.
     [[nodiscard]] bool hasFiber() const noexcept { return _seat.has_value(); }
 
+    /// @return Its name to a debugger's client; none for a seatless one.
+    [[nodiscard]] GuestThreadId id() const noexcept { return _id; }
+    /// @return The stack it has now, its fiber's; none without a fiber.
+    [[nodiscard]] std::optional<isoline::api::StackId> stack() const noexcept;
+    /// @return What it waits for, unless its fiber runs or it is ready().
+    [[nodiscard]] GuestWait waitsFor() const noexcept;
+
     /// Whether it waits and its predicate holds (definitions.py's Thread.ready).
     /// @return Whether a tick could resume it.
     [[nodiscard]] bool ready() const noexcept;
@@ -634,6 +643,7 @@ class Thread
     std::optional<FiberSeat> _seat {}; ///< Its fiber while it has one: a staged thread's once it started, a
                                        ///< worker thread's only in a core call.
     std::list<Thread>::iterator _place {}; ///< Where its scheduler keeps it.
+    GuestThreadId _id {};                  ///< Its name to a debugger's client; none for a seatless one.
     /// The seatless thread of the innermost call on its stack, if one runs there besides its own.
     Thread* _innermost = nullptr;
     ThreadState _state = ThreadState::Suspended;

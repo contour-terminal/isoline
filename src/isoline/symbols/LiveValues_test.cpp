@@ -74,10 +74,14 @@ struct GuestRow
 /// The comments of a guest's sources, by the path that the debug information has.
 using Comments = std::map<std::string, SourceComments>;
 
-/// Where a call does not write the name of the function that it comes to: a pointer, or a virtual function.
+/// Where a call does not write the name of the function that it comes to: a pointer, a virtual function, or a
+/// lambda.
 constexpr auto CalledAs = std::to_array<std::pair<std::string_view, std::string_view>>({
     { "add", "operation(2, 3)" },
     { "inTheGuest", "operation(value)" },
+    { "operator()", "add(argument)" },
+    { "operator()", "outer(argument)" },
+    { "operator()", "inner(more)" },
 });
 
 /// Variables that the optimiser keeps on the operand stack, which PausedGuestStack does not read, with the
@@ -138,6 +142,16 @@ constexpr auto UnstatedVariables = std::to_array<Unstated>({
     { "loops",
       "collatz.number collatz.turns copied.count put.value split.choice split.count split.index split.sum "
       "split.values unrolled.count unrolled.index unrolled.sum unrolled.values" },
+    // LiveNames_test.cpp holds what its names mean.
+    { "names",
+      "before.argument declares.argument declares.level function.argument inBlocks.argument "
+      "inBlocks.only inLambda.add inLambda.argument inLambda.limit inLambda.lost inLambda.own "
+      "inLambda.this inLocalType.argument inLocalType.local inLocalType.picked inNested.argument "
+      "inNested.outer inNested.own inNested.this inOne.argument inlinedOne.count inlinedOne.value "
+      "inner.argument inner.this method.argument method.more method.this ofBases.argument "
+      "ofUnion.argument ofUnion.this ofValue.argument operator().inner operator().more operator().most "
+      "operator().this run.buffer run.derived run.sum user.argument usingInBlocks.argument "
+      "withAlias.argument withDirective.argument withUnion.argument withUsing.argument" },
     { "scalars", "run.added run.failure run.total shadowed.late summed.step" },
     { "shapes",
       "Built.this calls.built indirections.member indirections.method length.this noise.this run.failure "

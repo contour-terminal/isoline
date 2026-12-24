@@ -223,6 +223,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::SpeculationBarrier` | [`isoline::compiler::SpeculationBarrier`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1compiler.html) |
 | `isoline::api::StackBoundsError` | [`isoline::execution::StackBoundsError`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1execution.html) |
 | `isoline::api::StackFit` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
+| `isoline::api::StackId` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1api_1_1StackId.html) |
 | `isoline::api::Standard` | [`isoline::Standard`](https://contour-terminal.github.io/isoline/api/namespaceisoline.html) |
 | `isoline::api::StepCharge` | [`isoline::runtime::StepCharge`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |
 | `isoline::api::StorageType` | [`isoline::binary::StorageType`](https://contour-terminal.github.io/isoline/api/structisoline_1_1binary_1_1StorageType.html) |
@@ -351,7 +352,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::debug::StopOnThrow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::StopOnTrap` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::StopReason` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
-| `isoline::debug::StoppedThread` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
+| `isoline::debug::SuspendedStack` | [its own](https://contour-terminal.github.io/isoline/api/classisoline_1_1debug_1_1SuspendedStack.html) |
 | `isoline::debug::ThrowInstruction` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1debug.html) |
 | `isoline::debug::ThrownException` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1debug_1_1ThrownException.html) |
 | `isoline::featureRow` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline.html) |

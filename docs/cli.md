@@ -28,6 +28,7 @@ The verbs, and the options each takes, as the tool's own rows (`cli::Verbs`) say
 | `run` | Runs a module (.wasm, .wat) or an object (.isoline): calls its _start, or the export --invoke names; or runs a wasi:cli/command component with the grants given. | `--engine`, `--bounds`, `--mode`, `--cpu-features`, `--features`, `--invoke`, `--no-cache`, `--cache-dir`, `--cache-max-bytes`, `--dir`, `--read-only-dir`, `--env`, `--cwd`, `--wasi-call-log`, `--prepare-only`, `--allow-connect`, `--allow-bind`, `--allow-listen`, `--allow-lookup`, `--inherit-network`, `--tls-trust` |
 | `aot` | Compiles a core module (.wasm) to an object (.isoline) that run loads without compiling. | `--output`, `--engine`, `--bounds`, `--mode`, `--cpu-features`, `--features` |
 | `serve` | Serves a wasi:http/service component over HTTP, a store per request, until interrupted. | `--engine`, `--bounds`, `--mode`, `--cpu-features`, `--features`, `--dir`, `--read-only-dir`, `--env`, `--cwd`, `--wasi-call-log`, `--allow-connect`, `--allow-bind`, `--allow-listen`, `--allow-lookup`, `--inherit-network`, `--tls-trust`, `--listen`, `--max-connections`, `--drain-timeout`, `--max-concurrent-requests`, `--max-queued-requests`, `--request-timeout`, `--post-response-grace`, `--memory-budget` |
+| `debug` | Serves an editor over the Debug Adapter Protocol, on standard input and output: the editor starts it and names the module or component to debug. | `--log` |
 <!-- cli-verbs:end -->
 
 ## `compile` and `disassemble`
@@ -64,7 +65,9 @@ created on first use, only once a module has compiled.
 ## `run <input> [options] [-- arguments]`
 
 Runs a module (`.wasm` or `.wat`) or an object (`.isoline`), calling `_start` (taking and returning nothing)
-unless `--invoke <export>` names another. The options `--engine`, `--bounds`, `--mode`, `--cpu-features` and
+unless `--invoke <export>` names another. A module that exports `_initialize`, without parameters and results, and
+no `_start` is a WASI reactor: `_initialize` is called once before the invoked export, and its trap ends the run as
+the export's does. The options `--engine`, `--bounds`, `--mode`, `--cpu-features` and
 `--features` are `aot`'s, with `--engine`'s default the compiled engine where the host has a code generator and
 the interpreter elsewhere. `reference` is the specification's semantics, and the slowest.
 
@@ -211,6 +214,12 @@ Windows has no SIGTERM to send another process: `TerminateProcess` ends the serv
 To stop a serve gracefully from a script there, start it in a process group of its own and send it Ctrl-Break
 (`GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid)`); Ctrl-C would reach every process on the console.
 
+## `debug [--log FILE]`
+
+An editor starts `isoline debug` and talks to it over its standard input and output. It takes no file: the program comes
+with the editor's `launch` request. It writes nothing but the protocol to standard output; what it says of itself goes
+to standard error, or to `--log`. [debugging.md](debugging.md) says how to set up an editor, and lists the launch keys.
+
 ## Inputs, outputs and diagnostics
 
 `-` names standard input as the input and standard output as the output; `compile` refuses to write a binary to a
@@ -273,6 +282,7 @@ Every option, the values it accepts, its default and the verbs that take it, fro
 | `--request-timeout DURATION` | any | `30s` | `serve` | A request's deadline: 30s by default; its store is interrupted past it. |
 | `--post-response-grace DURATION` | any | `1s` | `serve` | How long a store runs on after its response ended: 1s by default; then it goes. |
 | `--memory-budget BYTES` | any | `4GiB` | `serve` | The memory serve's stores may take together, each counted at its worst case: 4GiB by default (B, KiB, MiB or GiB). |
+| `--log FILE` | any | none | `debug` | Where debug writes how its session ended, once it has: standard error by default, and then only what went wrong. Not standard output, which is the client's. |
 <!-- cli-options:end -->
 
 ## Where the key and the cache live

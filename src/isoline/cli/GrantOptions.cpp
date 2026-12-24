@@ -3,6 +3,7 @@
 
 #include <core/Utils.hpp>
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <format>
@@ -71,6 +72,12 @@ namespace
         return wasi::EnvironmentVariable { .name = std::string { name }, .value = std::move(*value) };
     }
 } // namespace
+
+std::optional<wasi::DirectoryAccess> accessOf(VerbOption option) noexcept
+{
+    auto const row = std::ranges::find(DirectoryOptionRows, option, &DirectoryOptionRow::option);
+    return row == DirectoryOptionRows.end() ? std::nullopt : std::optional { row->access };
+}
 
 std::expected<wasi::Grants, std::string> grantsFrom(VerbArguments const& arguments,
                                                     ::core::Environment const* environment,

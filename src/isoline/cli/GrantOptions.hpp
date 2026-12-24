@@ -4,6 +4,7 @@
 #include <core/Environment.hpp>
 
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -17,6 +18,10 @@ namespace isoline::cli
 
 /// What separates a grant's host directory from its guest path: `--dir HOST::GUEST`.
 inline constexpr auto GuestPathSeparator = std::string_view { "::" };
+
+/// @param option An option.
+/// @return What a guest may do in a directory that @p option grants; none where it grants none.
+[[nodiscard]] std::optional<wasi::DirectoryAccess> accessOf(VerbOption option) noexcept;
 
 /// The grants a component's command line gives: its arguments (its basename first, then the trailing
 /// arguments), `--dir` and `--read-only-dir` (HOST[::GUEST], GUEST defaulting to HOST as spelled), `--env`

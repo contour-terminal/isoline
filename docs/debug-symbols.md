@@ -12,8 +12,8 @@ With `isoline::symbols` a debugger shows a paused guest as the program its autho
 It reads the debug information (DWARF 4 or 5) that a compiler such as clang puts into the module; of a module that has
 none it shows [functions, locals and operands](#code-without-debug-information). The guest itself runs
 under the debugger of `isoline::debug`, which [embedding.md](embedding.md#debugging-a-guest) describes: engine, stops,
-threads. This page is about the source on top of it. It is a library for the authors of debuggers: Isoline has no
-debugger for users yet, and no Debug Adapter Protocol.
+threads. This page is about the source on top of it. It is a library for the authors of debuggers. To debug a program in
+your editor, you need none of it: see [debugging.md](debugging.md), which describes `isoline debug`.
 
 ## A guest to debug
 
@@ -260,6 +260,8 @@ Some rules a client keeps:
 - One source, and one `StepDriver` for each thread of the guest, are used by one thread at a time. A `Value` uses its
   source: where two threads of the guest are stopped at once, their values are not shown side by side, but one after the
   other.
+- Of a component's threads one stops, and the others wait. `PausedProgram` made with one of `PausedGuest::suspended()`
+  shows such a thread's frames and variables, memory being as it is at the stop. They are read, and not written.
 
 ## What a value says
 
@@ -464,6 +466,18 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   was destroyed may go on showing its elements for a while. Look at containers from outside of the library's
   functions.
 - A `std::vector<bool>` is shown by its members. The target of a `std::weak_ptr` may be gone, and its text says so.
+
+**Names in a condition or an expression**
+
+- A name means what it means in the source where the frame stands. Where the debug information leaves a doubt, the answer
+  says so and why, such as for an enumerator of a function: clang does not tell in which block its enumeration is.
+- **What clang does not write down cannot be missed**, and a global of the same name is found in its place, without a word:
+  what `using enum E;` and `using E::Off;` bring; the statics of a class in a friend that is defined within the class; and
+  constants and enumerations that the source file does not use. Write the whole name there, `E::Off` or `Class::count`.
+- **A class that is described in another file.** Clang describes a class with virtual functions only in the file that has its
+  first one that is not inline, and a class with constructors only where one is defined or used. In the methods of such a class,
+  and of those derived from it, names from outside of the class are uncertain in every other file. `-fstandalone-debug` describes
+  all classes everywhere.
 
 **What is not read**
 

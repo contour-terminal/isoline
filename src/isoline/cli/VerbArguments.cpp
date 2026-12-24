@@ -186,6 +186,43 @@ namespace
         return kept;
     }
 
+    /// Takes the input, the options after it and the trailing arguments into @p arguments.
+    /// @param syntax The verb, which takes an input.
+    /// @param tokens The tokens after its name, without the repeated options.
+    /// @param operands Those of them ::core::cli read as operands: the last ones.
+    /// @param arguments The arguments so far.
+    /// @return Nothing, or a sentence saying what is wrong.
+    std::expected<void, std::string> takeOperands(VerbSyntax const& syntax,
+                                                  std::span<std::string_view const> tokens,
+                                                  std::span<std::string_view const> operands,
+                                                  VerbArguments& arguments)
+    {
+        if (operands.empty())
+            return std::unexpected { std::string { "no input given" } };
+        // The operands are the last tokens. A `--` before them ended the options, unless it was an option's
+        // value: then the tokens before it do not parse as options alone.
+        auto const firstOperand = tokens.size() - operands.size();
+        auto const ended = firstOperand > 0 && tokens[firstOperand - 1] == EndOfOptions
+                           && parsePart(syntax, tokens.first(firstOperand - 1), std::nullopt).has_value();
+        auto const rest = operands.subspan(1);
+        arguments.input = std::string { operands.front() };
+        if (ended)
+            arguments.trailing.assign(rest.begin(), rest.end());
+        else
+        {
+            auto const tail = detail::splitVerbTail(syntax, rest);
+            auto const options = parsePart(syntax, tail.options, std::nullopt);
+            if (!options)
+                return std::unexpected { options.error() };
+            takeOptions(syntax, *options, arguments);
+            arguments.trailing.assign(tail.trailing.begin(), tail.trailing.end());
+        }
+        if (!arguments.trailing.empty() && syntax.trailing != TrailingArguments::Allowed)
+            return std::unexpected { std::format("Unexpected argument \"{}\" after the input.",
+                                                 arguments.trailing.front()) };
+        return {};
+    }
+
     /// Refuses a value outside its option's choices.
     /// @param syntax The verb.
     /// @param arguments Its arguments.
@@ -303,40 +340,26 @@ corecli::Verbatim verbOperand(VerbSyntax const& syntax)
     };
 }
 
+std::optional<corecli::Verbatim> verbOperands(VerbSyntax const& syntax)
+{
+    if (syntax.operand == OperandRule::None)
+        return std::nullopt;
+    return verbOperand(syntax);
+}
+
 std::expected<VerbArguments, std::string> parseVerbArguments(VerbSyntax const& syntax,
                                                              std::span<std::string_view const> given)
 {
     auto arguments = VerbArguments {};
     auto const remaining = takeRepeated(syntax, given, arguments);
     auto const tokens = std::span<std::string_view const> { remaining };
-    auto const head = parsePart(syntax, tokens, verbOperand(syntax));
+    auto const head = parsePart(syntax, tokens, verbOperands(syntax));
     if (!head)
         return std::unexpected { head.error() };
     takeOptions(syntax, *head, arguments);
-    auto const& operands = head->first.verbatim;
-    if (operands.empty())
-        return std::unexpected { std::string { "no input given" } };
-    // The operands are the last tokens. A `--` before them ended the options, unless it was an option's
-    // value: then the tokens before it do not parse as options alone.
-    auto const firstOperand = tokens.size() - operands.size();
-    auto const ended = firstOperand > 0 && tokens[firstOperand - 1] == EndOfOptions
-                       && parsePart(syntax, tokens.first(firstOperand - 1), std::nullopt).has_value();
-    auto const rest = std::span { operands }.subspan(1);
-    arguments.input = std::string { operands.front() };
-    if (ended)
-        arguments.trailing.assign(rest.begin(), rest.end());
-    else
-    {
-        auto const tail = detail::splitVerbTail(syntax, rest);
-        auto const options = parsePart(syntax, tail.options, std::nullopt);
-        if (!options)
-            return std::unexpected { options.error() };
-        takeOptions(syntax, *options, arguments);
-        arguments.trailing.assign(tail.trailing.begin(), tail.trailing.end());
-    }
-    if (!arguments.trailing.empty() && syntax.trailing != TrailingArguments::Allowed)
-        return std::unexpected { std::format("Unexpected argument \"{}\" after the input.",
-                                             arguments.trailing.front()) };
+    if (syntax.operand == OperandRule::Required)
+        if (auto const taken = takeOperands(syntax, tokens, head->first.verbatim, arguments); !taken)
+            return std::unexpected { taken.error() };
     if (auto const checked = checkChoices(syntax, arguments); !checked)
         return std::unexpected { checked.error() };
     if (auto const checked = checkMinimums(syntax, arguments); !checked)

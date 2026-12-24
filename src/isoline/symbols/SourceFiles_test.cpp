@@ -16,6 +16,7 @@
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/SourceFiles.hpp>
 
+using isoline::symbols::FileFit;
 using isoline::symbols::PathPrefix;
 using isoline::symbols::SymbolError;
 using isoline::symbols::SymbolErrorCode;
@@ -245,4 +246,29 @@ TEST_CASE("SourceFiles.givesPathsAsTextWhateverTheirBytesAre")
     // Each is found by the path it was given with, and by its own bytes.
     for (auto const* const path: { "/src/caf\ufffd.c", "/src/caf\xe9.c" })
         CHECK(files.find(path).value().path == "/src/caf\ufffd.c");
+}
+
+TEST_CASE("SourceFiles.saysHowWellAPathFits")
+{
+    auto const prefixes =
+        std::to_array<PathPrefix>({ { .debugInformation = "/build", .client = "/home/me" } });
+    auto const files = filesOf({ "/build/app/util.c", "/build/lib/util.c", "/other/lib/x.c" }, prefixes);
+    struct Row
+    {
+        std::string_view path;
+        FileFit fit;
+    };
+    for (auto const& row:
+         std::vector<Row> { { "/home/me/app/util.c", { FileFit::SamePath, { "/home/me/app/util.c" } } },
+                            // As the debug information has it.
+                            { "/build/./app/util.c", { FileFit::SamePath, { "/home/me/app/util.c" } } },
+                            { "/x/app/util.c", { 2, { "/home/me/app/util.c" } } },
+                            { "/x/util.c", { 1, { "/home/me/app/util.c", "/home/me/lib/util.c" } } },
+                            { "util.c", { 1, { "/home/me/app/util.c", "/home/me/lib/util.c" } } },
+                            { "/x/lib", { 0, {} } },
+                            { "", { 0, {} } } })
+    {
+        CAPTURE(row.path);
+        CHECK(files.fitOf(row.path) == row.fit);
+    }
 }

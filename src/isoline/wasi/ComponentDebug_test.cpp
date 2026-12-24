@@ -12,6 +12,7 @@
 #include <deque>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -28,9 +29,14 @@
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/api/testing/ApiFixtures.hpp>
 #include <isoline/component/api/testing/DebuggedComponent.hpp>
+#include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/interpreter/Dispatch.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/PausedProgram.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/Target.hpp>
 #include <isoline/wasi/Grants.hpp>
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/WasiHost.hpp>
@@ -103,8 +109,6 @@ namespace
         /// Starts `run` with the argument @p how.
         [[nodiscard]] std::expected<api::PendingCall, api::ComponentCallError> start(std::string how)
         {
-            auto linker = api::Linker { config };
-            REQUIRE(host.define(linker).has_value());
             auto grants = Grants {};
             grants.arguments = { "command", std::move(how) };
             auto made = fixture.run(WasiContext::create(fixture.services(), std::move(grants), {}, nullptr));
@@ -114,6 +118,14 @@ namespace
                 api::ComponentStore::create(guest.engine, guest.allocator, config, std::move(*made));
             REQUIRE(opened.has_value());
             store.emplace(std::move(*opened));
+            return startAnother();
+        }
+
+        /// Starts `run` of one more instance in the store, with the same argument.
+        [[nodiscard]] std::expected<api::PendingCall, api::ComponentCallError> startAnother()
+        {
+            auto linker = api::Linker { config };
+            REQUIRE(host.define(linker).has_value());
             instance.emplace(api::testing::instanceOf(store->instantiate(component, linker)));
             auto const run = api::testing::lookup(*instance, "wasi:cli/run@0.3.2#run");
             REQUIRE(run.has_value());
@@ -190,6 +202,88 @@ TEST_CASE("ComponentDebug.aProgramThatWaitsGoesOnIntoABreakpoint", "[wasi][debug
     CHECK(pending->state() == api::PendingState::Returned);
     CHECK(command.fixture.standardOutput().text() == "sum 7\n");
     CHECK(command.guest.events == Events { "Breakpoint waited" });
+}
+
+TEST_CASE("ComponentDebug.theVariablesOfAThreadThatWaitsAreRead", "[wasi][debug]")
+{
+    // Two instances of the program are two threads of one store: one sleeps, its `twice` behind it, as the
+    // other comes there.
+    auto command = Command { GENERATE(from_range(isoline::api::availableDispatches())) };
+    auto const modules = command.component.coreModules();
+    auto sources = std::vector<std::unique_ptr<symbols::DwarfSymbols>> {};
+    auto known = std::vector<symbols::ModuleSymbols> {};
+    for (auto const& module: modules)
+        if (auto source = symbols::DwarfSymbols::create(debug::CodeMap::of(module).value()))
+        {
+            sources.push_back(*std::move(source));
+            known.push_back({ .module = module, .source = *sources.back() });
+        }
+    REQUIRE(known.size() == 1);
+    auto first = command.start("sleep");
+    REQUIRE(first.has_value());
+    CHECK_FALSE(command.drive().has_value());
+    REQUIRE(first->state() == api::PendingState::Running);
+
+    /// `NAME = TEXT` of each variable of main() that @p program shows, whose values are at the stop's.
+    auto const variablesOfMain = [&](symbols::PausedProgram& program,
+                                     std::function<void(symbols::Value&)> const& look) {
+        auto shown = Events {};
+        for (auto const& frame: program.frames())
+        {
+            if (frame.function != "main")
+                continue;
+            auto& source = *program.sourceOf(frame.physicalFrame);
+            for (auto const& scope: source.scopes(frame))
+                for (auto& value:
+                     source.variables(frame, scope, program.guest(frame.physicalFrame), 0, 100).values)
+                    if (value.name() == "sum" || value.name() == "how" || value.name() == "argc")
+                    {
+                        shown.push_back(value.name() + " = " + value.text());
+                        look(value);
+                    }
+        }
+        std::ranges::sort(shown);
+        return shown;
+    };
+    command.guest.breakAt(command.component, "twice");
+    auto stops = 0;
+    command.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+        ++stops;
+        auto const stacks = paused.suspended();
+        REQUIRE(stacks.size() == 1);
+        auto waiting = symbols::PausedProgram { paused, stacks.front(), known };
+        CHECK(waiting.innermost().source == nullptr);
+        auto refusals = 0;
+        auto const ofWaiting = variablesOfMain(waiting, [&](symbols::Value& value) {
+            auto const written = value.write("1");
+            CHECK_FALSE(written.has_value());
+            refusals += written.has_value() ? 0 : 1;
+        });
+        REQUIRE(ofWaiting.size() == 3);
+        CHECK(ofWaiting[0] == "argc = 2");
+        CHECK(ofWaiting[1].contains("sleep"));
+        CHECK(ofWaiting[2] == "sum = 6");
+        CHECK(refusals == 3);
+        // Of the other the same function is at its first or second call: its own frames and its own memory.
+        auto stopped = symbols::PausedProgram { paused, known };
+        auto const frames = stopped.frames();
+        CHECK(std::ranges::count(frames, std::string_view { "twice" }, &symbols::LogicalFrame::function)
+              == 1);
+        auto const ofStopped = variablesOfMain(stopped, [](symbols::Value&) {});
+        REQUIRE(ofStopped.size() == 3);
+        CHECK(ofStopped[2] != "sum = 6");
+        return std::nullopt;
+    };
+    auto second = command.startAnother();
+    REQUIRE(second.has_value());
+    CHECK_FALSE(command.drive().has_value());
+    CHECK(stops == 2);
+    command.fixture.clock().advance(std::chrono::hours { 1 });
+    CHECK_FALSE(command.drive().has_value());
+    CHECK(first->state() == api::PendingState::Returned);
+    CHECK(second->state() == api::PendingState::Returned);
+    // Both wake at once, and write in turns.
+    CHECK(std::ranges::count(command.fixture.standardOutput().text(), '7') == 2);
 }
 
 TEST_CASE("ComponentDebug.aCallThatWouldSleepAtAStopIsRefused", "[wasi][debug]")

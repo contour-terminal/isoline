@@ -16,8 +16,11 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
   traps and at throws. While it is stopped, its client, an `IDebugHandler`, reads and changes locals, globals, tables,
   memories and GC objects, reads the operand stack and exceptions, and calls guest functions. It needs an engine that
   makes debug code (`EngineConfig::debugCode`), which the interpreter alone does; every other engine runs the code it
-  ran before. A component store takes one as `ComponentConfig::debugger`
-  ([embedding.md](docs/embedding.md#debugging-a-component)). No Debug Adapter Protocol yet (issue #17).
+  ran before. A component store takes a debugger as `ComponentConfig::debugger`
+  ([embedding.md](docs/embedding.md#debugging-a-component)). The tool serves editors over it, below (issue #17).
+- **`isoline debug`** ([debugging.md](docs/debugging.md)). A server of the Debug Adapter Protocol: an editor starts it
+  and debugs a core module or a `wasm32-wasip3` command component, with breakpoints, steps by line, variables, watches
+  and a console. `editors/vscode/` has a small extension for Visual Studio Code, not published.
 - **Debugging a guest's C and C++ source** ([debug-symbols.md](docs/debug-symbols.md)). `isoline::symbols`, a library of
   its own, reads the module's DWARF: breakpoints on lines and functions, the call stack with its inlined calls, steps by a
   line, and variables that can be read and changed. Containers of the C++ library are shown by their elements, and types
@@ -51,6 +54,9 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
 
 ### Changed
 
+- **`isoline run --invoke` initializes a reactor**: a core module that exports `_initialize`, and no `_start`, has it
+  called once before the export that is invoked, as WASI's application ABI asks. A C++ module's global constructors
+  run so.
 - **A component's exports are found by semver-compatible version**, as its imports already were: `isoline run`,
   `isoline serve`, `ComponentInstance::function`, `module` and `resource`, and the typed bindings take the exact
   name, else the highest compatible version of the interface. A guest built against another WASI 0.3 release than

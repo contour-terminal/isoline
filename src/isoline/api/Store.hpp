@@ -22,6 +22,7 @@
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Roots.hpp>
 #include <isoline/api/SharedMemory.hpp>
+#include <isoline/api/StackId.hpp>
 #include <isoline/api/Types.hpp>
 
 namespace isoline::debug
@@ -29,6 +30,11 @@ namespace isoline::debug
 class Debugger;
 class PausedGuest;
 } // namespace isoline::debug
+
+namespace isoline::debug::detail
+{
+class StackReader;
+} // namespace isoline::debug::detail
 
 namespace isoline::fiber
 {
@@ -296,7 +302,11 @@ class IDebuggerStops
     virtual ~IDebuggerStops() = default;
 
     /// The guest is stopped, and the client is asked next. Stops do not nest.
-    virtual void stopBegan() noexcept = 0;
+    /// @param hostStack The stack of the thread that uses the store, where guest code is in progress on it:
+    /// it
+    ///        stopped, or is below host code that runs the guest that did. A component store's guests run on
+    ///        stacks of their own as a rule.
+    virtual void stopBegan(std::optional<StackId> hostStack) noexcept = 0;
 
     /// The client calls the guest by debug::PausedGuest::call(). A call within that call is a part of it, and
     /// is not told.
@@ -529,14 +539,15 @@ class CollectorKey
 };
 
 /// The key to what a debugger alone does to its store, a passkey: only debug::Debugger makes one, which asks
-/// what stack the store runs on, and debug::PausedGuest, which checks every value it writes, and reads and
-/// calls a paused guest without keeping its exceptions alive (Store::runtimeStore(), callForDebugger()), so
-/// that looking does not change what the guest does next.
+/// what stack the store runs on, and debug::PausedGuest with its detail::StackReader, which checks every
+/// value it writes, and reads and calls a paused guest without keeping its exceptions alive
+/// (Store::runtimeStore(), callForDebugger()), so that looking does not change what the guest does next.
 class DebuggerKey
 {
   private:
     friend class debug::Debugger;
     friend class debug::PausedGuest;
+    friend class debug::detail::StackReader;
 
     DebuggerKey() noexcept = default;
 };
@@ -890,7 +901,8 @@ class Store
     /// Tells the layer above the store, if any, that the guest is stopped and the debugger's client is asked
     /// next (IDebuggerStops), until endDebuggerStop().
     /// @param key The caller's key: a debugger's.
-    void beginDebuggerStop(DebuggerKey key) noexcept;
+    /// @param hostStack As IDebuggerStops::stopBegan()'s.
+    void beginDebuggerStop(DebuggerKey key, std::optional<StackId> hostStack) noexcept;
 
     /// Ends what beginDebuggerStop() began.
     /// @param key The caller's key: a debugger's.

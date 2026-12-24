@@ -2,6 +2,7 @@
 #include <isoline/component/runtime/Threads.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Overloaded.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -297,6 +298,34 @@ std::expected<std::optional<Park>, CallError> Thread::run()
 bool Thread::ready() const noexcept
 {
     return _state == ThreadState::Waiting && isReady(_ready);
+}
+
+std::optional<isoline::api::StackId> Thread::stack() const noexcept
+{
+    if (!_seat)
+        return std::nullopt;
+    return isoline::api::StackId { _seat->context };
+}
+
+GuestWait Thread::waitsFor() const noexcept
+{
+    if (_state == ThreadState::Suspended)
+        return GuestWait::Resumption;
+    // It resumed another thread, which runs a call it made.
+    if (_state != ThreadState::Waiting)
+        return GuestWait::Call;
+    return std::visit(core::Overloaded {
+                          [](Always const&) { return GuestWait::Turn; },
+                          [](NoBackpressure const&) { return GuestWait::Entry; },
+                          [](ExclusiveFree const&) { return GuestWait::Entry; },
+                          [](CallbackWait const&) { return GuestWait::Event; },
+                          [](SetHasEvent const&) { return GuestWait::Event; },
+                          [](WaitableHasEvent const&) { return GuestWait::Event; },
+                          [](SubtaskResolved const&) { return GuestWait::Call; },
+                          [](TaskResolved const&) { return GuestWait::Call; },
+                          [](AtomicWaitEnded const&) { return GuestWait::Notify; },
+                      },
+                      _ready);
 }
 
 bool Thread::isUnwinding() const noexcept

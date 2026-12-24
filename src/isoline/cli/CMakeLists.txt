@@ -12,9 +12,12 @@ if(WIN32)
     set(isolineCliHost HostWindows.cpp)
     # The entry point, the executable's alone: wmain(), which takes the command line in UTF-16.
     set(isolineCliEntry EntryWindows.cpp)
+    # The transport over the standard handles, which the library holds: it changes nothing of the process.
+    set(isolineCliHandleStream HandleStreamWindows.cpp)
 else()
     set(isolineCliHost HostPosix.cpp)
     set(isolineCliEntry EntryPosix.cpp)
+    set(isolineCliHandleStream HandleStreamPosix.cpp)
 endif()
 
 # Which operating system's user directories (UserDirectories.hpp) the tool uses: every table is in the
@@ -34,11 +37,19 @@ target_sources(isoline_cli
         AotVerb.cpp
         ComponentRun.cpp
         ComponentSupport.cpp
+        DebugLauncher.cpp
+        DebugLog.cpp
+        DebugStreams.cpp
+        DebugVerb.cpp
         EngineChoice.cpp
         FaultHandlerProvider.cpp
         FileAccess.cpp
         GrantOptions.cpp
+        GuestDrive.cpp
+        ${isolineCliHandleStream}
         IsolineApp.cpp
+        LaunchArguments.cpp
+        ModuleRun.cpp
         NetworkOptions.cpp
         Reference.cpp
         RunFailures.cpp
@@ -47,6 +58,7 @@ target_sources(isoline_cli
         ServeBounds.cpp
         ServeLifecycle.cpp
         ServeVerb.cpp
+        ServerThreads.cpp
         ToolCache.cpp
         ToolRuntime.cpp
         UserDirectories.cpp
@@ -60,18 +72,27 @@ target_sources(isoline_cli
         FILES
             ComponentRun.hpp
             ComponentSupport.hpp
+            DebugLauncher.hpp
+            DebugLog.hpp
+            DebugStreams.hpp
             EngineChoice.hpp
             FaultHandlerProvider.hpp
             FeatureChoices.hpp
             FileAccess.hpp
             GrantOptions.hpp
+            GuestDrive.hpp
+            HandleStream.hpp
             IsolineApp.hpp
+            LaunchArguments.hpp
+            ModuleRun.hpp
+            Reactor.hpp
             NetworkOptions.hpp
             Reference.hpp
             RequestWatchdog.hpp
             RunFailures.hpp
             ServeBounds.hpp
             ServeLifecycle.hpp
+            ServerThreads.hpp
             ToolCache.hpp
             ToolEnvironment.hpp
             ToolRuntime.hpp
@@ -82,8 +103,8 @@ target_sources(isoline_cli
             Verbs.hpp)
 # The verbs are coroutines (D13): they read through core::fs, and the tool runs them on a core::net loop; the
 # per-user key and cache they open are isoline::cache's (ToolCache.hpp); `run` serves a component with the WASI host
-# (isoline::wasi, ComponentRun.hpp).
-target_link_libraries(isoline_cli PUBLIC isoline::text isoline::component_text isoline::cache isoline::wasi isoline::wasi_http core::cli core::platform core::async core::fs core::net core::http)
+# (isoline::wasi, ComponentRun.hpp). The debug server's transport implements isoline::dap's byte stream (HandleStream.hpp).
+target_link_libraries(isoline_cli PUBLIC isoline::dap isoline::text isoline::component_text isoline::cache isoline::wasi isoline::wasi_http core::cli core::platform core::async core::fs core::net core::http)
 isoline_apply_target_policy(isoline_cli)
 
 # The tool's reference for docs/cli.md, from its own rows (Reference.hpp): scripts/generated-blocks.txt runs it for
@@ -125,10 +146,14 @@ if(ISOLINE_TESTING)
     # is tested on a thread of a small stack.
     if(WIN32)
         set(isolineCliSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadWindows.cpp")
+        set(isolineCliClientChannel testing/ClientChannelWindows.cpp)
     else()
         set(isolineCliSmallStackThread "${PROJECT_SOURCE_DIR}/src/isoline/runtime/testing/SmallStackThreadPosix.cpp")
+        set(isolineCliClientChannel testing/ClientChannelPosix.cpp)
     endif()
-    add_executable(isoline_cli_test ${isolineCliTestSources} ${isolineCliHost} "${isolineCliSmallStackThread}")
+    add_executable(isoline_cli_test ${isolineCliTestSources} ${isolineCliHost} ${isolineCliClientChannel}
+                   testing/DebugClient.cpp "${PROJECT_SOURCE_DIR}/src/isoline/dap/testing/MemoryStream.cpp"
+                   "${isolineCliSmallStackThread}")
     # The file-system test support drives core::fs tasks on this thread, over the native file system or the
     # in-memory model; the cache's key custody is what the user directories feed (openUserDirectory).
     target_link_libraries(isoline_cli_test PRIVATE isoline::cli isoline_cache_testing isoline_file_testing core::testing
@@ -144,6 +169,17 @@ if(ISOLINE_TESTING)
     isoline_apply_target_policy(isoline_cli_test TEST)
     add_test(NAME isoline_cli_test COMMAND isoline_cli_test "~[guardpages]")
     set_tests_properties(isoline_cli_test PROPERTIES LABELS unit TIMEOUT 120)
+    # A server's thread that nothing ends, and the end of the process under it: a process of its own.
+    add_executable(isoline_cli_stuck_server testing/StuckServer.cpp)
+    target_link_libraries(isoline_cli_stuck_server PRIVATE isoline::cli isoline_cache_testing isoline_file_testing
+                          core::testing)
+    isoline_apply_target_policy(isoline_cli_stuck_server TEST)
+    string(REPLACE ";" "|" isolineCliEmulator "${CMAKE_CROSSCOMPILING_EMULATOR}")
+    add_test(NAME cli-stuck-server
+             COMMAND "${CMAKE_COMMAND}" "-DPROGRAM=$<TARGET_FILE:isoline_cli_stuck_server>"
+                     "-DEMULATOR=${isolineCliEmulator}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/testing/ExpectStuckServer.cmake")
+    set_tests_properties(cli-stuck-server PROPERTIES LABELS unit TIMEOUT 120)
     # The [guardpages] cases reserve guard-page memories and install the process's real fault handler, so
     # they run apart, under the memory cap and with the guardpages label (sanitizer jobs do not run guard
     # mode); where the host's backend withholds guard-page code, every case skips, a run that exits 4.

@@ -767,6 +767,15 @@ TEST_CASE("DwarfSymbols.givesThePositionOfALocation")
     CHECK_FALSE(symbols->positionOf({ .function = 3, .offset = 0 }).has_value());
     CHECK(symbols->keptBytes() < 100'000);
 
+    // All at once, from the last to the first, it is the same.
+    auto all = std::vector<isoline::debug::CodeLocation> { { .function = 3, .offset = 0 } };
+    for (auto const function: { 2U, 1U, 0U })
+        for (auto const byte: std::views::iota(0U, 23U))
+            all.push_back(
+                { .function = function, .offset = made.map().bodyOf(function).value().begin + 22 - byte });
+    CHECK(symbols->positionsOf(all) == symbols->ISymbolSource::positionsOf(all));
+    CHECK(symbols->positionsOf({}).empty());
+
     // Without the memory or the reading for it there is no answer. The files alone fit here.
     auto const filesAlone = [&made] {
         auto const source = made.open();
@@ -783,6 +792,105 @@ TEST_CASE("DwarfSymbols.givesThePositionOfALocation")
     CHECK_FALSE(made.open({ .readBudget = 1 })
                     ->positionOf({ .function = 0, .offset = made.map().bodyOf(0).value().begin + 1 })
                     .has_value());
+}
+
+TEST_CASE("DwarfSymbols.takesTheRowsOfAFunctionFromItsOwnUnitAlsoAmongOthers")
+{
+    auto made = MadeUp { { nops(20), nops(20) } };
+    // The first unit has rows of both functions and names the second alone, which is asked for too.
+    auto both = LineProgram {};
+    both.row(made.at(0, 1), 1, 100, Statement).end(made.at(0, 22));
+    both.row(made.at(1, 1), 1, 200, Statement).end(made.at(1, 22));
+    auto own = LineProgram {};
+    own.row(made.at(0, 1), 1, 1, Statement).end(made.at(0, 22));
+    made.unitOfCode({ "other.c" }, both, made.at(1, 0), made.at(1, 22));
+    made.unitOfCode({ "own.c" }, own, made.at(0, 0), made.at(0, 22));
+    auto const symbols = made.open();
+    auto const where = std::vector<isoline::debug::CodeLocation> {
+        { .function = 0, .offset = made.map().bodyOf(0).value().begin + 2 },
+        { .function = 1, .offset = made.map().bodyOf(1).value().begin + 2 },
+    };
+    auto const positions = symbols->positionsOf(where);
+    CHECK(positions[0] == SourcePosition { .path = "/work/own.c", .line = 1 });
+    CHECK(positions[1] == SourcePosition { .path = "/work/other.c", .line = 200 });
+    CHECK(positions == symbols->ISymbolSource::positionsOf(where));
+}
+
+TEST_CASE("DwarfSymbols.givesThePositionsThatAWalkOfTheLineTablesFinds")
+{
+    // positionOf() asks positionsOf(), so that comparing the two shows only that many questions are like one.
+    // Here the rows are read by themselves.
+    for (auto const name: { "linked-o0-v5", "inlined-o2-v5", "shapes-o0-v4", "loops-o3-v5" })
+    {
+        CAPTURE(name);
+        auto const map = guestMap(name);
+        auto const file = dwarf::testing::readGuestFile(std::format("{}.wasm", name));
+        auto const info = dwarf::DebugInfo::of(dwarf::testing::sectionsOf(file)).value();
+        auto expected = std::map<uint64_t, std::optional<SourcePosition>> {};
+        for (auto const& unit: info.units())
+        {
+            auto const table = dwarf::LineTable::of(unit);
+            REQUIRE(table.has_value());
+            auto cursor = table->rows();
+            auto last = std::optional<dwarf::LineRow> {};
+            for (auto row = cursor.next().value(); row.has_value(); row = cursor.next().value())
+            {
+                // The code of a row goes up to the next one's address.
+                auto const begin = last.has_value() ? last->address : row->address;
+                for (auto const address: std::views::iota(begin, std::max(begin, row->address)))
+                    if (last->line != 0)
+                        expected[address] = SourcePosition {
+                            .path = normalizedPath(table->pathOf(*table->file(last->file)).value()),
+                            .line = last->line,
+                            .column = last->column
+                        };
+                last = holds(row->flags, LineFlags::EndSequence) ? std::nullopt : row;
+            }
+        }
+        auto places = std::vector<debug::CodeLocation> {};
+        auto wanted = std::vector<std::optional<SourcePosition>> {};
+        auto const imported =
+            static_cast<uint32_t>(map.module().importedCount(isoline::binary::ExternKind::Func));
+        for (auto const index: std::views::iota(std::size_t { 0 }, map.module().code.size()))
+            for (auto const offset: map.module().code[index].instructionOffsets)
+            {
+                places.push_back({ .function = imported + static_cast<uint32_t>(index), .offset = offset });
+                auto const found = expected.find(offset - map.codeSectionOffset());
+                wanted.push_back(found != expected.end() ? found->second : std::nullopt);
+            }
+        auto const positions = guest(name)->positionsOf(places);
+        REQUIRE(positions.size() == wanted.size());
+        auto known = std::size_t { 0 };
+        for (auto const index: std::views::iota(std::size_t { 0 }, places.size()))
+        {
+            CAPTURE(places[index].function, places[index].offset);
+            CAPTURE(positions[index].value_or(SourcePosition {}).path,
+                    wanted[index].value_or(SourcePosition {}).path);
+            CAPTURE(positions[index].value_or(SourcePosition {}).line,
+                    wanted[index].value_or(SourcePosition {}).line);
+            CHECK(positions[index] == wanted[index]);
+            known += wanted[index].has_value() ? 1U : 0U;
+        }
+        CHECK(known > 100);
+    }
+}
+
+TEST_CASE("DwarfSymbols.cannotTellItsFilesWhereATableCannotBeRead")
+{
+    auto made = MadeUp { { nops(20) } };
+    auto program = LineProgram {};
+    program.row(made.at(0, 1), 1, 7, Statement).end(made.at(0, 22));
+    made.unit({ "/guest/a.c" }, program);
+    CHECK(made.open()->fitOf("/guest/b.c").value() == FileFit { .sharedParts = 0 });
+    // Another unit, whose table is behind the end of the section.
+    made.unitWithTable(1'000'000);
+    auto const symbols = made.open();
+    CHECK(symbols->fitOf("/guest/b.c").value() == FileFit {});
+    CHECK(symbols->fitOf("/guest/a.c").value().sharedParts == FileFit::SamePath);
+    auto const unknown = placesOf(*symbols, "/guest/b.c", 7);
+    REQUIRE_FALSE(unknown.has_value());
+    CHECK(unknown.error().code == SymbolErrorCode::NoSuchFile);
+    CHECK_FALSE(unknown.error().detail.empty());
 }
 
 TEST_CASE("DwarfSymbols.boundsTheWorkOfAQuestionOverHostileTables")

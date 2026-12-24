@@ -40,6 +40,7 @@
 #include <isoline/symbols/detail/LinePlaces.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
+#include <isoline/symbols/detail/Scalar.hpp>
 #include <isoline/symbols/detail/SourceFiles.hpp>
 #include <isoline/symbols/detail/VariableSource.hpp>
 #include <isoline/symbols/detail/Variables.hpp>
@@ -115,13 +116,15 @@ class DwarfSymbols::Reader
 
     // The questions of ISymbolSource.
     [[nodiscard]] std::vector<std::string> files();
+    [[nodiscard]] std::expected<FileFit, SymbolError> fitOf(std::string_view path);
     [[nodiscard]] std::vector<std::expected<BreakpointPlaces, SymbolError>> placesOf(
         std::string_view path, std::span<uint32_t const> lines);
     [[nodiscard]] std::expected<BreakpointPlaces, SymbolError> placesOfFunction(std::string_view name);
     [[nodiscard]] std::expected<std::vector<SourcePosition>, SymbolError> linesWithCode(std::string_view path,
                                                                                         uint32_t firstLine,
                                                                                         uint32_t lastLine);
-    [[nodiscard]] std::optional<SourcePosition> positionOf(debug::CodeLocation const& where);
+    [[nodiscard]] std::vector<std::optional<SourcePosition>> positionsOf(
+        std::span<debug::CodeLocation const> where);
     [[nodiscard]] std::vector<LogicalFrame> stack(IStack& physical);
     [[nodiscard]] std::optional<debug::OffsetRange> prologueAt(debug::CodeLocation const& where);
     [[nodiscard]] StepPlan stepPlan(LogicalFrame const& frame,
@@ -132,6 +135,18 @@ class DwarfSymbols::Reader
     [[nodiscard]] std::vector<Scope> scopes(LogicalFrame const& frame);
     [[nodiscard]] Children variables(
         LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count);
+    [[nodiscard]] Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest);
+
+    [[nodiscard]] SourceLanguage languageOf(LogicalFrame const& frame) const;
+
+    [[nodiscard]] uint32_t addressBits() const noexcept
+    {
+        // A unit that cannot be read may say anything.
+        auto const isWide = [](dwarf::Unit const& unit) {
+            return !unit.problem().has_value() && unit.addressSize() == sizeof(uint64_t);
+        };
+        return std::ranges::any_of(_info.units(), isWide) ? 64 : 32;
+    }
 
     /// DwarfSymbols::counters().
     [[nodiscard]] dwarf::ReadCounters const& counters() const noexcept { return _info.counters(); }
@@ -184,6 +199,47 @@ class DwarfSymbols::Reader
     /// Finds the file a client means.
     /// @return It; an error that says why not.
     [[nodiscard]] std::expected<FileInTables, SymbolError> fileOf(std::string_view path);
+
+    /// A function that positionsOf() is asked about.
+    struct AskedFunction
+    {
+        /// Whether its rows were found.
+        enum class Rows : uint8_t
+        {
+            Sought,
+            Found,
+        };
+
+        std::vector<std::size_t> places {}; ///< Which of the locations are in it.
+        std::vector<uint32_t> tables {};    ///< The line tables that may have its rows, the likeliest first.
+        Rows rows = Rows::Sought;
+
+        /// Whether its rows are looked for in a table.
+        /// @param round How many tables were tried before.
+        [[nodiscard]] bool isSoughtIn(uint32_t table, std::size_t round) const
+        {
+            return rows == Rows::Sought && round < tables.size() && tables[round] == table;
+        }
+    };
+    using AskedFunctions = std::map<uint32_t, AskedFunction>;
+
+    /// The functions that locations are in.
+    [[nodiscard]] AskedFunctions functionsOf(std::span<debug::CodeLocation const> where,
+                                             LineIndex const& tables);
+
+    /// The rows of locations, as one table has them.
+    /// @param table The table, which is walked once.
+    /// @param round How many tables were tried before.
+    /// @param functions The functions, of which those found are marked.
+    /// @param where The locations.
+    /// @param readBudget As for LineIndex::visit().
+    /// @return Each with its place among the locations.
+    [[nodiscard]] std::vector<std::pair<std::size_t, SourceRow>> rowsIn(
+        uint32_t table,
+        std::size_t round,
+        AskedFunctions& functions,
+        std::span<debug::CodeLocation const> where,
+        uint64_t& readBudget);
 
     /// Gives the rows of every function that the tables of a file describe, table by table, together with
     /// what the file is called there.
@@ -256,6 +312,11 @@ class DwarfSymbols::Reader
     std::optional<uint32_t> visitFunction(uint32_t function,
                                           std::function<void(FunctionLines const&)> const& visitor);
 
+    /// What the token of a frame does not say.
+    /// @param place What it says.
+    [[nodiscard]] detail::FrameStanding standingOf(LogicalFrame const& frame,
+                                                   detail::FramePlace const& place);
+
     /// What a question about functions may use.
     [[nodiscard]] detail::Room room();
 
@@ -317,7 +378,11 @@ DwarfSymbols::Reader::Reader(debug::CodeMap map, dwarf::DebugInfo info, SymbolOp
         detail::NameLimits { .unitBytes = _options.readBudget, .keptBytes = _options.memoryBudget / Kinds },
         _options.locationBudget,
         [this](uint64_t address) { return _functions->nameAt(address, room()); },
-        _options.formatters) },
+        _options.formatters,
+        [this](detail::QualifiedName const& name) {
+            _functions->readNames(2 * room().allowance);
+            return _functions->named(name);
+        }) },
     _functions { std::make_unique<detail::FunctionView>(
         _info,
         _map,
@@ -380,6 +445,19 @@ std::vector<std::string> DwarfSymbols::Reader::files()
 {
     auto const index = lines();
     return index.has_value() ? index->get().files().paths() : std::vector<std::string> {};
+}
+
+std::expected<FileFit, SymbolError> DwarfSymbols::Reader::fitOf(std::string_view path)
+{
+    auto const index = lines();
+    if (!index.has_value())
+        return std::unexpected { index.error() };
+    auto& tables = index->get();
+    auto fit = tables.files().fitOf(path);
+    // The file may be among those that could not be read, which fileOf() tells.
+    if (fit.sharedParts == 0 && tables.firstFailure().has_value())
+        fit.sharedParts.reset();
+    return fit;
 }
 
 std::expected<DwarfSymbols::Reader::FileInTables, SymbolError> DwarfSymbols::Reader::fileOf(
@@ -723,19 +801,92 @@ std::optional<uint32_t> DwarfSymbols::Reader::visitFunction(
     return std::nullopt;
 }
 
-std::optional<SourcePosition> DwarfSymbols::Reader::positionOf(debug::CodeLocation const& where)
+DwarfSymbols::Reader::AskedFunctions DwarfSymbols::Reader::functionsOf(
+    std::span<debug::CodeLocation const> where, LineIndex const& tables)
 {
-    auto row = std::optional<SourceRow> {};
-    auto const table = visitFunction(where.function, [&](FunctionLines const& lines) {
-        auto const behind = std::ranges::upper_bound(lines.rows, where.offset, {}, &SourceRow::offset);
-        if (where.offset < lines.body.end && behind != lines.rows.begin())
-            row = *std::ranges::prev(behind);
-    });
-    if (!table.has_value() || !row.has_value() || row->line == 0)
-        return std::nullopt;
-    return (*_lines)->pathOf(*table, row->file).transform([&row](std::string path) {
-        return SourcePosition { .path = std::move(path), .line = row->line, .column = row->column };
-    });
+    auto functions = AskedFunctions {};
+    for (auto const place: std::views::iota(std::size_t { 0 }, where.size()))
+        functions[where[place].function].places.push_back(place);
+    for (auto& [function, asked]: functions)
+    {
+        if (!_map.bodyOf(function).has_value())
+            continue;
+        // Units may share a table.
+        for (auto const* const unit: unitsOf(function))
+            if (auto const table = tables.tableOf(*unit);
+                table.has_value() && !std::ranges::contains(asked.tables, *table))
+                asked.tables.push_back(*table);
+    }
+    return functions;
+}
+
+std::vector<std::pair<std::size_t, SourceRow>> DwarfSymbols::Reader::rowsIn(
+    uint32_t table,
+    std::size_t round,
+    AskedFunctions& functions,
+    std::span<debug::CodeLocation const> where,
+    uint64_t& readBudget)
+{
+    auto rows = std::vector<std::pair<std::size_t, SourceRow>> {};
+    // A table that breaks off has told what comes before.
+    [[maybe_unused]] auto const read =
+        (*_lines)->visit(table, allowance(), readBudget, [&](FunctionLines const& lines) {
+            auto const found = functions.find(lines.function);
+            if (found == functions.end() || !found->second.isSoughtIn(table, round))
+                return;
+            found->second.rows = AskedFunction::Rows::Found;
+            for (auto const place: found->second.places)
+            {
+                auto const offset = where[place].offset;
+                auto const behind = std::ranges::upper_bound(lines.rows, offset, {}, &SourceRow::offset);
+                if (offset < lines.body.end && behind != lines.rows.begin())
+                    rows.emplace_back(place, *std::ranges::prev(behind));
+            }
+        });
+    return rows;
+}
+
+std::vector<std::optional<SourcePosition>> DwarfSymbols::Reader::positionsOf(
+    std::span<debug::CodeLocation const> where)
+{
+    auto positions = std::vector<std::optional<SourcePosition>>(where.size());
+    auto const index = lines();
+    if (!index.has_value())
+        return positions;
+    auto const& tables = index->get();
+    auto functions = functionsOf(where, tables);
+    auto rounds = std::size_t { 0 };
+    for (auto const& [function, asked]: functions)
+        rounds = std::max(rounds, asked.tables.size());
+
+    // A table is walked once for all functions that are looked for in it next, mostly in the first round.
+    auto readBudget = _options.readBudget;
+    for (auto const round: std::views::iota(std::size_t { 0 }, rounds))
+    {
+        auto sought = std::set<uint32_t> {};
+        for (auto const& [function, asked]: functions)
+            if (asked.rows == AskedFunction::Rows::Sought && round < asked.tables.size())
+                sought.insert(asked.tables[round]);
+        for (auto const table: sought)
+        {
+            auto const rows = rowsIn(table, round, functions, where, readBudget);
+            // The header is read once too: it takes as long as it has files.
+            auto const header = tables.headerOf(table);
+            auto paths = std::map<uint32_t, std::optional<std::string>> {};
+            for (auto const& [place, row]: rows)
+            {
+                if (row.line == 0 || !header.has_value())
+                    continue;
+                auto const [path, isNew] = paths.try_emplace(row.file);
+                if (isNew)
+                    path->second = tables.pathOf(*header, row.file);
+                positions[place] = path->second.transform([&row](std::string const& file) {
+                    return SourcePosition { .path = file, .line = row.line, .column = row.column };
+                });
+            }
+        }
+    }
+    return positions;
 }
 
 detail::Room DwarfSymbols::Reader::room()
@@ -793,37 +944,68 @@ std::vector<Scope> DwarfSymbols::Reader::scopes(LogicalFrame const& frame)
     return result;
 }
 
+detail::FrameStanding DwarfSymbols::Reader::standingOf(LogicalFrame const& frame,
+                                                       detail::FramePlace const& place)
+{
+    auto result = detail::FrameStanding {};
+    // What the unit of the function calls the file the frame stands in.
+    auto const index = lines();
+    auto const* const unit = _info.unitAt(place.function);
+    if (index.has_value() && unit != nullptr && frame.position.has_value())
+    {
+        auto const table = index->get().tableOf(*unit);
+        auto const addNumbers = [&](std::string_view path, std::vector<uint64_t>& numbers) {
+            if (auto const file = index->get().files().find(path); file.has_value())
+                for (auto const& use: file->uses)
+                    if (use.table == table)
+                        numbers.push_back(use.number);
+        };
+        addNumbers(frame.position->path, result.files);
+        if (auto const root = unit->root(); root.has_value())
+            addNumbers(detail::nameOf(*root), result.sourceFiles);
+    }
+    auto const offset = _map.codeSectionOffset() + place.pc;
+    auto const function = _map.functionAt(offset);
+    if (function.has_value() && prologueAt({ .function = *function, .offset = offset }).has_value())
+        result.frameBase = detail::FrameBase::NotSet;
+    return result;
+}
+
 Children DwarfSymbols::Reader::variables(
     LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count)
 {
     auto const place = detail::placeOf(frame.token);
     if (!place.has_value())
         return {};
-    // What the unit of the function calls the file the frame stands in.
-    auto files = std::vector<uint64_t> {};
-    auto const index = lines();
-    auto const* const unit = _info.unitAt(place->function);
-    if (index.has_value() && unit != nullptr && frame.position.has_value())
-    {
-        auto const table = index->get().tableOf(*unit);
-        if (auto const file = index->get().files().find(frame.position->path); file.has_value())
-            for (auto const& use: file->uses)
-                if (use.table == table)
-                    files.push_back(use.number);
-    }
-    auto const offset = _map.codeSectionOffset() + place->pc;
-    auto const function = _map.functionAt(offset);
-    auto const isInPrologue =
-        function.has_value() && prologueAt({ .function = *function, .offset = offset }).has_value();
-    auto result = _variables->variables(frame,
-                                        std::move(files),
-                                        isInPrologue ? detail::FrameBase::NotSet : detail::FrameBase::Set,
-                                        scope,
-                                        guest,
-                                        first,
-                                        count);
+    auto result = _variables->variables(frame, standingOf(frame, *place), scope, guest, first, count);
     _variables->trim(allowance());
     return result;
+}
+
+Lookup DwarfSymbols::Reader::lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest)
+{
+    auto const place = detail::placeOf(frame.token);
+    auto standing = place.has_value() ? standingOf(frame, *place) : detail::FrameStanding {};
+    auto result = _variables->lookup(frame, std::move(standing), name, guest);
+    _variables->trim(allowance());
+    return result;
+}
+
+SourceLanguage DwarfSymbols::Reader::languageOf(LogicalFrame const& frame) const
+{
+    auto const place = detail::placeOf(frame.token);
+    if (!place.has_value())
+        return SourceLanguage::Unknown;
+    // The copy of an inlined function stands in the unit of its caller, which may be of another language.
+    auto const scope = _info.entryAt(place->scope);
+    if (!scope.has_value())
+        return SourceLanguage::Unknown;
+    auto const root = detail::declarationOf(*scope).unit().root();
+    auto const language = root.has_value() ? root->attribute(dwarf::At::Language)
+                                           : std::expected<std::optional<dwarf::Attribute>, dwarf::Error> {};
+    if (!language.has_value() || !language->has_value())
+        return SourceLanguage::Unknown;
+    return detail::languageOf((*language)->asUnsigned().value_or(0));
 }
 
 DwarfSymbols::DwarfSymbols(std::unique_ptr<Reader> reader) noexcept: _reader { std::move(reader) }
@@ -835,6 +1017,11 @@ DwarfSymbols::~DwarfSymbols() = default;
 std::vector<std::string> DwarfSymbols::files()
 {
     return _reader->files();
+}
+
+std::expected<FileFit, SymbolError> DwarfSymbols::fitOf(std::string_view path)
+{
+    return _reader->fitOf(path);
 }
 
 std::vector<std::expected<BreakpointPlaces, SymbolError>> DwarfSymbols::placesOf(
@@ -857,7 +1044,13 @@ std::expected<std::vector<SourcePosition>, SymbolError> DwarfSymbols::linesWithC
 
 std::optional<SourcePosition> DwarfSymbols::positionOf(debug::CodeLocation const& where)
 {
-    return _reader->positionOf(where);
+    return _reader->positionsOf(std::span { &where, 1 }).front();
+}
+
+std::vector<std::optional<SourcePosition>> DwarfSymbols::positionsOf(
+    std::span<debug::CodeLocation const> where)
+{
+    return _reader->positionsOf(where);
 }
 
 std::vector<LogicalFrame> DwarfSymbols::stack(IStack& physical)
@@ -891,6 +1084,21 @@ Children DwarfSymbols::variables(
     LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count)
 {
     return _reader->variables(frame, scope, guest, first, count);
+}
+
+Lookup DwarfSymbols::lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest)
+{
+    return _reader->lookup(frame, name, guest);
+}
+
+SourceLanguage DwarfSymbols::languageOf(LogicalFrame const& frame)
+{
+    return _reader->languageOf(frame);
+}
+
+uint32_t DwarfSymbols::addressBits() const noexcept
+{
+    return _reader->addressBits();
 }
 
 dwarf::ReadCounters const& DwarfSymbols::counters() const noexcept

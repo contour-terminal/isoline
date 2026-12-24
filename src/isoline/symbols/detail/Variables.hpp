@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <isoline/dwarf/Attribute.hpp>
+#include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Expression.hpp>
@@ -18,6 +19,7 @@
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
 #include <isoline/symbols/detail/Formatter.hpp>
+#include <isoline/symbols/detail/Names.hpp>
 
 namespace isoline::symbols::detail
 {
@@ -66,6 +68,48 @@ struct FrameView
     FrameBase frameBase = FrameBase::Set; ///< Whether the frame base can be read there.
     uint32_t line = 0;                    ///< The line it stands on; 0 if that is not known.
     std::vector<uint64_t> files {};       ///< The numbers of that line's file in the unit's line table.
+    std::vector<uint64_t> sourceFiles {}; ///< Those of the unit's own source file, which are no header.
+};
+
+/// The parameters of a template that a function or a type is an instance of.
+struct TemplateParameters
+{
+    std::vector<dwarf::Entry> entries {};       ///< Those with a name.
+    SearchExtent extent = SearchExtent::Partly; ///< Whether these are all.
+};
+
+/// @param tag The tag of an entry.
+/// @return Whether it is for a parameter of a template: a type, a value, a template or a pack.
+[[nodiscard]] bool isTemplateParameter(dwarf::Tag tag) noexcept;
+
+/// @param holder A function or a type.
+/// @return What it was instantiated with.
+[[nodiscard]] TemplateParameters templateParametersOf(dwarf::Entry const& holder);
+
+/// Whether a frame is known to stand in the block that something is in.
+enum class InBlock : uint8_t
+{
+    Unknown, ///< It may be in another block: compilers put the types of all blocks into the function itself.
+    Known,
+};
+
+/// What gives a name to something in a function, and is none of its FrameVariables::locals.
+struct OtherName
+{
+    /// A type, a function, a parameter of a template, what a `using` or an alias of a namespace says,
+    /// anything of a kind that is not known, or a variable: one that stands for a member of a local union
+    /// without a name, or of a block that has no code any more.
+    dwarf::Entry entry;
+    uint16_t depth = 0;                 ///< How deep the block is that it is in, as FrameVariables::depths.
+    InBlock inBlock = InBlock::Unknown; ///< Whether the frame stands in that block.
+
+    /// @param named What has the name.
+    /// @param blockDepth How deep its block is.
+    /// @param block Whether the frame stands there.
+    explicit OtherName(dwarf::Entry const& named, uint16_t blockDepth, InBlock block = InBlock::Unknown):
+        entry { named }, depth { blockDepth }, inBlock { block }
+    {
+    }
 };
 
 /// The entries of a function's variables where a frame stands.
@@ -76,7 +120,31 @@ struct FrameVariables
     /// them come those that an inlined copy says nothing about: if one of them has the name of another, it
     /// may be the one that is meant, though it is the later.
     std::vector<dwarf::Entry> locals {};
+    std::size_t leftOut = 0; ///< How many of `locals`, the last ones, are those the copy says nothing about.
+    std::vector<uint16_t>
+        depths {}; ///< How deep the block of each of `locals` is; 2 for the function itself.
+    std::vector<OtherName> others {};           ///< What else has names there.
+    SearchExtent extent = SearchExtent::Partly; ///< Whether the function was read to its end.
 };
+
+/// How the line of a declaration lies to the one a frame stands on.
+enum class DeclaredWhere : uint8_t
+{
+    Unknown, ///< They are not in one file, or not known.
+    Before,
+    OnTheLine,
+    Behind,
+};
+
+/// @param frame The frame.
+/// @param declaration The declaration, or what completes it.
+/// @return Where it is.
+[[nodiscard]] DeclaredWhere declaredWhere(FrameView const& frame, dwarf::Entry const& declaration);
+
+/// Everything that has a name in a function, in whichever block: for what is in it, such as a closure.
+/// @param function The function.
+/// @return Its arguments, its variables and its types, with FrameVariables::leftOut 0.
+[[nodiscard]] FrameVariables everythingIn(dwarf::Entry const& function);
 
 /// Finds the variables of a frame. Those of blocks it does not stand in are left out, and so are those the
 /// compiler made for itself. One of an inlined function that the copy says nothing about is there too,
@@ -111,6 +179,28 @@ class VariableReader
     /// @return Them, no more than PageSize.
     [[nodiscard]] Children page(std::span<dwarf::Entry const> variables, uint64_t first, uint32_t count);
 
+    /// The value of an enumerator, which nothing can change.
+    /// @param enumerator Its entry.
+    /// @param enumeration That of its type.
+    /// @return The value, named without what it is in.
+    [[nodiscard]] Value enumeratorOf(dwarf::Entry const& enumerator, dwarf::Entry const& enumeration) const;
+
+    /// A variable without its value: one of another function than the frame's.
+    /// @param variable Its entry.
+    /// @return It, which is not available.
+    [[nodiscard]] Value withoutValue(dwarf::Entry const& variable) const;
+
+    /// A member of what a pointer leads to, found by the pointer's type alone: for one that cannot be read.
+    /// @param pointer The variable's entry.
+    /// @param name The member's name.
+    /// @return It, without a value; none, which is Uncertain if the type does not tell its members.
+    [[nodiscard]] Lookup memberBehind(dwarf::Entry const& pointer, std::string_view name) const;
+
+    /// Whether a variable is declared on a later line than the frame stands on.
+    /// @param variable Its entry.
+    /// @return true if it is; false where that is not known.
+    [[nodiscard]] bool isDeclaredLater(dwarf::Entry const& variable) const;
+
     /// Values of some variables of a unit.
     /// @param unit The unit.
     /// @param places The places of their entries, UnitIndex::statics().
@@ -123,9 +213,6 @@ class VariableReader
                                 uint32_t count);
 
   private:
-    /// Whether a variable is declared on a later line than the frame stands on.
-    [[nodiscard]] bool isDeclaredLater(dwarf::Entry const& variable) const;
-
     /// Where a variable is.
     [[nodiscard]] Place placeOf(dwarf::Entry const& variable, Type const& type);
 

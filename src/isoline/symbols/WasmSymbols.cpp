@@ -186,6 +186,12 @@ namespace
         return std::string { row.text };
     }
 
+    [[nodiscard]] std::unexpected<SymbolError> notWritable(std::string why)
+    {
+        return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable,
+                                               .detail = std::move(why) } };
+    }
+
     /// The bits of a text for a value.
     /// @param old The value it is to be written to.
     [[nodiscard]] std::expected<Wide, SymbolError> parse(WasmValue const& old, std::string_view text)
@@ -202,7 +208,7 @@ namespace
             case Form::Vector: return detail::parseWholeNumber(text, count, Signedness::Unsigned);
             case Form::Reference: break;
         }
-        return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
+        return notWritable("a reference is made by the program alone");
     }
 
     /// Values that were read together, one behind the other.
@@ -250,15 +256,17 @@ namespace
 
         [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) override
         {
-            auto const notWritable = std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
             auto const old = read();
             // An operand is refused whatever the text is.
-            if (!old.has_value() || _page->space == WasmSpace::Operand)
-                return notWritable;
+            if (!old.has_value())
+                return notWritable("not available");
+            if (_page->space == WasmSpace::Operand)
+                return notWritable("operands cannot be changed, but the locals that they came from");
             return parse(*old, text).and_then([&](Wide const& bits) -> std::expected<void, SymbolError> {
                 auto const changed = WasmBits { .bytes = bits.bytes(), .size = old->bits.size };
                 if (!_page->guest->writeWasm(_page->space, _index, changed).has_value())
-                    return notWritable;
+                    return notWritable(_page->space == WasmSpace::Global ? "the global is a constant"
+                                                                         : "it cannot be changed here");
                 readAgain();
                 return {};
             });

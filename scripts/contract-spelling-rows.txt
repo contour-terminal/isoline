@@ -503,6 +503,9 @@ compiler/x86_64/Trampoline.cpp | X64Target::emitEntryTrampoline | 4 | allocates 
 compiler/x86_64/Trampoline.cpp | X64Target::emitEntryAdapter | 2 | calls a function that may throw
 compiler/x86_64/Trampoline.cpp | X64Target::emitTypedEntry | 4 | calls a function that may throw
 compiler/x86_64/Trampoline.cpp | passArgumentsThroughArea | 1 | calls a function that may throw
+dap/Framing.cpp | MessageReader::receive | 1 | allocates (std::bad_alloc reaches the P17 boundary)
+dap/detail/Breakpoints.cpp | Breakpoints::clear | 1 | calls a function that may throw
+dap/detail/Variables.cpp | Variables::scopeOf | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 debug/BreakpointTable.cpp | BreakpointTable::addInstance | 1 | allocates (std::bad_alloc reaches the P17 boundary)
 debug/BreakpointTable.cpp | BreakpointTable::rowOfInstance | 1 | a throwing interface
 debug/Debugger.cpp | Debugger::prepare | 1 | calls a function that may throw

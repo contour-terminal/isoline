@@ -164,7 +164,9 @@ TEST_CASE("ValueWriter.scalars", "[symbols]")
         CHECK(guest.get(0x3f, 1) == 0x5a);
         CHECK(guest.get(0x40 + *value->byteSize(), 1) == 0x5a);
     }
-    CHECK(refusal(stopped.at(quad, 0x40)->write("1")) == NotWritable);
+    auto const refused = stopped.at(quad, 0x40)->write("1");
+    CHECK(refusal(refused) == NotWritable);
+    CHECK(refused.error().detail == "a real number of 128 bits is only shown");
 }
 
 TEST_CASE("ValueWriter.enumeratorsAsTheyAreShown", "[symbols]")
@@ -249,6 +251,18 @@ TEST_CASE("ValueWriter.refused", "[symbols]")
         Place::of({ .pieces = { { .where = dwarf::InWasm { dwarf::WasmSpace::Global, 0 } } } });
     CHECK(stopped.value(integer, global)->text() == "0");
     CHECK(refusal(stopped.value(integer, global)->write("1")) == NotWritable);
+    // Each says why.
+    auto const why = [](auto const& value) {
+        return value->write("1").error().detail;
+    };
+    CHECK(why(stopped.at(point, 0x40)) == "it is made of parts, which are changed one by one");
+    CHECK(why(stopped.value(integer, constant))
+          == "the program does not keep it: it is computed, or a constant");
+    CHECK(why(stopped.value(integer, Place {})) == "not available");
+    CHECK(why(stopped.at(integer, 0xfffe)) == "outside of the memory");
+    CHECK(why(stopped.value(integer, global)) == "the program holds it where nothing can change it");
+    CHECK(why(stopped.at(reference, 0x40)) == "null");
+    CHECK(why(stopped.at(toFunction, 0x60)) == "a reference stays with its function");
     // A constant one after a local that could be changed: the local gets its value back.
     auto const wide = stopped.value(
         longer,
@@ -313,6 +327,34 @@ TEST_CASE("ValueWriter.bitFields", "[symbols]")
     CHECK(value->member("small")->text() == "-64");
     CHECK(guest.get(0x48, 8) == ~uint64_t { 0x3ff });
     CHECK(guest.get(0x40, 8) == (uint64_t { 0x1fff } & ~(uint64_t { 0x3f } << 3U)));
+}
+
+TEST_CASE("ValueWriter.placesTellVariablesApart", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    auto const natural = made.base("unsigned int", Encoding::Unsigned, 4);
+    auto const flags = made.begin(Tag::StructureType, { named("Flags"), number(At::ByteSize, 16) });
+    for (auto const& [name, first]: { std::pair { "low", 3 }, std::pair { "high", 80 } })
+        made.add(Tag::Member,
+                 { named(name), ofType(integer), number(At::BitSize, 7), number(At::DataBitOffset, first) });
+    made.end();
+    auto stopped = Stopped { made };
+    auto const placeAt = [&](auto type, uint64_t address) {
+        return stopped.at(type, address)->place();
+    };
+    REQUIRE(placeAt(integer, 0x40).has_value());
+    CHECK(placeAt(integer, 0x40) == placeAt(integer, 0x40));
+    CHECK(placeAt(integer, 0x40) != placeAt(integer, 0x44));
+    CHECK(placeAt(integer, 0x40) != placeAt(natural, 0x40));
+    // A bit field has no address, but it has a place.
+    auto const fieldAt = [&](uint64_t address, std::string_view name) {
+        return stopped.at(flags, address)->member(name)->place();
+    };
+    REQUIRE(fieldAt(0x40, "low").has_value());
+    CHECK(fieldAt(0x40, "low") == fieldAt(0x40, "low"));
+    CHECK(fieldAt(0x40, "low") != fieldAt(0x40, "high"));
+    CHECK(fieldAt(0x40, "low") != fieldAt(0x50, "low"));
 }
 
 TEST_CASE("ValueWriter.locals", "[symbols]")
