@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// A program to debug with `isoline debug` (README.md). Set a breakpoint in tally(), look at `counts`, change `text`
-// before it is read, and step.
+// A program to debug with `isoline debug` (README.md). Set a breakpoint in tally(), look at `word` and `counts`,
+// and step: `counts` grows by a word at a time.
 #include <cstdio>
 #include <map>
 #include <string>

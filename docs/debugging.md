@@ -16,7 +16,12 @@ with programs compiled with wasi-sdk 34.
 
 **1. A program.** [`examples/debug/main.cpp`](../examples/debug/main.cpp) counts the words of a text:
 
+<!-- debug-example-program:begin -->
 ```cpp
+// SPDX-License-Identifier: Apache-2.0
+//
+// A program to debug with `isoline debug` (README.md). Set a breakpoint in tally(), look at `word` and `counts`,
+// and step: `counts` grows by a word at a time.
 #include <cstdio>
 #include <map>
 #include <string>
@@ -45,6 +50,7 @@ int main(int argc, char** argv)
     return 0;
 }
 ```
+<!-- debug-example-program:end -->
 
 **2. Build it with debug information,** in `examples/debug/`:
 
@@ -62,22 +68,35 @@ isoline run program.wasm      # prints: one: 1, three: 3, two: 2, a line each
 **3. Tell your editor.** For Neovim with [nvim-dap](https://github.com/mfussenegger/nvim-dap) this is
 [`examples/debug/nvim.lua`](../examples/debug/nvim.lua):
 
+<!-- debug-example-nvim:begin -->
 ```lua
 local dap = require("dap")
+
 dap.adapters.isoline = {
   type = "executable",
   command = "isoline",
   args = { "debug" },
+  -- `launch` is answered once the program is loaded and configured; a large one takes longer than the 4 s that
+  -- nvim-dap waits before it warns.
   options = { initialize_timeout_sec = 30 },
 }
+
 dap.configurations.cpp = {
-  { type = "isoline", request = "launch", name = "isoline", program = "${workspaceFolder}/program.wasm" },
+  {
+    type = "isoline",
+    request = "launch",
+    name = "isoline",
+    program = "${workspaceFolder}/program.wasm",
+  },
 }
 ```
+<!-- debug-example-nvim:end -->
 
 Other editors are [below](#editors).
 
-**4. Set a breakpoint** on line 19 of the file, `++counts[std::string { word }];`, and start. The program stops there.
+**4. Set a breakpoint** on line 19 of the file, `++counts[std::string { word }];`, and start. In Neovim, started in
+`examples/debug/`, that is `:luafile nvim.lua`, `:DapToggleBreakpoint` on the line, then `:DapContinue`. The program
+stops there.
 The call stack is `tally` at line 19, `main` at line 28, then the C library. The variables are:
 
 | Scope | Name | Value | Type |
@@ -86,6 +105,7 @@ The call stack is `tally` at line 19, `main` at line 28, then the C library. The
 | Locals | `end` | `3` | `std::basic_string_view<char>::size_type const` |
 | Locals | `word` | `"one"` | `std::basic_string_view<char> const` |
 | Locals | `counts` | `size 0` | `std::map<std::basic_string<...>, int>` |
+| Statics | `std::piecewise_construct` (of the C++ library) | `{}` | `std::piecewise_construct_t const` |
 
 Continue. At the next stop `word` is `"two"`, `counts` is `size 1`, and opening it shows `["one"]` = `1`.
 
@@ -237,8 +257,10 @@ Some things follow the language of the frame:
 A `wasm32-wasip3` program is a component. The editor's module list shows its own code and two small modules that the SDK
 adds, named `component glue`.
 
-A program of the wasi-sdk has one thread. A component may start more. Breakpoints hold in every thread, and a hit
-count counts the hits of all of them together. The editor still shows one thread, `main`.
+A program of the wasi-sdk has one thread. A component may start more. The editor lists them all: the first is `main`,
+the others have names such as `threaded, thread 3`, and a thread that is waiting says what for. Breakpoints hold in
+every thread, and a hit count counts the hits of all of them together. A log message begins with the name of its
+thread where the program has more than one. The stacks and variables of the threads that did not stop are not there yet.
 
 > Not run: no program of the wasi-sdk starts a second thread.
 
@@ -276,20 +298,29 @@ Not tried. VS Code starts a debug server only through an extension. The reposito
 Code. Set `isoline.path` if `isoline` is not on your `PATH`. Then, as
 [`launch.json`](../examples/debug/launch.json) has it, in `.vscode/launch.json`:
 
+<!-- debug-example-vscode:begin -->
 ```json
 {
+    // VS Code: as .vscode/launch.json, with the extension of editors/vscode installed.
     "version": "0.2.0",
     "configurations": [
-        { "type": "isoline", "request": "launch", "name": "isoline", "program": "${workspaceFolder}/program.wasm" }
+        {
+            "type": "isoline",
+            "request": "launch",
+            "name": "isoline",
+            "program": "${workspaceFolder}/program.wasm"
+        }
     ]
 }
 ```
+<!-- debug-example-vscode:end -->
 
 ### Helix
 
 Not tried. This is [`languages.toml`](../examples/debug/languages.toml), as `.helix/languages.toml`; then
 `:debug-start program program.wasm`:
 
+<!-- debug-example-helix:begin -->
 ```toml
 [[language]]
 name = "cpp"
@@ -306,6 +337,7 @@ request = "launch"
 completion = [{ name = "program", completion = "filename" }]
 args = { program = "{0}" }
 ```
+<!-- debug-example-helix:end -->
 
 Helix adds `cwd`, the editor's directory, to each launch. That is what this key means here too.
 

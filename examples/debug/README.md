@@ -9,7 +9,7 @@ With [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) in `$WASI_SDK_PATH`, th
 or a later one:
 
 ```sh
-"$WASI_SDK_PATH/bin/clang++" --target=wasm32-wasip3 -g -O0 -fno-exceptions --no-wasm-opt main.cpp -o program.wasm
+"$WASI_SDK_PATH/bin/clang++" --target=wasm32-wasip3 -g -O0 --no-wasm-opt -fno-exceptions main.cpp -o program.wasm
 ```
 
 `-g` writes the debug information. `--no-wasm-opt` is a flag of the compiler driver, not `-Wl,`: `wasm-opt`, which
