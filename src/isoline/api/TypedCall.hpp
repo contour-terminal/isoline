@@ -19,6 +19,7 @@
 #include <isoline/api/Extern.hpp>
 #include <isoline/api/Store.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/execution/ReentryLane.hpp>
 #include <isoline/execution/TypedLane.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/TypedValue.hpp>
@@ -67,6 +68,12 @@ class TypedCall;
 /// rounding otherwise, an interpreter), takes Store::call()'s path. Which one it takes shows in nothing but
 /// the time.
 ///
+/// A host function calls it back through the context of its call (docs/embedding.md, "Calling back from a
+/// host function"): a re-entry callable through its ReentryContext (call(ReentryContext&, …)), straight into
+/// compiled code on the budget the calling code holds where the re-entry lane admits it; any host function
+/// through its HostContext (call(HostContext&, …)), as HostContext::invoke() calls. Both end as invoke()
+/// does, with an Abrupt the host may return as its own.
+///
 /// Small and freely copied. It names its store as a Function does: calling it with another is refused, and
 /// the store it is called with must be alive.
 template <typename R, typename... Args>
@@ -93,6 +100,52 @@ class TypedCall<R(Args...)>
                 return callAndPrepare(store, stack, args...);
             return callThroughLane(store, lane, stack, args...);
         }
+    }
+
+    /// Calls the function back from a re-entry callable (TypedHostKind::Reentry), through the context it was
+    /// given: straight into its compiled code on the budget the calling code holds, through the re-entry
+    /// lane, where the lane admits the call; else as HostContext::invoke() calls it, which is also what an
+    /// interpreter's call back takes. Which one it takes shows in nothing but the time. The function runs
+    /// under the floating-point environment the callable left, as every typed call does.
+    /// @param context The re-entry callable's context.
+    /// @param args The arguments.
+    /// @return The result; or how the call ended, as HostContext::invoke() says it: a Thrown stays the
+    /// store's
+    ///         live exception, pinned for the callable's call, which throws it on by returning it;
+    ///         HostFailure{ArgumentMismatch} for a function of another store.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<R, runtime::Abrupt> call(ReentryContext& context,
+                                                                               Args... args) const noexcept
+    {
+        if constexpr (HasReference)
+            return callBackChecked(context, args...);
+        else
+        {
+            auto const* const state = context.laneState();
+            if (state == nullptr || _target == nullptr || !_target->reentry->serves(*state)) [[unlikely]]
+                return callBackChecked(context, args...);
+            auto& lane = *_target->reentry;
+            if (!lane.admits(execution::stackPointerNow())) [[unlikely]]
+                return callBackAndPrepare(context, args...);
+            auto* const slot = lane.rootSlot();
+            if (slot == nullptr) [[unlikely]]
+                return callBackChecked(context, args...);
+            return callBackThroughLane(context, lane, *slot, args...);
+        }
+    }
+
+    /// Calls the function back from any host function, through the HostContext of its call: the general
+    /// form, which a context callable and a generic host function take. It calls as HostContext::invoke()
+    /// does, the arguments and results converted; a re-entry callable's call back (call(ReentryContext&, …))
+    /// is the fast one.
+    /// @param context The host function's context.
+    /// @param args The arguments.
+    /// @return The result; or how the call ended, as HostContext::invoke() says it: a Thrown stays the
+    /// store's
+    ///         live exception, pinned for the host's frame, which throws it on by returning it;
+    ///         HostFailure{ArgumentMismatch} for a function of another store.
+    [[nodiscard]] std::expected<R, runtime::Abrupt> call(HostContext& context, Args... args) const noexcept
+    {
+        return invokeThrough(context, args...);
     }
 
   private:
@@ -133,8 +186,11 @@ class TypedCall<R(Args...)>
 
     /// A handle of @p function, whose type was checked, reached through @p target; null for the checked path
     /// alone.
-    TypedCall(Function function, execution::TypedTarget const* target) noexcept:
-        _function { std::move(function) }, _target { target }
+    /// @param function The function.
+    /// @param target How its code is reached; null for the checked path alone.
+    /// @param store Its store, which a call back compares its context's with.
+    TypedCall(Function function, execution::TypedTarget const* target, runtime::Store const& store) noexcept:
+        _function { std::move(function) }, _target { target }, _store { &store }
     {
     }
 
@@ -244,9 +300,116 @@ class TypedCall<R(Args...)>
         return result;
     }
 
+    /// The call back through @p lane, which admitted it, its roots registered from @p slot.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<R, runtime::Abrupt> callBackThroughLane(
+        ReentryContext& context,
+        execution::ReentryLane& lane,
+        execution::LaneRootSlot& slot,
+        Args const&... args) const noexcept
+    {
+        if constexpr (InCells)
+        {
+            auto cells = std::array<runtime::RawValue, ResultCount> {};
+            auto record = _target->record;
+            record.results = cells.data();
+            auto entry = execution::ReentryEntry { lane, slot };
+            entryAs<void>()(&record, detail::TypedValue<Args>::toHost(args)...);
+            if (!lane.end(entry)) [[unlikely]]
+                return abandonBack(context, lane, entry);
+            return resultOf([&](auto index) {
+                return detail::TypedValue<std::tuple_element_t<index, Results>>::fromCell(cells[index]);
+            });
+        }
+        else if constexpr (std::is_void_v<R>)
+        {
+            auto entry = execution::ReentryEntry { lane, slot };
+            entryAs<void>()(&_target->record, detail::TypedValue<Args>::toHost(args)...);
+            if (!lane.end(entry)) [[unlikely]]
+                return abandonBack(context, lane, entry);
+            return {};
+        }
+        else
+            return callBackReturningOne<typename FirstOf<Results>::Type>(context, lane, slot, args...);
+    }
+
+    /// callBackThroughLane() of a function whose one result, of @p Only, comes back in a register, as
+    /// callReturningOne().
+    template <typename Only>
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE std::expected<R, runtime::Abrupt> callBackReturningOne(
+        ReentryContext& context,
+        execution::ReentryLane& lane,
+        execution::LaneRootSlot& slot,
+        Args const&... args) const noexcept
+    {
+        using OnlyResult = detail::TypedValue<Only>;
+        auto entry = execution::ReentryEntry { lane, slot };
+        auto const returned =
+            entryAs<typename OnlyResult::Host>()(&_target->record, detail::TypedValue<Args>::toHost(args)...);
+        if (!lane.end(entry)) [[unlikely]]
+            return abandonBack(context, lane, entry);
+        return R { OnlyResult::fromHost(returned) };
+    }
+
+    /// @p context's invoke() of the function, the arguments and results through values:
+    /// HostFailure{ArgumentMismatch} for a function of another store than the context's.
+    /// @param context A HostContext, or a ReentryContext (whose invoke() opens a host call's frame first).
+    template <typename Context>
+    [[nodiscard]] std::expected<R, runtime::Abrupt> invokeThrough(Context& context,
+                                                                  Args const&... args) const noexcept
+    {
+        if (&context.store() != _store)
+            return std::unexpected { runtime::Abrupt { runtime::HostFailure {
+                .kind = runtime::HostFailureKind::ArgumentMismatch, .code = 0, .mismatch = std::nullopt } } };
+        auto const arguments =
+            std::array<Value, sizeof...(Args)> { detail::TypedValue<Args>::toValue(args)... };
+        auto results = std::array<Value, ResultCount> {};
+        if (auto const called = context.invoke(_function.address(), arguments, results); !called)
+            return std::unexpected { called.error() };
+        if constexpr (std::is_void_v<R>)
+            return {};
+        else
+            return resultOf([&](auto index) {
+                return detail::TypedValue<std::tuple_element_t<index, Results>>::fromValue(results[index]);
+            });
+    }
+
+    /// A call back the re-entry lane does not take: invokeThrough() @p context, counted as such
+    /// (ReentryLane::callsBackChecked()) where the function has compiled code.
+    [[nodiscard]] ISOLINE_COLD std::expected<R, runtime::Abrupt> callBackChecked(
+        ReentryContext& context, Args const&... args) const noexcept
+    {
+        if (_target != nullptr)
+            _target->reentry->countCheckedCallBack();
+        return invokeThrough(context, args...);
+    }
+
+    /// callBackChecked(), then the re-entry lane readied for the next call back (D9).
+    [[nodiscard]] ISOLINE_COLD std::expected<R, runtime::Abrupt> callBackAndPrepare(
+        ReentryContext& context, Args const&... args) const noexcept
+    {
+        auto result = callBackChecked(context, args...);
+        _target->reentry->prepare(*_target->code);
+        return result;
+    }
+
+    /// Ends a call back the re-entry lane did not settle, as HostContext::invoke() ends it: a Thrown stays
+    /// the store's live exception, pinned for the callable's call; failing to pin it is
+    /// Trap{AllocationLimitExceeded}, as invoke() says it.
+    [[nodiscard]] ISOLINE_COLD static std::expected<R, runtime::Abrupt> abandonBack(
+        ReentryContext& context, execution::ReentryLane& lane, execution::ReentryEntry& entry) noexcept
+    {
+        auto abrupt = lane.abandon(entry);
+        if (auto const* const thrown = std::get_if<runtime::Thrown>(&abrupt))
+            if (!context.pinThrown(thrown->exception))
+                return std::unexpected { runtime::Abrupt {
+                    runtime::Trap { runtime::TrapCode::AllocationLimitExceeded } } };
+        return std::unexpected { abrupt };
+    }
+
     Function _function; ///< The function; also the checked path's.
     execution::TypedTarget const*
-        _target; ///< How its code is reached; null where only the checked path does.
+        _target;                  ///< How its code is reached; null where only the checked path does.
+    runtime::Store const* _store; ///< Its store, which a call back's context is compared with.
 };
 
 template <typename Signature>
@@ -257,7 +420,7 @@ std::expected<TypedCall<Signature>, TypedCallError> Store::typed(Function const&
     if (!TypedCall<Signature>::matches(function.type()))
         return std::unexpected { TypedCallError { .failure = TypedCallFailure::SignatureMismatch,
                                                   .found = function.type() } };
-    return TypedCall<Signature> { function, typedTarget(function) };
+    return TypedCall<Signature> { function, typedTarget(function), _runtime };
 }
 
 template <typename Signature>

@@ -17,6 +17,7 @@
 #include <isoline/compiler/machine/TargetTable.hpp>
 #include <isoline/execution/CompiledCodeIndex.hpp>
 #include <isoline/execution/CompiledModuleCode.hpp>
+#include <isoline/execution/ReentryLane.hpp>
 #include <isoline/execution/RuntimeStubs.hpp>
 #include <isoline/execution/StackBounds.hpp>
 #include <isoline/execution/TypedLane.hpp>
@@ -325,6 +326,8 @@ class CompiledExecutor final: public runtime::ICodeExecutor
         KnownStackBounds stack;
         /// The fast lane of the store's typed calls, made with the first typed target.
         std::unique_ptr<TypedLane> lane {};
+        /// The lane of the calls back from its re-entry callables, made with the first typed target.
+        std::unique_ptr<ReentryLane> reentry {};
         /// The typed targets handed out, by function address: a map, whose elements stay where they are.
         std::map<runtime::FuncAddr, TypedTarget> typedTargets {};
     };

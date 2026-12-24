@@ -203,6 +203,7 @@ there. This page does not describe the names; their pages do. It is generated fr
 | `isoline::api::PrecompiledRefusalTable` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
 | `isoline::api::PrecompiledRefused` | [its own](https://contour-terminal.github.io/isoline/api/structisoline_1_1api_1_1PrecompiledRefused.html) |
 | `isoline::api::PrepareError` | [its own](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1api.html) |
+| `isoline::api::ReentryContext` | [`isoline::execution::ReentryContext`](https://contour-terminal.github.io/isoline/api/classisoline_1_1execution_1_1ReentryContext.html) |
 | `isoline::api::Ref` | [`isoline::runtime::Ref`](https://contour-terminal.github.io/isoline/api/structisoline_1_1runtime_1_1Ref.html) |
 | `isoline::api::RefError` | [`isoline::runtime::RefError`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |
 | `isoline::api::RefKind` | [`isoline::runtime::RefKind`](https://contour-terminal.github.io/isoline/api/namespaceisoline_1_1runtime.html) |

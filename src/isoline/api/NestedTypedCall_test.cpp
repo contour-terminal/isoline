@@ -1,26 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Nested typed calls (#416, milestone 2): a host function that calls back into its guest, its every way of
-// calling back held to the checked path's, HostContext::invoke() from a generic host function. These are the
-// oracle a nested lane is measured against: every case passes on the checked path, which every nested call
-// takes today, and must keep passing once some of them take a faster one.
+// calling back held to the checked path's, HostContext::invoke() from a generic host function. A re-entry
+// callable's call back (TypedCall::call(ReentryContext&, ...)) is one of those ways: it takes the re-entry
+// lane on the compiled engine, which every case holds to the oracle, and the lane's own cases below show that
+// a call back takes it and that each condition it checks, violated alone, sends the call to the checked path
+// with the same result.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cfenv>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -39,12 +45,21 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/api/TypedCall.hpp>
 #include <isoline/api/Types.hpp>
+#include <isoline/api/testing/Contract.hpp>
 #include <isoline/api/testing/EngineRows.hpp>
+#include <isoline/api/testing/RuntimeAccess.hpp>
 #include <isoline/api/testing/SettledStack.hpp>
+#include <isoline/execution/ReentryLane.hpp>
+#include <isoline/fiber/testing/SystemFiberStacks.hpp>
+#include <isoline/garbagecollection/Collector.hpp>
+#include <isoline/garbagecollection/testing/StressCollector.hpp>
+#include <isoline/runtime/testing/FiberDriver.hpp>
+#include <isoline/runtime/testing/PollCounter.hpp>
 #include <isoline/text/TopLevel.hpp>
 
 using isoline::api::Abrupt;
 using isoline::api::CallError;
+using isoline::api::CallFailure;
 using isoline::api::Engine;
 using isoline::api::ExecutionEngine;
 using isoline::api::ExecutionMode;
@@ -54,10 +69,12 @@ using isoline::api::I32;
 using isoline::api::Imports;
 using isoline::api::Instance;
 using isoline::api::Limit;
+using isoline::api::ReentryContext;
 using isoline::api::Store;
 using isoline::api::StoreLimits;
 using isoline::api::Trap;
 using isoline::api::TrapCode;
+using isoline::api::TypedCall;
 using isoline::api::Value;
 using isoline::api::testing::EngineRow;
 using isoline::api::testing::onSettledStack;
@@ -114,31 +131,59 @@ enum class HostKind : uint8_t
 {
     Generic, ///< makeHostFunction(): values in spans.
     Typed,   ///< makeTypedHostFunction() of a context callable: uint32_t(HostContext&, uint32_t).
+    Reentry, ///< makeTypedHostFunction() of a re-entry callable: uint32_t(ReentryContext&, uint32_t).
 };
 
-/// How the host function calls back into its guest. Form B of the plan, TypedCall::call(HostContext&, …),
-/// joins these as a third row once it exists (#416 milestone 2, Task 5); its oracle is Invoke.
+/// How the host function calls back into its guest.
 enum class Reentry : uint8_t
 {
-    Invoke,     ///< HostContext::invoke(): the checked path, and the oracle.
-    TypedStore, ///< TypedCall::call(Store&, …) of the captured api::Store (form A).
+    Invoke,       ///< HostContext::invoke(): the checked path, and the oracle.
+    TypedStore,   ///< TypedCall::call(Store&, ...) of the captured api::Store.
+    TypedContext, ///< TypedCall::call(HostContext&, ...): the general form.
+    TypedReentry, ///< TypedCall::call(ReentryContext&, ...): a re-entry callable's, the re-entry lane.
 };
 
+/// A way of making the host function and calling back.
+using Way = std::pair<HostKind, Reentry>;
+
 /// Every way of making the host function and calling back, the oracle's first.
-constexpr auto Ways = std::to_array<std::pair<HostKind, Reentry>>({
+constexpr auto Ways = std::to_array<Way>({
     { HostKind::Generic, Reentry::Invoke },
     { HostKind::Generic, Reentry::TypedStore },
+    { HostKind::Generic, Reentry::TypedContext },
     { HostKind::Typed, Reentry::Invoke },
     { HostKind::Typed, Reentry::TypedStore },
+    { HostKind::Typed, Reentry::TypedContext },
+    { HostKind::Reentry, Reentry::TypedReentry },
 });
+
+/// The ways whose host holds a HostContext: those whose script may throw from the host (Rig::raise()),
+/// which a re-entry callable cannot.
+constexpr auto ContextWays = std::to_array<Way>({
+    { HostKind::Generic, Reentry::Invoke },
+    { HostKind::Generic, Reentry::TypedStore },
+    { HostKind::Generic, Reentry::TypedContext },
+    { HostKind::Typed, Reentry::Invoke },
+    { HostKind::Typed, Reentry::TypedStore },
+    { HostKind::Typed, Reentry::TypedContext },
+});
+
+/// The context the host function h was called with: a HostContext, or a re-entry callable's ReentryContext.
+struct Caller
+{
+    HostContext* host = nullptr;       ///< A generic host's or a context callable's; null for a re-entry one.
+    ReentryContext* reentry = nullptr; ///< A re-entry callable's; null otherwise.
+};
 
 /// What each entry into the host function saw of the store.
 struct HostEntry
 {
-    uint32_t argument = 0;          ///< Its argument.
-    uint64_t steps = 0;             ///< Store::used(Limit::Steps).
-    uint64_t stackValues = 0;       ///< Store::used(Limit::StackValues).
-    uint64_t nestedInvocations = 0; ///< Store::used(Limit::NestedInvocations).
+    uint32_t argument = 0; ///< Its argument.
+    /// Store::used(Limit::Steps); none in a re-entry callable, whose call leaves the budget lent to its
+    /// caller (the store's own counts read stale meanwhile).
+    std::optional<uint64_t> steps;
+    std::optional<uint64_t> stackValues; ///< Store::used(Limit::StackValues); none as steps.
+    uint64_t nestedInvocations = 0;      ///< Store::used(Limit::NestedInvocations).
 
     bool operator==(HostEntry const&) const = default;
 };
@@ -255,8 +300,13 @@ class Setup
 
 class Rig;
 
-/// What the host function h does with its argument, given the rig to call back through.
-using Script = std::function<std::expected<uint32_t, Abrupt>(Rig&, HostContext&, uint32_t)>;
+/// What the host function h does with its argument, given the rig to call back through and the context it
+/// was called with.
+using Script = std::function<std::expected<uint32_t, Abrupt>(Rig&, Caller const&, uint32_t)>;
+
+/// The exports of Guest a host calls back, each (i32) -> i32.
+constexpr auto CalledBack = std::to_array<std::string_view>(
+    { "down", "run", "trap", "load", "faultAfter", "raise", "catch", "signal", "tail", "indirect", "byRef" });
 
 /// A store of a setup's engine with the guest instantiated, its h made and calling back one way.
 class Rig
@@ -266,37 +316,59 @@ class Rig
     /// @param host How h is made.
     /// @param reentry How h calls back.
     /// @param script What h does.
-    Rig(Setup const& setup, HostKind host, Reentry reentry, Script script):
+    /// @param observer The store's poll observer; none for an unobserved store.
+    Rig(Setup const& setup,
+        HostKind host,
+        Reentry reentry,
+        Script script,
+        isoline::api::IPollObserver* observer = nullptr):
         _allocator { setup.engine().defaultMemoryAllocator() },
-        _store { setup.engine(), *_allocator },
+        _store { setup.engine(),
+                 *_allocator,
+                 isoline::api::StoreOptions { .limits = {}, .observer = observer } },
         _reentry { reentry },
         _script { std::move(script) }
     {
         auto imports = Imports {};
         auto const type =
             FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } };
-        if (host == HostKind::Typed)
-            imports.define("host",
-                           "h",
-                           type,
-                           isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
-                               [this](HostContext& context, uint32_t argument) noexcept {
-                                   return enter(context, argument);
-                               }));
-        else
-            imports.define("host",
-                           "h",
-                           type,
-                           isoline::api::makeHostFunction(
-                               [this](HostContext& context,
-                                      std::span<Value const> arguments,
-                                      std::span<Value> results) noexcept -> std::expected<void, Abrupt> {
-                                   auto const result = enter(context, std::get<I32>(arguments[0]).bits);
-                                   if (!result)
-                                       return std::unexpected { result.error() };
-                                   results[0] = I32 { *result };
-                                   return {};
-                               }));
+        switch (host)
+        {
+            case HostKind::Typed:
+                imports.define("host",
+                               "h",
+                               type,
+                               isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                                   [this](HostContext& context, uint32_t argument) noexcept {
+                                       return enter(Caller { .host = &context }, argument);
+                                   }));
+                break;
+            case HostKind::Reentry:
+                imports.define("host",
+                               "h",
+                               type,
+                               isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                                   [this](ReentryContext& context, uint32_t argument) noexcept {
+                                       return enter(Caller { .reentry = &context }, argument);
+                                   }));
+                break;
+            case HostKind::Generic:
+                imports.define("host",
+                               "h",
+                               type,
+                               isoline::api::makeHostFunction(
+                                   [this](HostContext& context,
+                                          std::span<Value const> arguments,
+                                          std::span<Value> results) noexcept -> std::expected<void, Abrupt> {
+                                       auto const result = enter(Caller { .host = &context },
+                                                                 std::get<I32>(arguments[0]).bits);
+                                       if (!result)
+                                           return std::unexpected { result.error() };
+                                       results[0] = I32 { *result };
+                                       return {};
+                                   }));
+                break;
+        }
         imports.define(
             "host",
             "interrupt",
@@ -308,7 +380,17 @@ class Rig
                 return {};
             }));
         if (auto made = _store.instantiate(setup.module(), imports))
+        {
             _instance.emplace(*std::move(made));
+            // Every export h calls back, made ahead: a re-entry callable reaches nothing of the store but its
+            // calls back.
+            for (auto const name: CalledBack)
+            {
+                auto typed = _instance->typed<uint32_t(uint32_t)>(name);
+                REQUIRE(typed.has_value());
+                _typed.emplace(name, *typed);
+            }
+        }
     }
 
     Rig(Rig const&) = delete;
@@ -346,44 +428,52 @@ class Rig
     }
 
     /// Calls the guest's export @p name with @p argument back from inside h, the rig's way.
+    /// @param caller The context h was called with.
     /// @return Its result, or how it ended as h's own abrupt end would say it.
-    [[nodiscard]] std::expected<uint32_t, Abrupt> reenter(HostContext& context,
+    [[nodiscard]] std::expected<uint32_t, Abrupt> reenter(Caller const& caller,
                                                           std::string_view name,
                                                           uint32_t argument)
     {
+        auto const& typed = _typed.at(std::string { name });
         switch (_reentry)
         {
             case Reentry::Invoke: {
                 auto const arguments = std::array { Value { I32 { argument } } };
                 auto results = std::array { Value { I32 {} } };
                 if (auto const invoked =
-                        context.invoke(_instance->function(name)->address(), arguments, results);
+                        caller.host->invoke(_instance->function(name)->address(), arguments, results);
                     !invoked)
                     return std::unexpected { invoked.error() };
                 return std::get<I32>(results[0]).bits;
             }
             case Reentry::TypedStore: {
-                auto const typed = _instance->typed<uint32_t(uint32_t)>(name);
-                if (!typed)
-                    return std::unexpected { Abrupt { isoline::api::HostFailure {} } };
-                auto const result = typed->call(_store, argument);
+                auto const result = typed.call(_store, argument);
                 if (result)
                     return *result;
-                return std::unexpected { abruptOf(context, result.error()) };
+                return std::unexpected { abruptOf(*caller.host, result.error()) };
             }
+            case Reentry::TypedContext: return typed.call(*caller.host, argument);
+            case Reentry::TypedReentry: return typed.call(*caller.reentry, argument);
         }
         return std::unexpected { Abrupt { isoline::api::HostFailure {} } };
     }
 
-    /// Throws tag e with @p payload from inside h.
+    /// Throws tag e with @p payload from inside h, which holds a HostContext (ContextWays).
     /// @return The abrupt end h returns to throw it.
-    [[nodiscard]] Abrupt raise(HostContext& context, uint32_t payload) const
+    [[nodiscard]] Abrupt raise(Caller const& caller, uint32_t payload) const
     {
+        REQUIRE(caller.host != nullptr);
         auto values = std::vector { Value { I32 { payload } } };
-        auto const exception = context.addException(_instance->tag("e")->address(), std::move(values));
+        auto const exception = caller.host->addException(_instance->tag("e")->address(), std::move(values));
         if (!exception)
             return exception.error();
         return Abrupt { isoline::api::Thrown { .exception = *exception } };
+    }
+
+    /// The handle h calls @p name back through.
+    [[nodiscard]] TypedCall<uint32_t(uint32_t)> const& typed(std::string_view name) const
+    {
+        return _typed.at(std::string { name });
     }
 
     /// Records @p value in the call's notes.
@@ -391,15 +481,30 @@ class Rig
 
     [[nodiscard]] Store& store() noexcept { return _store; }
 
+    /// The calls back that took the checked path though their function has compiled code
+    /// (execution::ReentryLane::callsBackChecked()); none where the engine compiles nothing.
+    [[nodiscard]] std::optional<uint64_t> callsBackChecked()
+    {
+        auto const* const target =
+            isoline::api::testing::RuntimeAccess::typedTargetOf(_store, *_instance->function("down"));
+        if (target == nullptr)
+            return std::nullopt;
+        return target->reentry->callsBackChecked();
+    }
+
+    [[nodiscard]] Instance const& instance() const noexcept { return *_instance; }
+
   private:
     /// h's body: records the entry, then runs the script.
-    std::expected<uint32_t, Abrupt> enter(HostContext& context, uint32_t argument)
+    std::expected<uint32_t, Abrupt> enter(Caller const& caller, uint32_t argument)
     {
-        _entries.push_back(HostEntry { .argument = argument,
-                                       .steps = _store.used(Limit::Steps),
-                                       .stackValues = _store.used(Limit::StackValues),
-                                       .nestedInvocations = _store.used(Limit::NestedInvocations) });
-        return _script(*this, context, argument);
+        auto const settled = caller.host != nullptr;
+        _entries.push_back(HostEntry {
+            .argument = argument,
+            .steps = settled ? std::optional { _store.used(Limit::Steps) } : std::nullopt,
+            .stackValues = settled ? std::optional { _store.used(Limit::StackValues) } : std::nullopt,
+            .nestedInvocations = _store.used(Limit::NestedInvocations) });
+        return _script(*this, caller, argument);
     }
 
     /// What a host that called back through a TypedCall returns for its CallError: a trap or host failure as
@@ -423,6 +528,7 @@ class Rig
     std::unique_ptr<isoline::api::IMemoryAllocator> _allocator;
     Store _store;
     std::optional<Instance> _instance;
+    std::map<std::string, TypedCall<uint32_t(uint32_t)>, std::less<>> _typed; ///< CalledBack's handles.
     Reentry _reentry;
     Script _script;
     std::vector<HostEntry> _entries;
@@ -430,9 +536,9 @@ class Rig
 };
 
 /// The ping-pong: h(k) is down(k - 1) + 1, called back; how that ended, it passes on.
-std::expected<uint32_t, Abrupt> pingPong(Rig& rig, HostContext& context, uint32_t argument)
+std::expected<uint32_t, Abrupt> pingPong(Rig& rig, Caller const& caller, uint32_t argument)
 {
-    return rig.reenter(context, "down", argument - 1).transform([](uint32_t value) { return value + 1; });
+    return rig.reenter(caller, "down", argument - 1).transform([](uint32_t value) { return value + 1; });
 }
 
 /// What a host does with a nested call's abrupt end.
@@ -443,11 +549,7 @@ enum class OnFailure : uint8_t
 };
 
 /// Calls @p name(@p argument) once on a fresh rig made @p way.
-Observed observe(Setup const& setup,
-                 std::pair<HostKind, Reentry> way,
-                 Script const& script,
-                 std::string_view name,
-                 uint32_t argument)
+Observed observe(Setup const& setup, Way way, Script const& script, std::string_view name, uint32_t argument)
 {
     auto rig = Rig { setup, way.first, way.second, script };
     return rig.call(name, argument);
@@ -463,18 +565,31 @@ void requireAgreement(Observed const& oracle, Observed const& actual)
     CHECK(actual.steps == oracle.steps);
     CHECK(actual.stackValues == oracle.stackValues);
     CHECK(actual.nestedInvocations == oracle.nestedInvocations);
-    CHECK(actual.entries == oracle.entries);
+    // A re-entry callable's entries read no budget (HostEntry): the rest of each entry is compared.
+    auto const seen = [&](std::vector<HostEntry> entries) {
+        auto const reads =
+            std::ranges::all_of(actual.entries, [](auto const& entry) { return entry.steps.has_value(); });
+        if (!reads)
+            for (auto& entry: entries)
+                entry.steps = entry.stackValues = std::nullopt;
+        return entries;
+    };
+    CHECK(seen(actual.entries) == seen(oracle.entries));
     CHECK(actual.notes == oracle.notes);
 }
 
-/// Calls @p name(@p argument) every way on @p setup, each on a fresh store, and requires every way to agree
-/// with the oracle's.
+/// Calls @p name(@p argument) every way of @p ways (Ways, unless given) on @p setup, each on a fresh store,
+/// and requires every way to agree with the oracle's, the first.
 /// @return The oracle's observation.
-Observed agreeEveryWay(Setup const& setup, Script const& script, std::string_view name, uint32_t argument)
+Observed agreeEveryWay(Setup const& setup,
+                       Script const& script,
+                       std::string_view name,
+                       uint32_t argument,
+                       std::span<Way const> ways = Ways)
 {
-    auto const oracle = observe(setup, Ways[0], script, name, argument);
+    auto const oracle = observe(setup, ways[0], script, name, argument);
     CAPTURE(describe(oracle.error));
-    for (auto const& way: Ways | std::views::drop(1))
+    for (auto const& way: ways | std::views::drop(1))
     {
         CAPTURE(static_cast<int>(way.first), static_cast<int>(way.second), name, argument);
         requireAgreement(oracle, observe(setup, way, script, name, argument));
@@ -509,8 +624,10 @@ TEST_CASE("NestedTypedCall.everyWayBackAgreesWithTheCheckedPathAtEveryLimit", "[
         auto const unlimited = agreeEveryWay(Setup { row, mode, StoreLimits {} }, pingPong, name, argument);
         CAPTURE(describe(unlimited.error));
         REQUIRE(unlimited.value == (name == "run" ? 3U : argument));
-        auto const peakStackValues = std::ranges::max(
-            unlimited.entries | std::views::transform([](auto const& entry) { return entry.stackValues; }));
+        auto const peakStackValues =
+            std::ranges::max(unlimited.entries | std::views::transform([](auto const& entry) {
+                                 return entry.stackValues.value_or(0);
+                             }));
         auto const sweep = [&](StoreLimits const& limits) {
             CAPTURE(limits.maxSteps, limits.maxStackValues, limits.maxCallDepth, limits.maxNestedInvocations);
             std::ignore = agreeEveryWay(Setup { row, mode, limits }, pingPong, name, argument);
@@ -530,8 +647,8 @@ TEST_CASE("NestedTypedCall.aTrapInTheNestedCallIsSwallowedByTheHost", "[typed-ho
 {
     onEveryEngine([](EngineRow const& row, ExecutionMode mode) {
         auto const setup = Setup { row, mode, StoreLimits {} };
-        auto const swallow = [](Rig& rig, HostContext& context, uint32_t argument) {
-            rig.note(noteOf(rig.reenter(context, "trap", argument)));
+        auto const swallow = [](Rig& rig, Caller const& caller, uint32_t argument) {
+            rig.note(noteOf(rig.reenter(caller, "trap", argument)));
             return std::expected<uint32_t, Abrupt> { argument + 100 };
         };
         auto const oracle = agreeEveryWay(setup, swallow, "down", 1);
@@ -562,8 +679,8 @@ TEST_CASE("NestedTypedCall.aFaultInTheNestedCallThenOneInTheOuter", "[typed-host
     isoline::api::testing::skipUnlessWithin(row, GuestFeatures);
     onSettledStack([&] {
         auto const setup = Setup { row, mode, StoreLimits {} };
-        auto const swallow = [](Rig& rig, HostContext& context, uint32_t argument) {
-            rig.note(noteOf(rig.reenter(context, "load", 0x10000)));
+        auto const swallow = [](Rig& rig, Caller const& caller, uint32_t argument) {
+            rig.note(noteOf(rig.reenter(caller, "load", 0x10000)));
             return std::expected<uint32_t, Abrupt> { argument };
         };
         auto const oracle = agreeEveryWay(setup, swallow, "faultAfter", 1);
@@ -583,8 +700,8 @@ TEST_CASE("NestedTypedCall.anInterruptRaisedInsideTheNestedCall", "[typed-host]"
     CAPTURE(static_cast<int>(onFailure));
     onEveryEngine([&](EngineRow const& row, ExecutionMode mode) {
         auto const setup = Setup { row, mode, StoreLimits {} };
-        auto const script = [onFailure](Rig& rig, HostContext& context, uint32_t argument) {
-            auto const nested = rig.reenter(context, "signal", argument);
+        auto const script = [onFailure](Rig& rig, Caller const& caller, uint32_t argument) {
+            auto const nested = rig.reenter(caller, "signal", argument);
             rig.note(noteOf(nested));
             if (!nested && onFailure == OnFailure::PassOn)
                 return nested;
@@ -603,11 +720,11 @@ TEST_CASE("NestedTypedCall.anInterruptRaisedInTheHostBetweenTwoNestedCalls", "[t
     CAPTURE(static_cast<int>(onFailure));
     onEveryEngine([&](EngineRow const& row, ExecutionMode mode) {
         auto const setup = Setup { row, mode, StoreLimits {} };
-        auto const script = [onFailure](Rig& rig, HostContext& context, uint32_t argument) {
-            auto const first = rig.reenter(context, "down", 0);
+        auto const script = [onFailure](Rig& rig, Caller const& caller, uint32_t argument) {
+            auto const first = rig.reenter(caller, "down", 0);
             rig.note(noteOf(first));
             rig.store().interrupter()->interrupt();
-            auto const second = rig.reenter(context, "down", 0);
+            auto const second = rig.reenter(caller, "down", 0);
             rig.note(noteOf(second));
             if (!second && onFailure == OnFailure::PassOn)
                 return second;
@@ -627,8 +744,8 @@ TEST_CASE("NestedTypedCall.anExceptionTheNestedGuestThrowsIsThrownOnByTheHost", 
     // exception again. Caught by the outer guest, or leaving the outermost call uncaught.
     onEveryEngine([](EngineRow const& row, ExecutionMode mode) {
         auto const setup = Setup { row, mode, StoreLimits {} };
-        auto const script = [](Rig& rig, HostContext& context, uint32_t argument) {
-            return rig.reenter(context, "raise", argument + 40);
+        auto const script = [](Rig& rig, Caller const& caller, uint32_t argument) {
+            return rig.reenter(caller, "raise", argument + 40);
         };
         CHECK(agreeEveryWay(setup, script, "catch", 2).value == 42U);
         auto const uncaught = agreeEveryWay(setup, script, "down", 2);
@@ -644,14 +761,14 @@ TEST_CASE("NestedTypedCall.anExceptionTheHostThrowsIsCaughtByTheNestedGuest", "[
     // returns its payload, 41, to h(2), which adds one.
     onEveryEngine([](EngineRow const& row, ExecutionMode mode) {
         auto const setup = Setup { row, mode, StoreLimits {} };
-        auto const script = [](Rig& rig, HostContext& context, uint32_t argument) {
+        auto const script = [](Rig& rig, Caller const& caller, uint32_t argument) {
             if (argument == 1)
-                return std::expected<uint32_t, Abrupt> { std::unexpected { rig.raise(context, 41) } };
-            return rig.reenter(context, "catch", argument - 1).transform([](uint32_t value) {
+                return std::expected<uint32_t, Abrupt> { std::unexpected { rig.raise(caller, 41) } };
+            return rig.reenter(caller, "catch", argument - 1).transform([](uint32_t value) {
                 return value + 1;
             });
         };
-        auto const oracle = agreeEveryWay(setup, script, "down", 2);
+        auto const oracle = agreeEveryWay(setup, script, "down", 2, ContextWays);
         CHECK(oracle.value == 42U);
         CHECK(oracle.stackValues == 0);
     });
@@ -665,8 +782,8 @@ TEST_CASE("NestedTypedCall.recursionEndsAtMaxNestedInvocationsAtTheSameHop", "[t
     CAPTURE(static_cast<int>(onFailure));
     onEveryEngine([&](EngineRow const& row, ExecutionMode mode) {
         auto const setup = Setup { row, mode, StoreLimits { .maxNestedInvocations = 10 } };
-        auto const script = [onFailure](Rig& rig, HostContext& context, uint32_t argument) {
-            auto const nested = rig.reenter(context, "down", argument - 1);
+        auto const script = [onFailure](Rig& rig, Caller const& caller, uint32_t argument) {
+            auto const nested = rig.reenter(caller, "down", argument - 1);
             if (!nested)
             {
                 rig.note(noteOf(nested));
@@ -709,10 +826,10 @@ TEST_CASE("NestedTypedCall.recursionEndsAtTheNativeStack", "[typed-host]")
                                                  .maxStackValues = 1'000'000'000,
                                                  .maxNestedInvocations = 100'000 },
                                    Grant };
-        auto const script = [](Rig& rig, HostContext& context, uint32_t argument) {
+        auto const script = [](Rig& rig, Caller const& caller, uint32_t argument) {
             auto volatile* const room = static_cast<std::byte*>(ISOLINE_NESTED_TEST_ALLOCA(Room));
             *room = std::byte { 1 };
-            auto const nested = rig.reenter(context, "down", argument - 1);
+            auto const nested = rig.reenter(caller, "down", argument - 1);
             if (!nested)
             {
                 rig.note(noteOf(nested));
@@ -748,5 +865,751 @@ TEST_CASE("NestedTypedCall.returnCallCallIndirectAndCallRefReachTheReenteringImp
             std::ignore =
                 agreeEveryWay(Setup { row, mode, StoreLimits { .maxSteps = steps } }, pingPong, name, 3);
         }
+    });
+}
+
+TEST_CASE("NestedTypedCall.reentryRootSlotsNeverMoveAsTheyGrow", "[typed-host]")
+{
+    // A registered slot is linked into the store's root list by its address: growing the stack's slots past
+    // the inline ones adds chunks and moves none.
+    using isoline::execution::LaneRootSlots;
+    auto const index = isoline::execution::CompiledCodeIndex {};
+    auto const state = isoline::compiler::ExecutionState {};
+    auto const stack = isoline::runtime::NativeStackState {};
+    auto slots = LaneRootSlots { index, state, stack };
+    auto const lastInline = LaneRootSlots::InlineSlots - 1;
+    auto* const first = slots.at(0);
+    auto* const last = slots.at(lastInline);
+    REQUIRE(first != nullptr);
+    REQUIRE(last != nullptr);
+    CHECK(slots.at(lastInline + 1) == nullptr);
+    auto const deepIndex = lastInline + (2 * LaneRootSlots::ChunkSlots);
+    REQUIRE(slots.grow(deepIndex));
+    auto* const deep = slots.at(deepIndex);
+    REQUIRE(deep != nullptr);
+    CHECK(slots.at(deepIndex + LaneRootSlots::ChunkSlots) == nullptr);
+    REQUIRE(slots.grow(deepIndex + (3 * LaneRootSlots::ChunkSlots)));
+    CHECK(slots.at(0) == first);
+    CHECK(slots.at(lastInline) == last);
+    CHECK(slots.at(deepIndex) == deep);
+    CHECK_FALSE(first->registration.has_value());
+}
+
+TEST_CASE("NestedTypedCall.reentryCallsBackPastTheInlineRootSlots", "[typed-host]")
+{
+    // A re-entry callable's calls back through the lane, 80 deep, under the default nesting limit (100): past
+    // the stack's 64 inline root slots into a chunk, each depth's roots registered from its own slot as its
+    // call begins and unregistered as it ends, so that the run returns 80 every time, and a deeper run after
+    // a shallower one reuses the slots it made.
+    static_assert(isoline::execution::LaneRootSlots::InlineSlots < 80);
+    auto const rows = isoline::api::testing::engineRows();
+    auto const compiled = std::ranges::find(rows, ExecutionEngine::Compiled, &EngineRow::engine);
+    if (compiled == rows.end())
+        SKIP("the compiled engine runs no code on this host");
+    isoline::api::testing::skipUnlessWithin(*compiled, GuestFeatures);
+    onSettledStack([&] {
+        auto const setup = Setup { *compiled, ExecutionMode::Production, StoreLimits {} };
+        auto const allocator = setup.engine().defaultMemoryAllocator();
+        auto store = Store { setup.engine(), *allocator };
+        auto down = std::optional<isoline::api::TypedCall<uint32_t(uint32_t)>> {};
+        auto const type =
+            FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } };
+        auto imports = Imports {};
+        imports.define("host",
+                       "h",
+                       type,
+                       isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                           [&down](isoline::api::ReentryContext& context, uint32_t value) noexcept {
+                               auto const nested = down->call(context, value - 1);
+                               return nested ? *nested + 1 : 0;
+                           }));
+        imports.define(
+            "host",
+            "interrupt",
+            FuncType {},
+            isoline::api::makeHostFunction(
+                [](HostContext& /*context*/,
+                   std::span<Value const> /*arguments*/,
+                   std::span<Value> /*results*/) noexcept -> std::expected<void, Abrupt> { return {}; }));
+        auto const instance = store.instantiate(setup.module(), imports);
+        REQUIRE(instance.has_value());
+        auto const typed = instance->typed<uint32_t(uint32_t)>("down");
+        REQUIRE(typed.has_value());
+        down.emplace(*typed);
+        for (auto const depth: { uint32_t { 3 }, uint32_t { 80 }, uint32_t { 80 }, uint32_t { 12 } })
+        {
+            CAPTURE(depth);
+            auto const result = down->call(store, depth);
+            REQUIRE(result.has_value());
+            CHECK(*result == depth);
+            CHECK(store.used(Limit::NestedInvocations) == 0);
+        }
+    });
+}
+
+namespace
+{
+
+/// The compiled engine's row, where this build runs one; else the case is skipped.
+[[nodiscard]] EngineRow compiledRow()
+{
+    auto const rows = isoline::api::testing::engineRows();
+    auto const compiled = std::ranges::find(rows, ExecutionEngine::Compiled, &EngineRow::engine);
+    if (compiled == rows.end())
+        SKIP("the compiled engine runs no code on this host");
+    isoline::api::testing::skipUnlessWithin(*compiled, GuestFeatures);
+    return *compiled;
+}
+
+/// A re-entry rig's ping-pong down(@p argument), checked against the oracle's and returned with the calls
+/// back that took the checked path meanwhile.
+struct LaneRun
+{
+    Observed observed;    ///< How it ended.
+    uint64_t checked = 0; ///< The calls back of it the lane did not take.
+};
+
+/// Runs down(@p argument) on @p rig, whose host plays the ping-pong.
+[[nodiscard]] LaneRun runOnRig(Rig& rig, std::string_view name, uint32_t argument)
+{
+    auto const before = rig.callsBackChecked();
+    REQUIRE(before.has_value());
+    auto observed = rig.call(name, argument);
+    return LaneRun { .observed = std::move(observed), .checked = *rig.callsBackChecked() - *before };
+}
+
+} // namespace
+
+TEST_CASE("NestedTypedCall.aCallBackTakesTheLane", "[typed-host]")
+{
+    // The store's first call back is checked (the lane, never prepared, compares no callable generation),
+    // and readies the lane: every later one takes it, at depth 1 and at depth N, in both modes.
+    auto const row = compiledRow();
+    auto const mode = GENERATE(from_range(Modes));
+    CAPTURE(static_cast<int>(mode));
+    onSettledStack([&] {
+        auto const setup = Setup { row, mode, StoreLimits {} };
+        auto rig = Rig { setup, HostKind::Reentry, Reentry::TypedReentry, pingPong };
+        auto const first = runOnRig(rig, "run", 3);
+        CHECK(first.observed.value == 3U);
+        CHECK(first.checked == 1);
+        for (auto const& [name, argument]:
+             { std::pair { std::string_view { "run" }, 5U }, std::pair { std::string_view { "down" }, 6U } })
+        {
+            CAPTURE(name, argument);
+            auto const again = runOnRig(rig, name, argument);
+            CHECK(again.observed.value == argument);
+            CHECK(again.checked == 0);
+            CHECK(again.observed.nestedInvocations == 0);
+            CHECK(again.observed.stackValues == 0);
+        }
+    });
+}
+
+TEST_CASE("NestedTypedCall.eachRefusalAloneTakesTheCheckedPathWithTheSameResult", "[typed-host]")
+{
+    // One row of the lane's admission (execution::ReentryLane::admits(), D4) violated at a time, on a rig
+    // whose lane is ready: the call back it refuses takes the checked path, and the run ends as the oracle's
+    // (a generic host calling back through HostContext::invoke()) under the same violation.
+    auto const row = compiledRow();
+    onSettledStack([&] {
+        SECTION("the nesting limit, reached")
+        {
+            // At most 4 nested invocations: the call back that would be the fifth is refused, and traps.
+            auto const setup =
+                Setup { row, ExecutionMode::Production, StoreLimits { .maxNestedInvocations = 4 } };
+            auto rig = Rig { setup, HostKind::Reentry, Reentry::TypedReentry, pingPong };
+            std::ignore = runOnRig(rig, "down", 1);
+            auto const refused = runOnRig(rig, "down", 10);
+            auto const oracle = observe(setup, Ways[0], pingPong, "down", 10);
+            requireAgreement(oracle, refused.observed);
+            CHECK(trapOf(refused.observed.error) == TrapCode::CallStackExhausted);
+            CHECK(refused.checked == 1);
+        }
+        SECTION("the step budget, held")
+        {
+            // An invocation the embedder holds open (Store::openInvocation()) keeps the budget held.
+            auto const setup = Setup { row, ExecutionMode::Production, StoreLimits {} };
+            auto rig = Rig { setup, HostKind::Reentry, Reentry::TypedReentry, pingPong };
+            std::ignore = runOnRig(rig, "run", 1);
+            auto oracle = Rig { setup, HostKind::Generic, Reentry::Invoke, pingPong };
+            auto const heldRun = [&](Rig& subject) {
+                auto const held = subject.store().openInvocation();
+                return subject.call("down", 3);
+            };
+            auto const before = *rig.callsBackChecked();
+            auto const refused = heldRun(rig);
+            requireAgreement(heldRun(oracle), refused);
+            CHECK(refused.value == 3U);
+            CHECK(*rig.callsBackChecked() - before == 3);
+            // Released, the lane takes the next call back again.
+            CHECK(runOnRig(rig, "down", 3).checked == 0);
+        }
+        SECTION("a poll observer")
+        {
+            auto const setup = Setup { row, ExecutionMode::Production, StoreLimits {} };
+            auto counter = isoline::runtime::testing::PollCounter {};
+            auto rig = Rig { setup, HostKind::Reentry, Reentry::TypedReentry, pingPong, &counter };
+            auto oracleCounter = isoline::runtime::testing::PollCounter {};
+            auto oracle = Rig { setup, HostKind::Generic, Reentry::Invoke, pingPong, &oracleCounter };
+            std::ignore = runOnRig(rig, "run", 1);
+            std::ignore = oracle.call("run", 1);
+            auto const refused = runOnRig(rig, "down", 4);
+            requireAgreement(oracle.call("down", 4), refused.observed);
+            CHECK(refused.checked == 4);
+            CHECK(counter.count(isoline::runtime::PollSite::FunctionEntry)
+                  == oracleCounter.count(isoline::runtime::PollSite::FunctionEntry));
+        }
+        SECTION("code published since the lane was readied")
+        {
+            // A module instantiated in the store bumps its callable generation (D9): the next call back is
+            // checked, synchronizes the thread and readies the lane again.
+            auto const setup = Setup { row, ExecutionMode::Production, StoreLimits {} };
+            auto rig = Rig { setup, HostKind::Reentry, Reentry::TypedReentry, pingPong };
+            std::ignore = runOnRig(rig, "run", 1);
+            REQUIRE(runOnRig(rig, "run", 2).checked == 0);
+            auto const bytes =
+                isoline::text::compileText(R"((module (func (export "f"))))", isoline::text::TextLimits {});
+            REQUIRE(bytes.has_value());
+            auto const module = setup.engine().load(*bytes);
+            REQUIRE(module.has_value());
+            REQUIRE(rig.store().instantiate(*module, Imports {}).has_value());
+            auto const refused = runOnRig(rig, "run", 3);
+            CHECK(refused.observed.value == 3U);
+            CHECK(refused.checked == 1);
+            CHECK(runOnRig(rig, "run", 3).checked == 0);
+        }
+        SECTION("the native stack, too short for the entry")
+        {
+            // Each host frame takes 64 KiB of a 1 MiB grant: the call back whose entry no longer fits above
+            // the floor is refused, and traps CallStackExhausted on the checked path, which the hosts pass
+            // on.
+            constexpr auto Room = std::size_t { 64 } << 10U;
+            auto const setup = Setup { row,
+                                       ExecutionMode::Production,
+                                       StoreLimits { .maxCallDepth = 1'000'000,
+                                                     .maxStackValues = 1'000'000'000,
+                                                     .maxNestedInvocations = 100'000 },
+                                       uint64_t { 1 } << 20U };
+            auto const script = [](Rig& rig, Caller const& caller, uint32_t argument) {
+                auto volatile* const room = static_cast<std::byte*>(ISOLINE_NESTED_TEST_ALLOCA(Room));
+                *room = std::byte { 1 };
+                return rig.reenter(caller, "down", argument - 1).transform([](uint32_t value) {
+                    return value + 1;
+                });
+            };
+            auto rig = Rig { setup, HostKind::Reentry, Reentry::TypedReentry, script };
+            std::ignore = runOnRig(rig, "down", 1);
+            auto const refused = runOnRig(rig, "down", 1'000);
+            CHECK(trapOf(refused.observed.error) == TrapCode::CallStackExhausted);
+            CHECK(refused.checked >= 1);
+            CHECK(refused.observed.nestedInvocations == 0);
+            CHECK(refused.observed.stackValues == 0);
+            CHECK(runOnRig(rig, "down", 3).observed.value == 3U);
+        }
+    });
+}
+
+TEST_CASE("NestedTypedCall.anotherStoresTypedCallIsAnArgumentMismatch", "[typed-host]")
+{
+    // A TypedCall of another store's function, called back through a context of this one: refused, nothing
+    // run, as HostContext::invoke() refuses a function its store does not hold, on every engine.
+    onEveryEngine([](EngineRow const& row, ExecutionMode mode) {
+        auto const setup = Setup { row, mode, StoreLimits {} };
+        auto other = Rig { setup, HostKind::Generic, Reentry::Invoke, pingPong };
+        auto const& foreign = other.typed("down");
+        auto const mismatch = Abrupt { isoline::api::HostFailure {
+            .kind = isoline::api::HostFailureKind::ArgumentMismatch, .code = 0, .mismatch = std::nullopt } };
+        for (auto const& way: { Way { HostKind::Reentry, Reentry::TypedReentry },
+                                Way { HostKind::Typed, Reentry::TypedContext },
+                                Way { HostKind::Generic, Reentry::TypedContext } })
+        {
+            CAPTURE(static_cast<int>(way.first));
+            auto const script = [&](Rig&, Caller const& caller, uint32_t argument) {
+                auto const result = caller.reentry != nullptr ? foreign.call(*caller.reentry, argument)
+                                                              : foreign.call(*caller.host, argument);
+                CHECK(result == std::expected<uint32_t, Abrupt> { std::unexpected { mismatch } });
+                return std::expected<uint32_t, Abrupt> { argument };
+            };
+            auto rig = Rig { setup, way.first, way.second, script };
+            CHECK(rig.call("down", 3).value == 3U);
+            CHECK(rig.call("down", 4).value == 4U);
+        }
+    });
+}
+
+namespace
+{
+
+/// A guest whose import h, a re-entry callable, calls back exports of every signature the typed lane takes:
+/// every number type, V128, more arguments than any convention passes in registers, and 0 to 4 results.
+constexpr auto SignatureGuest = std::string_view { R"((module
+  (import "host" "h" (func $h (param i32) (result i32)))
+  (func (export "go") (param i32) (result i32) (call $h (local.get 0)))
+  (func (export "nothing"))
+  (func (export "i64") (param i64) (result i64) (i64.mul (local.get 0) (i64.const 3)))
+  (func (export "f32") (param f32) (result f32) (f32.mul (local.get 0) (f32.const 2)))
+  (func (export "f64") (param f64) (result f64) (f64.add (local.get 0) (f64.const 0.5)))
+  (func (export "inverse") (param f32) (result f32) (f32.div (f32.const 1) (local.get 0)))
+  (func (export "lanes") (param v128) (result v128) (i32x4.add (local.get 0) (local.get 0)))
+  (func (export "pair") (param i32 i64) (result i64 i32) (local.get 1) (local.get 0))
+  (func (export "triple") (param f32 f64 i32) (result i32 f64 f32) (local.get 2) (local.get 1) (local.get 0))
+  (func (export "mixed") (param i32 i64 f32 f64 v128 i32 i64 f64 i32 i64 i32) (result i64 v128 f32 i32)
+    (i64.add (local.get 1) (i64.add (local.get 6) (local.get 9)))
+    (local.get 4)
+    (f32.add (local.get 2) (f32.demote_f64 (f64.add (local.get 3) (local.get 7))))
+    (i32.add (local.get 0) (i32.add (local.get 5) (i32.add (local.get 8) (local.get 10)))))
+  (func (export "trapIf") (param i32) (result i64 v128)
+    (if (local.get 0) (then (unreachable)))
+    (i64.const 7) (v128.const i64x2 1 2)))
+)" };
+
+} // namespace
+
+TEST_CASE("NestedTypedCall.everySignatureCallsBackAsTheReferenceInterpreterDoes", "[typed-host]")
+{
+    // Each call back's result is what the reference interpreter's checked call back returns, on every
+    // engine; on the compiled one every call back after the first takes the lane, a trap in a call back of
+    // cells included.
+    using isoline::api::V128;
+    using Mixed = std::tuple<int64_t, V128, float, int32_t>(
+        int32_t, int64_t, float, double, V128, uint32_t, uint64_t, double, int32_t, int64_t, uint32_t);
+    auto const vector = V128 { .lanes = { 0x0000'0002'0000'0001ULL, 0x0000'0004'0000'0003ULL } };
+    onEveryEngine([&](EngineRow const& row, ExecutionMode mode) {
+        auto engine = Engine { [&] {
+            auto config = isoline::api::testing::contract::configOf(StoreLimits {}, row);
+            config.mode = mode;
+            if (mode == ExecutionMode::Deterministic)
+            {
+                config.store.maxCallDepth = DeterministicCallDepth;
+                config.store.maxStackValues = DeterministicStackValues;
+                if (auto const rule = isoline::api::hostFrameRule();
+                    rule && row.engine == ExecutionEngine::Compiled)
+                    config.nativeStackBytes =
+                        isoline::api::requiredNativeStack(*rule, config.store, isoline::api::WideValues::Yes);
+            }
+            return config;
+        }() };
+        auto const bytes = isoline::text::compileText(SignatureGuest, isoline::text::TextLimits {});
+        REQUIRE(bytes.has_value());
+        auto const module = engine.load(*bytes);
+        REQUIRE(module.has_value());
+        auto const allocator = engine.defaultMemoryAllocator();
+        auto store = Store { engine, *allocator };
+        struct Handles
+        {
+            TypedCall<void()> nothing;
+            TypedCall<int64_t(int64_t)> i64;
+            TypedCall<float(float)> f32;
+            TypedCall<double(double)> f64;
+            TypedCall<V128(V128)> lanes;
+            TypedCall<std::tuple<int64_t, int32_t>(int32_t, int64_t)> pair;
+            TypedCall<std::tuple<int32_t, double, float>(float, double, int32_t)> triple;
+            TypedCall<Mixed> mixed;
+            TypedCall<std::tuple<int64_t, V128>(int32_t)> trapIf;
+        };
+        auto handles = std::optional<Handles> {};
+        auto failures = std::vector<std::string> {};
+        auto const expect = [&](bool holds, std::string_view what) {
+            if (!holds)
+                failures.emplace_back(what);
+        };
+        auto imports = Imports {};
+        imports.define(
+            "host",
+            "h",
+            FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+            isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>([&](ReentryContext& context,
+                                                                        uint32_t value) noexcept {
+                auto const& calls = *handles;
+                auto const signed64 = static_cast<int64_t>(value);
+                expect(calls.nothing.call(context).has_value(), "nothing");
+                expect(calls.i64.call(context, -signed64) == std::expected<int64_t, Abrupt> { -3 * signed64 },
+                       "i64");
+                expect(calls.f32.call(context, 1.25F) == std::expected<float, Abrupt> { 2.5F }, "f32");
+                expect(calls.f64.call(context, 2.0) == std::expected<double, Abrupt> { 2.5 }, "f64");
+                expect(calls.lanes.call(context, vector)
+                           == std::expected<V128, Abrupt> { V128 {
+                               .lanes = { 0x0000'0004'0000'0002ULL, 0x0000'0008'0000'0006ULL } } },
+                       "lanes");
+                expect(calls.pair.call(context, -5, signed64 << 40U)
+                           == std::expected<std::tuple<int64_t, int32_t>, Abrupt> { std::tuple {
+                               signed64 << 40U, -5 } },
+                       "pair");
+                expect(calls.triple.call(context, 0.75F, -1.5, 9)
+                           == std::expected<std::tuple<int32_t, double, float>, Abrupt> { std::tuple {
+                               9, -1.5, 0.75F } },
+                       "triple");
+                auto const mixed = calls.mixed.call(context,
+                                                    -1,
+                                                    -2,
+                                                    1.5F,
+                                                    2.25,
+                                                    vector,
+                                                    0xffff'fff0U,
+                                                    0xffff'ffff'ffff'fff0ULL,
+                                                    4.5,
+                                                    100,
+                                                    1000,
+                                                    value);
+                expect(mixed
+                           == std::expected<std::tuple<int64_t, V128, float, int32_t>, Abrupt> { std::tuple {
+                               int64_t { -2 - 16 + 1000 },
+                               vector,
+                               8.25F,
+                               static_cast<int32_t>(-1 - 16 + 100 + value) } },
+                       "mixed");
+                expect(calls.trapIf.call(context, 0)
+                           == std::expected<std::tuple<int64_t, V128>, Abrupt> { std::tuple {
+                               int64_t { 7 }, V128 { .lanes = { 1, 2 } } } },
+                       "trapIf(0)");
+                auto const trapped = calls.trapIf.call(context, 1);
+                expect(!trapped && trapOf(trapped.error()) == TrapCode::Unreachable, "trapIf(1)");
+                return value + 1;
+            }));
+        auto const instance = store.instantiate(*module, imports);
+        REQUIRE(instance.has_value());
+        handles.emplace(Handles {
+            .nothing = *instance->typed<void()>("nothing"),
+            .i64 = *instance->typed<int64_t(int64_t)>("i64"),
+            .f32 = *instance->typed<float(float)>("f32"),
+            .f64 = *instance->typed<double(double)>("f64"),
+            .lanes = *instance->typed<V128(V128)>("lanes"),
+            .pair = *instance->typed<std::tuple<int64_t, int32_t>(int32_t, int64_t)>("pair"),
+            .triple = *instance->typed<std::tuple<int32_t, double, float>(float, double, int32_t)>("triple"),
+            .mixed = *instance->typed<Mixed>("mixed"),
+            .trapIf = *instance->typed<std::tuple<int64_t, V128>(int32_t)>("trapIf") });
+        auto const go = instance->typed<uint32_t(uint32_t)>("go");
+        REQUIRE(go.has_value());
+        auto const* const target =
+            isoline::api::testing::RuntimeAccess::typedTargetOf(store, *instance->function("nothing"));
+        for (auto const value: { 1U, 2U, 3U })
+        {
+            CAPTURE(value);
+            auto const checkedBefore = target != nullptr ? target->reentry->callsBackChecked() : 0;
+            CHECK(go->call(store, value) == std::expected<uint32_t, CallError> { value + 1 });
+            CAPTURE(failures);
+            CHECK(failures.empty());
+            failures.clear();
+            // The first call back readied the lane: every one after takes it.
+            if (target != nullptr && value > 1)
+                CHECK(target->reentry->callsBackChecked() == checkedBefore);
+            CHECK(store.used(Limit::NestedInvocations) == 0);
+            CHECK(store.used(Limit::StackValues) == 0);
+        }
+    });
+}
+
+namespace
+{
+
+/// A guest for calls back on a fiber: h makes h(k) = down(k - 1) + id(1), calling back; down(0) calls pause,
+/// which suspends the fiber the store runs on, once; drive runs the case's host function, which starts the
+/// fiber and resumes it from inside its guest call, whose budget the fiber's invocations charge (P12 D6).
+constexpr auto FiberGuest = std::string_view { R"((module
+  (import "host" "h" (func $h (param i32) (result i32)))
+  (import "host" "pause" (func $pause))
+  (import "host" "drive" (func $drive))
+  (func (export "down") (param $k i32) (result i32)
+    (if (result i32) (i32.eqz (local.get $k))
+      (then (call $pause) (i32.const 0))
+      (else (call $h (local.get $k)))))
+  (func (export "id") (param i32) (result i32) (local.get 0))
+  (func (export "drive") (param i32) (result i32) (call $drive) (local.get 0)))
+)" };
+
+} // namespace
+
+TEST_CASE("NestedTypedCall.callsBackOnAFiberSuspendedInsideAndResumedOnAnotherThread", "[typed-host]")
+{
+    // Inside drive's host call, a fiber runs down(3): its calls back take the lane on its own stack, their
+    // roots registered from its own slots, until down(0) suspends it three calls back deep. Meanwhile the
+    // thread calls down(2) back on its own stack, its roots linked and unlinked out of LIFO order with the
+    // fiber's; then another thread resumes the fiber, and the fiber's calls back after the move take the lane
+    // too: the pause host call it was suspended in synchronized the thread it returned on (D9; a re-entry
+    // callable itself reaches nothing that could move it), and the stack's floor is its own again. A context
+    // callable calling back through its HostContext, the oracle, ends the same.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const row = compiledRow();
+    auto const kind = GENERATE(HostKind::Typed, HostKind::Reentry);
+    CAPTURE(static_cast<int>(kind));
+    auto engine = Engine { isoline::api::testing::contract::configOf(StoreLimits {}, row) };
+    auto const bytes = isoline::text::compileText(FiberGuest, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const module = engine.load(*bytes);
+    REQUIRE(module.has_value());
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = Store { engine, *allocator };
+    auto stacks = isoline::fiber::testing::SystemFiberStacks {};
+    auto driver = isoline::runtime::testing::FiberDriver { isoline::api::testing::runtimeOf(store), stacks };
+    auto down = std::optional<TypedCall<uint32_t(uint32_t)>> {};
+    auto id = std::optional<TypedCall<uint32_t(uint32_t)>> {};
+    auto paused = false;
+    auto failed = std::vector<std::string_view> {};
+    auto onFiber = std::optional<std::expected<uint32_t, CallError>> {};
+    auto onThread = std::optional<std::expected<uint32_t, Abrupt>> {};
+    auto imports = Imports {};
+    auto const none = FuncType {};
+    auto const sum = [&](auto& context, uint32_t k) {
+        auto const nested = down->call(context, k - 1);
+        auto const one = id->call(context, 1);
+        if (!nested || !one)
+            failed.emplace_back("a call back");
+        return (nested ? *nested : 0) + (one ? *one : 0);
+    };
+    auto const hType = FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } };
+    if (kind == HostKind::Reentry)
+        imports.define("host",
+                       "h",
+                       hType,
+                       isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                           [&](ReentryContext& context, uint32_t k) noexcept { return sum(context, k); }));
+    else
+        imports.define("host",
+                       "h",
+                       hType,
+                       isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                           [&](HostContext& context, uint32_t k) noexcept { return sum(context, k); }));
+    imports.define(
+        "host",
+        "pause",
+        none,
+        isoline::api::makeHostFunction([&](HostContext&,
+                                           std::span<Value const>,
+                                           std::span<Value>) noexcept -> std::expected<void, Abrupt> {
+            if (driver.runsTheStore() && !paused)
+            {
+                paused = true;
+                driver.suspend();
+            }
+            return {};
+        }));
+    imports.define(
+        "host",
+        "drive",
+        none,
+        isoline::api::makeHostFunction([&](HostContext& context,
+                                           std::span<Value const>,
+                                           std::span<Value>) noexcept -> std::expected<void, Abrupt> {
+            if (driver.start([&] { onFiber = down->call(store, 3); })
+                != isoline::fiber::FiberState::Suspended)
+                failed.emplace_back("the fiber did not suspend");
+            onThread = down->call(context, 2);
+            auto const resumed =
+                isoline::api::testing::contract::onPreparedThread(engine, [&] { return driver.resume(); });
+            if (resumed != std::optional { isoline::fiber::FiberState::Finished })
+                failed.emplace_back("the fiber did not finish on the other thread");
+            return {};
+        }));
+    onSettledStack([&] {
+        auto const instance = store.instantiate(*module, imports);
+        REQUIRE(instance.has_value());
+        down.emplace(*instance->typed<uint32_t(uint32_t)>("down"));
+        id.emplace(*instance->typed<uint32_t(uint32_t)>("id"));
+        auto const drive = instance->typed<uint32_t(uint32_t)>("drive");
+        REQUIRE(drive.has_value());
+        auto const* const target =
+            isoline::api::testing::RuntimeAccess::typedTargetOf(store, *instance->function("down"));
+        REQUIRE(target != nullptr);
+        // The lane readied by the store's first call back, on the thread's own stack.
+        REQUIRE(down->call(store, 1) == std::expected<uint32_t, CallError> { 1U });
+        auto const checked = target->reentry->callsBackChecked();
+        CHECK(drive->call(store, 7) == std::expected<uint32_t, CallError> { 7U });
+        CHECK(paused);
+        CHECK(failed.empty());
+        REQUIRE(onFiber.has_value());
+        CHECK(*onFiber == std::expected<uint32_t, CallError> { 3U });
+        REQUIRE(onThread.has_value());
+        CHECK(*onThread == std::expected<uint32_t, Abrupt> { 2U });
+        if (kind == HostKind::Reentry)
+            CHECK(target->reentry->callsBackChecked() == checked);
+        CHECK(store.used(Limit::NestedInvocations) == 0);
+        CHECK(store.used(Limit::StackValues) == 0);
+        CHECK(down->call(store, 4) == std::expected<uint32_t, CallError> { 4U });
+    });
+}
+
+namespace
+{
+
+/// A guest whose outer function holds a struct in a local across h, a re-entry callable that calls back
+/// churn, which allocates until collections run; the outer reads the struct after.
+constexpr auto ObjectGuest = std::string_view { R"((module
+  (type $box (struct (field i32)))
+  (import "host" "h" (func $h (param i32) (result i32)))
+  (func (export "outer") (param $n i32) (result i32) (local $held (ref null $box))
+    (local.set $held (struct.new $box (i32.add (local.get $n) (i32.const 1000))))
+    (i32.add (call $h (local.get $n)) (struct.get $box 0 (local.get $held))))
+  (func (export "churn") (param $n i32) (result i32) (local $kept (ref null $box)) (local $i i32)
+    (local.set $kept (struct.new $box (local.get $n)))
+    (block $done (loop $next
+      (br_if $done (i32.ge_u (local.get $i) (i32.const 64)))
+      (drop (struct.new $box (local.get $i)))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $next)))
+    (struct.get $box 0 (local.get $kept))))
+)" };
+
+} // namespace
+
+TEST_CASE("NestedTypedCall.aCollectionInsideACallBackWalksTheOuterAndNestedFrames", "[typed-host]")
+{
+    // Under the stress collector (a collection at every safepoint, a freed object poisoned): collections
+    // inside a call back through the lane walk the nested frames from their own exit and the outer ones from
+    // the exit the lane parked, so that the object each holds in a local survives, by content. Under the null
+    // collector, which reclaims nothing, the heap holds exactly the checked path's bytes once the outermost
+    // call is back: what the call back allocated inline was adopted (finding B of
+    // tests/fuzz/campaigns/p20b.json). The oracle is a generic host calling back through
+    // HostContext::invoke().
+    using CollectorFactory = std::unique_ptr<isoline::garbagecollection::ICollector> (*)();
+    auto const stress = GENERATE(true, false);
+    CAPTURE(stress);
+    auto const collector =
+        stress
+            ? CollectorFactory { isoline::garbagecollection::testing::makeStressCollector }
+            : isoline::garbagecollection::CollectorTable[std::to_underlying(
+                                                             isoline::garbagecollection::CollectorKind::None)]
+                  .factory;
+    auto const row = compiledRow();
+    isoline::api::testing::skipUnlessWithin(
+        row, isoline::FeatureSet::none().with(isoline::Feature::GarbageCollection));
+    auto engine = Engine { isoline::api::testing::contract::configOf(StoreLimits {}, row) };
+    auto const bytes = isoline::text::compileText(ObjectGuest, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const module = engine.load(*bytes);
+    REQUIRE(module.has_value());
+    // The heap a way leaves behind, and its collections.
+    struct Left
+    {
+        std::optional<uint32_t> value;
+        uint64_t usedBytes = 0;
+        uint64_t collections = 0;
+    };
+    auto const run = [&](HostKind kind) {
+        auto const allocator = engine.defaultMemoryAllocator();
+        auto const store =
+            isoline::api::testing::RuntimeAccess::storeWithCollector(engine, *allocator, collector);
+        auto churn = std::optional<TypedCall<uint32_t(uint32_t)>> {};
+        auto churnAddress = isoline::api::FuncAddr { 0 };
+        auto imports = Imports {};
+        auto const type =
+            FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } };
+        if (kind == HostKind::Reentry)
+            imports.define("host",
+                           "h",
+                           type,
+                           isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                               [&](ReentryContext& context, uint32_t n) noexcept {
+                                   auto const churned = churn->call(context, n);
+                                   return churned ? *churned : 0;
+                               }));
+        else
+            imports.define("host",
+                           "h",
+                           type,
+                           isoline::api::makeHostFunction(
+                               [&](HostContext& context,
+                                   std::span<Value const> arguments,
+                                   std::span<Value> results) noexcept -> std::expected<void, Abrupt> {
+                                   auto churned = std::array { Value { I32 {} } };
+                                   if (auto const invoked = context.invoke(churnAddress, arguments, churned);
+                                       !invoked)
+                                       return std::unexpected { invoked.error() };
+                                   results[0] = churned[0];
+                                   return {};
+                               }));
+        auto left = Left {};
+        onSettledStack([&] {
+            auto const instance = store->instantiate(*module, imports);
+            REQUIRE(instance.has_value());
+            churn.emplace(*instance->typed<uint32_t(uint32_t)>("churn"));
+            churnAddress = instance->function("churn")->address();
+            auto const outer = instance->typed<uint32_t(uint32_t)>("outer");
+            REQUIRE(outer.has_value());
+            for (auto const n: { 1U, 2U, 3U })
+            {
+                auto const result = outer->call(*store, n);
+                if (!result)
+                    return;
+                left.value = *result;
+            }
+            auto const& runtime = isoline::api::testing::runtimeOf(*store);
+            left.usedBytes = runtime.heap().usedBytes();
+            left.collections = runtime.completedCollections();
+        });
+        return left;
+    };
+    auto const oracle = run(HostKind::Generic);
+    auto const lane = run(HostKind::Reentry);
+    CHECK(oracle.value == std::optional { 3U + 1003U });
+    CHECK(lane.value == oracle.value);
+    if (stress)
+    {
+        // Not vacuous: collections ran, the call backs' among them.
+        CHECK(oracle.collections > 0);
+        CHECK(lane.collections > 0);
+    }
+    else
+        CHECK(lane.usedBytes == oracle.usedBytes);
+}
+
+TEST_CASE("NestedTypedCall.aCallBackRunsUnderTheHostsRoundingMode", "[typed-host]")
+{
+    // D10, the owner's ruling for every typed call: a call back through the lane finds the floating-point
+    // control as the re-entry callable left it, and leaves it so. inverse(3) is f32 1/3, whose rounding each
+    // mode decides.
+    auto const row = compiledRow();
+    auto engine = Engine { isoline::api::testing::contract::configOf(StoreLimits {}, row) };
+    auto const bytes = isoline::text::compileText(SignatureGuest, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const module = engine.load(*bytes);
+    REQUIRE(module.has_value());
+    auto const allocator = engine.defaultMemoryAllocator();
+    auto store = Store { engine, *allocator };
+    auto inverse = std::optional<TypedCall<float(float)>> {};
+    auto mode = FE_TONEAREST;
+    auto seen = std::vector<std::pair<uint32_t, uint32_t>> {}; // the guest's quotient, the host's
+    auto modeAfter = std::vector<int> {};
+    auto imports = Imports {};
+    imports.define("host",
+                   "h",
+                   FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+                   isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                       [&](ReentryContext& context, uint32_t value) noexcept {
+                           std::fesetround(mode);
+                           auto const guest = inverse->call(context, 3.0F);
+                           // Stored before the mode changes back: a volatile keeps the host's quotient here.
+                           auto volatile one = 1.0F;
+                           auto volatile three = 3.0F;
+                           auto volatile quotient = one / three;
+                           modeAfter.push_back(std::fegetround());
+                           std::fesetround(FE_TONEAREST);
+                           seen.emplace_back(guest ? std::bit_cast<uint32_t>(*guest) : 0,
+                                             std::bit_cast<uint32_t>(static_cast<float>(quotient)));
+                           return value;
+                       }));
+    onSettledStack([&] {
+        auto const instance = store.instantiate(*module, imports);
+        REQUIRE(instance.has_value());
+        inverse.emplace(*instance->typed<float(float)>("inverse"));
+        auto const go = instance->typed<uint32_t(uint32_t)>("go");
+        REQUIRE(go.has_value());
+        auto const* const target =
+            isoline::api::testing::RuntimeAccess::typedTargetOf(store, *instance->function("inverse"));
+        REQUIRE(target != nullptr);
+        REQUIRE(go->call(store, 1).has_value()); // readies the lane
+        auto const checked = target->reentry->callsBackChecked();
+        for (auto const each: { FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO, FE_TONEAREST })
+        {
+            CAPTURE(each);
+            mode = each;
+            seen.clear();
+            modeAfter.clear();
+            CHECK(go->call(store, 2) == std::expected<uint32_t, CallError> { 2U });
+            REQUIRE(seen.size() == 1);
+            CHECK(seen[0].first == seen[0].second);
+            CHECK(modeAfter == std::vector { each });
+        }
+        CHECK(target->reentry->callsBackChecked() == checked);
     });
 }
