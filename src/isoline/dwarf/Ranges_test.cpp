@@ -104,6 +104,22 @@ void withRoot(SectionBuilder& builder,
     return result;
 }
 
+/// The code that the entry of a location list which holds at @p pc is for.
+[[nodiscard]] std::optional<AddressRange> codeAt(Bytes const& list, uint64_t pc, UnitUnderTest unit)
+{
+    unit.attribute = At::Location;
+    auto builder = SectionBuilder {};
+    builder.section(unit.version == 5 ? SectionId::LocLists : SectionId::Loc).append(list);
+    auto result = std::optional<AddressRange> {};
+    withRoot(builder, unit, [&](Entry const& root) {
+        auto const found = locationAt(*root.attribute(At::Location).value(), pc);
+        REQUIRE(found.has_value());
+        REQUIRE(found->has_value());
+        result = (*found)->range;
+    });
+    return result;
+}
+
 /// The entry of a version 4 location list, whose expression is the byte @p mark.
 [[nodiscard]] Bytes location4(uint64_t begin, uint64_t end, uint8_t mark)
 {
@@ -474,6 +490,8 @@ TEST_CASE("DwarfLocationList.findsTheEntryAroundTheAddress", "[dwarf]")
     CHECK(markAt(list4, 0x100f, unit) == 0);
     CHECK(markAt(list4, 0x2000, unit) == 4);
     CHECK(markAt(list4, 0x61, unit) == 0); // where the dead base would wrap to
+    CHECK(codeAt(list4, 0x1020, unit) == AddressRange { .begin = 0x1020, .end = 0x1030 });
+    CHECK(codeAt(list4, 0x101f, unit) == AddressRange { .begin = 0x1010, .end = 0x1028 });
 }
 
 TEST_CASE("DwarfLocationList.version5HasEveryKindOfEntry", "[dwarf]")
@@ -533,6 +551,7 @@ TEST_CASE("DwarfLocationList.oneExpressionHoldsEverywhere", "[dwarf]")
     auto const unit = UnitUnderTest { .form = Form::Exprloc, .value = Bytes {}.uleb(1).u8(7) };
     CHECK(markAt({}, 0, unit) == 7);
     CHECK(markAt({}, ~uint64_t { 0 }, unit) == 7);
+    CHECK(codeAt({}, 0, unit) == std::nullopt);
     // A constant is neither an expression nor a list.
     CHECK(markAt({}, 0, UnitUnderTest { .form = Form::Udata, .value = Bytes {}.uleb(1) }).error()
           == ErrorCode::BadForm);

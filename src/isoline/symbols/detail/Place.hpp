@@ -22,6 +22,7 @@ namespace isoline::symbols::detail
 enum class Missing : uint8_t
 {
     NotAvailable, ///< Nobody can tell: the program does not keep them, or the debug information does not say.
+    Overwritten,  ///< The Wasm value they were in may have another content by now (LocalWrites).
     OutsideMemory, ///< They would lie outside of the memory.
     NoMemory,      ///< The module has no memory.
 };
@@ -30,6 +31,14 @@ enum class Missing : uint8_t
 /// @param reason Why it cannot be read.
 /// @return The words.
 [[nodiscard]] std::string_view textOf(Missing reason) noexcept;
+
+/// Whether bits are missing for a reason that says nothing about the program: it may be sound.
+/// @param reason Why they cannot be read.
+/// @return true where the debug information, or what the optimiser made, does not let anybody know them.
+[[nodiscard]] constexpr bool isUnknown(Missing reason) noexcept
+{
+    return reason == Missing::NotAvailable || reason == Missing::Overwritten;
+}
 
 /// Where a value is, or a part of one: at an address, or within what the parts of a variable's location hold.
 /// A small value; copies share the location.
@@ -46,8 +55,9 @@ class Place
 
     /// Where a location expression leads.
     /// @param location What dwarf::evaluate() gave for the variable.
+    /// @param reason Why parts of it are missing, where the location does not say so itself.
     /// @return The place of the whole variable.
-    [[nodiscard]] static Place of(dwarf::Location location);
+    [[nodiscard]] static Place of(dwarf::Location location, Missing reason = Missing::NotAvailable);
 
     /// The place of a part.
     /// @param bytes How far behind the start of this one it begins.
@@ -104,7 +114,7 @@ class Place
 
     std::shared_ptr<dwarf::Location const> _location; ///< Null for a place at an address, and for nowhere.
     std::optional<uint64_t> _address;                 ///< Without a location; nothing for nowhere.
-    Missing _reason = Missing::NotAvailable;          ///< For nowhere: why nothing of it can be read.
+    Missing _reason = Missing::NotAvailable;          ///< Why what is nowhere cannot be read.
     uint64_t _bitOffset = 0;                          ///< From the start of the location or the address.
 
     /// Whether it is a part of a value.

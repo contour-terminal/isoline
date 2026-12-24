@@ -132,8 +132,7 @@ constexpr auto UnstatedVariables = std::to_array<Unstated>({
       "changing.maybe changing.names changing.row changing.text growing.last growing.names growing.numbers "
       "growing.tracked locals.emptyLocalBits locals.localBits ofInstances.failure run.failure" },
     { "catching", "run.returned run.thrown" },
-    { "inlined",
-      "looped.index middle.shifted middle.value pieces.left pieces.right templates.narrow twoCalls.both" },
+    { "inlined", "looped.index middle.shifted middle.value templates.narrow twoCalls.both" },
     { "linked", "run.counted run.there run.total" },
     { "loops",
       "collatz.number collatz.turns copied.count put.value split.choice split.count split.index split.sum "
@@ -322,4 +321,49 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
                 CHECK(run.compared.contains({ path, stated.line }));
             }
     }
+}
+
+TEST_CASE("LiveValues.anArgumentWhoseLocalHasAnotherValueByNow")
+{
+    // clang gives the argument one place for the whole function, and yet computes the result in its local.
+    struct Row
+    {
+        std::string_view name;
+        std::string_view before; ///< A line that has the argument still.
+        std::string_view behind; ///< One that has it no more.
+        std::string_view value;
+    };
+    constexpr auto Rows = std::to_array<Row>({
+        { .name = "left", .before = "// stop: partial", .behind = "return half.first;", .value = "3" },
+        { .name = "value", .before = "// stop: two-calls", .behind = "return both;", .value = "2" },
+    });
+    for (auto const* const name: { "inlined-o1-v5", "inlined-o2-v5" })
+        for (auto const& row: Rows)
+        {
+            CAPTURE(name, row.name);
+            auto live = LiveGuest { name };
+            live.breakAtLineWith("inlined.cpp", row.before);
+            live.breakAtLineWith("inlined.cpp", row.behind);
+            auto seen = std::vector<std::string> {};
+            live.onStopped = [&](debug::PausedGuest& paused) {
+                auto program = live.program(paused);
+                auto const frames = program.frames();
+                auto const& frame = shownFrames(frames, paused.reason()).front();
+                auto& symbols = live.symbols();
+                for (auto const& scope: symbols.scopes(frame))
+                    if (scope.kind == ScopeKind::Arguments)
+                        for (auto const& value:
+                             symbols.variables(frame, scope, program.guest(frame.physicalFrame), 0, 1).values)
+                        {
+                            seen.push_back(value.name() + " = " + value.text());
+                            CHECK(value.explanation().contains("another value")
+                                  == (value.text() == "not available"));
+                        }
+                return debug::Resume {};
+            };
+            CHECK(live.run() > 0);
+            CHECK(seen
+                  == std::vector { std::format("{} = {}", row.name, row.value),
+                                   std::format("{} = not available", row.name) });
+        }
 }

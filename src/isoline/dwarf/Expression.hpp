@@ -169,7 +169,9 @@ struct VariableSize
 ///
 /// **Known limits.** No reader of the debug information can see where clang describes a place wrongly, which
 /// it does in optimised loops: a local may hold the variable's next value already, and an operand may be on
-/// the stack no more. Before DWARF 5 it may also write `x & 1` for a variable that is x.
+/// the stack no more. LLVM also gives one local to several values and goes on to name the first: who knows
+/// the code can tell (locationAt() gives the range to look at). Before DWARF 5 it may also write `x & 1` for
+/// a variable that is x.
 /// @param expression The bytes, as expressionAt() and Attribute::asExpression() give them; it may be empty.
 /// @param unit The unit it belongs to. Its Limits::expressionSteps and Limits::expressionStack bound the
 /// work.

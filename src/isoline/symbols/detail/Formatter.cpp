@@ -301,8 +301,7 @@ namespace
             auto const kept = value.probe();
             if (kept.has_value())
                 return std::unexpected { Miss::Layout };
-            return std::unexpected { kept.error() == Missing::NotAvailable ? Miss::NotAvailable
-                                                                           : Miss::Damaged };
+            return std::unexpected { isUnknown(kept.error()) ? Miss::NotAvailable : Miss::Damaged };
         }
 
       private:
@@ -805,7 +804,7 @@ namespace
             auto const last = (*data)->element(*size - 1);
             if (last == nullptr)
                 return std::unexpected { Miss::Damaged };
-            if (auto const kept = last->probe(); !kept.has_value() && kept.error() != Missing::NotAvailable)
+            if (auto const kept = last->probe(); !kept.has_value() && !isUnknown(kept.error()))
                 return std::unexpected { Miss::Damaged };
         }
         if (kind.text.has_value())
@@ -1169,6 +1168,10 @@ namespace
         /// The rule for the value and what became of each variant, a line each.
         [[nodiscard]] std::string text()
         {
+            if (_value->probe().error_or(Missing::NotAvailable) == Missing::Overwritten)
+                return "the optimiser may have put another value where this one was, and the debug "
+                       "information "
+                       "does not say when";
             if (_value->isPointer())
                 return "a pointer is shown as such: no rule applies to it";
             auto const typeName = _value->plainTypeName();

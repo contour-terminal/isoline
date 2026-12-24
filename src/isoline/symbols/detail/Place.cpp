@@ -38,6 +38,7 @@ namespace
 
     constexpr auto MissingTable = std::to_array<MissingRow>({
         { .reason = Missing::NotAvailable, .text = "not available" },
+        { .reason = Missing::Overwritten, .text = "not available" },
         { .reason = Missing::OutsideMemory, .text = "outside of the memory" },
         { .reason = Missing::NoMemory, .text = "no memory" },
     });
@@ -91,13 +92,14 @@ Place Place::at(uint64_t address) noexcept
     return place;
 }
 
-Place Place::of(dwarf::Location location)
+Place Place::of(dwarf::Location location, Missing reason)
 {
     auto place = Place {};
     if (location.pieces.size() == 1 && location.pieces.front().bitSize == 0
         && location.pieces.front().bitOffset == 0)
         if (auto const* const memory = std::get_if<dwarf::InMemory>(&location.pieces.front().where))
             return at(memory->address);
+    place._reason = reason;
     place._location = std::make_shared<dwarf::Location const>(std::move(location));
     return place;
 }
@@ -190,10 +192,14 @@ std::expected<Wide, Missing> Place::read(IGuest& guest, uint32_t count) const
         auto done = std::expected<void, Missing> { std::unexpect, Missing::NotAvailable };
         // What the value was computed from could not be read.
         if (auto const* const unavailable = std::get_if<dwarf::Unavailable>(&part.piece.where);
-            unavailable != nullptr && unavailable->error.has_value())
+            unavailable != nullptr)
+        {
+            if (!unavailable->error.has_value())
+                return std::unexpected { _reason };
             return std::unexpected { *unavailable->error == dwarf::ReadError::NoMemory
                                          ? Missing::NoMemory
                                          : Missing::OutsideMemory };
+        }
         if (auto const* const memory = std::get_if<dwarf::InMemory>(&part.piece.where))
         {
             auto buffer = Buffer {};
@@ -248,7 +254,7 @@ std::expected<void, Missing> Place::probe(IGuest& guest, uint64_t bytes) const
             return {};
         begin = end;
     }
-    return std::unexpected { Missing::NotAvailable };
+    return std::unexpected { _reason };
 }
 
 bool Place::isKept(uint32_t count) const

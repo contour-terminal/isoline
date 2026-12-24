@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/binary/Module.hpp>
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Expression.hpp>
@@ -324,6 +326,100 @@ TEST_CASE("Variables.scopesEndByTheirDepth", "[symbols]")
     auto const index = stopped.names.indexOf(stopped.info.units().front());
     REQUIRE(index->statics().size() == 1);
     CHECK(stopped.names.variableName(stopped.info.entryAt(index->statics().front()).value()) == "statical");
+}
+
+TEST_CASE("Variables.inAnOverwrittenLocal", "[symbols]")
+{
+    // Code at 0x100: four instructions of 0x10 bytes each, of which the second writes local 1.
+    using enum isoline::binary::Opcode;
+    auto code = isoline::binary::Function {};
+    for (auto const index: std::views::iota(0U, 4U))
+    {
+        auto const opcode = index == 1 ? LocalSet : index == 3 ? End : Nop;
+        code.body.push_back({ .opcode = opcode, .a = 1 });
+        code.instructionOffsets.push_back(0x100 + (0x10 * index));
+    }
+
+    auto made = Description { { .version = 4 } };
+    auto const integer = made.integer();
+    auto const in = [&](std::string_view name, Bytes const& where) {
+        made.add(Tag::Variable, { named(name), ofType(integer), expression(At::Location, where) });
+    };
+    auto const pair = made.begin(Tag::StructureType, { named("Pair"), number(At::ByteSize, 8) });
+    made.member("first", integer, 0);
+    made.member("second", integer, 4);
+    made.end();
+    // The frame base is in the same local.
+    auto const function =
+        made.begin(Tag::Subprogram,
+                   { named("f"), from(0x100), length(0x40), expression(At::FrameBase, valueOfLocal(1)) });
+    in("inIt", valueOfLocal(1));
+    in("inAnother", valueOfLocal(2));
+    made.add(Tag::Variable, { named("onFrame"), ofType(integer), onFrame(4) });
+    auto const local = [](uint32_t index) {
+        return Bytes {}.u8(std::to_underlying(Op::WASMLocation)).u8(0).uleb(index);
+    };
+    in("behindIt", local(1).u8(std::to_underlying(Op::PlusUconst)).uleb(4));
+    in("computed",
+       local(1).u8(std::to_underlying(Op::PlusUconst)).uleb(4).u8(std::to_underlying(Op::StackValue)));
+    made.add(Tag::Variable,
+             { named("inTwo"),
+               ofType(pair),
+               expression(At::Location,
+                          local(1)
+                              .u8(std::to_underlying(Op::StackValue))
+                              .u8(std::to_underlying(Op::Piece))
+                              .uleb(4)
+                              .append(local(2))
+                              .u8(std::to_underlying(Op::StackValue))
+                              .u8(std::to_underlying(Op::Piece))
+                              .uleb(4)) });
+    // In a block that begins behind the write, the local has the variable of the block.
+    made.begin(Tag::LexicalBlock, { from(0x120), length(0x20) });
+    in("later", valueOfLocal(1));
+    made.end();
+    made.end();
+    auto stopped = Stopped { made };
+    stopped.guest.setLocal(1, 0x80, 4);
+    stopped.guest.setLocal(2, 5, 4);
+    stopped.guest.put(0x84, 7, 4);
+
+    auto const entry = stopped.info.entryAt(function).value();
+    auto view = FrameView { .scope = entry,
+                            .function = entry,
+                            .pc = 0x110,
+                            .writes = std::make_shared<LocalWrites const>(LocalWrites::of(code, 0)) };
+    auto lists = LocationLists { stopped.info.counters(), SymbolOptions {}.locationBudget };
+    auto const formats = std::make_shared<FormatContext>(Formatters {});
+    auto const locals = [&] {
+        return VariableReader { stopped.context, lists, view, formats }.page(
+            variablesOf(view).locals, 0, 100);
+    };
+    CHECK(shownAll(locals())
+          == Texts { "inIt = 128",
+                     "inAnother = 5",
+                     "onFrame = 7",
+                     "behindIt = 7",
+                     "computed = 132",
+                     "inTwo = { first = 128, second = 5 }" });
+    view.pc = 0x120;
+    auto const behind = locals();
+    CHECK(shownAll(behind)
+          == Texts { "later = 128",
+                     "inIt = not available",
+                     "inAnother = 5",
+                     "onFrame = 7",
+                     "behindIt = not available",
+                     "computed = not available",
+                     "inTwo = { first = not available, second = 5 }" });
+    CHECK(behind.values.at(1).explanation().contains("another value"));
+    CHECK_FALSE(behind.values.at(2).explanation().contains("another value"));
+    CHECK(behind.values.at(6).children(0, 1).values.at(0).explanation().contains("another value"));
+    // It is not the variable's any more.
+    CHECK(behind.values.at(1).write("1").error().code == SymbolErrorCode::NotWritable);
+    // Who does not know the writes shows what the debug information says.
+    view.writes = nullptr;
+    CHECK(shownAll(locals()).at(1) == "inIt = 128");
 }
 
 TEST_CASE("Variables.statics", "[symbols]")

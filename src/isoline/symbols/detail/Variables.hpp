@@ -13,11 +13,13 @@
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Expression.hpp>
+#include <isoline/dwarf/Ranges.hpp>
 #include <isoline/dwarf/Sections.hpp>
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
 #include <isoline/symbols/detail/Formatter.hpp>
+#include <isoline/symbols/detail/LocalWrites.hpp>
 
 namespace isoline::symbols::detail
 {
@@ -36,12 +38,12 @@ class LocationLists
     {
     }
 
-    /// dwarf::expressionAt().
+    /// dwarf::locationAt().
     /// @param location The attribute.
     /// @param pc The address.
-    /// @return The expression, or nothing; LimitReached once the budget is spent.
-    [[nodiscard]] dwarf::Expected<std::optional<std::span<std::byte const>>> at(
-        dwarf::Attribute const& location, uint64_t pc);
+    /// @return What holds there, or nothing; LimitReached once the budget is spent.
+    [[nodiscard]] dwarf::Expected<std::optional<dwarf::LocationAt>> at(dwarf::Attribute const& location,
+                                                                       uint64_t pc);
 
   private:
     [[nodiscard]] uint64_t bytesRead() const noexcept;
@@ -66,6 +68,8 @@ struct FrameView
     FrameBase frameBase = FrameBase::Set; ///< Whether the frame base can be read there.
     uint32_t line = 0;                    ///< The line it stands on; 0 if that is not known.
     std::vector<uint64_t> files {};       ///< The numbers of that line's file in the unit's line table.
+    /// Where `function` writes its locals; null if that is not known, and then each is taken for unchanged.
+    std::shared_ptr<LocalWrites const> writes {};
 };
 
 /// The entries of a function's variables where a frame stands.
@@ -128,6 +132,9 @@ class VariableReader
 
     /// Where a variable is.
     [[nodiscard]] Place placeOf(dwarf::Entry const& variable, Type const& type);
+
+    /// The code that a variable of the frame belongs to: that of the innermost block it is in.
+    [[nodiscard]] dwarf::AddressRange codeOf(dwarf::Entry const& variable) const;
 
     /// Where the frame base of the frame's function leads; nothing if it cannot be read.
     [[nodiscard]] std::optional<dwarf::Location> const& frameBase();
