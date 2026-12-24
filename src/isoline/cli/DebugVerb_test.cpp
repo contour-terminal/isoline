@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: Apache-2.0
+// `isoline debug`, whole: the verb, its threads, the session and the programs `run` runs, before a client in
+// this process. What the session does with a program is isoline_dap_test's.
+#include <core/async/Task.hpp>
+#include <core/fs/Descriptor.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <expected>
+#include <format>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <isoline/binary/Decoder.hpp>
+#include <isoline/binary/Encoder.hpp>
+#include <isoline/binary/Module.hpp>
+#include <isoline/cli/DebugStreams.hpp>
+#include <isoline/cli/HandleStream.hpp>
+#include <isoline/cli/Host.hpp>
+#include <isoline/cli/VerbArguments.hpp>
+#include <isoline/cli/Verbs.hpp>
+#include <isoline/cli/testing/ClientChannel.hpp>
+#include <isoline/cli/testing/DebugClient.hpp>
+#include <isoline/cli/testing/ToolWorld.hpp>
+#include <isoline/dap/ByteStream.hpp>
+#include <isoline/dap/testing/MemoryStream.hpp>
+#include <isoline/json/Value.hpp>
+#include <isoline/json/Writer.hpp>
+#include <isoline/testing/JoiningThread.hpp>
+
+using Catch::Matchers::ContainsSubstring;
+using isoline::cli::debugVerb;
+using isoline::cli::ExitCode;
+using isoline::cli::VerbArguments;
+using isoline::cli::VerbOption;
+using isoline::cli::testing::DebugClient;
+using isoline::cli::testing::ToolWorld;
+using isoline::dap::testing::MemoryStream;
+namespace json = isoline::json;
+
+namespace
+{
+
+/// How long a message may take, on a busy machine under a sanitizer.
+constexpr auto Bound = std::chrono::seconds { 60 };
+
+/// The SDK's program of tests/debug-components.
+constexpr auto Command = std::string_view { ISOLINE_SOURCE_DIR "/tests/debug-components/command-o0-v4.wasm" };
+
+/// A stream the verb owns over one the case does.
+class BorrowedStream final: public isoline::dap::IByteStream
+{
+  public:
+    explicit BorrowedStream(isoline::dap::IByteStream& stream) noexcept: _stream { &stream } {}
+
+    [[nodiscard]] std::expected<std::size_t, isoline::dap::StreamError> read(
+        std::span<std::byte> into) override
+    {
+        return _stream->read(into);
+    }
+    [[nodiscard]] std::expected<void, isoline::dap::StreamError> write(
+        std::span<std::byte const> from) override
+    {
+        return _stream->write(from);
+    }
+    void close() noexcept override { _stream->close(); }
+
+  private:
+    isoline::dap::IByteStream* _stream;
+};
+
+/// The verb on a thread of its own, which is its loop's, in a world whose files the case set up.
+class Server
+{
+  public:
+    /// @param world The tool's. @param client The verb's client. @param arguments The verb's.
+    Server(ToolWorld& world, isoline::dap::IByteStream& client, VerbArguments arguments = noArguments()):
+        _world { &world }, _client { &client }
+    {
+        world.environment.debugClient = [&client] {
+            return std::make_unique<BorrowedStream>(client);
+        };
+        _thread = isoline::testing::JoiningThread { [this, &world, arguments = std::move(arguments)] {
+            _code = world.runtime.run(debugVerb(world.context(), arguments));
+        } };
+    }
+
+    Server(Server const&) = delete;
+    Server(Server&&) = delete;
+    Server& operator=(Server const&) = delete;
+    Server& operator=(Server&&) = delete;
+
+    /// Hangs up, where the case has not, and waits for the verb. A case that fails shows what the verb said.
+    ~Server()
+    {
+        _client->close();
+        _thread = {};
+        if (std::uncaught_exceptions() > 0)
+            UNSCOPED_INFO("the verb exits with " << static_cast<int>(_code.value_or(ExitCode { 255 }))
+                                                 << " and says: " << _world->diagnostics.str());
+    }
+
+    /// Waits for the verb.
+    /// @return What it exits with.
+    [[nodiscard]] ExitCode join()
+    {
+        _thread = {};
+        return _code.value();
+    }
+
+    static VerbArguments noArguments() { return { .input = {}, .options = {}, .trailing = {} }; }
+
+  private:
+    ToolWorld* _world;
+    isoline::dap::IByteStream* _client;
+    std::optional<ExitCode> _code {};
+    isoline::testing::JoiningThread _thread {};
+};
+
+/// The client's side of @p stream.
+[[nodiscard]] DebugClient clientOf(MemoryStream& stream)
+{
+    return DebugClient { { .send = [&stream](std::string_view bytes) { stream.send(bytes); },
+                           .receive = [&stream] { return stream.awaitWritten(Bound); } } };
+}
+
+/// Adds the file @p from of the host as @p path.
+void addFile(ToolWorld& world, std::string const& path, std::string_view from)
+{
+    auto file = std::ifstream { std::string { from }, std::ios::binary };
+    world.files.add(path, std::string { std::istreambuf_iterator<char> { file }, {} });
+}
+
+/// The text of a file of the tool's file system.
+[[nodiscard]] std::string fileText(ToolWorld& world, std::string path)
+{
+    return world.runtime.run(
+        [](core::fs::IDescriptorFileSystem* files, std::string from) -> core::async::Task<std::string> {
+            auto stream = co_await isoline::cli::openInputFile(files, std::move(from));
+            if (!stream)
+                co_return stream.error();
+            auto text = std::string {};
+            for (auto read = co_await (*stream)->read(4096); read && !read->bytes.empty();
+                 read = co_await (*stream)->read(4096))
+                text.append(reinterpret_cast<char const*>(read->bytes.data()), read->bytes.size());
+            co_return text;
+        }(&world.fileSystem, std::move(path)));
+}
+
+/// Debugs a program that nobody stops.
+[[nodiscard]] DebugClient::End debugged(ToolWorld& world, json::Object launch)
+{
+    auto stream = MemoryStream {};
+    auto server = Server { world, stream };
+    auto client = clientOf(stream);
+    static_cast<void>(client.launch(std::move(launch)));
+    // A trap ends the program, as under `run`, where nobody asks to see it.
+    CHECK(client.asks("setExceptionBreakpoints", json::Object { { "filters", json::Array {} } }));
+    auto end = client.runToEnd();
+    CHECK(server.join() == ExitCode::Success);
+    return end;
+}
+
+/// What a launch that fails tells the person.
+[[nodiscard]] std::string refusal(ToolWorld& world, json::Object launch)
+{
+    auto stream = MemoryStream {};
+    auto server = Server { world, stream };
+    auto client = clientOf(stream);
+    client.initialize();
+    auto const answer = client.ask("launch", std::move(launch));
+    CHECK_FALSE(answer["success"].isTrue());
+    static_cast<void>(client.event("terminated"));
+    static_cast<void>(client.ask("disconnect"));
+    CHECK(server.join() == ExitCode::Success);
+    return json::write(answer);
+}
+
+/// `isoline run` of a program on the interpreter.
+/// @param input Its path. @param invoke `--invoke`; none: not given. @param trailing Its arguments.
+/// @return What it exits with; what it prints is the world's.
+[[nodiscard]] ExitCode ran(ToolWorld& world,
+                           std::string_view input,
+                           std::optional<std::string> invoke,
+                           std::vector<std::string> trailing)
+{
+    auto arguments =
+        VerbArguments { .input = std::string { input }, .options = {}, .trailing = std::move(trailing) };
+    arguments.options[static_cast<std::size_t>(VerbOption::Engine)] = "interpreter";
+    arguments.options[static_cast<std::size_t>(VerbOption::Invoke)] = std::move(invoke);
+    return world.runtime.run(isoline::cli::runVerb(world.context(), std::move(arguments)));
+}
+
+constexpr auto Arithmetic = std::string_view { R"((module
+  (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1)))
+  (func $inner unreachable)
+  (func (export "fails") (call $inner))
+  (func (export "divides") (param i32) (result i32) (i32.div_s (i32.const 1) (local.get 0)))
+  (func $deep (export "deep") (call $deep))))" };
+
+} // namespace
+
+TEST_CASE("Debug.aModuleEndsAsUnderRun")
+{
+    struct Row
+    {
+        std::string invoke;
+        std::vector<std::string> arguments;
+    };
+    for (auto const& [invoke, arguments]:
+         { Row { "add", { "2", "3" } }, Row { "fails", {} }, Row { "divides", { "0" } }, Row { "deep", {} } })
+    {
+        CAPTURE(invoke);
+        auto world = ToolWorld {};
+        world.files.add("a.wat", Arithmetic);
+        auto const code = ran(world, "a.wat", invoke, arguments);
+        auto values = json::Array {};
+        for (auto const& argument: arguments)
+            values.emplace_back(argument);
+        auto const end =
+            debugged(world,
+                     json::Object {
+                         { "program", "a.wat" }, { "invoke", invoke }, { "invokeArgs", std::move(values) } });
+        CHECK(end.exitCode == static_cast<int64_t>(code));
+        CHECK(end.output == world.output.str());
+        CHECK(end.error == world.diagnostics.str());
+    }
+}
+
+TEST_CASE("Debug.aComponentEndsAsUnderRun")
+{
+    // `run` prints to the process's own streams, so its output is written out here.
+    struct Row
+    {
+        std::string how;
+        std::string_view output;
+    };
+    for (auto const& [how, output]:
+         { Row { "none", "sum 6\n" }, Row { "sleep", "sum 7\n" }, Row { "exit", "" }, Row { "trap", "" } })
+    {
+        CAPTURE(how);
+        auto world = ToolWorld {};
+        addFile(world, "command.wasm", Command);
+        auto const code = ran(world, "command.wasm", std::nullopt, { how });
+        auto const end = debugged(
+            world,
+            json::Object { { "program", "command.wasm" }, { "args", json::Array { json::Value { how } } } });
+        CHECK(end.exitCode == static_cast<int64_t>(code));
+        CHECK(end.output == output);
+        CHECK(end.error == world.diagnostics.str());
+        // That wit-component's shim and fixup have no source is no news.
+        CHECK_THAT(end.console, !ContainsSubstring("without its source"));
+    }
+}
+
+TEST_CASE("Debug.aComponentStopsAtAFunctionAndGoesOn")
+{
+    auto world = ToolWorld {};
+    addFile(world, "command.wasm", Command);
+    auto stream = MemoryStream {};
+    auto server = Server { world, stream };
+    auto client = clientOf(stream);
+    static_cast<void>(client.launch(
+        json::Object { { "program", "command.wasm" }, { "args", json::Array { json::Value { "sleep" } } } }));
+    auto const set = client.ask(
+        "setFunctionBreakpoints",
+        json::Object {
+            { "breakpoints", json::Array { json::Value { json::Object { { "name", "waited" } } } } } });
+    INFO(json::write(set));
+    CHECK(set["success"].isTrue());
+    static_cast<void>(client.ask("configurationDone"));
+    CHECK(client.stopReason() == "function breakpoint");
+    auto const stack = client.ask("stackTrace", json::Object { { "threadId", 1 } });
+    CHECK_THAT(json::write(stack), ContainsSubstring("waited"));
+    CHECK_THAT(json::write(stack), ContainsSubstring("command.c"));
+    CHECK(client.asks("continue", json::Object { { "threadId", 1 } }));
+    CHECK(client.exitCode() == 0);
+    CHECK(client.outputOf("stdout") == "sum 7\n");
+    static_cast<void>(client.ask("disconnect"));
+    CHECK(server.join() == ExitCode::Success);
+}
+
+TEST_CASE("Debug.theGuestsStreamsAreFiles")
+{
+    auto world = ToolWorld {};
+    addFile(world, "command.wasm", Command);
+    world.fileSystem.addFile(ToolWorld::root() + "home/user/in", "x");
+    auto const home = ToolWorld::home();
+    auto const end = debugged(world,
+                              json::Object { { "program", "command.wasm" },
+                                             { "args", json::Array { json::Value { "read" } } },
+                                             { "stdin", home + "/in" },
+                                             { "stdout", home + "/out" } });
+    CHECK(end.exitCode == 0);
+    CHECK(end.output.empty());
+    // One byte was read, where none is without the file.
+    CHECK(fileText(world, ToolWorld::home() + "/out") == "sum 8\n");
+    CHECK(debugged(world,
+                   json::Object { { "program", "command.wasm" },
+                                  { "args", json::Array { json::Value { "read" } } } })
+              .output
+          == "sum 7\n");
+}
+
+TEST_CASE("Debug.aModulesResultsGoToAFile")
+{
+    auto world = ToolWorld {};
+    world.files.add("a.wat", Arithmetic);
+    auto const end =
+        debugged(world,
+                 json::Object { { "program", "a.wat" },
+                                { "invoke", "add" },
+                                { "invokeArgs", json::Array { json::Value { "2" }, json::Value { "3" } } },
+                                { "stdout", ToolWorld::home() + "/out" } });
+    CHECK(end.exitCode == 0);
+    CHECK(end.output.empty());
+    CHECK(fileText(world, ToolWorld::home() + "/out") == "5\n");
+}
+
+TEST_CASE("Debug.aLaunchThatFailsSaysWhy")
+{
+    auto world = ToolWorld {};
+    world.files.add("a.wat", Arithmetic);
+    world.files.add("broken.wat", "(module");
+    CHECK_THAT(refusal(world, json::Object {}), ContainsSubstring("`program`"));
+    CHECK_THAT(refusal(world, json::Object { { "program", "none.wasm" } }), ContainsSubstring("none.wasm"));
+    CHECK_THAT(refusal(world, json::Object { { "program", "broken.wat" } }),
+               ContainsSubstring("broken.wat:1:"));
+    CHECK_THAT(refusal(world, json::Object { { "program", "a.wat" } }), ContainsSubstring("_start"));
+    CHECK_THAT(refusal(world, json::Object { { "program", "a.wat" }, { "stdin", "/none" } }),
+               ContainsSubstring("cannot open /none"));
+    CHECK_THAT(refusal(world,
+                       json::Object { { "program", "a.wat" },
+                                      { "formatters", json::Array { json::Value { "none" } } } }),
+               ContainsSubstring("none"));
+}
+
+TEST_CASE("Debug.keysThatNothingReadAreNamed")
+{
+    auto world = ToolWorld {};
+    world.files.add("a.wat", Arithmetic);
+    world.files.add("other.wat", "(module)");
+    addFile(world, "other.wasm", Command);
+    auto const end = debugged(
+        world,
+        json::Object {
+            { "program", "a.wat" }, { "invoke", "fails" }, { "args", json::Array {} }, { "typo", 1 } });
+    CHECK_THAT(end.console, ContainsSubstring("`typo`"));
+    CHECK_THAT(end.console, ContainsSubstring("`args`"));
+    CHECK_THAT(end.console, !ContainsSubstring("`invoke`"));
+}
+
+TEST_CASE("Debug.aModuleTakesTheSymbolFileItNames")
+{
+    // A program whose debug information was split off, and the file it is in, both made of one debug guest.
+    auto file = std::ifstream { ISOLINE_SOURCE_DIR "/tests/debug-guests/loops-o0-v4.wasm", std::ios::binary };
+    auto const whole = std::string { std::istreambuf_iterator<char> { file }, {} };
+    auto module =
+        isoline::binary::decodeModule(std::as_bytes(std::span { whole }), isoline::FeatureSet::wasm3());
+    REQUIRE(module.has_value());
+    std::erase_if(module->customs, [](auto const& custom) { return custom.name.starts_with(".debug_"); });
+    constexpr auto Name = std::string_view { "loops.debug.wasm" };
+    auto named = isoline::binary::CustomSection { .name = "external_debug_info",
+                                                  .bytes = { static_cast<std::byte>(Name.size()) } };
+    std::ranges::copy(std::as_bytes(std::span { Name }), std::back_inserter(named.bytes));
+    module->customs.push_back(std::move(named));
+    auto const stripped = isoline::binary::encodeModule(*module);
+
+    auto world = ToolWorld {};
+    world.files.files["loops.wasm"] = stripped;
+    world.files.add("symbols/loops.debug.wasm", whole);
+    world.files.add("other.wasm", whole);
+    auto const launched = [&](json::Array files) {
+        auto stream = MemoryStream {};
+        auto server = Server { world, stream };
+        auto client = clientOf(stream);
+        static_cast<void>(client.launch(json::Object {
+            { "program", "loops.wasm" }, { "invoke", "run" }, { "symbolFiles", std::move(files) } }));
+        auto const loaded = client.event("module");
+        stream.finish();
+        CHECK(server.join() == ExitCode::Success);
+        return std::pair { json::write(loaded), client.outputOf("console") };
+    };
+    auto const [with, nothing] = launched({ json::Value { "symbols/loops.debug.wasm" } });
+    CHECK_THAT(with, ContainsSubstring("DWARF 4"));
+    CHECK(nothing.empty());
+    auto const [without, told] = launched({ json::Value { "other.wasm" } });
+    CHECK_THAT(without, !ContainsSubstring("DWARF"));
+    CHECK_THAT(told, ContainsSubstring("other.wasm: not used"));
+}
+
+TEST_CASE("Debug.aProgramThatWaitsIsEnded")
+{
+    // It sleeps for an hour: the case ends because terminate, or the client's going, ends it.
+    constexpr auto Sleeper = std::string_view { R"((component
+  (import "wasi:clocks/monotonic-clock@0.3.2" (instance $clock
+    (export "wait-for" (func async (param "how-long" u64)))))
+  (alias export $clock "wait-for" (func $wait-for))
+  (core func $wait-for-l (canon lower (func $wait-for)))
+  (core func $return (canon task.return (result (result))))
+  (core module $m
+    (import "" "wait-for" (func $wait-for (param i64)))
+    (import "" "return" (func $return (param i32)))
+    (func (export "run")
+      (call $wait-for (i64.const 3600000000000))
+      (call $return (i32.const 0))))
+  (core instance $i (instantiate $m (with "" (instance
+    (export "wait-for" (func $wait-for-l))
+    (export "return" (func $return))))))
+  (func $run async (result (result)) (canon lift (core func $i "run") async))
+  (instance $run-instance (export "run" (func $run)))
+  (export "wasi:cli/run@0.3.2" (instance $run-instance))))" };
+    auto world = ToolWorld {};
+    world.files.add("sleeper.wat", Sleeper);
+    auto stream = MemoryStream {};
+    auto server = Server { world, stream };
+    auto client = clientOf(stream);
+    static_cast<void>(client.launch(json::Object { { "program", "sleeper.wat" } }));
+    static_cast<void>(client.ask("configurationDone"));
+    CHECK(client.asks("pause", json::Object { { "threadId", 1 } }));
+    CHECK(client.stopReason() == "pause");
+    SECTION("by terminate")
+    {
+        CHECK(client.asks("terminate"));
+        CHECK(client.exitCode() == 1);
+        static_cast<void>(client.ask("disconnect"));
+    }
+    SECTION("by a client that hangs up")
+    {
+        stream.finish();
+    }
+    CHECK(server.join() == ExitCode::Success);
+    CHECK(client.outputOf("stderr").empty());
+}
+
+TEST_CASE("Debug.whatIsNoMessageIsToldToTheTerminal")
+{
+    auto world = ToolWorld {};
+    auto arguments = Server::noArguments();
+    SECTION("on standard error")
+    {
+        auto stream = MemoryStream {};
+        auto server = Server { world, stream };
+        stream.send("hello, is anybody there?\r\n\r\n");
+        CHECK(server.join() == ExitCode::ToolFailure);
+        CHECK_THAT(world.diagnostics.str(), ContainsSubstring("isoline debug: error: "));
+    }
+    SECTION("in the log")
+    {
+        arguments.options[static_cast<std::size_t>(VerbOption::Log)] = "debug.log";
+        auto stream = MemoryStream {};
+        auto server = Server { world, stream, arguments };
+        stream.send("hello, is anybody there?\r\n\r\n");
+        CHECK(server.join() == ExitCode::ToolFailure);
+        CHECK(world.diagnostics.str().empty());
+        CHECK_THAT(world.files.text("debug.log"), ContainsSubstring("isoline debug: error: "));
+    }
+    SECTION("a log that cannot be written")
+    {
+        world.files.unwritable.insert("debug.log");
+        arguments.options[static_cast<std::size_t>(VerbOption::Log)] = "debug.log";
+        auto stream = MemoryStream {};
+        auto server = Server { world, stream, arguments };
+        stream.finish();
+        CHECK(server.join() == ExitCode::ToolFailure);
+        CHECK_THAT(world.diagnostics.str(), ContainsSubstring("debug.log"));
+    }
+}
+
+TEST_CASE("Debug.refusesWithoutAClient")
+{
+    auto world = ToolWorld {};
+    CHECK(world.runtime.run(debugVerb(world.context(), Server::noArguments())) == ExitCode::ToolFailure);
+    CHECK_THAT(world.diagnostics.str(), ContainsSubstring("internal error"));
+}
+
+TEST_CASE("Debug.overRealPipes")
+{
+    // As an editor starts it, and both of the editor's ends stay open after `disconnect`.
+    isoline::cli::ignoreBrokenPipeSignal();
+    auto const toServer = isoline::cli::testing::makeChannel(isoline::cli::testing::ChannelKind::Pipe);
+    auto const toClient = isoline::cli::testing::makeChannel(isoline::cli::testing::ChannelKind::Pipe);
+    auto const serverStream =
+        isoline::cli::makeHandleStream({ .input = toServer.read.get(), .output = toClient.write.get() });
+    auto const clientStream =
+        isoline::cli::makeHandleStream({ .input = toClient.read.get(), .output = toServer.write.get() });
+    auto world = ToolWorld {};
+    addFile(world, "command.wasm", Command);
+    auto server = Server { world, *serverStream };
+    auto client =
+        DebugClient { { .send =
+                            [&](std::string_view bytes) {
+                                REQUIRE(clientStream->write(std::as_bytes(std::span { bytes })).has_value());
+                            },
+                        .receive =
+                            [&] {
+                                auto buffer = std::vector<char>(4096);
+                                auto const read =
+                                    clientStream->read(std::as_writable_bytes(std::span { buffer }));
+                                return read ? std::string { buffer.data(), *read } : std::string {};
+                            } } };
+    static_cast<void>(client.launch(json::Object { { "program", "command.wasm" } }));
+    auto const end = client.runToEnd();
+    CHECK(end.exitCode == 0);
+    CHECK(end.output == "sum 6\n");
+    CHECK(server.join() == ExitCode::Success);
+}
