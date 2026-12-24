@@ -394,7 +394,8 @@ namespace
     ))" };
 
     /// A guest of two instances: `below` has nothing that may wait, so its function `asks-host` runs on the
-    /// host's stack; it calls `low`, and the host's `get`. `yields` of the other calls `high` and yields.
+    /// host's stack; it calls `low`, and the host's `get`. `yields` of the other, exported as
+    /// `above-yields`, calls `high` and yields.
     constexpr auto NestingGuest = std::string_view { R"((component
       (type $s (stream u8))
       (import "get" (func $get-host (result $s)))
@@ -419,7 +420,7 @@ namespace
       (instance $b (instantiate $below (with "get" (func $get-host))))
       (instance $a (instantiate $above))
       (export "asks-host" (func $b "asks-host"))
-      (export "yields" (func $a "yields"))
+      (export "above-yields" (func $a "yields"))
     ))" };
 
     /// A guest of two threads that hand each other arrays of the GC heap: `hands` starts one that runs
@@ -1192,6 +1193,8 @@ TEST_CASE("ComponentDebug.aThreadIsListedWithItsFunctionAndWhatItWaitsFor", "[de
               .threads = { "spins-beside: another thread to resume it", "spins-beside: its turn" } },
         // Between two calls of the callback.
         Row { .text = Guest, .name = "called-back", .threads = { "called-back: its turn, no stack" } },
+        // Not `yields`, as the instance within has it.
+        Row { .text = NestingGuest, .name = "above-yields", .threads = { "above-yields: its turn" } },
         Row { .text = PendingGuest, .name = "waits", .threads = { "waits: an event" } });
     auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
     auto program = Program { dispatch, {}, row.text };
@@ -1253,7 +1256,7 @@ TEST_CASE("ComponentDebug.aThreadThatWaitsForAnotherIsListedAsWaiting", "[debug]
             return std::nullopt;
         };
         program.onGet = [&] {
-            std::ignore = program.call("yields");
+            std::ignore = program.call("above-yields");
         };
         program.start();
         CHECK(testing::callWith(*program.instance, "asks-host").has_value());
