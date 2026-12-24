@@ -9,9 +9,10 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <isoline/symbols/FormatterRules.hpp>
-#include <isoline/symbols/detail/BuiltInRules.hpp>
+#include <isoline/symbols/detail/RuleReader.hpp>
 #include <isoline/symbols/detail/Rules.hpp>
 
 using namespace isoline::symbols;
@@ -41,7 +42,7 @@ namespace
 TEST_CASE("FormatterRules.builtIn", "[symbols]")
 {
     // The library holds the bytes as `char`, so they must be ASCII.
-    auto const text = detail::builtInRulesText();
+    auto const text = FormatterRules::builtInText();
     CHECK(std::ranges::all_of(text, [](char character) { return character > 0; }));
     auto const rules = FormatterRules::read(text);
     if (!rules.has_value())
@@ -51,7 +52,7 @@ TEST_CASE("FormatterRules.builtIn", "[symbols]")
     CHECK(FormatterRules {}.size() == 0);
 }
 
-TEST_CASE("FormatterRules.every kind is read", "[symbols]")
+TEST_CASE("FormatterRules.everyKindIsRead", "[symbols]")
 {
     auto const variants = std::to_array<std::string_view>({
         R"({ "when": "a & 0x10", "items": { "data": "a.b", "size": 3 } })",
@@ -79,7 +80,7 @@ TEST_CASE("FormatterRules.every kind is read", "[symbols]")
     }
 }
 
-TEST_CASE("FormatterRules.errors of a file", "[symbols]")
+TEST_CASE("FormatterRules.errorsOfAFile", "[symbols]")
 {
     CHECK(errorIn("{") == RuleError { .line = 1, .column = 2, .message = "the text ends too early" });
     CHECK(errorIn("[]") == RuleError { 1, 1, "expected an object for the file, not an array" });
@@ -102,7 +103,7 @@ TEST_CASE("FormatterRules.errors of a file", "[symbols]")
           == RuleError { 1, 38, "`**` must be the last argument in `A<**, int>`" });
 }
 
-TEST_CASE("FormatterRules.errors of a variant", "[symbols]")
+TEST_CASE("FormatterRules.errorsOfAVariant", "[symbols]")
 {
     struct Row
     {
@@ -189,7 +190,7 @@ TEST_CASE("FormatterRules.errors of a variant", "[symbols]")
     }
 }
 
-TEST_CASE("FormatterRules.patterns that describe nothing", "[symbols]")
+TEST_CASE("FormatterRules.patternsThatDescribeNothing", "[symbols]")
 {
     struct Row
     {
@@ -250,16 +251,16 @@ TEST_CASE("FormatterRules.limits", "[symbols]")
     CHECK_FALSE(detail::parseNumber("-9223372036854775809").has_value());
 }
 
-TEST_CASE("FormatterRules.each pattern must have the arguments", "[symbols]")
+TEST_CASE("FormatterRules.eachPatternMustHaveTheArguments", "[symbols]")
 {
     auto const error = errorIn(R"({ "version": 1, "rules": [ { "type": ["A<*, *>", "B<*>"],
 "variants": [{ "items": { "data": "a", "size": "$2" } }] } ] })");
     CHECK(error == RuleError { 2, 48, "there is no `$2`: the type's pattern has 1 `*`" });
 }
 
-TEST_CASE("FormatterRules.the most exact pattern wins, then the later one", "[symbols]")
+TEST_CASE("FormatterRules.theMostExactPatternWinsThenTheLaterOne", "[symbols]")
 {
-    auto const rules = FormatterRules::read(R"({ "version": 1, "rules": [
+    auto read = detail::readRules(R"({ "version": 1, "rules": [
         { "type": "A<int>", "variants": [{ "choice": { "text": "int" } }] },
         { "type": "A<*>", "variants": [{ "choice": { "text": "first" } }] },
         { "type": ["B", "A<*>"], "variants": [{ "choice": { "text": "second" } }] },
@@ -267,9 +268,10 @@ TEST_CASE("FormatterRules.the most exact pattern wins, then the later one", "[sy
         { "type": "A<C<*, *>>", "variants": [{ "choice": { "text": "inner" } }] },
         { "type": "A<C<**>>", "variants": [{ "choice": { "text": "inner any" } }] },
         { "type": "A<*>", "variants": [{ "choice": { "text": "last" } }] } ] })");
-    REQUIRE(rules.has_value());
+    REQUIRE(read.has_value());
+    auto const rules = detail::RuleSet { *std::move(read) };
     auto const wordFor = [&](std::string_view name) -> std::optional<std::string> {
-        auto const match = rules->rules().find(name);
+        auto const match = rules.find(name);
         if (!match.has_value())
             return std::nullopt;
         return std::get<detail::ChoiceKind>(match->rule->variants.front().kind).text;

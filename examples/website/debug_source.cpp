@@ -45,9 +45,15 @@ void print(symbols::Value const& value, std::size_t indent)
     std::println("{:{}}{} = {}", "", indent, value.name(), value.text());
     if (value.childCount() == 0)
         return;
-    // A page of them: a container may have millions. Behind them, end says whether there are more.
-    for (auto const& child: value.children(0, 10).values)
+    // A page of them: a container may have millions.
+    auto const page = value.children(0, 10);
+    for (auto const& child: page.values)
         print(child, indent + 2);
+    // A list may be broken behind sound elements, and only the end of the page tells.
+    auto const& end = symbols::WalkEndTable.at(static_cast<std::size_t>(page.end));
+    auto const note = page.end == symbols::WalkEnd::PageFull ? std::string_view { "more" } : end.message;
+    if (!note.empty())
+        std::println("{:{}}({})", "", indent + 2, note);
 }
 // --8<-- [end:value]
 

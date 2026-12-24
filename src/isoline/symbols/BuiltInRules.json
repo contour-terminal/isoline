@@ -251,6 +251,10 @@
           "choice": { "text": "valueless" }
         },
         {
+          "when": ["__impl_.__index is unsigned short", "__impl_.__index == 0xffff"],
+          "choice": { "text": "valueless" }
+        },
+        {
           "when": ["__impl_.__index is unsigned int", "__impl_.__index == 0xffffffff"],
           "choice": { "text": "valueless" }
         },

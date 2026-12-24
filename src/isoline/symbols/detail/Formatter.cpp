@@ -1551,7 +1551,7 @@ std::optional<FormatContext::Choice> FormatContext::ruleFor(std::string_view typ
     auto const findIn = [&](std::vector<FormatterRules> const& files,
                             std::string_view owner) -> std::optional<Choice> {
         for (auto const index: std::views::iota(std::size_t { 0 }, files.size()) | std::views::reverse)
-            if (auto match = files[index].rules().find(typeName))
+            if (auto match = files[index]._rules->find(typeName))
                 return Choice { .match = *std::move(match),
                                 .origin = std::format("file {} of the {}", index + 1, owner) };
         return std::nullopt;
@@ -1560,7 +1560,9 @@ std::optional<FormatContext::Choice> FormatContext::ruleFor(std::string_view typ
         return choice;
     if (auto choice = findIn(_formatters.embedder, "embedder"))
         return choice;
-    return FormatterRules::builtIn().rules().find(typeName).transform([](RuleSet::Match&& match) {
+    if (_formatters.builtIn == BuiltInRules::Ignored)
+        return std::nullopt;
+    return FormatterRules::builtIn()._rules->find(typeName).transform([](RuleSet::Match&& match) {
         return Choice { .match = std::move(match), .origin = "the built-in rules" };
     });
 }

@@ -14,6 +14,7 @@ namespace isoline::symbols
 
 namespace detail
 {
+    class FormatContext;
     class RuleSet;
 } // namespace detail
 
@@ -64,7 +65,8 @@ struct RuleError
 /// finished making: where it is not, the value says that it is damaged and has its plain members as children.
 /// So what may be true of another library belongs into `when`.
 ///
-/// **Summaries** are the text of the value: `{PATH}` is the text of a member, `{$N}` an argument, and
+/// **Summaries** (`summary`, of a variant or, for all of its variants without one, of the rule) are the text
+/// of the value: `{PATH}` is the text of a member, `{$N}` an argument, and
 /// `{size}` the number of children; `{{` and `}}` are braces.
 ///
 /// **Kinds**, one a variant:
@@ -109,26 +111,38 @@ class FormatterRules
     /// @return The rules.
     [[nodiscard]] static FormatterRules const& builtIn();
 
+    /// The file that builtIn() was read from: an example of every kind of rule, and a start for the rules of
+    /// another library.
+    /// @return The text, as read() takes it, which lives as long as the program.
+    [[nodiscard]] static std::string_view builtInText() noexcept;
+
     /// How many rules there are.
     /// @return Their count.
     [[nodiscard]] std::size_t size() const noexcept;
 
-    /// The rules, for Isoline's own use.
-    /// @return Them, as long as this object or a copy of it lives.
-    [[nodiscard]] detail::RuleSet const& rules() const noexcept { return *_rules; }
-
   private:
+    /// It looks for the rule of a type.
+    friend class detail::FormatContext;
+
     explicit FormatterRules(std::shared_ptr<detail::RuleSet const> rules) noexcept;
 
     std::shared_ptr<detail::RuleSet const> _rules; ///< Never null.
 };
 
-/// The rules a source shows values by, beside the built-in ones. Those of the user come first, then the
+/// Whether the built-in rules are used.
+enum class BuiltInRules : uint8_t
+{
+    Ignored, ///< They are not: for a guest with another library whose types have the same names and members.
+    Used,    ///< They are, behind all others.
+};
+
+/// The rules a source shows values by. Those of the user come first, then the
 /// embedder's, then the built-in ones; of one kind, the later file first.
 struct Formatters
 {
-    std::vector<FormatterRules> user {};     ///< From the files of the person who debugs.
-    std::vector<FormatterRules> embedder {}; ///< From the program that hosts the guest, for its own types.
+    std::vector<FormatterRules> user {};       ///< From the files of the person who debugs.
+    std::vector<FormatterRules> embedder {};   ///< From the program that hosts the guest, for its own types.
+    BuiltInRules builtIn = BuiltInRules::Used; ///< Whether FormatterRules::builtIn() counts, too.
 };
 
 } // namespace isoline::symbols
