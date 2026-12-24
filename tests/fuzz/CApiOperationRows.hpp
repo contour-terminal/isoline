@@ -390,7 +390,7 @@ inline void ISOLINE_CALL startSlow(void* context,
     auto& world = *static_cast<World*>(context);
     reenterComponent(world);
     auto const choice = world.reader->byte() % 4;
-    switch (world.synchronousCalls > 0 ? 1 + choice % 2 : choice)
+    switch (world.synchronousCalls > 0 ? 1 + (choice % 2) : choice)
     {
         case 0: keep(world.completions, completion, &isoline_host_completion_release); return;
         case 1:
@@ -827,7 +827,7 @@ inline constexpr auto CApiOperationRows = std::to_array<Operation>({
         if (completion == nullptr)
             return;
         // Twice sometimes: a second settlement is refused, never a precondition.
-        for ([[maybe_unused]] auto const index: std::views::iota(0, 1 + reader.byte() % 2))
+        for ([[maybe_unused]] auto const index: std::views::iota(0, 1 + (reader.byte() % 2)))
             switch (reader.byte() % 4)
             {
                 case 0: isoline_error_delete(isoline_host_completion_resolve(completion, produceResult, &world, nullptr)); break;
