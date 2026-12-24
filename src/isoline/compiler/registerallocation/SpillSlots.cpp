@@ -190,7 +190,7 @@ std::expected<SlotPacking, CompileError> packSpillSlots(std::span<SlotLifetime c
         for (auto const position: std::views::iota(std::size_t { 0 }, members.size()))
             weights[packed->slots[position]] += lifetimes[members[position]].weight;
         auto order = std::pmr::vector<uint32_t>(packed->slotCount, 0, &memory);
-        std::ranges::iota(order, uint32_t { 0 });
+        std::iota(order.begin(), order.end(), uint32_t { 0 });
         std::ranges::stable_sort(
             order, std::ranges::greater {}, [&](uint32_t slot) { return weights[slot]; });
         auto ranks = std::pmr::vector<uint32_t>(packed->slotCount, 0, &memory);
