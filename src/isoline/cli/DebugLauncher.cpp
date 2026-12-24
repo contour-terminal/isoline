@@ -166,7 +166,8 @@ namespace
         {
             switch (state)
             {
-                case component::api::GuestThreadState::Waiting: return dap::ThreadState::Waits;
+                case component::api::GuestThreadState::Waiting:
+                case component::api::GuestThreadState::Suspended: return dap::ThreadState::Waits;
                 case component::api::GuestThreadState::Ready: return dap::ThreadState::Ready;
                 case component::api::GuestThreadState::Running: break;
             }
