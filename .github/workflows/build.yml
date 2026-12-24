@@ -957,7 +957,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      # scripts/ci-plan.py's rows (MATRICES["coverage"]): four x86-64 shards and six arm64 ones, in either lane.
+      # scripts/ci-plan.py's rows (MATRICES["coverage"]): six shards per architecture, in either lane.
       matrix: ${{ fromJSON(needs.plan.outputs.coverage_matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
