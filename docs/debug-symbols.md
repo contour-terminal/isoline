@@ -416,10 +416,15 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 - **Values can be wrong.** At `-O1` and above clang describes some variables by a place that already holds something
   else, and in a loop some by the value of a neighbouring turn. No debugger can tell. Debug at `-O0` to be sure.
 - **LLVM uses one WebAssembly local for several values**, one after the other, in every language, and its debug
-  information goes on to name the first one. A variable whose local may have been written since is `not available`, and
-  `Value::explanation()` says so. It is a cautious answer: a write on another branch counts, too. A compiler that assigns
-  a variable a new value in the same local, and has one place for both, would have it hidden from there on, though its
-  debug information is right; LLVM, and so clang and rustc, does not write it so.
+  information goes on to name the first one. A variable whose local was written since is `not available`; of a structure
+  or an array in pieces only the pieces are for which that holds. `Value::explanation()` tells two cases apart: "it was
+  overwritten" where the debug information goes on for the sake of the value that was written, and "it may have been
+  overwritten" everywhere else.
+- **Some values are hidden though they are right**, as nobody can tell. A write on another branch counts, too. So does
+  one of the variable's own next value: a parameter that a tail call sets, or a state that a cipher permutes in place,
+  is hidden from there on. The same holds for every compiler that assigns to a variable in the local that it keeps it in.
+- Of a function with so many writes that `SymbolOptions::memoryBudget` does not hold them, no variable in a local is
+  available, and the explanation says that.
 - Variables that the optimiser keeps on WebAssembly's operand stack are `not available`.
 - Steps follow the compiler's line table, which may go back and forth between lines.
 - A breakpoint can stop on a line that did not run: at `-Os` the compiler gives some of the code behind a loop to a line
