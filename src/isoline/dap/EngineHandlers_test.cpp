@@ -12,6 +12,7 @@
 #include <isoline/dap/Debuggee.hpp>
 #include <isoline/dap/Limits.hpp>
 #include <isoline/dap/detail/EngineHandlers.hpp>
+#include <isoline/dap/detail/ShownName.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/dwarf/Sections.hpp>
@@ -75,7 +76,10 @@ isoline::api::Module emptyModule(isoline::api::DebugCode debugCode)
 }
 
 /// There is no guest.
-class NoGuest final: public detail::IGuestAccess, public isoline::debug::IDebugHandler
+class NoGuest final:
+    public detail::IGuestAccess,
+    public detail::IRequestWatch,
+    public isoline::debug::IDebugHandler
 {
   public:
     [[nodiscard]] isoline::debug::Resume onStop(isoline::debug::PausedGuest& /*guest*/) override
@@ -83,6 +87,7 @@ class NoGuest final: public detail::IGuestAccess, public isoline::debug::IDebugH
         return {};
     }
     [[nodiscard]] isoline::debug::PausedGuest* pausedGuest() override { return nullptr; }
+    [[nodiscard]] bool isCancelled(int64_t /*seq*/) override { return false; }
 };
 
 /// What the console says of @p program once it is loaded; nothing where it says nothing.
@@ -90,7 +95,7 @@ std::string toldOf(IdleProgram& program)
 {
     auto guest = NoGuest {};
     auto debugger = isoline::debug::Debugger { guest };
-    auto handlers = detail::EngineHandlers { program, debugger, guest, Limits {}, {}, {} };
+    auto handlers = detail::EngineHandlers { program, debugger, guest, guest, Limits {}, {}, {} };
     auto told = std::string {};
     for (auto const& each: handlers.introduction())
         if (auto const event = isoline::json::Value { each }; event["event"].asString() == "output")
@@ -111,7 +116,7 @@ TEST_CASE("dap.EngineHandlers: a module without debug code is named, since nothi
     auto program = IdleProgram { emptyModule(isoline::api::DebugCode::Omitted) };
     auto guest = NoGuest {};
     auto debugger = isoline::debug::Debugger { guest };
-    auto handlers = detail::EngineHandlers { program, debugger, guest, Limits {}, {}, {} };
+    auto handlers = detail::EngineHandlers { program, debugger, guest, guest, Limits {}, {}, {} };
     auto const events = handlers.introduction();
     // Without a thread there is still one to show.
     REQUIRE(handlers.threads().size() == 1);

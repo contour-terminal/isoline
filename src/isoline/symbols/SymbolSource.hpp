@@ -497,7 +497,8 @@ class Value
     /// was: compilers count some of the instructions that load a line's variables for the line before, so at
     /// a breakpoint the line itself may still go on with the old value.
     /// @param text The new value, as text() writes one: a number, `true`, `'x'`, an enumerator, `null`.
-    /// @return Nothing; NotWritable or OutOfRange, and nothing was changed.
+    /// @return Nothing; NotWritable, with the reason in SymbolError::detail, or OutOfRange, and nothing was
+    ///         changed.
     [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) const
     {
         return _value->write(text);
@@ -507,6 +508,12 @@ class Value
     /// its elements. It is no child: a client shows it beside them.
     /// @return It; the value itself where no formatter is at work.
     [[nodiscard]] Value raw() const { return _value->raw().value_or(*this); }
+
+    /// Whether this and another are the same value: copies of one, as raw() gives where no formatter is at
+    /// work. Two that were read apart are not, though they show the same.
+    /// @param other The other one.
+    /// @return true if they are.
+    [[nodiscard]] bool isSameAs(Value const& other) const noexcept { return _value == other._value; }
 
     /// Why it is shown the way it is, for a person who writes a formatter: which rule is for its type, and
     /// what became of each of the rule's variants.

@@ -25,7 +25,7 @@
 #include <isoline/dap/detail/Disassembly.hpp>
 #include <isoline/dap/detail/Memories.hpp>
 #include <isoline/dap/detail/ModuleView.hpp>
-#include <isoline/dap/detail/Output.hpp>
+#include <isoline/dap/detail/ShownName.hpp>
 #include <isoline/dap/detail/StoppedException.hpp>
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Sections.hpp>
@@ -128,11 +128,6 @@ namespace
                      RequestError { .code = RequestErrorCode::BadValue, .detail = std::move(detail) } } };
     }
 
-    constexpr bool isControl(char character) noexcept
-    {
-        return static_cast<unsigned char>(character) < 0x20 || character == 0x7F;
-    }
-
     /// A count or position the client gave, of which a negative one is 0.
     std::size_t countIn(json::Value const& value, std::size_t absent)
     {
@@ -141,38 +136,61 @@ namespace
     }
 } // namespace
 
-std::string shownName(std::string_view name, std::size_t most)
-{
-    auto shown = std::string { name.substr(0, endOfCharacters(name.substr(0, most))) };
-    std::ranges::replace_if(shown, isControl, '?');
-    if (shown.size() < name.size())
-        shown += "...";
-    return shown;
-}
-
 EngineHandlers::EngineHandlers(IDebuggee& program,
                                debug::Debugger& debugger,
                                IGuestAccess& guest,
+                               IRequestWatch& watch,
                                Limits const& limits,
                                ClientFeatures const& client,
-                               std::vector<symbols::PathPrefix> const& sourceMap):
+                               SourceSettings const& settings,
+                               std::vector<symbols::FormatterRules> const& embedderRules):
     _program { &program },
     _guest { &guest },
     _limits { limits },
-    _client { client },
     _positions { client },
-    _modules { openedModules(sourceMap) },
+    _modules { openedModules(optionsOf(settings, embedderRules)) },
     _files { _modules },
     _breakpoints { debugger, _modules, _files, limits },
     _memories { limits.memoryBytesOfAnswer },
-    _driver { symbols::StepLimits { .turns = limits.stepTurns } }
+    _driver { symbols::StepLimits { .turns = limits.stepTurns } },
+    _variables { *this, watch, limits, client }
 {
     for (auto const& each: _modules)
         if (each.symbols != nullptr)
             _sources.push_back({ .module = each.module, .source = *each.symbols });
+    for (auto const& [index, each]: core::views::enumerate(_modules))
+        if (each.map.has_value()
+            && firstWithCodeOf(_modules, static_cast<std::size_t>(index)) == static_cast<std::size_t>(index))
+        {
+            _machines.push_back(std::make_unique<symbols::WasmSymbols>(*each.map));
+            _machineSources.push_back({ .module = each.module, .source = *_machines.back() });
+        }
 }
 
-std::vector<ModuleView> EngineHandlers::openedModules(std::vector<symbols::PathPrefix> const& sourceMap)
+void EngineHandlers::tell(std::string_view about, std::string_view what)
+{
+    _introduction.push_back(outputEvent(OutputCategory::Console, std::format("{}: {}\n", about, what)));
+}
+
+symbols::SymbolOptions EngineHandlers::optionsOf(SourceSettings const& settings,
+                                                 std::vector<symbols::FormatterRules> const& embedderRules)
+{
+    auto options = symbols::SymbolOptions { .prefixes = settings.sourceMap,
+                                            .formatters = { .embedder = embedderRules,
+                                                            .builtIn = settings.builtInRules } };
+    for (auto const& file: settings.ruleFiles)
+    {
+        auto rules = symbols::FormatterRules::read(file.text);
+        if (rules.has_value())
+            options.formatters.user.push_back(*std::move(rules));
+        else
+            tell(std::format("{}:{}:{}", file.path, rules.error().line, rules.error().column),
+                 std::format("{}. No rule of this file is used", rules.error().message));
+    }
+    return options;
+}
+
+std::vector<ModuleView> EngineHandlers::openedModules(symbols::SymbolOptions const& options)
 {
     auto views = std::vector<ModuleView> {};
     for (auto const& [index, module]: core::views::enumerate(_program->modules()))
@@ -189,7 +207,7 @@ std::vector<ModuleView> EngineHandlers::openedModules(std::vector<symbols::PathP
             views.push_back(std::move(view));
         }
         else
-            views.push_back(opened(module, sourceMap));
+            views.push_back(opened(module, options));
         _introduction.push_back(
             event("module",
                   json::Object { { "reason", "new" },
@@ -198,20 +216,14 @@ std::vector<ModuleView> EngineHandlers::openedModules(std::vector<symbols::PathP
     return views;
 }
 
-ModuleView EngineHandlers::opened(ModuleEntry const& module,
-                                  std::vector<symbols::PathPrefix> const& sourceMap)
+ModuleView EngineHandlers::opened(ModuleEntry const& module, symbols::SymbolOptions const& options)
 {
-    auto const tell = [&](std::string_view what) {
-        _introduction.push_back(
-            outputEvent(OutputCategory::Console, std::format("{}: {}\n", module.name, what)));
-    };
     auto map = debug::CodeMap::of(module.module);
     if (!map.has_value())
     {
-        tell("made without debug code, so nothing in it stops");
+        tell(module.name, "made without debug code, so nothing in it stops");
         return { .name = module.name, .symbolStatus = "made without debug code", .module = module.module };
     }
-    auto options = symbols::SymbolOptions { .prefixes = sourceMap };
     auto const isExternal =
         std::ranges::any_of(module.externalSections.bytes, [](auto const& bytes) { return !bytes.empty(); });
     auto symbols = isExternal ? symbols::DwarfSymbols::createFrom(*map, module.externalSections, options)
@@ -225,7 +237,7 @@ ModuleView EngineHandlers::opened(ModuleEntry const& module,
     auto why = shownName(symbols::describe(symbols.error()), _limits.nameBytes);
     // What a component's glue lacks is no news.
     if (module.role != ModuleRole::Glue)
-        tell(std::format("{}, so its code is shown without its source", why));
+        tell(module.name, std::format("{}, so its code is shown without its source", why));
     return {
         .name = module.name, .symbolStatus = std::move(why), .module = module.module, .map = *std::move(map)
     };
@@ -246,6 +258,10 @@ std::span<EngineHandlers::Row const> EngineHandlers::rows() noexcept
         { .command = Command::Modules, .answer = &EngineHandlers::modules },
         { .command = Command::LoadedSources, .answer = &EngineHandlers::loadedSources },
         { .command = Command::StackTrace, .answer = &EngineHandlers::stackTrace },
+        { .command = Command::Scopes, .answer = &EngineHandlers::scopes },
+        { .command = Command::Variables, .answer = &EngineHandlers::variables },
+        { .command = Command::SetVariable, .answer = &EngineHandlers::setVariable },
+        { .command = Command::Evaluate, .answer = &EngineHandlers::evaluate },
         { .command = Command::Next, .answer = &EngineHandlers::next },
         { .command = Command::StepIn, .answer = &EngineHandlers::stepIn },
         { .command = Command::StepOut, .answer = &EngineHandlers::stepOut },
@@ -488,15 +504,8 @@ Answer EngineHandlers::writeMemory(Request const& request)
     if (!result.has_value())
         return { .body = std::unexpected { std::move(result).error() } };
     return { .body = std::move(result->body),
-             .events = result->changed == Changed::Yes ? written() : std::vector<json::Object> {} };
-}
-
-std::vector<json::Object> EngineHandlers::written() const
-{
-    if (_client[static_cast<std::size_t>(ClientFeature::InvalidatedEvent)] == Support::No)
-        return {};
-    return { event("invalidated",
-                   json::Object { { "areas", json::Array { json::Value { "variables" } } } }) };
+             .events =
+                 result->changed == Changed::Yes ? _variables.changed() : std::vector<json::Object> {} };
 }
 
 json::Object EngineHandlers::moduleOf(std::size_t index, ModuleView const& view)
@@ -540,6 +549,70 @@ Answer EngineHandlers::loadedSources(Request const& /*request*/)
 void EngineHandlers::resumed()
 {
     _firstFrame += static_cast<int64_t>(std::exchange(_framesGiven, 0));
+    // The values first: they read the guest through the other.
+    _variables.resumed();
+    _paused.reset();
+}
+
+std::expected<std::size_t, RequestError> EngineHandlers::placeOfFrame(int64_t id) const
+{
+    if (id >= 1 && id < _firstFrame)
+        return std::unexpected { RequestError { .code = RequestErrorCode::StaleReference } };
+    if (id < 1 || std::cmp_greater_equal(id - _firstFrame, _framesGiven))
+        return std::unexpected { RequestError { .code = RequestErrorCode::BadValue,
+                                                .detail = std::format("there is no frame {}", id) } };
+    return static_cast<std::size_t>(id - _firstFrame);
+}
+
+Answer EngineHandlers::evaluate(Request const& request)
+{
+    // Without a frame the protocol means what is known everywhere. The newest frame knows that, too.
+    auto const id = request.arguments["frameId"].asInteger();
+    auto const place = id.has_value() ? placeOfFrame(*id) : std::size_t { 0 };
+    if (!place.has_value())
+        return { .body = std::unexpected { place.error() } };
+    return _variables.evaluate(*place, request);
+}
+
+std::vector<FrameView> EngineHandlers::views(std::size_t place)
+{
+    auto const frames = _driver.shown();
+    if (place >= frames.size())
+        return {};
+    if (!_paused.has_value())
+        _paused.emplace(*_guest->pausedGuest(), _sources, _machineSources);
+    auto const physical = frames[place].physicalFrame;
+    auto views = std::vector<FrameView> {};
+    if (auto* const source = _paused->program.sourceOf(physical); source != nullptr)
+        views.push_back({ .level = FrameView::Level::Program,
+                          .source = source,
+                          .frame = &frames[place],
+                          .guest = &_paused->program.guest(physical) });
+    auto const frame =
+        std::ranges::find(_paused->machineFrames, physical, &symbols::LogicalFrame::physicalFrame);
+    if (auto* const source = _paused->machine.sourceOf(physical);
+        source != nullptr && frame != _paused->machineFrames.end())
+        views.push_back({ .level = FrameView::Level::Machine,
+                          .source = source,
+                          .frame = &*frame,
+                          .guest = &_paused->machine.guest(physical) });
+    return views;
+}
+
+std::optional<std::string> EngineHandlers::memoryReference(std::size_t place, uint64_t address)
+{
+    // The memory that symbols::PausedGuestStack reads.
+    constexpr auto Memory = uint32_t { 0 };
+    auto const& frame = _guest->pausedGuest()->frames()[_driver.shown()[place].physicalFrame];
+    return _memories.referenceTo(frame.instance, Memory, address);
+}
+
+Answer EngineHandlers::scopes(Request const& request)
+{
+    auto const place = placeOfFrame(*request.arguments["frameId"].asInteger());
+    if (!place.has_value())
+        return { .body = std::unexpected { place.error() } };
+    return _variables.scopes(*place);
 }
 
 Answer EngineHandlers::stackTrace(Request const& request)

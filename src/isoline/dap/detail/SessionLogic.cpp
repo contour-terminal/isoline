@@ -138,7 +138,10 @@ void SessionLogic::take(ProgramLoaded& event)
         return;
     }
     _program = event.result->name;
-    auto opened = _opener->open(_client, event.result->sourceMap);
+    auto settings = std::move(event.result->source);
+    if (_launch->arguments["builtInFormatters"].asBoolean() == json::Truth::False)
+        settings.builtInRules = symbols::BuiltInRules::Ignored;
+    auto opened = _opener->open(_client, settings);
     _handlers = &opened.handlers.get();
     for (auto& message: opened.events)
         send(std::move(message));

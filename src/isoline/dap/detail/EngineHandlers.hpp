@@ -3,7 +3,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -21,6 +23,7 @@
 #include <isoline/dap/detail/ModuleView.hpp>
 #include <isoline/dap/detail/Requests.hpp>
 #include <isoline/dap/detail/SessionLogic.hpp>
+#include <isoline/dap/detail/Variables.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
@@ -28,6 +31,7 @@
 #include <isoline/symbols/PausedProgram.hpp>
 #include <isoline/symbols/StepDriver.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/WasmSymbols.hpp>
 
 namespace isoline::dap::detail
 {
@@ -44,7 +48,7 @@ class IGuestAccess
 
 /// The handlers over the real engine. Its steps are symbols::StepDriver's. They call no function of the
 /// guest, ever: one that waits would suspend the stop itself (debug::IDebugHandler::onStop()).
-class EngineHandlers final: public IRequestHandlers
+class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
 {
   public:
     /// Opens the program's symbols.
@@ -53,13 +57,17 @@ class EngineHandlers final: public IRequestHandlers
     /// @param guest The guest, once the program runs.
     /// @param limits What an answer may cost.
     /// @param client What the client can do.
-    /// @param sourceMap Directories the client has under another name than the debug information.
+    /// @param settings How the person wants to see the source. A rule file with a mistake is told of in
+    ///                 introduction(), and the others count.
+    /// @param embedderRules SessionOptions::embedderRules.
     EngineHandlers(IDebuggee& program,
                    debug::Debugger& debugger,
                    IGuestAccess& guest,
+                   IRequestWatch& watch,
                    Limits const& limits,
                    ClientFeatures const& client,
-                   std::vector<symbols::PathPrefix> const& sourceMap);
+                   SourceSettings const& settings,
+                   std::vector<symbols::FormatterRules> const& embedderRules = {});
 
     EngineHandlers(EngineHandlers const&) = delete;
     EngineHandlers(EngineHandlers&&) = delete;
@@ -78,6 +86,21 @@ class EngineHandlers final: public IRequestHandlers
     void resumed() override;
 
   private:
+    /// The paused guest in both views.
+    struct PausedViews
+    {
+        PausedViews(debug::PausedGuest& guest,
+                    std::span<symbols::ModuleSymbols const> sources,
+                    std::span<symbols::ModuleSymbols const> machines):
+            program { guest, sources }, machine { guest, machines }, machineFrames { machine.frames() }
+        {
+        }
+
+        symbols::PausedProgram program;                   ///< By the sources there are.
+        symbols::PausedProgram machine;                   ///< By symbols::WasmSymbols.
+        std::vector<symbols::LogicalFrame> machineFrames; ///< Its frames: one for each physical one.
+    };
+
     /// A request that is answered here.
     struct Row
     {
@@ -96,9 +119,20 @@ class EngineHandlers final: public IRequestHandlers
     };
 
     [[nodiscard]] Answer stackTrace(Request const& request);
+    [[nodiscard]] Answer scopes(Request const& request);
+    [[nodiscard]] Answer variables(Request const& request) { return _variables.variables(request); }
+    [[nodiscard]] Answer setVariable(Request const& request) { return _variables.setVariable(request); }
     [[nodiscard]] Answer next(Request const& request) { return step(request, debug::ResumeKind::StepOver); }
     [[nodiscard]] Answer stepIn(Request const& request) { return step(request, debug::ResumeKind::StepIn); }
     [[nodiscard]] Answer stepOut(Request const& request) { return step(request, debug::ResumeKind::StepOut); }
+
+    [[nodiscard]] Answer evaluate(Request const& request);
+
+    [[nodiscard]] std::vector<FrameView> views(std::size_t place) override;
+    [[nodiscard]] std::optional<std::string> memoryReference(std::size_t place, uint64_t address) override;
+
+    /// The place in the stack of a frame that a client names by its id.
+    [[nodiscard]] std::expected<std::size_t, RequestError> placeOfFrame(int64_t id) const;
 
     [[nodiscard]] Answer setBreakpoints(Request const& request)
     {
@@ -131,10 +165,6 @@ class EngineHandlers final: public IRequestHandlers
     /// @param view It.
     [[nodiscard]] static json::Object moduleOf(std::size_t index, ModuleView const& view);
 
-    /// Something of the guest was written: what the client was shown of it is old.
-    /// @return What it is told.
-    [[nodiscard]] std::vector<json::Object> written() const;
-
     /// Answers a request that sets breakpoints.
     [[nodiscard]] Answer replaceBreakpoints(Request const& request, BreakpointKind kind);
 
@@ -142,14 +172,18 @@ class EngineHandlers final: public IRequestHandlers
     [[nodiscard]] Answer step(Request const& request, debug::ResumeKind kind);
 
     /// Opens what is known of the modules, and introduces them.
-    /// @param sourceMap As for the constructor.
-    [[nodiscard]] std::vector<ModuleView> openedModules(std::vector<symbols::PathPrefix> const& sourceMap);
+    /// @param options How to read their debug information.
+    [[nodiscard]] std::vector<ModuleView> openedModules(symbols::SymbolOptions const& options);
+
+    /// How to read debug information, and show the values in it. Notes each rule file that is wrong.
+    /// The parameters are the constructor's.
+    [[nodiscard]] symbols::SymbolOptions optionsOf(SourceSettings const& settings,
+                                                   std::vector<symbols::FormatterRules> const& embedderRules);
 
     /// Opens what is known of a module.
     /// @param module It.
-    /// @param sourceMap As for the constructor.
-    [[nodiscard]] ModuleView opened(ModuleEntry const& module,
-                                    std::vector<symbols::PathPrefix> const& sourceMap);
+    /// @param options As for openedModules().
+    [[nodiscard]] ModuleView opened(ModuleEntry const& module, symbols::SymbolOptions const& options);
 
     /// The symbols of a module, be they those of an earlier one with its code; null for none.
     [[nodiscard]] symbols::ISymbolSource* symbolsOf(std::size_t module) const
@@ -192,16 +226,20 @@ class EngineHandlers final: public IRequestHandlers
     /// What a function is called: by its name, or `func[7]`.
     [[nodiscard]] std::string nameOf(std::size_t module, uint32_t function) const;
 
+    /// Adds a line of the console to the introduction.
+    void tell(std::string_view about, std::string_view what);
+
     IDebuggee* _program;                             ///< The program.
     IGuestAccess* _guest;                            ///< Its guest.
     Limits _limits;                                  ///< What an answer may cost.
-    ClientFeatures _client;                          ///< What the client can do.
     ClientPositions _positions;                      ///< How the client counts lines.
     std::vector<json::Object> _introduction {};      ///< introduction().
     std::vector<ModuleView> _modules;                ///< One for each of the program's; it stays as it is.
     std::vector<symbols::ModuleSymbols> _sources {}; ///< Those of them that have a source.
-    ClientFiles _files;                              ///< What the client's paths mean.
-    Breakpoints _breakpoints;                        ///< The client's.
+    std::vector<std::unique_ptr<symbols::WasmSymbols>> _machines {}; ///< The machine's view of each code.
+    std::vector<symbols::ModuleSymbols> _machineSources {};          ///< The same with their modules.
+    ClientFiles _files;                                              ///< What the client's paths mean.
+    Breakpoints _breakpoints;                                        ///< The client's.
     std::map<std::size_t, Disassembly> _listings {}; ///< By the module's place; see listingOf().
     Memories _memories;                              ///< Those the client was told of.
     symbols::StepDriver _driver;                     ///< The steps, and the frames of the stop shown.
@@ -211,10 +249,9 @@ class EngineHandlers final: public IRequestHandlers
     /// on, as many as the driver shows frames, are the stop's; any other is stale.
     int64_t _firstFrame = 1;
     std::size_t _framesGiven = 0; ///< How many ids the stop took.
+    /// What variables are read through, from the first that is read at a stop until the guest goes on.
+    std::optional<PausedViews> _paused {};
+    Variables _variables; ///< The scopes and variables of the stop, which refers to this for its frames.
 };
-
-/// @p name as a person is shown it: without control characters, and cut to @p most bytes. A module may name a
-/// function anything.
-[[nodiscard]] std::string shownName(std::string_view name, std::size_t most);
 
 } // namespace isoline::dap::detail

@@ -570,7 +570,12 @@ namespace
             auto const next = takeFirst();
             program->add(next, fileOfGuest(next));
         }
-        auto loaded = Loaded { .debuggee = std::move(program), .usedKeys = { "program", "sourceMap" } };
+        auto loaded =
+            Loaded { .debuggee = std::move(program), .usedKeys = { "program", "sourceMap", "formatters" } };
+        if (auto const* const files = arguments["formatters"].asObject(); files != nullptr)
+            for (auto const& file: *files)
+                loaded.ruleFiles.push_back({ .path = std::string { file.name },
+                                             .text = std::string { file.value.asString().value_or("") } });
         if (auto const* const pairs = arguments["sourceMap"].asObject(); pairs != nullptr)
             for (auto const& pair: *pairs)
                 loaded.sourceMap.push_back({ .debugInformation = std::string { pair.name },

@@ -771,12 +771,15 @@ and one that deletes a registered table's row, which must fail.
 - `cache/IdentityEncoding.cpp`: `IdentityFields`, indexed by FieldId, the encoding's own field ids; each row writes and reads one field, read by the file's encodeIdentity() and decodeIdentity() alone
 - `cache/KeyCustody.cpp`: `DirectoryRefusals`, indexed by detail::DirectoryRefusal; maps the shared walk's refusals to key errors, read by the file alone
 - `dap/detail/BreakpointRequests.cpp`: `Texts`, no enum: the members of a breakpoint that are texts, read by the file alone
+- `dap/detail/Console.cpp`: `ConsoleCommands`, indexed by ConsoleVerb: the debug console's commands, read by the file alone
 - `dap/detail/EngineHandlers.cpp`: `Granularities`, keyed by the protocol's name: what a step's `granularity` is here, read by step() alone
 - `dap/detail/EngineHandlers.cpp`: `Rows`, EngineHandlers::rows()'s, keyed by Command, a subset: the requests the handlers answer, by private member functions
 - `dap/detail/HitCondition.cpp`: `Operators`, keyed by its text: the operators of a condition on hits, read by HitCondition::read() alone
 - `dap/detail/SessionLogic.cpp`: `Rows`, ownRequests()'s, keyed by Command, a subset: the requests the session's logic answers itself, by private member functions
-- `dap/detail/SessionLogic.cpp`: `features`, initialize()'s local, indexed by ClientFeature as ClientFeatureTable's rows are read; it becomes the handlers' ClientFeatures
 - `dap/detail/SessionLogic.cpp`: `stops`, setExceptionBreakpoints()'s local, indexed by ExceptionFilter: which filters the request names
+- `dap/detail/Variables.cpp`: `AddedNames`, no enum: the names of what the server adds to the children of a value, read by the file alone
+- `dap/detail/Variables.cpp`: `Contexts`, keyed by the protocol's name: what a context of `evaluate` allows, read by evaluate() alone
+- `dap/detail/Variables.cpp`: `ScopeRows`, keyed by symbols::ScopeKind: how a scope and its variables are shown, read by rowOf() alone
 - `dwarf/Unit.cpp`: `IndexTables`, keyed by the attribute of a unit's root that gives its base, a subset of At; where each offset table lies and what it holds, read by the file's Unit members alone
 - `object/Structure.cpp`: `ArchitectureRows`, indexed by compiler::machine::Architecture; the signing and unwind-blob reading only the structure checks ask of an architecture
 - `object/Structure.cpp`: `OperationRegisters`, indexed by compiler::UnwindOperation; the registers a record names and where it saves them, which only the structure checks read

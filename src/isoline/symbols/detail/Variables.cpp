@@ -62,7 +62,7 @@ namespace
         [[nodiscard]] Children children(uint64_t /*first*/, uint32_t /*count*/) override { return {}; }
         [[nodiscard]] std::expected<void, SymbolError> write(std::string_view /*text*/) override
         {
-            return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
+            return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable, .detail = _text } };
         }
         [[nodiscard]] std::optional<Value> raw() override { return std::nullopt; }
 

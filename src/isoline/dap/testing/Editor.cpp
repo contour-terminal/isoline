@@ -27,7 +27,9 @@ namespace
 } // namespace
 
 Editor::Editor(Options options):
-    stream { options.capacity }, _session { stream, _launcher, clock, { .limits = options.limits } }
+    stream { options.capacity },
+    _client { std::move(options.client) },
+    _session { stream, _launcher, clock, { .limits = options.limits } }
 {
     _launcher.whileLoading = std::move(options.whileLoading);
     _threads.emplace_back([this] { _session.read(); });
@@ -144,7 +146,9 @@ std::vector<json::Value> Editor::rest()
 
 void Editor::launch(std::string_view program, json::Object arguments)
 {
-    auto const initialized = ask("initialize", json::Object { { "adapterID", "isoline" } });
+    auto features = _client;
+    features.set("adapterID", "isoline");
+    auto const initialized = ask("initialize", std::move(features));
     CHECK(initialized["success"].isTrue());
     arguments.set("program", program);
     static_cast<void>(send("launch", std::move(arguments)));

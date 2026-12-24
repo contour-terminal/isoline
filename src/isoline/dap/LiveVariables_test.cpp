@@ -1,0 +1,679 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Scopes and variables of the debug guests, as a client of a whole session on the real engine gets them.
+#include <core/Utils.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <format>
+#include <map>
+#include <memory>
+#include <optional>
+#include <ranges>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <isoline/dap/testing/BreakpointsRequest.hpp>
+#include <isoline/dap/testing/Editor.hpp>
+#include <isoline/json/Value.hpp>
+#include <isoline/json/Writer.hpp>
+#include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/testing/SourceComments.hpp>
+#include <isoline/symbols/testing/SourceText.hpp>
+
+using isoline::dap::testing::atLine;
+using isoline::dap::testing::Editor;
+using isoline::dap::testing::isSuccess;
+using isoline::dap::testing::stopAt;
+using isoline::dap::testing::textAt;
+using isoline::dap::testing::threadOne;
+using isoline::symbols::ChildCount;
+using isoline::symbols::Children;
+using isoline::symbols::SymbolError;
+using isoline::symbols::Value;
+using isoline::symbols::WalkEnd;
+using isoline::symbols::testing::SourceComments;
+namespace json = isoline::json;
+
+namespace
+{
+
+/// The elements of the list @p name of a response's body.
+[[nodiscard]] json::Array listOf(json::Value const& response, std::string_view name)
+{
+    INFO(json::write(response));
+    REQUIRE(isSuccess(response));
+    auto const* const list = response["body"][name].asArray();
+    REQUIRE(list != nullptr);
+    return *list;
+}
+
+[[nodiscard]] json::Object frameArguments(json::Value const& frame)
+{
+    return { { "frameId", frame["id"] } };
+}
+
+/// Everything in a scope or a value, over as many pages as there are.
+/// @param indexed The count a client that pages was told, `indexedVariables`; 0 without one.
+/// @return The variables, without what the server adds to them.
+[[nodiscard]] json::Array allIn(Editor& editor, json::Value reference, int64_t indexed = 0)
+{
+    auto all = json::Array {};
+    // A client that was told how many there are asks for them by their numbers, here for three at a time.
+    for (auto const page: std::views::iota(int64_t { 0 }, (indexed + 2) / 3))
+        for (auto& each: listOf(editor.ask("variables",
+                                           json::Object { { "variablesReference", reference },
+                                                          { "filter", "indexed" },
+                                                          { "start", 3 * page },
+                                                          { "count", 3 } }),
+                                "variables"))
+            all.push_back(std::move(each));
+    if (indexed > 0)
+        return all;
+    while (reference.asInteger() != 0)
+    {
+        auto next = json::Value { 0 };
+        for (auto& each: listOf(editor.ask("variables", json::Object { { "variablesReference", reference } }),
+                                "variables"))
+        {
+            auto const name = textAt(each, { "name" });
+            if (name == "[more]")
+                next = each["variablesReference"];
+            else if (name != "[raw]")
+            {
+                // The guests' containers are in order.
+                CHECK(name != "[end]");
+                all.push_back(std::move(each));
+            }
+        }
+        reference = next;
+    }
+    return all;
+}
+
+/// The name a source gave a variable: without the ` (2)` that tells it from another one.
+[[nodiscard]] std::string ownName(json::Value const& variable)
+{
+    auto const name = textAt(variable, { "name" });
+    auto const number = name.rfind(" (");
+    auto const isNumbered = number != std::string::npos && name.ends_with(')') && number + 2 < name.size()
+                            && name.find_first_not_of("0123456789", number + 2) == name.size() - 1;
+    return isNumbered ? name.substr(0, number) : name;
+}
+
+/// A variable as a client has it, for what compares values.
+class Received final: public isoline::symbols::IValue
+{
+  public:
+    Received(Editor& editor, json::Value variable): _editor { &editor }, _variable { std::move(variable) } {}
+
+    [[nodiscard]] std::string name() const override { return ownName(_variable); }
+    [[nodiscard]] std::string typeName() const override { return textAt(_variable, { "type" }); }
+    [[nodiscard]] std::string text() override { return textAt(_variable, { "value" }); }
+    [[nodiscard]] ChildCount childCount() override { return std::nullopt; }
+    [[nodiscard]] Children children(uint64_t /*first*/, uint32_t /*count*/) override
+    {
+        auto children = Children {};
+        for (auto& each: allIn(*_editor,
+                               _variable["variablesReference"],
+                               _variable["indexedVariables"].asInteger().value_or(0)))
+            children.values.emplace_back(std::make_shared<Received>(*_editor, std::move(each)));
+        return children;
+    }
+    [[nodiscard]] std::expected<void, SymbolError> write(std::string_view /*text*/) override
+    {
+        return std::unexpected { SymbolError {} };
+    }
+    [[nodiscard]] std::optional<Value> raw() override { return std::nullopt; }
+
+  private:
+    Editor* _editor;
+    json::Value _variable;
+};
+
+/// A guest of one source.
+struct Guest
+{
+    std::string_view name;
+    std::string_view source;
+    /// A variable stated only for a stop in the line that declares it, where it is not compared.
+    std::string_view beingDeclared {};
+};
+
+/// Variables that the optimiser keeps on the operand stack, which the source view does not read, with the
+/// stop (LiveValues_test.cpp).
+constexpr auto OnOperandStack = std::to_array<std::pair<std::string_view, std::string_view>>({
+    { "middle", "inner" },
+    { "scaled", "result" },
+    { "pieces", "pair" },
+    { "pieces-changed", "pair" },
+    { "partial", "half" },
+});
+
+/// Goes from stop to stop of a guest and compares what the client is shown with what the source states.
+class Comparison
+{
+  public:
+    explicit Comparison(Guest const& guest, Editor::Options options = {}):
+        _guest { &guest }, _comments { guest.source }, _editor { std::move(options) }
+    {
+        auto lines = json::Array {};
+        for (auto const& stop: _comments.stops())
+            lines.emplace_back(json::Object { { "line", int64_t { stop.line } } });
+        _editor.launch(std::format("{}.wasm", guest.name));
+        auto const source = json::Object { { "path", std::format("/guest/{}", guest.source) } };
+        auto const breakpoints = json::Object { { "source", source }, { "breakpoints", std::move(lines) } };
+        CHECK(isSuccess(_editor.ask("setBreakpoints", breakpoints)));
+        CHECK(isSuccess(_editor.ask("configurationDone")));
+    }
+
+    /// Runs the guest to its end.
+    void run()
+    {
+        // Every stop is met once at least, and some of them more often.
+        while (true)
+        {
+            auto const message = _editor.await("stop or end", [](json::Value const& each) {
+                auto const name = each["event"].asString();
+                return name == "stopped" || name == "terminated";
+            });
+            if (message["event"].asString() == "terminated")
+                break;
+            atStop();
+            CHECK(isSuccess(_editor.ask("continue", threadOne())));
+        }
+        for (auto const& stated: _comments.variables())
+        {
+            CAPTURE(stated.line, stated.name);
+            CHECK(_compared.contains(stated.line) == (stated.name != _guest->beingDeclared));
+        }
+    }
+
+  private:
+    void atStop()
+    {
+        auto const frames = listOf(_editor.ask("stackTrace", threadOne()), "stackFrames");
+        auto const line = frames.front()["line"].asInteger();
+        auto const stop = std::ranges::find_if(
+            _comments.stops(), [&](auto const& each) { return int64_t { each.line } == line; });
+        REQUIRE(stop != _comments.stops().end());
+        CAPTURE(stop->name);
+        // What is stated holds at the first time.
+        if (!_met.insert(stop->name).second)
+            return;
+        auto addresses = std::vector<std::pair<std::string, std::string>> {};
+        for (auto const& frame: frames)
+            if (textAt(frame, { "source", "path" }) == std::format("/guest/{}", _guest->source))
+                inFrame(frame, stop->name, addresses);
+    }
+
+    void inFrame(json::Value const& frame,
+                 std::string const& stop,
+                 std::vector<std::pair<std::string, std::string>>& addresses)
+    {
+        auto const line = static_cast<uint32_t>(frame["line"].asInteger().value_or(0));
+        auto seen = std::multiset<std::string> {};
+        auto scopes = listOf(_editor.ask("scopes", frameArguments(frame)), "scopes");
+        auto const isOfLocals = [](json::Value const& scope) {
+            return scope["presentationHint"].asString() == "locals";
+        };
+        // The comments of the innermost block come first, and those of the arguments behind them.
+        std::ranges::stable_partition(scopes, isOfLocals);
+        for (auto const& scope: scopes)
+        {
+            // The machine's have a test of their own.
+            if (textAt(scope, { "name" }).starts_with("WebAssembly"))
+                continue;
+            auto const isOfStatics = scope["expensive"].isTrue();
+            // They are the same in every frame.
+            if (isOfStatics && !_staticsAt.insert(stop).second)
+                continue;
+            for (auto& variable: allIn(_editor, scope["variablesReference"]))
+            {
+                auto const name = isoline::symbols::testing::simpleName(ownName(variable));
+                auto const all = _comments.statedAt(name, line, stop);
+                auto const index = isOfStatics ? 0 : seen.count(name);
+                seen.insert(name);
+                CAPTURE(textAt(frame, { "name" }), textAt(scope, { "name" }), name, index);
+                CHECK_FALSE(textAt(variable, { "value" }).empty());
+                // A name alone is the innermost variable of that name.
+                if (!isOfStatics && index == 0)
+                    isEvaluatedTo(frame, ownName(variable), variable);
+                // What a line declares has its value behind it.
+                if (index >= all.size() || (isOfLocals(scope) && all[index].codeLine == line))
+                    continue;
+                _compared.insert(all[index].line);
+                auto const value = Value { std::make_shared<Received>(_editor, std::move(variable)) };
+                auto const difference = differenceOf(value, all[index].value, addresses);
+                CAPTURE(difference);
+                if (std::ranges::contains(OnOperandStack,
+                                          std::pair<std::string_view, std::string_view> { stop, name }))
+                    CHECK(difference.contains("is not available"));
+                else
+                    CHECK((difference.empty()
+                           || (!all[index].isSure && difference.contains("is not available"))));
+            }
+        }
+    }
+
+    /// Checks that a client which evaluates @p name gets what the variable is.
+    void isEvaluatedTo(json::Value const& frame, std::string const& name, json::Value const& variable)
+    {
+        auto const answer = _editor.ask(
+            "evaluate",
+            json::Object { { "expression", name }, { "frameId", frame["id"] }, { "context", "hover" } });
+        INFO(json::write(answer));
+        CHECK(textAt(answer, { "body", "result" }) == textAt(variable, { "value" }));
+        CHECK((answer["body"]["variablesReference"].asInteger().value_or(-1) != 0)
+              == (variable["variablesReference"].asInteger().value_or(-1) != 0));
+    }
+
+    Guest const* _guest;
+    SourceComments _comments;
+    Editor _editor;
+    std::set<std::string> _met {};       ///< The stops.
+    std::set<std::string> _staticsAt {}; ///< Those whose statics were compared.
+    std::set<uint32_t> _compared {};     ///< The lines of the comments.
+};
+
+/// Runs a guest to the stop @p stop of its source.
+void runTo(Editor& editor, Guest const& guest, std::string_view stop)
+{
+    stopAt(
+        editor, std::format("{}.wasm", guest.name), atLine(guest.source, std::format("// stop: {}", stop)));
+}
+
+constexpr auto Containers = Guest { .name = "containers-o0-v4", .source = "containers.cpp" };
+
+/// The body of a response as text.
+[[nodiscard]] std::string bodyOf(json::Value const& response)
+{
+    return json::write(response["body"]);
+}
+
+/// A variable of an answer, as text.
+struct Expected
+{
+    std::string_view name;
+    std::string_view value;
+    std::string_view type;
+    int64_t reference;
+};
+
+/// The body of an answer with these variables, of which one called `[raw]` is the server's.
+[[nodiscard]] std::string answerOf(std::vector<Expected> const& variables)
+{
+    auto all = std::string {};
+    for (auto const& each: variables)
+        all += std::format(R"({}{{"name":"{}","value":"{}","type":"{}","variablesReference":{}{}}})",
+                           all.empty() ? "" : ",",
+                           each.name,
+                           each.value,
+                           each.type,
+                           each.reference,
+                           each.name == "[raw]"
+                               ? R"(,"presentationHint":{"kind":"virtual","attributes":["readOnly"]})"
+                               : "");
+    return std::format(R"({{"variables":[{}]}})", all);
+}
+
+[[nodiscard]] json::Object opened(int64_t reference)
+{
+    return { { "variablesReference", reference } };
+}
+
+/// Opens what a path of names leads to at the innermost frame, as a person clicks it open.
+class Opened
+{
+  public:
+    explicit Opened(Editor& editor): _editor { &editor } {}
+
+    /// The reference of what @p path leads to, from the names of the scopes on.
+    [[nodiscard]] json::Value at(std::vector<std::string_view> const& path)
+    {
+        auto const frames = listOf(_editor->ask("stackTrace", threadOne()), "stackFrames");
+        auto list = listOf(_editor->ask("scopes", frameArguments(frames.front())), "scopes");
+        auto reference = json::Value {};
+        for (auto const& [index, name]: core::views::enumerate(path))
+        {
+            if (index > 0)
+                list = listOf(_editor->ask("variables", json::Object { { "variablesReference", reference } }),
+                              "variables");
+            CAPTURE(name);
+            auto const found = std::ranges::find_if(
+                list, [&](json::Value const& each) { return each["name"].asString() == name; });
+            REQUIRE(found != list.end());
+            reference = (*found)["variablesReference"];
+        }
+        return reference;
+    }
+
+    /// Changes the variable @p name of what @p path leads to.
+    [[nodiscard]] json::Value set(std::vector<std::string_view> const& path,
+                                  std::string_view name,
+                                  std::string_view value)
+    {
+        auto const reference = at(path);
+        // It is changed by the name the client was shown.
+        static_cast<void>(allIn(*_editor, reference));
+        return _editor->ask(
+            "setVariable",
+            json::Object { { "variablesReference", reference }, { "name", name }, { "value", value } });
+    }
+
+    /// The text of the variable @p name of what @p path leads to.
+    [[nodiscard]] std::string textOf(std::vector<std::string_view> const& path, std::string_view name)
+    {
+        for (auto const& each: allIn(*_editor, at(path)))
+            if (each["name"].asString() == name)
+                return textAt(each, { "value" });
+        return "?";
+    }
+
+  private:
+    Editor* _editor;
+};
+
+} // namespace
+
+TEST_CASE("dap.LiveVariables: at every stop a client is shown what the sources state", "[dap]")
+{
+    for (auto const& guest: std::vector<Guest> {
+             Containers,
+             { .name = "library-o0-v4", .source = "library.cpp" },
+             { .name = "shapes-o0-v5", .source = "shapes.cpp" },
+             { .name = "scalars-o0-v4", .source = "scalars.c" },
+             { .name = "inlined-o2-v5", .source = "inlined.cpp", .beingDeclared = "narrow" },
+         })
+        DYNAMIC_SECTION(guest.name)
+        {
+            Comparison { guest }.run();
+        }
+}
+
+TEST_CASE("dap.LiveVariables: a client that pages is shown the same", "[dap]")
+{
+    // No container of the guests has more elements than a page: so the pages are short.
+    Comparison {
+        Containers, { .limits = { .variablesOfPage = 1 }, .client = { { "supportsVariablePaging", true } } }
+    }.run();
+}
+
+TEST_CASE("dap.LiveVariables: containers in containers, word for word", "[dap]")
+{
+    auto editor = Editor { { .client = { { "supportsVariableType", true } } } };
+    runTo(editor, Containers, "nested");
+    auto const frames = listOf(editor.ask("stackTrace", threadOne()), "stackFrames");
+    CHECK(
+        bodyOf(editor.ask("scopes", frameArguments(frames.front())))
+        == R"({"scopes":[)"
+           R"({"name":"Arguments","presentationHint":"arguments","variablesReference":1,"expensive":false},)"
+           R"({"name":"Locals","presentationHint":"locals","variablesReference":2,"expensive":false},)"
+           R"({"name":"Statics","variablesReference":3,"expensive":true},)"
+           R"({"name":"WebAssembly: Locals","variablesReference":4,"expensive":true},)"
+           R"({"name":"WebAssembly: Operands","variablesReference":5,"expensive":true},)"
+           R"({"name":"WebAssembly: Globals","variablesReference":6,"expensive":true}]})");
+    constexpr auto Items = "std::vector<(anonymous namespace)::Item> const&";
+    constexpr auto Groups = "std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, "
+                            "std::vector<int, std::allocator<int>>>";
+    constexpr auto Found = "std::optional<std::pair<int, std::basic_string<char, std::char_traits<char>, "
+                           "std::allocator<char>>>>";
+    CHECK(bodyOf(editor.ask("variables", opened(1))) == answerOf({ { "items", "size 2", Items, 7 } }));
+    CHECK(bodyOf(editor.ask("variables", opened(2)))
+          == answerOf({ { "groups", "size 2", Groups, 8 }, { "found", R"((1, \"one\"))", Found, 9 } }));
+    constexpr auto Structure = "{\u2026}";
+    CHECK(bodyOf(editor.ask("variables", opened(7)))
+          == answerOf({ { "[0]", Structure, "(anonymous namespace)::Item", 10 },
+                        { "[1]", Structure, "(anonymous namespace)::Item", 11 },
+                        { "[raw]", Structure, Items, 12 } }));
+    CHECK(bodyOf(editor.ask("variables", opened(8)))
+          == answerOf({ { R"([\"even\"])", "size 1", "std::vector<int>", 13 },
+                        { R"([\"odd\"])", "size 2", "std::vector<int>", 14 },
+                        { "[raw]", Structure, Groups, 15 } }));
+    CHECK(bodyOf(editor.ask("variables", opened(9)))
+          == answerOf({ { "first", "1", "int", 0 },
+                        { "second", R"(\"one\")", "std::basic_string<char>", 16 },
+                        { "[raw]", Structure, Found, 17 } }));
+    CHECK(bodyOf(editor.ask("variables", opened(14)))
+          == answerOf({ { "[0]", "1", "int", 0 },
+                        { "[1]", "3", "int", 0 },
+                        { "[raw]", Structure, "std::vector<int>", 18 } }));
+}
+
+TEST_CASE("dap.LiveVariables: what was opened at a stop is stale once the program ran", "[dap]")
+{
+    auto editor = Editor {};
+    runTo(editor, Containers, "nested");
+    auto const frames = listOf(editor.ask("stackTrace", threadOne()), "stackFrames");
+    auto const scopes = listOf(editor.ask("scopes", frameArguments(frames.front())), "scopes");
+    auto const locals = json::Object { { "variablesReference", scopes.front()["variablesReference"] } };
+    CHECK(isSuccess(editor.ask("variables", locals)));
+
+    CHECK(isSuccess(editor.ask("next", threadOne())));
+    static_cast<void>(editor.event("stopped"));
+    for (auto const& answer:
+         { editor.ask("variables", locals), editor.ask("scopes", frameArguments(frames.front())) })
+    {
+        CHECK_FALSE(isSuccess(answer));
+        CHECK(textAt(answer, { "message" }) == "it belongs to an earlier stop");
+    }
+    // The new stop has frames and scopes of its own. A frame that was not given leads nowhere.
+    auto const later = listOf(editor.ask("stackTrace", threadOne()), "stackFrames");
+    CHECK(!listOf(editor.ask("scopes", frameArguments(later.front())), "scopes").empty());
+    CHECK(textAt(editor.ask("scopes", json::Object { { "frameId", 9999 } }), { "message" })
+          == "there is no frame 9999");
+    CHECK(textAt(editor.ask("variables", opened(9999)), { "message" }) == "there is no reference 9999");
+}
+
+TEST_CASE("dap.LiveVariables: the program goes on with what a person changed", "[dap]")
+{
+    auto editor = Editor { { .client = { { "supportsInvalidatedEvent", true } } } };
+    runTo(editor, { .name = "scalars-o0-v4", .source = "scalars.c" }, "changeable");
+    auto opened = Opened { editor };
+    auto const answer = opened.set({ "Arguments", "node", "*" }, "value", "104");
+    INFO(json::write(answer));
+    CHECK(textAt(answer, { "body", "value" }) == "104");
+    auto const invalidated = editor.event("invalidated");
+    CHECK(json::write(invalidated) == R"({"areas":["variables"]})");
+    CHECK(opened.textOf({ "Arguments", "node", "*" }, "value") == "104");
+    CHECK(textAt(opened.set({ "Locals" }, "local", "seven"), { "message" })
+          == "this is no value of the variable's type");
+    CHECK(opened.textOf({ "Locals" }, "local") == "3");
+
+    CHECK(isSuccess(editor.ask("continue", threadOne())));
+    // It returns 77 with a 4 there.
+    auto const exited = editor.event("exited");
+    CHECK(exited["exitCode"].asInteger() == 177);
+}
+
+TEST_CASE("dap.LiveVariables: elements of containers are changed where they are, one by one", "[dap]")
+{
+    auto editor = Editor {};
+    runTo(editor, Containers, "nested");
+    auto opened = Opened { editor };
+    CHECK(isSuccess(opened.set({ "Locals", "groups", R"(["odd"])" }, "[1]", "33")));
+    CHECK(opened.textOf({ "Locals", "groups", R"(["odd"])" }, "[1]") == "33");
+    CHECK(opened.textOf({ "Locals", "groups", R"(["odd"])" }, "[0]") == "1");
+    CHECK(isSuccess(opened.set({ "Locals", "found" }, "first", "-2")));
+    CHECK(opened.textOf({ "Locals" }, "found") == R"((-2, "one"))");
+}
+
+TEST_CASE("dap.LiveVariables: a person is told why a variable cannot be changed", "[dap]")
+{
+    struct Row
+    {
+        Guest guest;
+        std::string_view stop;
+        std::string_view scope;
+        std::string_view name;
+        std::string_view why;
+    };
+    constexpr auto Inlined = Guest { .name = "inlined-o2-v5", .source = "inlined.cpp" };
+    for (auto const& row: std::vector<Row> {
+             { Containers,
+               "nested",
+               "Locals",
+               "groups",
+               "it is made of parts, which are changed one by one" },
+             { Containers,
+               "locals",
+               "Locals",
+               "localVector",
+               "it is made of parts, which are changed one by one" },
+             { Inlined,
+               "constant",
+               "Locals",
+               "fixed",
+               "the program does not keep it: it is computed, or a constant" },
+             { Inlined, "outer", "Locals", "first", "not available" },
+         })
+    {
+        CAPTURE(row.guest.name, row.name);
+        auto editor = Editor {};
+        runTo(editor, row.guest, row.stop);
+        auto opened = Opened { editor };
+        auto const before = opened.textOf({ row.scope }, row.name);
+        CHECK(textAt(opened.set({ row.scope }, row.name, "1"), { "message" })
+              == std::format("the value cannot be changed: {}", row.why));
+        CHECK(opened.textOf({ row.scope }, row.name) == before);
+    }
+}
+
+TEST_CASE("dap.LiveVariables: the user's rules show values, and a file with a mistake is told by its place",
+          "[dap]")
+{
+    constexpr auto Good = R"({ "version": 1, "rules": [ { "type": "(anonymous namespace)::Item",
+        "summary": "item {id}", "variants": [ { "fields": { "members": [ { "name": "id", "path": "id" } ] } } ] } ] })";
+    constexpr auto Bad = "{ \"version\": 1,\n  \"rules\": [ { \"typ\": \"A\" } ] }";
+    auto editor = Editor {};
+    editor.launch(
+        "containers-o0-v4.wasm",
+        { { "formatters", json::Object { { "/home/me/bad.json", Bad }, { "/home/me/good.json", Good } } } });
+    // The rest of what is wrong with it is the reader's to say (FormatterRules_test.cpp).
+    editor.awaitOutput("console", "/home/me/bad.json:2:");
+    auto const stops = atLine(Containers.source, "// stop: nested");
+    CHECK(isSuccess(editor.ask(stops.command, stops.arguments)));
+    CHECK(isSuccess(editor.ask("configurationDone")));
+    static_cast<void>(editor.event("stopped"));
+    auto opened = Opened { editor };
+    CHECK(opened.textOf({ "Arguments", "items" }, "[1]") == "item 2");
+    // The built-in ones are used beside them.
+    CHECK(opened.textOf({ "Locals" }, "groups") == "size 2");
+}
+
+TEST_CASE("dap.LiveVariables: without the built-in rules values are as the language has them", "[dap]")
+{
+    auto editor = Editor {};
+    editor.launch("containers-o0-v4.wasm", { { "builtInFormatters", false } });
+    auto const stops = atLine(Containers.source, "// stop: nested");
+    CHECK(isSuccess(editor.ask(stops.command, stops.arguments)));
+    CHECK(isSuccess(editor.ask("configurationDone")));
+    static_cast<void>(editor.event("stopped"));
+    auto opened = Opened { editor };
+    CHECK(opened.textOf({ "Locals" }, "groups") == "{\u2026}");
+    CHECK(opened.textOf({ "Locals", "groups" }, "__tree_") == "{\u2026}");
+    CHECK_FALSE(editor.hasEvent("output"));
+}
+
+TEST_CASE("dap.LiveVariables: an expression is evaluated in the frame it is asked for", "[dap]")
+{
+    auto editor = Editor { { .client = { { "supportsVariableType", true } } } };
+    runTo(editor, Containers, "nested");
+    auto const frames = listOf(editor.ask("stackTrace", threadOne()), "stackFrames");
+    auto const answerTo =
+        [&](std::string_view expression, std::string_view context, json::Value const& frame) {
+            auto arguments = json::Object { { "expression", expression }, { "context", context } };
+            if (!frame.isNull())
+                arguments.set("frameId", frame);
+            return editor.ask("evaluate", std::move(arguments));
+        };
+    auto const resultOf = [&](std::string_view expression) {
+        auto const answer = answerTo(expression, "repl", frames.front()["id"]);
+        return isSuccess(answer) ? textAt(answer, { "body", "result" }) : textAt(answer, { "message" });
+    };
+    CHECK(resultOf(R"(groups["odd"][1])") == "3");
+    CHECK(resultOf(R"(groups["odd"][1] == 3 && found.first < 2)") == "true");
+    CHECK(resultOf("items") == "size 2");
+    CHECK(resultOf(":raw items") == "{\u2026}");
+    CHECK(resultOf(":explain items").contains("std::vector"));
+    CHECK(resultOf(":help").contains(":explain EXPRESSION"));
+    CHECK(resultOf("groups.").starts_with("column 8: "));
+    // The newest frame where none is named, and the one that is named else, which does not know the name.
+    CHECK(textAt(answerTo("found.first", "watch", {}), { "body", "result" }) == "1");
+    CHECK(textAt(answerTo("found.first", "watch", frames[1]["id"]), { "body", "result" })
+              .starts_with("column 1: no such name was found"));
+    CHECK(textAt(answerTo("found", "watch", 9999), { "message" }) == "there is no frame 9999");
+
+    // What is in a result opens like a variable, and a change of it is seen by both.
+    auto const answer = answerTo(R"(groups["odd"])", "watch", frames.front()["id"]);
+    auto const& odd = answer["body"];
+    CHECK(textAt(odd, { "type" }) == "std::vector<int>");
+    CHECK(allIn(editor, odd["variablesReference"]).size() == 2);
+    CHECK(isSuccess(editor.ask("setVariable",
+                               json::Object { { "variablesReference", odd["variablesReference"] },
+                                              { "name", "[1]" },
+                                              { "value", "33" } })));
+    CHECK(Opened { editor }.textOf({ "Locals", "groups", R"(["odd"])" }, "[1]") == "33");
+    CHECK(resultOf(R"(groups["odd"][1])") == "33");
+}
+
+TEST_CASE("dap.LiveVariables: a value says where it is in memory, and a write there is seen", "[dap]")
+{
+    auto editor = Editor { { .client = { { "supportsMemoryReferences", true } } } };
+    runTo(editor, { .name = "scalars-o0-v4", .source = "scalars.c" }, "changeable");
+    auto opened = Opened { editor };
+    auto const node = opened.at({ "Arguments", "node", "*" });
+    auto const valueOf = [&] {
+        auto const all = allIn(editor, node);
+        REQUIRE(!all.empty());
+        return all.front();
+    };
+    auto const before = valueOf();
+    auto const& reference = before["memoryReference"];
+    REQUIRE(reference.asString().has_value());
+    // 104 in little endian.
+    auto const answer =
+        editor.ask("writeMemory", json::Object { { "memoryReference", reference }, { "data", "aAAAAA==" } });
+    INFO(json::write(answer));
+    CHECK(isSuccess(answer));
+    CHECK(textAt(valueOf(), { "value" }) == "104");
+    CHECK(textAt(editor.ask("readMemory", json::Object { { "memoryReference", reference }, { "count", 4 } }),
+                 { "body", "data" })
+          == "aAAAAA==");
+}
+
+TEST_CASE("dap.LiveVariables: the machine's locals are shown beside the program's, and known by name",
+          "[dap]")
+{
+    auto editor = Editor { { .client = { { "supportsVariableType", true } } } };
+    runTo(editor, Containers, "nested");
+    auto const frames = listOf(editor.ask("stackTrace", threadOne()), "stackFrames");
+    auto compared = 0;
+    for (auto const& frame: frames)
+    {
+        CAPTURE(textAt(frame, { "name" }));
+        for (auto const& scope: listOf(editor.ask("scopes", frameArguments(frame)), "scopes"))
+        {
+            if (textAt(scope, { "name" }) != "WebAssembly: Locals")
+                continue;
+            ++compared;
+            auto const locals = allIn(editor, scope["variablesReference"]);
+            REQUIRE(!locals.empty());
+            CHECK(textAt(locals.front(), { "name" }) == "local0");
+            CHECK(textAt(locals.front(), { "type" }) == "i32");
+            CHECK(textAt(editor.ask("evaluate",
+                                    json::Object { { "expression", "local0" }, { "frameId", frame["id"] } }),
+                         { "body", "result" })
+                  == textAt(locals.front(), { "value" }));
+        }
+    }
+    CHECK(compared >= 2);
+}

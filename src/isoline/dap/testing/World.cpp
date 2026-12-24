@@ -29,7 +29,9 @@ namespace
                                                                   "ending",
                                                                   "busy",
                                                                   "cancelled",
-                                                                  "launchFailed" });
+                                                                  "launchFailed",
+                                                                  "staleReference",
+                                                                  "expressionFailed" });
     static_assert(ErrorNames.size() == RequestErrorTable.size());
 
     std::string summaryOf(json::Value const& message)

@@ -16,6 +16,8 @@ target_sources(isoline_dap
         detail/ClientFiles.cpp
         detail/ClientFiles.hpp
         detail/ClientPositions.hpp
+        detail/Console.cpp
+        detail/Console.hpp
         detail/Disassembly.cpp
         detail/Disassembly.hpp
         detail/EngineHandlers.cpp
@@ -33,13 +35,19 @@ target_sources(isoline_dap
         detail/Output.hpp
         detail/Reading.cpp
         detail/Reading.hpp
+        detail/References.cpp
+        detail/References.hpp
         detail/Requests.cpp
         detail/Requests.hpp
         detail/SessionLogic.cpp
         detail/SessionLogic.hpp
+        detail/ShownName.cpp
+        detail/ShownName.hpp
         detail/StopFilter.hpp
         detail/StoppedException.cpp
         detail/StoppedException.hpp
+        detail/Variables.cpp
+        detail/Variables.hpp
         Framing.cpp
         Protocol.hpp
         Session.cpp
@@ -67,6 +75,7 @@ if(ISOLINE_TESTING)
                    # The debug guests, and the walks through them.
                    "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp"
                    "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/LiveGuest.cpp"
+                   "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/SourceComments.cpp"
                    "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/SourceText.cpp"
                    "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/TestModule.cpp"
                    "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/Walks.cpp")

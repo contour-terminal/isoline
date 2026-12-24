@@ -518,10 +518,12 @@ std::expected<void, SymbolError> DwarfValue::write(std::string_view text)
 {
     auto const found = subject();
     if (!found.has_value())
-        return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
+        return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable,
+                                               .detail = std::string { found.error() } } };
     // A reference to a function counts as a pointer to it, but refers to the same one for good.
     if (found->type.kind == TypeKind::Pointer && found->type.actual->tag() != Tag::PointerType)
-        return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable } };
+        return std::unexpected { SymbolError { .code = SymbolErrorCode::NotWritable,
+                                               .detail = "a reference stays with its function" } };
     return writeScalar(_context->types, _context->guest, found->place, found->type, found->bits, text);
 }
 

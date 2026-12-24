@@ -87,6 +87,10 @@ TEST_CASE("SymbolSource.valuesStandForWhatASourceGives")
 
     auto const formatted = Value { std::make_shared<Named>("formatted", plain) };
     CHECK(formatted.raw().name() == "plain");
+    // A value without a formatter is its own raw form.
+    CHECK(formatted.raw().isSameAs(plain));
+    CHECK_FALSE(formatted.raw().isSameAs(formatted));
+    CHECK(plain.raw().isSameAs(plain));
 
     // A copy is the same value.
     auto copies = std::vector { plain, formatted };

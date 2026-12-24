@@ -195,6 +195,18 @@ TEST_CASE("ValueWriter.refused", "[symbols]")
         Place::of({ .pieces = { { .where = dwarf::InWasm { dwarf::WasmSpace::Global, 0 } } } });
     CHECK(stopped.value(integer, global)->text() == "0");
     CHECK(refusal(stopped.value(integer, global)->write("1")) == NotWritable);
+    // Each says why.
+    auto const why = [](auto const& value) {
+        return value->write("1").error().detail;
+    };
+    CHECK(why(stopped.at(point, 0x40)) == "it is made of parts, which are changed one by one");
+    CHECK(why(stopped.value(integer, constant))
+          == "the program does not keep it: it is computed, or a constant");
+    CHECK(why(stopped.value(integer, Place {})) == "not available");
+    CHECK(why(stopped.at(integer, 0xfffe)) == "outside of the memory");
+    CHECK(why(stopped.value(integer, global)) == "the program holds it where nothing can change it");
+    CHECK(why(stopped.at(reference, 0x40)) == "null");
+    CHECK(why(stopped.at(toFunction, 0x60)) == "a reference stays with its function");
     // A constant one after a local that could be changed: the local gets its value back.
     auto const wide = stopped.value(
         longer,

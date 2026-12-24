@@ -34,6 +34,7 @@ class Editor
         std::size_t capacity = std::numeric_limits<std::size_t>::max(); ///< MemoryStream's.
         Limits limits {};                                               ///< The session's.
         std::function<void()> whileLoading {};                          ///< ProgramLauncher's.
+        json::Object client {}; ///< More for `initialize`: what the client can do.
         std::function<void()>
             beforeRun {}; ///< Called on the guest's thread before Session::run(), where set.
     };
@@ -110,6 +111,7 @@ class Editor
     /// @param most How long to wait for one.
     void take(std::chrono::seconds most);
 
+    json::Object _client; ///< Options::client.
     ProgramLauncher _launcher {};
     Session _session;
     SessionOutcome _end {};
