@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -71,6 +72,11 @@ class SourceFiles
     ///         the name.
     [[nodiscard]] std::expected<File, SymbolError> find(std::string_view path) const;
 
+    /// How the files fit a path: what find() goes by.
+    /// @param path The path.
+    /// @return The files that fit best, 100 at most.
+    [[nodiscard]] FileFit fitOf(std::string_view path) const;
+
     /// The path a file of the debug information has for the client, whether it was added or not.
     /// @param path Its path in the debug information, as for add().
     /// @return The path, as find() and paths() give it.
@@ -109,6 +115,15 @@ class SourceFiles
 
     /// A normalized path of the client's, as the client writes it.
     [[nodiscard]] std::string written(std::string path) const;
+
+    /// The files that fit a path best.
+    struct Fitting
+    {
+        std::size_t sharedParts = 0; ///< FileFit::sharedParts.
+        std::vector<Files::value_type const*> files {};
+    };
+
+    [[nodiscard]] Fitting fittingFiles(std::string_view path) const;
 
     /// What find() gives for one of the files.
     [[nodiscard]] File fileOf(Files::value_type const& file) const;

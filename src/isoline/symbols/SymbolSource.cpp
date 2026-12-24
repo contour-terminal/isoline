@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/symbols/SymbolSource.hpp>
 
+#include <expected>
 #include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+
+#include <isoline/symbols/detail/SourceFiles.hpp>
 
 namespace isoline::symbols
 {
@@ -32,6 +35,14 @@ bool isSameFrame(std::span<LogicalFrame const> left, std::span<LogicalFrame cons
         return std::tie(frame.function, frame.physicalFrame, frame.inlineDepth, frame.ranges);
     };
     return identity(left.front()) == identity(right.front());
+}
+
+std::expected<FileFit, SymbolError> ISymbolSource::fitOf(std::string_view path)
+{
+    auto known = detail::SourceFiles { {} };
+    for (auto const& file: files())
+        known.add(file, {});
+    return known.fitOf(path);
 }
 
 } // namespace isoline::symbols

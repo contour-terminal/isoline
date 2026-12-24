@@ -115,6 +115,7 @@ class DwarfSymbols::Reader
 
     // The questions of ISymbolSource.
     [[nodiscard]] std::vector<std::string> files();
+    [[nodiscard]] std::expected<FileFit, SymbolError> fitOf(std::string_view path);
     [[nodiscard]] std::vector<std::expected<BreakpointPlaces, SymbolError>> placesOf(
         std::string_view path, std::span<uint32_t const> lines);
     [[nodiscard]] std::expected<BreakpointPlaces, SymbolError> placesOfFunction(std::string_view name);
@@ -380,6 +381,11 @@ std::vector<std::string> DwarfSymbols::Reader::files()
 {
     auto const index = lines();
     return index.has_value() ? index->get().files().paths() : std::vector<std::string> {};
+}
+
+std::expected<FileFit, SymbolError> DwarfSymbols::Reader::fitOf(std::string_view path)
+{
+    return lines().transform([path](auto const& index) { return index.get().files().fitOf(path); });
 }
 
 std::expected<DwarfSymbols::Reader::FileInTables, SymbolError> DwarfSymbols::Reader::fileOf(
@@ -835,6 +841,11 @@ DwarfSymbols::~DwarfSymbols() = default;
 std::vector<std::string> DwarfSymbols::files()
 {
     return _reader->files();
+}
+
+std::expected<FileFit, SymbolError> DwarfSymbols::fitOf(std::string_view path)
+{
+    return _reader->fitOf(path);
 }
 
 std::vector<std::expected<BreakpointPlaces, SymbolError>> DwarfSymbols::placesOf(

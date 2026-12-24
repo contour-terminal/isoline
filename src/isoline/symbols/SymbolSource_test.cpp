@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/testing/LiveGuest.hpp>
 
 using namespace isoline::symbols;
 
@@ -107,4 +108,24 @@ TEST_CASE("SymbolSource.framesAreOneAtOneDepthInOneCopy")
     CHECK_FALSE(isSameFrame(stack, std::vector { otherFunction, caller }));
     CHECK_FALSE(isSameFrame(stack, std::vector { frame, caller, caller }));
     CHECK_FALSE(isSameFrame({}, {}));
+}
+
+TEST_CASE("SymbolSource.aSourceNeedNotSayItselfHowAPathFits")
+{
+    auto guest = testing::LiveGuest { "linked-o0-v5" };
+    auto& symbols = guest.symbols();
+    for (auto const path: { "/guest/linked.cpp",
+                            "/home/me/linked.hpp",
+                            "/x/guest/linked.cpp",
+                            "linked-other.cpp",
+                            "/other.cpp",
+                            "" })
+    {
+        CAPTURE(path);
+        auto const fit = symbols.fitOf(path);
+        REQUIRE(fit.has_value());
+        CHECK(symbols.ISymbolSource::fitOf(path) == fit);
+    }
+    CHECK(symbols.fitOf("/x/guest/linked.cpp")
+          == FileFit { .sharedParts = 2, .files = { "/guest/linked.cpp" } });
 }
