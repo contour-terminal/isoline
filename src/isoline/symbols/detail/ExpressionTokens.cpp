@@ -365,7 +365,7 @@ std::expected<Token, ExpressionError> ExpressionTokens::next(Token const& previo
     auto const first = _text[_position];
     if (invisibleAt(rest()))
         return refuseInvisible();
-    if (isLetter(first))
+    if (isLetter(first) || isGlobalName(previous))
         return readName();
     // `1 000`
     if (isDigit(first) && previous.kind == TokenKind::Literal && isDigit(previous.text.front()))
@@ -391,9 +391,23 @@ ExpressionTokens::Result ExpressionTokens::refuseInvisible() const
         ExpressionErrorCode::UnknownCharacter, here(row.character.size()), std::string { row.hint });
 }
 
+bool ExpressionTokens::isGlobalName(Token const& previous) const noexcept
+{
+    if (!rest().starts_with("::") || !isAt(_text, _position + 2, isLetter))
+        return false;
+    // Behind a value, as in `ns ::x`, and behind a `.` it belongs to that.
+    auto const isBehindValue = previous.kind == TokenKind::Name || previous.kind == TokenKind::Literal
+                               || previous.is(")") || previous.is("]");
+    // `Type<int>::x`
+    auto const isBehindArguments = (previous.is(">") || previous.is(">>")) && previous.range.end == _position;
+    return !isBehindValue && !isBehindArguments && !previous.is(".") && !previous.is("->");
+}
+
 ExpressionTokens::Result ExpressionTokens::readName()
 {
     auto const begin = _position;
+    if (rest().starts_with("::"))
+        _position += 2;
     while (isAt(_text, _position, isLetterOrDigit) && !invisibleAt(rest()))
     {
         ++_position;

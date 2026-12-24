@@ -33,6 +33,10 @@ namespace
     using dwarf::At;
     using dwarf::Tag;
 
+    /// The most marks for names that were lost: 128 KiB. Two names may share one, and then one of them is
+    /// said to be lost and is not.
+    constexpr auto MostLostNames = uint64_t { 1 } << 20U;
+
     /// The number of what a function is in where that is nothing with a name that counts.
     constexpr auto UnknownScope = uint32_t { 0 };
 
@@ -125,9 +129,6 @@ class FunctionIndex::Builder
         return result;
     }
 
-    /// The first variable that there was no room for.
-    [[nodiscard]] std::optional<dwarf::Error> const& firstLostValue() const noexcept { return _lostValue; }
-
     /// Whether nothing more may be read or kept.
     [[nodiscard]] bool isAtLimit() const noexcept
     {
@@ -147,6 +148,8 @@ class FunctionIndex::Builder
         }
         index._rows = std::move(_rows);
         index._values = std::move(_values);
+        index._firstLostValue = _lostValue;
+        index._lostNames = std::move(_lostNames);
     }
 
   private:
@@ -181,6 +184,9 @@ class FunctionIndex::Builder
                 _lostValue = dwarf::Error { .code = dwarf::ErrorCode::LimitReached,
                                             .section = dwarf::SectionId::Info,
                                             .offset = entry.offset() };
+            // An eighth of the room at most, a bit for each of its bytes; a single mark is for all names.
+            _lostNames.resize(static_cast<std::size_t>(std::clamp<uint64_t>(_allowance, 1, MostLostNames)));
+            _lostNames[numberOfEntry(name) % _lostNames.size()] = true;
             return;
         }
         // One that completes a declaration stands elsewhere than what it is in.
@@ -265,6 +271,7 @@ class FunctionIndex::Builder
     std::vector<Row> _rows;
     std::vector<Row> _values;
     std::optional<dwarf::Error> _lostValue;
+    std::vector<bool> _lostNames;
     std::vector<Named> _named; ///< Those of the unit being read, by rising place.
     std::vector<Open> _open;   ///< The outermost first.
 };
@@ -283,7 +290,6 @@ FunctionIndex FunctionIndex::of(dwarf::DebugInfo const& info, ReadMeter const& m
         if (builder.isAtLimit())
             break;
     }
-    index._firstLostValue = builder.firstLostValue();
     std::move(builder).moveTo(index);
     return index;
 }
@@ -296,6 +302,14 @@ std::vector<uint32_t> FunctionIndex::candidates(QualifiedName const& name) const
 std::vector<uint32_t> FunctionIndex::values(QualifiedName const& name) const
 {
     return placesIn(_values, name);
+}
+
+std::optional<dwarf::Error> FunctionIndex::lostValue(QualifiedName const& name) const
+{
+    if (_firstFailure.has_value() || _lostNames.empty() || name.parts().empty())
+        return _firstFailure;
+    return _lostNames[numberOf(withoutArguments(name.parts().back())) % _lostNames.size()] ? _firstLostValue
+                                                                                           : std::nullopt;
 }
 
 std::vector<uint32_t> FunctionIndex::placesIn(std::span<Row const> rows, QualifiedName const& name)

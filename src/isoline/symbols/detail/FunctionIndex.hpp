@@ -43,13 +43,11 @@ class FunctionIndex
     /// @return Their places in .debug_info, rising.
     [[nodiscard]] std::vector<uint32_t> values(QualifiedName const& name) const;
 
-    /// Why it does not have all of them, as firstFailure(). They leave room for the functions: of many
+    /// Why values() may lack some of a name, as firstFailure(). They leave room for the functions: of many
     /// variables it may lack some where it has all functions.
-    /// @return The failure; nothing if it has all.
-    [[nodiscard]] std::optional<dwarf::Error> const& firstLostValue() const noexcept
-    {
-        return _firstFailure.has_value() ? _firstFailure : _firstLostValue;
-    }
+    /// @param name The name.
+    /// @return The failure; nothing if it has all of this name.
+    [[nodiscard]] std::optional<dwarf::Error> lostValue(QualifiedName const& name) const;
 
     /// Why it does not have all functions: the first entry that could not be read, or LimitReached where the
     /// meter was spent or the memory used up.
@@ -60,7 +58,7 @@ class FunctionIndex
     /// @return The bytes, which do not change.
     [[nodiscard]] uint64_t keptBytes() const noexcept
     {
-        return (_rows.capacity() + _values.capacity()) * sizeof(Row);
+        return ((_rows.capacity() + _values.capacity()) * sizeof(Row)) + (_lostNames.capacity() / 8);
     }
 
   private:
@@ -82,6 +80,7 @@ class FunctionIndex
     std::vector<Row> _values; ///< The variables, as _rows.
     std::optional<dwarf::Error> _firstFailure;
     std::optional<dwarf::Error> _firstLostValue;
+    std::vector<bool> _lostNames; ///< By some bits of a name's number: whether one of it was lost.
 };
 
 } // namespace isoline::symbols::detail

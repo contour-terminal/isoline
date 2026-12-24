@@ -144,14 +144,14 @@ constexpr auto UnstatedVariables = std::to_array<Unstated>({
       "split.values unrolled.count unrolled.index unrolled.sum unrolled.values" },
     // LiveNames_test.cpp holds what its names mean.
     { "names",
-      "before.argument declares.argument declares.level function.argument inBlocks.argument inBlocks.only "
-      "inLambda.add inLambda.argument inLambda.limit inLambda.lost inLambda.own inLambda.this "
-      "inLocalType.argument inLocalType.local inLocalType.picked inNested.argument inNested.outer "
-      "inNested.own inNested.this inOne.argument inlinedOne.count inlinedOne.value method.argument "
-      "method.more method.this ofBases.argument ofUnion.argument ofUnion.this operator().inner "
-      "operator().more operator().most operator().this run.derived run.sum user.argument "
-      "usingInBlocks.argument withAlias.argument withDirective.argument withUnion.argument "
-      "withUsing.argument" },
+      "before.argument declares.argument declares.level function.argument inBlocks.argument "
+      "inBlocks.only inLambda.add inLambda.argument inLambda.limit inLambda.lost inLambda.own "
+      "inLambda.this inLocalType.argument inLocalType.local inLocalType.picked inNested.argument "
+      "inNested.outer inNested.own inNested.this inOne.argument inlinedOne.count inlinedOne.value "
+      "inner.argument inner.this method.argument method.more method.this ofBases.argument "
+      "ofUnion.argument ofUnion.this ofValue.argument operator().inner operator().more operator().most "
+      "operator().this run.buffer run.derived run.sum user.argument usingInBlocks.argument "
+      "withAlias.argument withDirective.argument withUnion.argument withUsing.argument" },
     { "scalars", "run.added run.failure run.total shadowed.late summed.step" },
     { "shapes",
       "Built.this calls.built indirections.member indirections.method length.this noise.this run.failure "

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <isoline/dwarf/Attribute.hpp>
+#include <isoline/dwarf/Constants.hpp>
 #include <isoline/dwarf/Entry.hpp>
 #include <isoline/dwarf/Error.hpp>
 #include <isoline/dwarf/Expression.hpp>
@@ -67,7 +68,23 @@ struct FrameView
     FrameBase frameBase = FrameBase::Set; ///< Whether the frame base can be read there.
     uint32_t line = 0;                    ///< The line it stands on; 0 if that is not known.
     std::vector<uint64_t> files {};       ///< The numbers of that line's file in the unit's line table.
+    std::vector<uint64_t> sourceFiles {}; ///< Those of the unit's own source file, which are no header.
 };
+
+/// The parameters of a template that a function or a type is an instance of.
+struct TemplateParameters
+{
+    std::vector<dwarf::Entry> entries {};       ///< Those with a name.
+    SearchExtent extent = SearchExtent::Partly; ///< Whether these are all.
+};
+
+/// @param tag The tag of an entry.
+/// @return Whether it is for a parameter of a template: a type, a value, a template or a pack.
+[[nodiscard]] bool isTemplateParameter(dwarf::Tag tag) noexcept;
+
+/// @param holder A function or a type.
+/// @return What it was instantiated with.
+[[nodiscard]] TemplateParameters templateParametersOf(dwarf::Entry const& holder);
 
 /// Whether a frame is known to stand in the block that something is in.
 enum class InBlock : uint8_t
@@ -79,8 +96,9 @@ enum class InBlock : uint8_t
 /// What gives a name to something in a function, and is none of its FrameVariables::locals.
 struct OtherName
 {
-    /// A type, what a `using` or an alias of a namespace says, or a variable: one that stands for a member of
-    /// a local union without a name, or of a block that has no code any more.
+    /// A type, a function, a parameter of a template, what a `using` or an alias of a namespace says,
+    /// anything of a kind that is not known, or a variable: one that stands for a member of a local union
+    /// without a name, or of a block that has no code any more.
     dwarf::Entry entry;
     uint16_t depth = 0;                 ///< How deep the block is that it is in, as FrameVariables::depths.
     InBlock inBlock = InBlock::Unknown; ///< Whether the frame stands in that block.

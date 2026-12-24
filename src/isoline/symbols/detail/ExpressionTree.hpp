@@ -37,7 +37,7 @@ struct TextRange
 /// Where a node is in ExpressionTree::nodes.
 using NodeIndex = uint32_t;
 
-/// A name to be looked up, `count` or `ns::count`.
+/// A name to be looked up: `count`, `ns::count`, or `::count` for one of the global scope.
 struct NameNode
 {
     std::string name; ///< The name.

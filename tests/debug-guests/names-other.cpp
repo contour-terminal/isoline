@@ -9,11 +9,6 @@ namespace split
 int elsewhere = 6;
 int Counted::total = 61;
 
-int useElsewhere()
-{
-    return elsewhere;
-}
-
 } // namespace split
 
 int onlyElsewhere = 62;
