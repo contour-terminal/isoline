@@ -235,6 +235,10 @@ namespace
                 return {};
             if (role == NumberRole::Plain)
                 return refused(ExpressionErrorCode::UnknownPointer, node);
+            if (role == NumberRole::Held)
+                return refused(ExpressionErrorCode::HeldPointer,
+                               node,
+                               std::format("write {}", inBackquotes(followedText(node, 1))));
             return referentOf(node).and_then(
                 [&](Referent const& referent) -> std::expected<void, ExpressionError> {
                     return refusedReference(node, referent.way.size());
@@ -246,13 +250,39 @@ namespace
         [[nodiscard]] std::unexpected<ExpressionError> refusedReference(NodeIndex node,
                                                                         std::size_t levels) const
         {
-            return refused(
-                ExpressionErrorCode::Reference,
-                node,
-                std::format("write {}",
-                            inBackquotes(std::format("{}{}",
-                                                     std::string(levels, '*'),
-                                                     partOf(_tree.text, _tree.nodes[node].range)))));
+            return refused(ExpressionErrorCode::Reference,
+                           node,
+                           std::format("write {}", inBackquotes(followedText(node, levels))));
+        }
+
+        /// How a person writes what is so many pointers behind a node.
+        [[nodiscard]] std::string followedText(NodeIndex node, std::size_t levels) const
+        {
+            return std::format("{}{}", std::string(levels, '*'), partOf(_tree.text, _tree.nodes[node].range));
+        }
+
+        /// Refuses to compare an object that a formatter shows as a pointer: in Rust an `Rc` compares what it
+        /// leads to, and another type may do otherwise.
+        [[nodiscard]] std::expected<void, ExpressionError> checkHeld(NodeIndex index,
+                                                                     BinaryNode const& node,
+                                                                     Referent const& left,
+                                                                     Referent const& right) const
+        {
+            auto const isHeld = [](Referent const& side) {
+                return side.role == NumberRole::Held;
+            };
+            if (!isHeld(left) && !isHeld(right))
+                return {};
+            auto const valueText = [&](NodeIndex side, Referent const& referent) {
+                return followedText(side, referent.way.size() + (isHeld(referent) ? 1 : 0));
+            };
+            return refused(ExpressionErrorCode::HeldPointer,
+                           index,
+                           std::format("write {}",
+                                       inBackquotes(std::format("{} {} {}",
+                                                                valueText(node.left, left),
+                                                                rowOf(node.op).text,
+                                                                valueText(node.right, right)))));
         }
 
         /// Follows the references and boxes that a node is, as long as there are any.
@@ -286,9 +316,13 @@ namespace
             auto const right = referentOf(node.right);
             if (!right)
                 return std::unexpected { right.error() };
+            auto const areTexts = isText(node.left, *left) && isText(node.right, *right);
+            if (!areTexts)
+                if (auto const checked = checkHeld(index, node, *left, *right); !checked)
+                    return std::unexpected { checked.error() };
             if (left->way.empty() && right->way.empty())
                 return {};
-            if (!isText(node.left, *left) || !isText(node.right, *right))
+            if (!areTexts)
             {
                 auto const isRaw = [](Referent const& side) {
                     return side.role == NumberRole::RawPointer;
@@ -377,6 +411,21 @@ namespace
         {
             return isWide(node) ? refused(ExpressionErrorCode::WideNumber, node)
                                 : std::expected<void, ExpressionError> {};
+        }
+
+        /// Refuses a literal that is computed beside an integer of 128 bits: Rust computes it in as many.
+        [[nodiscard]] std::expected<void, ExpressionError> checkLiteral(NodeIndex node) const
+        {
+            if (valueAt(node) != nullptr)
+                return {};
+            auto const& content = _tree.nodes[node].content;
+            auto const* const sign = std::get_if<UnaryNode>(&content);
+            auto const isNegative =
+                sign != nullptr && sign->op == Operator::Negate
+                && std::holds_alternative<IntegerNode>(_tree.nodes[sign->operand].content);
+            if (isNegative || (sign == nullptr && !std::holds_alternative<BinaryNode>(content)))
+                return {};
+            return refused(ExpressionErrorCode::WideNumber, node);
         }
 
         [[nodiscard]] bool isWide(NodeIndex node) const
@@ -564,10 +613,14 @@ namespace
                 return std::unexpected { right.error() };
             if (comparison.has_value())
             {
+                auto const isAnyWide = isWide(node.left) || isWide(node.right);
+                if (isRust() && isAnyWide)
+                    for (auto const operand: { node.left, node.right })
+                        if (auto const checked = checkLiteral(operand); !checked)
+                            return std::unexpected { checked.error() };
                 // Beside a literal, Rust reads it in the type that holds the number.
                 auto const isOfValues = valueAt(node.left) != nullptr && valueAt(node.right) != nullptr;
-                if ((isWide(node.left) || isWide(node.right)) && orderByValue(*left, *right).has_value()
-                    && (isOfValues || !isRust()))
+                if (isAnyWide && orderByValue(*left, *right).has_value() && (isOfValues || !isRust()))
                     return comparedWide(index, node, *left, *right);
             }
             else
@@ -613,36 +666,70 @@ namespace
             auto const* const object = valueAt(node.object);
             if (object == nullptr)
                 return refused(ExpressionErrorCode::UnknownMember, index, "a number has none");
-            auto found = memberOnTheWay(*object, node.name);
-            if (!found.value.has_value())
+            auto found = memberOnTheWay(node.object, *object, node.name);
+            if (!found)
+                return std::unexpected { std::move(found.error()) };
+            if (!found->value.has_value())
                 return refused(ExpressionErrorCode::UnknownMember,
                                index,
                                std::format("in {}{}{}",
                                            inBackquotes(object->typeName()),
-                                           found.detail.empty() ? "" : ", ",
-                                           found.detail));
-            remember(index, found);
-            return Operand { .value = *std::move(found.value) };
+                                           found->detail.empty() ? "" : ", ",
+                                           found->detail));
+            remember(index, *found);
+            return Operand { .value = *std::move(found->value) };
         }
 
         /// The member of a value or, if it has none, of what it points to. Rust goes on through references
         /// and boxes until there is one (`self.x` of a `&Box<T>`); C and C++ follow one pointer.
-        [[nodiscard]] Lookup memberOnTheWay(Value object, std::string const& name) const
+        /// @param node The node that @p object is.
+        /// @return The member, or none; or that a pointer on the way cannot be followed, as then nobody
+        /// knows.
+        [[nodiscard]] std::expected<Lookup, ExpressionError> memberOnTheWay(NodeIndex node,
+                                                                            Value object,
+                                                                            std::string const& name) const
         {
             auto found = memberOf(object, name);
-            for ([[maybe_unused]] auto const level: std::views::iota(0U, isRust() ? MaxRustPointers : 1U))
+            for (auto const level: std::views::iota(0U, isRust() ? MaxRustPointers : 1U))
             {
                 if (found.value.has_value())
                     break;
                 auto const target = object.child("*");
                 if (!target.value.has_value())
+                {
+                    if (auto const reason = whyNoTarget(object, target); !reason.empty())
+                        return refusedTarget(node, level, reason);
                     break;
+                }
                 auto const own =
                     orElse(std::move(found), { .certainty = target.certainty, .detail = target.detail });
                 object = *target.value;
                 found = orElse(own, memberOf(object, name));
             }
             return found;
+        }
+
+        /// Why a pointer leads nowhere, `null` or `not available`; empty for what is none.
+        /// @param target What its child `*` is.
+        [[nodiscard]] static std::string whyNoTarget(Value const& pointer, Lookup const& target)
+        {
+            // Then the detail is about another child that there may be.
+            if (target.certainty == Certainty::Uncertain)
+                return {};
+            // A source need not say it.
+            auto const isNull = target.detail.empty() && pointer.number() == AnyNumber { Address {} };
+            return isNull ? std::string { "null" } : target.detail;
+        }
+
+        /// The error for a pointer that leads nowhere.
+        /// @param levels How many pointers were followed before.
+        [[nodiscard]] std::unexpected<ExpressionError> refusedTarget(NodeIndex node,
+                                                                     std::size_t levels,
+                                                                     std::string_view reason) const
+        {
+            return refused(ExpressionErrorCode::NoTarget,
+                           node,
+                           std::format("{} is {}", inBackquotes(followedText(node, levels)), reason));
         }
 
         /// @p later, which was looked for because @p earlier is none. If there may be an earlier one after
@@ -671,6 +758,9 @@ namespace
         {
             auto const* const pointer = valueAt(operand);
             auto found = pointer != nullptr ? pointer->child("*") : Lookup {};
+            if (!found.value.has_value() && pointer != nullptr)
+                if (auto const reason = whyNoTarget(*pointer, found); !reason.empty())
+                    return refusedTarget(operand, 0, reason);
             if (!found.value.has_value())
                 return refused(ExpressionErrorCode::NoPointer,
                                index,

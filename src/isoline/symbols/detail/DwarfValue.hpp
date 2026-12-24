@@ -119,6 +119,9 @@ class DwarfValue final: public ITypedValue
     /// The whole number a scalar is, in all bits; nothing if it is none or cannot be read.
     [[nodiscard]] std::optional<Wide> wholeNumber() const;
 
+    /// Why a pointer has no target(): it cannot be read or is null. Empty for any other reason.
+    [[nodiscard]] std::string whyNoTarget() const;
+
     /// The text of a pointer that is not null.
     [[nodiscard]] std::string pointerText(Type const& type, uint64_t address) const;
 

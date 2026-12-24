@@ -93,11 +93,15 @@ enum class ExpressionErrorCode : uint8_t
     Reference,
     /// Rust: a pointer of which the debug information does not tell whether it is a reference.
     UnknownPointer,
+    /// Rust: an object that a formatter shows as a pointer, where a number is needed.
+    HeldPointer,
     UnknownName,
     UnknownMember,
     UnknownElement,
-    /// A `*` before what leads nowhere.
+    /// A `*` before what is no pointer.
     NoPointer,
+    /// A pointer that is null or cannot be read, and has to be followed.
+    NoTarget,
     /// A structure, or a value that cannot be read, where a number is needed.
     NoNumber,
     /// A string compared with what is none.
@@ -170,10 +174,13 @@ inline constexpr auto ExpressionErrorTable = std::to_array<ExpressionErrorRow>({
     { .code = ExpressionErrorCode::Reference, .message = "in Rust a reference is not what it leads to" },
     { .code = ExpressionErrorCode::UnknownPointer,
       .message = "the debug information does not tell whether this is a reference" },
+    { .code = ExpressionErrorCode::HeldPointer,
+      .message = "whether this compares by address or by value is not known" },
     { .code = ExpressionErrorCode::UnknownName, .message = "no such name was found" },
     { .code = ExpressionErrorCode::UnknownMember, .message = "no such member was found" },
     { .code = ExpressionErrorCode::UnknownElement, .message = "no such element was found" },
     { .code = ExpressionErrorCode::NoPointer, .message = "`*` follows pointers only" },
+    { .code = ExpressionErrorCode::NoTarget, .message = "the pointer cannot be followed" },
     { .code = ExpressionErrorCode::NoNumber, .message = "this is no number" },
     { .code = ExpressionErrorCode::NoString, .message = "this cannot be compared with a string" },
     { .code = ExpressionErrorCode::UnknownEnumerator, .message = "no such enumerator of its type was found" },

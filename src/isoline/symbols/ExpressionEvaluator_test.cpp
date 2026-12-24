@@ -53,6 +53,7 @@ struct Made
     std::vector<Made> elements {};   ///< What element() gives, from 0 on.
     std::vector<Made> before {};     ///< What element() gives for -1, if there is one.
     std::string unfound {};          ///< Why a child that is not there may be one after all.
+    std::string nowhere {};          ///< Why it is a pointer without a child `*`.
     std::string doubted {};          ///< Why a child that is there may be another one.
     std::vector<AnyNumber> later {}; ///< What number() gives after the first time, as other threads write it.
 };
@@ -105,6 +106,8 @@ class MadeValue final: public IValue
         if (_made.isItsOwnTarget && name == "*")
             return { .value = Value { std::make_shared<MadeValue>("*", _made) } };
         auto found = IValue::child(name);
+        if (name == "*" && !_made.nowhere.empty())
+            return { .detail = _made.nowhere };
         if (!found.value.has_value() && !_made.unfound.empty())
             return { .certainty = Certainty::Uncertain, .detail = _made.unfound };
         if (found.value.has_value() && !_made.doubted.empty())
@@ -243,6 +246,20 @@ class MadeValue final: public IValue
             .role = NumberRole::Reference,
             .children = { named("*", i(3)) },
             .doubted = "there are two" } },
+        // As a frame of an optimised function has them.
+        { "dropped", { .type = "Point*", .text = "not available", .nowhere = "not available" } },
+        { "outside",
+          { .type = "Point*", .text = "outside of the memory", .nowhere = "outside of the memory" } },
+        { "toDropped",
+          pointer(0x3260,
+                  { { .text = "not available", .role = NumberRole::Box, .nowhere = "not available" } },
+                  NumberRole::Reference) },
+        { "toNull", pointer(0x3270, { pointer(0, {}) }, NumberRole::Reference) },
+        // An `Rc<i32>` behind a formatter, and a reference to one.
+        { "rc", pointer(0x3280, { i(3) }, NumberRole::Held) },
+        { "sameRc", pointer(0x3290, { i(3) }, NumberRole::Held) },
+        { "refToRc",
+          pointer(0x32a0, { pointer(0x3280, { i(3) }, NumberRole::Held) }, NumberRole::Reference) },
         { "unstated", pointer(0x3250, { i(3) }, NumberRole::Plain) },
         { "raw", pointer(0x3200, { i(3) }) },
         { "cutToo", { .text = "shown", .string = "abc", .isEndless = true } },
@@ -583,7 +600,7 @@ TEST_CASE("ExpressionEvaluator.aMemberIsFoundThroughTheReferencesOfRust")
         INFO("expression: " << row.text);
         CHECK(frame.textOf(row.text) == row.result);
     }
-    for (auto const* const text: { "boxed.z", "null_.x", "endless.x" })
+    for (auto const* const text: { "boxed.z", "endless.x" })
     {
         INFO("expression: " << text);
         auto const missing = frame.evaluate(text);
@@ -683,7 +700,7 @@ TEST_CASE("ExpressionEvaluator.saysWhatHasNoResult")
         { "null_[0]", Code::UnknownElement, "null_[0]", "in `0x0`" },
         { "partial[0]", Code::UnknownElement, "partial[0]", "stopped after too many steps" },
         { "*i", Code::NoPointer, "*i", "this is `3`" },
-        { "*null_", Code::NoPointer, "*null_", "this is `0x0`" },
+        { "*null_", Code::NoTarget, "null_", "`null_` is null" },
         { "*3", Code::NoPointer, "*3" },
         { "point + 1", Code::NoNumber, "point", "`{ x = 3, y = -4 }`" },
         { "1 < gone", Code::NoNumber, "gone", "`not available`" },
@@ -803,6 +820,10 @@ TEST_CASE("ExpressionEvaluator.numbersFollowTheLanguageOfTheFrame")
              { "wideOne < wideMost", "true", "true", "true" },
              { "wideOne == 1.0", "true", NoFit, "true" },
              { "wideOne << 40 > 0", "128 bits can only", "128 bits can only", "128 bits can only" },
+             { "wideOne < 1 << 63", "fewer bits", "column 11: integers of 128 bits", "fewer bits" },
+             { "wideMost < !0", "false", "column 12: integers of 128 bits", NotAsC },
+             { "2 - 1 == wideOne", "true", "column 1: integers of 128 bits", "true" },
+             { "wideNegative == -1", "true", "true", "true" },
              { "1 + wideOne", "128 bits can only", "128 bits can only", "128 bits can only" },
              { "-wideOne", "128 bits can only", "128 bits can only", "128 bits can only" },
              { "!wideOne", "false", "128 bits can only", "false" },
@@ -843,6 +864,63 @@ TEST_CASE("ExpressionEvaluator.numbersFollowTheLanguageOfTheFrame")
     CHECK(number->text() == "3");
     CHECK(number->holds().error() == "column 1: only a `bool` is true or false in Rust: write `(i != 0)`");
     CHECK(frame.evaluate("i != 0")->holds() == true);
+}
+
+TEST_CASE("ExpressionEvaluator.saysWhyAPointerCannotBeFollowed")
+{
+    auto frame = Frame {};
+    constexpr auto Message = std::string_view { "the pointer cannot be followed" };
+    for (auto const language: { SourceLanguage::Unknown, SourceLanguage::C, SourceLanguage::Rust })
+    {
+        frame.rules.language = language;
+        for (auto const& row: std::to_array<ResultRow>({
+                 { "dropped.x > 1", "`dropped` is not available" },
+                 { "dropped->x", "`dropped` is not available" },
+                 { "*dropped", "`dropped` is not available" },
+                 { "outside.x", "`outside` is outside of the memory" },
+                 { "null_.x", "`null_` is null" },
+                 { "*null_", "`null_` is null" },
+                 { "(*toDropped).x", "`(*toDropped)` is not available" },
+             }))
+        {
+            INFO("expression: " << row.text);
+            auto const result = frame.evaluate(row.text);
+            REQUIRE_FALSE(result.has_value());
+            CHECK(result.error().code == Code::NoTarget);
+            CHECK(result.error().detail == row.result);
+            CHECK(describe(result.error(), row.text).contains(Message));
+        }
+    }
+    // Rust goes on to the one that breaks the way.
+    CHECK(frame.evaluate("toDropped.x").error().detail == "`*toDropped` is not available");
+    CHECK(frame.evaluate("toNull.x").error().detail == "`*toNull` is null");
+    // What can be read and has none is a mistake in the name.
+    CHECK(frame.evaluate("ref.z").error().code == Code::UnknownMember);
+}
+
+TEST_CASE("ExpressionEvaluator.whatAFormatterShowsAsAPointerIsNotComparedInRust")
+{
+    auto frame = Frame {};
+    frame.rules.language = SourceLanguage::Rust;
+    constexpr auto Message =
+        std::string_view { "column 1: whether this compares by address or by value is not known: write " };
+    for (auto const& row: std::to_array<ResultRow>({
+             { "rc == sameRc", "`*rc == *sameRc`" },
+             { "rc != rc", "`*rc != *rc`" },
+             { "rc == 3", "`*rc == 3`" },
+             { "ref < rc", "`*ref < *rc`" },
+             { "refToRc == refToRc", "`**refToRc == **refToRc`" },
+             { "raw == rc", "`raw == *rc`" },
+             { "rc + 1", "`*rc`" },
+         }))
+    {
+        INFO("expression: " << row.text);
+        CHECK(frame.textOf(row.text) == std::format("{}{}", Message, row.result));
+    }
+    CHECK(frame.textOf("*rc == *sameRc && **refToRc == 3") == "true");
+    // As the operator of a `shared_ptr` does.
+    frame.rules.language = SourceLanguage::C;
+    CHECK(frame.textOf("rc == rc && rc != sameRc && rc != null") == "true");
 }
 
 TEST_CASE("ExpressionEvaluator.referencesOfRustAreComparedByWhatTheyLeadTo")

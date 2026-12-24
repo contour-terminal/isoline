@@ -339,6 +339,8 @@ enum class NumberRole : uint8_t
     RawPointer, ///< An address to its language: `*const T` and `*mut T` of Rust.
     Reference,  ///< It stands for what it leads to: `&T` and `&mut T` of Rust.
     Box,        ///< The same of what it owns: `Box<T>` of Rust.
+    Held, ///< The pointer in an object that a formatter shows as one, such as a `shared_ptr` or an `Rc`. What
+          ///< the object's own comparison compares nobody tells.
 };
 
 /// The language that code was written in, as far as its numbers behave by it.
@@ -540,7 +542,7 @@ struct Lookup
 {
     std::optional<Value> value {};            ///< The value; nothing if none was found.
     Certainty certainty = Certainty::Certain; ///< Whether it is this one, or none, for sure.
-    std::string detail {};                    ///< Why it is Uncertain, for a person; else empty.
+    std::string detail {}; ///< For a person: why it is Uncertain, or why a pointer has no `*`; else empty.
 };
 
 inline Children Value::children(uint64_t first, uint32_t count) const
