@@ -256,6 +256,13 @@ struct Scope
 /// How to go on for a step in the source: the answer for debug::IDebugHandler::onStop().
 using StepPlan = debug::Resume;
 
+/// What has become of the physical frame that a step began in.
+enum class SteppedFrame : uint8_t
+{
+    Stands, ///< It is on the stack yet: whatever it comes to is its own next code.
+    Ended,  ///< It returned, or an exception unwound it: the stack is shallower than where the step began.
+};
+
 /// Why a page of children ends where it does.
 ///
 /// The enumerators are the rows of WalkEndTable, in the same order.
@@ -519,12 +526,16 @@ class ISymbolSource
     /// Whether a step that stopped is done: see stepPlan(). It is not where a person would be shown a place
     /// that is not being run: in the part of a function that sets its variables up, behind a call that
     /// returned to code of another line, for a step in, in a function without source, and in one that the
-    /// compiler made to call another, such as that which adjusts `this` for a virtual function.
+    /// compiler made to call another, such as that which adjusts `this` for a virtual function. Nor is a
+    /// step over or out done that came back from the function it began in to a piece of another inlined
+    /// call, which the optimiser put there: it goes on to the next statement of the code that made the call.
     /// @param where Where the guest stopped.
     /// @param kind What the step is: StepIn, StepOver or StepOut.
+    /// @param begunIn What became of the frame it began in.
     /// @return How to go on; nothing if the stop is one to show.
     [[nodiscard]] virtual std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
-                                                             debug::ResumeKind kind) = 0;
+                                                             debug::ResumeKind kind,
+                                                             SteppedFrame begunIn) = 0;
 
     /// The groups of variables a frame has.
     /// @param frame The frame, as stack() gave it.

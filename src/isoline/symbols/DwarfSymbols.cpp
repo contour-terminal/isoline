@@ -129,7 +129,8 @@ class DwarfSymbols::Reader
                                     debug::CodeLocation const& where,
                                     debug::ResumeKind kind);
     [[nodiscard]] std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
-                                                     debug::ResumeKind kind);
+                                                     debug::ResumeKind kind,
+                                                     SteppedFrame begunIn);
     [[nodiscard]] std::vector<Scope> scopes(LogicalFrame const& frame);
     [[nodiscard]] Children variables(
         LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count);
@@ -788,9 +789,10 @@ StepPlan DwarfSymbols::Reader::stepPlan(LogicalFrame const& frame,
 }
 
 std::optional<StepPlan> DwarfSymbols::Reader::finishStep(debug::CodeLocation const& where,
-                                                         debug::ResumeKind kind)
+                                                         debug::ResumeKind kind,
+                                                         SteppedFrame begunIn)
 {
-    return _functions->finishStep(where, kind, room());
+    return _functions->finishStep(where, kind, begunIn, room());
 }
 
 std::vector<Scope> DwarfSymbols::Reader::scopes(LogicalFrame const& frame)
@@ -900,9 +902,11 @@ StepPlan DwarfSymbols::stepPlan(LogicalFrame const& frame,
     return _reader->stepPlan(frame, where, kind);
 }
 
-std::optional<StepPlan> DwarfSymbols::finishStep(debug::CodeLocation const& where, debug::ResumeKind kind)
+std::optional<StepPlan> DwarfSymbols::finishStep(debug::CodeLocation const& where,
+                                                 debug::ResumeKind kind,
+                                                 SteppedFrame begunIn)
 {
-    return _reader->finishStep(where, kind);
+    return _reader->finishStep(where, kind, begunIn);
 }
 
 std::vector<Scope> DwarfSymbols::scopes(LogicalFrame const& frame)

@@ -64,6 +64,11 @@ class IPausedProgram
     /// @return Its range.
     [[nodiscard]] virtual debug::OffsetRange innermostBody() = 0;
 
+    /// How many physical frames the whole call stack has, over all modules and with those of host functions.
+    /// It is asked for at every stop, and tells whether the frame a step began in has ended.
+    /// @return Their number.
+    [[nodiscard]] virtual std::size_t depth() = 0;
+
     /// The call stack as the sources have it, over all modules. It may cost much more than the others, and
     /// is asked for only at a stop to show.
     /// @return The frames, the innermost first, as ISymbolSource::stack() gives them.
@@ -167,6 +172,7 @@ class StepDriver
         debug::ResumeKind kind {}; ///< What the person asked for.
         Begun begun = Begun::InSource;
         Passed passed = Passed::Nothing;
+        std::size_t depth = 0; ///< IPausedProgram::depth() where the person asked for it.
         std::size_t turns = 0; ///< How often it went on by itself.
     };
 
@@ -183,6 +189,7 @@ class StepDriver
     [[nodiscard]] std::optional<StepPlan> showOneMore(Step const& step);
 
     StepLimits _limits;
+    std::size_t _depth = 0;               ///< IPausedProgram::depth() at the last stop.
     std::vector<LogicalFrame> _frames {}; ///< At the last stop shown.
     std::size_t _hidden = 0;              ///< How many of them are not shown.
     InnermostCode _code {};               ///< Where the guest stood there.

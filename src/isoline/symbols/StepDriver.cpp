@@ -59,6 +59,7 @@ std::optional<StepPlan> StepDriver::stopped(IPausedProgram& program,
                                             std::span<SourcePosition const> breakpoints)
 {
     auto const code = program.innermost();
+    _depth = program.depth();
     // Whatever stops the guest beside the step ends it, and so does whoever asked for a pause.
     auto step = std::exchange(_step, std::nullopt);
     if (reason != StopReason::Step || program.answersPauseRequest())
@@ -94,7 +95,7 @@ std::optional<StepPlan> StepDriver::step(ResumeKind kind)
     _step.reset();
     if (kind != ResumeKind::StepIn && kind != ResumeKind::StepOver && kind != ResumeKind::StepOut)
         return StepPlan { .kind = kind };
-    auto step = Step { .kind = kind };
+    auto step = Step { .kind = kind, .depth = _depth };
     if (kind == ResumeKind::StepIn && _hidden > 0)
         return showOneMore(step);
     auto plan = StepPlan { .kind = kind };
@@ -116,7 +117,12 @@ std::optional<StepPlan> StepDriver::planBehind(Step& step, IPausedProgram& progr
         && (code.source == nullptr || !code.source->positionOf(*code.where).has_value()))
         return std::nullopt;
     if (code.source != nullptr)
-        return code.source->finishStep(*code.where, step.kind);
+        // Against where the step began, not the stop before: a step may go on by itself several times in the
+        // code it came back to, and that is never the code of a frame that ended.
+        return code.source->finishStep(*code.where,
+                                       step.kind,
+                                       program.depth() < step.depth ? SteppedFrame::Ended
+                                                                    : SteppedFrame::Stands);
     if (step.kind != ResumeKind::StepIn)
         return std::nullopt;
     step.passed = Passed::ForeignCode;

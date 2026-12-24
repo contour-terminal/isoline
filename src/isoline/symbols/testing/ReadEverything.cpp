@@ -254,7 +254,8 @@ namespace
             for (auto const kind: { ResumeKind::StepIn, ResumeKind::StepOver, ResumeKind::StepOut })
             {
                 told.answers += _symbols->stepPlan(frame, where, kind).within.size();
-                told.answers += _symbols->finishStep(where, kind).has_value() ? 1U : 0U;
+                for (auto const begunIn: { SteppedFrame::Stands, SteppedFrame::Ended })
+                    told.answers += _symbols->finishStep(where, kind, begunIn).has_value() ? 1U : 0U;
             }
         }
 

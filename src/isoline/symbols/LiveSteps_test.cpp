@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <cstdint>
 #include <format>
 #include <optional>
 #include <span>
@@ -9,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include <isoline/debug/CodeLocation.hpp>
+#include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/symbols/StepDriver.hpp>
@@ -80,11 +83,21 @@ class Walker
     bool _isDone = false;
 };
 
+/// Where a line or a function gets a breakpoint.
+enum class Places : uint8_t
+{
+    First, ///< At the first place alone: what stops the guest after it are the steps.
+    /// Also wherever code of the line begins again in the same function, as one who sets it at the
+    /// instruction would: the line has no place there.
+    EveryPiece,
+};
+
 /// Where a walk begins.
 struct Start
 {
     std::string_view function {}; ///< The name of a function,
     std::string_view line {};     ///< or else what stands in a line.
+    Places places = Places::First;
 };
 
 /// Runs a guest up to a breakpoint and steps from there.
@@ -108,8 +121,23 @@ struct Start
     guest.onStopped = [&walker](debug::PausedGuest& paused) {
         return walker.onStop(paused);
     };
-    // The first place alone: what stops the guest after it are the steps.
-    REQUIRE(guest.debugger().setBreakpoint(guest.module(), places->places.front().location).has_value());
+    auto const& first = places->places.front();
+    REQUIRE(guest.debugger().setBreakpoint(guest.module(), first.location).has_value());
+    if (start.places == Places::EveryPiece)
+    {
+        auto const map = testing::guestMap(name);
+        auto isBefore = true;
+        for (auto const offset: map.codeOf(first.location.function).value().get().instructionOffsets)
+        {
+            auto const where = debug::CodeLocation { .function = first.location.function, .offset = offset };
+            auto const position = guest.symbols().positionOf(where);
+            auto const isOfLine = position.has_value() && position->path == first.position.path
+                                  && position->line == first.position.line;
+            if (isOfLine && !isBefore && offset > first.location.offset)
+                REQUIRE(guest.debugger().setBreakpoint(guest.module(), where).has_value());
+            isBefore = isOfLine;
+        }
+    }
     CHECK(guest.run() > 0);
     CHECK_FALSE(walker.hasGivenUp());
     return std::move(walker.seen);
@@ -274,6 +302,46 @@ struct Walk
             "3 keep: sink = 0;",
             "3 keep: }",
             "2 behindAPiece: int volatile one = 1;" } },
+        // A breakpoint there stops the step.
+        { "outOfACallBeforeAPieceWithABreakpoint",
+          "blocks-o2-v5",
+          "blocks.cpp",
+          { .line = "int part = 1;", .places = Places::EveryPiece },
+          { Out, In, Out },
+          { "3 Filled::Filled: int part = 1;",
+            "2 behindAPiece: keep(&filled);",
+            R"(3 keep: __asm__ volatile("nop" : : "r"(address) : "memory");)",
+            "3 Filled::Filled: int part = 1;" } },
+        // From the second turn on nothing tells where the inlined calls begin. A step over in `link` goes
+        // over
+        // the call of `note`, and leaves out no line of `link` behind it.
+        { "overTheTurnsOfAnUnrolledLoop",
+          "blocks-o2-v5",
+          "blocks.cpp",
+          { .line = "note(value * 2);" },
+          { In, In, In, Over, Over, Over, Over, Over, Over, Over, Over },
+          { "3 obtain: note(value * 2);",
+            "4 note: sink = value;",
+            "4 note: }",
+            "3 link: source = value;",
+            "3 link: sink = value + 1;",
+            "3 link: source = value;",
+            "3 link: sink = value + 1;",
+            "3 link: source = value;",
+            "3 link: sink = value + 1;",
+            "3 link: source = value;",
+            "3 link: sink = value + 1;",
+            "2 unrolled: return count;" } },
+        // Out of `note` the step ends in the code that called it, behind the next turn's.
+        { "outOfACallInAnUnrolledLoop",
+          "blocks-o2-v5",
+          "blocks.cpp",
+          { .line = "note(value * 2);" },
+          { In, Out, Out },
+          { "3 obtain: note(value * 2);",
+            "4 note: sink = value;",
+            "3 obtain: note(value * 2);",
+            "2 unrolled: return count;" } },
         // A step in shows every statement.
         { "inFromACallBeforeAPieceOfAnInlinedOne",
           "blocks-o2-v5",

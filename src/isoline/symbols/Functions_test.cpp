@@ -1142,7 +1142,7 @@ TEST_CASE("Steps.areDoneWhereALineBegins")
     program.end();
     auto const symbols = program.open();
     auto const finish = [&](uint32_t function, uint32_t byte, ResumeKind kind) {
-        return symbols->finishStep(program.place(function, byte), kind);
+        return symbols->finishStep(program.place(function, byte), kind, SteppedFrame::Stands);
     };
     for (auto const kind: { ResumeKind::StepIn, ResumeKind::StepOver, ResumeKind::StepOut })
     {
@@ -1167,7 +1167,8 @@ TEST_CASE("Steps.areDoneWhereALineBegins")
     CHECK_FALSE(finish(1, 1, ResumeKind::StepOver).has_value());
     // What is no step has no end.
     CHECK_FALSE(finish(2, 7, ResumeKind::Continue).has_value());
-    CHECK_FALSE(symbols->finishStep({ .function = 9, .offset = 1 }, ResumeKind::StepIn).has_value());
+    CHECK_FALSE(symbols->finishStep({ .function = 9, .offset = 1 }, ResumeKind::StepIn, SteppedFrame::Stands)
+                    .has_value());
 }
 
 TEST_CASE("Steps.intoAFunctionWithoutSourceGoOnInTheLine")
@@ -1182,11 +1183,12 @@ TEST_CASE("Steps.intoAFunctionWithoutSourceGoOnInTheLine")
     program.code("f", program.whole(1));
     program.end();
     auto const symbols = program.open();
-    auto const plan = symbols->finishStep(program.place(1, 3), ResumeKind::StepIn);
+    auto const plan = symbols->finishStep(program.place(1, 3), ResumeKind::StepIn, SteppedFrame::Stands);
     REQUIRE(plan.has_value());
     CHECK(plan->kind == ResumeKind::StepIn);
     CHECK(program.bytes(1, plan->within) == Bytes { { 0, 5 } });
-    CHECK_FALSE(symbols->finishStep(program.place(1, 3), ResumeKind::StepOver).has_value());
+    CHECK_FALSE(
+        symbols->finishStep(program.place(1, 3), ResumeKind::StepOver, SteppedFrame::Stands).has_value());
 }
 
 TEST_CASE("Steps.intoGoOnBehindAReturnToTheNextStatementOfACall")
@@ -1212,7 +1214,7 @@ TEST_CASE("Steps.intoGoOnBehindAReturnToTheNextStatementOfACall")
     program.end();
     auto const symbols = program.open();
     auto const finish = [&](ResumeKind kind) {
-        auto const plan = symbols->finishStep(program.place(1, 3), kind).value();
+        auto const plan = symbols->finishStep(program.place(1, 3), kind, SteppedFrame::Stands).value();
         return std::pair { plan.kind, program.bytes(1, plan.within) };
     };
     // A step in ends at line 21, too; one over passes the copy, all but its start.
@@ -1237,7 +1239,8 @@ TEST_CASE("Steps.areDoneAtTheStartOfACallThoughNoStatementBeginsThere")
     program.end();
     program.end();
     auto const symbols = program.open();
-    CHECK_FALSE(symbols->finishStep(program.place(1, 3), ResumeKind::StepOver).has_value());
+    CHECK_FALSE(
+        symbols->finishStep(program.place(1, 3), ResumeKind::StepOver, SteppedFrame::Stands).has_value());
 }
 
 TEST_CASE("Steps.passAPrologue")
@@ -1245,7 +1248,7 @@ TEST_CASE("Steps.passAPrologue")
     auto nested = Nested {};
     for (auto const kind: { ResumeKind::StepIn, ResumeKind::StepOver, ResumeKind::StepOut })
     {
-        auto const plan = nested.symbols->finishStep(nested.program.place(0, 1), kind);
+        auto const plan = nested.symbols->finishStep(nested.program.place(0, 1), kind, SteppedFrame::Stands);
         REQUIRE(plan.has_value());
         CHECK(plan->kind == ResumeKind::StepOver);
         CHECK(nested.program.bytes(0, plan->within) == Bytes { { 0, 5 } });
@@ -1269,7 +1272,7 @@ TEST_CASE("Steps.behindACallThroughATableAreDoneInItsLine")
     auto const symbols = DwarfSymbols::createFrom(map, program.sections());
     REQUIRE(symbols.has_value());
     auto const behind = debug::CodeLocation { .function = 0, .offset = map.bodyOf(0).value().begin + 6 };
-    CHECK_FALSE((*symbols)->finishStep(behind, ResumeKind::StepIn).has_value());
+    CHECK_FALSE((*symbols)->finishStep(behind, ResumeKind::StepIn, SteppedFrame::Stands).has_value());
 }
 
 TEST_CASE("Steps.leaveOutCopiesWhoseCodeIsNotThere")

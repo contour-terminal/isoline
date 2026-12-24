@@ -506,6 +506,7 @@ StepPlan FunctionView::stepPlan(LogicalFrame const& frame,
 
 std::optional<StepPlan> FunctionView::finishStep(debug::CodeLocation const& where,
                                                  debug::ResumeKind kind,
+                                                 SteppedFrame begunIn,
                                                  Room const& room)
 {
     if (kind != debug::ResumeKind::StepIn && kind != debug::ResumeKind::StepOver
@@ -551,9 +552,10 @@ std::optional<StepPlan> FunctionView::finishStep(debug::CodeLocation const& wher
         return StepPlan { .kind = kind, .within = codeOfStep(*code, copy, StepWay::In, isLine) };
     }
     // The optimiser may have put a piece of another inlined copy here, whose call is over or yet to come. A
-    // step in shows its statement; any other goes on to the next one of the code that the call is in.
+    // step in shows its statement; any other that came back from the call goes on to the next one of the code
+    // that the call is in. One that went over the call may be in that copy itself, whose own lines these are.
     auto const caller = code->copyAt(call->offset);
-    if (kind != debug::ResumeKind::StepIn && !isAround(*code, copy, caller))
+    if (begunIn == SteppedFrame::Ended && kind != debug::ResumeKind::StepIn && !isAround(*code, copy, caller))
         return StepPlan { .kind = debug::ResumeKind::StepOver,
                           .within = codeOfStep(
                               *code, caller, StepWay::Over, [](FileLine const&) { return false; }) };

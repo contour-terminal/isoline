@@ -102,6 +102,36 @@ struct Filled
     return one + filled.part;
 }
 
+/// Two lines that a loop inlines in each of its turns.
+[[gnu::always_inline]] inline void link(int value)
+{
+    source = value;
+    sink = value + 1; // runs: link
+}
+
+[[gnu::noinline]] void note(int value)
+{
+    sink = value;
+}
+
+/// It ends in a call, behind which the next turn of `link` begins.
+[[gnu::always_inline]] inline void obtain(int value)
+{
+    note(value * 2);
+}
+
+/// The optimiser unrolls the loop, and has one copy of `link` for all of its turns.
+[[gnu::noinline]] int unrolled(int count)
+{
+#pragma clang loop unroll(full)
+    for (int turn = 0; turn < 3; ++turn)
+    {
+        link(count + turn);
+        obtain(turn);
+    }
+    return count;
+}
+
 } // namespace
 
 /// returns: 1
@@ -117,6 +147,8 @@ extern "C" __attribute__((export_name("run"))) int run()
         return -4;
     if (behindAPiece() != 2)
         return -5;
+    if (unrolled(7) != 7)
+        return -6;
     sink = 1; // stop: run
     return 1;
 }
