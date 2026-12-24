@@ -1623,7 +1623,7 @@ namespace
         {
             auto const shown = this->shown();
             if (shown.held.has_value())
-                return shown.held->pointer != nullptr ? shown.held->pointer->numberRole() : NumberRole::Plain;
+                return shown.held->pointer != nullptr ? NumberRole::Held : NumberRole::Plain;
             return shown.shape == nullptr ? shown.value->numberRole() : NumberRole::Plain;
         }
         [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) override
@@ -1642,6 +1642,8 @@ namespace
             {
                 if (shown.held->content != nullptr)
                     found.value = guarded(shown.held->content->named("*"), {}, accessOf(shown));
+                else if (shown.held->pointer != nullptr)
+                    found.detail = shown.held->pointer->child("*").detail;
                 return found;
             }
             if (shown.shape == nullptr)

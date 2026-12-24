@@ -1136,6 +1136,10 @@ TEST_CASE("Formatter.built-in rules for what the guest does not have", "[symbols
     CHECK(layouts.at(several, 0x100).text() == "0x1000");
     CHECK(pageText(layouts.at(several, 0x100)) == "* = 1");
     CHECK(layouts.at(one, 0x100).text() == "1");
+    CHECK(layouts.at(one, 0x100).numberRole() == NumberRole::Held);
+    CHECK(layouts.at(one, 0x100).number() == AnyNumber { Address { 0x1000 } });
+    layouts.put(0x104, { 0 });
+    CHECK(layouts.at(one, 0x104).child("*").detail == "null");
     // What it leads to may be gone, and its memory another object's.
     auto const target = layouts.at(weak, 0x100).children(0, 1).values.at(0);
     CHECK(target.text() == "1");

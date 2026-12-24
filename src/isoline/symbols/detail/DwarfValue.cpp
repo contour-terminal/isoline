@@ -593,6 +593,17 @@ std::vector<TypedValuePtr> DwarfValue::bases()
     return result;
 }
 
+std::string DwarfValue::whyNoTarget() const
+{
+    auto const found = subject();
+    if (!found.has_value())
+        return std::string { found.error() };
+    auto const address = found->place.read(_context->guest, found->bits);
+    if (!address.has_value())
+        return std::string { textOf(address.error()) };
+    return address->isZero() ? std::string { NullText } : std::string {};
+}
+
 TypedValuePtr DwarfValue::target()
 {
     auto const found = subject();
@@ -782,6 +793,8 @@ Lookup DwarfValue::child(std::string_view name)
         && members(type).extent == MemberList::Extent::Cut)
         return { .certainty = Certainty::Uncertain,
                  .detail = "the structure has more members than are read" };
+    if (!result.value.has_value() && name == "*" && type.kind == TypeKind::Pointer)
+        result.detail = whyNoTarget();
     return result;
 }
 

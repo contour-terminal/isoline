@@ -1312,6 +1312,18 @@ TEST_CASE("Value.childrenAreFoundByTheirNames", "[symbols]")
     CHECK(array->elementAt(1).value().name() == "[1]");
     CHECK_FALSE(array->elementAt(2).has_value());
 
+    // Why a pointer leads nowhere.
+    auto const whyNone = [&](std::shared_ptr<IValue> const& value) {
+        auto const found = value->child("*");
+        CHECK_FALSE(found.value.has_value());
+        return found.detail;
+    };
+    stopped.guest.put(0x90, 0, 4);
+    CHECK(whyNone(stopped.at(pointer, 0x90)) == "null");
+    CHECK(whyNone(stopped.at(pointer, 0xffff'fff0)) == "outside of the memory");
+    CHECK(whyNone(stopped.value(pointer, Place {})) == "not available");
+    CHECK(whyNone(stopped.at(structure, 0x40)).empty());
+
     // As a pointer into an array, on both sides of what it leads to.
     auto const second = stopped.at(pointer, 0x80);
     CHECK(shown(second->child("*").value.value()) == "{ Base = { inherited = 3 }, own = 4 }");
