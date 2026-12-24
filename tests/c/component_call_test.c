@@ -16,15 +16,14 @@
 #include <isoline/c/isoline.h>
 
 #define C_TEST_SUITE "component_call"
-#define C_TEST_CASES(X)                                                               \
-    X(helloReturnsString)                                                             \
-    X(echoScalarAndString)                                                            \
-    X(roundTripEveryKind)                                                             \
-    X(trapLocksDown)                                                                  \
-    X(interruptBeforeCall)                                                            \
-    X(unsatisfiedImportNamed)                                                         \
-    X(foreignBuilderRefused) X(handleAfterStoreDeleteRefused) X(asyncExportDeadlocks) \
-        X(nullArgumentsRefused)
+#define C_TEST_CASES(X)       \
+    X(helloReturnsString)     \
+    X(echoScalarAndString)    \
+    X(roundTripEveryKind)     \
+    X(trapLocksDown)          \
+    X(interruptBeforeCall)    \
+    X(unsatisfiedImportNamed) \
+    X(foreignBuilderRefused) X(handleAfterStoreDeleteRefused) X(asyncExportDeadlocks) X(nullArgumentsRefused)
 #include "IsolineCTest.h"
 
 #if !defined(ISOLINE_C_COMPONENT_DIR)
