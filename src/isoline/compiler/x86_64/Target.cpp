@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory_resource>
 #include <optional>
 #include <ranges>
@@ -253,9 +254,52 @@ std::expected<void, CompileError> X64Target::encode(machine::MachineFunction con
 
 namespace
 {
-    /// Emits @p move: between registers, between a register and a slot, or between slots by push and pop.
-    void emitMove(Assembler& assembler, machine::Move const& move)
+    /// Emits the move of the integer constant @p bits into @p to, a General register or a slot, as
+    /// materializeInteger() does: mov, never xor, as a gap move must keep the flags. Into a slot, a 64-bit
+    /// store of a sign-extended 32-bit immediate where one reaches it, else its two halves'.
+    void emitConstantMove(Assembler& assembler, uint64_t bits, machine::Location const& to)
     {
+        auto const signedBits = static_cast<int64_t>(bits);
+        auto const fitsSigned32 = signedBits >= std::numeric_limits<int32_t>::min()
+                                  && signedBits <= std::numeric_limits<int32_t>::max();
+        if (to.kind == machine::LocationKind::Slot)
+        {
+            auto const slot = static_cast<int64_t>(to.index);
+            if (fitsSigned32)
+            {
+                assembler.emit(Mnemonic::Mov64MI32, { at(Gpr::Rsp, slot), immediate(signedBits) });
+                return;
+            }
+            constexpr auto Low = uint64_t { std::numeric_limits<uint32_t>::max() };
+            assembler.emit(Mnemonic::Mov32MI,
+                           { at(Gpr::Rsp, slot), immediate(static_cast<int64_t>(bits & Low)) });
+            assembler.emit(Mnemonic::Mov32MI,
+                           { at(Gpr::Rsp, slot + 4), immediate(static_cast<int64_t>(bits >> 32U)) });
+            return;
+        }
+        Require(to.kind == machine::LocationKind::Register
+                && to.registerClass == machine::RegisterClass::General);
+        auto const destination = machine::MachineOperand { machine::RegisterOperand {
+            .name = machine::RegisterName::of(to.physicalRegister()), .role = machine::OperandRole::Def } };
+        if (bits <= std::numeric_limits<uint32_t>::max())
+            assembler.emit(Mnemonic::Mov32RI, { destination, immediate(signedBits) });
+        else if (fitsSigned32)
+            assembler.emit(Mnemonic::Mov64RI32, { destination, immediate(signedBits) });
+        else
+            assembler.emit(Mnemonic::Mov64RI, { destination, immediate(signedBits) });
+    }
+
+    /// Emits @p move: between registers, between a register and a slot, or between slots by push and pop;
+    /// from a constant, which names one of @p constants (MachineFunction::registerConstants()), by
+    /// emitConstantMove().
+    void emitMove(Assembler& assembler, machine::Move const& move, std::span<uint64_t const> constants)
+    {
+        if (move.from.kind == machine::LocationKind::Constant)
+        {
+            Require(move.from.index < constants.size());
+            emitConstantMove(assembler, constants[move.from.index], move.to);
+            return;
+        }
         // A V128 moves its 16 bytes (P5b D4): movaps between registers, movups to and from its slot, and two
         // words' push and pop between slots. One of xmm16 to xmm31 takes the slot forms with an EVEX one
         // (D26); movaps between registers is vmovaps, which has one, in the only code that allocates them.
@@ -474,7 +518,7 @@ std::expected<void, CompileError> encodeFunction(machine::MachineFunction const&
             {
                 if (copies.isRedundant(move))
                     continue;
-                emitMove(assembler, move);
+                emitMove(assembler, move, function.registerConstants());
                 copies.observe(move);
             }
             auto const opcode = function.instruction(index).opcode;

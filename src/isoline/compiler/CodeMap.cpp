@@ -72,18 +72,6 @@ namespace
     }
 } // namespace
 
-std::vector<binary::NameAssoc> functionNamesOf(binary::Module const& module)
-{
-    auto const section =
-        std::ranges::find(module.customs, binary::NameSectionName, &binary::CustomSection::name);
-    if (section == module.customs.end())
-        return {};
-    auto names = binary::decodeNameSection(section->bytes);
-    if (!names)
-        return {};
-    return std::move(names->direct[std::to_underlying(binary::NameKind::Function)]);
-}
-
 std::vector<CodeRegion> codeMapOf(CompiledCode const& code, std::span<binary::NameAssoc const> functionNames)
 {
     auto const codeEnd = code.codeBytes;

@@ -8,6 +8,7 @@
 #include <expected>
 #include <format>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,7 +22,11 @@
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
+#include <isoline/debug/testing/DebuggedGuest.hpp>
+#include <isoline/dwarf/Constants.hpp>
+#include <isoline/dwarf/LineTable.hpp>
 #include <isoline/dwarf/testing/DebugGuest.hpp>
+#include <isoline/dwarf/testing/SectionBuilder.hpp>
 #include <isoline/runtime/Abrupt.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
@@ -30,6 +35,7 @@
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/LiveGuest.hpp>
 #include <isoline/symbols/testing/SourceText.hpp>
+#include <isoline/symbols/testing/TestModule.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 
@@ -40,6 +46,7 @@ using namespace isoline::symbols::testing;
 namespace api = isoline::api;
 namespace debug = isoline::debug;
 using debug::ResumeKind;
+using debug::testing::DebuggedGuest;
 
 namespace
 {
@@ -236,4 +243,74 @@ TEST_CASE("PausedProgram.mayHaveNoFrames")
     };
     CHECK_FALSE(instance.call(instance.function("main").value(), {}, {}).has_value());
     CHECK(stops == 1);
+}
+
+TEST_CASE("PausedProgram.stepsPastAFunctionWithoutLinesOfAModuleWithThem")
+{
+    // $bare has no lines, and is called through a table, so that nothing but the step itself comes to it.
+    auto debugged = DebuggedGuest { api::bestDispatch() };
+    auto const module = debugged.load("a", R"((module (type $f (func (param i32) (result i32)))
+        (table funcref (elem $bare))
+        (func $bare (type $f) (local.get 0))
+        (func $seen (type $f) (local.get 0))
+        (func (export "main") (type $f) (local i32)
+            (local.set 1 (call_indirect (type $f) (local.get 0) (i32.const 0)))
+            (local.set 1 (i32.const 3))
+            (loop
+                (drop (call_indirect (type $f) (local.get 1) (i32.const 0)))
+                (br_if 0 (local.tee 1 (i32.sub (local.get 1) (i32.const 1)))))
+            (local.set 1 (i32.add (call_indirect (type $f) (local.get 0) (i32.const 0))
+                                  (call $seen (local.get 0))))
+            (local.get 1))))");
+    auto const map = debug::CodeMap::of(module.module).value();
+    auto const address = [&](uint32_t function, uint32_t instruction) {
+        return uint64_t { module.at(function, instruction).offset } - map.codeSectionOffset();
+    };
+    auto const endOf = [&](uint32_t function) {
+        return uint64_t { map.bodyOf(function).value().end } - map.codeSectionOffset();
+    };
+    constexpr auto Begins = isoline::dwarf::LineFlags::IsStatement | isoline::dwarf::LineFlags::PrologueEnd;
+    constexpr auto Statement = isoline::dwarf::LineFlags::IsStatement;
+    auto lines = LineProgram {};
+    lines.row(address(1, 0), 1, 20, Begins).end(endOf(1));
+    lines
+        .row(address(2, 0), 1, 10, Begins)     // the call through the table
+        .row(address(2, 4), 1, 11, Statement)  // the loop
+        .row(address(2, 17), 1, 12, Statement) // both calls
+        .row(address(2, 24), 1, 13, Statement)
+        .end(endOf(2));
+    auto builder = isoline::dwarf::testing::SectionBuilder {};
+    builder.abbreviation(1,
+                         isoline::dwarf::Tag::CompileUnit,
+                         isoline::dwarf::HasChildren::No,
+                         { { .name = isoline::dwarf::At::StmtList, .form = isoline::dwarf::Form::SecOffset },
+                           { .name = isoline::dwarf::At::CompDir, .form = isoline::dwarf::Form::String } });
+    constexpr auto Files = std::array { std::string_view { "a.c" } };
+    auto const table = lineTable(builder, Files, lines);
+    builder.unit({ .version = 4 });
+    builder.entry(1, isoline::dwarf::testing::Bytes {}.u32(table).string("/work"));
+    auto const symbols = DwarfSymbols::createFrom(map, builder.sections(), {}).value();
+    auto const modules = std::to_array<ModuleSymbols>({ { .module = module.module, .source = *symbols } });
+    static_cast<void>(debugged.breakAt(module, 2, 0));
+
+    // The lines that steps of one kind stop at.
+    auto const linesOf = [&](ResumeKind kind) {
+        auto driver = StepDriver {};
+        auto seen = std::vector<uint32_t> {};
+        debugged.intercept = [&](debug::PausedGuest& paused) -> std::optional<debug::Resume> {
+            auto program = PausedProgram { paused, modules };
+            if (auto plan = driver.stopped(program, paused.reason()))
+                return plan;
+            auto const shown = driver.shown();
+            auto const& position = shown.front().position;
+            seen.push_back(position.has_value() ? position->line : 0);
+            return seen.back() == 13 || seen.size() == 20 ? std::optional { debug::Resume {} }
+                                                          : driver.step(kind);
+        };
+        CHECK(debugged.call(debugged.instantiate(module), "main", 7) == 14U);
+        return seen;
+    };
+    // The line of the first call and the loop, all of its turns, are passed at once; $seen is not.
+    CHECK(linesOf(ResumeKind::StepIn) == std::vector { 10U, 11U, 12U, 20U, 12U, 13U });
+    CHECK(linesOf(ResumeKind::StepOver) == std::vector { 10U, 11U, 12U, 13U });
 }

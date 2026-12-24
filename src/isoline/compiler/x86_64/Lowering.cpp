@@ -486,10 +486,11 @@ void Writer::emitTrap(Pseudo pseudo, std::initializer_list<MachineOperand> opera
 VirtualRegister materializeInteger(Writer const& writer, IntegerWidth width, uint64_t value)
 {
     auto const reg = writer.general();
-    if (width == IntegerWidth::Bits32 || value <= std::numeric_limits<uint32_t>::max())
-        writer.emit(Mnemonic::Mov32RI,
-                    { writer.def(reg),
-                      immediate(static_cast<int64_t>(value & std::numeric_limits<uint32_t>::max())) });
+    auto const bits = width == IntegerWidth::Bits32 ? value & std::numeric_limits<uint32_t>::max() : value;
+    // The register holds bits from here on, which the allocator may emit again rather than spill.
+    writer.function().noteRegisterConstant(reg, bits);
+    if (bits <= std::numeric_limits<uint32_t>::max())
+        writer.emit(Mnemonic::Mov32RI, { writer.def(reg), immediate(static_cast<int64_t>(bits)) });
     else if (auto const signedValue = static_cast<int64_t>(value);
              signedValue >= std::numeric_limits<int32_t>::min() && signedValue < 0)
         writer.emit(Mnemonic::Mov64RI32, { writer.def(reg), immediate(signedValue) });

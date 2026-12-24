@@ -3808,11 +3808,17 @@ namespace
         {
             case EmitterKind::Nothing: return;
             case EmitterKind::SameRegister: define(index, registerOf(operands[0])); return;
-            case EmitterKind::Constant:
+            case EmitterKind::Constant: {
+                // The register holds the constant from here on, which the allocator may emit again rather
+                // than spill: a 32-bit one zero-extended, as its w form writes it.
+                auto const bits = immediatesOf(index)[0] & maskOf(width);
+                auto const result = resultOf(index);
+                _machine.noteRegisterConstant(result, bits);
                 _writer.emit(Pseudo::MoveConstant,
-                             { _writer.def(resultOf(index)),
-                               immediate(static_cast<int64_t>(immediatesOf(index)[0] & maskOf(width))),
+                             { _writer.def(result),
+                               immediate(static_cast<int64_t>(bits)),
                                immediate(std::to_underlying(width)) });
+            }
                 return;
             case EmitterKind::FloatConstant:
                 floatConstant(

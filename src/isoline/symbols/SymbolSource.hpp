@@ -218,7 +218,10 @@ struct LogicalFrame
     /// Where a step in would show a hidden frame that has no position, there is nothing to show yet: the
     /// client goes on with stepPlan() of that frame instead.
     FrameEntry entry = FrameEntry::Inside;
-    FrameToken token {}; ///< What the source finds it again by.
+    /// What the source that gave the frame finds it again by. To another source of the same module it means
+    /// nothing: a client that shows two of them, as WasmSymbols beside DwarfSymbols, asks each for its own
+    /// stack, and takes the frames of the same physicalFrame.
+    FrameToken token {};
 
     /// Equal when all are.
     [[nodiscard]] bool operator==(LogicalFrame const&) const = default;
@@ -268,10 +271,11 @@ enum class WalkEnd : uint8_t
     Cycle,         ///< The container leads back to a child given before.
     OutsideMemory, ///< The next child is outside of the memory.
     Damaged,       ///< What should lead to the next child, or back from it, does not.
+    NotReadable,   ///< The guest does not give the values behind these.
 };
 
 /// The last WalkEnd enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastWalkEnd = WalkEnd::Damaged;
+inline constexpr auto LastWalkEnd = WalkEnd::NotReadable;
 
 /// One row of WalkEndTable: an end and what to tell a person about it.
 struct WalkEndRow
@@ -289,6 +293,7 @@ inline constexpr auto WalkEndTable = std::to_array<WalkEndRow>({
     { .end = WalkEnd::Cycle, .message = "the elements lead in a circle" },
     { .end = WalkEnd::OutsideMemory, .message = "the next element is outside of the memory" },
     { .end = WalkEnd::Damaged, .message = "the elements are not linked as they should be" },
+    { .end = WalkEnd::NotReadable, .message = "the values cannot be read here" },
 });
 
 // As many rows as enumerators, whose ends only rise: each row is at its enumerator's index.
@@ -334,9 +339,12 @@ class IValue
 
 /// A variable, or a part of one: a name, a type, a text, and children.
 ///
-/// It reads the guest when it is asked, through the IGuest it came from, and is used no longer than that: at
-/// the latest until debug::IDebugHandler::onStop() returns. After a write, or a call of the guest, values
-/// read before are read again from the frame. Copies are the same value.
+/// It reads the guest through the IGuest it came from, and is used no longer than that: at the latest until
+/// debug::IDebugHandler::onStop() returns. Copies are the same value.
+///
+/// It shows what was read when it was asked for, or when it was written through itself. After a write by
+/// another way, such as through another value, and after a call of the guest, a client asks
+/// ISymbolSource::variables() again: what a value given before shows then may be either.
 ///
 /// It uses its source, too, for the names of types and functions. So the values of one source are used by one
 /// thread at a time, even those of guests that are stopped at once in two threads.
@@ -449,6 +457,7 @@ class ISymbolSource
     /// @param lines The lines, from 1, in any order.
     /// @return An answer for each line, in the order of @p lines: the places, and the line they are of, which
     ///         is the first one with code from there on. NoSuchFile, AmbiguousFile, NoCode or TooLarge.
+    ///         NoDebugInformation from a source that has no files at all.
     [[nodiscard]] virtual std::vector<std::expected<BreakpointPlaces, SymbolError>> placesOf(
         std::string_view path, std::span<uint32_t const> lines) = 0;
 
@@ -464,6 +473,7 @@ class ISymbolSource
     /// @param lastLine The last one.
     /// @return A position for each line with code, by line, of column 0; none if there are none. NoSuchFile,
     ///         AmbiguousFile or TooLarge, or NoCode if the debug information has no lines at all.
+    ///         NoDebugInformation from a source that has no files at all.
     [[nodiscard]] virtual std::expected<std::vector<SourcePosition>, SymbolError> linesWithCode(
         std::string_view path, uint32_t firstLine, uint32_t lastLine) = 0;
 
@@ -518,6 +528,11 @@ class ISymbolSource
     /// that is not being run: in the part of a function that sets its variables up, behind a call that
     /// returned to code of another line, for a step in, in a function without source, and in one that the
     /// compiler made to call another, such as that which adjusts `this` for a virtual function.
+    ///
+    /// A StepIn within exactly the body of the function at @p where (debug::CodeMap::bodyOf()), in one range,
+    /// says that the function has nothing to show. StepDriver takes it for code without a source then: a step
+    /// in that only came through such functions is not done where it is back on the line it began at, but
+    /// goes on to the next. With any other range it is shown on that line once more.
     /// @param where Where the guest stopped.
     /// @param kind What the step is: StepIn, StepOver or StepOut.
     /// @return How to go on; nothing if the stop is one to show.
@@ -528,7 +543,8 @@ class ISymbolSource
     /// @param frame The frame, as stack() gave it.
     /// @return The scopes, in the order to show them; none for a frame of which the source knows nothing. One
     ///         that has no position may have some, as a function that the compiler made has the program's
-    ///         statics.
+    ///         statics. One may turn out to be empty: what only the guest can tell, such as how many operands
+    ///         there are, is seen when variables() is asked.
     [[nodiscard]] virtual std::vector<Scope> scopes(LogicalFrame const& frame) = 0;
 
     /// Some of the variables of a scope, page by page as Value::children(): a program may have thousands of

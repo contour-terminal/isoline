@@ -273,6 +273,44 @@ enum class StackFit : uint8_t
 /// five nestings of a debug or MSVC build's interpreters (13 KB each), of the 80 or so a 1 MiB thread holds.
 inline constexpr auto DefaultReservedStackBytes = std::size_t { 64 } << 10U;
 
+/// How a call that a debugger's client made at a stop ended, as its store saw it.
+enum class DebuggerCallOutcome : uint8_t
+{
+    Returned, ///< It returned.
+    Failed,   ///< It did not, for whatever reason.
+};
+
+/// How a call that a debugger's client made at a stop ended, as the layer above the store saw it.
+enum class DebuggerCallEnd : uint8_t
+{
+    Ended,       ///< However the core call says.
+    WaitRefused, ///< It would have waited, which no call may at a stop, and ended there.
+};
+
+/// What a layer above a store does around a stop of its guest, so that what the debugger's client calls
+/// there leaves nothing of its own behind: the component runtime's, for its core store. Each is called on
+/// the thread that runs the guest.
+class IDebuggerStops
+{
+  public:
+    virtual ~IDebuggerStops() = default;
+
+    /// The guest is stopped, and the client is asked next. Stops do not nest.
+    virtual void stopBegan() noexcept = 0;
+
+    /// The client calls the guest by debug::PausedGuest::call(). A call within that call is a part of it, and
+    /// is not told.
+    virtual void callBegins() noexcept = 0;
+
+    /// Such a call ended.
+    /// @param outcome How, by the store.
+    /// @return How, by the layer.
+    [[nodiscard]] virtual DebuggerCallEnd callEnded(DebuggerCallOutcome outcome) noexcept = 0;
+
+    /// The client answered, and the guest goes on or ends.
+    virtual void stopEnded() noexcept = 0;
+};
+
 /// What one store changes about the engine it is made for, fixed at its construction: its limits, how they
 /// fit the creating thread's stack, who observes its polls, and who debugs its guests.
 ///
@@ -325,6 +363,10 @@ struct StoreOptions
     /// no other store meanwhile. It needs an engine of debug code (EngineConfig::debugCode) and goes with no
     /// observer. Must outlive the store.
     debug::Debugger* debugger = nullptr;
+
+    /// Told of the debugger's stops: the component runtime's, for a component store's core store; none when
+    /// null, as for every other store. Must outlive the store.
+    IDebuggerStops* debuggerStops = nullptr;
 
     /// What a guest's memory.atomic.wait32 or wait64 does when it would park (D8): Block parks the thread,
     /// the default of a store such as this one, which runs on the thread that calls it; Trap traps
@@ -486,12 +528,14 @@ class CollectorKey
     CollectorKey() noexcept = default;
 };
 
-/// The key to what a debugger alone does to its store, a passkey: only debug::PausedGuest makes one, which
-/// checks every value it writes, and reads and calls a paused guest without keeping its exceptions alive
-/// (Store::runtimeStore(), callForDebugger()), so that looking does not change what the guest does next.
+/// The key to what a debugger alone does to its store, a passkey: only debug::Debugger makes one, which asks
+/// what stack the store runs on, and debug::PausedGuest, which checks every value it writes, and reads and
+/// calls a paused guest without keeping its exceptions alive (Store::runtimeStore(), callForDebugger()), so
+/// that looking does not change what the guest does next.
 class DebuggerKey
 {
   private:
+    friend class debug::Debugger;
     friend class debug::PausedGuest;
 
     DebuggerKey() noexcept = default;
@@ -573,6 +617,15 @@ class Store
     /// @throws std::bad_alloc When the host has no memory for the empty store.
     [[nodiscard]] static std::expected<std::unique_ptr<Store>, StoreError> create(
         Engine const& engine, IMemoryAllocator& allocator, StoreOptions const& options = {});
+
+    /// Whether a store of @p engine could be made with the debugger @p options names now: what a layer whose
+    /// store is made by a constructor asks first, to refuse with a value (component::api::ComponentStore).
+    /// @param engine The engine.
+    /// @param options The options; only the debugger and the poll observer are looked at.
+    /// @return Nothing, also where @p options names no debugger; or DebugCodeMissing, DebuggerWithObserver or
+    ///         DebuggerInUse.
+    [[nodiscard]] static std::expected<void, StoreError> checkDebugger(Engine const& engine,
+                                                                       StoreOptions const& options) noexcept;
 
     /// An empty store for modules of @p engine, under @p options, its limits unchecked against the
     /// thread's stack (Store::create() checks them).
@@ -826,11 +879,22 @@ class Store
     /// @param function As call()'s.
     /// @param args As call()'s.
     /// @param results As call()'s.
-    /// @return As call().
+    /// @return As call(); Trap{WaitNotAllowed} for a call of a component store that would have waited
+    ///         (IDebuggerStops). One made by the host within another is a part of that, whose end alone the
+    ///         layer above the store is told, and which says that it would have waited.
     [[nodiscard]] std::expected<void, CallError> callForDebugger(DebuggerKey key,
                                                                  Function const& function,
                                                                  std::span<Value const> args,
                                                                  std::span<Value> results) noexcept;
+
+    /// Tells the layer above the store, if any, that the guest is stopped and the debugger's client is asked
+    /// next (IDebuggerStops), until endDebuggerStop().
+    /// @param key The caller's key: a debugger's.
+    void beginDebuggerStop(DebuggerKey key) noexcept;
+
+    /// Ends what beginDebuggerStop() began.
+    /// @param key The caller's key: a debugger's.
+    void endDebuggerStop(DebuggerKey key) noexcept;
 
     /// Counts host code a component's event loop runs, which may call into the guest, as one more invocation
     /// on the current stack (StoreLimits::maxNestedInvocations), for as long as the result lives: no guest
@@ -1224,6 +1288,13 @@ class Store
     /// @return Nothing; LimitExceeded past maxHostRoots.
     [[nodiscard]] std::expected<void, RefError> toHandles(std::span<Value> values);
 
+    /// Whether a debugger's call is in progress (callForDebugger()).
+    enum class DebuggerCall : uint8_t
+    {
+        None,
+        InProgress,
+    };
+
     /// Whether the exnrefs a call gives its caller stay valid.
     enum class GivenExceptions : uint8_t
     {
@@ -1464,6 +1535,8 @@ class Store
     detail::StoreTagLease _tag;
     /// Its debugger. Declared before _runtime, whose instances read the debugger's state.
     DebuggerLease _debugger;
+    IDebuggerStops* _debuggerStops; ///< StoreOptions::debuggerStops.
+    DebuggerCall _debuggerCall = DebuggerCall::None;
     runtime::Store _runtime; ///< The store proper.
     /// Where its threads' stacks end, which its executor refers to: its engine's, else the system's.
     std::shared_ptr<execution::IStackBounds const> _stackBounds;

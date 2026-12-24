@@ -827,7 +827,18 @@ TEST_CASE("Arm64Atomics.llscLoopIsOnePseudo")
                                           arm64::testing::neverInterrupted,
                                           *allocationArena);
     REQUIRE(frame.has_value());
-    CHECK(frame->spillBytes > 0);
+    // Under the pressure, values wait outside the registers: in their slots, or as the constants the
+    // multiplications read, emitted again where they are reloaded (LocationKind::Constant).
+    auto reloads = std::size_t { 0 };
+    auto slotReloads = std::size_t { 0 };
+    for (auto const index: std::views::iota(uint32_t { 0 }, function.instructionCount()))
+        for (auto const& move: function.movesBefore(index))
+        {
+            reloads += move.from.kind == isoline::compiler::machine::LocationKind::Constant ? 1U : 0U;
+            slotReloads += move.from.kind == isoline::compiler::machine::LocationKind::Slot ? 1U : 0U;
+        }
+    INFO(slotReloads << " reloads from slots, " << reloads << " constants emitted again");
+    CHECK(reloads + slotReloads > 0);
     REQUIRE(isoline::compiler::machine::verifyAllocatedMachineFunction(function, target).has_value());
     auto loops = 0;
     for (auto const& instruction: arm64::testing::instructionsOf(function))

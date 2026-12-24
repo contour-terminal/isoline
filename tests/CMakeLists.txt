@@ -21,6 +21,7 @@ add_subdirectory(fuzz)
 # The guest suites: real programs compiled to WebAssembly, run on every engine (docs/javascript-guests.md).
 add_subdirectory(guests/quickjs)
 # Guests with debug information, and what LLVM says about it.
+add_subdirectory(debug-components)
 add_subdirectory(debug-guests)
 add_subdirectory(encoding)
 # Compiled code is byte-identical across two processes.
