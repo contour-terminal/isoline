@@ -203,21 +203,10 @@ namespace
             return {};
         }
 
-        /// Refuses a `!`.
-        [[nodiscard]] Step refuseNot(NodeIndex node) const
-        {
-            if (!negatedBy(_nodes[node]))
-                return {};
-            return failure(
-                ExpressionErrorCode::MisplacedNot, rangeOf(node), insteadOfNot(_text, _nodes, node));
-        }
-
-        /// Refuses what an operator does not work on.
+        /// Refuses a string where an operator does not work on one.
         [[nodiscard]] Step checkOperand(Operator op, NodeIndex node) const
         {
-            auto const operands = rowOf(op).operands;
-            auto const checked = operands == OperatorOperands::Equated ? Step {} : refuseString(node);
-            return checked && operands == OperatorOperands::Numbers ? refuseNot(node) : checked;
+            return rowOf(op).operands == OperatorOperands::Equated ? Step {} : refuseString(node);
         }
 
         /// Reads values and what is between them, to the end.
@@ -456,15 +445,11 @@ namespace
             auto const end = _current.range.end;
             if (auto const next = advance(); !next)
                 return std::unexpected { next.error() };
+            // A string may be a key.
             if (isIndex)
-            {
-                // A string may be a key.
-                if (auto const checked = refuseNot(inner); !checked)
-                    return std::unexpected { checked.error() };
                 return add({ .content = BinaryNode { .op = pending.op, .left = pending.left, .right = inner },
                              .range = { .begin = rangeOf(pending.left).begin, .end = end } },
                            std::array { pending.left, inner });
-            }
             _nodes[inner].range = { .begin = pending.range.begin, .end = end };
             _nodes[inner].grouping = Grouping::Parentheses;
             return inner;

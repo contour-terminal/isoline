@@ -58,6 +58,17 @@ struct BoolNode
     bool isTrue = false; ///< Which of them.
 };
 
+/// The suffix of an integer, as far as IntegerNode::type does not tell it.
+enum class IntegerSuffix : uint8_t
+{
+    None, ///< In Rust the integer has the type of what it is computed with.
+    Signed8,
+    Unsigned8,
+    Signed16,
+    Unsigned16,
+    Wide, ///< One of C's, or one of Rust's of 32 bits and more.
+};
+
 /// How an integer is written.
 enum class IntegerForm : uint8_t
 {
@@ -73,7 +84,8 @@ struct IntegerNode
     /// differ for C's `long` and Rust's `usize`.
     IntegerType type = IntegerType::Signed32;
     IntegerType wideType = IntegerType::Signed32;
-    IntegerForm form = IntegerForm::Digits; ///< How it is written.
+    IntegerSuffix suffix = IntegerSuffix::None; ///< What stands behind it.
+    IntegerForm form = IntegerForm::Digits;     ///< How it is written.
 };
 
 /// How precise a number with a fraction is.
@@ -99,9 +111,9 @@ struct StringNode
 
 /// A prefix operator and its operand.
 ///
-/// An Operator::Not is refused where it would be a number for certain (OperatorOperands::Numbers). As an
-/// operand of a comparison it is in the tree, and the evaluator must refuse it unless what is behind the last
-/// of its `!` is a bool: of an integer `!x` is `x == 0` in C and `~x` in Rust, and `!!x` is `x != 0` and x.
+/// An Operator::Not of an integer is `x == 0` in C and `~x` in Rust. So the evaluator, which knows the
+/// language, refuses it in any but Rust where it is a number (OperatorOperands::Numbers), and as an operand
+/// of a comparison unless what is behind the last of its `!` is a bool.
 struct UnaryNode
 {
     Operator op;       ///< One of OperatorForm::Prefix.

@@ -44,8 +44,9 @@ struct Made
     std::string type = "Made";
     std::string text {};
     std::optional<AnyNumber> number {};
-    std::optional<std::string> string {}; ///< What quoted() gives, all of it.
-    bool isEndless = false;               ///< Whether nobody can tell where the string ends.
+    std::optional<std::string> string {};     ///< What quoted() gives, all of it.
+    std::optional<std::string> quotedText {}; ///< What quoted() gives, as it is.
+    bool isEndless = false;                   ///< Whether nobody can tell where the string ends.
     std::vector<Made> children {};
     std::vector<Made> elements {};   ///< What element() gives, from 0 on.
     std::vector<Made> before {};     ///< What element() gives for -1, if there is one.
@@ -88,6 +89,8 @@ class MadeValue final: public IValue
     }
     [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) override
     {
+        if (_made.quotedText.has_value())
+            return QuotedString { .text = *_made.quotedText, .extent = TextExtent::Whole };
         if (!_made.string.has_value())
             return std::nullopt;
         auto const isCut = _made.isEndless || _made.string->size() > longest;
@@ -172,6 +175,9 @@ class MadeValue final: public IValue
         { "flip", { .text = "1", .number = int32_t { 1 }, .later = { int32_t { 0 } } } },
         { "truth", { .text = "true", .number = true, .later = { int32_t { 5 } } } },
         // The largest and the least of their types.
+        { "byte", { .text = "200", .number = uint8_t { 200 } } },
+        { "brim", { .text = "255", .number = uint8_t { 255 } } },
+        { "bit31", { .text = "2147483648", .number = uint64_t { 0x8000'0000 } } },
         { "full", u(std::numeric_limits<uint32_t>::max()) },
         { "none", u(0) },
         { "wide", { .text = "4294967295", .number = uint64_t { 0xffff'ffff } } },
@@ -198,6 +204,8 @@ class MadeValue final: public IValue
         // A source that reads more of a string than it shows.
         { "long", { .text = "shown", .string = std::string(300, 'a') } },
         { "longest", { .text = "shown", .string = std::string(MaxExpressionBytes + 1, 'a') } },
+        // As a wide string shows it.
+        { "wide16", { .text = "shown", .quotedText = R"(a\u001bb)" } },
         { "nullText", { .text = "null", .number = Address { 0 } } },
         { "gone", { .text = "not available" } },
         { "twins",
@@ -227,7 +235,7 @@ class MadeValue final: public IValue
 class Frame
 {
   public:
-    uint32_t addressBits = 32;
+    NumberRules rules {};                           ///< The language is not known, unless a test says so.
     std::set<std::string, std::less<>> doubtful {}; ///< Names that are found, but Uncertain.
     std::vector<std::string> asked {};              ///< The names that were looked up.
     std::string unfound {};                         ///< Why a name that is not there may be one after all.
@@ -236,7 +244,7 @@ class Frame
     {
         auto const tree = parseExpression(text);
         REQUIRE(tree.has_value());
-        return evaluateExpression(*tree, [this](std::string_view name) { return lookup(name); }, addressBits);
+        return evaluateExpression(*tree, [this](std::string_view name) { return lookup(name); }, rules);
     }
 
     /// The text of the result, or what is wrong.
@@ -321,7 +329,12 @@ void checkErrors(std::span<ErrorRow const> rows)
         return std::bit_cast<int64_t>(bits);
     if (type == "u64")
         return bits;
-    // An `int`, or what C makes one.
+    if (type == "i8")
+        return static_cast<int8_t>(bits);
+    if (type == "u8")
+        return static_cast<uint8_t>(bits);
+    if (type == "u16")
+        return static_cast<uint16_t>(bits);
     return static_cast<int32_t>(bits);
 }
 
@@ -448,6 +461,8 @@ TEST_CASE("ExpressionEvaluator.comparesStrings")
     checkResults(std::to_array<ResultRow>({
         { R"(name == "main")", "true" },
         { R"("main" == name)", "true" },
+        { R"(wide16 == "ab")", "false" },
+        { R"(wide16 == "a\x1bz")", "false" },
         { R"(name != "main")", "false" },
         { R"(name == "mai")", "false" },
         { R"(name == "")", "false" },
@@ -473,6 +488,13 @@ TEST_CASE("ExpressionEvaluator.comparesStrings")
         { R"(letter == "a")", Code::NoString, "letter", "`97 'a'`" },
         { R"(3 == "x")", Code::NoString, "3" },
     }));
+}
+
+TEST_CASE("ExpressionEvaluator.comparesControlCharactersOfWideStrings")
+{
+    // Those of one byte a character are `\x1b` in text(), and wider ones `\u001b`. A `b` behind `\x1b` would
+    // be a digit of it in C, so the parser asks for the other form.
+    CHECK(Frame {}.textOf(R"(wide16 == "a\u{1b}b")") == "true");
 }
 
 TEST_CASE("ExpressionEvaluator.readsMoreOfAStringThanIsShown")
@@ -532,6 +554,18 @@ TEST_CASE("ExpressionEvaluator.refusesANotThatCAndRustReadDifferently")
         { "!!i == yes", Code::MisplacedNot, "!!i", "write `(i != 0)`" },
         { "!!i == 1", Code::MisplacedNot, "!!i", "write `(i != 0)`" },
         { "!!!i == yes", Code::MisplacedNot, "!!!i", "write `(!i != 0)`" },
+        { "flags & !4", Code::MisplacedNot, "!4", "write `~4` for its bits, or `(4 == 0)`" },
+        { "i & (!point.x)",
+          Code::MisplacedNot,
+          "(!point.x)",
+          "write `~point.x` for its bits, or `(point.x == 0)`" },
+        { "!!(i & 4) + i", Code::MisplacedNot, "!!(i & 4)", "write `((i & 4) != 0)`" },
+        { "~!i", Code::MisplacedNot, "!i", "write `~i` for its bits, or `(i == 0)`" },
+        { "-!i", Code::MisplacedNot, "!i", "write `~i` for its bits, or `(i == 0)`" },
+        { "*!i", Code::MisplacedNot, "!i", "write `~i` for its bits, or `(i == 0)`" },
+        { "vector[!i]", Code::MisplacedNot, "!i", "write `~i` for its bits, or `(i == 0)`" },
+        { "(!i)[0]", Code::MisplacedNot, "(!i)", "write `~i` for its bits, or `(i == 0)`" },
+        { "(!i).b", Code::MisplacedNot, "(!i)", "write `~i` for its bits, or `(i == 0)`" },
         { "!null_ == yes", Code::MisplacedNot, "!null_", "write `~null_` for its bits, or `(null_ == 0)`" },
     }));
 }
@@ -540,21 +574,16 @@ TEST_CASE("ExpressionEvaluator.countsALiteralBesideAFloatInBothWays")
 {
     // Of the made-up floats ratio is 0.1, progress 0.7 and most f32::MAX, as they are written.
     checkErrors(std::to_array<ErrorRow>({
-        { "ratio == 0.1", Code::MixedPrecision, "0.1", "write `0.1f`" },
-        { "1e-1 != ratio", Code::MixedPrecision, "1e-1", "write `1e-1f`" },
-        { "ratio <= (0.1)", Code::MixedPrecision, "(0.1)", "write `0.1f`" },
-        { "-ratio == -0.1", Code::MixedPrecision, "0.1", "write `0.1f`" },
-        { "progress * 100.0 >= 70.0", Code::MixedPrecision, "100.0", "write `100.0f`" },
-        { "ratio * 2.0 == 0.2", Code::MixedPrecision, "2.0", "write `2.0f`" },
-        { "ratio + 0.2 == 0.3", Code::MixedPrecision, "0.2", "write `0.2f`" },
-        { "ratio == 0.05 + 0.05", Code::MixedPrecision, "0.05", "write `0.05f`" },
-        { "most == 3.4028235e38", Code::MixedPrecision, "3.4028235e38", "write `3.4028235e38f`" },
-        { "i == 3 && ratio == 0.1", Code::MixedPrecision, "0.1", "write `0.1f`" },
-        // Where a truth is asked for without a comparison.
-        { "ratio - 0.1 && i", Code::MixedPrecision, "0.1", "write `0.1f`" },
-        { "i && ratio - 0.1", Code::MixedPrecision, "0.1", "write `0.1f`" },
-        { "!(ratio - 0.1)", Code::MixedPrecision, "0.1", "write `0.1f`" },
-        { "ratio - 0.1", Code::MixedPrecision, "0.1", "write `0.1f`" },
+        { "ratio == 0.1", Code::LanguagesDiffer, "0.1", "write `0.1f`" },
+        { "1e-1 != ratio", Code::LanguagesDiffer, "1e-1", "write `1e-1f`" },
+        { "ratio <= (0.1)", Code::LanguagesDiffer, "(0.1)", "write `0.1f`" },
+        { "-ratio == -0.1", Code::LanguagesDiffer, "0.1", "write `0.1f`" },
+        { "progress * 100.0 >= 70.0", Code::LanguagesDiffer, "100.0", "write `100.0f`" },
+        { "ratio * 2.0 == 0.2", Code::LanguagesDiffer, "2.0", "write `2.0f`" },
+        { "ratio + 0.2 == 0.3", Code::LanguagesDiffer, "0.2", "write `0.2f`" },
+        { "ratio == 0.05 + 0.05", Code::LanguagesDiffer, "0.05", "write `0.05f`" },
+        { "most == 3.4028235e38", Code::LanguagesDiffer, "3.4028235e38", "write `3.4028235e38f`" },
+        { "i == 3 && ratio == 0.1", Code::LanguagesDiffer, "0.1", "write `0.1f`" },
     }));
     checkResults(std::to_array<ResultRow>({
         // Both say the same here.
@@ -576,7 +605,76 @@ TEST_CASE("ExpressionEvaluator.countsALiteralBesideAFloatInBothWays")
         { "ratio == 0.1f64", "false" },
         { "ratio == exact", "false" },
         { "ratio == exact * 1.0", "false" },
+        // Rust would not take a number for a truth, so this is C.
+        { "ratio - 0.1 && i", "true" },
+        { "!(ratio - 0.1)", "false" },
+        { "ratio - 0.1", "1.4901161138336505e-09" },
+        { "ratio / 1e-50 > 1", "true" },
     }));
+}
+
+TEST_CASE("ExpressionEvaluator.numbersFollowTheLanguageOfTheFrame")
+{
+    /// What an expression is in C, in Rust, and where the language is not known; or a part of the error.
+    struct LanguageRow
+    {
+        std::string_view text;
+        std::string_view inC;
+        std::string_view inRust;
+        std::string_view inEither;
+    };
+    constexpr auto Differ = std::string_view { "C and Rust do not agree" };
+    constexpr auto NoFit = std::string_view { "the types do not fit in Rust" };
+    constexpr auto NotAsC = std::string_view { "read `!` of a number differently" };
+    // byte is a u8 of 200, brim one of 255, and bit31 a u64 of 1 << 31.
+    for (auto const& row: std::to_array<LanguageRow>({
+             { "!byte == 55", NotAsC, "true", NotAsC },
+             { "~byte == 55", "false", "true", Differ },
+             { "(~byte & 0xff) == 55", "true", "true", "true" },
+             { "brim << 4 == 0xf0", "false", "true", Differ },
+             { "brim + 1 == 256", "true", "too large for its type", "true" },
+             { "brim + 1 == 0", "false", "too large for its type", "false" },
+             { "brim + 1", "256", "too large for its type", "256" },
+             { "bit31 == 1 << 31", "false", "true", Differ },
+             { "bit31 == 1ull << 31", "true", "true", "true" },
+             { "full == -1", "true", NoFit, "true" },
+             { "i - 5 < 0", "true", "true", "true" },
+             { "i < size", "false", NoFit, "false" },
+             { "flags & !4", NotAsC, "2", NotAsC },
+             { "progress * 100.0 >= 70.0", "false", "true", Differ },
+             { "ratio == 0.1", "false", "true", Differ },
+             { "progress * 100 >= 70", "true", NoFit, "true" },
+             { "!yes", "false", "false", "false" },
+             { "!i", "false", "-4", "false" },
+             { "i && yes", "true", "only a `bool` is true or false", "true" },
+             { "yes && i > 2", "true", "true", "true" },
+             { "yes == no", "false", "false", "false" },
+             { "1 << 31", "-2147483648", "-2147483648", "-2147483648" },
+             { "3000000000", "3000000000", "the number is too large", "3000000000" },
+             { "numbers[1]", "11", "11", "11" },
+             { "numbers[1 + 1]", "12", "12", "12" },
+             { R"(name == "main")", "true", "true", "true" },
+             { "state == ns::State::Running", "true", "true", "true" },
+             { "p == null", "false", "false", "false" },
+         }))
+    {
+        INFO("expression: " << row.text);
+        auto frame = Frame {};
+        frame.rules.language = SourceLanguage::C;
+        CHECK(frame.textOf(row.text).contains(row.inC));
+        frame.rules.language = SourceLanguage::Rust;
+        CHECK(frame.textOf(row.text).contains(row.inRust));
+        frame.rules.language = SourceLanguage::Unknown;
+        CHECK(frame.textOf(row.text).contains(row.inEither));
+    }
+    // In Rust a number is no condition, but may be looked at.
+    auto frame = Frame {};
+    frame.rules.language = SourceLanguage::Rust;
+    auto const number = frame.evaluate("i");
+    REQUIRE(number.has_value());
+    CHECK(number->text() == "3");
+    CHECK(number->holds().error() == "column 1: only a `bool` is true or false in Rust: write `(i != 0)`");
+    CHECK(frame.evaluate("i != 0")->holds() == true);
 }
 
 TEST_CASE("ExpressionEvaluator.readsAValueOnce")
@@ -614,7 +712,7 @@ TEST_CASE("ExpressionEvaluator.addressesDecideHowWideALongIs")
     auto frame = Frame {};
     CHECK(frame.textOf("full + 1ul == 0") == "true");
     CHECK(frame.textOf("full + 1usize") == "0");
-    frame.addressBits = 64;
+    frame.rules.addressBits = 64;
     CHECK(frame.textOf("full + 1ul == 0") == "false");
     CHECK(frame.textOf("full + 1usize") == "4294967296");
 }
@@ -658,7 +756,7 @@ TEST_CASE("ExpressionEvaluator.agreesWithTheCompiler")
                     return Lookup { .value = Value { std::make_shared<MadeValue>(
                                         std::string { name }, Made { .number = found->second }) } };
                 },
-                addressBits);
+                { .language = SourceLanguage::C, .addressBits = addressBits });
             REQUIRE(result.has_value() == !isBeyond);
             if (isBeyond)
                 CHECK(result.error().code == Code::Overflow);

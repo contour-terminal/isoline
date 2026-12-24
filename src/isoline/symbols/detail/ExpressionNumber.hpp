@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstdint>
 #include <expected>
 #include <string>
 
 #include <isoline/symbols/Expression.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/ExpressionOperators.hpp>
+#include <isoline/symbols/detail/ExpressionTree.hpp>
 
 namespace isoline::symbols::detail
 {
@@ -30,6 +32,17 @@ struct NumberError
 /// @param value The number.
 /// @return It; an infinity if it is beyond the largest.
 [[nodiscard]] float nearestFloat(double value) noexcept;
+
+/// The number that a literal is in C. One of Rust's narrow types keeps it, which C's operators promote.
+/// @param node The literal.
+/// @param addressBits ISymbolSource::addressBits(), the width of C's `long`.
+/// @return The number.
+[[nodiscard]] Number numberOf(IntegerNode const& node, uint32_t addressBits);
+
+/// The number that a literal with a fraction is in C.
+/// @param node The literal.
+/// @return A float or a double.
+[[nodiscard]] Number numberOf(RealNode const& node);
 
 /// Whether a number counts as true: all but 0 do.
 /// @param number The number.

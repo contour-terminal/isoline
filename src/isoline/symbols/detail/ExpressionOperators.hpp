@@ -63,15 +63,15 @@ enum class OperatorMixing : uint8_t
     Bitwise,    ///< It is no operand of a Comparison.
 };
 
-/// What an operator may work on, with or without parentheses, as far as the text tells.
+/// What an operator may work on.
 ///
-/// `!x` of an integer is `x == 0` in C and `~x` in Rust, so `flags & !MASK` means two things. Where
-/// its truth alone is asked for it means one: Rust takes nothing but a bool there.
+/// `!x` of an integer is `x == 0` in C and `~x` in Rust, so `flags & !MASK` means two things. Where its truth
+/// alone is asked for it means one: Rust takes nothing but a bool there.
 enum class OperatorOperands : uint8_t
 {
-    Numbers, ///< No string and no `!x`.
-    Truths,  ///< Any `!x`, which is asked for its truth alone; no string.
-    Ordered, ///< `!x` where x is a bool, which only the evaluator knows; no string.
+    Numbers, ///< No string, which the parser refuses; and no `!x`, but in Rust.
+    Truths,  ///< Any `!x`; no string.
+    Ordered, ///< `!x` where x is a bool, and any in Rust; no string.
     Equated, ///< As Ordered, and strings.
 };
 

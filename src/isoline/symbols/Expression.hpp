@@ -81,9 +81,13 @@ enum class ExpressionErrorCode : uint8_t
     Overflow,
     /// A pointer compared with a negative number.
     NegativeAddress,
-    /// A float beside a number without a suffix, where C counts in double and Rust in float, and that
-    /// matters.
-    MixedPrecision,
+    /// Code whose language is not known, and a condition that is true in C and false in Rust, or the other
+    /// way.
+    LanguagesDiffer,
+    /// Rust: two numbers of different types, or an operator that a type has not.
+    MixedTypes,
+    /// Rust: a number where only a `bool` can hold.
+    NoTruth,
     UnknownName,
     UnknownMember,
     UnknownElement,
@@ -152,15 +156,17 @@ inline constexpr auto ExpressionErrorTable = std::to_array<ExpressionErrorRow>({
     { .code = ExpressionErrorCode::PointerArithmetic, .message = "arithmetic on pointers is not supported" },
     { .code = ExpressionErrorCode::Overflow, .message = "the result is too large for its type" },
     { .code = ExpressionErrorCode::NegativeAddress, .message = "an address is never negative" },
-    { .code = ExpressionErrorCode::MixedPrecision,
-      .message = "C counts this as a double and Rust as a float, and they do not agree" },
+    { .code = ExpressionErrorCode::LanguagesDiffer,
+      .message = "C and Rust do not agree on this, and the language of the code is not known" },
+    { .code = ExpressionErrorCode::MixedTypes, .message = "the types do not fit in Rust" },
+    { .code = ExpressionErrorCode::NoTruth, .message = "only a `bool` is true or false in Rust" },
     { .code = ExpressionErrorCode::UnknownName, .message = "no such name was found" },
     { .code = ExpressionErrorCode::UnknownMember, .message = "no such member was found" },
     { .code = ExpressionErrorCode::UnknownElement, .message = "no such element was found" },
     { .code = ExpressionErrorCode::NoPointer, .message = "`*` follows pointers only" },
     { .code = ExpressionErrorCode::NoNumber, .message = "this is no number" },
     { .code = ExpressionErrorCode::NoString, .message = "this cannot be compared with a string" },
-    { .code = ExpressionErrorCode::UnknownEnumerator, .message = "its type has no such enumerator" },
+    { .code = ExpressionErrorCode::UnknownEnumerator, .message = "no such enumerator of its type was found" },
     { .code = ExpressionErrorCode::StringTooLong, .message = "the string is too long to compare" },
 });
 
@@ -219,17 +225,17 @@ class ExpressionResult
     /// A result, from what evaluated the expression.
     /// @param value value().
     /// @param text The number's text, where there is no value.
-    /// @param truth Whether it counts as true; nothing where it is no number.
+    /// @param truth Whether it counts as true, or why that is not known; no words where it is no number.
     /// @param doubt doubt().
     ExpressionResult(std::optional<Value> value,
                      std::string text,
-                     std::optional<bool> truth,
+                     std::expected<bool, std::string> truth,
                      std::string doubt);
 
   private:
     std::optional<Value> _value;
     std::string _text;
-    std::optional<bool> _truth;
+    std::expected<bool, std::string> _truth;
     std::string _doubt;
 };
 
@@ -259,14 +265,22 @@ class Expression
 
     /// Evaluates it where a frame stands.
     ///
-    /// Integers follow C: each has 32 or 64 bits and a sign, one that is narrower is an `int`, a literal has
-    /// the type C gives it, and both sides of an operator are converted as C does. So an expression says what
-    /// the program says: `size == -1` is true for the largest unsigned size, and `i < size` is false for an i
-    /// of -1. An unsigned result wraps, and a signed one that is too large is an error. A Rust program
-    /// panics, or wraps, at the width of a narrower type: a `u8` of 255 plus 1 is 256 here.
+    /// Numbers behave as in the language of the frame (ISymbolSource::languageOf()), so that an expression
+    /// says what the program says.
     ///
-    /// `!x` is whether x is 0, also where it is the whole expression: a watch on `!5` shows false, where Rust
-    /// gives -6. `&&` and `||` leave out their right side where the left one decides.
+    /// In C each integer has 32 or 64 bits and a sign, one that is narrower is an `int`, a literal has the
+    /// type C gives it, and both sides of an operator are converted as C does: `size == -1` is true for the
+    /// largest unsigned size, and `i < size` is false for an i of -1. An unsigned result wraps.
+    ///
+    /// In Rust each integer keeps its own type, a literal has that of what it is computed with, and two types
+    /// are not mixed. `!x` is Rust's there, also of an integer.
+    ///
+    /// A result that has no meaning in the language, such as a signed one that is too large, is an error.
+    /// Where the language is not known it is taken for C, and a comparison on which Rust disagrees is an
+    /// error.
+    ///
+    /// `!x` of a number is whether it is 0 in all but Rust, also as the whole expression: a watch on `!5`
+    /// shows true or false. `&&` and `||` leave out their right side where the left one decides.
     /// @param source The source of the frame's module.
     /// @param frame The frame, as ISymbolSource::stack() gave it.
     /// @param guest What to read it through, as for ISymbolSource::variables().

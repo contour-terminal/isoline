@@ -74,8 +74,10 @@ constexpr auto LargestUnsigned = std::numeric_limits<uint64_t>::max();
                 return std::format("{} float", value);
             else if constexpr (std::is_same_v<Type, double>)
                 return std::format("{} double", value);
-            else
+            else if constexpr (std::is_same_v<Type, Address>)
                 return std::format("at {}", value.value);
+            else
+                return std::format("{} of {} bytes", value, sizeof(value));
         },
         number);
 }
@@ -133,6 +135,13 @@ TEST_CASE("ExpressionNumber.integersHaveTheTypesOfC")
         { i(7), Remainder, i(-2), "1" },
         { u(7), Divide, i(2), "3u" },
         { i(7), Remainder, u(4), "3u" },
+        // A narrower one is an `int`.
+        { uint8_t { 255 }, Add, i(1), "256" },
+        { uint8_t { 0 }, Subtract, i(201), "-201" },
+        { uint8_t { 255 }, ShiftLeft, i(4), "4080" },
+        { uint16_t { 65535 }, Add, uint16_t { 1 }, "65536" },
+        { int8_t { -128 }, Divide, i(-1), "128" },
+        { int16_t { -1 }, Add, u(1), "0u" },
         // The common type: the wider one, and of two alike the unsigned one.
         { i(1), Add, ll(1), "2ll" },
         { u(1), Add, ll(-2), "-1ll" },
@@ -378,6 +387,8 @@ TEST_CASE("ExpressionNumber.prefixOperators")
              { Complement, ll(0), "-1ll" },
              { Complement, ull(0), "18446744073709551615ull" },
              { Complement, true, "-2" },
+             { Complement, uint8_t { 200 }, "-201" },
+             { Negate, uint8_t { 200 }, "-200" },
          }))
     {
         INFO(rowOf(row.op).text << ' ' << textOf(row.operand));
