@@ -68,6 +68,9 @@ TEST_CASE("TypePattern.match", "[symbols]")
         { "List<**>", "List<>", Arguments { std::in_place } },
         { "List<**>", "List", std::nullopt },
         { "*", "int", Arguments { { "int" } } },
+        // Operators have brackets that are no pairs.
+        { "app::operator<", "app::operator<", Arguments { std::in_place } },
+        { "app::operator<", "app::operator>", std::nullopt },
         // Arguments with commas, brackets and quotes in them.
         { "Map<*, *>",
           "Map<Pair<int, char>, Map<int, int>>",

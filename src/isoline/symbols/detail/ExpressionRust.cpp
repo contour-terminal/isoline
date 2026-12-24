@@ -135,44 +135,39 @@ namespace
     }
 
     /// Shifts a number by one of any integer type.
-    [[nodiscard]] Outcome computeShift(Operator op, Number const& left, Number const& count)
+    template <typename Type>
+    [[nodiscard]] Outcome computeShift(Operator op, Type value, Number const& count)
     {
-        return std::visit(
-            [&]<typename Type>(Type value) -> Outcome {
-                if constexpr (IsInteger<Type>)
-                {
-                    auto const result = shifted(op, value, count);
-                    return result.has_value() ? Outcome { Number { *result } }
-                                              : noNumber(ExpressionErrorCode::ShiftOutOfRange,
-                                                         std::format("it is {}", typeNameOf(left)));
-                }
-                else
-                    return noOperator(op, left);
-            },
-            left);
+        if constexpr (IsInteger<Type>)
+            if (auto const result = shifted(op, value, count))
+                return Number { *result };
+        if constexpr (IsInteger<Type>)
+            return noNumber(ExpressionErrorCode::ShiftOutOfRange, std::format("it is {}", typeNameOf(value)));
+        else
+            return noOperator(op, value);
     }
 
     /// Computes an infix operator of two numbers whose types are known.
     [[nodiscard]] Outcome computeKnown(Operator op, Number const& left, Number const& right)
     {
         // Addresses are compared as in C.
-        if (std::holds_alternative<Address>(left) || std::holds_alternative<Address>(right))
+        if (std::holds_alternative<Address>(right))
             return detail::compute(op, left, right);
-        if (isShift(op))
-            return computeShift(op, left, right);
-        if (left.index() != right.index())
-            return noNumber(ExpressionErrorCode::MixedTypes,
-                            std::format("{} and {}", typeNameOf(left), typeNameOf(right)));
         return std::visit(
             [&]<typename Type>(Type value) -> Outcome {
                 if constexpr (std::same_as<Type, Address>)
-                    return noOperator(op, left);
+                    return detail::compute(op, left, right);
                 else
                 {
-                    auto const other = std::get<Type>(right);
+                    if (isShift(op))
+                        return computeShift(op, value, right);
+                    auto const* const other = std::get_if<Type>(&right);
+                    if (other == nullptr)
+                        return noNumber(ExpressionErrorCode::MixedTypes,
+                                        std::format("{} and {}", typeNameOf(left), typeNameOf(right)));
                     auto const comparison = comparisonOf(op);
-                    return comparison.has_value() ? Outcome { Number { comparison->holds(value <=> other) } }
-                                                  : computeAlike(op, value, other);
+                    return comparison.has_value() ? Outcome { Number { comparison->holds(value <=> *other) } }
+                                                  : computeAlike(op, value, *other);
                 }
             },
             left);
@@ -325,8 +320,6 @@ std::expected<Number, ExpressionError> RustReading::literalLike(NodeIndex index,
 
 std::expected<Number, ExpressionError> RustReading::openLike(NodeIndex index, Number const& like) const
 {
-    if (_readings[index].state == State::Known)
-        return _readings[index].number;
     auto const& content = _tree.nodes[index].content;
     if (auto const* const integer = std::get_if<IntegerNode>(&content))
         return literalLike(index, *integer, like);
@@ -344,23 +337,19 @@ std::expected<Number, ExpressionError> RustReading::openLike(NodeIndex index, Nu
         // `-128` is an `i8`, and 128 is none.
         auto const* const literal = std::get_if<IntegerNode>(&_tree.nodes[operation->operand].content);
         auto const least = std::visit(
-            []<typename Type>(Type) -> uint64_t {
+            [literal]<typename Type>(Type) -> std::optional<Number> {
                 if constexpr (IsInteger<Type> && std::signed_integral<Type>)
-                    return uint64_t { static_cast<std::make_unsigned_t<Type>>(
-                        std::numeric_limits<Type>::min()) };
-                else
-                    return 0;
+                {
+                    constexpr auto Least = std::numeric_limits<Type>::min();
+                    if (literal != nullptr
+                        && literal->bits == uint64_t { static_cast<std::make_unsigned_t<Type>>(Least) })
+                        return Number { Least };
+                }
+                return std::nullopt;
             },
             like);
-        if (operation->op == Operator::Negate && literal != nullptr && least != 0 && literal->bits == least)
-            return std::visit(
-                []<typename Type>(Type) -> Number {
-                    if constexpr (std::same_as<Type, Address>)
-                        return Type {};
-                    else
-                        return std::numeric_limits<Type>::min();
-                },
-                like);
+        if (operation->op == Operator::Negate && least.has_value())
+            return *least;
         return openLike(operation->operand, like).and_then([&](Number const& operand) {
             return unary(index, operation->op, operand);
         });

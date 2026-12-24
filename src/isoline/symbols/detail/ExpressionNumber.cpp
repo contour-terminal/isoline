@@ -40,16 +40,15 @@ namespace
         return refused(ExpressionErrorCode::PointerArithmetic, "an element is written `p[1]`");
     }
 
-    /// Calls @p function with the number as C's operators take it: one that is narrower than an
-    /// `int` is one. An Address is given as
-    /// its bits; whoever may have one looks for it before.
+    /// Calls @p function with the number as C's operators take it: one that is narrower than an `int` is one.
+    /// An Address is refused.
     template <typename Function>
     [[nodiscard]] Computed withPromoted(Number const& number, Function const& function)
     {
         return std::visit(
             [&function]<typename Type>(Type value) -> Computed {
                 if constexpr (std::is_same_v<Type, Address>)
-                    return function(value.value);
+                    return refusedPointer();
                 else
                     // The unary `+` of C++ is C's promotion.
                     return function(+value);
@@ -259,8 +258,6 @@ std::expected<Number, NumberError> compute(Operator op, Number const& operand)
 {
     if (op == Operator::Not)
         return Number { !isTrue(operand) };
-    if (isAddress(operand))
-        return refusedPointer();
     return withPromoted(operand, [op]<typename Type>(Type value) -> Computed {
         if constexpr (std::floating_point<Type>)
             return op == Operator::Negate ? Computed { Number { -value } }
@@ -278,8 +275,8 @@ std::expected<Number, NumberError> compute(Operator op, Number const& left, Numb
     if (op == Operator::LogicalAnd)
         return Number { isTrue(left) && isTrue(right) };
     auto const comparison = comparisonOf(op);
-    if (isAddress(left) || isAddress(right))
-        return comparison.has_value() ? comparedAddress(*comparison, left, right) : refusedPointer();
+    if (comparison.has_value() && (isAddress(left) || isAddress(right)))
+        return comparedAddress(*comparison, left, right);
     return withPromoted(left, [&](auto leftValue) {
         return withPromoted(
             right, [&](auto rightValue) { return computedAlike(op, comparison, leftValue, rightValue); });

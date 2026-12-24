@@ -475,8 +475,8 @@ namespace
                 node.content = *integer;
             else if (auto const* const number = std::get_if<RealNode>(&_current.value))
                 node.content = *number;
-            else if (auto* const string = std::get_if<StringNode>(&_current.value))
-                node.content = std::move(*string);
+            else
+                node.content = std::get<StringNode>(std::move(_current.value));
             auto const isBeyondSigned = _current.size == IntegerSize::BeyondSigned;
             if (auto const next = advance(); !next)
                 return std::unexpected { next.error() };
