@@ -9,6 +9,7 @@
 
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Entry.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
 #include <isoline/symbols/detail/Names.hpp>
@@ -45,10 +46,12 @@ class VariableSource
     /// @param limits What to read of a unit for its index, and to keep of names.
     /// @param locationBudget How many bytes of location lists the variables of one stop may read.
     /// @param functionName Names the function at an address, as DWARF counts, for pointers to functions.
+    /// @param formatters The rules to show values by.
     VariableSource(dwarf::DebugInfo const& info,
                    NameLimits const& limits,
                    uint64_t locationBudget,
-                   std::function<std::optional<std::string>(uint64_t)> functionName);
+                   std::function<std::optional<std::string>(uint64_t)> functionName,
+                   Formatters formatters = {});
 
     /// The groups of variables a frame has, without empty ones.
     /// @param frame The frame.
@@ -92,6 +95,7 @@ class VariableSource
     [[nodiscard]] std::optional<FrameView> viewOf(LogicalFrame const& frame) const;
 
     dwarf::DebugInfo const* _info; ///< Never null.
+    Formatters _formatters;
     Names _names;
     uint64_t _locationBudget;
     LocationLists _lists;

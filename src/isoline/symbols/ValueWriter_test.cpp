@@ -167,6 +167,60 @@ TEST_CASE("ValueWriter.scalars", "[symbols]")
     CHECK(refusal(stopped.at(quad, 0x40)->write("1")) == NotWritable);
 }
 
+TEST_CASE("ValueWriter.enumeratorsAsTheyAreShown", "[symbols]")
+{
+    // Damaged names: what is shown of them can be written as it stands.
+    auto made = Description {};
+    auto const natural = made.base("unsigned int", Encoding::Unsigned, 4);
+    auto const type =
+        made.begin(Tag::EnumerationType, { named("Damaged"), ofType(natural), number(At::ByteSize, 4) });
+    auto const names = std::to_array<std::pair<std::string_view, uint32_t>>({
+        { "\xa4\x11", 1 },
+        { "Left | Right", 2 },
+        { " a::b ", 3 },
+        { "7", 4 },
+        { "\x01", 5 },
+        { "\\x01", 6 },
+        { "Twice", 8 },
+        { "Twice", 8 },
+        { " ", 16 },
+    });
+    for (auto const& [name, value]: names)
+        made.add(Tag::Enumerator, { named(name), number(At::ConstValue, value) });
+    made.end();
+    auto stopped = Stopped { made };
+    auto const value = stopped.at(type, 0x40);
+    for (auto const each: { 1U, 2U, 3U, 4U, 8U })
+    {
+        stopped.guest.put(0x40, each, 4);
+        auto const text = value->text();
+        CAPTURE(each, text);
+        stopped.guest.put(0x40, 0, 4);
+        CHECK_FALSE(refusal(value->write(text)).has_value());
+        CHECK(stopped.guest.get(0x40, 4) == each);
+        CHECK(value->text() == text);
+    }
+    CHECK_FALSE(refusal(value->write("Damaged::Twice")).has_value());
+    // The bytes themselves are as good.
+    CHECK_FALSE(refusal(value->write("\xa4\x11")).has_value());
+    CHECK(stopped.guest.get(0x40, 4) == 1);
+    CHECK(value->text() == "\\xa4\\x11");
+    // Two have the same text, and nobody can tell which is meant.
+    for (auto const* const text: { "\\x01", "Damaged::\\x01", "Twice | \\x01" })
+    {
+        CAPTURE(text);
+        auto const refusedOne = value->write(text);
+        REQUIRE_FALSE(refusedOne.has_value());
+        CHECK(refusedOne.error().code == OutOfRange);
+        CHECK(refusedOne.error().detail == "several of its enumerators are shown as `\\x01`");
+    }
+    CHECK(stopped.guest.get(0x40, 4) == 1);
+    // One of blanks is none.
+    stopped.guest.put(0x40, 16, 4);
+    CHECK(value->text() == "16");
+    CHECK(refusal(value->write(" ")) == OutOfRange);
+}
+
 TEST_CASE("ValueWriter.refused", "[symbols]")
 {
     auto made = Description {};

@@ -17,6 +17,7 @@
 #include <isoline/dwarf/Unit.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/detail/DwarfValue.hpp>
+#include <isoline/symbols/detail/Formatter.hpp>
 
 namespace isoline::symbols::detail
 {
@@ -91,9 +92,11 @@ class VariableReader
     /// @param context What the values read.
     /// @param lists What finds locations, which must outlive this object.
     /// @param frame The frame; nothing for variables outside of functions, which need none.
+    /// @param formats The rules to show the values by; null to show them as the language has them.
     VariableReader(std::shared_ptr<ValueContext const> context,
                    LocationLists& lists,
-                   std::optional<FrameView> frame = {});
+                   std::optional<FrameView> frame = {},
+                   std::shared_ptr<FormatContext> formats = nullptr);
 
     /// The value of a variable.
     /// @param variable Its entry.
@@ -132,6 +135,7 @@ class VariableReader
     std::shared_ptr<ValueContext const> _context;
     LocationLists* _lists;
     std::optional<FrameView> _frame;
+    std::shared_ptr<FormatContext> _formats;                  ///< Null without rules.
     std::optional<std::optional<dwarf::Location>> _frameBase; ///< Nothing before the first use.
 };
 
