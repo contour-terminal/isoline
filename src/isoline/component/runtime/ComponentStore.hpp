@@ -780,8 +780,10 @@ class ComponentStore final: public IBuiltinHost, private isoline::api::IDebugger
     [[nodiscard]] isoline::api::DebuggerCallEnd callEnded(
         isoline::api::DebuggerCallOutcome outcome) noexcept override;
 
-    /// Counts what is in progress as the guest's own, not a call's of the debugger's client.
-    void keepPending() noexcept;
+    /// Counts what is in progress as the guest's own, not the call's of the debugger's client that begins
+    /// now. O(the handles of the store): so it is done here and not at each stop, of which one step may have
+    /// thousands.
+    void callBegins() noexcept override;
 
     /// Gives back what stopBegan() set aside, in place of a trap the client left behind by calling through
     /// the store itself.

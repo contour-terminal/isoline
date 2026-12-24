@@ -394,11 +394,14 @@ bool Scheduler::isMadeSinceHold(Thread const& thread) const noexcept
 
 Thread* Scheduler::firstReadySinceHold(uint32_t instance) const noexcept
 {
-    for (auto* thread = _waitFirst; thread != nullptr; thread = thread->_waitNext)
-        if (thread->task().instance() == instance && thread->index().has_value() && isReady(thread->_ready)
-            && isMadeSinceHold(*thread))
-            return thread;
-    return nullptr;
+    auto const isOne = [&](Thread const& thread) {
+        return thread.task().instance() == instance && thread.index().has_value() && isReady(thread._ready)
+               && isMadeSinceHold(thread);
+    };
+    auto* thread = _waitFirst;
+    while (thread != nullptr && !isOne(*thread))
+        thread = thread->_waitNext;
+    return thread;
 }
 
 std::optional<std::expected<WaitOutcome, Trap>> Scheduler::endBlockAtOnce(Thread const& thread,

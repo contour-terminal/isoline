@@ -1034,10 +1034,9 @@ void ComponentStore::stopBegan() noexcept
 {
     _stop = Stop { .trap = _pendingTrap.take(), .state = _state };
     _scheduler.hold();
-    keepPending();
 }
 
-void ComponentStore::keepPending() noexcept
+void ComponentStore::callBegins() noexcept
 {
     _ends.keepCopies();
     _waitables.keepAll();
@@ -1061,7 +1060,6 @@ isoline::api::DebuggerCallEnd ComponentStore::callEnded(isoline::api::DebuggerCa
         _hostCalls.abandonNew();
         std::ignore = _pendingTrap.take();
     }
-    keepPending();
     return _scheduler.takeRefusal() == WaitRefusal::Refused ? isoline::api::DebuggerCallEnd::WaitRefused
                                                             : isoline::api::DebuggerCallEnd::Ended;
 }

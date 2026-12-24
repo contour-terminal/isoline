@@ -298,7 +298,11 @@ class IDebuggerStops
     /// The guest is stopped, and the client is asked next. Stops do not nest.
     virtual void stopBegan() noexcept = 0;
 
-    /// A call the client made by debug::PausedGuest::call() ended.
+    /// The client calls the guest by debug::PausedGuest::call(). A call within that call is a part of it, and
+    /// is not told.
+    virtual void callBegins() noexcept = 0;
+
+    /// Such a call ended.
     /// @param outcome How, by the store.
     /// @return How, by the layer.
     [[nodiscard]] virtual DebuggerCallEnd callEnded(DebuggerCallOutcome outcome) noexcept = 0;

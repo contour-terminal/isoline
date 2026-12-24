@@ -766,8 +766,8 @@ class EndTable
     /// handle tables go (ComponentStore's lockdown and end). Nothing may copy through an end afterwards.
     void endCopies() noexcept;
 
-    /// Counts every copy in progress as WaitableAge::Kept: at a debugger's stop, and once a call made there
-    /// returned. O(slots).
+    /// Counts every copy in progress as WaitableAge::Kept: as a call begins that a debugger's client
+    /// makes at a stop. O(slots).
     void keepCopies() noexcept;
 
     /// Cancels each copy begun since keepCopies(), by a call that failed at a debugger's stop, so that none

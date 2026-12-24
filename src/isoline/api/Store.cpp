@@ -1087,6 +1087,8 @@ std::expected<void, CallError> Store::callForDebugger([[maybe_unused]] DebuggerK
                                       .index = static_cast<uint32_t>(exception - args.begin()) },
             .refusedGrowth = {} } };
     auto const around = std::exchange(_debuggerCall, DebuggerCall::InProgress);
+    if (_debuggerStops != nullptr && around != DebuggerCall::InProgress)
+        _debuggerStops->callBegins();
     auto called = callWithObjects(function, args, results, GivenExceptions::Lent);
     _debuggerCall = around;
     // Within another, what it leaves is that call's: ended now, it would go under the host that made this
