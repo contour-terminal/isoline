@@ -77,11 +77,16 @@ class ScriptedSource final: public ISymbolSource
     static constexpr auto NoSource = uint32_t { 800 };
     /// The offset of code that the compiler made between two functions: of no line, and no step is done.
     static constexpr auto Between = uint32_t { 950 };
+    /// The offset of a function of no line: a step in goes on in all of it.
+    static constexpr auto Lineless = uint32_t { 960 };
+    /// The body of that function.
+    static constexpr auto Body = debug::OffsetRange { .begin = 3000, .end = 3001 };
 
     [[nodiscard]] std::optional<SourcePosition> positionOf(debug::CodeLocation const& where) override
     {
-        return where.offset / 100 == NoSource / 100 || where.offset == Between ? std::nullopt
-                                                                               : std::optional { line(1) };
+        auto const hasNone =
+            where.offset / 100 == NoSource / 100 || where.offset == Between || where.offset == Lineless;
+        return hasNone ? std::nullopt : std::optional { line(1) };
     }
 
     /// Within [1000 + line, …), or of one instruction without source.
@@ -95,13 +100,15 @@ class ScriptedSource final: public ISymbolSource
         return { .kind = kind, .within = { { .begin = begin, .end = begin + 1 } } };
     }
 
-    /// Within [2000, …) at NotDone and those behind it, or [2100, …) once the frame the step began in ended.
+    /// Within [2000, …) at NotDone and those behind it, or [2100, …) where the step came back; but Lineless.
     [[nodiscard]] std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
                                                      ResumeKind kind,
                                                      SteppedFrame begunIn) override
     {
         if (where.offset < NotDone)
             return std::nullopt;
+        if (where.offset == Lineless)
+            return StepPlan { .kind = kind, .within = { Body } };
         auto const begin = begunIn == SteppedFrame::Ended ? 2100U : 2000U;
         return StepPlan { .kind = kind, .within = { { .begin = begin, .end = begin + 1 } } };
     }
@@ -182,11 +189,7 @@ class ScriptedProgram final: public IPausedProgram
     [[nodiscard]] InnermostCode innermost() override { return _code; }
     [[nodiscard]] bool answersPauseRequest() override { return _stop->answersPauseRequest; }
     [[nodiscard]] std::size_t depth() override { return _stop->depth; }
-    [[nodiscard]] debug::OffsetRange innermostBody() override
-    {
-        CHECK(_stop->code == Code::Foreign);
-        return { .begin = 3000, .end = 3001 };
-    }
+    [[nodiscard]] debug::OffsetRange innermostBody() override { return ScriptedSource::Body; }
     [[nodiscard]] std::vector<LogicalFrame> frames() override
     {
         ++stacks;
@@ -398,6 +401,13 @@ struct Script
           { begin(),
             { In, "in 1003" },
             { Stop { .code = Code::Foreign }, "in 3000" },
+            { Stop { .frames = { inside("f", 3) } }, "in 1003" },
+            { Stop { .frames = { inside("f", 4) } }, "shows f:4" } } },
+        // A source may know of a module that it has no lines, which is no more to show than no source.
+        { "norBehindAFunctionThatItsSourceHasNoLinesOf",
+          { begin(),
+            { In, "in 1003" },
+            { Stop { .offset = ScriptedSource::Lineless, .code = Code::Second }, "in 3000" },
             { Stop { .frames = { inside("f", 3) } }, "in 1003" },
             { Stop { .frames = { inside("f", 4) } }, "shows f:4" } } },
         { "norWhereACallIsAboutToBeginBehindIt",

@@ -16,13 +16,19 @@ The changes an embedder notices, newest first. Isoline has not made a release ye
   traps and at throws. While it is stopped, its client, an `IDebugHandler`, reads and changes locals, globals, tables,
   memories and GC objects, reads the operand stack and exceptions, and calls guest functions. It needs an engine that
   makes debug code (`EngineConfig::debugCode`), which the interpreter alone does; every other engine runs the code it
-  ran before. No Debug Adapter Protocol and no components yet (issue #17).
+  ran before. A component store takes one as `ComponentConfig::debugger`
+  ([embedding.md](docs/embedding.md#debugging-a-component)). No Debug Adapter Protocol yet (issue #17).
 - **Debugging a guest's C and C++ source** ([debug-symbols.md](docs/debug-symbols.md)). `isoline::symbols`, a library of
   its own, reads the module's DWARF: breakpoints on lines and functions, the call stack with its inlined calls, steps by a
   line, and variables that can be read and changed. Containers of the C++ library are shown by their elements, and types
   of a program by rules in JSON. `StepDriver` and `PausedProgram` leave a client little more to write than what it
   shows. In optimised code a variable whose place may hold another value by now is `not available`, with the reason, and
   not shown with that other value.
+- **Debugging a module without debug information**
+  ([debug-symbols.md](docs/debug-symbols.md#code-without-debug-information)). `symbols::WasmSymbols` shows functions by
+  the names of the name section, locals, operands and globals by their numbers, and steps by an instruction.
+  `text::InstructionPrinter` gives the text of single instructions, as `ModuleWriter` writes them;
+  `debug::CodeMap` gives a function's name and the instruction at an offset.
 - **WASI 0.3's network: `wasi:sockets` and `wasi:http`** ([docs/wasi.md](docs/wasi.md)). TCP, UDP and name
   lookup, and an HTTP/1.1 client, service and middleware over core-cpp's `core::http`, all behind one network
   policy per `WasiHost` (`policy::NetworkPolicy`) that denies everything by default and is checked on the address
