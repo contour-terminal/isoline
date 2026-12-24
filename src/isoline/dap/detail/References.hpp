@@ -168,7 +168,7 @@ class References
     [[nodiscard]] bool hasRoom() const noexcept { return _entries.size() + _named < _mostOfStop; }
 
     /// The entry of a reference that is live.
-    [[nodiscard]] std::size_t placeOf(int64_t reference) const;
+    [[nodiscard]] std::size_t placeOf(int64_t reference) const noexcept;
 
     std::size_t _mostOfStop;               ///< Limits::referencesOfStop.
     std::size_t _most;                     ///< Limits::references.

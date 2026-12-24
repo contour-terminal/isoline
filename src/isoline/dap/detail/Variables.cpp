@@ -566,7 +566,7 @@ Variables::Expected<Variables::ScopeView> Variables::scopeOf(Origin const& origi
 {
     // Of a stop that lives, both are there: the reference is of it.
     auto scopes = scopesOf(static_cast<std::size_t>(origin.parent));
-    ISOLINE_PRECONDITION(origin.index < scopes.size());
+    Require(origin.index < scopes.size());
     return std::move(scopes[static_cast<std::size_t>(origin.index)]);
 }
 

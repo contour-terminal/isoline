@@ -537,7 +537,8 @@ TEST_CASE("dap.Steps: a step goes on over a call that suspends the thread of a c
 TEST_CASE("dap.Steps: a step that the person has continued from stops nothing", "[dap]")
 {
     auto const all = walks();
-    auto const walk = std::ranges::find(all, "overInlinedCallsWithoutOptimisation", &Walk::name);
+    auto const walk =
+        std::ranges::find(all, std::string_view { "overInlinedCallsWithoutOptimisation" }, &Walk::name);
     REQUIRE(walk != all.end());
     // It may be continued while the guest waits for the host in the middle of a step, which the engine keeps.
     auto handlers = ParkedEverywhere { *walk, Continued::BehindTheFirstStep };

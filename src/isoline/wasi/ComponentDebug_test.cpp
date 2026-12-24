@@ -267,7 +267,8 @@ TEST_CASE("ComponentDebug.theVariablesOfAThreadThatWaitsAreRead", "[wasi][debug]
         // Of the other the same function is at its first or second call: its own frames and its own memory.
         auto stopped = symbols::PausedProgram { paused, known };
         auto const frames = stopped.frames();
-        CHECK(std::ranges::count(frames, "twice", &symbols::LogicalFrame::function) == 1);
+        CHECK(std::ranges::count(frames, std::string_view { "twice" }, &symbols::LogicalFrame::function)
+              == 1);
         auto const ofStopped = variablesOfMain(stopped, [](symbols::Value&) {});
         REQUIRE(ofStopped.size() == 3);
         CHECK(ofStopped[2] != "sum = 6");

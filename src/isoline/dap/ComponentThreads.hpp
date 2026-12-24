@@ -59,6 +59,12 @@ namespace detail
         return static_cast<int64_t>(id == component::api::HostStackThread ? detail::FirstThread.value
                                                                           : id.value);
     };
+    auto const nameOf = [](component::api::GuestThread const& thread, int64_t id) -> std::string {
+        if (id == Main)
+            return "main";
+        return thread.function.empty() ? std::format("thread {}", id)
+                                       : std::format("{}, thread {}", thread.function, id);
+    };
     auto entries = std::vector<ThreadEntry> {};
     entries.reserve(threads.size());
     for (auto const& thread: threads)
@@ -66,10 +72,7 @@ namespace detail
         auto const id = numberOf(thread.id);
         auto const& wait = component::api::GuestWaitTable[static_cast<std::size_t>(thread.waitsFor)];
         entries.push_back({ .id = id,
-                            .name = id == Main ? std::string { "main" }
-                                    : thread.function.empty()
-                                        ? std::format("thread {}", id)
-                                        : std::format("{}, thread {}", thread.function, id),
+                            .name = nameOf(thread, id),
                             .state = detail::stateOf(thread.state),
                             .waitsFor = std::string { wait.text } });
     }

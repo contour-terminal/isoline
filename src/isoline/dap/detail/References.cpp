@@ -44,7 +44,7 @@ std::expected<Origin, ReferenceError> References::find(int64_t reference) const
     return _entries[placeOf(reference)].origin;
 }
 
-std::size_t References::placeOf(int64_t reference) const
+std::size_t References::placeOf(int64_t reference) const noexcept
 {
     ISOLINE_PRECONDITION(reference >= _first && std::cmp_less(reference - _first, _entries.size()));
     return static_cast<std::size_t>(reference - _first);

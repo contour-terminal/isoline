@@ -137,10 +137,10 @@ TEST_CASE("LaunchArguments.theKeysOfItsOwn")
     CHECK(plan.maxSteps == 7);
     CHECK(plan.maxCompileBytes == 8);
     // The session reads the one, and warns of the other.
-    CHECK_FALSE(std::ranges::contains(plan.usedKeys, "stopOnEntry"));
-    CHECK_FALSE(std::ranges::contains(plan.usedKeys, "typo"));
-    CHECK(std::ranges::contains(plan.usedKeys, "program"));
-    CHECK(std::ranges::contains(plan.usedKeys, "maxSteps"));
+    CHECK_FALSE(std::ranges::contains(plan.usedKeys, std::string_view { "stopOnEntry" }));
+    CHECK_FALSE(std::ranges::contains(plan.usedKeys, std::string_view { "typo" }));
+    CHECK(std::ranges::contains(plan.usedKeys, std::string_view { "program" }));
+    CHECK(std::ranges::contains(plan.usedKeys, std::string_view { "maxSteps" }));
 
     auto const pairs = planOf(R"({"program":"a","sourceMap":[["/b","/2"],["/a","/1"]]})").sourceMap;
     REQUIRE(pairs.size() == 2);
@@ -237,8 +237,10 @@ TEST_CASE("LaunchArguments.everyFileIsNotedWithItsUse")
             auto const plan = launchPlanFrom(json::Value { std::move(launch) }, nullptr);
             if (!plan.has_value() || key == "cwd")
                 continue;
-            CHECK(std::ranges::contains(plan->readFiles, "x") == std::ranges::contains(reading, key));
-            CHECK(std::ranges::contains(plan->writtenFiles, "x") == std::ranges::contains(writing, key));
+            CHECK(std::ranges::contains(plan->readFiles, std::string_view { "x" })
+                  == std::ranges::contains(reading, key));
+            CHECK(std::ranges::contains(plan->writtenFiles, std::string_view { "x" })
+                  == std::ranges::contains(writing, key));
         }
     CHECK(planOf(R"({"program":"a","tlsTrust":"system"})").readFiles == std::vector<std::string> { "a" });
 }

@@ -745,7 +745,8 @@ TEST_CASE("Debug.everyKeyHasItsEffect")
                 without.set(std::string { member.name }, member.value);
         auto const text = seen(row.launch);
         INFO(text);
-        CHECK(text != seen(std::move(without)));
+        auto const textWithout = seen(std::move(without));
+        CHECK(text != textWithout);
         CHECK_THAT(text, !ContainsSubstring("has no effect"));
         CHECK_THAT(text, !ContainsSubstring("nobody knows"));
     }
@@ -799,10 +800,10 @@ TEST_CASE("Debug.aLaunchThatFailsLeavesTheOutputFilesAlone")
     auto world = ToolWorld {};
     world.files.add("a.wat", Arithmetic);
     world.fileSystem.addFile(ToolWorld::root() + "home/user/keep", "old");
-    auto const launch = [&](std::string invoke, json::Object more) {
+    auto const launch = [&](std::string_view invoke, json::Object const& more) {
         auto object =
             json::Object { { "program", "a.wat" },
-                           { "invoke", std::move(invoke) },
+                           { "invoke", invoke },
                            { "invokeArgs", json::Array { json::Value { "2" }, json::Value { "3" } } },
                            { "stdout", home + "/keep" } };
         for (auto const& member: more)
@@ -837,7 +838,7 @@ TEST_CASE("Debug.nothingIsWrittenOverWhatIsRead")
     };
     auto const reading = isoline::cli::launchKeysWith(isoline::cli::FileUse::Read);
     auto const writing = isoline::cli::launchKeysWith(isoline::cli::FileUse::Written);
-    CHECK(std::ranges::contains(reading, "tlsTrust"));
+    CHECK(std::ranges::contains(reading, std::string_view { "tlsTrust" }));
     CHECK(writing.size() == 3);
     for (auto const& key: reading)
     {

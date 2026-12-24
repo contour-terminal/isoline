@@ -781,7 +781,8 @@ TEST_CASE("dap.LiveVariables: a variable is written by the name it was shown by,
     auto const locals = writer.scope("Local...");
     auto const texts = writer.contentOf(locals);
     // Many begin alike: the one that is 13 is found by its text.
-    auto const variant = std::ranges::find(texts, "13", &std::pair<std::string const, std::string>::second);
+    auto const variant = std::ranges::find(
+        texts, std::string_view { "13" }, &std::pair<std::string const, std::string>::second);
     REQUIRE(variant != texts.end());
     CAPTURE(variant->first);
     CHECK(variant->first.starts_with("local... ("));

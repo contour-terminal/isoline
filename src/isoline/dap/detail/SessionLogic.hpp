@@ -293,7 +293,7 @@ class SessionLogic
     /// The program's handlers.
     ///
     /// Precondition (checked): a program was loaded, as it was in every phase of OnceLoaded.
-    [[nodiscard]] IRequestHandlers& handlers() const;
+    [[nodiscard]] IRequestHandlers& handlers() const noexcept;
 
     /// Whether the guest has ended, or there will be none.
     [[nodiscard]] bool isOver() const noexcept

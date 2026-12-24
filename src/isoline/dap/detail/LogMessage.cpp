@@ -6,6 +6,7 @@
 #include <utility>
 
 #include <isoline/dap/detail/Output.hpp>
+#include <isoline/dap/detail/ShownName.hpp>
 
 namespace isoline::dap::detail
 {

@@ -15,6 +15,7 @@
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
 #include <isoline/dap/detail/Output.hpp>
+#include <isoline/dap/detail/ShownName.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/meta/Check.hpp>
 
@@ -509,7 +510,7 @@ void Breakpoints::clear(int64_t id, Row const& row)
             continue;
         // Nobody else clears any.
         auto const cleared = _debugger->clearBreakpoint(stop->second.breakpoint);
-        ISOLINE_PRECONDITION(cleared.has_value());
+        Require(cleared.has_value());
         _stops.erase(stop);
     }
 }

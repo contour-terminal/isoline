@@ -13,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/dap/detail/ShownName.hpp>
 #include <isoline/meta/Check.hpp>
 
 namespace isoline::dap::detail
@@ -210,7 +211,7 @@ void SessionLogic::take(OutputPart const& event)
 // ---------------------------------------------------------------------------------------------------------------
 // Requests.
 
-IRequestHandlers& SessionLogic::handlers() const
+IRequestHandlers& SessionLogic::handlers() const noexcept
 {
     ISOLINE_PRECONDITION(_handlers != nullptr);
     return *_handlers;

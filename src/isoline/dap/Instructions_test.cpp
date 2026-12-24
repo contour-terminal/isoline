@@ -235,7 +235,8 @@ TEST_CASE("dap.Disassembly: an instruction whose text is too long says so", "[da
     auto const map = isoline::debug::CodeMap::of(guest.module()).value();
     auto const rows =
         detail::Disassembly { 1, map, 4 }.list(map.module().code.front().instructionOffsets.front(), 0, 20);
-    CHECK(std::ranges::contains(rows, "(an instruction too long to show)", &detail::ListedInstruction::text));
+    CHECK(std::ranges::contains(
+        rows, std::string_view { "(an instruction too long to show)" }, &detail::ListedInstruction::text));
 }
 
 TEST_CASE("dap.Session: a listing goes over functions and beyond the code, word for word", "[dap]")
