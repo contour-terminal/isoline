@@ -517,6 +517,29 @@ against 282.9, 278.1, 285.7 at depth 32.
 Both blocking rows meet the bar on both cores: ratio plus the larger A/A spread is 0.975 and 0.717 on core 0, 0.995 and
 0.718 on core 21. The depth-1 row is the narrow one.
 
+On a reserved core (15, its SMT sibling 31 idle; the rest of the machine busy, load average 20 to 40), by `perf stat
+cycles:u` at 9M hops less 3M over 6M, the depth-1 row missed: 87.5 to 92.9 cycles a hop against Wasmtime's 75.0 to 77.3,
+though it ran 399.7 instructions a hop to Wasmtime's 422.4 (`perf stat`, every thread). The hop was backend-bound: Zen 5
+stalled dispatch on full address-generation queues for 29.9 cycles a hop, against Wasmtime's 13.2
+(`de_dispatch_stall_cycle_dynamic_tokens_part2.ag_tokens`), the addresses of nearly every access of the call back's
+begin waiting at the end of a chain of loads from its `TypedCall` to the store's current stack. Three changes brought it
+to parity, each timed against the one before in interleaved rounds (medians; the instructions a hop by `perf stat`, the
+outermost rows' unchanged):
+
+| change | reentry-1 | reentry-32 | typed | guest-typed |
+|---|---:|---:|---:|---:|
+| before (`2ebc991f`) | 87.5 (399.7 instr.) | 191.1 | 36.9 (185.0 instr.) | 14.9 (78.0 instr.) |
+| the context keeps the store, its stack and the state | 79.6 (402.1) | 185.4 | 35.6 | 14.8 |
+| a slot's registration made once and linked per call | 73.8 (393.6) | 181.7 | 36.7 | 14.6 |
+| the poll observer asked when the lane is prepared | 77.2 (391.2) | 178.8 | 36.3 | 14.6 |
+| Wasmtime | 75.0 (422.4) | 277.1 | | |
+
+The rows of each round run interleaved, but a round's spread is some ±3 cycles: over 59 rounds of four sessions the
+depth-1 row's median is 75.9 against Wasmtime's 76.1 (0.997; quartiles 73.9 to 79.3 against 75.0 to 77.8). What is
+left is the design's own: removing the per-call link of the slot's roots (D11) saves some 5 cycles a hop, and the
+whole admission (D4) some 6, of which the three conditions a store sets rarely (a held step budget, a paused
+collection, unwinding) are less than one.
+
 arm64 waits on the M1 Max.
 
 ### Guard pages (2026-12-02, counts 2026-12-03): both blocking bars met by instructions; no timed verdict yet

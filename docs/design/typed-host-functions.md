@@ -228,10 +228,16 @@ interpreter, the generic host path), its context holds the call's `HostContext`,
 | One more invocation may nest | the checked path traps `CallStackExhausted` |
 | The budget is not held, and no `SharedInvocationScope` record is held at this depth | a held record collects the call's refused grows |
 | The stack is not unwinding (P12 D13) | an unwinding stack runs no guest code |
-| No poll observer; no paused collection | an observed store polls through the store; a paused collection completes first |
+| No poll observer (asked when the lane is prepared: a store's observer is its for good); no paused collection | an observed store polls through the store; a paused collection completes first |
 | The store's callable generation is the one the lane last prepared | instruction coherence and the host scratch (D9) |
 | The entry, its largest area and the stub reserve fit above the floor | the checked path traps the same |
 | The stack has a root slot at the next depth | the host had memory for it |
+
+**Reaching the store.** The context of a call from compiled code finds the store and the store's current stack as the
+call begins, from the execution state its bracket is given, and keeps them: a call back reaches the stack's counts and
+root slots with one load of the context, not through its `TypedCall`'s target, lane and store, a chain of loads whose
+end the addresses of nearly every access of the call's begin waited for (some 6 cycles a hop on Zen 5). The callable
+calls back from the stack it was called on, whose context is the store's current one whenever it does.
 
 **State** (D5, D6, D12). The call saves the outer invocation's entry stack pointer, fault resume, exit frame and growth
 record on the calling C++ frame (`execution::ReentryEntry`), parks the exit frame on the stack, starts the growth record
@@ -267,13 +273,15 @@ defaults, as today.
 **GC** (D11, per-stack root slots). The nested frames' `CompiledRoots` and their registration live in a slot of the
 current stack's `LaneRootSlots`, owned by `runtime::ExecutionContext` (the runtime layer holds them through a
 forward-declared deleter): one slot per depth on the stack, the first 64 inline and then chunks of 16, made by the
-stack's first call back and never moved, since a linked slot is in the root list by its address. A slot's roots are
-made with it; a call only links and unlinks the registration, last as it begins and first as it ends, so the root
+stack's first call back and never moved, since a linked slot is in the root list by its address. A slot's roots are made
+with it, and so is its registration, unlinked (`garbagecollection::RootSourceLink`, which shares the root list's nodes
+with `RootSourceRegistration`); a call only links and unlinks it, last as it begins and first as it ends, so the root
 order is unchanged, and an unwinding stack unregisters too. A stack's invocations nest LIFO on it, so a slot serves one
-call at a time however other stacks begin and end meanwhile (P12 item 13), and the slots move with a fiber to any
-thread (P12 D7); no `thread_local`. Linking a registration on the C++ stack cost some 8 cycles a hop more on Zen 5
-(#416, 2026-12-24). The lane never enters a paused collection. What the call back allocated inline is adopted when the
-outer invocation settles, as its own allocations are; the host, holding no store, cannot read the heap meanwhile.
+call at a time however other stacks begin and end meanwhile (P12 item 13), and the slots move with a fiber to any thread
+(P12 D7); no `thread_local`. Linking a registration on the C++ stack cost some 8 cycles a hop more on Zen 5 (#416,
+2026-12-24), and making the slot's registration anew for each call some 6 more than linking the one made with it. The
+lane never enters a paused collection. What the call back allocated inline is adopted when the outer invocation settles,
+as its own allocations are; the host, holding no store, cannot read the heap meanwhile.
 
 **Interrupts, observers, unwinding** (D13). No new poll: the nested function's entry and loop polls and the outer
 `HostReturn` poll do what they do today.
