@@ -378,8 +378,8 @@ TEST_CASE("dap.Session: what this version does not do yet is refused, and the se
     editor.run("loops.wat");
     CHECK(isSuccess(editor.ask("pause", threadOne())));
     static_cast<void>(editor.event("stopped"));
-    auto const refused = editor.ask("scopes", json::Object { { "frameId", 1 } });
-    CHECK(textAt(refused, { "message" }) == "the request `scopes` is not supported");
+    auto const refused = editor.ask("evaluate", json::Object { { "expression", "1" } });
+    CHECK(textAt(refused, { "message" }) == "the request `evaluate` is not supported");
     CHECK(isSuccess(editor.ask("continue", threadOne())));
 }
 

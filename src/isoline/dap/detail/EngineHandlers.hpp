@@ -15,6 +15,7 @@
 #include <isoline/dap/Protocol.hpp>
 #include <isoline/dap/detail/Requests.hpp>
 #include <isoline/dap/detail/SessionLogic.hpp>
+#include <isoline/dap/detail/Variables.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
@@ -38,7 +39,7 @@ class IGuestAccess
 
 /// The handlers over the real engine. Its steps are symbols::StepDriver's. They call no function of the
 /// guest, ever: one that waits would suspend the stop itself (debug::IDebugHandler::onStop()).
-class EngineHandlers final: public IRequestHandlers
+class EngineHandlers final: public IRequestHandlers, private IStoppedFrames
 {
   public:
     /// Opens the program's symbols.
@@ -52,6 +53,12 @@ class EngineHandlers final: public IRequestHandlers
                    Limits const& limits,
                    ClientFeatures const& client,
                    std::vector<symbols::PathPrefix> const& sourceMap);
+
+    EngineHandlers(EngineHandlers const&) = delete;
+    EngineHandlers& operator=(EngineHandlers const&) = delete;
+    EngineHandlers(EngineHandlers&&) = delete;
+    EngineHandlers& operator=(EngineHandlers&&) = delete;
+    ~EngineHandlers() override = default;
 
     /// What the client is told of the program before it configures it: its modules, and what is missing.
     [[nodiscard]] std::vector<json::Object> const& introduction() const noexcept { return _introduction; }
@@ -89,9 +96,13 @@ class EngineHandlers final: public IRequestHandlers
     };
 
     [[nodiscard]] Answer stackTrace(Request const& request);
+    [[nodiscard]] Answer scopes(Request const& request);
+    [[nodiscard]] Answer variables(Request const& request) { return _variables.variables(request); }
     [[nodiscard]] Answer next(Request const& request) { return step(request, debug::ResumeKind::StepOver); }
     [[nodiscard]] Answer stepIn(Request const& request) { return step(request, debug::ResumeKind::StepIn); }
     [[nodiscard]] Answer stepOut(Request const& request) { return step(request, debug::ResumeKind::StepOut); }
+
+    [[nodiscard]] std::optional<FrameView> frame(std::size_t place) override;
 
     /// Answers a request to step.
     [[nodiscard]] Answer step(Request const& request, debug::ResumeKind kind);
@@ -142,6 +153,9 @@ class EngineHandlers final: public IRequestHandlers
     /// on, as many as the driver shows frames, are the stop's; any other is stale.
     int64_t _firstFrame = 1;
     std::size_t _framesGiven = 0; ///< How many ids the stop took.
+    /// What variables are read through, from the first that is read at a stop until the guest goes on.
+    std::optional<symbols::PausedProgram> _paused {};
+    Variables _variables; ///< The scopes and variables of the stop, which refers to this for its frames.
 };
 
 /// @p name as a person is shown it: without control characters, and cut to @p most bytes. A module may name a

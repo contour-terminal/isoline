@@ -124,7 +124,8 @@ EngineHandlers::EngineHandlers(IDebuggee& program,
     _guest { &guest },
     _limits { limits },
     _client { client },
-    _driver { symbols::StepLimits { .turns = limits.stepTurns } }
+    _driver { symbols::StepLimits { .turns = limits.stepTurns } },
+    _variables { *this, limits, client }
 {
     for (auto const& [index, module]: core::views::enumerate(program.modules()))
     {
@@ -171,6 +172,8 @@ std::span<EngineHandlers::Row const> EngineHandlers::rows() noexcept
 {
     static constexpr auto Rows = std::to_array<Row>({
         { .command = Command::StackTrace, .answer = &EngineHandlers::stackTrace },
+        { .command = Command::Scopes, .answer = &EngineHandlers::scopes },
+        { .command = Command::Variables, .answer = &EngineHandlers::variables },
         { .command = Command::Next, .answer = &EngineHandlers::next },
         { .command = Command::StepIn, .answer = &EngineHandlers::stepIn },
         { .command = Command::StepOut, .answer = &EngineHandlers::stepOut },
@@ -269,6 +272,33 @@ Answer EngineHandlers::step(Request const& request, debug::ResumeKind kind)
 void EngineHandlers::resumed()
 {
     _firstFrame += static_cast<int64_t>(std::exchange(_framesGiven, 0));
+    // The values first: they read the guest through the other.
+    _variables.resumed();
+    _paused.reset();
+}
+
+std::optional<FrameView> EngineHandlers::frame(std::size_t place)
+{
+    auto const frames = _driver.shown();
+    if (place >= frames.size())
+        return std::nullopt;
+    if (!_paused.has_value())
+        _paused.emplace(*_guest->pausedGuest(), _sources);
+    auto const physical = frames[place].physicalFrame;
+    auto* const source = _paused->sourceOf(physical);
+    if (source == nullptr)
+        return std::nullopt;
+    return FrameView { .source = source, .frame = &frames[place], .guest = &_paused->guest(physical) };
+}
+
+Answer EngineHandlers::scopes(Request const& request)
+{
+    auto const id = *request.arguments["frameId"].asInteger();
+    if (id >= 1 && id < _firstFrame)
+        return { .body = std::unexpected { RequestError { .code = RequestErrorCode::StaleReference } } };
+    if (id < 1 || std::cmp_greater_equal(id - _firstFrame, _framesGiven))
+        return refused(std::format("there is no frame {}", id));
+    return _variables.scopes(static_cast<std::size_t>(id - _firstFrame));
 }
 
 Answer EngineHandlers::stackTrace(Request const& request)

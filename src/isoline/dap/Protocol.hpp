@@ -556,10 +556,11 @@ enum class RequestErrorCode : uint8_t
     Busy,
     Cancelled,
     LaunchFailed,
+    StaleReference, ///< A frame or a value of an earlier stop.
 };
 
 /// The last RequestErrorCode enumerator; it must name whichever enumerator is listed last above.
-inline constexpr auto LastRequestErrorCode = RequestErrorCode::LaunchFailed;
+inline constexpr auto LastRequestErrorCode = RequestErrorCode::StaleReference;
 
 /// Whether a client is asked to show an error to the person at once.
 enum class ShowUser : uint8_t
@@ -632,6 +633,11 @@ inline constexpr auto RequestErrorTable = std::to_array<RequestErrorRow>({
       .before = "",
       .after = "",
       .showUser = ShowUser::Yes },
+    { .code = RequestErrorCode::StaleReference,
+      .word = "",
+      .before = "it belongs to an earlier stop, and the program has run since",
+      .after = "",
+      .showUser = ShowUser::No },
 });
 
 static_assert(meta::rowsAtEnumeratorIndex<LastRequestErrorCode>(RequestErrorTable, &RequestErrorRow::code),

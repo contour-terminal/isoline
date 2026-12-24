@@ -26,6 +26,8 @@ target_sources(isoline_dap
         detail/SessionLogic.cpp
         detail/SessionLogic.hpp
         detail/StopFilter.hpp
+        detail/Variables.cpp
+        detail/Variables.hpp
         Framing.cpp
         Protocol.hpp
         Session.cpp
@@ -53,6 +55,7 @@ if(ISOLINE_TESTING)
                    # The debug guests, and the walks through them.
                    "${PROJECT_SOURCE_DIR}/src/isoline/dwarf/testing/DebugGuest.cpp"
                    "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/LiveGuest.cpp"
+                   "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/SourceComments.cpp"
                    "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/SourceText.cpp"
                    "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/TestModule.cpp"
                    "${PROJECT_SOURCE_DIR}/src/isoline/symbols/testing/Walks.cpp")

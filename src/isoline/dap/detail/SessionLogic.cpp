@@ -275,9 +275,13 @@ SessionLogic::Outcome SessionLogic::serveByRow(Command command, Request const& r
 SessionLogic::Outcome SessionLogic::serveByHandlers(Command command, Request const& request)
 {
     auto answer = handlers().answer(command, request);
-    if (!answer.body.has_value())
-        return std::unexpected { std::move(answer.body).error() };
-    send(success(request, *std::move(answer.body)));
+    auto error = answer.body.has_value() ? std::nullopt : std::optional { std::move(answer.body).error() };
+    if (!error.has_value())
+        send(success(request, *std::move(answer.body)));
+    for (auto& event: answer.events)
+        send(std::move(event));
+    if (error.has_value())
+        return std::unexpected { *std::move(error) };
     if (!answer.next.has_value())
         return {};
     if (auto const* const stop = std::get_if<ShownStop>(&*answer.next); stop != nullptr)

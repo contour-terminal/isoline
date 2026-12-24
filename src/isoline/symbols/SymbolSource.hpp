@@ -386,6 +386,12 @@ class Value
     /// @return It; the value itself where no formatter is at work.
     [[nodiscard]] Value raw() const { return _value->raw().value_or(*this); }
 
+    /// Whether this and another are the same value: copies of one, as raw() gives where no formatter is at
+    /// work. Two that were read apart are not, though they show the same.
+    /// @param other The other one.
+    /// @return true if they are.
+    [[nodiscard]] bool isSameAs(Value const& other) const noexcept { return _value == other._value; }
+
     /// Why it is shown the way it is, for a person who writes a formatter: which rule is for its type, and
     /// what became of each of the rule's variants.
     /// @return Some lines of text; empty where the source has no formatters.
