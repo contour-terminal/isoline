@@ -25,7 +25,8 @@ namespace
 struct WatchRow
 {
     std::string_view text;
-    std::string_view result; ///< The result's text, or the error.
+    std::string_view result;   ///< The result's text, or the error.
+    std::string_view doubt {}; ///< A part of the reason why it is not certain; empty where it is.
 };
 
 /// Evaluates expressions at the first stop at a line.
@@ -53,6 +54,14 @@ void checkAt(std::string_view guest,
             auto const result =
                 expression->evaluate(live.symbols(), frame, physical.guest(frame.physicalFrame));
             CHECK((result ? result->text() : describe(result.error(), row.text)) == row.result);
+            if (!result)
+                continue;
+            INFO("doubt: " << result->doubt());
+            CHECK(result->doubt().empty() == row.doubt.empty());
+            CHECK(result->doubt().contains(row.doubt));
+            // A condition stops and says so.
+            if (!row.doubt.empty())
+                CHECK(result->holds() == std::unexpected { result->doubt() });
         }
         return debug::Resume {};
     };
@@ -164,4 +173,50 @@ TEST_CASE("LiveExpressions.containers")
                 { "*localUniquePointer", "22" },
                 { "emptyLocalUniquePointer == nullptr", "true" },
             });
+}
+
+TEST_CASE("LiveExpressions.names")
+{
+    // Nearly every name is that of a global, too, whose value is 100 and more.
+    checkAt("names-o0-v4",
+            "names.cpp",
+            "// stop: lambda\n",
+            {
+                // Members of the captured object, a capture and the parameter.
+                { "count == 3 && this->count == 3", "true" },
+                { "part + own + more", "4" },
+                { "plain == 3 && shared == 300", "true" },
+                // A constant that is not captured, and nobody says where it is.
+                { "limit == 8", "column 1: this is no number: `not available`" },
+            });
+    checkAt("names-o0-v4",
+            "names.cpp",
+            "// stop: static-method\n",
+            {
+                { "shared == 300 && Base::shared == shared && Derived::shared == shared", "true" },
+                { "Large == 50 && Small == 1", "true" },
+            });
+    checkAt("names-o0-v4",
+            "names.cpp",
+            "// stop: other-source\n",
+            {
+                { "split::elsewhere == 6 && elsewhere == 6", "true" },
+                { "Counted::total - total", "-49" },
+                { "nothing == 1", "column 1: no such name was found" },
+            });
+    checkAt("names-o0-v4",
+            "names.cpp",
+            "// stop: block\n",
+            {
+                { "only == 3", "true", "`only` may be another one: " },
+                // 1 to C++, and the one found may be the 71 of a block that has ended: any answer needs the
+                // doubt.
+                { "argument == 1 && Small", "true", "`Small` may be another one: " },
+                // It is not asked for.
+                { "argument == 2 && only == 3", "false" },
+            });
+    checkAt("names-o0-v4",
+            "names.cpp",
+            "// stop: declared-behind\n",
+            { { "only == 108", "false", "`only` may be another one: " } });
 }
