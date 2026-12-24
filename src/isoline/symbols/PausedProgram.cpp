@@ -31,11 +31,27 @@ PausedProgram::PausedProgram(debug::PausedGuest& guest, std::span<ModuleSymbols 
                            .stack = std::make_unique<PausedGuestStack>(guest, each.module) });
 }
 
+PausedProgram::PausedProgram(debug::PausedGuest& guest,
+                             debug::SuspendedStack const& waiting,
+                             std::span<ModuleSymbols const> modules):
+    _guest { &guest }, _waiting { &waiting }
+{
+    _parts.reserve(modules.size());
+    for (auto const& each: modules)
+        _parts.push_back({ .source = &each.source.get(),
+                           .stack = std::make_unique<PausedGuestStack>(guest, waiting, each.module) });
+}
+
 PausedProgram::~PausedProgram() = default;
+
+std::span<debug::FrameInfo const> PausedProgram::physicalFrames() const noexcept
+{
+    return _waiting != nullptr ? _waiting->frames() : _guest->frames();
+}
 
 std::optional<std::size_t> PausedProgram::partOf(uint32_t physicalFrame) const
 {
-    if (physicalFrame >= _guest->frames().size())
+    if (physicalFrame >= physicalFrames().size())
         return std::nullopt;
     auto const part = std::ranges::find_if(_parts, [physicalFrame](Part const& each) {
         return each.stack->locationOf(physicalFrame).has_value();
@@ -46,7 +62,7 @@ std::optional<std::size_t> PausedProgram::partOf(uint32_t physicalFrame) const
 
 InnermostCode PausedProgram::innermost()
 {
-    auto const frames = _guest->frames();
+    auto const frames = physicalFrames();
     if (frames.empty() || frames.front().kind == debug::FrameKind::Host)
         return {};
     return { .where = frames.front().location, .source = sourceOf(0) };
@@ -54,12 +70,12 @@ InnermostCode PausedProgram::innermost()
 
 debug::OffsetRange PausedProgram::innermostBody()
 {
-    return _guest->bodyOf(0).value_or(debug::OffsetRange {});
+    return (_waiting != nullptr ? _waiting->bodyOf(0) : _guest->bodyOf(0)).value_or(debug::OffsetRange {});
 }
 
 std::vector<LogicalFrame> PausedProgram::frames()
 {
-    auto const count = static_cast<uint32_t>(_guest->frames().size());
+    auto const count = static_cast<uint32_t>(physicalFrames().size());
     auto owners = std::vector<std::optional<std::size_t>> {};
     owners.reserve(count);
     for (auto const frame: std::views::iota(uint32_t { 0 }, count))

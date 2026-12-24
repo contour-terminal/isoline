@@ -40,6 +40,15 @@ class PausedProgram final: public IPausedProgram
     ///                none: their frames are there without a position.
     PausedProgram(debug::PausedGuest& guest, std::span<ModuleSymbols const> modules);
 
+    /// The stack of a thread that waits meanwhile, to be read and not written, as PausedGuestStack says. It
+    /// is for frames() and what they hold: a StepDriver steps the thread that stopped.
+    /// @param guest The paused guest, which must outlive this.
+    /// @param waiting The stack, which must outlive this, too.
+    /// @param modules As above.
+    PausedProgram(debug::PausedGuest& guest,
+                  debug::SuspendedStack const& waiting,
+                  std::span<ModuleSymbols const> modules);
+
     PausedProgram(PausedProgram const&) = delete;
     PausedProgram& operator=(PausedProgram const&) = delete;
     PausedProgram(PausedProgram&&) = delete;
@@ -75,8 +84,12 @@ class PausedProgram final: public IPausedProgram
     /// The part that a frame belongs to; nothing for a frame without a source.
     [[nodiscard]] std::optional<std::size_t> partOf(uint32_t physicalFrame) const;
 
+    /// All frames of the stack.
+    [[nodiscard]] std::span<debug::FrameInfo const> physicalFrames() const noexcept;
+
     debug::PausedGuest* _guest;
-    std::vector<Part> _parts; ///< In the order of the modules given.
+    debug::SuspendedStack const* _waiting = nullptr; ///< Whose frames they are; null for the guest's own.
+    std::vector<Part> _parts;                        ///< In the order of the modules given.
 };
 
 } // namespace isoline::symbols
