@@ -187,7 +187,8 @@ class Variables
     /// The scopes of a frame in the order they are shown and numbered in: those of each view behind another.
     [[nodiscard]] std::vector<ScopeView> scopesOf(std::size_t place);
 
-    /// Evaluates an expression in a frame: a name of the program first, then of the machine.
+    /// Evaluates an expression in a frame: over the program, and where that is sure not to have one of the
+    /// names, over the machine.
     [[nodiscard]] Expected<symbols::ExpressionResult> evaluated(symbols::Expression const& expression,
                                                                 std::size_t place);
 

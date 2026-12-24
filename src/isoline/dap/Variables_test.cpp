@@ -224,6 +224,15 @@ class MadeSource final: public ISymbolSource
     std::vector<Value> locals {};
     std::vector<Value> statics {};
     std::optional<Numbers> numbers {}; ///< Where set, the one local is a list over them.
+    std::string doubt {};              ///< Where set, why any name that is not found may be there.
+
+    [[nodiscard]] Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest) override
+    {
+        auto found = ISymbolSource::lookup(frame, name, guest);
+        if (!found.value.has_value() && !doubt.empty())
+            return { .certainty = Certainty::Uncertain, .detail = doubt };
+        return found;
+    }
 
     [[nodiscard]] std::vector<Scope> scopes(LogicalFrame const& /*frame*/) override
     {
@@ -814,7 +823,8 @@ TEST_CASE("dap.Variables: an expression that fails says why, where the client sh
     CHECK(stop.result("count +", "watch") == "column 8: a value is missing here: behind `+`");
     CHECK(stop.result("count = 1").starts_with("error: column 7: assignments are not supported"));
     CHECK(server::describe(stop.evaluate("count", "hover", 1).body.error())
-          == "a frame of the host has no variables");
+          == "nothing is known of the variables here: the frame is of the host, or of code without debug "
+             "information");
 }
 
 TEST_CASE("dap.Variables: the console has commands, and other places have none", "[dap]")
@@ -872,17 +882,22 @@ TEST_CASE("dap.Variables: what an expression led to is evaluated again after a c
 TEST_CASE("dap.Variables: no more results are kept than may be", "[dap]")
 {
     auto stop = Stop { Limits { .resultsOfStop = 1 } };
-    stop.source.locals = { make({ .name = "a", .text = "1" }), make({ .name = "b", .text = "2" }) };
-    CHECK(stop.result("a") == "1");
-    CHECK(stop.result("a") == "1");
+    auto const inner = make({ .name = "x", .text = "0" });
+    stop.source.locals = { make({ .name = "a", .text = "1", .children = { inner }, .count = 1 }),
+                           make({ .name = "b", .text = "2", .children = { inner }, .count = 1 }) };
+    CHECK(stop.result("a.x") == "0");
+    CHECK(stop.result("a") == "1>");
+    CHECK(stop.result("a") == "1>");
     CHECK(stop.result("b").starts_with("error: too many variables were opened at this stop"));
+    // What cannot be opened takes no place.
+    CHECK(stop.result("b.x") == "0");
     CHECK(stop.result("1 + 1") == "2");
 }
 
 TEST_CASE("dap.Variables: the machine is shown beside the program, and known by its names", "[dap]")
 {
     auto stop = Stop {};
-    stop.source.locals = { make({ .name = "count", .text = "3" }) };
+    stop.source.locals = { make({ .name = "count", .text = "3" }), make({ .name = "size", .text = "4" }) };
     stop.machine.emplace();
     stop.machine->locals = { make({ .name = "local0", .text = "7" }),
                              make({ .name = "count", .text = "8" }) };
@@ -896,7 +911,24 @@ TEST_CASE("dap.Variables: the machine is shown beside the program, and known by 
     CHECK(summary(stop.list(6)) == Texts { "local0=7", "count=8" });
     CHECK(stop.result("local0") == "7");
     CHECK(stop.result("count") == "3");
-    CHECK(stop.result("nobody").starts_with("error: column 1: no such name was found"));
+    CHECK(stop.result("nobody") == "error: column 1: no such name was found");
+    CHECK(stop.result("nobody + local0") == "error: column 1: no such name was found");
+    CHECK(
+        stop.result("size  + local0")
+        == "error: column 9: no such name was found: it is of the machine, and those names cannot be in one "
+           "expression with the program's");
+}
+
+TEST_CASE("dap.Variables: the machine is not asked for a name that the program may have", "[dap]")
+{
+    auto stop = Stop {};
+    stop.source.doubt = "it may be one that was not found";
+    stop.machine.emplace();
+    stop.machine->locals = { make({ .name = "local0", .text = "7" }) };
+    CHECK(stop.result("local0")
+          == "error: column 1: no such name was found: it may be one that was not found");
+    CHECK(stop.result("local0", "watch")
+          == "column 1: no such name was found: it may be one that was not found");
 }
 
 TEST_CASE("dap.Variables: a request that the client cancels ends between two pages, or two variables",
