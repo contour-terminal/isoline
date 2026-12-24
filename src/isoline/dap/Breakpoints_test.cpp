@@ -1216,14 +1216,16 @@ namespace
 
 TEST_CASE("dap.Session: conditions, hit conditions and log messages of one line, in a loop", "[dap]")
 {
-    // In the component a second thread runs the loops once more, after the first.
+    // In the component a second thread calls run() once more, after the first. It comes to the line 3 times
+    // and no more: the first call left `source` at 2, so that the sum of the first loop is not the one run()
+    // wants, and it returns.
     struct Row
     {
         std::string_view program;
         std::string_view rest; ///< What is logged behind the first line awaited.
     };
     for (auto const& [program, rest]:
-         { Row { "loops-o0-v4.wasm", "678" }, Row { "loops beside a thread", "67801201235678" } })
+         { Row { "loops-o0-v4.wasm", "678" }, Row { "loops beside a thread", "678012" } })
     {
         INFO(program);
         auto editor = Editor {};
@@ -1267,14 +1269,14 @@ TEST_CASE("dap.Session: conditions, hit conditions and log messages of one line,
 
 TEST_CASE("dap.Session: conditions, hit conditions and log messages in a second thread", "[dap]")
 {
-    // Each thread comes to the line 3 times and then 9 times, the first thread before the second.
+    // The first thread comes to the line 3 times and then 9 times, and the second one 3 times after that.
     auto editor = Editor {};
     runWith(editor,
             "loops beside a thread",
             onLoopLine("// stop: unrolled",
                        { { { "hitCondition", "== 13" } },
                          { { "condition", "index == 2 && count == 3" }, { "hitCondition", "== 2" } },
-                         { { "hitCondition", "> 21" }, { "logMessage", "at {index}" } } }));
+                         { { "hitCondition", "> 12" }, { "logMessage", "at {index}" } } }));
     auto const stoppedFor = [&](std::string_view ids, std::string_view index) {
         auto const stop = editor.event("stopped");
         CHECK(json::write(stop["hitBreakpointIds"]) == ids);
@@ -1291,7 +1293,7 @@ TEST_CASE("dap.Session: conditions, hit conditions and log messages in a second 
     stoppedFor("[1]", "0");
     stoppedFor("[2]", "2");
     static_cast<void>(editor.event("terminated"));
-    CHECK(indicesLogged(editor) == "678");
+    CHECK(indicesLogged(editor) == "012");
     CHECK(!editor.hasEvent("stopped"));
 }
 
