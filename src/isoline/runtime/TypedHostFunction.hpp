@@ -183,11 +183,12 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
 
     /// What F takes first, if anything (typed::kindOf()).
     static constexpr auto Kind = typed::kindOf<F, Args...>();
-    static_assert(std::disjunction_v<std::is_invocable<F const&, Args...>,
-                                     std::is_invocable<F const&, HostContext&, Args...>,
-                                     std::is_invocable<F const&, execution::ReentryContext&, Args...>>,
-                  "the callable takes the signature's arguments, a HostContext& or a ReentryContext& first or "
-                  "not");
+    static_assert(
+        std::disjunction_v<std::is_invocable<F const&, Args...>,
+                           std::is_invocable<F const&, HostContext&, Args...>,
+                           std::is_invocable<F const&, execution::ReentryContext&, Args...>>,
+        "the callable takes the signature's arguments, a HostContext& or a ReentryContext& first or "
+        "not");
 
     /// @param function The callable.
     explicit TypedHostFunction(F function): _function { std::move(function) } {}
@@ -256,14 +257,23 @@ class TypedHostFunction<R(Args...), F> final: public IHostFunction
 
     /// The generic call's outcome (call()): the callable called with @p context first for a context
     /// callable, and with a ReentryContext of it, whose calls back take the checked path, for a re-entry
-    /// callable.
-    [[nodiscard]] std::expected<Stored, Abrupt> outcomeThrough(HostContext& context,
-                                                               std::tuple<Args...> const& arguments) const noexcept
+    /// callable. A leaf or a re-entry callable runs with the store closed to calls (CallsInScope): its call
+    /// settles nothing where the compiled engine calls it, so a call it makes into the store other than
+    /// through its context is refused on every path, as the compiled engine refuses it (owner ruling 1 of
+    /// #416 milestone 2).
+    [[nodiscard]] std::expected<Stored, Abrupt> outcomeThrough(
+        HostContext& context, std::tuple<Args...> const& arguments) const noexcept
     {
-        if constexpr (Kind == TypedHostKind::Reentry)
-            return outcomeThroughChecked(context, arguments);
-        else
+        if constexpr (Kind == TypedHostKind::Context)
             return outcomeOf(&context, arguments);
+        else
+        {
+            auto const closed = CallsInScope { context, CallsIn::Closed };
+            if constexpr (Kind == TypedHostKind::Reentry)
+                return outcomeThroughChecked(context, arguments);
+            else
+                return outcomeOf(&context, arguments);
+        }
     }
 
     /// outcomeThrough() of a re-entry callable, a dependent call: ReentryContext is complete only where the

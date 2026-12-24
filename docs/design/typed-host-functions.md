@@ -253,7 +253,10 @@ parked exit frame.
 `api::Store` and calls into it is **refused** before anything runs or is charged: `runtime::invokeChecked()` returns
 `HostFailure{LeafReentry}` while the budget is lent, which `Store::call()` reports as a `CallError` of
 `CallFailure::HostFailure`. A re-entry callable that calls into the store other than through its context is refused
-alike. An interpreter lends no budget, so its call runs as a nested checked call.
+alike. Every engine refuses it the same way: the generic host path, which the interpreters take and which lends no
+budget, closes the store to calls (`runtime::CallsIn`) while a leaf or a re-entry callable runs, and
+`invokeChecked()` refuses a call into a closed store as it refuses one while the budget is lent. A re-entry callable's
+call back through its context opens the store again for that call alone.
 
 **Stack** (D7). The call back runs under the floor of the invocation that called the host, the state's (a host call
 restores it for the stack it returns on), and checks with one compare that the entry fits above it.

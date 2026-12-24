@@ -63,7 +63,12 @@ std::expected<void, runtime::Abrupt> ReentryContext::invoke(runtime::FuncAddr fu
                                                             std::span<runtime::Value> results) noexcept
 {
     if (_host != nullptr)
+    {
+        // The callable's call closed the store to calls (runtime::TypedHostFunction::call()): a call back
+        // through its context is the one it may make.
+        auto const open = runtime::CallsInScope { *_host, runtime::CallsIn::Open };
         return _host->invoke(function, args, results);
+    }
     if (!_borrowed)
         _borrowed.emplace(_store->innermostRootScope());
     return reenterChecked(*_state, *_borrowed, function, args, results);

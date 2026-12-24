@@ -1148,8 +1148,9 @@ TEST_CASE("NestedTypedCall.aLeafThatReentersIsRefused", "[typed-host]")
     // Owner ruling 1 of #416 milestone 2: a typed leaf, whose call leaves the budget lent to the generated
     // code that called it, captured the api::Store and calls into it: refused, HostFailure{LeafReentry},
     // nothing run or charged, and the store goes on. A re-entry callable that calls back through the store,
-    // not its context, is refused alike. An interpreter lends no budget, so its call runs as a nested checked
-    // call.
+    // not its context, is refused alike. Every engine refuses it: an interpreter, which lends no budget,
+    // calls the function through the generic host path, which closes the store to calls while it runs
+    // (runtime::CallsIn).
     auto const leaf = GENERATE(true, false);
     CAPTURE(leaf);
     onEveryEngine([leaf](EngineRow const& row, ExecutionMode mode) {
@@ -1190,17 +1191,13 @@ TEST_CASE("NestedTypedCall.aLeafThatReentersIsRefused", "[typed-host]")
         auto const result = down->call(store, 2);
         REQUIRE(result.has_value());
         CHECK(*result == 2U);
-        REQUIRE(seen.size() == (row.engine == ExecutionEngine::Compiled ? 1U : 2U));
-        if (row.engine == ExecutionEngine::Compiled)
-        {
-            REQUIRE_FALSE(seen[0].has_value());
-            CHECK(seen[0].error().detail
-                  == CallError::Detail {
-                      isoline::api::HostFailure { .kind = isoline::api::HostFailureKind::LeafReentry,
-                                                  .code = 0,
-                                                  .mismatch = std::nullopt } });
-            CHECK(seen[0].error().failure() == CallFailure::HostFailure);
-        }
+        REQUIRE(seen.size() == 1U);
+        REQUIRE_FALSE(seen[0].has_value());
+        CHECK(
+            seen[0].error().detail
+            == CallError::Detail { isoline::api::HostFailure {
+                .kind = isoline::api::HostFailureKind::LeafReentry, .code = 0, .mismatch = std::nullopt } });
+        CHECK(seen[0].error().failure() == CallFailure::HostFailure);
         CHECK(store.used(Limit::NestedInvocations) == 0);
         CHECK(store.used(Limit::StackValues) == 0);
         // The store goes on, by the checked path and by the typed lane.

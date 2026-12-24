@@ -161,6 +161,17 @@ enum class BudgetState : uint8_t
     Lent,
 };
 
+/// Whether a store takes calls into it (runtime::invokeChecked()). Closed while a typed host function whose
+/// call settles nothing (a leaf, or a re-entry callable) runs through the generic host path, which every
+/// engine but the compiled one calls it through and which lends no budget (BudgetState::Lent) to tell such a
+/// call by: a call into the store from it is refused there as the compiled engine refuses one made while the
+/// budget is lent (owner ruling 1 of #416 milestone 2). CallsInScope sets it.
+enum class CallsIn : uint8_t
+{
+    Open,   ///< A call into the store runs.
+    Closed, ///< A call into the store is refused, HostFailure{LeafReentry}, nothing run or charged.
+};
+
 /// The two states every frame's charge and release Require (Store::chargeFrame(), releaseFrame()): no poll
 /// observer running, and the budget Settled. Both are zero then, and they share one 16-bit word, so that a
 /// frame tests both with one compare instead of two (issue #44); a violation is then named by the check that
@@ -1306,6 +1317,11 @@ class Store
     /// @return Whether it is.
     [[nodiscard]] bool isStepBudgetHeld() const noexcept { return _stepsHeld == StepsHeld::Yes; }
 
+    /// Whether the store takes calls into it now (CallsIn).
+    /// @return Closed while a typed host function whose call settles nothing runs through the generic host
+    ///         path; else Open.
+    [[nodiscard]] CallsIn callsIn() const noexcept { return _callsIn; }
+
     /// Whether an outermost host entry's step budget is running: an invocation in progress on the thread's
     /// context, or a held one (isStepBudgetHeld()). What an invocation on a fiber's context requires, since
     /// it charges that budget (P12 D6).
@@ -1552,10 +1568,11 @@ class Store
     friend class SharedInvocationScope;
     friend class StepBudgetScope;
     friend class PollGate;
-    friend class execution::TypedLane; // a typed call's entry: the scopes' work, its checks made ahead
+    friend class execution::TypedLane;    // a typed call's entry: the scopes' work, its checks made ahead
     friend class execution::ReentryLane;  // a call back from a re-entry callable: the same, nested
     friend class execution::ReentryEntry; // what such a call keeps, made as it begins
     friend class HostCallCount;
+    friend class CallsInScope;
 
     /// Requires both states a frame needs (FrameAdmission) at once, by one compare of their shared word: what
     /// chargeFrame() and releaseFrame() check first. Every frame of every engine runs it, twice.
@@ -1796,6 +1813,7 @@ class Store
     uint32_t _hostCalls = 0;        ///< The host functions running, nested ones included.
     uint64_t _steps = 0;            ///< The steps the latest outermost invocation took.
     StepsHeld _stepsHeld = StepsHeld::No; ///< Whether the step budget is held across outermost calls.
+    CallsIn _callsIn = CallsIn::Open;     ///< Whether the store takes calls into it (callsIn()).
     uint64_t _chargedStackValues = 0;     ///< The static costs of the frames in progress.
     uint64_t _callableGeneration = 1;     ///< Every function and tag added (callableGeneration()).
     /// Who holds the steps and stack values left, and whether the poll observer is running, which no entry

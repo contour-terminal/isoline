@@ -672,8 +672,9 @@ out, and a host that throws it on adds it again (`HostContext::addException()`).
 
 A leaf takes no context, and its call leaves the budget lent too: a leaf that captured the store and calls into it
 (`Store::call()`, `TypedCall::call(Store&, …)`) is refused before anything runs or is charged, with a `HostFailure` of
-`LeafReentry` (`CallFailure::HostFailure` through the store), the owner's ruling for #416. The store goes on. An
-interpreter, which lends no budget, runs such a call as a nested checked call.
+`LeafReentry` (`CallFailure::HostFailure` through the store), the owner's ruling for #416. It is refused on every
+engine: an interpreter, which lends no budget, closes the store to calls while a leaf or a re-entry callable runs. The
+store goes on.
 
 **Generic host functions.** Host functions are `IHostFunction`s; a typed one (above) takes and returns C++
 numbers. The generic `makeHostFunction()` of a `noexcept` callable is for the rest: a signature known only at run
