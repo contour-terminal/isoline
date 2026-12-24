@@ -720,6 +720,10 @@ TEST_CASE("ComponentDebug.aSecondThreadGoesOnFromAPause", "[debug]")
     // A step asked for there is a Continue; Proceed answers the request as well.
     program.guest.resumes = answers(
         1, GENERATE(ResumeKind::Continue, ResumeKind::Proceed, ResumeKind::StepIn, ResumeKind::StepOut));
+    program.guest.answer = [](debug::PausedGuest& paused) -> std::optional<Resume> {
+        CHECK(paused.answersPauseRequest());
+        return std::nullopt;
+    };
     auto pending = program.call("brief-beside");
     REQUIRE(pending.has_value());
     program.guest.debugger.requestPause();
