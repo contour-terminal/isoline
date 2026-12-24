@@ -112,6 +112,17 @@ class DwarfSymbols final: public ISymbolSource
                                      uint64_t first,
                                      uint32_t count) override;
 
+    /// ISymbolSource::lookup(), as C++ finds names: the locals, the arguments, the members of `this`, then
+    /// the variables and enumerators in what the function is in, outwards. Of the program it searches what
+    /// was compiled together with the function, one source file with what that includes.
+    [[nodiscard]] Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest) override;
+
+    /// ISymbolSource::languageOf(), as the unit has it in which the function was written: for an inlined
+    /// one that is not always the unit of the code around it.
+    [[nodiscard]] SourceLanguage languageOf(LogicalFrame const& frame) override;
+    /// ISymbolSource::addressBits(), as the units have it.
+    [[nodiscard]] uint32_t addressBits() const noexcept override;
+
     /// How much was read so far: what laziness is measured by.
     /// @return The counts, which go on rising.
     [[nodiscard]] dwarf::ReadCounters const& counters() const noexcept;

@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <isoline/debug/CodeLocation.hpp>
@@ -306,7 +307,85 @@ static_assert(WalkEndTable.size() == static_cast<std::size_t>(std::to_underlying
 using ChildCount = std::optional<uint64_t>;
 
 struct Children;
+struct Lookup;
 class Value;
+
+/// Where a pointer leads to.
+struct Address
+{
+    uint64_t value = 0; ///< The address, 0 for a null pointer.
+
+    /// Equal when the addresses are.
+    [[nodiscard]] bool operator==(Address const&) const = default;
+};
+
+/// The number a value is, of the type that its language gives it.
+///
+/// An integer, a character or an enumerator is of 8, 16, 32 or 64 bits, with a sign or without, as its type
+/// is. A bit field of another width has 32 and a sign, as C makes an `int` of it, or 64.
+using AnyNumber = std::variant<bool,
+                               int8_t,
+                               uint8_t,
+                               int16_t,
+                               uint16_t,
+                               int32_t,
+                               uint32_t,
+                               int64_t,
+                               uint64_t,
+                               float,
+                               double,
+                               Address>;
+
+/// What the type of a number says that AnyNumber does not, for one who computes with it.
+enum class NumberRole : uint8_t
+{
+    Plain,      ///< Nothing. Of an Address: nothing tells what the pointer is to its language.
+    Wide,       ///< An integer of more than 64 bits, which AnyNumber holds as it is small enough.
+    RawPointer, ///< An address to its language: `*const T` and `*mut T` of Rust.
+    Reference,  ///< It stands for what it leads to: `&T` and `&mut T` of Rust.
+    Box,        ///< The same of what it owns: `Box<T>` of Rust.
+    Held, ///< The pointer in an object that a formatter shows as one, such as a `shared_ptr` or an `Rc`. What
+          ///< the object's own comparison compares nobody tells.
+};
+
+/// The language that code was written in, as far as its numbers behave by it.
+enum class SourceLanguage : uint8_t
+{
+    Unknown,
+    C, ///< C, C++ or Objective-C.
+    Rust,
+};
+
+/// Whether a text is all there is.
+enum class TextExtent : uint8_t
+{
+    Cut, ///< There is more, or nobody can tell whether there is.
+    Whole,
+};
+
+/// A string of the guest.
+struct QuotedString
+{
+    std::string text {}; ///< Its characters, escaped as Value::text() writes them, without quotes.
+    TextExtent extent = TextExtent::Cut; ///< Whether these are all.
+
+    /// Equal when both are.
+    [[nodiscard]] bool operator==(QuotedString const&) const = default;
+};
+
+/// The most characters that Value::quoted() gives.
+inline constexpr auto LongestQuoted = uint32_t { 65'536 };
+
+/// Whether an answer about a name can be another than the one given.
+enum class Certainty : uint8_t
+{
+    Uncertain, ///< It can: Lookup::detail says why.
+    Certain,
+};
+
+/// How many values a walk over them looks at for a name: Value::child() and ISymbolSource::lookup(), where a
+/// source has no better way.
+inline constexpr auto MostSearchedForName = uint64_t { 10'000 };
 
 /// What stands behind a Value: a source's own kind of value, or a formatter's view of one.
 class IValue
@@ -335,6 +414,21 @@ class IValue
     [[nodiscard]] virtual std::optional<Value> raw() = 0;
     /// Value::explanation().
     [[nodiscard]] virtual std::string explanation() { return {}; }
+
+    // A source need not have the functions below: the defaults know no more than those above.
+
+    /// Value::number(): nothing.
+    [[nodiscard]] virtual std::optional<AnyNumber> number() { return std::nullopt; }
+    /// Value::numberRole(): Plain.
+    [[nodiscard]] virtual NumberRole numberRole() { return NumberRole::Plain; }
+    /// Value::quoted(): nothing.
+    [[nodiscard]] virtual std::optional<QuotedString> quoted(uint32_t longest);
+    /// Value::child(): a walk over the children, by their names.
+    [[nodiscard]] virtual Lookup child(std::string_view name);
+    /// Value::element(): nothing.
+    [[nodiscard]] virtual std::optional<Value> elementAt(int64_t index);
+    /// Value::address(): nothing.
+    [[nodiscard]] virtual std::optional<uint64_t> address() { return std::nullopt; }
 };
 
 /// A variable, or a part of one: a name, a type, a text, and children.
@@ -399,6 +493,47 @@ class Value
     /// @return Some lines of text; empty where the source has no formatters.
     [[nodiscard]] std::string explanation() const { return _value->explanation(); }
 
+    /// The number it is, for one who computes with it instead of reading text().
+    ///
+    /// A character is its code, an enumerator its number, and a pointer an Address.
+    /// @return It; nothing for a structure or an array, for what cannot be read (text() says why), and for a
+    ///         number that none of these types holds.
+    [[nodiscard]] std::optional<AnyNumber> number() const { return _value->number(); }
+
+    /// What its type says of the number beyond number(). It is known where the number cannot be read, too.
+    /// @return It; Plain where there is nothing to say, as for every pointer of C.
+    [[nodiscard]] NumberRole numberRole() const { return _value->numberRole(); }
+
+    /// The string it is: one of characters up to a zero that a pointer leads to, or what a formatter shows as
+    /// a string. It is for one who compares it, as text() cuts a long one.
+    /// @param longest How many characters are wanted, LongestQuoted at most.
+    /// @return It, or its beginning; nothing for a value that is no string, or that cannot be read as one.
+    [[nodiscard]] std::optional<QuotedString> quoted(uint32_t longest) const
+    {
+        return _value->quoted(std::min(longest, LongestQuoted));
+    }
+
+    /// The child of a name, however many there are before it: a member, `[3]` for an element, `[key]` with
+    /// the text() of a key for what it leads to, and `*` for what a pointer leads to.
+    ///
+    /// Beyond children() it finds the members that a structure has from its bases and unnamed members, and of
+    /// a value that a formatter shows as something else those that it hides, raw()'s.
+    /// @param name The name.
+    /// @return It, the first one if there are several; or none.
+    [[nodiscard]] Lookup child(std::string_view name) const;
+
+    /// What lies beside what a pointer leads to, as if it led into an array: `p[index]`. For an array it is
+    /// the element.
+    /// @param index How many elements behind it, or before it for a negative one.
+    /// @return It, named `[index]`; nothing for any other value, a null pointer, one to `void` or to a
+    ///         function, and outside of an array's bounds. Whether anything is there its text() tells.
+    [[nodiscard]] std::optional<Value> element(int64_t index) const;
+
+    /// Where it is in the guest's memory.
+    /// @return Its first byte, for a reference that of what it refers to; nothing for what is not in memory,
+    ///         such as a variable in a local, and for a bit field.
+    [[nodiscard]] std::optional<uint64_t> address() const { return _value->address(); }
+
   private:
     std::shared_ptr<IValue> _value; ///< Never null.
 };
@@ -408,6 +543,14 @@ struct Children
 {
     std::vector<Value> values {};    ///< The children, in their order.
     WalkEnd end = WalkEnd::Complete; ///< Why there are no more of them.
+};
+
+/// What was found for a name.
+struct Lookup
+{
+    std::optional<Value> value {};            ///< The value; nothing if none was found.
+    Certainty certainty = Certainty::Certain; ///< Whether it is this one, or none, for sure.
+    std::string detail {}; ///< For a person: why it is Uncertain, or why a pointer has no `*`; else empty.
 };
 
 inline Children Value::children(uint64_t first, uint32_t count) const
@@ -557,6 +700,34 @@ class ISymbolSource
     /// @return The variables, in the order of the source, and why they end; none past the last one.
     [[nodiscard]] virtual Children variables(
         LogicalFrame const& frame, Scope const& scope, IGuest& guest, uint64_t first, uint32_t count) = 0;
+
+    /// What a name means where a frame stands, as the source's language finds it: the innermost variable of
+    /// that name that is declared there, then what is outside of the function. It may be one that variables()
+    /// does not list, such as an enumerator or a member of the object whose function it is.
+    ///
+    /// The default knows no language: it looks for the name in the frame's scopes, in their order, and finds
+    /// nothing else.
+    /// @param frame The frame, as stack() gave it.
+    /// @param name The name, of a program's own way to write it: `count`, `geometry::origin`,
+    /// `State::Running`.
+    /// @param guest What to read it through, as for variables().
+    /// @return The value, or none. It is Certain only if everything nearer was looked through and has
+    /// nothing:
+    ///         it is Uncertain where another one may be meant, and where one of that name may exist that was
+    ///         not found.
+    [[nodiscard]] virtual Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest);
+
+    /// The language of the function that a frame is in.
+    /// @param frame The frame, as stack() gave it.
+    /// @return It; Unknown for any that is not among SourceLanguage, and where the source cannot tell.
+    [[nodiscard]] virtual SourceLanguage languageOf(LogicalFrame const& /*frame*/)
+    {
+        return SourceLanguage::Unknown;
+    }
+
+    /// How many bits an address of the module has: also those of C's `long` and Rust's `usize`.
+    /// @return 32 or 64.
+    [[nodiscard]] virtual uint32_t addressBits() const noexcept { return 32; }
 };
 
 } // namespace isoline::symbols

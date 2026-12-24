@@ -34,6 +34,20 @@ target_sources(isoline_symbols
         detail/Entries.hpp
         detail/Formatter.cpp
         detail/Formatter.hpp
+        detail/ExpressionArithmetic.hpp
+        detail/ExpressionEvaluator.cpp
+        detail/ExpressionEvaluator.hpp
+        detail/ExpressionNumber.cpp
+        detail/ExpressionNumber.hpp
+        detail/ExpressionOperators.hpp
+        detail/ExpressionParser.cpp
+        detail/ExpressionParser.hpp
+        detail/ExpressionRust.cpp
+        detail/ExpressionRust.hpp
+        detail/ExpressionTokens.cpp
+        detail/ExpressionTokens.hpp
+        detail/ExpressionTree.cpp
+        detail/ExpressionTree.hpp
         detail/FunctionIndex.cpp
         detail/FunctionIndex.hpp
         detail/FunctionSearch.cpp
@@ -52,6 +66,8 @@ target_sources(isoline_symbols
         detail/Links.hpp
         detail/Names.cpp
         detail/Names.hpp
+        detail/NameSearch.cpp
+        detail/NameSearch.hpp
         detail/PathCover.cpp
         detail/PathCover.hpp
         detail/Place.cpp
@@ -74,6 +90,7 @@ target_sources(isoline_symbols
         detail/Type.hpp
         detail/TypePattern.cpp
         detail/TypePattern.hpp
+        detail/TypedValue.cpp
         detail/TypedValue.hpp
         detail/UnitIndex.cpp
         detail/UnitIndex.hpp
@@ -87,6 +104,7 @@ target_sources(isoline_symbols
         detail/Wide.hpp
         DwarfSymbols.cpp
         FormatterRules.cpp
+        Expression.cpp
         PausedGuestStack.cpp
         PausedProgram.cpp
         StepDriver.cpp
@@ -97,6 +115,7 @@ target_sources(isoline_symbols
         FILES
             DwarfSymbols.hpp
             FormatterRules.hpp
+            Expression.hpp
             PausedGuestStack.hpp
             PausedProgram.hpp
             StepDriver.hpp
@@ -120,8 +139,10 @@ if(ISOLINE_TESTING)
                    testing/SourceText.cpp
                    testing/TestModule.cpp
                    testing/Walks.cpp)
-    # isoline::json reads the records of the debug guests, isoline::text makes modules.
-    target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols isoline::json isoline::text core::platform
+    # isoline::json reads the records of the debug guests, isoline::text makes modules, and the expressions are
+    # read on a small stack.
+    target_link_libraries(isoline_symbols_test PRIVATE isoline::symbols isoline::json isoline::text
+                          isoline_small_stack_thread core::platform
                           Catch2::Catch2WithMain core::testing_dialogs)
     # Where tests/debug-guests/ is.
     target_compile_definitions(isoline_symbols_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
