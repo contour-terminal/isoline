@@ -582,8 +582,8 @@ class ComponentStore final: public IBuiltinHost, private isoline::api::IDebugger
     [[nodiscard]] canonical::PendingTrap& pendingTrap() noexcept override { return _pendingTrap; }
 
     /// The threads of the guests, for a debugger's client to list: for now one at most, the one whose code
-    /// runs or is stopped, or where none does, the oldest. Which other threads there are, and their names, is
-    /// not told.
+    /// runs or is stopped, or where none does, one for them all, which is ready if any is. Which other
+    /// threads there are, and their names, is not told.
     /// @return It; none where no call is in progress.
     /// @throws std::bad_alloc When the list cannot be stored.
     [[nodiscard]] std::vector<GuestThread> guestThreads() const;
