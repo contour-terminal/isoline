@@ -518,6 +518,23 @@ struct Executor
         executor.changed.notify_all();
     }
 
+    /// Waits, at most @p limit, until the thread has taken every piece of work submitted: the host's end may
+    /// run work itself (wasi.h), and what it took stays queued here until this thread passes it to a no-op
+    /// run.
+    void waitDrained(std::chrono::milliseconds limit)
+    {
+        auto const deadline = std::chrono::steady_clock::now() + limit;
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            {
+                auto const lock = std::scoped_lock { mutex };
+                if (queue.empty() && runs.load() == submits.load())
+                    return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds { 1 });
+        }
+    }
+
     static void ISOLINE_CALL finalize(void* context) { static_cast<Executor*>(context)->isFinalized = true; }
 };
 
@@ -552,6 +569,7 @@ TEST_CASE("wasi.embedderExecutorReplacesPool", "[c-api][wasi][threading]")
         CHECK(isoline_call_state(call) == ISOLINE_CALL_RETURNED);
         isoline_call_delete(call);
     }
+    executor.waitDrained(std::chrono::seconds { 10 });
     CHECK(executor.runs.load() == executor.submits.load());
     isoline_wasi_grants_delete(grants);
     CHECK_FALSE(executor.isFinalized);
