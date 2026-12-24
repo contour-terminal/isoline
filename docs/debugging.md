@@ -344,7 +344,8 @@ of [`isoline run`](cli.md); a core module reaches none of them. For example:
 ```
 
 The program's standard output and error go to the editor's console unless `stdout` or `stderr` name a file. Its input
-is empty unless `stdin` names a file: a pipe or a terminal is refused. A core module's exported function can be run
+is empty unless `stdin` names a file: a pipe or a terminal is refused. A launch that would
+write (`stdout`, `stderr`, `wasiCallLog`) over a file it reads, such as the program itself, is refused. A core module's exported function can be run
 with `invoke` and `invokeArgs`; its result is printed to the console.
 
 ## Limits
