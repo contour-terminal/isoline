@@ -86,6 +86,13 @@ namespace
         symbols::PausedProgram _program;
     };
 
+    /// The answer to a request whose arguments ask for what is not there.
+    Answer refused(std::string detail)
+    {
+        return { .body = std::unexpected {
+                     RequestError { .code = RequestErrorCode::BadValue, .detail = std::move(detail) } } };
+    }
+
     constexpr bool isControl(char character) noexcept
     {
         return static_cast<unsigned char>(character) < 0x20 || character == 0x7F;
@@ -242,10 +249,6 @@ ShownStop EngineHandlers::shownStop(StopKind kind)
 
 Answer EngineHandlers::step(Request const& request, debug::ResumeKind kind)
 {
-    auto const refused = [](std::string detail) {
-        return Answer { .body = std::unexpected { RequestError { .code = RequestErrorCode::BadValue,
-                                                                 .detail = std::move(detail) } } };
-    };
     if (request.arguments["threadId"].asInteger() != _stoppedThread)
         return refused(std::format("only the thread that stopped can step, which is {}", _stoppedThread));
     auto const name = request.arguments["granularity"].asString().value_or(Granularities.front().name);
@@ -270,6 +273,10 @@ void EngineHandlers::resumed()
 
 Answer EngineHandlers::stackTrace(Request const& request)
 {
+    // The driver has the frames of the thread that stopped alone.
+    if (request.arguments["threadId"].asInteger() != _stoppedThread)
+        return refused(
+            std::format("only the frames of the thread that stopped are known, which is {}", _stoppedThread));
     auto& guest = *_guest->pausedGuest();
     auto const frames = _driver.shown();
     auto const start = std::min(countIn(request.arguments["startFrame"], 0), frames.size());

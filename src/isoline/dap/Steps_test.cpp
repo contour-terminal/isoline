@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -137,13 +138,21 @@ enum class Meanwhile : uint8_t
     return seen;
 }
 
+/// Whether the person continues in the middle of a walk.
+enum class Continued : uint8_t
+{
+    No,
+    BehindTheFirstStep, ///< While the first step runs.
+};
+
 /// The handlers of a session over a debug guest without the session: whatever stops the guest answers a
 /// request to pause too, as if the session parked it at every instruction.
 class ParkedEverywhere final: public detail::IGuestAccess, private IDebuggee
 {
   public:
-    explicit ParkedEverywhere(Walk const& walk):
+    explicit ParkedEverywhere(Walk const& walk, Continued continued = Continued::No):
         _walk { &walk },
+        _continued { continued },
         _guest { walk.guest },
         _modules { ModuleEntry { .name = "guest", .module = _guest.module() } },
         _handlers { *this, *this, Limits {}, countingFrom1(), {} }
@@ -169,6 +178,9 @@ class ParkedEverywhere final: public detail::IGuestAccess, private IDebuggee
         CHECK(_guest.run() > 0);
         return std::move(_seen);
     }
+
+    /// How the guest went on from the stop of a step the person had continued from.
+    [[nodiscard]] std::optional<ResumeKind> dropped() const noexcept { return _dropped; }
 
     // detail::IGuestAccess.
     [[nodiscard]] isoline::debug::PausedGuest* pausedGuest() override { return _paused; }
@@ -197,7 +209,18 @@ class ParkedEverywhere final: public detail::IGuestAccess, private IDebuggee
         // The breakpoint may be met again after the last step.
         if (_seen.size() > _walk->steps.size())
             return {};
+        if (_dropped.has_value())
+            return {};
         _paused = &guest;
+        if (_continued == Continued::BehindTheFirstStep && guest.reason() == isoline::debug::StopReason::Step)
+        {
+            _handlers.continued();
+            auto const verdict = _handlers.decide(guest.reason());
+            // Nothing may be thrown here. A stop to show is as good as any wrong answer.
+            auto const* const resume = std::get_if<isoline::debug::Resume>(&verdict);
+            _dropped = resume != nullptr ? resume->kind : ResumeKind::Proceed;
+            return {};
+        }
         auto resume = guest.reason() == isoline::debug::StopReason::Pause
                           ? isoline::debug::Resume { .kind = ResumeKind::Proceed }
                           : answered(_handlers.decide(guest.reason()));
@@ -211,7 +234,7 @@ class ParkedEverywhere final: public detail::IGuestAccess, private IDebuggee
     {
         while (std::holds_alternative<detail::ShownStop>(verdict))
         {
-            auto const stack = _handlers.answer(Command::StackTrace, {});
+            auto const stack = _handlers.answer(Command::StackTrace, { .arguments = threadOne() });
             _seen.push_back(seenOf(stack.body.value()));
             if (_seen.size() > _walk->steps.size())
                 return {};
@@ -226,6 +249,8 @@ class ParkedEverywhere final: public detail::IGuestAccess, private IDebuggee
     }
 
     Walk const* _walk;
+    Continued _continued;
+    std::optional<ResumeKind> _dropped {};
     isoline::symbols::testing::LiveGuest _guest;
     std::vector<ModuleEntry> _modules;
     detail::EngineHandlers _handlers;
@@ -341,8 +366,10 @@ TEST_CASE("dap.Steps: a person sees the same as the step driver shows, line by l
             }
 }
 
-TEST_CASE("dap.Steps: a breakpoint that is set while a step runs does not end it", "[dap]")
+TEST_CASE("dap.Steps: breakpoints that are set right behind the request for a step do not change it", "[dap]")
 {
+    // The steps are short: most of these are served at the stop. Those that come while a step runs are the
+    // next case's, and that of `works.wat`.
     for (auto const& walk: walks())
         if (!std::ranges::contains(WantsBreakpointLines, walk.name))
             DYNAMIC_SECTION(walk.name)
@@ -443,6 +470,8 @@ TEST_CASE("dap.Steps: a step that cannot be is refused, and the stop stays with 
     CHECK(textAt(editor.ask("next", json::Object { { "threadId", 1 }, { "granularity", "file" } }),
                  { "body", "error", "format" })
           == "there is no granularity `file`");
+    CHECK(textAt(editor.ask("stackTrace", json::Object { { "threadId", 2 } }), { "message" })
+          == "there is no thread 2");
     CHECK(firstFrame(editor) == before);
     CHECK(!editor.hasEvent("stopped"));
 }
@@ -488,6 +517,43 @@ TEST_CASE("dap.Steps: a trap within a step is shown, or passed as the filter say
             CHECK(exitCode(editor) == 134);
             CHECK(!editor.hasEvent("stopped"));
         }
+}
+
+TEST_CASE("dap.Steps: a step goes on over a call that suspends the thread of a component", "[dap]")
+{
+    for (auto const command: { "next", "stepIn" })
+    {
+        INFO(command);
+        auto editor = Editor {};
+        editor.run("yields", { { "stopOnEntry", true } });
+        CHECK(textAt(editor.event("stopped"), { "reason" }) == "entry");
+        auto places = Texts {};
+        for ([[maybe_unused]] auto const step: std::views::iota(0, 9))
+        {
+            CHECK(stepped(editor, command, byInstruction()) == "step");
+            auto const frame = firstFrame(editor);
+            CHECK(textAt(frame, { "name" }) == "yields");
+            places.push_back(textAt(frame, { "instructionPointerReference" }));
+        }
+        // The loop's three instructions, round and round.
+        CHECK(std::ranges::equal(places | std::views::drop(3), places | std::views::take(6)));
+        CHECK(places[0] != places[1]);
+        CHECK(places[1] != places[2]);
+        CHECK(isSuccess(editor.ask("disconnect")));
+        CHECK(editor.join() == SessionEnd::Disconnected);
+        CHECK(!editor.hasEvent("stopped"));
+    }
+}
+
+TEST_CASE("dap.Steps: a step that the person has continued from stops nothing", "[dap]")
+{
+    auto const all = walks();
+    auto const walk = std::ranges::find(all, "overInlinedCallsWithoutOptimisation", &Walk::name);
+    REQUIRE(walk != all.end());
+    // It may be continued while the guest waits for the host in the middle of a step, which the engine keeps.
+    auto handlers = ParkedEverywhere { *walk, Continued::BehindTheFirstStep };
+    CHECK(handlers.walked() == Texts { walk->seen.front() });
+    CHECK(handlers.dropped() == ResumeKind::Continue);
 }
 
 TEST_CASE("dap.Steps: a pause ends a step, and no later stop is of it", "[dap]")

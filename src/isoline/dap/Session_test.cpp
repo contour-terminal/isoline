@@ -400,6 +400,19 @@ TEST_CASE("dap.Session: a program ends with its session, whatever it does and ho
         }
 }
 
+TEST_CASE("dap.Session: a program ends with its session in the middle of a step", "[dap]")
+{
+    for (auto const how: WaysToLeave)
+    {
+        INFO(static_cast<int>(how));
+        auto editor = Editor {};
+        editor.run("works.wat", { { "stopOnEntry", true } });
+        static_cast<void>(editor.event("stopped"));
+        CHECK(isSuccess(editor.ask("next", threadOne())));
+        leave(editor, how);
+    }
+}
+
 TEST_CASE("dap.Session: a program that is stopped ends with its session", "[dap]")
 {
     for (auto const program: { "loops.wat", "sleeps", "yields", "command sleep" })

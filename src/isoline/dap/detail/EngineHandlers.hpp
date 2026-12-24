@@ -138,7 +138,8 @@ class EngineHandlers final: public IRequestHandlers
     symbols::StepDriver _driver;                     ///< The steps, and the frames of the stop shown.
     Stepping _stepping = Stepping::No;
     int64_t _stoppedThread = 1; ///< The thread that stopped last.
-    /// The first frame id of the stop that is shown; ids are never used again in a session.
+    /// The first frame id of the stop that is shown; ids are never used again in a session. Those from here
+    /// on, as many as the driver shows frames, are the stop's; any other is stale.
     int64_t _firstFrame = 1;
     std::size_t _framesGiven = 0; ///< How many ids the stop took.
 };

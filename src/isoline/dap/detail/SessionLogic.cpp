@@ -367,6 +367,10 @@ SessionLogic::Outcome SessionLogic::threads(Request const& request)
 
 SessionLogic::Outcome SessionLogic::stackTrace(Request const& request)
 {
+    auto const thread = request.arguments["threadId"].asInteger().value_or(0);
+    if (!std::ranges::contains(_threads, thread, &ThreadEntry::id))
+        return std::unexpected { RequestError { .code = RequestErrorCode::BadValue,
+                                                .detail = std::format("there is no thread {}", thread) } };
     if (_shown == Shown::Stop)
         return serveByHandlers(Command::StackTrace, request);
     // The guest waits for the host, and has no frame that could be read.

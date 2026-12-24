@@ -6,7 +6,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <variant>
 #include <vector>
 
 #include <isoline/api/Engine.hpp>
@@ -115,19 +114,6 @@ TEST_CASE("dap.EngineHandlers: a module without debug code is named, since nothi
     CHECK(isoline::json::write(events.front())
           == R"({"type":"event","event":"output","body":{"category":"console",)"
              R"("output":"a.wasm: made without debug code, so nothing in it stops\n"}})");
-}
-
-TEST_CASE("dap.EngineHandlers: a step that the person has continued from stops nothing", "[dap]")
-{
-    auto program = IdleProgram { emptyModule(isoline::api::DebugCode::Emitted) };
-    auto guest = NoGuest {};
-    auto handlers = detail::EngineHandlers { program, guest, Limits {}, {}, {} };
-    // A guest that waited for the host in the middle of a step was continued, and the engine keeps the step.
-    handlers.continued();
-    auto const verdict = handlers.decide(isoline::debug::StopReason::Step);
-    auto const* const resume = std::get_if<isoline::debug::Resume>(&verdict);
-    REQUIRE(resume != nullptr);
-    CHECK(resume->kind == isoline::debug::ResumeKind::Continue);
 }
 
 TEST_CASE("dap.EngineHandlers: a person is told what source is missing, but not of a component's glue",
