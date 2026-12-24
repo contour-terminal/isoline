@@ -509,9 +509,8 @@ class ISymbolSource
     /// What a client does for a step, whose kind stays the one its user asked for, and what StepDriver does
     /// for it:
     /// 1. it answers its debugger with stepPlan() of the innermost frame it shows (LogicalFrame::entry);
-    /// 2. at the next stop, if that is for the step's end (debug::StopReason::Step), it asks finishStep(),
-    /// and
-    ///    tells it whether the stack is shallower than at 1, or than where the step last came back to
+    /// 2. at the next stop, if that is for the step's end (debug::StopReason::Step), it asks finishStep()
+    ///    and tells it whether the stack is shallower than at 1, or than where the step last came back to
     ///    (SteppedFrame::Ended);
     /// 3. it answers with the plan it gets, and goes on with 2;
     /// 4. where there is none the step is done, and it shows the stop.
