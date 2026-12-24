@@ -109,7 +109,9 @@ std::vector<BreakpointState> Breakpoints::replace(BreakpointGroup const& group,
     {
         known.file = ClientFiles::keyOf(group.file);
         file = _files->choose(group.file);
-        _files->named(group.file, file);
+        _files->named(group.file,
+                      file,
+                      asked.empty() ? ClientFiles::Breakpoints::None : ClientFiles::Breakpoints::Some);
     }
     auto old = std::vector<int64_t> {};
     for (auto const& [id, row]: _rows)

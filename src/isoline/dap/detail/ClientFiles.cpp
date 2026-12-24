@@ -97,13 +97,13 @@ FileChoice ClientFiles::choose(std::string_view path) const
         choice.files.clear();
         return choice;
     }
-    if (best == symbols::FileFit::SamePath)
-        return choice;
-    // One of these may have the path itself.
+    // One of these may have the path itself, too.
     for (auto const module: unsure)
         choice.remark += std::format("{}{} cannot tell whether it has the file",
                                      choice.remark.empty() ? "" : "; ",
                                      _modules[module].name);
+    if (best == symbols::FileFit::SamePath)
+        return choice;
     choice.remark +=
         std::format("{}taken for {}{}, as the ends of the paths are alike: `sourceMap` of the launch can say "
                     "where the files are",
@@ -124,26 +124,38 @@ std::string ClientFiles::keyOf(std::string_view path)
     return key;
 }
 
-void ClientFiles::named(std::string_view path, FileChoice const& choice)
+void ClientFiles::named(std::string_view path, FileChoice const& choice, Breakpoints breakpoints)
 {
-    // A mere name is no file that an editor has open.
-    if (choice.files.size() != 1 || isMereName(path))
-        return;
-    auto key = keyOf(path);
-    auto const [called, isNew] = _called.try_emplace(choice.files.front().path);
-    if (isNew)
-        called->second.key = key;
-    // Of two files of the client's nothing tells which is the program's.
-    called->second.path =
-        called->second.key == key && choice.sharedParts > 1 ? std::string { path } : std::string {};
-    if (called->second.key != key)
-        called->second.key.clear();
+    auto const key = keyOf(path);
+    // A mere name is no file that an editor has open, and one that is alike by its name alone is another.
+    auto const isClaim = breakpoints == Breakpoints::Some && choice.files.size() == 1
+                         && choice.sharedParts > 1 && !isMereName(path);
+    auto const claimed = isClaim ? choice.files.front().path : std::string {};
+    if (isClaim)
+        _claims.try_emplace(claimed);
+    for (auto& [file, claims]: _claims)
+    {
+        auto const before = shown(file);
+        claims.erase(key);
+        if (file == claimed)
+            claims.emplace(key, Claim { .path = std::string { path }, .sharedParts = choice.sharedParts });
+        if (auto const now = shown(file); keyOf(now) != keyOf(before))
+            _changes.push_back(std::format("{} is shown as {} from now on", file, now));
+    }
+    std::erase_if(_claims, [](auto const& each) { return each.second.empty(); });
 }
 
-std::string const& ClientFiles::shown(std::string const& file) const
+std::string ClientFiles::shown(std::string const& file) const
 {
-    auto const found = _called.find(file);
-    return found != _called.end() && !found->second.path.empty() ? found->second.path : file;
+    auto const found = _claims.find(file);
+    if (found == _claims.end() || found->second.empty())
+        return file;
+    auto const parts = [](auto const& each) {
+        return each.second.sharedParts;
+    };
+    auto const best = std::ranges::max_element(found->second, {}, parts);
+    // Of two that fit alike nothing tells which is the program's.
+    return std::ranges::count(found->second, best->second.sharedParts, parts) == 1 ? best->second.path : file;
 }
 
 } // namespace isoline::dap::detail

@@ -733,20 +733,29 @@ TEST_CASE("dap.Breakpoints: two files of the client that lead to one of the prog
     {
         std::string_view one;
         std::string_view other;
-        std::string_view shown; ///< How the program's file is called once both were named.
+        std::string_view shown; ///< How the program's file is called while both have breakpoints.
+        std::vector<std::string_view>
+            changes {}; ///< What it is called as both are set, and the other is cleared.
     };
     constexpr auto Program = std::string_view { "/guest/shapes.cpp" };
+    constexpr auto Mine = std::string_view { "/home/me/guest/shapes.cpp" };
     for (auto const& row:
          std::vector<Row> { // The program's own file, and that of another program: in either order.
-                            { Program, "/home/me/other/shapes.cpp", Program },
-                            { "/home/me/other/shapes.cpp", Program, Program },
+                            { Program, "/home/me/other/shapes.cpp", Program, {} },
+                            { "/home/me/other/shapes.cpp", Program, Program, {} },
+                            // Another program's beside the person's own copy, which fits better.
+                            { Mine, "/home/me/other/shapes.cpp", Mine, { Mine } },
+                            { "/home/me/other/shapes.cpp", Mine, Mine, { Mine, Program } },
+                            // The program's own beside a copy.
+                            { Mine, Program, Program, { Mine, Program, Mine } },
                             // Two checkouts of the program, none of which is where it was compiled.
-                            { "/home/me/one/guest/shapes.cpp", "/home/me/two/guest/shapes.cpp", Program } })
+                            { Mine, "/home/you/guest/shapes.cpp", Program, { Mine, Program, Mine } } })
     {
         INFO(row.one << " and " << row.other);
         auto rig = Rig { "shapes-o0-v4" };
         auto const line = int64_t { lineWith("shapes.cpp", "return sum * factor;") };
         auto const one = rig.setLinesOf(row.one, { { .line = line } })[0];
+        auto const alone = rig.files.shown(std::string { Program });
         auto const other = rig.setLinesOf(row.other, { { .line = line } })[0];
         CHECK(isSet(one));
         CHECK(isSet(other));
@@ -754,10 +763,16 @@ TEST_CASE("dap.Breakpoints: two files of the client that lead to one of the prog
         CHECK(other.address == where);
         CHECK(rig.hit(where).ids == std::vector { one.id.value(), other.id.value() });
         CHECK(rig.files.shown(std::string { Program }) == row.shown);
-        // Each is cleared by its own requests.
+        // Each is cleared by its own requests, and names nothing any more.
         CHECK(rig.setLinesOf(row.other, {}).empty());
         CHECK(rig.hit(where).ids == std::vector { one.id.value() });
-        CHECK(rig.files.shown(std::string { Program }) == row.shown);
+        CHECK(rig.files.shown(std::string { Program }) == alone);
+        CHECK(rig.setLinesOf(row.other, {}).empty());
+        auto changes = Texts {};
+        for (auto const name: row.changes)
+            changes.push_back(std::format("{} is shown as {} from now on", Program, name));
+        CHECK(rig.files.takeChanges() == changes);
+        CHECK(rig.files.takeChanges().empty());
     }
 }
 
@@ -802,16 +817,53 @@ TEST_CASE("dap.Breakpoints: a source that cannot tell its files is asked for the
     CHECK(state.message.empty());
     CHECK(state.position == isoline::symbols::SourcePosition { .path = "/x/y.c", .line = 7 });
 
-    // Beside a module that is sure of the file it does not count.
+    // Beside a module that is sure of the file it is not asked, but named.
     auto other = isoline::symbols::testing::LiveGuest { "loops-o0-v4" };
     auto const otherMap = isoline::debug::CodeMap::of(other.module()).value();
     views.push_back({ .name = "other",
                       .module = other.module(),
                       .map = otherMap,
                       .symbols = isoline::symbols::DwarfSymbols::create(otherMap).value() });
-    auto const both = detail::ClientFiles { views }.choose("/guest/loops.c");
-    REQUIRE(both.files.size() == 1);
-    CHECK(both.files.front().modules == std::vector { std::size_t { 1 } });
+    for (auto const path: { "/guest/loops.c", "/home/me/guest/loops.c" })
+    {
+        auto const both = detail::ClientFiles { views }.choose(path);
+        REQUIRE(both.files.size() == 1);
+        CHECK(both.files.front().modules == std::vector { std::size_t { 1 } });
+        CHECK(both.remark.starts_with("guest cannot tell whether it has the file"));
+    }
+}
+
+TEST_CASE("dap.Breakpoints: a mere name of more files than are listed says so", "[dap]")
+{
+    /// Lists files of one name.
+    class ManyFiles final: public isoline::symbols::testing::EmptySource
+    {
+      public:
+        explicit ManyFiles(int count): _count { count } {}
+        [[nodiscard]] std::vector<std::string> files() override
+        {
+            auto files = std::vector<std::string> {};
+            for (auto const index: std::views::iota(0, _count))
+                files.push_back(std::format("/{}/main.c", index));
+            return files;
+        }
+
+      private:
+        int _count;
+    };
+    for (auto const count: { 99, 101 })
+    {
+        CAPTURE(count);
+        auto views = std::vector<detail::ModuleView> {};
+        auto guest = isoline::symbols::testing::LiveGuest { "loops-o0-v4" };
+        views.push_back({ .name = "many",
+                          .module = guest.module(),
+                          .map = isoline::debug::CodeMap::of(guest.module()).value(),
+                          .symbols = std::make_unique<ManyFiles>(count) });
+        auto const choice = detail::ClientFiles { views }.choose("main.c");
+        CHECK(choice.files.size() == static_cast<std::size_t>(std::min(count, 100)));
+        CHECK(choice.remark.contains(" and maybe more, as the ends") == (count > 100));
+    }
 }
 
 TEST_CASE("dap.Breakpoints: a module that is listed twice stops as one", "[dap]")
@@ -1274,6 +1326,8 @@ TEST_CASE("dap.Session: a file found by the end of its path is shown by the clie
     CHECK(list->front()["verified"].isTrue());
     CHECK(list->front()["source"] == json::Value { mine });
     CHECK(textAt(list->front(), { "message" }).starts_with("taken for /guest/shapes.cpp, as"));
+    CHECK(textAt(editor.event("output"), { "output" })
+          == "/guest/shapes.cpp is shown as /home/me/guest/shapes.cpp from now on\n");
     CHECK(isSuccess(editor.ask("configurationDone")));
     static_cast<void>(editor.event("stopped"));
     auto const stack = editor.ask("stackTrace", threadOne());

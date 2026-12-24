@@ -326,7 +326,10 @@ Answer EngineHandlers::replaceBreakpoints(Request const& request, BreakpointKind
     if (kind != BreakpointKind::Line)
         for (auto& state: states)
             state.position.path = _files.shown(state.position.path);
-    return { .body = breakpointAnswer(states, _positions) };
+    auto answer = Answer { .body = breakpointAnswer(states, _positions) };
+    for (auto& change: _files.takeChanges())
+        answer.events.push_back(noteEvent({ .text = std::move(change) }));
+    return answer;
 }
 
 Answer EngineHandlers::breakpointLocations(Request const& request)

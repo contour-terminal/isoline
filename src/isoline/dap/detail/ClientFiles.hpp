@@ -2,10 +2,13 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <map>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <isoline/dap/detail/ModuleView.hpp>
@@ -48,10 +51,22 @@ class ClientFiles
     /// @return What it means.
     [[nodiscard]] FileChoice choose(std::string_view path) const;
 
-    /// The client set breakpoints in the file of a path, or cleared them: it has that file.
+    /// Whether a file of the client's has breakpoints.
+    enum class Breakpoints : uint8_t
+    {
+        None,
+        Some,
+    };
+
+    /// The client set the breakpoints in the file of a path.
     /// @param path The path.
     /// @param choice What choose() gave for it.
-    void named(std::string_view path, FileChoice const& choice);
+    /// @param breakpoints Whether there are any now. A file without them names nothing.
+    void named(std::string_view path, FileChoice const& choice, Breakpoints breakpoints);
+
+    /// What a person is to be told: which files are called otherwise since the last call.
+    /// @return A line for each change.
+    [[nodiscard]] std::vector<std::string> takeChanges() { return std::exchange(_changes, {}); }
 
     /// What tells a client's files apart: a path without its spelling. The letters' case is one where the
     /// path is of Windows, with a drive or a share.
@@ -61,21 +76,23 @@ class ClientFiles
 
     /// How the client calls a file.
     /// @param file A path of a symbol source.
-    /// @return The client's path, if one file of the client's alone leads to it, by more than a like name: an
-    ///         editor that cannot open a source is better off than one that opens another program's. Else the
-    ///         same.
-    [[nodiscard]] std::string const& shown(std::string const& file) const;
+    /// @return The path of the client's file with breakpoints that fits it best, by more than a like name: an
+    ///         editor that cannot open a source is better off than one that opens another program's. The same
+    ///         path where there is none, or several fit alike.
+    [[nodiscard]] std::string shown(std::string const& file) const;
 
   private:
     std::span<ModuleView const> _modules;
-    /// What the client's paths say of a file.
-    struct Called
+    /// A file of the client's that leads to one of the program.
+    struct Claim
     {
-        std::string key {};  ///< The file of the client's that led to it first (keyOf()).
-        std::string path {}; ///< How it is called for that; empty where it keeps its own path.
+        std::string path {};         ///< As the client wrote it last.
+        std::size_t sharedParts = 0; ///< How well it fits: symbols::FileFit::sharedParts, more than 1.
     };
 
-    std::map<std::string, Called, std::less<>> _called {}; ///< By the path of a source.
+    /// By the path of a source, and then by keyOf() of the client's.
+    std::map<std::string, std::map<std::string, Claim, std::less<>>, std::less<>> _claims {};
+    std::vector<std::string> _changes {}; ///< takeChanges().
 };
 
 } // namespace isoline::dap::detail
