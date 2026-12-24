@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1607,4 +1608,186 @@ TEST_CASE("Formatter.containersOfTheRealLibraryInMemoryThatHoldsNone", "[symbols
             CHECK(guest.bytesRead < 100'000'000);
         }
     }
+}
+
+TEST_CASE("Formatter.explanationsWhileAnotherThreadChangesTheValue", "[symbols]")
+{
+    auto layouts = Layouts {};
+    auto const integer = layouts.made.integer();
+    auto const inner = layouts.structure("Inner", 4, { { "x", integer, 0 } });
+    auto const box =
+        layouts.structure("Box", 8, { { "tag", integer, 0 }, { "to", layouts.pointerTo(inner), 4 } });
+    layouts.open(R"({ "type": "Box", "variants": [
+        { "when": "tag == 2", "valid": "to.x == 7", "choice": { "value": "to.x" } } ] })");
+    layouts.put(0x200, { 7 });
+    auto& guest = layouts.guest();
+    // The value is repaired right before each of the reads in turn.
+    auto reasons = std::set<std::string> {};
+    for (auto const broken: { std::array<uint64_t, 2> { 1, 0x200 }, std::array<uint64_t, 2> { 2, 0 } })
+        for (auto const last: std::views::iota(0, 60))
+        {
+            guest.beforeRead = {};
+            layouts.put(0x100, { broken[0], broken[1] });
+            guest.beforeRead = [&guest, left = last]() mutable {
+                if (left-- != 0)
+                    return;
+                guest.put(0x100, 2, 4);
+                guest.put(0x104, 0x200, 4);
+            };
+            auto const text = layouts.at(box, 0x100).explanation();
+            reasons.insert(text.substr(text.find("variant in line") + 19));
+        }
+    guest.beforeRead = {};
+    for (auto const* const expected: { "the value changed while it was looked at",
+                                       "it fits and is shown",
+                                       "`to` leads to nothing that can be read" })
+        CHECK(std::ranges::any_of(reasons, [&](std::string const& each) { return each.contains(expected); }));
+    // Never nothing.
+    CHECK(std::ranges::none_of(reasons, [](std::string const& each) { return each.ends_with(": "); }));
+}
+
+namespace
+{
+
+/// A value of three elements, 7, 8 and 9, for a rule of each kind that has children. All of it lies behind a
+/// pointer, so that every path of a rule reads the guest.
+class EveryKind
+{
+  public:
+    struct Row
+    {
+        std::string_view name;
+        std::string_view variant; ///< The kind, as in a file of rules.
+    };
+
+    static constexpr auto Rows = std::to_array<Row>({
+        { "items by size", R"("items": { "data": "to.data", "size": "to.size" })" },
+        { "items by end", R"("items": { "data": "to.data", "end": "to.end" })" },
+        { "items of an array", R"("items": { "array": "to.array" })" },
+        { "list", R"("list": { "first": "to.nodes", "next": "next", "node": "Node", "value": "value" })" },
+        { "tree",
+          R"("tree": { "root": "to.root", "left": "left", "right": "right", "node": "Leaf", "value": "value" })" },
+        { "segments",
+          R"("segments": { "blocks": "to.map", "end": "to.mapEnd", "start": 0, "size": "to.size", "blockBytes": 8 })" },
+        { "fields",
+          R"("fields": { "members": [ { "name": "[0]", "path": "to.three.a" },
+             { "name": "[1]", "path": "to.three.b" }, { "name": "[2]", "path": "to.three.c" } ] })" },
+        { "choice of a value", R"("choice": { "value": "to.array" })" },
+        { "choice of a pointer", R"("choice": { "pointer": "to.other" })" },
+        { "adapter", R"("adapter": { "member": "to.array" })" },
+        { "adapter of a value with a rule", R"("adapter": { "member": "to.wrapped" })" },
+    });
+
+    EveryKind()
+    {
+        auto& made = layouts.made;
+        auto const integer = made.integer();
+        auto const pointer = layouts.pointerTo(integer);
+        auto const table = layouts.pointerTo(pointer);
+        auto const nodeOf = [&](std::string_view name, std::vector<std::string_view> const& links) {
+            auto const type =
+                made.begin(Tag::StructureType, { named(name), number(At::ByteSize, 4 * (links.size() + 1)) });
+            auto places = std::vector<uint32_t> {};
+            for (auto const& link: links)
+                places.push_back(layouts.link(link, 4 * places.size()));
+            made.member("value", integer, 4 * links.size());
+            made.end();
+            auto const toNode = layouts.pointerTo(type);
+            for (auto const place: places)
+                made.retarget(place, toNode);
+            return toNode;
+        };
+        auto const toNode = nodeOf("Node", { "next" });
+        auto const toLeaf = nodeOf("Leaf", { "left", "right" });
+        auto const three =
+            layouts.structure("Three", 12, { { "a", integer, 0 }, { "b", integer, 4 }, { "c", integer, 8 } });
+        auto const wrapped =
+            layouts.structure("Wrapped", 8, { { "data", pointer, 0 }, { "size", integer, 4 } });
+        auto const held = layouts.structure("Held",
+                                            64,
+                                            { { "data", pointer, 0 },
+                                              { "end", pointer, 4 },
+                                              { "size", integer, 8 },
+                                              { "nodes", toNode, 12 },
+                                              { "root", toLeaf, 16 },
+                                              { "map", table, 20 },
+                                              { "mapEnd", table, 24 },
+                                              { "other", layouts.pointerTo(made.array(integer, { 3 })), 28 },
+                                              { "array", made.array(integer, { 3 }), 32 },
+                                              { "three", three, 44 },
+                                              { "wrapped", wrapped, 56 } });
+        box = layouts.structure("Box", 4, { { "to", layouts.pointerTo(held), 0 } });
+        layouts.open("");
+    }
+
+    /// Takes the rule of one row, with a text that tells the number of children.
+    void use(Row const& row)
+    {
+        layouts.formats = std::make_shared<detail::FormatContext>(
+            Formatters { .user = { Layouts::rulesOf(std::format(
+                             R"({{ "type": "Box", "summary": "{{size}} inside", "variants": [ {{ {} }} ] }},
+                   {{ "type": "Wrapped", "variants": [ {{ "items": {{ "data": "data", "size": "size" }} }} ] }})",
+                             row.variant)) } });
+    }
+
+    /// Writes the value and forgets what another thread does.
+    void fill() const
+    {
+        layouts.guest().beforeRead = {};
+        layouts.put(Box, { Held });
+        layouts.put(Held, { 0x300, 0x30c, 3, 0x400, 0x500, 0x600, 0x608, 0x300, 7, 8, 9, 7, 8, 9, 0x300, 3 });
+        layouts.put(0x300, { 7, 8, 9 });
+        layouts.put(0x400, { 0x410, 7 });
+        layouts.put(0x410, { 0x420, 8 });
+        layouts.put(0x420, { 0, 9 });
+        layouts.put(0x500, { 0x510, 0x520, 8 });
+        layouts.put(0x510, { 0, 0, 7 });
+        layouts.put(0x520, { 0, 0, 9 });
+        layouts.put(0x600, { 0x700, 0x708 });
+        layouts.put(0x700, { 7, 8, 9 });
+    }
+
+    [[nodiscard]] Value value() const { return layouts.at(box, Box); }
+
+    static constexpr auto Box = uint64_t { 0x100 };
+    static constexpr auto Held = uint64_t { 0x200 };
+
+    Layouts layouts;
+    uint32_t box = 0;
+};
+
+} // namespace
+
+TEST_CASE("Formatter.anotherThreadMayChangeEveryKindAtAnyTime", "[symbols]")
+{
+    auto kinds = EveryKind {};
+    auto& guest = kinds.layouts.guest();
+    auto shown = std::set<std::string> {};
+    for (auto const& row: EveryKind::Rows)
+    {
+        CAPTURE(row.name);
+        kinds.use(row);
+        // The pointer that every path goes through becomes null right before each of the reads in turn.
+        for (auto const last: std::views::iota(0, 80))
+        {
+            CAPTURE(last);
+            auto const ask = [&](auto const& question) {
+                kinds.fill();
+                auto const value = kinds.value();
+                guest.beforeRead = [&guest, left = last]() mutable {
+                    if (left-- == 0)
+                        guest.put(EveryKind::Box, 0, 4);
+                };
+                return question(value);
+            };
+            shown.insert(ask([](Value const& value) { return value.text(); }));
+            shown.insert(ask([](Value const& value) { return pageText(value); }));
+            CHECK_FALSE(ask([](Value const& value) { return value.explanation(); }).ends_with(": "));
+        }
+    }
+    guest.beforeRead = {};
+    // The whole value; or the rule does not fit any more, as what it needs is gone; never a part or a guess.
+    CHECK(shown
+          == std::set<std::string> {
+              "3 inside", "[0] = 7, [1] = 8, [2] = 9", "damaged, or not constructed", "to = null" });
 }

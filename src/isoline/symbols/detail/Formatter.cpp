@@ -193,15 +193,36 @@ namespace
             });
         }
 
+        /// A pointer, and where it led when it was read.
+        struct Pointer
+        {
+            TypedValuePtr value;  ///< It, never null.
+            uint64_t address = 0; ///< Where it led; the guest's other threads may change it since.
+        };
+
+        /// The pointer a path leads to. Who needs both the pointer and its address takes them from one
+        /// answer: a second look at the path may fail where the first did not.
+        [[nodiscard]] Found<Pointer> pointer(Path const& path) const
+        {
+            return at(path).and_then([](TypedValuePtr const& found) {
+                return addressIn(*found).transform(
+                    [&](uint64_t address) { return Pointer { .value = found, .address = address }; });
+            });
+        }
+
         /// Where a pointer leads.
         [[nodiscard]] Found<uint64_t> pointerAt(Path const& path) const
         {
-            return at(path).and_then([](TypedValuePtr const& found) -> Found<uint64_t> {
-                if (!found->isPointer())
-                    return std::unexpected { Miss::Layout };
-                auto const address = found->asUnsigned();
-                return address.has_value() ? Found<uint64_t> { *address } : missing(*found);
-            });
+            return pointer(path).transform([](Pointer const& found) { return found.address; });
+        }
+
+        /// Where a value leads that must be a pointer.
+        [[nodiscard]] static Found<uint64_t> addressIn(ITypedValue& value)
+        {
+            if (!value.isPointer())
+                return std::unexpected { Miss::Layout };
+            auto const address = value.asUnsigned();
+            return address.has_value() ? Found<uint64_t> { *address } : missing(value);
         }
 
         /// The number something is.
@@ -767,7 +788,7 @@ namespace
             return size->value_or(bound) <= bound ? Found<uint64_t> { size->value_or(bound) }
                                                   : std::unexpected { Miss::Damaged };
         }
-        auto const begin = _evaluator->pointerAt(*kind.data);
+        auto const begin = Evaluator::addressIn(data);
         auto const end = _evaluator->pointerAt(*kind.end);
         if (!begin.has_value() || !end.has_value())
             return std::unexpected { begin.has_value() ? end.error() : begin.error() };
@@ -923,14 +944,15 @@ namespace
 
     Found<ShapePtr> ShapeMaker::operator()(SegmentsKind const& kind) const
     {
-        auto const begin = _evaluator->pointerAt(kind.blocks);
+        auto const begin = _evaluator->pointer(kind.blocks);
         auto const start = _evaluator->size(kind.start);
         auto const size = _evaluator->size(kind.size);
-        for (auto const& miss:
-             { begin.transform([](auto) {}), start.transform([](auto) {}), size.transform([](auto) {}) })
+        for (auto const& miss: { begin.transform([](auto const&) {}),
+                                 start.transform([](auto) {}),
+                                 size.transform([](auto) {}) })
             if (!miss.has_value())
                 return std::unexpected { miss.error() };
-        auto const blocks = *_evaluator->at(kind.blocks);
+        auto const& blocks = begin->value;
         auto layout = SegmentsShape::Layout { .start = *start, .size = *size };
         if (*size == 0)
             return std::make_shared<SegmentsShape>(blocks, layout);
@@ -954,7 +976,7 @@ namespace
             if (!end.has_value())
                 return std::unexpected { end.error() };
             auto const pointerBytes = pointer->byteSize().value_or(1);
-            if (*end < *begin || used > (*end - *begin) / pointerBytes)
+            if (*end < begin->address || used > (*end - begin->address) / pointerBytes)
                 return std::unexpected { Miss::Damaged };
         }
         // Blocks closer to each other than one is long: the rule is for another version of the library.
@@ -1033,16 +1055,15 @@ namespace
                 });
         if (!kind.pointer.has_value())
             return std::make_shared<WordShape>(kind.text);
-        auto const address = _evaluator->pointerAt(*kind.pointer);
-        if (!address.has_value())
-            return std::unexpected { address.error() };
-        if (*address == 0)
+        auto const pointer = _evaluator->pointer(*kind.pointer);
+        if (!pointer.has_value())
+            return std::unexpected { pointer.error() };
+        if (pointer->address == 0)
             return std::make_shared<WordShape>("null");
-        auto const pointer = *_evaluator->at(*kind.pointer);
         // One to `void` or to a function has no target, but says where it leads.
-        auto target = pointer->target();
+        auto target = pointer->value->target();
         if (target == nullptr)
-            return std::make_shared<StandInShape>(pointer, StandInAccess::ReadOnly);
+            return std::make_shared<StandInShape>(pointer->value, StandInAccess::ReadOnly);
         return std::make_shared<StandInShape>(std::move(target), StandInAccess::ReadWrite);
     }
 
@@ -1194,6 +1215,10 @@ namespace
         }
 
       private:
+        /// Why a variant did not fit where nothing is wrong when it is asked: another thread of the guest
+        /// wrote to the value in between.
+        static constexpr auto ChangedText = "the value changed while it was looked at";
+
         /// Whether the variants behind one count.
         enum class Next : uint8_t
         {
@@ -1406,26 +1431,28 @@ namespace
         {
             auto const when = evaluator.hold(variant.when);
             if (when != true)
-                return { .text = faultOn(evaluator, variant.when).value_or(""),
+                return { .text = faultOn(evaluator, variant.when).value_or(ChangedText),
                          .next = when.has_value() || when.error() == Miss::Layout ? Next::GoOn : Next::Stop };
             for (auto const& path: pathsOf(variant.kind))
                 if (auto fault = faultOn(evaluator, path))
                     return { .text = *std::move(fault),
-                             .next = evaluator.at(path).error() == Miss::Layout ? Next::GoOn : Next::Stop };
+                             .next = evaluator.at(path).error_or(Miss::Damaged) == Miss::Layout
+                                         ? Next::GoOn
+                                         : Next::Stop };
             auto const& summary = variant.summary.has_value() ? variant.summary : rule.summary;
             if (summary.has_value())
                 for (auto const& piece: summary->pieces)
                     if (auto const* const path = std::get_if<Path>(&piece); path != nullptr)
                         if (evaluator.at(*path).error_or(Miss::Damaged) == Miss::Layout)
                             return { .text = std::format("the summary: {}",
-                                                         faultOn(evaluator, *path).value_or("")) };
+                                                         faultOn(evaluator, *path).value_or(ChangedText)) };
             auto const shape = std::visit(ShapeMaker { *_context, evaluator }, variant.kind);
             if (!shape.has_value() && shape.error() == Miss::Layout)
                 return { .text = faultInNodes(evaluator, variant.kind)
                                      .value_or("a member is not of the type that the rule needs") };
             auto const valid = evaluator.hold(variant.valid);
             if (valid != true)
-                return { .text = faultOn(evaluator, variant.valid).value_or(""),
+                return { .text = faultOn(evaluator, variant.valid).value_or(ChangedText),
                          .next =
                              valid.has_value() || valid.error() != Miss::Layout ? Next::Stop : Next::GoOn };
             if (!shape.has_value())
