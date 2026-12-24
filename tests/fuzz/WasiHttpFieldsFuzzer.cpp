@@ -592,12 +592,15 @@ class Program
             entries.emplace_back(name, bytesOf(value));
             if (expected != "ok")
                 continue;
-            // Each entry in turn: its syntax, then the forbidden set, then the size with it.
+            // Each entry in turn: its syntax, then the forbidden set, then the size with it. The added entry
+            // is named, not a temporary: GCC 16 reads a temporary bound to fits()'s reference as dangling
+            // here.
+            auto const added = Model { ModelEntry { .name = name, .value = value } };
             if (!isValidName(name) || !isValidValue(value))
                 expected = "invalid-syntax";
             else if (isForbidden(name))
                 expected = "forbidden";
-            else if (!fits(model, {}, Model { ModelEntry { .name = name, .value = value } }, fuzzLimits()))
+            else if (!fits(model, {}, added, fuzzLimits()))
                 expected = "size-exceeded";
             else
                 model.push_back(ModelEntry { .name = std::move(name), .value = std::move(value) });
@@ -620,8 +623,8 @@ class Program
         auto expected = refusalOfName(*slot, name).value_or("ok");
         if (expected == "ok" && !isValidValue(value))
             expected = "invalid-syntax";
-        if (expected == "ok"
-            && !fits(slot->model, {}, Model { ModelEntry { .name = name, .value = value } }, fuzzLimits()))
+        auto const added = Model { ModelEntry { .name = name, .value = value } };
+        if (expected == "ok" && !fits(slot->model, {}, added, fuzzLimits()))
             expected = "size-exceeded";
         auto const result = fieldsOf(*slot)->append(_call, name, bytesOf(value));
         if (auto const compared = compare("append", result, expected, name); !compared)
