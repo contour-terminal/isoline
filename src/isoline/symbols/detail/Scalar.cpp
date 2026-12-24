@@ -279,7 +279,9 @@ namespace
         auto result = std::optional<Wide> {};
         for (auto const& each: enumerators)
         {
-            if (shown.empty() || trimmed(shownName(each.name)) != shown)
+            // Shown a name gets no shorter, and there may be many long ones.
+            if (shown.empty() || trimmed(each.name).size() > shown.size()
+                || trimmed(shownName(each.name)) != shown)
                 continue;
             if (result.has_value() && *result != each.value)
                 return std::unexpected { SymbolError {
@@ -295,19 +297,19 @@ namespace
                                                                    std::string_view enumeration,
                                                                    std::string_view text)
     {
+        // A damaged name may have a `::` of its own.
+        auto value = enumeratorShownAs(enumerators, text);
         auto const colons = text.rfind("::");
-        auto const name = colons == std::string_view::npos ? text : text.substr(colons + 2);
-        if (colons != std::string_view::npos)
+        if (value.has_value() && !value->has_value() && colons != std::string_view::npos)
         {
             auto const scope = text.substr(0, colons);
             auto const isTail =
                 enumeration.ends_with(scope)
                 && (enumeration.size() == scope.size()
                     || enumeration.substr(0, enumeration.size() - scope.size()).ends_with("::"));
-            if (!isTail)
-                return refused(SymbolErrorCode::OutOfRange);
+            if (isTail)
+                value = enumeratorShownAs(enumerators, text.substr(colons + 2));
         }
-        auto const value = enumeratorShownAs(enumerators, name);
         if (!value.has_value())
             return std::unexpected { value.error() };
         return value->has_value() ? std::expected<Wide, SymbolError> { **value }
@@ -340,16 +342,18 @@ namespace
     {
         auto const list = types.enumeratorsOf(type);
         auto const& enumerators = *list;
-        // The whole text first: a damaged name may have anything in it, also what stands between two names.
-        auto const whole = enumeratorShownAs(enumerators, text);
-        if (!whole.has_value())
-            return std::unexpected { whole.error() };
+        // A damaged name may read as a number or have a `|` in it. What such a text means in every
+        // enumeration comes first, and the name last.
         auto const isNumber = !text.empty() && std::string_view { "+-0123456789" }.contains(text.front());
-        if (isNumber && !whole->has_value())
-            return parseNumber(text, count, type.signedness);
+        if (isNumber)
+            if (auto const number = parseNumber(text, count, type.signedness); number.has_value())
+                return number;
         auto const enumeration = types.nameOf(Type { .written = type.actual, .actual = type.actual });
-        auto const result = whole->has_value() ? std::expected<Wide, SymbolError> { **whole }
-                                               : flagsNamed(enumerators, enumeration, text);
+        auto result = flagsNamed(enumerators, enumeration, text);
+        if (!result.has_value() && text.contains('|'))
+            if (auto const whole = enumeratorShownAs(enumerators, text);
+                whole.has_value() && whole->has_value())
+                result = **whole;
         if (!result.has_value())
             return result;
         auto const bits = result->lowest(count);

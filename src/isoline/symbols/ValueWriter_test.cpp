@@ -176,7 +176,7 @@ TEST_CASE("ValueWriter.enumeratorsAsTheyAreShown", "[symbols]")
         made.begin(Tag::EnumerationType, { named("Damaged"), ofType(natural), number(At::ByteSize, 4) });
     auto const names = std::to_array<std::pair<std::string_view, uint32_t>>({
         { "\xa4\x11", 1 },
-        { "Left | Right", 2 },
+        { "Up | Down", 2 },
         { " a::b ", 3 },
         { "7", 4 },
         { "\x01", 5 },
@@ -190,7 +190,7 @@ TEST_CASE("ValueWriter.enumeratorsAsTheyAreShown", "[symbols]")
     made.end();
     auto stopped = Stopped { made };
     auto const value = stopped.at(type, 0x40);
-    for (auto const each: { 1U, 2U, 3U, 4U, 8U })
+    for (auto const each: { 1U, 2U, 3U, 8U })
     {
         stopped.guest.put(0x40, each, 4);
         auto const text = value->text();
@@ -201,6 +201,9 @@ TEST_CASE("ValueWriter.enumeratorsAsTheyAreShown", "[symbols]")
         CHECK(value->text() == text);
     }
     CHECK_FALSE(refusal(value->write("Damaged::Twice")).has_value());
+    // A number is one, whatever enumerator has it for a name.
+    CHECK_FALSE(refusal(value->write("7")).has_value());
+    CHECK(stopped.guest.get(0x40, 4) == 7);
     // The bytes themselves are as good.
     CHECK_FALSE(refusal(value->write("\xa4\x11")).has_value());
     CHECK(stopped.guest.get(0x40, 4) == 1);
@@ -219,6 +222,35 @@ TEST_CASE("ValueWriter.enumeratorsAsTheyAreShown", "[symbols]")
     stopped.guest.put(0x40, 16, 4);
     CHECK(value->text() == "16");
     CHECK(refusal(value->write(" ")) == OutOfRange);
+}
+
+TEST_CASE("ValueWriter.flagsBeforeANameThatReadsAsThem", "[symbols]")
+{
+    auto made = Description {};
+    auto const natural = made.base("unsigned int", Encoding::Unsigned, 4);
+    auto const type =
+        made.begin(Tag::EnumerationType, { named("Flags"), ofType(natural), number(At::ByteSize, 4) });
+    auto const names = std::to_array<std::pair<std::string_view, uint32_t>>(
+        { { "Left", 1 }, { "Left | Right", 2 }, { "Right", 4 }, { "a::b", 8 } });
+    for (auto const& [name, value]: names)
+        made.add(Tag::Enumerator, { named(name), number(At::ConstValue, value) });
+    made.end();
+    auto stopped = Stopped { made };
+    auto const value = stopped.at(type, 0x40);
+    struct Row
+    {
+        std::string_view text;
+        uint64_t bits;
+    };
+    for (auto const& row: { Row { "Left | Right", 5 }, Row { "Right | a::b", 12 }, Row { "Flags::Left", 1 } })
+    {
+        CAPTURE(row.text);
+        stopped.guest.put(0x40, 0, 4);
+        CHECK_FALSE(refusal(value->write(row.text)).has_value());
+        CHECK(stopped.guest.get(0x40, 4) == row.bits);
+    }
+    stopped.guest.put(0x40, 12, 4);
+    CHECK(value->text() == "Right | a::b");
 }
 
 TEST_CASE("ValueWriter.refused", "[symbols]")
