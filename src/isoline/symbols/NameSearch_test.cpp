@@ -783,7 +783,11 @@ TEST_CASE("NameSearch.anIndexKnowsWhichNamesItLost", "[symbols]")
     // A name that the program does not have was not lost.
     CHECK_FALSE(small.lostValue(detail::QualifiedName { "nothing" }).has_value());
     CHECK_FALSE(small.firstFailure().has_value());
-    CHECK(small.keptBytes() > index(uint64_t { 1 } << 20U).keptBytes());
+    // What it keeps to know that is a part of its room, however little that is.
+    CHECK(small.keptBytes() < uint64_t { 2 } << 10U);
+    CHECK(index(1).keptBytes() <= sizeof(uint64_t));
+    CHECK(index(1).lostValue(nameOf(0)).has_value());
+    CHECK(index(0).lostValue(nameOf(0)).has_value());
 
     auto const large = index(uint64_t { 1 } << 20U);
     CHECK(large.values(nameOf(Many - 1)).size() == 1);
