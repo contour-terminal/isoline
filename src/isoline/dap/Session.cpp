@@ -9,7 +9,6 @@
 #include <expected>
 #include <mutex>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -30,19 +29,8 @@ namespace isoline::dap
 
 namespace
 {
-    /// What a person is told of a thread that is not debugged.
-    constexpr auto UndebuggedThread =
-        std::string_view { "a second thread of the program runs beside the one that is debugged: it "
-                           "stops at a pause and at a trap alone, so breakpoints in what it calls are "
-                           "missed\n" };
-
     /// What a person is told of an exception that says nothing.
     constexpr auto UnknownFailure = std::string_view { "it failed for a reason it does not name" };
-
-    std::span<std::byte const> bytesOf(std::string_view text) noexcept
-    {
-        return std::as_bytes(std::span { text });
-    }
 
     /// The end of the session, which its other threads wait for.
     class Ending
@@ -198,12 +186,6 @@ class Session::Parts final:
         if (_filter->passes(guest.reason(), again ? detail::Thrown::Again : detail::Thrown::Anew))
             return { .kind = debug::ResumeKind::Proceed };
         return _gate.stopped(guest.reason(), &guest);
-    }
-
-    void onUndebuggedContext() override
-    {
-        // Whether there is room does not matter: it is one line, and nothing waits for it.
-        static_cast<void>(_events.write(OutputCategory::Console, bytesOf(UndebuggedThread)));
     }
 
     // detail::IGuestSignals.

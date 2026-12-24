@@ -644,12 +644,10 @@ TEST_CASE("dap.Session: a program of the SDK that traps stops once, with its fra
     CHECK(!editor.hasEvent("stopped"));
 }
 
-TEST_CASE("dap.Session: a trap beside a thread that waits is one stop, and the second thread is named",
-          "[dap]")
+TEST_CASE("dap.Session: a trap beside a thread that waits is one stop", "[dap]")
 {
     auto editor = Editor {};
     editor.run("traps");
-    editor.awaitOutput("console", "a second thread of the program runs");
     CHECK(stopReason(editor) == "exception");
     CHECK(frameNames(editor) == std::vector<std::string> { "traps" });
     CHECK(isSuccess(editor.ask("continue", threadOne())));
