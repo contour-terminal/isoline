@@ -47,11 +47,23 @@ enum class ReferenceError : uint8_t
     SessionIsFull, ///< The session has used all numbers there are (Limits::references).
 };
 
-/// What a client was shown a child as.
+/// A child that a client was shown.
 struct SentChild
 {
     uint64_t index = 0; ///< Its number in its container.
-    std::string own {}; ///< The name its source gave it, which may be that of another child, too.
+    /// The name its source gave it, as a person is shown it. Another child may have the same.
+    std::string own {};
+    std::size_t whole = 0; ///< A hash of the name before it was cut.
+
+    /// Whether a child that is there now can be it.
+    /// @param name The name the source gives that one.
+    [[nodiscard]] bool isNamed(std::string_view name) const noexcept { return hashOf(name) == whole; }
+
+    /// The hash of a name.
+    [[nodiscard]] static std::size_t hashOf(std::string_view name) noexcept
+    {
+        return std::hash<std::string_view> {}(name);
+    }
 };
 
 /// The references of one stop, which a client opens scopes and values by.
@@ -63,9 +75,9 @@ class References
 {
   public:
     /// @param limits How many there may be: Limits::referencesOfStop of one stop, the names of children
-    ///               included, and Limits::references of all.
+    ///               included, and Limits::references of all. A name is cut to Limits::nameBytes.
     explicit References(Limits const& limits) noexcept:
-        _mostOfStop { limits.referencesOfStop }, _most { limits.references }
+        _mostOfStop { limits.referencesOfStop }, _most { limits.references }, _nameBytes { limits.nameBytes }
     {
     }
 
@@ -93,8 +105,9 @@ class References
     /// Precondition (checked): find() gives something for it.
     void keep(int64_t reference, symbols::Value value);
 
-    /// The name a client is shown a child by. It is the child's own, or if another child of its container
-    /// has that already, `name (2)`, `name (3)` and so on. It stays the same as long as the child's own does.
+    /// The name a client is shown a child by. It is the child's own, cut if it is long, or if another child
+    /// of its container is shown by that already, `name (2)`, `name (3)` and so on. It stays the same as long
+    /// as the child's own does.
     /// @param container The scope or value the child is in.
     /// @param index The child's number there.
     /// @param own Its own name.
@@ -123,12 +136,23 @@ class References
         std::optional<symbols::Value> value; ///< What was read there.
     };
 
+    /// A child as a client was shown it, beside the name it was shown by.
+    struct Child
+    {
+        uint64_t index = 0;          ///< SentChild::index.
+        std::size_t ownSize = 0;     ///< How much of the name shown is SentChild::own.
+        std::size_t whole = 0;       ///< SentChild::whole.
+        uint64_t lastRepetition = 1; ///< The last number given to another child of this name.
+    };
+
+    /// The children by the names shown.
+    using Children = std::map<std::string, Child, std::less<>>;
+
     /// The children of a container as a client was shown them.
     struct Names
     {
-        std::map<uint64_t, std::string> shown {};                    ///< By their numbers.
-        std::map<std::string, SentChild, std::less<>> children {};   ///< By the names shown.
-        std::map<std::string, uint64_t, std::less<>> repetitions {}; ///< The last (N) of an own name.
+        Children children {};                              ///< Each has its name here alone.
+        std::map<uint64_t, Children::iterator> byIndex {}; ///< The same by their numbers.
     };
 
     /// Whether the stop may have one more reference or name.
@@ -139,6 +163,7 @@ class References
 
     std::size_t _mostOfStop;               ///< Limits::referencesOfStop.
     std::size_t _most;                     ///< Limits::references.
+    std::size_t _nameBytes;                ///< Limits::nameBytes.
     int64_t _first = 1;                    ///< The first number of this stop.
     std::vector<Entry> _entries {};        ///< Those of this stop, by their numbers from there on.
     std::map<Origin, int64_t> _numbers {}; ///< The numbers of the ways.

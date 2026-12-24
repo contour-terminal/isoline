@@ -102,7 +102,7 @@ class Variables
 
         Filter filter = Filter::All;      ///< Which.
         uint64_t start = 0;               ///< The first, from the container's first one on.
-        std::optional<uint32_t> count {}; ///< How many; nothing where the client leaves it to the server.
+        std::optional<uint64_t> count {}; ///< How many; nothing where the client leaves it to the server.
     };
 
     /// What can go wrong with a page.

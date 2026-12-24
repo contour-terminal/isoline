@@ -636,7 +636,7 @@ inline constexpr auto RequestErrorTable = std::to_array<RequestErrorRow>({
       .showUser = ShowUser::Yes },
     { .code = RequestErrorCode::StaleReference,
       .word = "",
-      .before = "it belongs to an earlier stop, and the program has run since",
+      .before = "it belongs to an earlier stop",
       .after = "",
       .showUser = ShowUser::No },
 });

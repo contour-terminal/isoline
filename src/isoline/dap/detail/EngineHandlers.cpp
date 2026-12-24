@@ -23,7 +23,7 @@
 #include <isoline/dap/detail/Breakpoints.hpp>
 #include <isoline/dap/detail/ClientPositions.hpp>
 #include <isoline/dap/detail/ModuleView.hpp>
-#include <isoline/dap/detail/Output.hpp>
+#include <isoline/dap/detail/ShownName.hpp>
 #include <isoline/dap/detail/StoppedException.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/PausedProgram.hpp>
@@ -111,11 +111,6 @@ namespace
                      RequestError { .code = RequestErrorCode::BadValue, .detail = std::move(detail) } } };
     }
 
-    constexpr bool isControl(char character) noexcept
-    {
-        return static_cast<unsigned char>(character) < 0x20 || character == 0x7F;
-    }
-
     /// A count or position the client gave, of which a negative one is 0.
     std::size_t countIn(json::Value const& value, std::size_t absent)
     {
@@ -123,15 +118,6 @@ namespace
         return number.has_value() ? static_cast<std::size_t>(std::max(*number, int64_t { 0 })) : absent;
     }
 } // namespace
-
-std::string shownName(std::string_view name, std::size_t most)
-{
-    auto shown = std::string { name.substr(0, endOfCharacters(name.substr(0, most))) };
-    std::ranges::replace_if(shown, isControl, '?');
-    if (shown.size() < name.size())
-        shown += "...";
-    return shown;
-}
 
 EngineHandlers::EngineHandlers(IDebuggee& program,
                                debug::Debugger& debugger,

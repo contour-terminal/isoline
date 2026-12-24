@@ -47,6 +47,7 @@ struct Made
 {
     std::string name {};
     std::string text = "1";
+    std::string type = "int";
     std::vector<Value> children {};
     /// The count it tells; nothing for one that only a walk can count.
     ChildCount count { 0 };
@@ -75,7 +76,7 @@ class MadeValue final: public IValue
     explicit MadeValue(Made made): _made { std::move(made) } {}
 
     [[nodiscard]] std::string name() const override { return _made.name; }
-    [[nodiscard]] std::string typeName() const override { return "int"; }
+    [[nodiscard]] std::string typeName() const override { return _made.type; }
     [[nodiscard]] std::string text() override { return _made.text; }
     [[nodiscard]] ChildCount childCount() override { return _made.count; }
     [[nodiscard]] Children children(uint64_t first, uint32_t count) override
@@ -108,6 +109,7 @@ struct Numbers
 {
     std::vector<std::string> names { "a", "b", "b" };
     std::vector<std::string> values { "1", "2", "3" };
+    uint64_t parts = 0; ///< How many parts each number has.
     int writes = 0;
 };
 
@@ -121,6 +123,7 @@ class Fleeting final: public IValue
         List,
         Raw,
         Number,
+        Part, ///< Of a number: a value that has the number's text.
     };
 
     Fleeting(Numbers& numbers, What what, std::size_t place = 0):
@@ -130,23 +133,34 @@ class Fleeting final: public IValue
 
     [[nodiscard]] std::string name() const override
     {
+        if (_what == What::Part)
+            return "part";
         return _what == What::Number ? now().names.at(_place) : "list";
     }
     [[nodiscard]] std::string typeName() const override { return "int"; }
     [[nodiscard]] std::string text() override
     {
-        return _what == What::Number ? now().values.at(_place) : std::format("size {}", now().values.size());
+        return isNumber() ? now().values.at(_place) : std::format("size {}", now().values.size());
     }
     [[nodiscard]] ChildCount childCount() override
     {
-        return _what == What::Number ? 0 : uint64_t { now().values.size() };
+        if (_what == What::Part)
+            return 0;
+        return _what == What::Number ? now().parts : uint64_t { now().values.size() };
     }
     [[nodiscard]] Children children(uint64_t first, uint32_t count) override
     {
         auto page = Children {};
+        if (isNumber())
+        {
+            if (first < *childCount())
+                page.values.emplace_back(std::make_shared<Fleeting>(*_numbers, What::Part, _place));
+            return page;
+        }
         for (auto const place: std::views::iota(std::size_t { 0 }, now().values.size()))
             if (place >= first && place - first < count)
                 page.values.emplace_back(std::make_shared<Fleeting>(*_numbers, What::Number, place));
+        page.end = first + page.values.size() < now().values.size() ? WalkEnd::PageFull : WalkEnd::Complete;
         return page;
     }
     [[nodiscard]] std::expected<void, SymbolError> write(std::string_view text) override
@@ -174,6 +188,8 @@ class Fleeting final: public IValue
     }
 
   private:
+    [[nodiscard]] bool isNumber() const { return _what == What::Number || _what == What::Part; }
+
     [[nodiscard]] Numbers& now() const
     {
         INFO("a value is used after a write");
@@ -454,9 +470,16 @@ TEST_CASE("dap.Variables: a client that pages is told how many there are, and ge
     CHECK(summary(page) == Texts { "[0]=0", "[1]=1", "[2]=2" });
     CHECK(summary(stop.list(many, { { "filter", "named" } })) == Texts { "[raw]={...}>" });
     CHECK(stop.list(many, { { "start", 9999 }, { "count", 3 } }).empty());
-    // More than an answer may have.
+    // More than an answer may have: it says that there are others, and leads to them.
+    page = stop.list(many, { { "filter", "indexed" }, { "start", 0 }, { "count", 2500 } });
+    REQUIRE(page.size() == 1001);
+    CHECK(summary(page)[999] == "[999]=999");
+    CHECK(summary(page).back() == "[more]=1500 more>");
+    page = stop.list(referenceOf(page.back()), { { "start", 500 }, { "count", 1000 } });
+    CHECK(page.size() == 1000);
+    CHECK(summary(page).back() == "[2499]=2499");
     page = stop.list(many, { { "start", 0 }, { "count", 2500 } });
-    CHECK(page.size() == 1001);
+    CHECK(page.size() == 1002);
     CHECK(page.back()["name"].asString() == "[raw]");
     // Without a count, it is as for any client.
     page = stop.list(many);
@@ -617,4 +640,89 @@ TEST_CASE("dap.Variables: a variable that a change took away is not mistaken for
     stop.source.numbers->names = { "x", "b" };
     CHECK(server::describe(stop.set(list, "a", "5").body.error()) == "`a` is no longer there");
     CHECK(stop.source.numbers->values == Texts { "1", "2" });
+}
+
+TEST_CASE("dap.Variables: after a change whatever was opened is read again, by the way that led to it",
+          "[dap]")
+{
+    auto stop = Stop { Limits { .variablesOfPage = 2 } };
+    stop.source.numbers = Numbers { .parts = 1 };
+    auto const list = referenceOf(stop.list(stop.scope(Locals)).front());
+    auto const first = stop.list(list);
+    CHECK(summary(first) == Texts { "a=1>", "b=2>", "[more]=1 more>", "[raw]=size 3>" });
+    auto const behind = referenceOf(first[2]);
+    auto const raw = referenceOf(first[3]);
+    auto const ofRaw = referenceOf(stop.list(raw).front());
+    auto const last = referenceOf(stop.list(behind).front());
+    CHECK(summary(stop.list(last)) == Texts { "part=3" });
+
+    // Each is asked first after a change, so that nothing on the way to it was read again before.
+    struct Row
+    {
+        int64_t reference;
+        Texts shown;
+    };
+    for (auto const& row: std::vector<Row> {
+             { behind, { "b (2)=5>" } },
+             { last, { "part=5" } },
+             { ofRaw, { "part=1" } },
+             { raw, { "a=1>", "b=2>", "[more]=1 more>" } },
+         })
+    {
+        CAPTURE(row.reference);
+        CHECK(stop.set(list, "b (2)", "5").body.has_value());
+        CHECK(stop.variables.changed().empty());
+        CHECK(summary(stop.list(row.reference)) == row.shown);
+    }
+
+    // The list became shorter: what was behind its end is gone, and what is left is there.
+    CHECK(stop.set(list, "a", "shrink").body.has_value());
+    CHECK(server::describe(stop.ask(last).body.error()) == "the value is no longer there");
+    CHECK(stop.list(behind).empty());
+    CHECK(summary(stop.list(list)) == Texts { "a=1>", "b=2>", "[raw]=size 2>" });
+}
+
+TEST_CASE("dap.Variables: names and types are cut, and those that are one then are told apart", "[dap]")
+{
+    auto stop = Stop { Limits { .nameBytes = 4 }, clientWith({ ClientFeature::VariableType }) };
+    stop.source.locals = { make({ .name = "abcdef", .text = "1", .type = "a long type" }),
+                           make({ .name = "abcdxy", .text = "2" }),
+                           make({ .name = "abcd", .text = "3" }) };
+    auto const locals = stop.scope(Locals);
+    auto const all = stop.list(locals);
+    CHECK(summary(all) == Texts { "abcd...=1", "abcd... (2)=2", "abcd=3" });
+    CHECK(all.front()["type"].asString() == "a lo...");
+    CHECK(stop.set(locals, "abcd... (2)", "5").body.has_value());
+
+    // Another child at the place of one is not taken for it, though both are cut to the same.
+    stop.source.locals[1] = make({ .name = "abcdzz", .text = "2" });
+    CHECK(server::describe(stop.set(locals, "abcd... (2)", "5").body.error())
+          == "`abcd...` is no longer there");
+}
+
+TEST_CASE("dap.Variables: an answer has no more texts than it may, and leads to the rest", "[dap]")
+{
+    auto stop =
+        Stop { Limits { .variableBytesOfAnswer = 200 }, clientWith({ ClientFeature::VariablePaging }) };
+    for (auto const index: std::views::iota(0, 10))
+        stop.source.locals.push_back(
+            make({ .name = std::format("v{}", index), .text = std::string(80, 'x') }));
+    auto const locals = stop.scope(Locals);
+    auto seen = Texts {};
+    auto reference = locals;
+    auto answers = 0;
+    while (reference != 0)
+    {
+        ++answers;
+        auto const page = stop.list(reference, { { "count", 10 } });
+        CHECK(page.size() <= 3);
+        reference = 0;
+        for (auto const& each: page)
+            if (each["name"].asString() == "[more]")
+                reference = referenceOf(each);
+            else
+                seen.emplace_back(each["name"].asString().value_or("?"));
+    }
+    CHECK(answers == 5);
+    CHECK(seen == Texts { "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9" });
 }

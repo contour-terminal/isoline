@@ -10,6 +10,7 @@
 #include <string_view>
 #include <utility>
 
+#include <isoline/dap/detail/ShownName.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 
@@ -64,29 +65,30 @@ std::expected<std::string, ReferenceError> References::nameOf(int64_t container,
                                                               std::string_view own)
 {
     auto& names = _names[container];
-    if (auto const known = names.shown.find(index); known != names.shown.end())
+    auto const whole = SentChild::hashOf(own);
+    if (auto const known = names.byIndex.find(index); known != names.byIndex.end())
     {
-        if (auto const child = names.children.find(known->second); child->second.own == own)
-            return known->second;
+        if (known->second->second.whole == whole)
+            return known->second->first;
         // Another child has the place now, after a write.
         names.children.erase(known->second);
-        names.shown.erase(known);
+        names.byIndex.erase(known);
         --_named;
     }
     if (!hasRoom())
         return std::unexpected { ReferenceError::StopIsFull };
-    auto shown = std::string { own };
-    if (names.children.contains(shown))
-    {
-        auto& last = names.repetitions.try_emplace(shown, 1).first->second;
+    // Cut first: two names that are one then are told apart like any others.
+    auto const cut = shownName(own, _nameBytes);
+    auto shown = cut;
+    if (auto const first = names.children.find(cut); first != names.children.end())
         // A child may be called `x (2)` itself.
         while (names.children.contains(shown))
-            shown = std::format("{} ({})", own, ++last);
-    }
-    names.children.emplace(shown, SentChild { .index = index, .own = std::string { own } });
-    names.shown.emplace(index, shown);
+            shown = std::format("{} ({})", cut, ++first->second.lastRepetition);
+    auto const added = names.children.emplace(
+        std::move(shown), Child { .index = index, .ownSize = cut.size(), .whole = whole });
+    names.byIndex.emplace(index, added.first);
     ++_named;
-    return shown;
+    return added.first->first;
 }
 
 std::optional<SentChild> References::childNamed(int64_t container, std::string_view shown) const
@@ -95,7 +97,10 @@ std::optional<SentChild> References::childNamed(int64_t container, std::string_v
     if (names == _names.end())
         return std::nullopt;
     auto const child = names->second.children.find(shown);
-    return child != names->second.children.end() ? std::optional { child->second } : std::nullopt;
+    if (child == names->second.children.end())
+        return std::nullopt;
+    auto const& [name, what] = *child;
+    return SentChild { .index = what.index, .own = name.substr(0, what.ownSize), .whole = what.whole };
 }
 
 void References::dropValues() noexcept

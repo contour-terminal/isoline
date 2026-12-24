@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -13,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <string>
 #include <string_view>
@@ -60,10 +62,22 @@ namespace
 }
 
 /// Everything in a scope or a value, over as many pages as there are.
+/// @param indexed The count a client that pages was told, `indexedVariables`; 0 without one.
 /// @return The variables, without what the server adds to them.
-[[nodiscard]] json::Array allIn(Editor& editor, json::Value reference)
+[[nodiscard]] json::Array allIn(Editor& editor, json::Value reference, int64_t indexed = 0)
 {
     auto all = json::Array {};
+    // A client that was told how many there are asks for them by their numbers, here for three at a time.
+    for (auto const page: std::views::iota(int64_t { 0 }, (indexed + 2) / 3))
+        for (auto& each: listOf(editor.ask("variables",
+                                           json::Object { { "variablesReference", reference },
+                                                          { "filter", "indexed" },
+                                                          { "start", 3 * page },
+                                                          { "count", 3 } }),
+                                "variables"))
+            all.push_back(std::move(each));
+    if (indexed > 0)
+        return all;
     while (reference.asInteger() != 0)
     {
         auto next = json::Value { 0 };
@@ -73,8 +87,12 @@ namespace
             auto const name = textAt(each, { "name" });
             if (name == "[more]")
                 next = each["variablesReference"];
-            else if (name != "[raw]" && name != "[end]")
+            else if (name != "[raw]")
+            {
+                // The guests' containers are in order.
+                CHECK(name != "[end]");
                 all.push_back(std::move(each));
+            }
         }
         reference = next;
     }
@@ -104,7 +122,9 @@ class Received final: public isoline::symbols::IValue
     [[nodiscard]] Children children(uint64_t /*first*/, uint32_t /*count*/) override
     {
         auto children = Children {};
-        for (auto& each: allIn(*_editor, _variable["variablesReference"]))
+        for (auto& each: allIn(*_editor,
+                               _variable["variablesReference"],
+                               _variable["indexedVariables"].asInteger().value_or(0)))
             children.values.emplace_back(std::make_shared<Received>(*_editor, std::move(each)));
         return children;
     }
@@ -124,13 +144,26 @@ struct Guest
 {
     std::string_view name;
     std::string_view source;
+    /// A variable stated only for a stop in the line that declares it, where it is not compared.
+    std::string_view beingDeclared {};
 };
+
+/// Variables that the optimiser keeps on the operand stack, which the source view does not read, with the
+/// stop (LiveValues_test.cpp).
+constexpr auto OnOperandStack = std::to_array<std::pair<std::string_view, std::string_view>>({
+    { "middle", "inner" },
+    { "scaled", "result" },
+    { "pieces", "pair" },
+    { "pieces-changed", "pair" },
+    { "partial", "half" },
+});
 
 /// Goes from stop to stop of a guest and compares what the client is shown with what the source states.
 class Comparison
 {
   public:
-    explicit Comparison(Guest const& guest): _guest { &guest }, _comments { guest.source }
+    explicit Comparison(Guest const& guest, Editor::Options options = {}):
+        _guest { &guest }, _comments { guest.source }, _editor { std::move(options) }
     {
         auto lines = json::Array {};
         for (auto const& stop: _comments.stops())
@@ -160,7 +193,7 @@ class Comparison
         for (auto const& stated: _comments.variables())
         {
             CAPTURE(stated.line, stated.name);
-            CHECK(_compared.contains(stated.line));
+            CHECK(_compared.contains(stated.line) == (stated.name != _guest->beingDeclared));
         }
     }
 
@@ -215,15 +248,19 @@ class Comparison
                 auto const value = Value { std::make_shared<Received>(_editor, std::move(variable)) };
                 auto const difference = differenceOf(value, all[index].value, addresses);
                 CAPTURE(difference);
-                CHECK(
-                    (difference.empty() || (!all[index].isSure && difference.contains("is not available"))));
+                if (std::ranges::contains(OnOperandStack,
+                                          std::pair<std::string_view, std::string_view> { stop, name }))
+                    CHECK(difference.contains("is not available"));
+                else
+                    CHECK((difference.empty()
+                           || (!all[index].isSure && difference.contains("is not available"))));
             }
         }
     }
 
     Guest const* _guest;
     SourceComments _comments;
-    Editor _editor {};
+    Editor _editor;
     std::set<std::string> _met {};       ///< The stops.
     std::set<std::string> _staticsAt {}; ///< Those whose statics were compared.
     std::set<uint32_t> _compared {};     ///< The lines of the comments.
@@ -336,11 +373,20 @@ TEST_CASE("dap.LiveVariables: at every stop a client is shown what the sources s
              { .name = "library-o0-v4", .source = "library.cpp" },
              { .name = "shapes-o0-v5", .source = "shapes.cpp" },
              { .name = "scalars-o0-v4", .source = "scalars.c" },
+             { .name = "inlined-o2-v5", .source = "inlined.cpp", .beingDeclared = "narrow" },
          })
         DYNAMIC_SECTION(guest.name)
         {
             Comparison { guest }.run();
         }
+}
+
+TEST_CASE("dap.LiveVariables: a client that pages is shown the same", "[dap]")
+{
+    // No container of the guests has more elements than a page: so the pages are short.
+    Comparison {
+        Containers, { .limits = { .variablesOfPage = 1 }, .client = { { "supportsVariablePaging", true } } }
+    }.run();
 }
 
 TEST_CASE("dap.LiveVariables: containers in containers, word for word", "[dap]")
@@ -396,8 +442,7 @@ TEST_CASE("dap.LiveVariables: what was opened at a stop is stale once the progra
          { editor.ask("variables", locals), editor.ask("scopes", frameArguments(frames.front())) })
     {
         CHECK_FALSE(isSuccess(answer));
-        CHECK(textAt(answer, { "message" })
-              == "it belongs to an earlier stop, and the program has run since");
+        CHECK(textAt(answer, { "message" }) == "it belongs to an earlier stop");
     }
     // The new stop has frames and scopes of its own. A frame that was not given leads nowhere.
     auto const later = listOf(editor.ask("stackTrace", threadOne()), "stackFrames");

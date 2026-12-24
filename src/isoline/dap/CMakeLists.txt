@@ -33,6 +33,8 @@ target_sources(isoline_dap
         detail/Requests.hpp
         detail/SessionLogic.cpp
         detail/SessionLogic.hpp
+        detail/ShownName.cpp
+        detail/ShownName.hpp
         detail/StopFilter.hpp
         detail/StoppedException.cpp
         detail/StoppedException.hpp

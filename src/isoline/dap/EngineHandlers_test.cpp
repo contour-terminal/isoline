@@ -12,6 +12,7 @@
 #include <isoline/dap/Debuggee.hpp>
 #include <isoline/dap/Limits.hpp>
 #include <isoline/dap/detail/EngineHandlers.hpp>
+#include <isoline/dap/detail/ShownName.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
 #include <isoline/dwarf/Sections.hpp>

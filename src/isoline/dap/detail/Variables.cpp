@@ -18,6 +18,7 @@
 #include <variant>
 #include <vector>
 
+#include <isoline/dap/detail/ShownName.hpp>
 #include <isoline/meta/Check.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 
@@ -94,6 +95,15 @@ namespace
                    : text.substr(begin, text.find_last_not_of(Blanks) + 1 - begin);
     }
 
+    /// The bytes of the texts in what a variable is shown as.
+    [[nodiscard]] std::size_t textBytesOf(json::Object const& shown)
+    {
+        auto bytes = std::size_t { 0 };
+        for (auto const& member: shown)
+            bytes += member.name.size() + member.value.asString().value_or("").size();
+        return bytes;
+    }
+
     /// Something the server adds to the children of a value.
     [[nodiscard]] json::Object added(json::Object shown)
     {
@@ -126,7 +136,7 @@ Answer Variables::scopes(std::size_t place)
             if (!reference.has_value())
                 return std::unexpected { reference.error() };
             auto const& row = rowOf(scope.kind);
-            auto each = json::Object { { "name", scope.name } };
+            auto each = json::Object { { "name", shownName(scope.name, _limits.nameBytes) } };
             if (!row.hint.empty())
                 each.set("presentationHint", row.hint);
             each.set("variablesReference", *reference);
@@ -151,8 +161,7 @@ Variables::Expected<Variables::Page> Variables::pageOf(Request const& request) c
         static_cast<uint64_t>(std::max(request.arguments["start"].asInteger().value_or(0), int64_t { 0 }));
     // No count, and 0, are all children.
     if (auto const count = request.arguments["count"].asInteger().value_or(0); count > 0)
-        page.count = static_cast<uint32_t>(
-            std::min(static_cast<uint64_t>(count), uint64_t { _limits.variablesOfAnswer }));
+        page.count = static_cast<uint64_t>(count);
     return page;
 }
 
@@ -174,20 +183,28 @@ Answer Variables::variables(Request const& request)
         if (!isOfAdded)
         {
             auto const first = container->first + page->start;
-            auto const children = childrenOf(
-                *container, first, page->count.value_or(static_cast<uint32_t>(_limits.variablesOfPage)));
+            auto const wanted =
+                std::min<uint64_t>(page->count.value_or(_limits.variablesOfPage), _limits.variablesOfAnswer);
+            auto children = childrenOf(*container, first, static_cast<uint32_t>(wanted));
+            auto bytes = std::size_t { 0 };
             for (auto const& [index, child]: core::views::enumerate(children.values))
             {
                 auto each = this->shown(*container, first + static_cast<uint64_t>(index), child);
                 if (!each.has_value())
                     return std::unexpected { each.error() };
+                bytes += textBytesOf(*each);
                 shown.emplace_back(*std::move(each));
+                if (bytes >= _limits.variableBytesOfAnswer && shown.size() < children.values.size())
+                {
+                    children.end = symbols::WalkEnd::PageFull;
+                    break;
+                }
             }
-            auto const next = first + children.values.size();
+            auto const next = first + shown.size();
             auto const& end =
                 symbols::WalkEndTable[static_cast<std::size_t>(std::to_underlying(children.end))];
-            // A client that asked for so many knows that there may be others.
-            if (children.end == symbols::WalkEnd::PageFull && children.values.size() != page->count)
+            // A client that got as many as it asked for knows that there may be others.
+            if (children.end == symbols::WalkEnd::PageFull && shown.size() != page->count)
             {
                 auto const reference = referenceFor(
                     { .kind = Origin::Kind::More, .parent = container->reference, .index = next },
@@ -236,7 +253,7 @@ Variables::Expected<symbols::Value> Variables::childAgain(Container const& conta
 {
     auto const page = childrenOf(container, sent.index, 1);
     // The program did not run since, but a write may have changed what a container has.
-    if (page.values.empty() || page.values.front().name() != sent.own)
+    if (page.values.empty() || !sent.isNamed(page.values.front().name()))
         return std::unexpected { badValue(std::format("`{}` is no longer there", sent.own)) };
     return page.values.front();
 }
@@ -427,7 +444,7 @@ Variables::Expected<json::Object> Variables::described(json::Object shown,
     auto text = value.text();
     shown.set("value", text.empty() ? std::string { "not available" } : std::move(text));
     if (_client[static_cast<std::size_t>(ClientFeature::VariableType)] == Support::Yes)
-        shown.set("type", value.typeName());
+        shown.set("type", shownName(value.typeName(), _limits.nameBytes));
     shown.set("variablesReference", *reference);
     if (*reference != 0 && isPagedByClient(count))
     {

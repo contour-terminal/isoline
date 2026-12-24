@@ -14,7 +14,7 @@
 #include <isoline/api/Store.hpp>
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
-#include <isoline/dap/detail/EngineHandlers.hpp>
+#include <isoline/dap/detail/ShownName.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/runtime/Trap.hpp>
 #include <isoline/runtime/Value.hpp>

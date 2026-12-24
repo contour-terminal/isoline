@@ -194,6 +194,22 @@ TEST_CASE("dap.References: children of one name are told apart, whatever the ord
     CHECK_FALSE(references.childNamed(container, "j").has_value());
 }
 
+TEST_CASE("dap.References: long names are cut, and told apart where they are one then", "[dap]")
+{
+    auto references = References { Limits { .nameBytes = 3 } };
+    CHECK(references.nameOf(1, 0, "abcd") == "abc...");
+    CHECK(references.nameOf(1, 1, "abce") == "abc... (2)");
+    CHECK(references.nameOf(1, 0, "abcd") == "abc...");
+    auto const second = references.childNamed(1, "abc... (2)");
+    REQUIRE(second.has_value());
+    CHECK(second->own == "abc...");
+    CHECK(second->isNamed("abce"));
+    CHECK_FALSE(second->isNamed("abcd"));
+    // One that only looks like the one before is another child.
+    CHECK(references.nameOf(1, 1, "abcf") == "abc... (3)");
+    CHECK_FALSE(references.childNamed(1, "abc... (2)").has_value());
+}
+
 TEST_CASE("dap.References: a hundred thousand children of one name take no time to name", "[dap]")
 {
     auto references = References { Limits {} };
