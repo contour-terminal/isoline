@@ -366,9 +366,12 @@ namespace
         auto number = value.decimal(type.signedness);
         if (row == enumerators.end() || !hasName(*row))
             return flagsText(enumerators, bits).value_or(number);
-        // One with a `|` may read as others.
-        if (row->name.contains('|')
-            && enumerationNamed(enumerators, {}, trimmed(shownName(row->name))) != bits)
+        // One with a `|` may read as others. Each part is looked for among all enumerators, so that one with
+        // many, which no compiler writes, would take very long.
+        constexpr auto MostBars = 4;
+        auto const bars = std::ranges::count(row->name, '|');
+        if (bars > MostBars
+            || (bars != 0 && enumerationNamed(enumerators, {}, trimmed(shownName(row->name))) != bits))
             return number;
         return shownName(row->name);
     }

@@ -241,6 +241,11 @@ TEST_CASE("ValueWriter.whatAnEnumeratorIsShownAsMeansIt", "[symbols]")
           { { "Left", 1 }, { "Left | Right", 2 }, { "Right", 4 } },
           { { 1, "Left" }, { 2, "2" }, { 3, "3" }, { 5, "Left | Right" } } },
         { "a name with a bar that reads as nothing else", { { "Up | Down", 3 } }, { { 3, "Up | Down" } } },
+        // Each of its parts would be looked for among all enumerators, though all of them mean its value.
+        { "a name of many parts", { { "Up|Up|Up|Up|Up|Up", 4 }, { "Up", 4 } }, { { 4, "4" } } },
+        { "a name of as many as are looked for",
+          { { "Up|Up|Up|Up|Up", 4 }, { "Up", 4 } },
+          { { 4, "Up|Up|Up|Up|Up" } } },
         { "flags with colons", { { "Right", 4 }, { "a::b", 8 } }, { { 8, "a::b" }, { 12, "Right | a::b" } } },
     };
     for (auto const& row: rows)
