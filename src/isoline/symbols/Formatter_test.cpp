@@ -126,6 +126,15 @@ class Layouts
     return pageText(value.children(first, count));
 }
 
+/// The children of a value with theirs, `[0] = { [0] = 1 }`.
+[[nodiscard]] std::string rowsText(Value const& value)
+{
+    auto result = std::string {};
+    for (auto const& child: value.children(0, 100).values)
+        result += std::format("{}{} = {}", result.empty() ? "" : ", ", child.name(), shown(child));
+    return result;
+}
+
 /// Where the lists of these tests are.
 constexpr auto Header = uint64_t { 0x100 };
 
@@ -1116,6 +1125,13 @@ TEST_CASE("Formatter.builtInRulesForWhatTheGuestDoesNotHave", "[symbols]")
     auto const several = inside("std::unique_ptr<int[], D>", "__ptr_", pointer);
     auto const three = inside("std::shared_ptr<int[3]>", "__ptr_", pointer);
     auto const one = inside("std::shared_ptr<int>", "__ptr_", pointer);
+    auto const row = layouts.made.array(integer, { 3 });
+    auto const rows = layouts.pointerTo(row);
+    auto const twoRows = inside("std::shared_ptr<int[2][3]>", "__ptr_", rows);
+    auto const someRows = std::to_array({ inside("std::unique_ptr<int[][3], D>", "__ptr_", rows),
+                                          inside("std::shared_ptr<int[][3]>", "__ptr_", rows) });
+    auto const toRow = inside("std::shared_ptr<int (*)[3]>", "__ptr_", layouts.pointerTo(rows));
+    auto const grid = layouts.pointerTo(layouts.made.array(integer, { 2, 3 }));
     auto const weak = inside("std::weak_ptr<int>", "__ptr_", pointer);
     layouts.open("");
 
@@ -1158,6 +1174,26 @@ TEST_CASE("Formatter.builtInRulesForWhatTheGuestDoesNotHave", "[symbols]")
     CHECK(layouts.at(three, 0x100).text() == layouts.at(one, 0x100).text());
     CHECK(layouts.at(three, 0x100).childCount() == 0);
     layouts.put(0x100, { 0x1000 });
+
+    // Arrays of arrays: all rows where their count is known, and else what looks like a pointer to one.
+    layouts.put(0x2000, { 1, 2, 3, 4, 5, 6 });
+    layouts.put(0x100, { 0x2000 });
+    auto const both = "[0] = { [0] = 1, [1] = 2, [2] = 3 }, [1] = { [0] = 4, [1] = 5, [2] = 6 }";
+    CHECK(layouts.at(twoRows, 0x100).text() == "size 2");
+    CHECK(rowsText(layouts.at(twoRows, 0x100)) == both);
+    for (auto const type: someRows)
+    {
+        CHECK(layouts.at(type, 0x100).text() == "0x2000");
+        CHECK(rowsText(layouts.at(type, 0x100)) == "* = { [0] = 1, [1] = 2, [2] = 3 }");
+    }
+    CHECK(layouts.at(grid, 0x100).text() == "0x2000");
+    CHECK(rowsText(layouts.at(grid, 0x100).children(0, 1).values.at(0)) == both);
+    // One object, which is a pointer to an array.
+    layouts.put(0x1800, { 0x2000 });
+    layouts.put(0x100, { 0x1800 });
+    CHECK(layouts.at(toRow, 0x100).text() == "0x2000");
+    layouts.put(0x100, { 0x1000 });
+
     // What it leads to may be gone, and its memory another object's.
     auto const target = layouts.at(weak, 0x100).children(0, 1).values.at(0);
     CHECK(target.text() == "1");

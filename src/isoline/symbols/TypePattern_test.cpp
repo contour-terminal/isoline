@@ -85,6 +85,20 @@ TEST_CASE("TypePattern.match", "[symbols]")
         { "char[*]", "int[16]", std::nullopt },
         { "char[*]", "char[2][3]", std::nullopt },
         { "char const[*]", "char const[6]", Arguments { { "6" } } },
+        // The first bound is the array's own, the others are those of its elements.
+        { "*[*]", "int[2][3]", Arguments { { "int[3]", "2" } } },
+        { "*[*]", "int[2][3][4]", Arguments { { "int[3][4]", "2" } } },
+        { "*[]", "int[][3]", Arguments { { "int[3]" } } },
+        { "*[*][3]", "int[2][3]", Arguments { { "int", "2" } } },
+        { "*[*][3]", "int[2][4]", std::nullopt },
+        { "int[2][3]", "int[2][3]", Arguments { std::in_place } },
+        { "int[2][3]", "int[3][2]", std::nullopt },
+        { "Ptr<*[*]>", "Ptr<List<int[5]>[2][3]>", Arguments { { "List<int[5]>[3]", "2" } } },
+        { "*[*]", "(lambda at /a.cpp:1:2)[3]", Arguments { { "(lambda at /a.cpp:1:2)", "3" } } },
+        // Pointers to arrays, which are none.
+        { "Ptr<*[*]>", "Ptr<int (*)[3]>", std::nullopt },
+        { "Ptr<*[*]>", "Ptr<int (&)[2][3]>", std::nullopt },
+        { "Ptr<*[*]>", "Ptr<int (Point::*)[3]>", std::nullopt },
         { "Ptr<*[]>", "Ptr<int[]>", Arguments { { "int" } } },
         { "Ptr<*[]>", "Ptr<int[4]>", std::nullopt },
         { "Ptr<*[]>", "Ptr<int>", std::nullopt },
@@ -122,6 +136,8 @@ TEST_CASE("TypePattern.faults", "[symbols]")
     CHECK(faultOf("**").contains("expected a type's name"));
     CHECK(faultOf("A<**, *>") == "`**` must be the last argument in `A<**, *>`");
     CHECK(faultOf("A<*") == "`<` and `>` are not in pairs in `A<*`");
+    CHECK(faultOf("*[*][*]").contains("only the first bound"));
+    CHECK(faultOf("A<*[2][*][3]>").contains("only the first bound"));
     CHECK(faultOf("A<*>::Node").contains("not as in `A<*>::Node`"));
     CHECK(faultOf("A<*>::Node<*>").contains("`*` stands for a whole template argument"));
     CHECK(faultOf("A<*> const").contains("`*` stands for a whole template argument"));
