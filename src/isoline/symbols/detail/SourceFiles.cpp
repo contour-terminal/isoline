@@ -26,9 +26,6 @@ namespace
     /// What a node of the map takes beside what its strings and lists do: three links and a colour.
     constexpr auto NodeOverhead = uint64_t { 4 * sizeof(void*) };
 
-    /// The most files an AmbiguousFile lists: a person picks from them.
-    constexpr auto MostListed = std::size_t { 100 };
-
     /// Whether @p text begins with a drive, such as `c:`.
     [[nodiscard]] bool hasDrive(std::string_view text) noexcept
     {
@@ -127,14 +124,19 @@ namespace
 
 } // namespace
 
+} // namespace isoline::symbols::detail
+
+namespace isoline::symbols
+{
+
 std::string normalizedPath(std::string_view path)
 {
     // What a client gets is text, whatever bytes the name of a file has. As its own paths come here too, both
     // fit.
-    auto slashed = validUtf8(path);
+    auto slashed = detail::validUtf8(path);
     std::ranges::replace(slashed, '\\', '/');
     auto rest = std::string_view { slashed };
-    auto result = takeRoot(rest, path);
+    auto result = detail::takeRoot(rest, path);
     auto const root = result.size();
 
     // How many parts of the result a `..` can take away.
@@ -159,6 +161,16 @@ std::string normalizedPath(std::string_view path)
         removable += part == ".." ? 0 : 1;
     }
     return result;
+}
+
+} // namespace isoline::symbols
+
+namespace isoline::symbols::detail
+{
+
+std::size_t sharedParts(std::string_view lhs, std::string_view rhs) noexcept
+{
+    return lhs == rhs && !lhs.empty() ? FileFit::SamePath : commonParts(lhs, rhs);
 }
 
 SourceFiles::SourceFiles(std::span<PathPrefix const> prefixes)
@@ -242,7 +254,7 @@ std::expected<SourceFiles::File, SymbolError> SourceFiles::find(std::string_view
     if (fitting.files.size() == 1)
         return fileOf(*fitting.files.front());
     auto error = SymbolError { .code = SymbolErrorCode::AmbiguousFile };
-    for (auto const* const file: fitting.files | std::views::take(MostListed))
+    for (auto const* const file: fitting.files | std::views::take(FileFit::MostFiles))
         error.files.push_back(written(file->first));
     return std::unexpected { std::move(error) };
 }
@@ -251,7 +263,7 @@ FileFit SourceFiles::fitOf(std::string_view path) const
 {
     auto const fitting = fittingFiles(path);
     auto fit = FileFit { .sharedParts = fitting.sharedParts };
-    for (auto const* const file: fitting.files | std::views::take(MostListed))
+    for (auto const* const file: fitting.files | std::views::take(FileFit::MostFiles))
         fit.files.push_back(written(file->first));
     std::ranges::sort(fit.files);
     return fit;

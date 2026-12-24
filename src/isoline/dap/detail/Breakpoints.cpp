@@ -14,6 +14,7 @@
 
 #include <isoline/binary/Module.hpp>
 #include <isoline/binary/Types.hpp>
+#include <isoline/dap/detail/Output.hpp>
 #include <isoline/debug/CodeMap.hpp>
 #include <isoline/meta/Check.hpp>
 
@@ -92,21 +93,25 @@ Breakpoints::Breakpoints(debug::Debugger& debugger,
     _modules { modules },
     _files { &files },
     _most { limits.breakpoints },
-    _mostOfRequest { limits.breakpointsOfRequest }
+    _mostOfRequest { limits.breakpointsOfRequest },
+    _mostLogged { limits.outputEventBytes }
 {
 }
 
 std::vector<BreakpointState> Breakpoints::replace(BreakpointGroup const& group,
                                                   std::span<AskedBreakpoint const> asked)
 {
-    // The group of a file is found under any of the paths that lead to it.
-    auto const file = group.kind == BreakpointKind::Line ? _files->choose(group.file) : FileChoice {};
+    // A group is a file of the client's: another one keeps its breakpoints, though it may lead to the same
+    // file of the program.
     auto known = group;
-    if (!file.files.empty())
+    auto file = FileChoice {};
+    if (group.kind == BreakpointKind::Line)
     {
-        known.file.clear();
-        for (auto const& each: file.files)
-            known.file += each.path + '\n';
+        known.file = ClientFiles::keyOf(group.file);
+        file = _files->choose(group.file);
+        _files->named(group.file,
+                      file,
+                      asked.empty() ? ClientFiles::Breakpoints::None : ClientFiles::Breakpoints::Some);
     }
     auto old = std::vector<int64_t> {};
     for (auto const& [id, row]: _rows)
@@ -141,11 +146,7 @@ std::vector<BreakpointState> Breakpoints::replace(BreakpointGroup const& group,
         id = ++_lastId;
         fresh.push_back(*id);
         lines.push_back(&each);
-        _rows.emplace(*id,
-                      Row { .group = known,
-                            .asked = each,
-                            .hitCondition = HitCondition::read(each.hitCondition),
-                            .state = { .id = id } });
+        _rows.emplace(*id, rowOf(*id, known, each));
     }
     auto found =
         group.kind == BreakpointKind::Line ? placesOfLines(file, lines) : std::vector<Found>(fresh.size());
@@ -182,7 +183,7 @@ std::vector<BreakpointState> Breakpoints::replace(BreakpointGroup const& group,
     return states;
 }
 
-BreakpointHit Breakpoints::hit(CodeAddress const& where)
+BreakpointHit Breakpoints::hit(CodeAddress const& where, IHitFrame& frame)
 {
     auto hit = BreakpointHit {};
     auto const key = Key { where.module - 1, where.offset };
@@ -193,33 +194,97 @@ BreakpointHit Breakpoints::hit(CodeAddress const& where)
     for (auto const id: stop->second.rows)
     {
         auto& row = _rows.at(id);
-        auto const judgement = judge(row);
+        auto const place = std::ranges::find(row.places, key, &Breakpoints::keyOf);
+        auto const line = place != row.places.end() ? place->position : symbols::SourcePosition {};
+        auto judgement = judge(row, line, frame);
+        if (judgement.log.has_value())
+            hit.notes.push_back({ .text = *std::move(judgement.log), .position = line });
         if (judgement.holds == Holds::No)
             continue;
         if (judgement.holds == Holds::NotKnown)
-            hit.notes.push_back(std::format("breakpoint {} stops here: {}", id, judgement.reason));
+        {
+            // Who asks for a message does not want the program to stop, whatever the reason.
+            auto const isLogPoint = row.logMessage.has_value();
+            auto why = std::format(
+                "breakpoint {} {} here: {}", id, isLogPoint ? "logs nothing" : "stops", judgement.reason);
+            if (!isLogPoint)
+                hit.description += (hit.description.empty() ? "" : "; ") + why;
+            if (row.told.size() < MostReasons && row.told.insert(std::move(judgement.reason)).second)
+                hit.notes.push_back({ .text = std::move(why) });
+            if (isLogPoint)
+                continue;
+        }
         if (hit.ids.empty())
             hit.kind = row.group.kind;
         hit.ids.push_back(id);
-        for (auto const& place: row.places)
-            if (keyOf(place) == key && place.position.line != 0)
-                hit.lines.push_back(place.position);
+        if (line.line != 0)
+            hit.lines.push_back(line);
     }
     return hit;
 }
 
-Breakpoints::Judgement Breakpoints::judge(Row& row)
+Breakpoints::Judgement Breakpoints::judge(Row& row,
+                                          symbols::SourcePosition const& line,
+                                          IHitFrame& frame) const
 {
+    if (row.condition.has_value())
+    {
+        auto const holds =
+            frame.evaluate(*row.condition, line).and_then([](symbols::ExpressionResult const& result) {
+                return result.holds();
+            });
+        if (!holds.has_value())
+            return { .holds = Holds::NotKnown,
+                     .reason = std::format("whether `{}` holds is not known: {}",
+                                           shownName(row.asked.condition, row.asked.condition.size()),
+                                           holds.error()) };
+        if (!*holds)
+            return { .holds = Holds::No };
+    }
     ++row.hits;
-    if (!row.asked.condition.empty())
-        return { .holds = Holds::NotKnown,
-                 .reason = std::format("whether `{}` holds is not known, as conditions are not evaluated yet",
-                                       row.asked.condition) };
     if (row.hitCondition.has_value() && !row.hitCondition->holds(row.hits))
         return { .holds = Holds::No };
-    if (!row.asked.logMessage.empty())
-        return { .holds = Holds::NotKnown, .reason = "log messages are not written yet" };
+    if (row.logMessage.has_value())
+        return { .holds = Holds::No, .log = row.logMessage->written(frame, line, _mostLogged) };
     return {};
+}
+
+Breakpoints::Row Breakpoints::rowOf(int64_t id, BreakpointGroup const& group, AskedBreakpoint const& asked)
+{
+    auto row = Row { .group = group, .asked = asked, .state = { .id = id } };
+    // What cannot be read is refused now: at a hit nobody could say what was meant. Of several mistakes a
+    // person is told all.
+    auto const refuse = [&row](std::string_view why) {
+        row.refusal.append(row.refusal.empty() ? "" : "; ").append(why);
+    };
+    auto const isBlank = [](std::string_view text) {
+        return text.find_first_not_of(" \t") == std::string::npos;
+    };
+    if (!isBlank(asked.condition))
+    {
+        auto condition = symbols::Expression::parse(asked.condition);
+        if (condition.has_value())
+            row.condition = *std::move(condition);
+        else
+            refuse(std::format("the condition cannot be read: {}",
+                               symbols::describe(condition.error(), asked.condition)));
+    }
+    if (!isBlank(asked.hitCondition))
+    {
+        row.hitCondition = HitCondition::read(asked.hitCondition);
+        if (!row.hitCondition.has_value())
+            refuse(std::format(
+                "`{}` is no condition on hits, which is one of {}", asked.hitCondition, HitConditionForms));
+    }
+    if (!asked.logMessage.empty())
+    {
+        auto message = LogMessage::read(asked.logMessage);
+        if (message.has_value())
+            row.logMessage = *std::move(message);
+        else
+            refuse(std::format("the log message cannot be read: {}", message.error()));
+    }
+    return row;
 }
 
 std::vector<Breakpoints::Found> Breakpoints::placesOfLines(
@@ -326,7 +391,13 @@ Breakpoints::Found Breakpoints::placesOfFunction(std::string_view name) const
                 { .module = module, .location = place.location, .position = place.position });
     }
     if (found.places.empty() && found.notes.empty())
-        found.notes.push_back(std::format("there is no function `{}`", name));
+        found.notes.push_back(
+            indexIn(name).has_value()
+                ? std::format("there is no function `{}`", name)
+                : std::format(
+                      "no function `{}` has code: there is none of that name, or the compiler left nothing "
+                      "of it; set a breakpoint on a line that calls it instead",
+                      name));
     return found;
 }
 
@@ -365,10 +436,9 @@ Breakpoints::Found Breakpoints::placeOfInstruction(std::optional<CodeAddress> co
 
 void Breakpoints::set(int64_t id, Row& row, Found found)
 {
-    if (!row.asked.hitCondition.empty() && !row.hitCondition.has_value())
+    if (!row.refusal.empty())
     {
-        row.state.message = std::format(
-            "`{}` is no condition on hits, which is one of {}", row.asked.hitCondition, HitConditionForms);
+        row.state.message = row.refusal;
         return;
     }
     auto notes = std::move(found.notes);

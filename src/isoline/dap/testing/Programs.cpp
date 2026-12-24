@@ -57,6 +57,7 @@ namespace
     {
         Module,    ///< A core module in the text format, whose export `run` is called.
         Component, ///< ComponentText, of which the export named is called.
+        Threaded,  ///< ThreadedText, of which the export named is called, around loops-o0-v4.
         Command,   ///< The SDK's program tests/debug-components/command.c, with the argument named.
     };
 
@@ -104,6 +105,40 @@ namespace
       (func (export "yields") async (result u32) (canon lift (core func $i "yields")))
       (func (export "busy") async (result u32) (canon lift (core func $i "busy")))
       (func (export "traps") async (result u32) (canon lift (core func $i "traps")))
+    ))" };
+
+    /// Calls `run` of a debug guest, and once more in a second thread. The first module stands for the guest.
+    constexpr auto ThreadedText = std::string_view { R"((component
+      (core module $guest (func (export "run") (result i32) (i32.const 0)))
+      (core instance $guest (instantiate $guest))
+      (alias core export $guest "run" (core func $run))
+      (core module $libc (table (export "t") 1 funcref))
+      (core instance $libc (instantiate $libc))
+      (core type $start (func (param i32)))
+      (alias core export $libc "t" (core table $t))
+      (core func $new (canon thread.new-indirect $start (core table $libc "t")))
+      (core func $resume-later (canon thread.resume-later))
+      (core func $yield (canon thread.yield))
+      (core module $m
+        (import "" "t" (table 1 funcref))
+        (import "" "new" (func $new (param i32 i32) (result i32)))
+        (import "" "resume-later" (func $resume-later (param i32)))
+        (import "" "yield" (func $yield (result i32)))
+        (import "" "run" (func $run (result i32)))
+        (elem (i32.const 0) func $worker)
+        (func $worker (param i32) (drop (call $run)))
+        (func (export "threaded") (result i32)
+          (call $resume-later (call $new (i32.const 0) (i32.const 0)))
+          (call $run)
+          (drop (call $yield))
+          (drop (call $yield))))
+      (core instance $i (instantiate $m (with "" (instance
+        (export "t" (table $t))
+        (export "new" (func $new))
+        (export "resume-later" (func $resume-later))
+        (export "yield" (func $yield))
+        (export "run" (func $run))))))
+      (func (export "threaded") async (result u32) (canon lift (core func $i "threaded")))
     ))" };
 
     constexpr auto Programs = std::to_array<ProgramRow>({
@@ -160,6 +195,7 @@ namespace
         { .name = "yields", .kind = ProgramKind::Component, .text = "yields" },
         { .name = "busy", .kind = ProgramKind::Component, .text = "busy" },
         { .name = "traps", .kind = ProgramKind::Component, .text = "traps" },
+        { .name = "loops beside a thread", .kind = ProgramKind::Threaded, .text = "threaded" },
         { .name = "command", .kind = ProgramKind::Command, .text = "none" },
         { .name = "command sleep", .kind = ProgramKind::Command, .text = "sleep" },
         { .name = "command exit", .kind = ProgramKind::Command, .text = "exit" },
@@ -185,6 +221,29 @@ namespace
                                   "the file is not there");
         auto const bytes = std::as_bytes(std::span { text });
         return { bytes.begin(), bytes.end() };
+    }
+
+    /// The component of ThreadedText, whose first module is loops-o0-v4: that has more than a text can say.
+    [[nodiscard]] std::vector<std::byte> threadedComponent()
+    {
+        constexpr auto Preamble = std::size_t { 8 };
+        auto const text = isoline::component::runtime::testing::componentOfText(ThreadedText);
+        // Its first section is the module, whose size takes one byte.
+        auto const parts = std::span { text };
+        auto const rest = parts.subspan(Preamble + 2 + std::to_integer<std::size_t>(text[Preamble + 1]));
+        auto const begin = parts.first(Preamble + 1);
+        auto const guest = fileOf("debug-guests/loops-o0-v4.wasm");
+        auto bytes = std::vector<std::byte> { begin.begin(), begin.end() };
+        auto size = guest.size();
+        while (size >= 0x80)
+        {
+            bytes.push_back(static_cast<std::byte>(size | 0x80U));
+            size >>= 7U;
+        }
+        bytes.push_back(static_cast<std::byte>(size));
+        bytes.insert(bytes.end(), guest.begin(), guest.end());
+        bytes.insert(bytes.end(), rest.begin(), rest.end());
+        return bytes;
     }
 
     [[nodiscard]] api::Engine debugEngine()
@@ -454,9 +513,14 @@ namespace
 
         [[nodiscard]] component::Component loaded(ProgramRow const& row) const
         {
-            auto const bytes = row.kind == ProgramKind::Command
-                                   ? fileOf("debug-components/command-o0-v4.wasm")
-                                   : isoline::component::runtime::testing::componentOfText(ComponentText);
+            using isoline::component::runtime::testing::componentOfText;
+            auto bytes = std::vector<std::byte> {};
+            if (row.kind == ProgramKind::Command)
+                bytes = fileOf("debug-components/command-o0-v4.wasm");
+            else if (row.kind == ProgramKind::Threaded)
+                bytes = threadedComponent();
+            else
+                bytes = componentOfText(ComponentText);
             auto loader = component::EngineCoreModuleLoader { _engine };
             auto validator = component::EngineCoreModuleValidator { _engine };
             return valueOf(component::Component::load(_engine, bytes, _config, loader, validator),

@@ -23,6 +23,7 @@
 #include <isoline/dap/detail/Breakpoints.hpp>
 #include <isoline/dap/detail/ClientPositions.hpp>
 #include <isoline/dap/detail/Disassembly.hpp>
+#include <isoline/dap/detail/HitFrame.hpp>
 #include <isoline/dap/detail/Memories.hpp>
 #include <isoline/dap/detail/ModuleView.hpp>
 #include <isoline/dap/detail/ShownName.hpp>
@@ -314,12 +315,16 @@ Decision EngineHandlers::decideBreakpoint()
 {
     auto const& frame = _guest->pausedGuest()->frames().front();
     auto const module = placeOf(*_guest->pausedGuest()->moduleOf(frame));
-    auto hit = module.has_value() ? _breakpoints.hit({ .module = static_cast<uint32_t>(*module) + 1,
-                                                       .offset = frame.location.offset })
-                                  : BreakpointHit {};
+    auto hit = BreakpointHit {};
+    if (module.has_value())
+    {
+        auto hitFrame = HitFrame { *_guest->pausedGuest(), _modules[*module].module, symbolsOf(*module) };
+        hit = _breakpoints.hit(
+            { .module = static_cast<uint32_t>(*module) + 1, .offset = frame.location.offset }, hitFrame);
+    }
     auto events = std::vector<json::Object> {};
     for (auto const& note: hit.notes)
-        events.push_back(outputEvent(OutputCategory::Console, note + "\n"));
+        events.push_back(noteEvent(note));
     // The driver is not asked: a step in progress goes on, and what else is true of the instruction comes
     // next.
     if (hit.ids.empty())
@@ -329,7 +334,20 @@ Decision EngineHandlers::decideBreakpoint()
     static_cast<void>(look(debug::StopReason::Breakpoint, hit.lines));
     auto stop = shownStop(kindOf(hit.kind));
     stop.hitBreakpoints = std::move(hit.ids);
+    if (!hit.description.empty())
+        stop.description = std::move(hit.description);
     return { .verdict = std::move(stop), .events = std::move(events) };
+}
+
+json::Object EngineHandlers::noteEvent(BreakpointNote const& note) const
+{
+    auto body = json::Object { { "category", "console" }, { "output", note.text + "\n" } };
+    if (note.position.line != 0)
+    {
+        body.set("source", sourceOf(note.position.path));
+        body.set("line", _positions.lineTo(note.position.line));
+    }
+    return event("output", std::move(body));
 }
 
 Answer EngineHandlers::replaceBreakpoints(Request const& request, BreakpointKind kind)
@@ -337,7 +355,15 @@ Answer EngineHandlers::replaceBreakpoints(Request const& request, BreakpointKind
     auto const read = readBreakpointRequest(kind, request.arguments, _positions);
     if (!read.has_value())
         return { .body = std::unexpected { read.error() } };
-    return { .body = breakpointAnswer(_breakpoints.replace(read->group, read->asked), _positions) };
+    auto states = _breakpoints.replace(read->group, read->asked);
+    // Those on lines have the path of the request.
+    if (kind != BreakpointKind::Line)
+        for (auto& state: states)
+            state.position.path = _files.shown(state.position.path);
+    auto answer = Answer { .body = breakpointAnswer(states, _positions) };
+    for (auto& change: _files.takeChanges())
+        answer.events.push_back(noteEvent({ .text = std::move(change) }));
+    return answer;
 }
 
 Answer EngineHandlers::breakpointLocations(Request const& request)

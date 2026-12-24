@@ -28,6 +28,10 @@ target_sources(isoline_dap
         detail/Gate.hpp
         detail/HitCondition.cpp
         detail/HitCondition.hpp
+        detail/HitFrame.cpp
+        detail/HitFrame.hpp
+        detail/LogMessage.cpp
+        detail/LogMessage.hpp
         detail/Memories.cpp
         detail/Memories.hpp
         detail/ModuleView.hpp
