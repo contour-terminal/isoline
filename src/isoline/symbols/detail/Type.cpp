@@ -209,7 +209,7 @@ Type Types::typeOf(dwarf::Entry const& holder) const
     return entry.has_value() ? of(*entry) : Type {};
 }
 
-Type Types::look(std::optional<dwarf::Entry> const& entry, uint32_t depth)
+Type Types::look(std::optional<dwarf::Entry> const& entry, uint32_t depth) const
 {
     auto type = Type { .written = entry, .actual = entry };
     while (type.actual.has_value() && std::ranges::contains(Wrappers, type.actual->tag()))
@@ -227,6 +227,13 @@ Type Types::look(std::optional<dwarf::Entry> const& entry, uint32_t depth)
     if (depth > MostNested)
         return type;
 
+    if (_complete != nullptr && hasFlag(*type.actual, At::Declaration))
+    {
+        auto const complete = _complete->of(*type.actual);
+        type.whyIncomplete = complete.why;
+        if (complete.entry.has_value())
+            type.declaration = std::exchange(type.actual, complete.entry);
+    }
     auto const& actual = *type.actual;
     type.bytes = numberOf(actual, At::ByteSize);
     // What is only declared, or described in a type unit, which is not read.
@@ -299,7 +306,7 @@ void Types::lookAtBase(Type& type)
         type.kind = TypeKind::Integer;
 }
 
-void Types::lookAtEnumeration(Type& type, uint32_t depth)
+void Types::lookAtEnumeration(Type& type, uint32_t depth) const
 {
     auto const written = detail::typeOf(*type.actual);
     auto const underlying = written.has_value() && written->has_value() ? look(*written, depth + 1) : Type {};
@@ -322,7 +329,7 @@ void Types::lookAtEnumeration(Type& type, uint32_t depth)
         type.signedness = Signedness::Signed;
 }
 
-void Types::lookAtArray(Type& type, uint32_t depth)
+void Types::lookAtArray(Type& type, uint32_t depth) const
 {
     auto const& actual = *type.actual;
     if (mayHave(actual, At::BitStride) || mayHave(actual, At::ByteStride))
@@ -344,7 +351,10 @@ void Types::lookAtArray(Type& type, uint32_t depth)
             if (type.count.has_value() && size.has_value())
                 type.kind = TypeKind::Array;
             else if (isUnbounded || element.kind == TypeKind::Incomplete)
+            {
                 type.kind = TypeKind::Incomplete;
+                type.whyIncomplete = element.whyIncomplete;
+            }
             type.bytes = size;
             return;
         }
@@ -361,7 +371,7 @@ void Types::lookAtArray(Type& type, uint32_t depth)
     }
 }
 
-void Types::lookAtMemberPointer(Type& type, uint32_t depth)
+void Types::lookAtMemberPointer(Type& type, uint32_t depth) const
 {
     auto const written = detail::typeOf(*type.actual);
     if (!written.has_value() || !written->has_value())

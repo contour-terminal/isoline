@@ -56,6 +56,20 @@ namespace
         return numberOf(withoutArguments(parts.parts().empty() ? name : parts.parts().back()));
     }
 
+    /// The number of what a type is in, from that of what is around the innermost and the innermost's name.
+    [[nodiscard]] constexpr uint32_t numberWithin(uint32_t around, std::string_view name) noexcept
+    {
+        return (around * 16777619U) ^ numberOf(name);
+    }
+
+    /// Who can mean a type.
+    enum class Reach : uint8_t
+    {
+        Unit, ///< Its unit alone: it is in a function, or in something without a name.
+        All,
+        Unknown, ///< It completes a declaration, and stands elsewhere than what it is in.
+    };
+
     /// What the attributes of a function say of its name and code.
     struct Subprogram
     {
@@ -134,21 +148,24 @@ class FunctionIndex::Builder
     {
         // The rows may double as they grow, and are copied once more to be cut to size.
         return _meter->left() == 0
-               || (((_rows.size() + _values.size()) * sizeof(Row)) + (_named.size() * sizeof(Named))) * 2
+               || (((_rows.size() + _values.size() + _types.size()) * sizeof(Row))
+                   + (_named.size() * sizeof(Named)))
+                          * 2
                       > _allowance;
     }
 
     /// Moves the rows into an index, by name and place.
     void moveTo(FunctionIndex& index) &&
     {
-        for (auto* const rows: { &_rows, &_values })
+        for (auto* const rows: { &_rows, &_values, &_types })
         {
             std::ranges::sort(*rows, {}, [](Row const& row) { return std::tuple { row.name, row.entry }; });
             rows->shrink_to_fit();
         }
         index._rows = std::move(_rows);
         index._values = std::move(_values);
-        index._firstLostValue = _lostValue;
+        index._types = std::move(_types);
+        index._firstLost = _firstLost;
         index._lostNames = std::move(_lostNames);
     }
 
@@ -167,32 +184,85 @@ class FunctionIndex::Builder
         uint16_t depth = 0;
         uint32_t scope = UnknownScope; ///< The number of its name, for what is in it.
         bool isInFunction = false;     ///< Whether it is a function, or in one.
+        uint32_t path = 0;             ///< The number of all it is in with itself, for types.
+        Reach reach = Reach::All;      ///< Who can mean a type in it.
     };
 
     /// Adds a variable outside of functions, or an enumerator.
     void addValue(dwarf::Entry const& entry, uint32_t scope)
     {
-        // What is in the way of the functions, whose names are asked for more often, is left out.
-        constexpr auto ShareOfValues = 4U;
         auto const declared = declarationOf(entry);
         auto const name = nameOf(declared);
         if (name.empty() || hasFlag(entry, At::Declaration))
             return;
-        if ((_values.size() + 1) * sizeof(Row) * 2 * ShareOfValues > _allowance)
-        {
-            if (!_lostValue.has_value())
-                _lostValue = dwarf::Error { .code = dwarf::ErrorCode::LimitReached,
-                                            .section = dwarf::SectionId::Info,
-                                            .offset = entry.offset() };
-            // An eighth of the room at most, a bit for each of its bytes; a single mark is for all names.
-            _lostNames.resize(static_cast<std::size_t>(std::clamp<uint64_t>(_allowance, 1, MostLostNames)));
-            _lostNames[numberOfEntry(name) % _lostNames.size()] = true;
-            return;
-        }
         // One that completes a declaration stands elsewhere than what it is in.
-        _values.push_back({ .name = numberOfEntry(name),
-                            .scope = declared.offset() == entry.offset() ? scope : UnknownScope,
-                            .entry = static_cast<uint32_t>(entry.offset()) });
+        addTo(_values,
+              { .name = numberOfEntry(name),
+                .scope = declared.offset() == entry.offset() ? scope : UnknownScope,
+                .entry = static_cast<uint32_t>(entry.offset()) });
+    }
+
+    /// Adds a type that is described here, if other units can mean it.
+    /// @param reach Who can mean what it is in.
+    /// @param path The number of what it is in.
+    void addType(dwarf::Entry const& entry, std::string_view name, Reach reach, uint32_t path)
+    {
+        if (reach == Reach::Unit || hasFlag(entry, At::Declaration))
+            return;
+        auto const row = Row { .name = numberOfEntry(name),
+                               .scope = path,
+                               .entry = static_cast<uint32_t>(entry.offset()) };
+        if (reach == Reach::Unknown)
+            lose(row);
+        else
+            addTo(_types, row);
+    }
+
+    /// Adds a row to those of values or types.
+    void addTo(std::vector<Row>& rows, Row const& row)
+    {
+        // What is in the way of the functions, whose names are asked for more often, is left out.
+        constexpr auto ShareOfEach = 4U;
+        if ((rows.size() + 1) * sizeof(Row) * 2 * ShareOfEach > _allowance)
+            lose(row);
+        else
+            rows.push_back(row);
+    }
+
+    /// Notes that a name is missing.
+    void lose(Row const& row)
+    {
+        if (!_firstLost.has_value())
+            _firstLost = dwarf::Error { .code = dwarf::ErrorCode::LimitReached,
+                                        .section = dwarf::SectionId::Info,
+                                        .offset = row.entry };
+        // An eighth of the room at most, a bit for each of its bytes; a single mark is for all names.
+        _lostNames.resize(static_cast<std::size_t>(std::clamp<uint64_t>(_allowance, 1, MostLostNames)));
+        _lostNames[row.name % _lostNames.size()] = true;
+    }
+
+    /// Opens a namespace or a type.
+    void open(dwarf::Entry const& entry, Open const& around)
+    {
+        auto const tag = entry.tag();
+        auto const declared = declarationOf(entry);
+        auto const name = nameOf(declared);
+        auto reach = around.reach;
+        if (name.empty())
+            reach = Reach::Unit;
+        else if (declared.offset() != entry.offset() && reach == Reach::All)
+            reach = Reach::Unknown;
+        if (tag != Tag::Namespace && !name.empty())
+            addType(entry, name, reach, around.path);
+        // What is in an inline namespace may be named as if it were in the one around it, or by both.
+        auto const isInline = tag == Tag::Namespace && hasFlag(entry, At::ExportSymbols);
+        // An enumerator may be named with its enumeration or without it.
+        auto const isLeftOut = nameOf(entry).empty() || isInline || tag == Tag::EnumerationType;
+        _open.push_back({ .depth = entry.depth(),
+                          .scope = isLeftOut ? UnknownScope : numberOfEntry(name),
+                          .isInFunction = around.isInFunction,
+                          .path = numberWithin(around.path, name),
+                          .reach = reach });
     }
 
     void add(dwarf::Entry const& entry)
@@ -207,30 +277,23 @@ class FunctionIndex::Builder
             _rows.push_back({ .entry = offset });
             return;
         }
-        auto const around = _open.empty() ? UnknownScope : _open.back().scope;
-        auto const isInFunction = !_open.empty() && _open.back().isInFunction;
-        if ((tag == Tag::Variable || tag == Tag::Enumerator) && !isInFunction)
-            addValue(entry, around);
+        auto const around = _open.empty() ? Open {} : _open.back();
+        if ((tag == Tag::Variable || tag == Tag::Enumerator) && !around.isInFunction)
+            addValue(entry, around.scope);
         if (!isScope(tag))
             return;
         if (tag != Tag::Subprogram)
         {
-            auto const name = nameOf(entry);
-            // What is in an inline namespace may be named as if it were in the one around it, or by both.
-            auto const isInline = tag == Tag::Namespace && hasFlag(entry, At::ExportSymbols);
-            // An enumerator may be named with its enumeration or without it.
-            auto const isLeftOut = name.empty() || isInline || tag == Tag::EnumerationType;
-            _open.push_back({ .depth = entry.depth(),
-                              .scope = isLeftOut ? UnknownScope : numberOfEntry(name),
-                              .isInFunction = isInFunction });
+            open(entry, around);
             return;
         }
         // What is in a function is named without it.
-        _open.push_back({ .depth = entry.depth(), .scope = UnknownScope, .isInFunction = true });
+        _open.push_back(
+            { .depth = entry.depth(), .scope = UnknownScope, .isInFunction = true, .reach = Reach::Unit });
         auto const function = read(entry);
         auto const name = function.name.empty() ? function.linkage : function.name;
         if (!function.isCompletion && !name.empty())
-            _named.push_back({ .entry = offset, .name = numberOfEntry(name), .scope = around });
+            _named.push_back({ .entry = offset, .name = numberOfEntry(name), .scope = around.scope });
         if (function.hasCode)
             _rows.push_back({ .entry = offset });
     }
@@ -270,7 +333,8 @@ class FunctionIndex::Builder
     uint64_t _allowance;
     std::vector<Row> _rows;
     std::vector<Row> _values;
-    std::optional<dwarf::Error> _lostValue;
+    std::vector<Row> _types;
+    std::optional<dwarf::Error> _firstLost;
     std::vector<bool> _lostNames;
     std::vector<Named> _named; ///< Those of the unit being read, by rising place.
     std::vector<Open> _open;   ///< The outermost first.
@@ -304,12 +368,28 @@ std::vector<uint32_t> FunctionIndex::values(QualifiedName const& name) const
     return placesIn(_values, name);
 }
 
+std::vector<uint32_t> FunctionIndex::types(std::span<std::string_view const> path) const
+{
+    if (path.empty())
+        return {};
+    auto const around = std::ranges::fold_left(path.first(path.size() - 1), uint32_t { 0 }, numberWithin);
+    auto places = std::vector<uint32_t> {};
+    for (auto const& row: std::ranges::equal_range(_types, numberOfEntry(path.back()), {}, &Row::name))
+        if (row.scope == around)
+            places.push_back(row.entry);
+    return places;
+}
+
 std::optional<dwarf::Error> FunctionIndex::lostValue(QualifiedName const& name) const
 {
-    if (_firstFailure.has_value() || _lostNames.empty() || name.parts().empty())
+    return name.parts().empty() ? _firstFailure : lostName(name.parts().back());
+}
+
+std::optional<dwarf::Error> FunctionIndex::lostName(std::string_view name) const
+{
+    if (_firstFailure.has_value() || _lostNames.empty())
         return _firstFailure;
-    return _lostNames[numberOf(withoutArguments(name.parts().back())) % _lostNames.size()] ? _firstLostValue
-                                                                                           : std::nullopt;
+    return _lostNames[numberOfEntry(name) % _lostNames.size()] ? _firstLost : std::nullopt;
 }
 
 std::vector<uint32_t> FunctionIndex::placesIn(std::span<Row const> rows, QualifiedName const& name)

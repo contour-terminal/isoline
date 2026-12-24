@@ -48,15 +48,18 @@ VariableSource::VariableSource(dwarf::DebugInfo const& info,
                                uint64_t locationBudget,
                                std::function<std::optional<std::string>(uint64_t)> functionName,
                                Formatters formatters,
-                               AskAllUnits allUnits):
+                               AskAllUnits allUnits,
+                               AskForTypes allTypes):
     _info { &info },
     _formatters { std::move(formatters) },
     _names { limits },
+    _completeTypes { info, _names, std::move(allTypes) },
     _locationBudget { locationBudget },
     _lists { info.counters(), locationBudget },
     _functionName { std::move(functionName) },
     _allUnits { std::move(allUnits) }
 {
+    trim(limits.keptBytes);
 }
 
 std::optional<FrameView> VariableSource::viewOf(LogicalFrame const& frame) const
@@ -109,7 +112,7 @@ std::optional<FrameView> VariableSource::viewOf(LogicalFrame const& frame, Frame
 std::shared_ptr<ValueContext const> VariableSource::contextOf(IGuest& guest)
 {
     return std::make_shared<ValueContext const>(ValueContext {
-        .types = Types { _names },
+        .types = Types { _names, &_completeTypes },
         .guest = guest,
         .functionName = _functionName,
     });
@@ -167,6 +170,7 @@ Lookup VariableSource::lookup(LogicalFrame const& frame,
         NameSources { .names = _names,
                       .info = *_info,
                       .allUnits = &_allUnits,
+                      .completeTypes = &_completeTypes,
                       .addressOf = [&](dwarf::Entry const& entry) { return outside(entry).address(); } };
     auto answer = findName(sources, *view, wanted);
     auto const finished = [&](std::optional<Value> value) {

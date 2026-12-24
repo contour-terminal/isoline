@@ -442,9 +442,10 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
   what `using enum E;` and `using E::Off;` bring; the statics of a class in a friend that is defined within the class; and
   constants and enumerations that the source file does not use. Write the whole name there, `E::Off` or `Class::count`.
 - **A class that is described in another file.** Clang describes a class with virtual functions only in the file that has its
-  first one that is not inline, and a class with constructors only where one is defined or used. In the methods of such a class,
-  and of those derived from it, names from outside of the class are uncertain in every other file. `-fstandalone-debug` describes
-  all classes everywhere.
+  first one that is not inline, and a class with constructors only where one is defined or used. Its members are found there,
+  for names and for values. A class stays an `incomplete type`, and names in its methods uncertain, where no file describes
+  it, where files describe different types of its name (the text says so), where a template argument is a type of one file or
+  one function, and with `-gsimple-template-names`. `-fstandalone-debug` describes all classes everywhere.
 
 **What is not read**
 
@@ -473,7 +474,7 @@ says what became of each variant. `isoline/symbols/FormatterRules.hpp` describes
 |---|---|---|
 | `memoryBudget` | 64 MiB | what a source keeps beside the sections |
 | `readBudget` | 256 MiB | what one question may read |
-| `nameBudget` | 1 GiB | what is read, once, to find functions by name |
+| `nameBudget` | 1 GiB | what is read, once, to find functions, globals and types of all files by name |
 | `locationBudget` | 64 MiB | the location lists that the variables of one stop may read |
 | `limits` | see `isoline/dwarf/Limits.hpp` | units, nesting, files, ranges and steps in the debug information |
 

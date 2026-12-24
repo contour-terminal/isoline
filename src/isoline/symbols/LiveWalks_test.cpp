@@ -97,6 +97,7 @@ constexpr auto EnteredFunctions = std::to_array<Entered>({
       "run scaled scaledMore widenedHalf shiftedSign shiftedTwice largeQuotient smallQuotient oddRemainder "
       "inBounds beyond signedQuotient signedRemainder signedLess unsignedLess wideSignedQuotient "
       "wideSignedRemainder wideSignedLess wideUnsignedLess wideShift wideProduct" },
+    { "homed", "run objects Shape Round Homed OfHomed opaque area inSecond keep around inDerived sum" },
     { "inlined", "run outer middle innermost looped pieces partial templates scaled twoCalls constant" },
     { "kinds", "run sumOfBlocks countOf sumOfTree" },
     // Of the library, what the compiler makes itself is described all the same.

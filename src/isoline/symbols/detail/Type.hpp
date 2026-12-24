@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <isoline/dwarf/Entry.hpp>
+#include <isoline/symbols/detail/CompleteTypes.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/RecentlyUsed.hpp>
 #include <isoline/symbols/detail/Wide.hpp>
@@ -55,7 +56,10 @@ struct Type
     uint32_t bits = 0;                ///< The bits of its numbers, 1 to 128; 0 for what is no number.
     std::optional<uint64_t> bytes {}; ///< The bytes a value takes; nothing if they are not told.
     std::optional<uint64_t> count {}; ///< The elements of an Array.
-    uint32_t dimension = 0;           ///< How many dimensions of the entry were left behind.
+    /// What the variable's unit has of it where `actual` is what another unit describes it by.
+    std::optional<dwarf::Entry> declaration {};
+    WhyIncomplete whyIncomplete = WhyIncomplete::NotDescribed; ///< For an Incomplete one.
+    uint32_t dimension = 0; ///< How many dimensions of the entry were left behind.
 };
 
 /// A named value of an enumeration.
@@ -99,7 +103,12 @@ class Types
     static constexpr auto MostMembers = uint32_t { 65'536 };
 
     /// @param names What gives the names, which must outlive this object.
-    explicit Types(Names& names): _names { &names }, _walks { std::make_shared<Walks>() } {}
+    /// @param complete Finds what describes a type that its unit only declares, and must outlive this object,
+    ///                 too. Null leaves such types Incomplete.
+    explicit Types(Names& names, CompleteTypes* complete = nullptr):
+        _names { &names }, _complete { complete }, _walks { std::make_shared<Walks>() }
+    {
+    }
 
     /// Looks through a type.
     /// @param entry Its entry; nothing for `void`.
@@ -152,13 +161,13 @@ class Types
 
   private:
     /// Looks through a type that @p depth others are made of.
-    [[nodiscard]] static Type look(std::optional<dwarf::Entry> const& entry, uint32_t depth);
+    [[nodiscard]] Type look(std::optional<dwarf::Entry> const& entry, uint32_t depth) const;
 
     /// Fills in what is particular to a tag.
     static void lookAtBase(Type& type);
-    static void lookAtEnumeration(Type& type, uint32_t depth);
-    static void lookAtArray(Type& type, uint32_t depth);
-    static void lookAtMemberPointer(Type& type, uint32_t depth);
+    void lookAtEnumeration(Type& type, uint32_t depth) const;
+    void lookAtArray(Type& type, uint32_t depth) const;
+    void lookAtMemberPointer(Type& type, uint32_t depth) const;
 
     /// What walks over the entries of types found, shared by the copies of this object.
     struct Walks
@@ -172,6 +181,7 @@ class Types
     static constexpr auto KeptLists = uint64_t { 4 } << 20U;
 
     Names* _names;
+    CompleteTypes* _complete;      ///< May be null.
     std::shared_ptr<Walks> _walks; ///< Never null.
 };
 

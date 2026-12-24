@@ -872,6 +872,16 @@ std::optional<Names::ArgumentTypes> Names::argumentTypesOf(dwarf::Entry const& t
     return result;
 }
 
+std::optional<std::vector<uint64_t>> Names::typesInArguments(dwarf::Entry const& type)
+{
+    return argumentTypesOf(type, Beginning::Arguments).transform([](ArgumentTypes const& types) {
+        auto places = std::vector<uint64_t> {};
+        for (auto const& [name, same]: types)
+            places.insert(places.end(), same.begin(), same.end());
+        return places;
+    });
+}
+
 std::vector<uint32_t> Names::search(dwarf::Unit const& unit, UnitIndex const& index, std::string_view name)
 {
     auto const wanted = plainName(trimmed(name), index.inlineNamespaces());

@@ -136,6 +136,7 @@ constexpr auto UnstatedVariables = std::to_array<Unstated>({
       "changing.maybe changing.names changing.row changing.text growing.last growing.names growing.numbers "
       "growing.tracked locals.emptyLocalBits locals.localBits ofInstances.failure run.failure" },
     { "catching", "run.returned run.thrown" },
+    { "homed", "around.this inDerived.this inSecond.this objects.hidden run.failed" },
     { "inlined",
       "looped.index middle.shifted middle.value pieces.left pieces.right templates.narrow twoCalls.both" },
     { "linked", "run.counted run.there run.total" },

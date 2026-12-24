@@ -409,6 +409,70 @@ TEST_CASE("LiveNames.anOptimisedProgramGivesNoWrongVariableForCertain")
     }
 }
 
+TEST_CASE("LiveNames.membersOfClassesThatAnotherFileDescribes")
+{
+    struct Row
+    {
+        std::string_view stop;
+        std::string_view name;
+        std::string_view shown;
+    };
+    // Each name of a member is that of a global, too.
+    static constexpr auto Rows = std::to_array<Row>({
+        { "method", "sides", "3" },
+        { "method", "weight", "40" },
+        // Of a member that is named with its class nobody looks for the object.
+        { "method", "Shape::weight", "?-" },
+        { "method", "::sides", "100" },
+        { "method", "outside", "105" },
+        { "method", "kind", "Solid" },
+        { "method", "Flat", "Flat" },
+        { "method", "Kind::Flat", "Flat" },
+        { "method", "result", "6" },
+        { "method", "area", "-" },
+        { "derived", "radius", "5" },
+        { "derived", "sides", "3" },
+        { "derived", "Flat", "Flat" },
+        { "derived", "outside", "105" },
+        { "of-homed", "extra", "9" },
+        { "of-homed", "number", "11" },
+        { "of-homed", "twice", "22" },
+        { "of-homed", "::number", "102" },
+        { "of-homed", "outside", "105" },
+        { "objects", "drawn::Shape::Flat", "Flat" },
+    });
+    auto last = std::string_view {};
+    for (auto const& row: Rows)
+    {
+        if (row.stop == last)
+            continue;
+        last = row.stop;
+        stopAt("homed-o0-v5", "homed.cpp", std::format("// stop: {}\n", last), [last](Find const& find) {
+            for (auto const& each: Rows)
+            {
+                if (each.stop != last)
+                    continue;
+                auto const found = find(each.name);
+                CAPTURE(last, each.name, found.detail);
+                CHECK(shown(found) == each.shown);
+            }
+        });
+    }
+}
+
+TEST_CASE("LiveNames.whatAPointerToATypeOfAnotherFileLeadsTo")
+{
+    stopAt("homed-o0-v5", "homed.cpp", "// stop: objects\n", [](Find const& find) {
+        auto const target = valueOf(find("hidden")).child("*").value;
+        REQUIRE(target.has_value());
+        CHECK(shown(target->child("secret")) == "77");
+        auto const list = valueOf(find("list"));
+        CHECK(list.typeName() == "std::vector<drawn::Homed>");
+        CHECK(shown(list.child("[1]").value->child("twice")) == "4");
+        CHECK(shown(valueOf(find("round")).child("radius")) == "5");
+    });
+}
+
 TEST_CASE("LiveNames.whichEnumeratorIsMeant")
 {
     stopAt("names-o0-v4", "names.cpp", "// stop: static-method", [](Find const& find) {

@@ -14,6 +14,7 @@
 #include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
+#include <isoline/symbols/detail/CompleteTypes.hpp>
 #include <isoline/symbols/detail/NameSearch.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/Variables.hpp>
@@ -60,12 +61,14 @@ class VariableSource
     /// @param formatters The rules to show values by.
     /// @param allUnits Finds names in all units. Without it those of other units than the frame's are not
     ///                 found, and lookup() says so.
+    /// @param allTypes Finds types in all units. Without it one that its unit only declares has no members.
     VariableSource(dwarf::DebugInfo const& info,
                    NameLimits const& limits,
                    uint64_t locationBudget,
                    std::function<std::optional<std::string>(uint64_t)> functionName,
                    Formatters formatters = {},
-                   AskAllUnits allUnits = nullptr);
+                   AskAllUnits allUnits = nullptr,
+                   AskForTypes allTypes = nullptr);
 
     /// The groups of variables a frame has, without empty ones.
     /// @param frame The frame.
@@ -103,17 +106,27 @@ class VariableSource
 
     /// How much memory this object keeps on the heap.
     /// @return The bytes, about.
-    [[nodiscard]] uint64_t keptBytes() const noexcept { return _names.keptBytes(); }
+    [[nodiscard]] uint64_t keptBytes() const noexcept
+    {
+        return _names.keptBytes() + _completeTypes.keptBytes();
+    }
 
     /// Lets go of what can be read again, until the rest takes no more than @p allowance.
     /// @param allowance The bytes.
-    void trim(uint64_t allowance) { _names.trim(allowance); }
+    void trim(uint64_t allowance)
+    {
+        _completeTypes.trim(allowance / ShareOfTypes);
+        _names.trim(allowance - _completeTypes.keptBytes());
+    }
 
     /// What names types and functions.
     /// @return It, as long as this object.
     [[nodiscard]] Names& names() noexcept { return _names; }
 
   private:
+    /// Which part of the room is for what is known of types in other units.
+    static constexpr auto ShareOfTypes = uint64_t { 16 };
+
     /// Where a frame stands; nothing for one without source.
     [[nodiscard]] std::optional<FrameView> viewOf(LogicalFrame const& frame) const;
 
@@ -126,6 +139,7 @@ class VariableSource
     dwarf::DebugInfo const* _info; ///< Never null.
     Formatters _formatters;
     Names _names;
+    CompleteTypes _completeTypes;
     uint64_t _locationBudget;
     LocationLists _lists;
     std::function<std::optional<std::string>(uint64_t)> _functionName;

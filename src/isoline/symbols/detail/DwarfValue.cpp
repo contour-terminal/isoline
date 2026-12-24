@@ -314,7 +314,10 @@ std::string DwarfValue::text()
     auto const& type = found->type;
     switch (type.kind)
     {
-        case TypeKind::Incomplete: return std::string { IncompleteText };
+        case TypeKind::Incomplete: {
+            auto const why = reasonOf(type.whyIncomplete);
+            return std::format("{}{}{}", IncompleteText, why.empty() ? "" : ": ", why);
+        }
         case TypeKind::NullPointer: return std::string { NullText };
         case TypeKind::MemberPointer:
         case TypeKind::MethodPointer: return memberPointerText(*found);

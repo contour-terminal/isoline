@@ -6,6 +6,7 @@
 #include <format>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -49,11 +50,18 @@ class Searched
     /// @param description The program, which must outlive this object.
     /// @param limits What an index of names may take.
     /// @param allUnits What an index over all units has; null for none.
+    /// @param allTypes What it has of types; null for none.
     explicit Searched(Description& description,
                       detail::NameLimits const& limits = {},
-                      detail::AskAllUnits allUnits = nullptr):
-        _info { description.open() },
-        _source { _info, limits, SymbolOptions {}.locationBudget, nullptr, {}, std::move(allUnits) }
+                      detail::AskAllUnits allUnits = nullptr,
+                      detail::AskForTypes allTypes = nullptr):
+        _info { description.open() }, _source { _info,
+                                                limits,
+                                                SymbolOptions {}.locationBudget,
+                                                nullptr,
+                                                {},
+                                                std::move(allUnits),
+                                                std::move(allTypes) }
     {
     }
 
@@ -634,6 +642,86 @@ TEST_CASE("NameSearch.parametersOfTemplates", "[symbols]")
     CHECK(searched.find("both", method).certainty == Certainty::Uncertain);
 }
 
+TEST_CASE("NameSearch.parametersThatOnlyTheDeclarationOfAMethodHas", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "amount", integer, 100);
+    made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 1) });
+    auto const declared = made.begin(Tag::Subprogram, { named("g<8>"), flag(At::Declaration) });
+    made.add(Tag::TemplateValueParameter, { named("amount"), ofType(integer), negative(At::ConstValue, 8) });
+    made.end();
+    made.end();
+    auto const definition = made.begin(Tag::Subprogram, { refers(At::Specification, declared) });
+    made.begin(Tag::StructureType, { named("Local"), number(At::ByteSize, 1) });
+    auto const inLocal = made.add(Tag::Subprogram, { named("h"), flag(At::Declaration) });
+    made.end();
+    made.end();
+    auto searched = Searched { made };
+
+    CHECK(searched.shown("amount", definition) == "8");
+    // From the function around another one.
+    CHECK(searched.shown("amount", inLocal) == "8");
+}
+
+TEST_CASE("NameSearch.saysWhyTheMembersOfATypeAreNotKnown", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    constant(made, "x", integer, 1);
+    made.begin(Tag::StructureType, { named("S"), flag(At::Declaration) });
+    auto const method = made.add(Tag::Subprogram, { named("f"), flag(At::Declaration) });
+    made.end();
+    made.unit();
+    auto const size = [&made](uint64_t bytes) {
+        return made.add(Tag::StructureType, { named("S"), number(At::ByteSize, bytes) });
+    };
+    auto const first = size(1);
+    auto const second = size(2);
+    auto const detailOf = [&](detail::NamedPlaces const& places) {
+        auto searched =
+            Searched { made, {}, nullptr, [&places](std::span<std::string_view const>) { return places; } };
+        CHECK(searched.shown("x", method) == "?1");
+        return searched.find("x", method).detail;
+    };
+    using enum detail::SearchExtent;
+    CHECK(detailOf({ .extent = Whole }).ends_with("are not known"));
+    CHECK(detailOf({ .places = { first }, .extent = Partly }).contains("not all types"));
+    CHECK(detailOf({ .places = { first, second }, .extent = Whole }).contains("different types"));
+}
+
+TEST_CASE("NameSearch.aDeclarationMayDescribeTypesThatTheOtherUnitDoesNot", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    for (auto const* const name: { "Off", "count", "all" })
+        constant(made, name, integer, 100);
+    // Uses its enumeration, which the unit that describes it does not.
+    made.begin(Tag::StructureType, { named("S"), flag(At::Declaration) });
+    made.begin(Tag::EnumerationType, { named("Mode"), ofType(integer), number(At::ByteSize, 4) });
+    made.add(Tag::Enumerator, { named("Off"), negative(At::ConstValue, 7) });
+    made.end();
+    auto const method = made.add(Tag::Subprogram, { named("f"), flag(At::Declaration) });
+    made.end();
+    made.unit();
+    auto const other = made.integer();
+    auto const described = made.begin(Tag::StructureType, { named("S"), number(At::ByteSize, 4) });
+    made.member("count", other, 0);
+    made.add(Tag::Variable, { named("all"), ofType(other), negative(At::ConstValue, 8) });
+    made.end();
+    auto searched = Searched { made, {}, nullptr, [described](std::span<std::string_view const>) {
+                                  return detail::NamedPlaces { .places = { described },
+                                                               .extent = detail::SearchExtent::Whole };
+                              } };
+
+    CHECK(searched.shown("Off", method) == "Off");
+    CHECK(searched.shown("Mode::Off", method) == "Off");
+    CHECK(searched.shown("S::Off", method) == "Off");
+    CHECK(searched.shown("all", method) == "8");
+    // A member, for which this frame has no object: not the global.
+    CHECK(searched.shown("count", method) == "?-");
+}
+
 TEST_CASE("NameSearch.whatIsOfAnUnknownKindLeavesADoubt", "[symbols]")
 {
     // A tag that no version of DWARF has.
@@ -656,8 +744,16 @@ TEST_CASE("NameSearch.whatIsOfAnUnknownKindLeavesADoubt", "[symbols]")
     made.add(Unknown, { named("inNamespace") });
     auto const inNamespace = made.add(Tag::Subprogram, { named("i") });
     made.end();
+    // What brings no name with it: the arguments of a pack without a name, and a part of an expression.
+    auto const harmless = made.begin(Tag::Subprogram, { named("j") });
+    made.begin(Tag::GNUFormalParameterPack, {});
+    made.add(Tag::FormalParameter, { ofType(integer) });
+    made.end();
+    made.add(Tag::DwarfProcedure, {});
+    made.end();
     auto searched = Searched { made };
 
+    CHECK(searched.shown("other", harmless) == "1");
     CHECK(searched.shown("inFunction", function) == "?1");
     CHECK(searched.find("inFunction", function).detail.contains("kind"));
     CHECK(searched.shown("other", function) == "1");

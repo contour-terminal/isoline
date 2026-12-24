@@ -328,6 +328,9 @@ constexpr auto KnownLines = std::to_array<KnownStops>({
     { "o0", "shapes.cpp", "run", "struct Animal", [](int) { return 1; } },
     { "o0", "names.cpp", "run", "struct Base", [](int) { return 1; } },
     { "o0", "names.cpp", "run", "Derived(): v", [](int) { return 1; } },
+    { "o0", "homed.hpp", "run", "struct Shape", [](int) { return 2; } },
+    { "o0", "homed.hpp", "run", "struct Round", [](int) { return 1; } },
+    { "o0", "homed.hpp", "run", "OfHomed(): Homed", [](int) { return 1; } },
     // The optimiser stores several members at once, which belongs to the line of one.
     { "o2", "names.cpp", "run", "int part = 1;", [](int) { return 1; } },
     { "o2", "names.cpp", "run", "sink = step * argument;", [](int) { return 1; } },

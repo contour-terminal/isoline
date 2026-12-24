@@ -9,6 +9,7 @@
 
 #include <isoline/dwarf/DebugInfo.hpp>
 #include <isoline/dwarf/Entry.hpp>
+#include <isoline/symbols/detail/CompleteTypes.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
 #include <isoline/symbols/detail/Variables.hpp>
@@ -71,7 +72,8 @@ struct NameSources
 {
     std::reference_wrapper<Names> names;
     std::reference_wrapper<dwarf::DebugInfo const> info;
-    AskAllUnits const* allUnits = nullptr; ///< Null if there is no such index.
+    AskAllUnits const* allUnits = nullptr;  ///< Null if there is no such index.
+    CompleteTypes* completeTypes = nullptr; ///< For types that a unit only declares; may be null.
     /// Where a variable outside of functions is, to know two entries for one variable; may be empty.
     std::function<std::optional<uint64_t>(dwarf::Entry const&)> addressOf {};
 };

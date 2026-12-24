@@ -119,7 +119,7 @@ namespace
                                                           Tag::SubroutineType,  Tag::ConstType,
                                                           Tag::VolatileType,    Tag::RestrictType,
                                                           Tag::AtomicType,      Tag::UnspecifiedType,
-                                                          Tag::LLVMAnnotation });
+                                                          Tag::LLVMAnnotation,  Tag::DwarfProcedure });
         // What has none itself may bring others.
         constexpr auto WithOthers = std::to_array<Tag>({ Tag::EnumerationType,
                                                          Tag::StructureType,
@@ -133,7 +133,8 @@ namespace
                                                            Tag::TemplateTypeParameter,
                                                            Tag::TemplateValueParameter,
                                                            Tag::GNUTemplateTemplateParam,
-                                                           Tag::GNUTemplateParameterPack });
+                                                           Tag::GNUTemplateParameterPack,
+                                                           Tag::GNUFormalParameterPack });
         auto const tag = entry.tag();
         if (std::ranges::contains(WithoutName, tag))
             return NameRole::None;

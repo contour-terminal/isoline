@@ -57,6 +57,7 @@ loops-os-v5       | loops.c        | -Os -gdwarf-5 -nostdlib
 linked-o0-v5      | linked.cpp linked-other.cpp | -O0 -gdwarf-5
 names-o0-v4       | names.cpp names-other.cpp | -O0 -gdwarf-4 -nostdlib
 names-o2-v5       | names.cpp names-other.cpp | -O2 -gdwarf-5 -nostdlib
+homed-o0-v5       | homed.cpp homed-other.cpp | -O0 -gdwarf-5 -nostdlib -fno-rtti
 stack-o0-v5       | stack.c        | -O0 -gdwarf-5 -nostdlib -mexception-handling
 catching-o0-v5    | catching.cpp   | -O0 -gdwarf-5 -nostdlib -fexceptions -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -Wno-unused-command-line-argument
 catching-o2-v5    | catching.cpp   | -O2 -gdwarf-5 -nostdlib -fexceptions -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -Wno-unused-command-line-argument

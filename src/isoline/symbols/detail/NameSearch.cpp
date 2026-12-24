@@ -261,7 +261,7 @@ namespace
             _frame { &frame },
             _name { &name },
             _unit { &declarationOf(frame.scope).unit() },
-            _types { sources.names },
+            _types { sources.names, sources.completeTypes },
             _index { sources.names.get().indexOf(*_unit) },
             _isInC { isInC(*_unit) },
             _own { variablesOf(frame) }
@@ -290,6 +290,20 @@ namespace
         [[nodiscard]] Found inFunction(Level const& level);
         [[nodiscard]] Found inType(dwarf::Entry const& type,
                                    std::optional<std::vector<std::string>> const& object);
+        /// What a type has of the name itself.
+        struct Body
+        {
+            Found found {};
+            std::vector<dwarf::Entry> bases {};
+            std::optional<dwarf::Entry> parameter {}; ///< Of the template that the type is an instance of.
+        };
+
+        /// Searches what one entry has of a type.
+        void searchBody(dwarf::Entry const& type,
+                        std::optional<std::vector<std::string>> const& object,
+                        std::set<uint64_t>& seen,
+                        uint32_t& share,
+                        Body& to);
         void searchType(dwarf::Entry const& type,
                         std::optional<std::vector<std::string>> const& object,
                         std::set<uint64_t>& seen,
@@ -843,23 +857,56 @@ namespace
                             uint32_t& share,
                             Found& result)
     {
-        auto const actual = _types.of(type).actual;
-        if (!actual.has_value() || hasFlag(*actual, At::Declaration) || seen.size() > Types::MostStructures)
+        auto const known = _types.of(type);
+        auto const& actual = known.actual;
+        if (!actual.has_value() || known.kind == TypeKind::Incomplete || seen.size() > Types::MostStructures)
         {
-            result.miss(std::format("it may be a member of `{}`, whose members are not known",
-                                    _sources->names.get().typeName(type)));
+            auto const why = reasonOf(known.whyIncomplete);
+            result.miss(std::format("it may be a member of `{}`, whose members are not known{}{}",
+                                    _sources->names.get().typeName(type),
+                                    why.empty() ? "" : ": ",
+                                    why));
             return;
         }
         // One met again was searched before.
         if (!seen.insert(actual->offset()).second)
             return;
-        auto bases = std::vector<dwarf::Entry> {};
-        auto here = Found { .extent = SearchExtent::Whole };
-        auto const root = actual->unit().entryAt(actual->offset());
+        auto body = Body { .found = { .extent = SearchExtent::Whole } };
+        searchBody(*actual, object, seen, share, body);
+        // A unit that only declares a type still describes the types in it that it uses, and only it may do
+        // so.
+        if (known.declaration.has_value() && body.found.meanings.empty())
+            searchBody(*known.declaration, object, seen, share, body);
+        // The bases are further out than the type.
+        auto const isSure = std::ranges::contains(body.found.meanings, Standing::Sure, &Meaning::standing);
+        result.merge(std::move(body.found));
+        if (isSure)
+            return;
+        for (auto const& base: body.bases)
+        {
+            auto const its = typeOf(base);
+            if (its.has_value() && its->has_value())
+                searchType(**its, object, seen, share, result);
+            else
+                result.miss("a base cannot be read");
+        }
+        // A base that depends on another parameter does not hide it, but any other one does: where a base has
+        // the name, too, both may be meant.
+        if (body.parameter.has_value())
+            addTemplateParameter(*body.parameter, result);
+    }
+
+    void Search::searchBody(dwarf::Entry const& type,
+                            std::optional<std::vector<std::string>> const& object,
+                            std::set<uint64_t>& seen,
+                            uint32_t& share,
+                            Body& to)
+    {
+        auto& [here, bases, parameter] = to;
+        auto const root = type.unit().entryAt(type.offset());
         auto entry = root.and_then([](dwarf::Entry const& found) { return found.next(); });
         // An enumeration whose enumerators are named without it.
         auto enumeration = std::optional<dwarf::Entry> {};
-        auto parameter = std::optional<dwarf::Entry> {}; // Of the template that the type is an instance of.
         while (entry.has_value() && entry->has_value() && share > 0)
         {
             --share;
@@ -917,23 +964,6 @@ namespace
         if (!entry.has_value() || entry->has_value())
             here.miss(std::format("it may be a member of `{}`, whose members are not all read",
                                   _sources->names.get().typeName(type)));
-        // The bases are further out than the type.
-        auto const isSure = std::ranges::contains(here.meanings, Standing::Sure, &Meaning::standing);
-        result.merge(std::move(here));
-        if (isSure)
-            return;
-        for (auto const& base: bases)
-        {
-            auto const its = typeOf(base);
-            if (its.has_value() && its->has_value())
-                searchType(**its, object, seen, share, result);
-            else
-                result.miss("a base cannot be read");
-        }
-        // A base that depends on another parameter does not hide it, but any other one does: where a base has
-        // the name, too, both may be meant.
-        if (parameter.has_value())
-            addTemplateParameter(*parameter, result);
     }
 
     Found Search::inType(dwarf::Entry const& type, std::optional<std::vector<std::string>> const& object)
@@ -1135,6 +1165,9 @@ namespace
             next.erase(next.begin());
             if (!actual.actual.has_value() || !seen.insert(actual.actual->offset()).second)
                 continue;
+            // It may describe types in it that the other unit does not, and leads to what that one has.
+            if (actual.declaration.has_value())
+                result.push_back(*actual.declaration);
             result.push_back(*actual.actual);
             if (actual.kind == TypeKind::Enumeration)
                 continue;
@@ -1158,8 +1191,9 @@ namespace
     {
         if (entry.tag() == Tag::Namespace)
             return Scoped { .path = pathOf(entry).names };
-        auto const type =
-            (entry.tag() == Tag::TemplateTypeParameter ? _types.typeOf(entry) : _types.of(entry)).actual;
+        auto const known =
+            entry.tag() == Tag::TemplateTypeParameter ? _types.typeOf(entry) : _types.of(entry);
+        auto const type = known.declaration.has_value() ? known.declaration : known.actual;
         if (!type.has_value() || !isScope(type->tag()))
             return std::nullopt;
         return Scoped { .path = pathOf(*type).names, .type = type };
@@ -1196,15 +1230,18 @@ namespace
             if (auto scoped = scopedOf(entry))
                 result.scopes.push_back(*std::move(scoped));
         };
-        auto const named = _sources->names.get().typesNamed(*_unit, part);
-        if (named.extent == SearchExtent::Partly)
-            result.searched.miss("there are too many types of this name");
+        auto& names = _sources->names.get();
         for (auto const& each: around)
         {
+            auto const named = names.typesNamed(each.unit(), part);
+            if (named.extent == SearchExtent::Partly)
+                result.searched.miss("there are too many types of this name");
+            auto const index = names.indexOf(each.unit());
             for (auto const place: named.places)
             {
-                auto const entry = ownEntry(place);
-                auto const scope = entry.has_value() ? _index->scopeOf(*entry) : std::nullopt;
+                auto const entry = read(each.unit().entryAt(place));
+                auto const scope =
+                    entry.has_value() && index != nullptr ? index->scopeOf(*entry) : std::nullopt;
                 if (scope.has_value() && scope->offset() == each.offset())
                     add(*entry);
             }

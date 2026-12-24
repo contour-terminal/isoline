@@ -182,6 +182,12 @@ class Names
         makeRoom();
     }
 
+    /// The types with a name that the template arguments of a type are made of, theirs and so on.
+    /// @param type An instance of a template.
+    /// @return The places of their entries in the type's unit; nothing if they cannot be read or are too
+    /// many.
+    [[nodiscard]] std::optional<std::vector<uint64_t>> typesInArguments(dwarf::Entry const& type);
+
   private:
     class Writer;
 

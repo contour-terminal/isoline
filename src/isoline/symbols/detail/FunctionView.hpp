@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -85,6 +86,11 @@ class FunctionView
     /// @param name The name, with what it is in.
     /// @return The places of the entries that may be meant.
     [[nodiscard]] NamesInUnits named(QualifiedName const& name) const;
+
+    /// The types of a name that some unit describes; readNames() goes before.
+    /// @param path The names of what the type is in, the outermost first, and its own.
+    /// @return As AskForTypes gives them.
+    [[nodiscard]] NamedPlaces typesNamed(std::span<std::string_view const> path) const;
 
     /// Lets go of decoded things until each kind (CodeFunctions::Kinds) takes no more than @p allowance.
     /// @param allowance The bytes.

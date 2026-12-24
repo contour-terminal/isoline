@@ -43,11 +43,22 @@ class FunctionIndex
     /// @return Their places in .debug_info, rising.
     [[nodiscard]] std::vector<uint32_t> values(QualifiedName const& name) const;
 
-    /// Why values() may lack some of a name, as firstFailure(). They leave room for the functions: of many
-    /// variables it may lack some where it has all functions.
+    /// The entries of types with a name that are not just declared, and that all units mean by it: none in a
+    /// function or in a namespace without a name.
+    /// @param path The names of what the type is in, the outermost first, and its own, as they are written.
+    /// @return The places in .debug_info, rising, of those that may have it.
+    [[nodiscard]] std::vector<uint32_t> types(std::span<std::string_view const> path) const;
+
+    /// Why values() may lack some of a name, as firstFailure(). They leave room for the functions, as types()
+    /// do: of many variables it may lack some where it has all functions.
     /// @param name The name.
     /// @return The failure; nothing if it has all of this name.
     [[nodiscard]] std::optional<dwarf::Error> lostValue(QualifiedName const& name) const;
+
+    /// The same for values() and types() together.
+    /// @param name A name as an entry has it, without what it is in.
+    /// @return The failure; nothing if it has all of this name.
+    [[nodiscard]] std::optional<dwarf::Error> lostName(std::string_view name) const;
 
     /// Why it does not have all functions: the first entry that could not be read, or LimitReached where the
     /// meter was spent or the memory used up.
@@ -58,11 +69,12 @@ class FunctionIndex
     /// @return The bytes, which do not change.
     [[nodiscard]] uint64_t keptBytes() const noexcept
     {
-        return ((_rows.capacity() + _values.capacity()) * sizeof(Row)) + (_lostNames.capacity() / 8);
+        return ((_rows.capacity() + _values.capacity() + _types.capacity()) * sizeof(Row))
+               + (_lostNames.capacity() / 8);
     }
 
   private:
-    /// A function or a copy with code, or a variable.
+    /// A function or a copy with code, a variable or a type.
     struct Row
     {
         uint32_t name = 0;  ///< The number of its name without template arguments.
@@ -78,9 +90,10 @@ class FunctionIndex
 
     std::vector<Row> _rows;   ///< By name, then by place.
     std::vector<Row> _values; ///< The variables, as _rows.
+    std::vector<Row> _types;  ///< The types, as _rows, but with the number of all they are in as the scope.
     std::optional<dwarf::Error> _firstFailure;
-    std::optional<dwarf::Error> _firstLostValue;
-    std::vector<bool> _lostNames; ///< By some bits of a name's number: whether one of it was lost.
+    std::optional<dwarf::Error> _firstLost; ///< The first of _values and _types that there was no room for.
+    std::vector<bool> _lostNames;           ///< By some bits of a name's number: whether one of it was lost.
 };
 
 } // namespace isoline::symbols::detail

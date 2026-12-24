@@ -339,6 +339,10 @@ DwarfSymbols::Reader::Reader(debug::CodeMap map, dwarf::DebugInfo info, SymbolOp
         [this](detail::QualifiedName const& name) {
             _functions->readNames(2 * room().allowance);
             return _functions->named(name);
+        },
+        [this](std::span<std::string_view const> path) {
+            _functions->readNames(2 * room().allowance);
+            return _functions->typesNamed(path);
         }) },
     _functions { std::make_unique<detail::FunctionView>(
         _info,
