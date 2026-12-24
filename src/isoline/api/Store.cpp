@@ -1102,10 +1102,10 @@ std::expected<void, CallError> Store::callForDebugger([[maybe_unused]] DebuggerK
     return called;
 }
 
-void Store::beginDebuggerStop([[maybe_unused]] DebuggerKey key, HostStackUse use) noexcept
+void Store::beginDebuggerStop([[maybe_unused]] DebuggerKey key, std::optional<StackId> hostStack) noexcept
 {
     if (_debuggerStops != nullptr)
-        _debuggerStops->stopBegan(use);
+        _debuggerStops->stopBegan(hostStack);
 }
 
 void Store::endDebuggerStop([[maybe_unused]] DebuggerKey key) noexcept

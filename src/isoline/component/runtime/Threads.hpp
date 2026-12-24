@@ -21,6 +21,7 @@
 #include <isoline/component/canonical/Trap.hpp>
 #include <isoline/component/canonical/Values.hpp>
 #include <isoline/component/runtime/CallSides.hpp>
+#include <isoline/component/runtime/GuestThreads.hpp>
 #include <isoline/component/runtime/HandleTable.hpp>
 #include <isoline/component/runtime/PassedValues.hpp>
 #include <isoline/fiber/Fiber.hpp>
@@ -49,15 +50,6 @@ enum class ThreadState : uint8_t
     Waiting,   ///< Blocked on a ready function, in the scheduler's waiting list.
     Running,   ///< Its fiber runs, or resumed another thread that runs.
     Exited,    ///< Its entry returned.
-};
-
-/// Names a thread of a store's guests for as long as the store lives: never used again for another.
-struct GuestThreadId
-{
-    uint64_t value = 0; ///< A number; 0 names no thread.
-
-    /// Ids compare by their number.
-    auto operator<=>(GuestThreadId const&) const = default;
 };
 
 /// Whether a blocked thread may be woken by a cancellation (definitions.py's Thread.cancellable). Only the
@@ -522,6 +514,13 @@ class Thread
     /// @return Whether it has a fiber now: a staged thread has none until it starts, a worker-fiber thread
     ///         only within a core call, a seatless thread never.
     [[nodiscard]] bool hasFiber() const noexcept { return _seat.has_value(); }
+
+    /// @return Its name to a debugger's client; none for a seatless one.
+    [[nodiscard]] GuestThreadId id() const noexcept { return _id; }
+    /// @return The stack it has now, its fiber's; none without a fiber.
+    [[nodiscard]] std::optional<isoline::api::StackId> stack() const noexcept;
+    /// @return What it waits for, unless its fiber runs or it is ready().
+    [[nodiscard]] GuestWait waitsFor() const noexcept;
 
     /// Whether it waits and its predicate holds (definitions.py's Thread.ready).
     /// @return Whether a tick could resume it.

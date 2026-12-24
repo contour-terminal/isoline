@@ -421,20 +421,14 @@ std::optional<std::expected<WaitOutcome, Trap>> Scheduler::endBlockAtOnce(Thread
     return Ended { std::unexpect, refuseWait() };
 }
 
-void Scheduler::appendThreads(std::vector<GuestThread>& list) const
+GuestThreadState Scheduler::stateOf(Thread const& thread) const noexcept
 {
-    auto const stateOf = [this](Thread const& thread) {
-        if (&thread == _current)
-            return GuestThreadState::Running;
-        if (thread.ready())
-            return GuestThreadState::Ready;
-        // One that runs without being the current one resumed that, and waits for it.
-        return thread.state() == ThreadState::Suspended ? GuestThreadState::Suspended
-                                                        : GuestThreadState::Waiting;
-    };
-    list.reserve(list.size() + _threads.size());
-    for (auto const& thread: _threads)
-        list.push_back(GuestThread { .id = thread._id, .state = stateOf(thread) });
+    if (&thread == _current)
+        return GuestThreadState::Running;
+    if (thread.ready())
+        return GuestThreadState::Ready;
+    // One that runs without being the current one resumed that, and waits for it.
+    return thread.state() == ThreadState::Suspended ? GuestThreadState::Suspended : GuestThreadState::Waiting;
 }
 
 void Scheduler::admit(std::list<Thread>::iterator place) noexcept

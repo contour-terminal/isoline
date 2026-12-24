@@ -578,6 +578,7 @@ class ComponentStore final: public IBuiltinHost, private isoline::api::IDebugger
     /// The threads of the guests, for a debugger's client to list: at a stop the host's stack first, where
     /// guest code is in progress on it, then the others in the order they were made.
     /// @return They; none where no call is in progress.
+    /// O(threads * exports).
     /// @throws std::bad_alloc When the list cannot be stored.
     [[nodiscard]] std::vector<GuestThread> guestThreads() const;
 
@@ -760,14 +761,13 @@ class ComponentStore final: public IBuiltinHost, private isoline::api::IDebugger
     /// was.
     struct Stop
     {
-        std::optional<canonical::Trap> trap {}; ///< The trap on its way.
-        StoreState state = StoreState::Live;    ///< Whether the store was locked down.
-        /// Whether the host's stack has guest code, for guestThreads().
-        isoline::api::HostStackUse hostStack = isoline::api::HostStackUse::HostOnly;
+        std::optional<canonical::Trap> trap {};            ///< The trap on its way.
+        StoreState state = StoreState::Live;               ///< Whether the store was locked down.
+        std::optional<isoline::api::StackId> hostStack {}; ///< The host's, where guest code is on it.
     };
 
     /// Sets the trap on its way aside and holds the threads (Scheduler::hold()).
-    void stopBegan(isoline::api::HostStackUse use) noexcept override;
+    void stopBegan(std::optional<isoline::api::StackId> hostStack) noexcept override;
 
     /// Undoes what a failed call of the client's did to the store, as it ended that call alone: the trap on
     /// its way, the lockdown, the threads it made, and what it left pending (abandonNew()). No other thread
@@ -801,6 +801,9 @@ class ComponentStore final: public IBuiltinHost, private isoline::api::IDebugger
     [[nodiscard]] std::expected<ResourceTypeIndex, InstantiationFailure> hostResourceType(
         HostResourceImport const& resource);
     [[nodiscard]] ComponentCode const& keep(ComponentCode const& code);
+    /// The name the outermost instance that exports @p function has for it, for guestThreads(). O(exports).
+    /// @return It; empty where none does, and for null.
+    [[nodiscard]] std::string_view exportNameOf(LiftedFunction const* function) const noexcept;
     [[nodiscard]] InstanceRef addInstance(std::vector<NamedValue> exports);
 
     /// Unwinds every thread, then releases the records they leave, each kind before what it points into

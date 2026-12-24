@@ -42,6 +42,8 @@ using canonical::ResourceValue;
 using runtime::GuestThread;
 using runtime::GuestThreadId;
 using runtime::GuestThreadState;
+using runtime::GuestWait;
+using runtime::GuestWaitTable;
 using runtime::HostResourceIdentity;
 using runtime::HostStackThread;
 using runtime::IHostResourceDestructor;

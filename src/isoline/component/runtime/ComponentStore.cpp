@@ -1020,21 +1020,55 @@ ComponentStore::~ComponentStore()
     _liveBytes->release(_hostNameBytes);
 }
 
+std::string_view ComponentStore::exportNameOf(LiftedFunction const* function) const noexcept
+{
+    if (function == nullptr)
+        return {};
+    // An instance is made after those it is made of: the outermost comes last.
+    for (auto const& exports: _instanceValues | std::views::reverse)
+        for (auto const& [name, value]: exports)
+            if (auto const* const exported = std::get_if<ComponentFunction>(&value))
+                if (auto const* const ref = std::get_if<LiftedRef>(exported);
+                    ref != nullptr && &lifted(*ref) == function)
+                    return name;
+    return {};
+}
+
 std::vector<GuestThread> ComponentStore::guestThreads() const
 {
     auto list = std::vector<GuestThread> {};
-    if (_stop && _stop->hostStack == isoline::api::HostStackUse::Guest)
+    if (_stop && _stop->hostStack)
+    {
+        auto const runs = _scheduler.currentThread() == nullptr;
         list.push_back(GuestThread { .id = HostStackThread,
-                                     .state = _scheduler.currentThread() == nullptr
-                                                  ? GuestThreadState::Running
-                                                  : GuestThreadState::Waiting });
-    _scheduler.appendThreads(list);
+                                     .state = runs ? GuestThreadState::Running : GuestThreadState::Waiting,
+                                     .waitsFor = runs ? GuestWait::Nothing : GuestWait::Call,
+                                     .stack = _stop->hostStack });
+    }
+    _scheduler.forEachThread([&](Thread const& thread, GuestThreadState state) {
+        auto const waitsFor = [&] {
+            switch (state)
+            {
+                case GuestThreadState::Running: return GuestWait::Nothing;
+                case GuestThreadState::Ready: return GuestWait::Turn;
+                case GuestThreadState::Waiting:
+                case GuestThreadState::Suspended: break;
+            }
+            return thread.waitsFor();
+        }();
+        list.push_back(GuestThread { .id = thread.id(),
+                                     .state = state,
+                                     .waitsFor = waitsFor,
+                                     .function = std::string { exportNameOf(thread.task().function()) },
+                                     .index = thread.index(),
+                                     .stack = thread.stack() });
+    });
     return list;
 }
 
-void ComponentStore::stopBegan(isoline::api::HostStackUse use) noexcept
+void ComponentStore::stopBegan(std::optional<isoline::api::StackId> hostStack) noexcept
 {
-    _stop = Stop { .trap = _pendingTrap.take(), .state = _state, .hostStack = use };
+    _stop = Stop { .trap = _pendingTrap.take(), .state = _state, .hostStack = hostStack };
     _scheduler.hold();
 }
 

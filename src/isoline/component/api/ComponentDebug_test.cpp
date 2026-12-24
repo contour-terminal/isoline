@@ -237,6 +237,7 @@ namespace
     /// host's `later`, its result to go to address 64, and waits for it in a set of its own; `reads` begins
     /// to read 4 bytes of the guest's stream to address 128, and waits in the same way.
     /// - `hears` writes 7 to address 64, calls callee, yields, and returns what is at address 64.
+    /// - `waits` is `asks`, exported.
     /// - `streams` makes the stream and calls callee. Then it reads 4 bytes to address 192, cancels that,
     ///   which traps where the end copies already or is in a set, reads again, writes the byte 42 and three
     ///   zeros, and returns what it read, plus 1000 times what is at address 128.
@@ -313,7 +314,7 @@ namespace
           (local.set $set (call $set-new))
           (call $join (local.get $waitable) (local.get $set))
           (call $wait (local.get $set) (i32.const 80)))
-        (func $asks (result i32) (call $waits-for (i32.shr_u (call $later (i32.const 64)) (i32.const 4))))
+        (func $asks (export "waits") (result i32) (call $waits-for (i32.shr_u (call $later (i32.const 64)) (i32.const 4))))
         (func $reads (result i32)
           (drop (call $read (global.get $readable) (i32.const 128) (i32.const 4)))
           (call $waits-for (global.get $readable)))
@@ -382,6 +383,7 @@ namespace
         (export "make" (func $make))
         (export "keep" (func $keep))
         (export "drop" (func $drop))))))
+      (func (export "waits") async (result u32) (canon lift (core func $i "waits")))
       (func (export "hears") async (result u32) (canon lift (core func $i "hears")))
       (func (export "streams") async (result u32) (canon lift (core func $i "streams")))
       (func (export "served") async (result u32) (canon lift (core func $i "served")))
@@ -1124,6 +1126,45 @@ TEST_CASE("ComponentDebug.aThreadKeepsItsIdAndNoOtherGetsIt", "[debug]")
     }
 }
 
+TEST_CASE("ComponentDebug.aThreadIsListedWithItsFunctionAndWhatItWaitsFor", "[debug]")
+{
+    struct Row
+    {
+        std::string_view text;
+        std::string_view name;
+        Events threads; ///< Each thread's function, what it waits for, and whether it has a stack.
+    };
+    // Between two turns, or once nothing moves any more.
+    auto const row = GENERATE(
+        Row { .text = Guest, .name = "yields", .threads = { "yields: its turn" } },
+        Row { .text = Guest, .name = "sleeps", .threads = { "sleeps: another thread to resume it" } },
+        // One a thread made belongs to that one's call.
+        Row { .text = Guest,
+              .name = "spins-beside",
+              .threads = { "spins-beside: another thread to resume it", "spins-beside: its turn" } },
+        // Between two calls of the callback.
+        Row { .text = Guest, .name = "called-back", .threads = { "called-back: its turn, no stack" } },
+        Row { .text = PendingGuest, .name = "waits", .threads = { "waits: an event" } });
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, {}, row.text };
+    auto const pending = program.call(row.name);
+    REQUIRE(pending.has_value());
+    REQUIRE(pending->state() == PendingState::Running);
+    auto told = Events {};
+    auto const threads = program.store->threads();
+    for (auto const& thread: threads)
+    {
+        told.push_back(thread.function + ": "
+                       + std::string { GuestWaitTable[static_cast<std::size_t>(thread.waitsFor)].text }
+                       + (thread.stack ? "" : ", no stack"));
+        CHECK(thread.index.has_value());
+    }
+    CHECK(told == row.threads);
+    // Each of its own.
+    for (auto const& thread: threads)
+        CHECK((!thread.stack || std::ranges::count(threads, thread.stack, &GuestThread::stack) == 1));
+}
+
 TEST_CASE("ComponentDebug.aThreadThatWaitsForAnotherIsListedAsWaiting", "[debug]")
 {
     auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
@@ -1142,6 +1183,11 @@ TEST_CASE("ComponentDebug.aThreadThatWaitsForAnotherIsListedAsWaiting", "[debug]
         auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes } };
         program.guest.answer = [&](debug::PausedGuest&) -> std::optional<Resume> {
             look(*program.store);
+            auto const threads = program.store->threads();
+            CHECK(threads.front().waitsFor == GuestWait::Call);
+            CHECK(threads.front().function == "calls-apart");
+            CHECK(threads.back().waitsFor == GuestWait::Nothing);
+            CHECK(threads.back().function == "bad-apart");
             return std::nullopt;
         };
         auto const pending = program.call("calls-apart");

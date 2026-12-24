@@ -575,6 +575,7 @@ target_sources(isoline_core
             api/Module.hpp
             api/RunnableHere.hpp
             api/SharedMemory.hpp
+            api/StackId.hpp
             api/Store.hpp
             api/Roots.hpp
             api/Aggregates.hpp

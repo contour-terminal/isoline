@@ -47,26 +47,6 @@ enum class WaitsForTurn : uint8_t
     Yes, ///< It is.
 };
 
-/// What a thread of the guest does, as a debugger's client shows it.
-enum class GuestThreadState : uint8_t
-{
-    Waiting,   ///< It waits for the host, or for a call or an event another thread may bring.
-    Suspended, ///< It waits for another thread to resume it, or was never resumed.
-    Ready,     ///< It waits for its turn alone: the store's loop resumes it.
-    Running,   ///< Its code runs, or is stopped at: one thread's at most.
-};
-
-/// The guest code that runs on the host's stack, which is a thread too: that of a function a component
-/// calls or exports without `async`, called by the host.
-inline constexpr auto HostStackThread = GuestThreadId { .value = 1 };
-
-/// A thread of a component store's guests (ComponentStore::guestThreads()).
-struct GuestThread
-{
-    GuestThreadId id {};                                ///< Which one it is.
-    GuestThreadState state = GuestThreadState::Waiting; ///< What it does.
-};
-
 /// Whether a tick found a thread to run.
 enum class TickOutcome : uint8_t
 {
@@ -395,10 +375,14 @@ class Scheduler
     /// @return Whether one was.
     [[nodiscard]] WaitRefusal takeRefusal() noexcept;
 
-    /// Appends the live threads to @p list, in the order they were made. A call on its caller's stack is not
-    /// one of them: it is that stack's thread's. O(threads).
-    /// @throws std::bad_alloc When the list cannot be stored.
-    void appendThreads(std::vector<GuestThread>& list) const;
+    /// Calls @p visit with each live thread and what it does, in the order they were made. A call on its
+    /// caller's stack is not one of them: it is that stack's thread's.
+    template <typename Visit>
+    void forEachThread(Visit const& visit) const
+    {
+        for (auto const& thread: _threads)
+            visit(thread, stateOf(thread));
+    }
 
     /// @return The live threads.
     [[nodiscard]] std::size_t liveThreads() const noexcept { return _threads.size(); }
@@ -459,6 +443,9 @@ class Scheduler
 
     /// resume() with @p signal for the first thread of the chain.
     [[nodiscard]] std::expected<void, CallError> resumeWith(Thread& thread, fiber::ResumeSignal signal);
+
+    /// What @p thread, a live one, does.
+    [[nodiscard]] GuestThreadState stateOf(Thread const& thread) const noexcept;
 
     /// Tells the thread at @p place, just made, where it is kept, and names it.
     void admit(std::list<Thread>::iterator place) noexcept;

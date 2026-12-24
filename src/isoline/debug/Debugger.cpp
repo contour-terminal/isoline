@@ -289,9 +289,9 @@ class Debugger::Hook final: public runtime::IDebugHook
     class HeldStore
     {
       public:
-        HeldStore(api::Store& store, api::HostStackUse use) noexcept: _store { &store }
+        HeldStore(api::Store& store, std::optional<api::StackId> hostStack) noexcept: _store { &store }
         {
-            store.beginDebuggerStop({}, use);
+            store.beginDebuggerStop({}, hostStack);
         }
         HeldStore(HeldStore const&) = delete;
         HeldStore(HeldStore&&) = delete;
@@ -317,12 +317,13 @@ class Debugger::Hook final: public runtime::IDebugHook
         return _store->runtimeStore({}).executionContext();
     }
 
-    /// Whether an invocation is in progress on the stack of the thread that uses the store.
-    [[nodiscard]] api::HostStackUse hostStackUse() const noexcept
+    /// The stack of the thread that uses the store, where an invocation is in progress on it.
+    [[nodiscard]] std::optional<api::StackId> hostStack() const noexcept
     {
-        auto const* const own = &_store->runtimeStore({}).threadExecutionContext();
-        return std::ranges::contains(_running, own, &Running::context) ? api::HostStackUse::Guest
-                                                                       : api::HostStackUse::HostOnly;
+        auto const& own = _store->runtimeStore({}).threadExecutionContext();
+        if (!std::ranges::contains(_running, &own, &Running::context))
+            return std::nullopt;
+        return api::StackId { own };
     }
 
     /// The first invocation of the stack @p context (checked: it has one).
@@ -440,7 +441,7 @@ class Debugger::Hook final: public runtime::IDebugHook
     [[nodiscard]] std::optional<runtime::DebugVerdict> report(Stop& stop, PausedGuest::Cause const& cause)
     {
         // Taken before the handler is asked: a request made while it runs is for after it.
-        auto const held = HeldStore { *_store, hostStackUse() };
+        auto const held = HeldStore { *_store, hostStack() };
         stop.requests |= _attention.fetch_and(~PauseRequested, std::memory_order_acquire) & PauseRequested;
         ++_period;
         // The handles the client takes end with the stop.
