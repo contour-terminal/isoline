@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cstdint>
 #include <format>
 #include <functional>
@@ -8,11 +9,15 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
+#include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/debug/PausedGuest.hpp>
+#include <isoline/symbols/DwarfSymbols.hpp>
+#include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/PausedGuestStack.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/testing/LiveGuest.hpp>
@@ -137,13 +142,11 @@ TEST_CASE("LiveNames.membersOfTheObjectAreNearerThanWhatIsAroundItsType")
     });
 }
 
-TEST_CASE("LiveNames.whatOnlyAUsingBringsIsUncertain")
+TEST_CASE("LiveNames.aUsingBringsATypeWithItsEnumerators")
 {
-    // The function is in a namespace without a name, and `using geometry::Color` does not say so there.
+    // The function is in a namespace without a name, and `using geometry::Color` is around it.
     stopAt("shapes-o0-v4", "shapes.cpp", "// stop: fields", [](Find const& find) {
-        auto const found = find("Color::Blue");
-        CHECK(shown(found) == "?Blue");
-        CHECK(found.detail.contains("geometry::Color::Blue"));
+        CHECK(shown(find("Color::Blue")) == "Blue");
         CHECK(shown(find("geometry::Color::Blue")) == "Blue");
         CHECK(shown(find("color")) == "Green");
         CHECK(numberOf(find("color")) == AnyNumber { 1 });
@@ -266,4 +269,204 @@ TEST_CASE("LiveNames.anAddressIsAsWideAsTheModulesMemoryHasIt")
         CHECK(numberOf(find("target")) == AnyNumber { 7 });
         CHECK(valueOf(find("pointer")).element(0).value().text() == "7");
     });
+}
+
+namespace
+{
+
+/// What a name means at a stop of the guest `names`.
+struct MeantRow
+{
+    std::string_view stop;
+    std::string_view name;
+    std::string_view atO0;  ///< shown(), where nothing is optimised.
+    std::string_view value; ///< What C++ means, as Value::text() has it.
+};
+
+// Nearly every name is that of a global of the program, too, whose value is 100 and more.
+constexpr auto Meant = std::to_array<MeantRow>({
+    // Lambdas see the members of the object that they captured, and their captures.
+    { "lambda", "count", "3", "3" },
+    { "lambda", "part", "1", "1" },
+    { "lambda", "own", "2", "2" },
+    { "lambda", "more", "1", "1" },
+    { "lambda", "plain", "3", "3" },
+    { "lambda", "Large", "Large", "Large" },
+    { "lambda", "shared", "300", "300" },
+    // A constant that is used is not captured, and its place is in a frame that is not known.
+    { "lambda", "limit", "?not available", "8" },
+    { "lambda", "lost", "?not available", "" },
+    { "lambda", "hidden", "102", "102" },
+    { "nested-lambda", "count", "3", "3" },
+    { "nested-lambda", "own", "2", "2" },
+    { "nested-lambda", "most", "1", "1" },
+    { "nested-lambda", "v", "9", "9" },
+    // Statics and enumerators of a base, without an object.
+    { "static-method", "shared", "300", "300" },
+    { "static-method", "Base::shared", "300", "300" },
+    { "static-method", "Derived::shared", "300", "300" },
+    { "static-method", "Large", "Large", "Large" },
+    { "static-method", "::shared", "106", "106" },
+    { "static-method", "::Large", "Large", "Large" },
+    { "static-method", "Small", "Small", "Small" },
+    { "static-method", "step", "103", "103" },
+    // The members of a union without a name are nearer than those of a base.
+    { "method", "v", "9", "9" },
+    { "method", "plain", "3", "3" },
+    { "method", "shared", "300", "300" },
+    { "method", "Large", "Large", "Large" },
+    { "using-declaration", "step", "200", "200" },
+    { "using-declaration", "::step", "103", "103" },
+    { "using-directive", "far", "203", "203" },
+    { "alias", "short_::far", "203", "203" },
+    { "alias", "far", "?203", "" },
+    // Clang does not tell the block of an enumeration.
+    { "block", "only", "?only", "only" },
+    { "block", "Small", "?Small", "Small" },
+    { "closed-using", "step", "103", "103" },
+    { "open-using", "step", "200", "200" },
+    { "local-union", "hidden", "33", "33" },
+    { "local-type", "count", "22", "22" },
+    { "local-type", "picked", "?21", "21" },
+    { "inlined", "count", "41", "41" },
+    { "inlined", "Small", "?Small", "Small" },
+    { "inlined", "step", "200", "200" },
+    { "inlined", "part", "101", "101" },
+    // The function is nearer, and it is no value.
+    { "function-hides", "part", "-", "" },
+    { "function-hides", "::part", "101", "101" },
+    { "declared-behind", "only", "?5", "108" },
+    { "declared-behind", "::only", "108", "108" },
+    { "other-source", "elsewhere", "6", "6" },
+    { "other-source", "::elsewhere", "109", "109" },
+    { "other-source", "split::elsewhere", "6", "6" },
+    { "other-source", "Counted::total", "61", "61" },
+    { "other-source", "total", "110", "110" },
+    { "other-source", "onlyElsewhere", "62", "62" },
+    { "other-source", "ownOfOther", "?-", "" },
+    { "other-source", "nothing", "-", "" },
+    { "nested-type", "deep", "32", "32" },
+    { "nested-type", "Medium", "Medium", "Medium" },
+    { "nested-type", "::deep", "111", "111" },
+    { "directive-around", "brought", "201", "201" },
+    { "directive-around", "Mode::On", "On", "On" },
+    { "directive-around", "inner::far", "203", "203" },
+    { "directive-around", "On", "-", "" },
+});
+
+} // namespace
+
+TEST_CASE("LiveNames.whatIsNearerHidesTheGlobalsOfTheProgram")
+{
+    auto last = std::string_view {};
+    for (auto const& row: Meant)
+    {
+        if (row.stop == last)
+            continue;
+        last = row.stop;
+        stopAt("names-o0-v4", "names.cpp", std::format("// stop: {}\n", last), [last](Find const& find) {
+            for (auto const& each: Meant)
+            {
+                if (each.stop != last)
+                    continue;
+                auto const found = find(each.name);
+                CAPTURE(last, each.name, found.detail);
+                CHECK(shown(found) == each.atO0);
+                CHECK((found.certainty == Certainty::Uncertain) == !found.detail.empty());
+            }
+        });
+    }
+}
+
+TEST_CASE("LiveNames.anOptimisedProgramGivesNoWrongVariableForCertain")
+{
+    auto last = std::string_view {};
+    for (auto const& row: Meant)
+    {
+        if (row.stop == last)
+            continue;
+        last = row.stop;
+        stopAt("names-o2-v5", "names.cpp", std::format("// stop: {}\n", last), [last](Find const& find) {
+            for (auto const& each: Meant)
+            {
+                if (each.stop != last)
+                    continue;
+                auto const found = find(each.name);
+                auto const text = shown(found);
+                CAPTURE(last, each.name, found.detail, text);
+                CHECK((found.certainty == Certainty::Uncertain || text == each.value
+                       || text == "not available" || (each.value.empty() && text == "-")));
+            }
+        });
+    }
+}
+
+TEST_CASE("LiveNames.whichEnumeratorIsMeant")
+{
+    stopAt("names-o0-v4", "names.cpp", "// stop: static-method", [](Find const& find) {
+        CHECK(numberOf(find("Large")) == AnyNumber { 50U });
+        CHECK(numberOf(find("::Large")) == AnyNumber { 2U });
+        CHECK(numberOf(find("Derived::Large")) == AnyNumber { 50U });
+    });
+    stopAt("names-o0-v4", "names.cpp", "// stop: block", [](Find const& find) {
+        CHECK(numberOf(find("only")) == AnyNumber { 3U });
+        CHECK(find("only").detail.contains("which block"));
+        CHECK(numberOf(find("::Small")) == AnyNumber { 1U });
+    });
+}
+
+TEST_CASE("LiveNames.theThisOfALambdaIsTheObject")
+{
+    auto object = std::optional<AnyNumber> {};
+    stopAt("names-o0-v4", "names.cpp", "// stop: method", [&](Find const& find) {
+        object = numberOf(find("this"));
+    });
+    for (auto const* const lambda: { "// stop: lambda", "// stop: nested-lambda" })
+        stopAt("names-o0-v4", "names.cpp", lambda, [&](Find const& find) {
+            CAPTURE(lambda);
+            CHECK(shown(valueOf(find("this")).child("*").value->child("count")) == "3");
+            CHECK(find("this").certainty == Certainty::Certain);
+            CHECK(numberOf(find("this")) == object);
+        });
+}
+
+TEST_CASE("LiveNames.aVariableHasNoValueOnTheLineThatDeclaresIt")
+{
+    stopAt("names-o0-v4", "names.cpp", "// stop: declaration", [](Find const& find) {
+        CHECK(find("level").certainty == Certainty::Uncertain);
+        CHECK(find("level").detail.contains("has not run yet"));
+        CHECK(shown(find("argument")) == "1");
+    });
+}
+
+TEST_CASE("LiveNames.whatOtherOptionsDoToNames")
+{
+    // Shows the object by a member of another name.
+    auto const rules = FormatterRules::read(R"({ "version": 1, "rules": [ { "type": "Derived", "variants": [
+        { "fields": { "members": [ { "name": "renamed", "path": "count" } ] } } ] } ] })");
+    REQUIRE(rules.has_value());
+    auto live = LiveGuest { "names-o0-v4" };
+    live.breakAtLineWith("names.cpp", "// stop: method\n");
+    auto stops = 0;
+    live.onStopped = [&](debug::PausedGuest& paused) {
+        ++stops;
+        auto physical = PausedGuestStack { paused, live.module() };
+        auto const found = [&](SymbolOptions options, std::string_view name) {
+            auto const source =
+                DwarfSymbols::create(debug::CodeMap::of(live.module()).value(), std::move(options)).value();
+            auto const frame = source->stack(physical).front();
+            return shown(source->lookup(frame, name, physical.guest(frame.physicalFrame)));
+        };
+        // What a rule calls a child is no member.
+        auto const formatters = Formatters { .user = { *rules } };
+        CHECK(found({ .formatters = formatters }, "renamed") == "-");
+        CHECK(found({ .formatters = formatters }, "count") == "3");
+        // Names that were not all read.
+        CHECK(found({ .nameBudget = 64 }, "nothing") == "?-");
+        CHECK(found({ .nameBudget = 64 }, "count") == "3");
+        CHECK(found({}, "nothing") == "-");
+        return debug::Resume {};
+    };
+    static_cast<void>(live.run());
+    CHECK(stops == 1);
 }

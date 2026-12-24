@@ -551,15 +551,18 @@ std::shared_ptr<DwarfValue> DwarfValue::memberOf(Subject const& structure,
         if (auto const entry = unit.entryAt(place);
             entry.has_value() && entry->tag() != Tag::Inheritance && nameOf(*entry) == name)
             return childAt(structure, place);
-    for (auto const place: places)
-    {
-        auto const entry = unit.entryAt(place);
-        if (!entry.has_value() || (entry->tag() != Tag::Inheritance && !nameOf(*entry).empty()))
-            continue;
-        auto const child = childAt(structure, place);
-        if (auto found = memberOf({ .type = child->_type, .place = child->_place }, name, seen, share))
-            return found;
-    }
+    // The members of one without a name are those of this structure, so they hide those of the bases.
+    for (auto const isBase: { false, true })
+        for (auto const place: places)
+        {
+            auto const entry = unit.entryAt(place);
+            if (!entry.has_value() || (entry->tag() == Tag::Inheritance) != isBase
+                || (!isBase && !nameOf(*entry).empty()))
+                continue;
+            auto const child = childAt(structure, place);
+            if (auto found = memberOf({ .type = child->_type, .place = child->_place }, name, seen, share))
+                return found;
+        }
     return nullptr;
 }
 

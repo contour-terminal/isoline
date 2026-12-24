@@ -47,13 +47,15 @@ VariableSource::VariableSource(dwarf::DebugInfo const& info,
                                NameLimits const& limits,
                                uint64_t locationBudget,
                                std::function<std::optional<std::string>(uint64_t)> functionName,
-                               Formatters formatters):
+                               Formatters formatters,
+                               AskAllUnits allUnits):
     _info { &info },
     _formatters { std::move(formatters) },
     _names { limits },
     _locationBudget { locationBudget },
     _lists { info.counters(), locationBudget },
-    _functionName { std::move(functionName) }
+    _functionName { std::move(functionName) },
+    _allUnits { std::move(allUnits) }
 {
 }
 
@@ -157,88 +159,53 @@ Lookup VariableSource::lookup(LogicalFrame const& frame,
     auto reader = VariableReader { context, _lists, view, formats };
     auto const wanted = QualifiedName { name };
 
-    // Those of the function have a name alone.
+    auto const outside = [&](dwarf::Entry const& entry) {
+        return VariableReader { context, _lists, {}, formats }.valueOf(entry);
+    };
+    auto const sources =
+        NameSources { .names = _names,
+                      .info = *_info,
+                      .allUnits = &_allUnits,
+                      .addressOf = [&](dwarf::Entry const& entry) { return outside(entry).address(); } };
+    auto answer = findName(sources, *view, wanted);
+    auto const finished = [&](std::optional<Value> value) {
+        return answer.doubt.empty() ? Lookup { .value = std::move(value) }
+                                    : uncertain(std::move(value), std::move(answer.doubt));
+    };
+    if (!answer.meaning.has_value())
+        return finished(std::nullopt);
+    auto const& meaning = *answer.meaning;
+    switch (meaning.kind)
+    {
+        case Meaning::Kind::NoValue: return finished(std::nullopt);
+        case Meaning::Kind::OfTheFrame: return finished(reader.valueOf(meaning.entry));
+        case Meaning::Kind::OfAnotherFrame: return finished(reader.withoutValue(meaning.entry));
+        case Meaning::Kind::Outside: return finished(outside(meaning.entry));
+        case Meaning::Kind::Enumerator:
+            return finished(reader.enumeratorOf(meaning.entry, *meaning.enumeration));
+        case Meaning::Kind::Member: break;
+    }
+    if (!meaning.object.has_value())
+        return uncertain(std::nullopt, "it is a member, and there is no object here");
     auto const own = variablesOf(*view);
-    auto const isNamed = [name](dwarf::Entry const& entry) {
-        return !name.empty() && nameOf(declarationOf(entry)) == name;
+    auto const object = std::ranges::find_if(
+        own.arguments, [](dwarf::Entry const& entry) { return nameOf(declarationOf(entry)) == "this"; });
+    if (object == own.arguments.end())
+        return uncertain(std::nullopt, "it is a member, and there is no object here");
+    // The members that the language has, not what a rule for the type of the object shows.
+    auto const targetOf = [](Value const& pointer) {
+        return pointer.raw().child("*").value.transform([](Value const& target) { return target.raw(); });
     };
-    auto const locals = std::span { own.locals };
-    auto const kept = locals.first(locals.size() - own.leftOut);
-    auto const notYet = std::ranges::find_if(kept, isNamed);
-    auto const leftOut = std::ranges::find_if(locals.last(own.leftOut), isNamed);
-    // What is found further out may be hidden by one that the compiler left out: nobody can tell whether the
-    // frame stands in its block.
-    auto doubt = std::string {}; // Why it may be a member that was not found.
-    auto const answer = [&](Lookup found) {
-        if (leftOut == locals.end())
-            return doubt.empty() || found.certainty == Certainty::Uncertain
-                       ? found
-                       : uncertain(std::move(found.value), doubt);
-        return uncertain(std::move(found.value),
-                         "the compiler left out a variable of this name that may be the one meant here");
-    };
-    auto const inner = std::ranges::find_if(
-        kept, [&](dwarf::Entry const& entry) { return isNamed(entry) && !reader.isDeclaredLater(entry); });
-    if (inner != kept.end())
-        return answer({ .value = reader.valueOf(*inner) });
-    if (auto const argument = std::ranges::find_if(own.arguments, isNamed); argument != own.arguments.end())
-        return answer({ .value = reader.valueOf(*argument) });
-
-    auto const hits = findNamed(_names, view->scope, wanted);
-    auto const nameIn = [this](NamedEntry const& hit) {
-        return hit.enumeration.has_value()
-                   ? std::format("{}::{}", _names.typeName(hit.enumeration), nameOf(hit.entry))
-                   : _names.variableName(hit.entry);
-    };
-    auto const valueOf = [&](NamedEntry const& hit) {
-        return hit.enumeration.has_value()
-                   ? reader.enumeratorOf(hit.entry, *hit.enumeration)
-                   : VariableReader { context, _lists, {}, formats }.valueOf(hit.entry);
-    };
-    if (hits.reach != NamedEntries::Reach::Inside)
-    {
-        // In a function of an object its members are nearer than what is around its type.
-        auto const object = std::ranges::find_if(
-            own.arguments, [](dwarf::Entry const& entry) { return nameOf(declarationOf(entry)) == "this"; });
-        if (object != own.arguments.end() && wanted.parts().size() == 1 && !wanted.isFromTheRoot())
-        {
-            constexpr auto Unreadable = std::string_view { "`this` cannot be read" };
-            auto const target = reader.valueOf(*object).child("*");
-            auto member =
-                target.value.has_value() ? target.value->child(name) : reader.memberBehind(*object, name);
-            if (member.value.has_value())
-                return target.value.has_value()
-                           ? answer(std::move(member))
-                           : uncertain(std::move(member.value),
-                                       std::format("it is a member, and {}", Unreadable));
-            if (member.certainty == Certainty::Uncertain)
-                doubt = target.value.has_value()
-                            ? std::format("it may be a member of `this`: {}", member.detail)
-                            : std::format("{}, so it may be a member", Unreadable);
-        }
-    }
-    if (!hits.entries.empty())
-    {
-        auto found = Lookup { .value = valueOf(hits.entries.front()) };
-        if (hits.entries.size() > 1)
-            found = uncertain(std::move(found.value),
-                              std::format("there are {} of this name, and nothing tells which is meant",
-                                          hits.entries.size()));
-        else if (hits.reach == NamedEntries::Reach::Elsewhere)
-            found = uncertain(std::move(found.value),
-                              std::format("it is `{}`, which is not in what the function is in",
-                                          nameIn(hits.entries.front())));
-        return answer(std::move(found));
-    }
-    if (notYet != kept.end())
-        return answer({ .value = reader.valueOf(*notYet) });
-    if (leftOut != locals.end())
-        return answer({ .value = reader.valueOf(*leftOut) });
-    if (_names.indexOf(view->scope.unit()) == nullptr)
-        return uncertain(std::nullopt, "there is too much debug information here to look for names");
-    if (_info->units().size() > 1)
-        return uncertain(std::nullopt, "only what was compiled together with the function was searched");
-    return answer({});
+    auto target = targetOf(reader.valueOf(*object));
+    for (auto const& pointer: *meaning.object)
+        if (target.has_value())
+            target = target->child(pointer).value.and_then(targetOf);
+    auto const member = nameOf(meaning.entry);
+    if (target.has_value())
+        return finished(target->child(member).value);
+    return uncertain(meaning.object->empty() ? reader.memberBehind(*object, member).value
+                                             : std::optional { reader.withoutValue(meaning.entry) },
+                     "it is a member, and `this` cannot be read");
 }
 
 } // namespace isoline::symbols::detail

@@ -99,6 +99,10 @@ constexpr auto EnteredFunctions = std::to_array<Entered>({
     { "inlined", "run outer middle innermost looped pieces partial templates scaled twoCalls constant" },
     { "linked", "run larger otherSource sameName countCall" },
     { "loops", "run reset unrolled split collatz sorted peeled leaving copied put parted doubled listed" },
+    { "names",
+      "run Derived Base keep ofBases ofUnion inLambda operator() inNested withUsing withDirective withAlias "
+      "inBlocks withUnion inLocalType method declares inOne useElsewhere function usingInBlocks inlinedOne "
+      "user part before useOwnOfOther" },
     { "scalars",
       "run integers floats pointers shadowed structures tripleFrom sumOf mixed counted summed changeable" },
     { "shapes",

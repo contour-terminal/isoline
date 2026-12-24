@@ -55,5 +55,7 @@ loops-o2-v5       | loops.c        | -O2 -gdwarf-5 -nostdlib
 loops-o3-v5       | loops.c        | -O3 -gdwarf-5 -nostdlib
 loops-os-v5       | loops.c        | -Os -gdwarf-5 -nostdlib
 linked-o0-v5      | linked.cpp linked-other.cpp | -O0 -gdwarf-5
+names-o0-v4       | names.cpp names-other.cpp | -O0 -gdwarf-4 -nostdlib
+names-o2-v5       | names.cpp names-other.cpp | -O2 -gdwarf-5 -nostdlib
 stack-o0-v5       | stack.c        | -O0 -gdwarf-5 -nostdlib -mexception-handling
 containers-o0-v4  | containers.cpp | -O0 -gdwarf-4 | without names, without operators

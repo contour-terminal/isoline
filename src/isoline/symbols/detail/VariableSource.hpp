@@ -14,6 +14,7 @@
 #include <isoline/symbols/FormatterRules.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/symbols/Target.hpp>
+#include <isoline/symbols/detail/NameSearch.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/Variables.hpp>
 
@@ -56,11 +57,14 @@ class VariableSource
     /// @param locationBudget How many bytes of location lists the variables of one stop may read.
     /// @param functionName Names the function at an address, as DWARF counts, for pointers to functions.
     /// @param formatters The rules to show values by, beside the built-in ones.
+    /// @param allUnits Finds names in all units. Without it those of other units than the frame's are not
+    ///                 found, and lookup() says so.
     VariableSource(dwarf::DebugInfo const& info,
                    NameLimits const& limits,
                    uint64_t locationBudget,
                    std::function<std::optional<std::string>(uint64_t)> functionName,
-                   Formatters formatters = {});
+                   Formatters formatters = {},
+                   AskAllUnits allUnits = nullptr);
 
     /// The groups of variables a frame has, without empty ones.
     /// @param frame The frame.
@@ -82,8 +86,7 @@ class VariableSource
                                      uint64_t first,
                                      uint32_t count);
 
-    /// ISymbolSource::lookup(): the locals from the innermost block outwards, the arguments, the members of
-    /// `this`, and what findNamed() finds.
+    /// ISymbolSource::lookup(): what findName() finds.
     /// @param frame The frame.
     /// @param standing What else is known of it.
     /// @param name The name.
@@ -125,6 +128,7 @@ class VariableSource
     uint64_t _locationBudget;
     LocationLists _lists;
     std::function<std::optional<std::string>(uint64_t)> _functionName;
+    AskAllUnits _allUnits; ///< May be empty.
 };
 
 } // namespace isoline::symbols::detail

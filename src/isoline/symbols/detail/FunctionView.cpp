@@ -254,6 +254,16 @@ void FunctionView::readNames(uint64_t allowance)
         _index = FunctionIndex::of(*_info, ReadMeter { _info->counters(), _limits.nameBudget }, allowance);
 }
 
+NamesInUnits FunctionView::named(QualifiedName const& name) const
+{
+    auto const& failure = _index->firstLostValue();
+    return { .values = _index->values(name),
+             .functions = _index->candidates(name),
+             .missed = failure.has_value() ? std::format("not all names of the program were read: {}",
+                                                         dwarf::describe(*failure))
+                                           : std::string {} };
+}
+
 bool FunctionView::isMeant(std::string_view typed, dwarf::Entry const& function)
 {
     auto& names = _functions.names();

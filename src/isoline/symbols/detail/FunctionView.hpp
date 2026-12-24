@@ -18,6 +18,7 @@
 #include <isoline/symbols/detail/CodeFunctions.hpp>
 #include <isoline/symbols/detail/FunctionIndex.hpp>
 #include <isoline/symbols/detail/LineIndex.hpp>
+#include <isoline/symbols/detail/NameSearch.hpp>
 #include <isoline/symbols/detail/Names.hpp>
 #include <isoline/symbols/detail/QualifiedName.hpp>
 #include <isoline/symbols/detail/ReadMeter.hpp>
@@ -79,6 +80,11 @@ class FunctionView
     [[nodiscard]] std::optional<StepPlan> finishStep(debug::CodeLocation const& where,
                                                      debug::ResumeKind kind,
                                                      Room const& room);
+
+    /// What all units have of a name; readNames() goes before.
+    /// @param name The name, with what it is in.
+    /// @return The places of the entries that may be meant.
+    [[nodiscard]] NamesInUnits named(QualifiedName const& name) const;
 
     /// Lets go of decoded things until each kind (CodeFunctions::Kinds) takes no more than @p allowance.
     /// @param allowance The bytes.

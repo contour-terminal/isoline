@@ -655,8 +655,10 @@ class ISymbolSource
     /// @param name The name, of a program's own way to write it: `count`, `geometry::origin`,
     /// `State::Running`.
     /// @param guest What to read it through, as for variables().
-    /// @return The value, or none. It is Uncertain where another one may be meant, and where one of that name
-    ///         may exist that was not found.
+    /// @return The value, or none. It is Certain only if everything nearer was looked through and has
+    /// nothing:
+    ///         it is Uncertain where another one may be meant, and where one of that name may exist that was
+    ///         not found.
     [[nodiscard]] virtual Lookup lookup(LogicalFrame const& frame, std::string_view name, IGuest& guest);
 
     /// How many bits an address of the module has: also those of C's `long` and Rust's `usize`.

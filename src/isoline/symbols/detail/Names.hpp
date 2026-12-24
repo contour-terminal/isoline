@@ -42,6 +42,20 @@ struct TemplateName
 /// @return The name.
 [[nodiscard]] std::string plainName(std::string_view name, std::span<std::string const> inlineNamespaces);
 
+/// Whether something was searched to its end. What does not say so was not.
+enum class SearchExtent : uint8_t
+{
+    Partly,
+    Whole,
+};
+
+/// The places of entries of one name.
+struct NamedPlaces
+{
+    std::vector<uint32_t> places {};            ///< Theirs.
+    SearchExtent extent = SearchExtent::Partly; ///< Whether these are all.
+};
+
 /// Whether template arguments that equal the default ones are in a name.
 enum class DefaultArguments : uint8_t
 {
@@ -136,11 +150,21 @@ class Names
     [[nodiscard]] std::vector<std::string> instancesOf(dwarf::Unit const& unit,
                                                        std::string_view templateName);
 
+    /// The most entries of one name that are looked at.
+    static constexpr auto MostOfAName = std::size_t { 128 };
+
     /// The variables outside of functions, and the enumerators, that have a name.
     /// @param unit The unit they are in.
     /// @param name The name, without what they are in.
-    /// @return For each two places: its own, and for an enumerator that of its enumeration, else 0.
-    [[nodiscard]] std::vector<uint32_t> valuesNamed(dwarf::Unit const& unit, std::string_view name);
+    /// @return For each two places: its own, and for an enumerator that of its enumeration, else 0. No more
+    ///         than MostOfAName pairs.
+    [[nodiscard]] NamedPlaces valuesNamed(dwarf::Unit const& unit, std::string_view name);
+
+    /// The types of a name, also those that are just declared.
+    /// @param unit The unit they are in.
+    /// @param name The name, without what they are in, with or without template arguments.
+    /// @return Their places, no more than MostOfAName.
+    [[nodiscard]] NamedPlaces typesNamed(dwarf::Unit const& unit, std::string_view name);
 
     /// How much memory the indexes and names take that are kept.
     /// @return The bytes, about.
