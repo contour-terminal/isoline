@@ -30,6 +30,7 @@ class ScriptedHandlers final: public detail::IRequestHandlers, public detail::IP
     detail::StopVerdict verdict { detail::ShownStop { .kind = StopKind::Breakpoint } };
     std::vector<ThreadEntry> threadList { { .id = 1, .name = "main" } }; ///< What threads() gives.
     detail::Answer reply { .body = json::Value {} };                     ///< What answer() gives.
+    std::vector<json::Object> atStop {};                                 ///< The events of every decision.
     std::vector<json::Object> atLoad {};                                 ///< The events open() gives.
     std::vector<std::string> served {};                                  ///< The commands answer() was given.
     std::size_t resumes = 0;                                             ///< How often resumed() was called.
@@ -49,10 +50,10 @@ class ScriptedHandlers final: public detail::IRequestHandlers, public detail::IP
         return reply;
     }
     [[nodiscard]] std::vector<ThreadEntry> threads() override { return threadList; }
-    [[nodiscard]] detail::StopVerdict decide(debug::StopReason /*reason*/) override
+    [[nodiscard]] detail::Decision decide(debug::StopReason /*reason*/) override
     {
         ++decisions;
-        return verdict;
+        return { .verdict = verdict, .events = atStop };
     }
     [[nodiscard]] detail::ShownStop shownPause() override
     {

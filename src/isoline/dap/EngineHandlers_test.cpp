@@ -75,9 +75,13 @@ isoline::api::Module emptyModule(isoline::api::DebugCode debugCode)
 }
 
 /// There is no guest.
-class NoGuest final: public detail::IGuestAccess
+class NoGuest final: public detail::IGuestAccess, public isoline::debug::IDebugHandler
 {
   public:
+    [[nodiscard]] isoline::debug::Resume onStop(isoline::debug::PausedGuest& /*guest*/) override
+    {
+        return {};
+    }
     [[nodiscard]] isoline::debug::PausedGuest* pausedGuest() override { return nullptr; }
 };
 
@@ -85,7 +89,8 @@ class NoGuest final: public detail::IGuestAccess
 std::string toldOf(IdleProgram& program)
 {
     auto guest = NoGuest {};
-    auto handlers = detail::EngineHandlers { program, guest, Limits {}, {}, {} };
+    auto debugger = isoline::debug::Debugger { guest };
+    auto handlers = detail::EngineHandlers { program, debugger, guest, Limits {}, {}, {} };
     auto told = std::string {};
     for (auto const& each: handlers.introduction())
         if (auto const event = isoline::json::Value { each }; event["event"].asString() == "output")
@@ -105,7 +110,8 @@ TEST_CASE("dap.EngineHandlers: a module without debug code is named, since nothi
 {
     auto program = IdleProgram { emptyModule(isoline::api::DebugCode::Omitted) };
     auto guest = NoGuest {};
-    auto handlers = detail::EngineHandlers { program, guest, Limits {}, {}, {} };
+    auto debugger = isoline::debug::Debugger { guest };
+    auto handlers = detail::EngineHandlers { program, debugger, guest, Limits {}, {}, {} };
     auto const events = handlers.introduction();
     // Without a thread there is still one to show.
     REQUIRE(handlers.threads().size() == 1);

@@ -9,7 +9,9 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <limits>
 #include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -17,8 +19,12 @@
 #include <vector>
 
 #include <isoline/dap/Address.hpp>
+#include <isoline/dap/detail/BreakpointRequests.hpp>
+#include <isoline/dap/detail/Breakpoints.hpp>
+#include <isoline/dap/detail/ClientPositions.hpp>
+#include <isoline/dap/detail/ModuleView.hpp>
 #include <isoline/dap/detail/Output.hpp>
-#include <isoline/runtime/Trap.hpp>
+#include <isoline/dap/detail/StoppedException.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/PausedProgram.hpp>
 #include <isoline/symbols/StepDriver.hpp>
@@ -29,7 +35,7 @@ namespace isoline::dap::detail
 
 namespace
 {
-    /// How a stop of the engine is shown, where nothing more is known of it.
+    /// How a stop of the engine is shown, but one at a breakpoint.
     struct StopRow
     {
         debug::StopReason reason; ///< The engine's reason.
@@ -37,12 +43,24 @@ namespace
     };
 
     constexpr auto StopRows = std::to_array<StopRow>({
-        { .reason = debug::StopReason::Breakpoint, .kind = StopKind::Breakpoint },
         { .reason = debug::StopReason::Step, .kind = StopKind::Step },
         { .reason = debug::StopReason::Pause, .kind = StopKind::Pause },
         { .reason = debug::StopReason::Entry, .kind = StopKind::Entry },
         { .reason = debug::StopReason::Trap, .kind = StopKind::Exception },
         { .reason = debug::StopReason::Throw, .kind = StopKind::Exception },
+    });
+
+    /// How a stop at a breakpoint is shown.
+    struct BreakpointStop
+    {
+        BreakpointKind breakpoint; ///< What the first breakpoint that holds was set for.
+        StopKind stop;             ///< The protocol's.
+    };
+
+    constexpr auto BreakpointStops = std::to_array<BreakpointStop>({
+        { .breakpoint = BreakpointKind::Line, .stop = StopKind::Breakpoint },
+        { .breakpoint = BreakpointKind::Function, .stop = StopKind::FunctionBreakpoint },
+        { .breakpoint = BreakpointKind::Instruction, .stop = StopKind::InstructionBreakpoint },
     });
 
     /// How far a step goes.
@@ -116,6 +134,7 @@ std::string shownName(std::string_view name, std::size_t most)
 }
 
 EngineHandlers::EngineHandlers(IDebuggee& program,
+                               debug::Debugger& debugger,
                                IGuestAccess& guest,
                                Limits const& limits,
                                ClientFeatures const& client,
@@ -123,14 +142,22 @@ EngineHandlers::EngineHandlers(IDebuggee& program,
     _program { &program },
     _guest { &guest },
     _limits { limits },
-    _client { client },
+    _positions { client },
+    _modules { openedModules(sourceMap) },
+    _breakpoints { debugger, _modules, limits },
     _driver { symbols::StepLimits { .turns = limits.stepTurns } }
 {
-    for (auto const& [index, module]: core::views::enumerate(program.modules()))
+    for (auto const& each: _modules)
+        if (each.symbols != nullptr)
+            _sources.push_back({ .module = each.module, .source = *each.symbols });
+}
+
+std::vector<ModuleView> EngineHandlers::openedModules(std::vector<symbols::PathPrefix> const& sourceMap)
+{
+    auto views = std::vector<ModuleView> {};
+    for (auto const& [index, module]: core::views::enumerate(_program->modules()))
     {
-        _modules.push_back(opened(module, sourceMap));
-        if (auto const& symbols = _modules.back().symbols; symbols != nullptr)
-            _sources.push_back({ .module = module.module, .source = *symbols });
+        views.push_back(opened(module, sourceMap));
         _introduction.push_back(event(
             "module",
             json::Object {
@@ -138,10 +165,11 @@ EngineHandlers::EngineHandlers(IDebuggee& program,
                 { "module",
                   json::Object { { "id", static_cast<int64_t>(index) + 1 }, { "name", module.name } } } }));
     }
+    return views;
 }
 
-EngineHandlers::ModuleView EngineHandlers::opened(ModuleEntry const& module,
-                                                  std::vector<symbols::PathPrefix> const& sourceMap)
+ModuleView EngineHandlers::opened(ModuleEntry const& module,
+                                  std::vector<symbols::PathPrefix> const& sourceMap)
 {
     auto const tell = [&](std::string_view what) {
         _introduction.push_back(
@@ -151,7 +179,7 @@ EngineHandlers::ModuleView EngineHandlers::opened(ModuleEntry const& module,
     if (!map.has_value())
     {
         tell("made without debug code, so nothing in it stops");
-        return {};
+        return { .name = module.name, .module = module.module };
     }
     auto options = symbols::SymbolOptions { .prefixes = sourceMap };
     auto const isExternal =
@@ -159,17 +187,26 @@ EngineHandlers::ModuleView EngineHandlers::opened(ModuleEntry const& module,
     auto symbols = isExternal ? symbols::DwarfSymbols::createFrom(*map, module.externalSections, options)
                               : symbols::DwarfSymbols::create(*map, options);
     if (symbols.has_value())
-        return { .map = *std::move(map), .symbols = *std::move(symbols) };
+        return { .name = module.name,
+                 .module = module.module,
+                 .map = *std::move(map),
+                 .symbols = *std::move(symbols) };
     // What a component's glue lacks is no news.
     if (module.role != ModuleRole::Glue)
         tell(std::format("{}, so its code is shown without its source",
                          shownName(symbols::describe(symbols.error()), _limits.nameBytes)));
-    return { .map = *std::move(map) };
+    return { .name = module.name, .module = module.module, .map = *std::move(map) };
 }
 
 std::span<EngineHandlers::Row const> EngineHandlers::rows() noexcept
 {
     static constexpr auto Rows = std::to_array<Row>({
+        { .command = Command::SetBreakpoints, .answer = &EngineHandlers::setBreakpoints },
+        { .command = Command::SetFunctionBreakpoints, .answer = &EngineHandlers::setFunctionBreakpoints },
+        { .command = Command::SetInstructionBreakpoints,
+          .answer = &EngineHandlers::setInstructionBreakpoints },
+        { .command = Command::BreakpointLocations, .answer = &EngineHandlers::breakpointLocations },
+        { .command = Command::ExceptionInfo, .answer = &EngineHandlers::exceptionInfo },
         { .command = Command::StackTrace, .answer = &EngineHandlers::stackTrace },
         { .command = Command::Next, .answer = &EngineHandlers::next },
         { .command = Command::StepIn, .answer = &EngineHandlers::stepIn },
@@ -197,24 +234,93 @@ std::vector<ThreadEntry> EngineHandlers::threads()
     return threads;
 }
 
-StopVerdict EngineHandlers::decide(debug::StopReason reason)
+Decision EngineHandlers::decide(debug::StopReason reason)
 {
+    if (reason == debug::StopReason::Breakpoint)
+        return decideBreakpoint();
     // The person continued a guest that waited for the host in the middle of a step, which the engine keeps.
     if (reason == debug::StopReason::Step && _stepping == Stepping::No)
-        return debug::Resume { .kind = debug::ResumeKind::Continue };
+        return { .verdict = debug::Resume { .kind = debug::ResumeKind::Continue } };
     if (auto plan = look(reason); plan.has_value())
-        return *std::move(plan);
+        return { .verdict = *std::move(plan) };
     auto stop = shownStop(std::ranges::find(StopRows, reason, &StopRow::reason)->kind);
-    auto const* const guest = _guest->pausedGuest();
-    if (auto const trap = guest->trap(); trap.has_value())
-    {
-        // A component's trap is a host function's to the core code; the component says which it is.
-        auto const text = _program->trapText();
-        stop.text = text.empty() ? std::string { runtime::specMessage(*trap) } : text;
-    }
-    else if (guest->thrown().has_value())
-        stop.text = "an exception is thrown";
-    return stop;
+    if (auto exception = describeException(*_guest->pausedGuest(), *_program, _limits.nameBytes);
+        exception.has_value())
+        stop.text = std::move(exception->description);
+    return { .verdict = std::move(stop) };
+}
+
+Decision EngineHandlers::decideBreakpoint()
+{
+    auto const& frame = _guest->pausedGuest()->frames().front();
+    auto const module = placeOf(*_guest->pausedGuest()->moduleOf(frame));
+    auto hit = module.has_value() ? _breakpoints.hit({ .module = static_cast<uint32_t>(*module) + 1,
+                                                       .offset = frame.location.offset })
+                                  : BreakpointHit {};
+    auto events = std::vector<json::Object> {};
+    for (auto const& note: hit.notes)
+        events.push_back(outputEvent(OutputCategory::Console, note + "\n"));
+    // The driver is not asked: a step in progress goes on, and what else is true of the instruction comes
+    // next.
+    if (hit.ids.empty())
+        return { .verdict = debug::Resume { .kind = debug::ResumeKind::Proceed },
+                 .events = std::move(events) };
+    // A stop that is not a step's is shown whatever the driver has in progress.
+    static_cast<void>(look(debug::StopReason::Breakpoint, hit.lines));
+    auto stop = shownStop(std::ranges::find(BreakpointStops, hit.kind, &BreakpointStop::breakpoint)->stop);
+    stop.hitBreakpoints = std::move(hit.ids);
+    return { .verdict = std::move(stop), .events = std::move(events) };
+}
+
+Answer EngineHandlers::replaceBreakpoints(Request const& request, BreakpointKind kind)
+{
+    auto const read = readBreakpointRequest(kind, request.arguments, _positions);
+    if (!read.has_value())
+        return { .body = std::unexpected { read.error() } };
+    return { .body = breakpointAnswer(_breakpoints.replace(read->group, read->asked), _positions) };
+}
+
+Answer EngineHandlers::breakpointLocations(Request const& request)
+{
+    auto const path = request.arguments["source"]["path"].asString();
+    if (!path.has_value())
+        return refused("the source has no `path`, and files are known by that alone");
+    constexpr auto MostLine = int64_t { std::numeric_limits<uint32_t>::max() };
+    auto const asked = request.arguments["line"].asInteger().value_or(0);
+    auto const first = std::max(_positions.lineFrom(asked), int64_t { 1 });
+    auto const last =
+        std::min(_positions.lineFrom(request.arguments["endLine"].asInteger().value_or(asked)), MostLine);
+    auto lines = std::set<uint32_t> {};
+    if (first <= last)
+        for (auto const& each: _sources)
+        {
+            auto const found = each.source.get().linesWithCode(
+                *path, static_cast<uint32_t>(first), static_cast<uint32_t>(last));
+            // A module that does not know the file has no line of it.
+            if (found.has_value())
+                for (auto const& position: *found)
+                    lines.insert(position.line);
+            else if (found.error().code != symbols::SymbolErrorCode::NoSuchFile
+                     && found.error().code != symbols::SymbolErrorCode::NoCode)
+                return refused(symbols::describe(found.error()));
+        }
+    auto locations = json::Array {};
+    for (auto const line: lines)
+        locations.emplace_back(json::Object { { "line", _positions.lineTo(line) } });
+    return { .body = json::Object { { "breakpoints", std::move(locations) } } };
+}
+
+Answer EngineHandlers::exceptionInfo(Request const& request)
+{
+    if (request.arguments["threadId"].asInteger() != _stoppedThread)
+        return refused(
+            std::format("only the thread that stopped can have an exception, which is {}", _stoppedThread));
+    auto exception = describeException(*_guest->pausedGuest(), *_program, _limits.nameBytes);
+    if (!exception.has_value())
+        return refused("the program did not stop for an exception");
+    return { .body = json::Object { { "exceptionId", std::move(exception->id) },
+                                    { "description", std::move(exception->description) },
+                                    { "breakMode", "always" } } };
 }
 
 ShownStop EngineHandlers::shownPause()
@@ -229,10 +335,11 @@ void EngineHandlers::continued()
     _stepping = Stepping::No;
 }
 
-std::optional<symbols::StepPlan> EngineHandlers::look(debug::StopReason reason)
+std::optional<symbols::StepPlan> EngineHandlers::look(debug::StopReason reason,
+                                                      std::span<symbols::SourcePosition const> lines)
 {
     auto program = SteppedProgram { *_guest->pausedGuest(), _sources };
-    return _driver.stopped(program, reason);
+    return _driver.stopped(program, reason, lines);
 }
 
 ShownStop EngineHandlers::shownStop(StopKind kind)
@@ -305,7 +412,11 @@ json::Object EngineHandlers::frameOf(int64_t id,
         return shown;
     }
     if (frame.position.has_value())
-        addPosition(shown, *frame.position);
+    {
+        shown.set("source", ClientPositions::sourceOf(frame.position->path));
+        shown.set("line", _positions.lineTo(frame.position->line));
+        shown.set("column", _positions.columnTo(frame.position->column));
+    }
     else
         // An editor shows it greyed.
         shown.set("presentationHint", "subtle");
@@ -323,22 +434,6 @@ json::Object EngineHandlers::frameOf(int64_t id,
             referenceTo({ .module = static_cast<uint32_t>(*place) + 1, .offset = physical.location.offset }))
         shown.set("instructionPointerReference", *std::move(address));
     return shown;
-}
-
-void EngineHandlers::addPosition(json::Object& shown, symbols::SourcePosition const& position) const
-{
-    auto const first = [this](ClientFeature startsAt1) -> int64_t {
-        return _client[static_cast<std::size_t>(startsAt1)] == Support::Yes ? 1 : 0;
-    };
-    // The file's name is what follows the last separator, of either system: the path is the client's.
-    auto const& path = position.path;
-    shown.set("source",
-              json::Object { { "name", path.substr(path.find_last_of("/\\") + 1) }, { "path", path } });
-    shown.set("line", int64_t { position.line } - 1 + first(ClientFeature::LinesStartAt1));
-    // Column 0 is one that is not known: the line's first.
-    shown.set("column",
-              std::max(int64_t { position.column } - 1, int64_t { 0 })
-                  + first(ClientFeature::ColumnsStartAt1));
 }
 
 std::optional<std::size_t> EngineHandlers::placeOf(api::Module const& module) const

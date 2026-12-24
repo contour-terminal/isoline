@@ -31,13 +31,10 @@
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
-#include <isoline/debug/CodeMap.hpp>
 #include <isoline/debug/Debugger.hpp>
 #include <isoline/json/Value.hpp>
 #include <isoline/runtime/HostFunction.hpp>
 #include <isoline/runtime/Store.hpp>
-#include <isoline/symbols/DwarfSymbols.hpp>
-#include <isoline/symbols/SymbolSource.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
 #include <isoline/wasi/Grants.hpp>
@@ -515,33 +512,6 @@ namespace
         bool _isToEnd = false;
     };
 
-    /// The elements of the list @p name of the launch.
-    [[nodiscard]] std::span<json::Value const> listOf(json::Value const& arguments, std::string_view name)
-    {
-        auto const* const list = arguments[name].asArray();
-        return list != nullptr ? std::span<json::Value const> { *list } : std::span<json::Value const> {};
-    }
-
-    /// Stops a debug guest where the launch says.
-    void breakAt(api::Module const& module, json::Value const& arguments, debug::Debugger& debugger)
-    {
-        auto const map = valueOf(debug::CodeMap::of(module), "no debug code");
-        auto const symbols = valueOf(symbols::DwarfSymbols::create(map), "no debug information");
-        auto const stopAt = [&](std::expected<symbols::BreakpointPlaces, symbols::SymbolError> const& found) {
-            auto const places = valueOf(found, "no such place").places;
-            static_cast<void>(
-                valueOf(debugger.setBreakpoint(module, places.front().location), "no breakpoint"));
-        };
-        for (auto const& name: listOf(arguments, "functions"))
-            stopAt(symbols->placesOfFunction(name.asString().value_or("")));
-        auto const path = std::format("/guest/{}", arguments["source"].asString().value_or(""));
-        for (auto const& line: listOf(arguments, "lines"))
-        {
-            auto const number = static_cast<uint32_t>(line.asInteger().value_or(0));
-            stopAt(symbols->placesOf(path, std::span { &number, 1 }).front());
-        }
-    }
-
     [[nodiscard]] Loaded loadedGuest(std::string_view name,
                                      json::Value const& arguments,
                                      debug::Debugger& debugger,
@@ -550,9 +520,7 @@ namespace
     {
         auto program = std::make_unique<ModuleProgram>(
             name, fileOf(std::format("debug-guests/{}", name)), debugger, output, isAtWork);
-        breakAt(program->modules().front().module, arguments, debugger);
-        auto loaded = Loaded { .debuggee = std::move(program),
-                               .usedKeys = { "program", "functions", "lines", "source", "sourceMap" } };
+        auto loaded = Loaded { .debuggee = std::move(program), .usedKeys = { "program", "sourceMap" } };
         if (auto const* const pairs = arguments["sourceMap"].asObject(); pairs != nullptr)
             for (auto const& pair: *pairs)
                 loaded.sourceMap.push_back({ .debugInformation = std::string { pair.name },

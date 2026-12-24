@@ -13,6 +13,9 @@
 #include <isoline/dap/Debuggee.hpp>
 #include <isoline/dap/Limits.hpp>
 #include <isoline/dap/Protocol.hpp>
+#include <isoline/dap/detail/Breakpoints.hpp>
+#include <isoline/dap/detail/ClientPositions.hpp>
+#include <isoline/dap/detail/ModuleView.hpp>
 #include <isoline/dap/detail/Requests.hpp>
 #include <isoline/dap/detail/SessionLogic.hpp>
 #include <isoline/debug/CodeMap.hpp>
@@ -43,22 +46,30 @@ class EngineHandlers final: public IRequestHandlers
   public:
     /// Opens the program's symbols.
     /// @param program The loaded program; must outlive it, as @p guest must.
+    /// @param debugger The debugger of its store, likewise.
     /// @param guest The guest, once the program runs.
     /// @param limits What an answer may cost.
     /// @param client What the client can do.
     /// @param sourceMap Directories the client has under another name than the debug information.
     EngineHandlers(IDebuggee& program,
+                   debug::Debugger& debugger,
                    IGuestAccess& guest,
                    Limits const& limits,
                    ClientFeatures const& client,
                    std::vector<symbols::PathPrefix> const& sourceMap);
+
+    EngineHandlers(EngineHandlers const&) = delete;
+    EngineHandlers(EngineHandlers&&) = delete;
+    EngineHandlers& operator=(EngineHandlers const&) = delete;
+    EngineHandlers& operator=(EngineHandlers&&) = delete;
+    ~EngineHandlers() override = default;
 
     /// What the client is told of the program before it configures it: its modules, and what is missing.
     [[nodiscard]] std::vector<json::Object> const& introduction() const noexcept { return _introduction; }
 
     [[nodiscard]] Answer answer(Command command, Request const& request) override;
     [[nodiscard]] std::vector<ThreadEntry> threads() override;
-    [[nodiscard]] StopVerdict decide(debug::StopReason reason) override;
+    [[nodiscard]] Decision decide(debug::StopReason reason) override;
     [[nodiscard]] ShownStop shownPause() override;
     void continued() override;
     void resumed() override;
@@ -74,13 +85,6 @@ class EngineHandlers final: public IRequestHandlers
     /// Those requests; every other is refused as not supported.
     [[nodiscard]] static std::span<Row const> rows() noexcept;
 
-    /// What is known of a module's code.
-    struct ModuleView
-    {
-        std::optional<debug::CodeMap> map {};               ///< Nothing for a module without debug code.
-        std::unique_ptr<symbols::ISymbolSource> symbols {}; ///< Null where it has no source.
-    };
-
     /// Whether the engine runs a step for the person.
     enum class Stepping : uint8_t
     {
@@ -93,8 +97,30 @@ class EngineHandlers final: public IRequestHandlers
     [[nodiscard]] Answer stepIn(Request const& request) { return step(request, debug::ResumeKind::StepIn); }
     [[nodiscard]] Answer stepOut(Request const& request) { return step(request, debug::ResumeKind::StepOut); }
 
+    [[nodiscard]] Answer setBreakpoints(Request const& request)
+    {
+        return replaceBreakpoints(request, BreakpointKind::Line);
+    }
+    [[nodiscard]] Answer setFunctionBreakpoints(Request const& request)
+    {
+        return replaceBreakpoints(request, BreakpointKind::Function);
+    }
+    [[nodiscard]] Answer setInstructionBreakpoints(Request const& request)
+    {
+        return replaceBreakpoints(request, BreakpointKind::Instruction);
+    }
+    [[nodiscard]] Answer breakpointLocations(Request const& request);
+    [[nodiscard]] Answer exceptionInfo(Request const& request);
+
+    /// Answers a request that sets breakpoints.
+    [[nodiscard]] Answer replaceBreakpoints(Request const& request, BreakpointKind kind);
+
     /// Answers a request to step.
     [[nodiscard]] Answer step(Request const& request, debug::ResumeKind kind);
+
+    /// Opens what is known of the modules, and introduces them.
+    /// @param sourceMap As for the constructor.
+    [[nodiscard]] std::vector<ModuleView> openedModules(std::vector<symbols::PathPrefix> const& sourceMap);
 
     /// Opens what is known of a module.
     /// @param module It.
@@ -102,10 +128,16 @@ class EngineHandlers final: public IRequestHandlers
     [[nodiscard]] ModuleView opened(ModuleEntry const& module,
                                     std::vector<symbols::PathPrefix> const& sourceMap);
 
+    /// Decides a stop at a breakpoint.
+    [[nodiscard]] Decision decideBreakpoint();
+
     /// Has the step driver look at the stop.
+    /// @param reason Why the guest stopped.
+    /// @param lines The lines of the breakpoints that hold there.
     /// @return How to go on, for a step that is not over; else nothing, and the driver has the frames to
     /// show.
-    [[nodiscard]] std::optional<symbols::StepPlan> look(debug::StopReason reason);
+    [[nodiscard]] std::optional<symbols::StepPlan> look(debug::StopReason reason,
+                                                        std::span<symbols::SourcePosition const> lines = {});
 
     /// A stop to show, for which look() gave nothing.
     [[nodiscard]] ShownStop shownStop(StopKind kind);
@@ -118,9 +150,6 @@ class EngineHandlers final: public IRequestHandlers
                                        debug::PausedGuest& guest,
                                        symbols::LogicalFrame const& frame) const;
 
-    /// Adds where a frame stands in the source.
-    void addPosition(json::Object& shown, symbols::SourcePosition const& position) const;
-
     /// The place of @p module among the program's.
     /// @return It; nothing where it is none of them.
     [[nodiscard]] std::optional<std::size_t> placeOf(api::Module const& module) const;
@@ -131,10 +160,11 @@ class EngineHandlers final: public IRequestHandlers
     IDebuggee* _program;                             ///< The program.
     IGuestAccess* _guest;                            ///< Its guest.
     Limits _limits;                                  ///< What an answer may cost.
-    ClientFeatures _client;                          ///< What the client can do.
+    ClientPositions _positions;                      ///< How the client counts lines.
     std::vector<json::Object> _introduction {};      ///< introduction().
-    std::vector<ModuleView> _modules {};             ///< One for each of the program's.
+    std::vector<ModuleView> _modules;                ///< One for each of the program's; it stays as it is.
     std::vector<symbols::ModuleSymbols> _sources {}; ///< Those of them that have a source.
+    Breakpoints _breakpoints;                        ///< The client's.
     symbols::StepDriver _driver;                     ///< The steps, and the frames of the stop shown.
     Stepping _stepping = Stepping::No;
     int64_t _stoppedThread = 1; ///< The thread that stopped last.
