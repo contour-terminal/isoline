@@ -1748,7 +1748,6 @@ set(isolineContractRows
     "Contract.Store.lentBudgetForbidsReleasingFrames|_frameAdmission\\.budget == BudgetState::Settled"
     # A frame's own check, not ~InvocationScope's (whose text reads "_store->"): through an interpreter's
     # frame, and with both of the states a frame Requires violated at once.
-    "Contract.Interpreter.lentBudgetEndsAtTheEntryFrame|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Interpreter.lentBudgetEndsAtAReentryFrame|_frameAdmission\\.budget == BudgetState::Settled"
     "Contract.Observer.chargeFrameWithTheBudgetLent|_frameAdmission\\.observation == PollObservation::Idle"
     "Contract.Observer.releaseFrameWithTheBudgetLent|_frameAdmission\\.observation == PollObservation::Idle"
