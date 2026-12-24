@@ -4,12 +4,16 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -25,7 +29,9 @@
 #include <isoline/component/api/AsyncHost.hpp>
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
+#include <isoline/component/api/HostStreams.hpp>
 #include <isoline/component/api/Linker.hpp>
+#include <isoline/component/api/Typed.hpp>
 #include <isoline/component/api/testing/ApiFixtures.hpp>
 #include <isoline/component/api/testing/DebuggedComponent.hpp>
 #include <isoline/component/runtime/testing/StoreFixtures.hpp>
@@ -223,12 +229,47 @@ namespace
     /// which
     ///   traps where the end copies already or is in a set, reads again, writes the byte 42 and three zeros,
     ///   and returns what it read, plus 1000 times what is at address 128.
+    /// - `served` does it with a stream the host's `get` gives: it calls callee, reads, yields, and returns
+    /// the
+    ///   same sum. `touch` calls callee, for the host to call while it serves that read.
+    /// - `futures` makes a future, calls callee, reads it to address 192, writes 42 to it, and returns the
+    /// same
+    ///   sum. `reads-future` and `writes-future` leave a read of it to address 128, and a write of 9,
+    ///   pending.
+    /// - `owns` makes a resource of another instance, calls callee, and drops the resource, which traps where
+    /// it
+    ///   is lent; `keeps` lends it to a function that suspends for good.
     constexpr auto PendingGuest = std::string_view { R"((component
+      (type $s (stream u8))
+      (type $f (future u32))
       (import "later" (func $later-host async (result u32)))
+      (import "get" (func $get-host (result $s)))
+      (component $keeper
+        (type $own-type (resource (rep i32)))
+        (core func $new (canon resource.new $own-type))
+        (core func $suspend (canon thread.suspend))
+        (core module $n
+          (import "" "new" (func $new (param i32) (result i32)))
+          (import "" "suspend" (func $suspend (result i32)))
+          (func (export "make") (result i32) (call $new (i32.const 5)))
+          (func (export "keep") (param i32) (drop (call $suspend))))
+        (core instance $i (instantiate $n (with "" (instance
+          (export "new" (func $new)) (export "suspend" (func $suspend))))))
+        (export $r "r" (type $own-type))
+        (func (export "make") (result (own $r)) (canon lift (core func $i "make")))
+        (func (export "keep") async (param "x" (borrow $r)) (canon lift (core func $i "keep"))))
+      (instance $k (instantiate $keeper))
+      (alias export $k "r" (type $r))
+      (core func $make (canon lower (func $k "make")))
+      (core func $keep (canon lower (func $k "keep") async))
+      (core func $drop (canon resource.drop $r))
       (core module $libc (memory (export "mem") 1))
       (core instance $libc (instantiate $libc))
       (alias core export $libc "mem" (core memory $mem))
-      (type $s (stream u8))
+      (core func $get (canon lower (func $get-host)))
+      (core func $future-new (canon future.new $f))
+      (core func $future-read (canon future.read $f async (memory $mem)))
+      (core func $future-write (canon future.write $f async (memory $mem)))
       (core func $later (canon lower (func $later-host) async (memory $mem)))
       (core func $yield (canon thread.yield))
       (core func $set-new (canon waitable-set.new))
@@ -249,6 +290,14 @@ namespace
         (import "" "read" (func $read (param i32 i32 i32) (result i32)))
         (import "" "write" (func $write (param i32 i32 i32) (result i32)))
         (import "" "cancel-read" (func $cancel-read (param i32) (result i32)))
+        (import "" "get" (func $get (result i32)))
+        (import "" "future-new" (func $future-new (result i64)))
+        (import "" "future-read" (func $future-read (param i32 i32) (result i32)))
+        (import "" "future-write" (func $future-write (param i32 i32) (result i32)))
+        (import "" "make" (func $make (result i32)))
+        (import "" "keep" (func $keep (param i32) (result i32)))
+        (import "" "drop" (func $drop (param i32)))
+        (global $resource (mut i32) (i32.const 0))
         (global $readable (mut i32) (i32.const 0))
         (global $writable (mut i32) (i32.const 0))
         (func $callee (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
@@ -260,22 +309,53 @@ namespace
         (func $reads (result i32)
           (drop (call $read (global.get $readable) (i32.const 128) (i32.const 4)))
           (call $waits-for (global.get $readable)))
+        (func $reads-future (result i32)
+          (drop (call $future-read (global.get $readable) (i32.const 128)))
+          (call $waits-for (global.get $readable)))
+        (func $writes-future (result i32)
+          (i32.store (i32.const 260) (i32.const 9))
+          (drop (call $future-write (global.get $writable) (i32.const 260)))
+          (call $waits-for (global.get $writable)))
+        (func $keeps (result i32)
+          (call $waits-for (i32.shr_u (call $keep (global.get $resource)) (i32.const 4))))
+        (func $keep-ends (param $both i64)
+          (global.set $readable (i32.wrap_i64 (local.get $both)))
+          (global.set $writable (i32.wrap_i64 (i64.shr_u (local.get $both) (i64.const 32)))))
+        (func $sum (result i32)
+          (i32.add (i32.load (i32.const 192)) (i32.mul (i32.load (i32.const 128)) (i32.const 1000))))
+        (func $touch (export "touch") (result i32) (call $callee (i32.const 1)))
+        (func $served (export "served") (result i32)
+          (global.set $readable (call $get))
+          (drop (call $callee (i32.const 1)))
+          (drop (call $read (global.get $readable) (i32.const 192) (i32.const 4)))
+          (drop (call $yield))
+          (call $sum))
+        (func $futures (export "futures") (result i32)
+          (call $keep-ends (call $future-new))
+          (drop (call $callee (i32.const 1)))
+          (drop (call $future-read (global.get $readable) (i32.const 192)))
+          (i32.store (i32.const 256) (i32.const 42))
+          (drop (call $future-write (global.get $writable) (i32.const 256)))
+          (call $sum))
+        (func $owns (export "owns") (result i32)
+          (global.set $resource (call $make))
+          (drop (call $callee (i32.const 1)))
+          (call $drop (global.get $resource))
+          (i32.const 42))
         (func $hears (export "hears") (result i32)
           (i32.store (i32.const 64) (i32.const 7))
           (drop (call $callee (i32.const 1)))
           (drop (call $yield))
           (i32.load (i32.const 64)))
-        (func $streams (export "streams") (result i32) (local $both i64)
-          (local.set $both (call $stream-new))
-          (global.set $readable (i32.wrap_i64 (local.get $both)))
-          (global.set $writable (i32.wrap_i64 (i64.shr_u (local.get $both) (i64.const 32))))
+        (func $streams (export "streams") (result i32)
+          (call $keep-ends (call $stream-new))
           (drop (call $callee (i32.const 1)))
           (drop (call $read (global.get $readable) (i32.const 192) (i32.const 4)))
           (drop (call $cancel-read (global.get $readable)))
           (drop (call $read (global.get $readable) (i32.const 192) (i32.const 4)))
           (i32.store (i32.const 256) (i32.const 42))
           (drop (call $write (global.get $writable) (i32.const 256) (i32.const 4)))
-          (i32.add (i32.load (i32.const 192)) (i32.mul (i32.load (i32.const 128)) (i32.const 1000)))))
+          (call $sum)))
       (core instance $i (instantiate $m (with "" (instance
         (export "mem" (memory $mem))
         (export "later" (func $later))
@@ -286,9 +366,20 @@ namespace
         (export "stream-new" (func $stream-new))
         (export "read" (func $read))
         (export "write" (func $write))
-        (export "cancel-read" (func $cancel-read))))))
+        (export "cancel-read" (func $cancel-read))
+        (export "get" (func $get))
+        (export "future-new" (func $future-new))
+        (export "future-read" (func $future-read))
+        (export "future-write" (func $future-write))
+        (export "make" (func $make))
+        (export "keep" (func $keep))
+        (export "drop" (func $drop))))))
       (func (export "hears") async (result u32) (canon lift (core func $i "hears")))
       (func (export "streams") async (result u32) (canon lift (core func $i "streams")))
+      (func (export "served") async (result u32) (canon lift (core func $i "served")))
+      (func (export "touch") (result u32) (canon lift (core func $i "touch")))
+      (func (export "futures") async (result u32) (canon lift (core func $i "futures")))
+      (func (export "owns") async (result u32) (canon lift (core func $i "owns")))
     ))" };
 
     /// The host function `later`: it keeps its completions for the test to settle.
@@ -305,6 +396,23 @@ namespace
         }
 
         std::vector<std::shared_ptr<IHostCompletion>> completions; ///< Of every call, unsettled.
+    };
+
+    /// The producer of the stream `get` gives: a test's body answers.
+    class Producer final: public IStreamProducer<uint8_t>
+    {
+      public:
+        using Answer = std::expected<Progress, isoline::api::HostFailure>;
+
+        [[nodiscard]] Answer produce(HostComponentContext& /*context*/,
+                                     Destination<uint8_t>& destination,
+                                     Finish finish,
+                                     Waker const& waker) noexcept override
+        {
+            return body(destination, finish, waker);
+        }
+
+        std::function<Answer(Destination<uint8_t>&, Finish, Waker const&)> body; ///< Set by the test.
     };
 
     /// The guest under a debugger, in a store.
@@ -336,6 +444,19 @@ namespace
                                                .result = testing::primitive(linker, types::ValueKind::U32),
                                                .asyncness = binary::Asyncness::Async },
                             later)
+                        .has_value());
+            auto const spec = typed::functionType<HostStream<uint8_t>()>(linker);
+            REQUIRE(spec.has_value());
+            REQUIRE(linker
+                        .defineFunction("get",
+                                        *spec,
+                                        typed::makeTypedHostFunction<HostStream<uint8_t>()>(
+                                            [this](HostComponentContext& context) noexcept {
+                                                return HostStream<uint8_t>::create(context.store(), producer)
+                                                    .transform_error([](ComponentCallError const&) {
+                                                        return runtime::testing::embedderFailure();
+                                                    });
+                                            }))
                         .has_value());
             instance.emplace(testing::instanceOf(store->instantiate(component, linker)));
         }
@@ -383,6 +504,7 @@ namespace
         ComponentConfig config;
         Component component;
         std::shared_ptr<Later> later = std::make_shared<Later>(); ///< The host's function of that name.
+        std::shared_ptr<Producer> producer = std::make_shared<Producer>(); ///< Of the stream of `get`.
         std::optional<ComponentStore> store {};
         std::optional<ComponentInstance> instance {};
     };
@@ -421,7 +543,7 @@ namespace
         if (!function)
             return {};
         auto results = std::vector<isoline::api::Value>(index == DropFunction ? 0 : 1);
-        auto called = paused.call(*function, arguments, results, { .steps = 50 });
+        auto called = paused.call(*function, arguments, results, { .steps = 200 });
         if (!called)
             return HandlerCall { .error = std::move(called.error()) };
         return HandlerCall { .hasEnded = true, .results = std::move(results) };
@@ -976,6 +1098,108 @@ TEST_CASE("ComponentDebug.whatARefusedCallBeganDoesNotReachTheGuest", "[debug]")
         REQUIRE(pending->state() == PendingState::Returned);
         CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 42);
         CHECK(program.guest.events == Events { "Breakpoint callee streams" });
+    }
+    SECTION("a copy through a future, either way")
+    {
+        callAtStopOf(GENERATE("reads-future", "writes-future"));
+        auto pending = program.call("futures");
+        REQUIRE(pending.has_value());
+        CHECK_FALSE(program.drive().has_value());
+        REQUIRE(pending->state() == PendingState::Returned);
+        CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 42);
+    }
+    SECTION("a borrow, which would keep the guest from dropping what it owns")
+    {
+        callAtStopOf("keeps");
+        auto pending = program.call("owns");
+        REQUIRE(pending.has_value());
+        CHECK_FALSE(program.drive().has_value());
+        REQUIRE(pending->state() == PendingState::Returned);
+        CHECK(pending->takeResults()->root(0).scalar<uint32_t>() == 42);
+        CHECK(program.guest.events.size() == 2); // the callee's thread is one beside
+    }
+}
+
+TEST_CASE("ComponentDebug.aHostThatServesARefusedCallsReadIsAskedToFinish", "[debug]")
+{
+    auto const dispatch = GENERATE(from_range(isoline::api::availableDispatches()));
+    auto program = Program { dispatch, { .traps = debug::StopOnTrap::Yes }, PendingGuest };
+    auto waker = std::optional<Waker> {};
+    auto isReady = false;
+    auto finishes = 0;
+    /// Pending until the test has something: the byte 42 and three zeros. Asked to finish, as @p finished
+    /// says.
+    auto const answering = [&](Producer::Answer finished) {
+        return [&, finished](Destination<uint8_t>& destination, Finish finish, Waker const& wakes) {
+            waker = wakes;
+            if (finish == Finish::Yes)
+            {
+                ++finishes;
+                return finished;
+            }
+            if (!isReady)
+                return Producer::Answer { Progress::Pending };
+            auto const bytes = std::array<uint8_t, 4> { 42, 0, 0, 0 };
+            CHECK(destination.write(std::span { bytes }).has_value());
+            return Producer::Answer { Progress::Completed };
+        };
+    };
+    /// Lets the producer have it, and the call end with what the guest read: none of it at the refused
+    /// call's.
+    auto const checkReadByGuest = [&](PendingCall& pending) {
+        REQUIRE(pending.state() == PendingState::Running);
+        REQUIRE(waker.has_value());
+        isReady = true;
+        waker->wake();
+        CHECK_FALSE(program.drive().has_value());
+        REQUIRE(pending.state() == PendingState::Returned);
+        CHECK(pending.takeResults()->root(0).scalar<uint32_t>() == 42);
+    };
+
+    SECTION("a read it has not answered yet, whatever it says to that")
+    {
+        program.producer->body =
+            answering(GENERATE(Producer::Answer { Progress::Pending },
+                               Producer::Answer { Progress::Cancelled },
+                               Producer::Answer { std::unexpect, runtime::testing::embedderFailure() }));
+        program.guest.breakAt(program.component, "callee");
+        program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+            auto const& module = *paused.moduleOf(paused.frames().front());
+            auto const call = callAtStop(paused, DebuggedComponent::functionNamed(module, "reads"));
+            CHECK((call.error && call.error->refusal == debug::CallRefusal::WouldWait));
+            return std::nullopt;
+        };
+        auto pending = program.call("served");
+        REQUIRE(pending.has_value());
+        CHECK(finishes == 1);
+        checkReadByGuest(*pending);
+        CHECK(program.guest.events == Events { "Breakpoint callee served" });
+    }
+    SECTION("but the guest's own read, which it serves as the call is refused, goes on")
+    {
+        auto refusals = 0;
+        program.guest.answer = [&](debug::PausedGuest& paused) -> std::optional<Resume> {
+            auto const& module = *paused.moduleOf(paused.frames().front());
+            auto const call = callAtStop(paused, DebuggedComponent::functionNamed(module, "asks"));
+            refusals += call.error && call.error->refusal == debug::CallRefusal::WouldWait ? 1 : 0;
+            return std::nullopt;
+        };
+        // Asked first, the host calls the guest, which stops there.
+        program.producer->body =
+            [&, isFirst = true, answer = answering(Progress::Pending)](
+                Destination<uint8_t>& destination, Finish finish, Waker const& wakes) mutable {
+                if (std::exchange(isFirst, false))
+                {
+                    program.guest.debugger.requestPause();
+                    CHECK(testing::callWith(*program.instance, "touch").has_value());
+                }
+                return answer(destination, finish, wakes);
+            };
+        auto pending = program.call("served");
+        REQUIRE(pending.has_value());
+        CHECK(refusals == 1);
+        CHECK(finishes == 0);
+        checkReadByGuest(*pending);
     }
 }
 
