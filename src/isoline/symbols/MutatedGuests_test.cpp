@@ -188,11 +188,13 @@ TEST_CASE("MutatedGuests.everyQuestionHasAnAnswer")
         CAPTURE(kind);
         CHECK(count > 0);
     }
-    // The memory leads to containers, and to every end that a walk over them has but one.
+    // The memory leads to containers, and to every end that a walk over them has but two: the limit of steps
+    // is the case below, and only the machine's operands, which are no container, cannot be read
+    // (WasmSymbols_test.cpp).
     CAPTURE(told.answers, told.containers, told.ends);
     CHECK(told.containers > 100);
     for (auto const& row: WalkEndTable)
-        if (row.end != WalkEnd::StepLimit)
+        if (row.end != WalkEnd::StepLimit && row.end != WalkEnd::NotReadable)
         {
             CAPTURE(std::to_underlying(row.end));
             CHECK(told.ends[static_cast<std::size_t>(std::to_underlying(row.end))] > 0);
