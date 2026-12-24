@@ -318,6 +318,8 @@ constexpr auto KnownLines = std::to_array<KnownStops>({
     { "o0", "loops.c", "run", "// runs: ternary", [](int) { return 1; } },
     { "o0", "loops.c", "run", "// runs: turning", [](int) { return 2; } },
     { "o2", "blocks.cpp", "run", "// runs: first", [](int) { return 1; } },
+    // The piece of the constructor behind the call.
+    { "o2", "blocks.cpp", "run", "int part = 1;", [](int) { return 1; } },
     { "o2", "computed.c", "run", "// stop: large-quotient", [](int) { return 1; } },
     { "o2", "computed.c", "run", "// stop: small-quotient", [](int) { return 1; } },
     { "o1 o2", "inlined.cpp", "run", "// stop: innermost", [](int) { return 6; } },
@@ -326,6 +328,7 @@ constexpr auto KnownLines = std::to_array<KnownStops>({
     // The line of a class is that of the constructors the compiler made: behind the members they come back to
     // it only to return.
     { "o0", "shapes.cpp", "run", "struct Animal", [](int) { return 1; } },
+    { "o0", "blocks.cpp", "run", "Filled() {}", [](int) { return 1; } },
     { "o0", "shapes.cpp", "run", "struct Duck:", [](int) { return 3; } },
     { "o0", "shapes.cpp", "run", "struct Swimmer:", [](int) { return 2; } },
     { "o0", "shapes.cpp", "run", "struct Walker:", [](int) { return 2; } },
