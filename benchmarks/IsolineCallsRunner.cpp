@@ -10,7 +10,11 @@
 // beside them (typed-none, typed-mixed, typed-swap, typed-vector). And the other direction
 // (docs/design/typed-host-functions.md): a guest's call of GuestCallsModule's import, made by
 // makeHostFunction() (guest-generic) and by makeTypedHostFunction() (guest-typed), and the same loop in C++
-// through a function pointer, the floor (guest-floor). Prints `<kind> <ns> <checksum>`.
+// through a function pointer, the floor (guest-floor). And nested calls (#416, milestone 2): guest to host to
+// guest, NestedCallsModule's hops at depth 1 and 32, its import a typed context callable calling back through
+// HostContext::invoke() (nested-typed-1, nested-typed-32) or TypedCall::call(Store&, ...)
+// (nested-typed-store-1), or a generic one (nested-generic-1), and the same in C++, the floor
+// (nested-floor-1, nested-floor-32). Prints `<kind> <ns> <checksum>`, a nested kind's per hop.
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -34,6 +38,7 @@
 #include <CallGuest.hpp>
 #include <GuestRun.hpp>
 #include <isoline/api/ExecutionEngines.hpp>
+#include <isoline/api/Extern.hpp>
 #include <isoline/api/Imports.hpp>
 #include <isoline/api/Module.hpp>
 #include <isoline/api/Store.hpp>
@@ -351,6 +356,164 @@ CallTime timeGuestFloor(uint32_t calls)
     });
 }
 
+/// Where NestedCallsModule's import finds down, once the guest it is imported by is instantiated: a host
+/// function is made before its guest, and down after it.
+struct NestedDown
+{
+    isoline::api::Store* store = nullptr;                             ///< The guest's store.
+    std::optional<isoline::api::Function> function;                   ///< Its export down.
+    std::optional<isoline::api::TypedCall<uint32_t(uint32_t)>> typed; ///< The same, as a typed call.
+};
+
+/// Calls down(@p k) from a host function through HostContext::invoke(): the checked re-entry.
+uint32_t invokeDown(isoline::api::HostContext& context, NestedDown const& down, uint32_t k) noexcept
+{
+    auto const arguments = std::array { isoline::api::Value { isoline::api::I32 { k } } };
+    auto results = std::array { isoline::api::Value { isoline::api::I32 {} } };
+    if (!context.invoke(down.function->address(), arguments, results))
+        fail("a nested call");
+    auto const* const result = std::get_if<isoline::api::I32>(results.data());
+    if (result == nullptr)
+        fail("a nested call");
+    return result->bits;
+}
+
+/// NestedCallsModule's hops at @p depth, timed by timeNestedCalls(), its import h made by @p makeImport:
+/// given the NestedHops it calls and where it finds down, the host function.
+template <typename MakeImport>
+CallTime timeNested(uint32_t hops, uint32_t depth, MakeImport const& makeImport)
+{
+    if (!isoline::benchmarks::isNestedHopCount(hops, depth))
+        fail("taking a hop count that is a multiple of 10 times the depth");
+    auto nestedHops = isoline::benchmarks::NestedHops { depth };
+    auto down = NestedDown {};
+    auto imports = isoline::api::Imports {};
+    imports.define(
+        std::string { isoline::benchmarks::NestedCallsImportModule },
+        std::string { isoline::benchmarks::NestedCallsImportName },
+        isoline::api::FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } },
+        makeImport(nestedHops, down));
+    auto subject = Subject { isoline::benchmarks::NestedCallsModule, imports };
+    down.store = &subject.store();
+    down.function = subject.instance().function(isoline::benchmarks::NestedCallsDownExport);
+    auto typedDown = subject.instance().typed<uint32_t(uint32_t)>(isoline::benchmarks::NestedCallsDownExport);
+    if (!down.function || !typedDown)
+        fail("finding the guest's export down");
+    down.typed.emplace(*typedDown);
+    auto const run = subject.instance().typed<uint32_t(uint32_t)>(isoline::benchmarks::NestedCallsRunExport);
+    if (!run)
+        fail("making the guest's typed call");
+    return isoline::benchmarks::timeNestedCalls(hops, depth, [&](uint32_t count) {
+        auto const result = run->call(subject.store(), count);
+        if (!result)
+            fail("a run of the guest");
+        return *result;
+    });
+}
+
+/// h a typed context callable that calls down back through HostContext::invoke(). The form of #416's
+/// milestone 2, TypedCall::call(HostContext&, ...), does not exist yet: the checked re-entry stands in for
+/// it.
+CallTime timeNestedTyped(uint32_t hops, uint32_t depth)
+{
+    return timeNested(hops, depth, [](isoline::benchmarks::NestedHops& nestedHops, NestedDown const& down) {
+        return isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+            [&nestedHops, &down](isoline::api::HostContext& context, uint32_t value) noexcept {
+                return nestedHops(value, [&](uint32_t k) { return invokeDown(context, down, k); });
+            });
+    });
+}
+
+CallTime timeNestedTyped1(uint32_t hops)
+{
+    return timeNestedTyped(hops, 1);
+}
+CallTime timeNestedTypedDeep(uint32_t hops)
+{
+    return timeNestedTyped(hops, isoline::benchmarks::NestedCallsDeepDepth);
+}
+
+/// h a typed context callable that calls down back through TypedCall::call(Store&, ...), on the store it
+/// captured.
+CallTime timeNestedTypedStore1(uint32_t hops)
+{
+    return timeNested(hops, 1, [](isoline::benchmarks::NestedHops& nestedHops, NestedDown const& down) {
+        return isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+            [&nestedHops, &down](isoline::api::HostContext& /*context*/, uint32_t value) noexcept {
+                return nestedHops(value, [&](uint32_t k) {
+                    auto const result = down.typed->call(*down.store, k);
+                    if (!result)
+                        fail("a nested typed call");
+                    return *result;
+                });
+            });
+    });
+}
+
+/// h made by api::makeHostFunction(), calling down back through HostContext::invoke(): today's path.
+CallTime timeNestedGeneric1(uint32_t hops)
+{
+    return timeNested(hops, 1, [](isoline::benchmarks::NestedHops& nestedHops, NestedDown const& down) {
+        return isoline::api::makeHostFunction(
+            [&nestedHops, &down](isoline::api::HostContext& context,
+                                 std::span<isoline::api::Value const> arguments,
+                                 std::span<isoline::api::Value> results) noexcept
+                -> std::expected<void, isoline::runtime::Abrupt> {
+                auto const* const argument = std::get_if<isoline::api::I32>(arguments.data());
+                if (argument == nullptr)
+                    fail("reading h's argument");
+                results[0] = isoline::api::I32 { nestedHops(
+                    argument->bits, [&](uint32_t k) { return invokeDown(context, down, k); }) };
+                return {};
+            });
+    });
+}
+
+/// The nested floor's two functions, which call each other through function pointers no compiler can see
+/// through, so that neither is ever inlined into the other.
+struct NestedFloor
+{
+    isoline::benchmarks::NestedHops hops;                        ///< h's side.
+    uint32_t (*volatile h)(NestedFloor&, uint32_t) = nullptr;    ///< NestedCallsModule's import, in C++.
+    uint32_t (*volatile down)(NestedFloor&, uint32_t) = nullptr; ///< Its export down, in C++.
+};
+
+/// NestedCallsModule's h in C++.
+uint32_t floorH(NestedFloor& floor, uint32_t value)
+{
+    return floor.hops(value, [&](uint32_t k) { return floor.down(floor, k); });
+}
+
+/// NestedCallsModule's down in C++.
+uint32_t floorDown(NestedFloor& floor, uint32_t k)
+{
+    return k == 0 ? k : floor.h(floor, k);
+}
+
+/// The nested floor: NestedCallsModule in C++, its hops calls through function pointers.
+CallTime timeNestedFloor(uint32_t hops, uint32_t depth)
+{
+    if (!isoline::benchmarks::isNestedHopCount(hops, depth))
+        fail("taking a hop count that is a multiple of 10 times the depth");
+    auto floor =
+        NestedFloor { .hops = isoline::benchmarks::NestedHops { depth }, .h = &floorH, .down = &floorDown };
+    return isoline::benchmarks::timeNestedCalls(hops, depth, [&](uint32_t count) {
+        auto value = uint32_t { 0 };
+        for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, count))
+            value = floor.h(floor, value + 1);
+        return value;
+    });
+}
+
+CallTime timeNestedFloor1(uint32_t hops)
+{
+    return timeNestedFloor(hops, 1);
+}
+CallTime timeNestedFloorDeep(uint32_t hops)
+{
+    return timeNestedFloor(hops, isoline::benchmarks::NestedCallsDeepDepth);
+}
+
 /// A kind of call, or of a call's step, this runner times.
 struct KindRow
 {
@@ -376,6 +539,12 @@ constexpr auto KindTable = std::to_array<KindRow>({
     { .name = "guest-typed-swap", .time = &timeGuestSwap },
     { .name = "guest-typed-vector", .time = &timeGuestVector },
     { .name = "guest-typed-context", .time = &timeGuestContext },
+    { .name = "nested-typed-1", .time = &timeNestedTyped1 },
+    { .name = "nested-typed-32", .time = &timeNestedTypedDeep },
+    { .name = "nested-typed-store-1", .time = &timeNestedTypedStore1 },
+    { .name = "nested-generic-1", .time = &timeNestedGeneric1 },
+    { .name = "nested-floor-1", .time = &timeNestedFloor1 },
+    { .name = "nested-floor-32", .time = &timeNestedFloorDeep },
 });
 
 } // namespace
