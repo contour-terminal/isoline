@@ -413,7 +413,7 @@ namespace
                         [](std::string const& text) { return text; },
                         [&](SizeRef const& /*size*/) {
                             if (!count.has_value())
-                                count = view.shape->countText();
+                                count = countText(*view.shape);
                             return *count;
                         },
                         [&](ArgumentRef const& argument) { return view.arguments[argument.index]; },
@@ -433,6 +433,9 @@ namespace
             }
             return result;
         }
+
+        /// How many children a value has that is shown so.
+        [[nodiscard]] std::string countText(IShape const& shape) const;
 
         FormatContext* _context;
         uint32_t _depth = 0;
@@ -1168,6 +1171,17 @@ namespace
         }
         // They stand for each other in a circle.
         return { .value = value, .access = StandInAccess::ReadOnly };
+    }
+
+    std::string TextWriter::countText(IShape const& shape) const
+    {
+        auto const standIn = shape.standIn();
+        if (standIn == nullptr)
+            return shape.countText();
+        // Its children are those of the value that is shown in the end.
+        auto const shown = shownOf(*_context, standIn);
+        return shown.shape != nullptr ? shown.shape->countText()
+                                      : std::to_string(shown.value->childCount().value_or(0));
     }
 
     bool NodesShape::isToldByText(ITypedValue& value) const
