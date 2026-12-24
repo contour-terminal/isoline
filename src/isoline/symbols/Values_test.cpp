@@ -419,6 +419,34 @@ TEST_CASE("Value.pointers", "[symbols]")
     CHECK(stopped.text(text, 0xffff'fff0) == "0xfffffff0");
 }
 
+TEST_CASE("Value.pointersWithAnAddressClass", "[symbols]")
+{
+    auto made = Description {};
+    auto const integer = made.integer();
+    struct Row
+    {
+        Tag tag;
+        std::string_view text; ///< Of one to 0x100, where a 7 is.
+    };
+    auto const rows = std::to_array<Row>(
+        { { Tag::PointerType, "0x100" }, { Tag::ReferenceType, "7" }, { Tag::RvalueReferenceType, "7" } });
+    auto types = std::vector<std::pair<uint32_t, uint32_t>> {};
+    for (auto const& row: rows)
+        types.emplace_back(made.add(row.tag, { number(At::AddressClass, 0), ofType(integer) }),
+                           made.add(row.tag, { number(At::AddressClass, 1), ofType(integer) }));
+    // A class that is no number.
+    auto const unclear = made.add(Tag::PointerType, { named("0", At::AddressClass), ofType(integer) });
+    auto stopped = Stopped { made };
+    stopped.guest.put(0x100, 7, 4);
+    for (auto const index: std::views::iota(std::size_t { 0 }, rows.size()))
+    {
+        CAPTURE(index);
+        CHECK(stopped.text(types[index].first, 0x100) == rows[index].text);
+        CHECK(stopped.text(types[index].second, 0x100) == "not available");
+    }
+    CHECK(stopped.text(unclear, 0x100) == "not available");
+}
+
 TEST_CASE("Value.pointersOf64Bits", "[symbols]")
 {
     auto made = Description { { .addressSize = 8 } };
