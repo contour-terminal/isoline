@@ -122,12 +122,14 @@ if(ISOLINE_TESTING)
     target_compile_definitions(isoline_symbols_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     isoline_apply_target_policy(isoline_symbols_test TEST)
     add_test(NAME isoline_symbols_test
-             COMMAND isoline_symbols_test "~[oracle]")
-    # The [oracle] cases compare every line, function and instruction of the debug guests with LLVM's records:
-    # about half of the time, so they run apart, and a slow lane shows which half is slow.
+             COMMAND isoline_symbols_test "~[oracle]" "~LiveContainers.*")
+    # Two parts take about as long as all other cases together, so they run apart, and a slow lane shows which
+    # one is slow. The [oracle] cases compare every line, function and instruction of the debug guests with LLVM's
+    # records, and LiveContainers steps through a guest that changes every container of the C++ library.
     add_test(NAME isoline_symbols_oracle_test COMMAND isoline_symbols_test "[oracle]")
+    add_test(NAME isoline_symbols_test.LiveContainers COMMAND isoline_symbols_test "LiveContainers.*")
     # Five minutes natively, which ISOLINE_TEST_TIMEOUT_FACTOR multiplies under a sanitizer or an emulator.
     math(EXPR isolineSymbolsTestTimeout "300 * ${ISOLINE_TEST_TIMEOUT_FACTOR}")
-    set_tests_properties(isoline_symbols_test isoline_symbols_oracle_test
+    set_tests_properties(isoline_symbols_test isoline_symbols_oracle_test isoline_symbols_test.LiveContainers
                          PROPERTIES LABELS unit TIMEOUT ${isolineSymbolsTestTimeout})
 endif()
