@@ -54,6 +54,13 @@ std::span<LogicalFrame const> shownFrames(std::span<LogicalFrame const> frames,
     return frames.subspan(std::min(static_cast<std::size_t>(first - frames.begin()), frames.size() - 1));
 }
 
+std::size_t IPausedProgram::depth()
+{
+    // Inlined calls share one, and are no calls.
+    auto const stack = frames();
+    return stack.empty() ? 0 : std::size_t { stack.back().physicalFrame } + 1;
+}
+
 std::optional<StepPlan> StepDriver::stopped(IPausedProgram& program,
                                             StopReason reason,
                                             std::span<SourcePosition const> breakpoints)

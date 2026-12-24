@@ -479,6 +479,29 @@ TEST_CASE("ShownFrames.areThoseThatRunOrThatABreakpointIsFor")
     CHECK(textOf(shownFrames(std::span { frames }.first(2), StopReason::Step)) == "g:20");
 }
 
+TEST_CASE("PausedProgram.countsThePhysicalFrames")
+{
+    /// A program that says of its stack no more than it must.
+    class Plain final: public IPausedProgram
+    {
+      public:
+        explicit Plain(Frames frames): _frames { std::move(frames) } {}
+        [[nodiscard]] InnermostCode innermost() override { return {}; }
+        [[nodiscard]] bool answersPauseRequest() override { return false; }
+        [[nodiscard]] debug::OffsetRange innermostBody() override { return {}; }
+        [[nodiscard]] std::vector<LogicalFrame> frames() override { return _frames; }
+
+      private:
+        Frames _frames;
+    };
+    CHECK(Plain { {} }.depth() == 0);
+    // An inlined call is no frame of its own: coming out of it ends none.
+    auto frames = Frames { inside("inlined", 5, 1), inside("f", 3), inside("main", 9) };
+    frames.back().physicalFrame = 1;
+    CHECK(Plain { frames }.depth() == 2);
+    CHECK(Plain { { frames[1], frames[2] } }.depth() == 2);
+}
+
 TEST_CASE("StepDriver.answersEachStop")
 {
     for (auto const& script: scripts())

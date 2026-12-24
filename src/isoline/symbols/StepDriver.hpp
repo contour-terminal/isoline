@@ -66,8 +66,8 @@ class IPausedProgram
 
     /// How many physical frames the whole call stack has, over all modules and with those of host functions.
     /// It is asked for at every stop, and tells whether the frame a step began in has ended.
-    /// @return Their number.
-    [[nodiscard]] virtual std::size_t depth() = 0;
+    /// @return Their number: here by frames(), whose cost it then has. One who can count them overrides it.
+    [[nodiscard]] virtual std::size_t depth();
 
     /// The call stack as the sources have it, over all modules. It may cost much more than the others, and
     /// is asked for only at a stop to show.
