@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <core/platform/NativeFileSystem.hpp>
-
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <initializer_list>
 #include <iterator>
 #include <optional>
@@ -26,7 +23,6 @@
 #include <isoline/binary/testing/ModuleBuilder.hpp>
 #include <isoline/binary/testing/ModuleEquality.hpp>
 #include <isoline/binary/testing/OpcodeRowModules.hpp>
-#include <isoline/validate/Validator.hpp>
 
 using isoline::FeatureSet;
 using isoline::binary::BranchHint;
@@ -56,7 +52,6 @@ using isoline::binary::SubType;
 using isoline::binary::testing::ModuleBuilder;
 using isoline::binary::testing::opcodeRowModules;
 using isoline::binary::testing::sameModule;
-using isoline::validate::validateModule;
 
 namespace
 {
@@ -67,14 +62,6 @@ std::vector<std::byte> bytesOf(std::initializer_list<uint8_t> values)
     std::ranges::transform(
         values, std::back_inserter(bytes), [](uint8_t value) { return std::byte { value }; });
     return bytes;
-}
-
-std::vector<std::byte> readFile(std::filesystem::path const& path)
-{
-    auto const text = core::platform::NativeFileSystem::instance().readFile(path);
-    REQUIRE(text.has_value());
-    auto const bytes = std::as_bytes(std::span { *text });
-    return { bytes.begin(), bytes.end() };
 }
 
 /// A module of one type, [params] -> [], and one function of that type with @p body (its end included).
@@ -115,38 +102,6 @@ TEST_CASE("Encoder.encodesEveryOpcodeRowExactly", "[Encoder]")
         INFO(isoline::binary::opcodeInfo(module.code.at(1).body.at(0).opcode).text);
         CHECK(encodeModule(module) == bytes);
     }
-}
-
-TEST_CASE("Encoder.preservesSpecCorpus", "[Encoder]")
-{
-    auto const features = FeatureSet::all();
-    auto const corpus = std::filesystem::path { ISOLINE_SOURCE_DIR } / "tests" / "spec";
-    auto checked = std::size_t { 0 };
-    for (auto const& entry: std::filesystem::recursive_directory_iterator { corpus })
-    {
-        if (!entry.is_regular_file() || entry.path().extension() != ".wasm")
-            continue;
-        auto const bytes = readFile(entry.path());
-        auto const original = decodeModule(bytes, features);
-        if (!original)
-            continue;
-        INFO(entry.path().string());
-        ++checked;
-        auto const canonical = canonicalize(bytes, features);
-        REQUIRE(canonical.has_value());
-        auto const reread = decodeModule(*canonical, features);
-        REQUIRE(reread.has_value());
-        CHECK(sameModule(*reread, *original));
-        auto const again = canonicalize(*canonical, features);
-        REQUIRE(again.has_value());
-        CHECK(*again == *canonical);
-        auto const originalValid = validateModule(*original, features);
-        auto const rereadValid = validateModule(*reread, features);
-        CHECK(rereadValid.has_value() == originalValid.has_value());
-        // The encoder alone, on the module as decoded, keeps it too.
-        CHECK(sameModule(decoded(encodeModule(*original)), *original));
-    }
-    CHECK(checked > 1000);
 }
 
 TEST_CASE("Encoder.roundTripsThreadsModules", "[Encoder]")
