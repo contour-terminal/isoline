@@ -317,7 +317,12 @@ Answer EngineHandlers::replaceBreakpoints(Request const& request, BreakpointKind
     auto const read = readBreakpointRequest(kind, request.arguments, _positions);
     if (!read.has_value())
         return { .body = std::unexpected { read.error() } };
-    return { .body = breakpointAnswer(_breakpoints.replace(read->group, read->asked), _positions) };
+    auto states = _breakpoints.replace(read->group, read->asked);
+    // Those on lines have the path of the request.
+    if (kind != BreakpointKind::Line)
+        for (auto& state: states)
+            state.position.path = _files.shown(state.position.path);
+    return { .body = breakpointAnswer(states, _positions) };
 }
 
 Answer EngineHandlers::breakpointLocations(Request const& request)

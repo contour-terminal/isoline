@@ -37,7 +37,8 @@ enum class BreakpointKind : uint8_t
 struct BreakpointGroup
 {
     BreakpointKind kind = BreakpointKind::Line; ///< Their kind.
-    /// For lines, their file. A client may call one file by several paths: they are of one group.
+    /// For lines, the client's file. Its spellings are of one group, and another file of the client's is of
+    /// another.
     std::string file {};
 
     /// Equal when both are.

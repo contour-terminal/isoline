@@ -698,7 +698,7 @@ TEST_CASE("dap.Session: requests that cross the program's own end are each answe
         std::to_array<std::string_view>({ "returns.wat", "traps.wat", "command", "command exit" });
     constexpr auto ExitCodes = std::to_array<int64_t>({ 0, 134, 0, 5 });
     constexpr auto Commands =
-        std::to_array<std::string_view>({ "setBreakpoints", "pause", "threads", "setBreakpoints" });
+        std::to_array<std::string_view>({ "setFunctionBreakpoints", "pause", "threads", "setBreakpoints" });
     for (auto const round: std::views::iota(std::size_t { 0 }, std::size_t { 120 }))
     {
         auto const program = round % Programs.size();
@@ -713,7 +713,11 @@ TEST_CASE("dap.Session: requests that cross the program's own end are each answe
         for (auto const index: std::views::iota(std::size_t { 0 }, (round / Programs.size()) % 6))
             due.push_back(editor.send(
                 Commands[index % Commands.size()],
-                json::Object { { "threadId", 1 }, { "source", json::Object { { "path", "/a.c" } } } }));
+                json::Object {
+                    { "threadId", 1 },
+                    { "source", json::Object { { "path", "/a.c" } } },
+                    // Set, be it while the store lives or once it is gone.
+                    { "breakpoints", json::Array { json::Object { { "name", "run" }, { "line", 1 } } } } }));
         for (auto const seq: due)
             static_cast<void>(editor.response(seq));
         // A pause may have won: then the program is let go on until it has ended.

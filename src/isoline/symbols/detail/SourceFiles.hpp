@@ -17,15 +17,13 @@
 namespace isoline::symbols::detail
 {
 
-/// Brings a path into the one form in which paths are compared.
-///
-/// Separators become `/`, whichever of the two were used, as the compiler may have run on Windows and the
-/// client not, or the reverse. `.` and empty parts go, `..` takes the part before it with it, and nothing
-/// goes above the root. A drive letter becomes upper case; other letters stay as they are. The file system is
-/// not asked, so links are not followed.
-/// @param path The path, absolute or not.
-/// @return Its form; empty for a path that names no file.
-[[nodiscard]] std::string normalizedPath(std::string_view path);
+using symbols::normalizedPath;
+
+/// How many parts two normalized paths share, counted from their ends (FileFit::sharedParts).
+/// @param lhs One.
+/// @param rhs The other.
+/// @return Their number; FileFit::SamePath for equal ones that name a file.
+[[nodiscard]] std::size_t sharedParts(std::string_view lhs, std::string_view rhs) noexcept;
 
 /// The source files of a program: finds the one a client means by a path.
 ///

@@ -33,6 +33,7 @@
 #include <isoline/json/Writer.hpp>
 #include <isoline/symbols/DwarfSymbols.hpp>
 #include <isoline/symbols/SymbolSource.hpp>
+#include <isoline/symbols/testing/EmptySource.hpp>
 #include <isoline/symbols/testing/LiveGuest.hpp>
 #include <isoline/symbols/testing/TestModule.hpp>
 
@@ -155,7 +156,7 @@ class Rig
 }
 
 /// A source of one file that answers the first line alone, and with no place.
-class CurtSource final: public isoline::symbols::ISymbolSource
+class CurtSource final: public isoline::symbols::testing::EmptySource
 {
   public:
     [[nodiscard]] std::vector<std::string> files() override { return { "/a.c" }; }
@@ -165,55 +166,27 @@ class CurtSource final: public isoline::symbols::ISymbolSource
     {
         return { isoline::symbols::BreakpointPlaces { .position = { .path = "/a.c", .line = 1 } } };
     }
-    [[nodiscard]] std::expected<isoline::symbols::BreakpointPlaces, isoline::symbols::SymbolError>
-    placesOfFunction(std::string_view /*name*/) override
+};
+
+/// A source that has a file it does not list, as one whose list is too large.
+class UnlistedSource final: public isoline::symbols::testing::EmptySource
+{
+  public:
+    explicit UnlistedSource(isoline::debug::CodeLocation const& where) noexcept: _where { where } {}
+
+    [[nodiscard]] std::vector<
+        std::expected<isoline::symbols::BreakpointPlaces, isoline::symbols::SymbolError>>
+    placesOf(std::string_view path, std::span<uint32_t const> lines) override
     {
-        return isoline::symbols::BreakpointPlaces {};
+        auto const position =
+            isoline::symbols::SourcePosition { .path = std::string { path }, .line = lines.front() };
+        return { lines.size(),
+                 isoline::symbols::BreakpointPlaces {
+                     .position = position, .places = { { .location = _where, .position = position } } } };
     }
-    [[nodiscard]] std::expected<std::vector<isoline::symbols::SourcePosition>, isoline::symbols::SymbolError>
-    linesWithCode(std::string_view /*path*/, uint32_t /*firstLine*/, uint32_t /*lastLine*/) override
-    {
-        return {};
-    }
-    [[nodiscard]] std::optional<isoline::symbols::SourcePosition> positionOf(
-        isoline::debug::CodeLocation const& /*where*/) override
-    {
-        return std::nullopt;
-    }
-    [[nodiscard]] std::vector<isoline::symbols::LogicalFrame> stack(
-        isoline::symbols::IStack& /*physical*/) override
-    {
-        return {};
-    }
-    [[nodiscard]] std::optional<isoline::debug::OffsetRange> prologueAt(
-        isoline::debug::CodeLocation const& /*where*/) override
-    {
-        return std::nullopt;
-    }
-    [[nodiscard]] isoline::symbols::StepPlan stepPlan(isoline::symbols::LogicalFrame const& /*frame*/,
-                                                      isoline::debug::CodeLocation const& /*where*/,
-                                                      isoline::debug::ResumeKind /*kind*/) override
-    {
-        return {};
-    }
-    [[nodiscard]] std::optional<isoline::symbols::StepPlan> finishStep(
-        isoline::debug::CodeLocation const& /*where*/, isoline::debug::ResumeKind /*kind*/) override
-    {
-        return std::nullopt;
-    }
-    [[nodiscard]] std::vector<isoline::symbols::Scope> scopes(
-        isoline::symbols::LogicalFrame const& /*frame*/) override
-    {
-        return {};
-    }
-    [[nodiscard]] isoline::symbols::Children variables(isoline::symbols::LogicalFrame const& /*frame*/,
-                                                       isoline::symbols::Scope const& /*scope*/,
-                                                       isoline::symbols::IGuest& /*guest*/,
-                                                       uint64_t /*first*/,
-                                                       uint32_t /*count*/) override
-    {
-        return {};
-    }
+
+  private:
+    isoline::debug::CodeLocation _where;
 };
 
 [[nodiscard]] bool isSet(BreakpointState const& state)
@@ -587,18 +560,111 @@ TEST_CASE("dap.Breakpoints: of the modules that share a file those with the near
     }
 }
 
-TEST_CASE("dap.Breakpoints: every path that leads to a file leads to its breakpoints", "[dap]")
+TEST_CASE("dap.Breakpoints: every spelling of a client's path is of one group", "[dap]")
 {
     auto rig = Rig { ownAndOther().front() };
-    auto const byEnd = rig.setLinesOf("/mnt/app/loops.c", { { .line = 17 } })[0];
-    auto const byPath = rig.setLinesOf("/home/me/app/loops.c", { { .line = 17 } })[0];
-    CHECK(byPath.id == byEnd.id);
-    CHECK(byPath.position.path == "/home/me/app/loops.c");
-    CHECK(byPath.message.empty());
-    // The last path a client gave is how it calls the file.
-    CHECK(rig.files.shown("/home/me/app/loops.c") == "/home/me/app/loops.c");
-    CHECK(rig.setLinesOf("/mnt/app/loops.c", {}).empty());
-    CHECK(rig.breakpoints.hit(byPath.address.value()).ids.empty());
+    auto const first = rig.setLinesOf("/home/me/app/loops.c", { { .line = 17 } })[0];
+    auto const again = rig.setLinesOf("/home/me/./dep//../app/loops.c", { { .line = 17 } })[0];
+    CHECK(again.id == first.id);
+    CHECK(again.position.path == "/home/me/./dep//../app/loops.c");
+    CHECK(rig.setLinesOf("/home/me/app/./loops.c", {}).empty());
+    CHECK(rig.breakpoints.hit(first.address.value()).ids.empty());
+
+    // The letters of a path count, but not on Windows.
+    auto const key = [](std::string_view path) {
+        return detail::ClientFiles::keyOf(path);
+    };
+    CHECK(key("/Home/a.c") != key("/home/a.c"));
+    CHECK(key(R"(c:\Work\A.c)") == key("C:/work/a.c"));
+    CHECK(key(R"(\\server\Share\A.c)") == key(R"(\\SERVER\share\a.c)"));
+}
+
+TEST_CASE("dap.Breakpoints: two files of the client that lead to one of the program keep their breakpoints",
+          "[dap]")
+{
+    struct Row
+    {
+        std::string_view one;
+        std::string_view other;
+        std::string_view shown; ///< How the program's file is called once both were named.
+    };
+    constexpr auto Program = std::string_view { "/guest/shapes.cpp" };
+    for (auto const& row:
+         std::vector<Row> { // The program's own file, and that of another program: in either order.
+                            { Program, "/home/me/other/shapes.cpp", Program },
+                            { "/home/me/other/shapes.cpp", Program, Program },
+                            // Two checkouts of the program, none of which is where it was compiled.
+                            { "/home/me/one/guest/shapes.cpp", "/home/me/two/guest/shapes.cpp", Program } })
+    {
+        INFO(row.one << " and " << row.other);
+        auto rig = Rig { "shapes-o0-v4" };
+        auto const line = int64_t { lineWith("shapes.cpp", "return sum * factor;") };
+        auto const one = rig.setLinesOf(row.one, { { .line = line } })[0];
+        auto const other = rig.setLinesOf(row.other, { { .line = line } })[0];
+        CHECK(isSet(one));
+        CHECK(isSet(other));
+        auto const where = one.address.value();
+        CHECK(other.address == where);
+        CHECK(rig.breakpoints.hit(where).ids == std::vector { one.id.value(), other.id.value() });
+        CHECK(rig.files.shown(std::string { Program }) == row.shown);
+        // Each is cleared by its own requests.
+        CHECK(rig.setLinesOf(row.other, {}).empty());
+        CHECK(rig.breakpoints.hit(where).ids == std::vector { one.id.value() });
+        CHECK(rig.files.shown(std::string { Program }) == row.shown);
+    }
+}
+
+TEST_CASE("dap.Breakpoints: a file is called by the client's path if that is more than a name alike", "[dap]")
+{
+    struct Row
+    {
+        std::string_view path;
+        std::string_view shown;
+    };
+    for (auto const& row: std::vector<Row> { { "/home/me/guest/shapes.cpp", "/home/me/guest/shapes.cpp" },
+                                             { "/home/me/shapes.cpp", "/guest/shapes.cpp" },
+                                             { "shapes.cpp", "/guest/shapes.cpp" },
+                                             { "/guest/./shapes.cpp", "/guest/./shapes.cpp" } })
+    {
+        INFO(row.path);
+        auto rig = Rig { "shapes-o0-v4" };
+        // A question names nothing.
+        CHECK(rig.files.choose(row.path).files.size() == 1);
+        CHECK(rig.files.shown("/guest/shapes.cpp") == "/guest/shapes.cpp");
+        CHECK(isSet(rig.setLinesOf(row.path, { { .line = 189 } })[0]));
+        CHECK(rig.files.shown("/guest/shapes.cpp") == row.shown);
+    }
+}
+
+TEST_CASE("dap.Breakpoints: a source that cannot tell its files is asked for the path", "[dap]")
+{
+    auto guest = isoline::symbols::testing::LiveGuest { "shapes-o0-v4" };
+    auto const map = isoline::debug::CodeMap::of(guest.module()).value();
+    auto const where = guest.symbols().placesOfFunction("sumOf").value().places.front().location;
+    auto views = std::vector<detail::ModuleView> {};
+    views.push_back({ .name = "guest",
+                      .module = guest.module(),
+                      .map = map,
+                      .symbols = std::make_unique<UnlistedSource>(where) });
+    auto files = detail::ClientFiles { views };
+    auto breakpoints = detail::Breakpoints { guest.debugger(), views, files, Limits {} };
+    auto const asked = AskedBreakpoint { .line = 7 };
+    auto const state =
+        breakpoints.replace({ .kind = BreakpointKind::Line, .file = "/x/y.c" }, std::span { &asked, 1 })[0];
+    CHECK(isSet(state));
+    CHECK(state.message.empty());
+    CHECK(state.position == isoline::symbols::SourcePosition { .path = "/x/y.c", .line = 7 });
+
+    // Beside a module that is sure of the file it does not count.
+    auto other = isoline::symbols::testing::LiveGuest { "loops-o0-v4" };
+    auto const otherMap = isoline::debug::CodeMap::of(other.module()).value();
+    views.push_back({ .name = "other",
+                      .module = other.module(),
+                      .map = otherMap,
+                      .symbols = isoline::symbols::DwarfSymbols::create(otherMap).value() });
+    auto const both = detail::ClientFiles { views }.choose("/guest/loops.c");
+    REQUIRE(both.files.size() == 1);
+    CHECK(both.files.front().modules == std::vector { std::size_t { 1 } });
 }
 
 TEST_CASE("dap.Breakpoints: a module that is listed twice stops as one", "[dap]")
@@ -960,7 +1026,7 @@ TEST_CASE("dap.Session: a file found by the end of its path is shown by the clie
     auto editor = Editor {};
     editor.launch("shapes-o0-v4.wasm");
     auto const line = int64_t { lineWith("shapes.cpp", "return sum * factor;") };
-    auto const mine = json::Object { { "name", "shapes.cpp" }, { "path", "/home/me/shapes.cpp" } };
+    auto const mine = json::Object { { "name", "shapes.cpp" }, { "path", "/home/me/guest/shapes.cpp" } };
     auto const answer =
         editor.ask("setBreakpoints",
                    json::Object { { "source", mine },
@@ -977,6 +1043,12 @@ TEST_CASE("dap.Session: a file found by the end of its path is shown by the clie
     REQUIRE(frames != nullptr);
     CHECK(frames->front()["source"] == json::Value { mine });
     CHECK(frames->front()["line"].asInteger() == line);
+    // So is where a function is.
+    auto const [command, arguments] = atFunctions({ "sumOf" });
+    auto const functions = editor.ask(command, arguments);
+    auto const* const states = functions["body"]["breakpoints"].asArray();
+    REQUIRE(states != nullptr);
+    CHECK(states->front()["source"] == json::Value { mine });
 }
 
 TEST_CASE("dap.Session: a client that counts from 0 is answered so", "[dap]")

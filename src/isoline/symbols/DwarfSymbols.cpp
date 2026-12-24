@@ -427,7 +427,15 @@ std::vector<std::string> DwarfSymbols::Reader::files()
 
 std::expected<FileFit, SymbolError> DwarfSymbols::Reader::fitOf(std::string_view path)
 {
-    return lines().transform([path](auto const& index) { return index.get().files().fitOf(path); });
+    auto const index = lines();
+    if (!index.has_value())
+        return std::unexpected { index.error() };
+    auto& tables = index->get();
+    auto fit = tables.files().fitOf(path);
+    // The file may be among those that could not be read, which fileOf() tells.
+    if (fit.sharedParts == 0 && tables.firstFailure().has_value())
+        fit.sharedParts.reset();
+    return fit;
 }
 
 std::expected<DwarfSymbols::Reader::FileInTables, SymbolError> DwarfSymbols::Reader::fileOf(

@@ -99,14 +99,15 @@ Breakpoints::Breakpoints(debug::Debugger& debugger,
 std::vector<BreakpointState> Breakpoints::replace(BreakpointGroup const& group,
                                                   std::span<AskedBreakpoint const> asked)
 {
-    // The group of a file is found under any of the paths that lead to it.
-    auto const file = group.kind == BreakpointKind::Line ? _files->choose(group.file) : FileChoice {};
+    // A group is a file of the client's: another one keeps its breakpoints, though it may lead to the same
+    // file of the program.
     auto known = group;
-    if (!file.files.empty())
+    auto file = FileChoice {};
+    if (group.kind == BreakpointKind::Line)
     {
-        known.file.clear();
-        for (auto const& each: file.files)
-            known.file += each.path + '\n';
+        known.file = ClientFiles::keyOf(group.file);
+        file = _files->choose(group.file);
+        _files->named(group.file, file);
     }
     auto old = std::vector<int64_t> {};
     for (auto const& [id, row]: _rows)

@@ -27,8 +27,10 @@ struct FileChoice
     /// why.
     std::vector<ChosenFile> files {};
     std::string problem {}; ///< Why there is no file; else empty.
-    std::string
-        remark {}; ///< What a person should know of the choice; empty where the path was the file's own.
+    /// How well they fit (symbols::FileFit::sharedParts); 0 where that is not known.
+    std::size_t sharedParts = 0;
+    /// What a person should know of the choice; empty where the path was the file's own.
+    std::string remark {};
 };
 
 /// The files of a program by the paths of a client: which one a path means, over all modules, and how the
@@ -42,20 +44,38 @@ class ClientFiles
     /// Finds what a path means. Of all modules' files those count that fit it best: one with the path itself
     /// before any other, else one that shares more of its end (symbols::FileFit). Where files that fit alike
     /// differ, none is taken, unless the client gave a mere name.
-    ///
-    /// The file is called by this path from then on, if the path has a directory.
     /// @param path The path.
     /// @return What it means.
-    [[nodiscard]] FileChoice choose(std::string_view path);
+    [[nodiscard]] FileChoice choose(std::string_view path) const;
+
+    /// The client set breakpoints in the file of a path, or cleared them: it has that file.
+    /// @param path The path.
+    /// @param choice What choose() gave for it.
+    void named(std::string_view path, FileChoice const& choice);
+
+    /// What tells a client's files apart: a path without its spelling. The letters' case is one where the
+    /// path is of Windows, with a drive or a share.
+    /// @param path The path.
+    /// @return It.
+    [[nodiscard]] static std::string keyOf(std::string_view path);
 
     /// How the client calls a file.
     /// @param file A path of a symbol source.
-    /// @return The client's path, once one was taken for it; else the same.
+    /// @return The client's path, if one file of the client's alone leads to it, by more than a like name: an
+    ///         editor that cannot open a source is better off than one that opens another program's. Else the
+    ///         same.
     [[nodiscard]] std::string const& shown(std::string const& file) const;
 
   private:
     std::span<ModuleView const> _modules;
-    std::map<std::string, std::string, std::less<>> _shown {}; ///< The client's path by a source's.
+    /// What the client's paths say of a file.
+    struct Called
+    {
+        std::string key {};  ///< The file of the client's that led to it first (keyOf()).
+        std::string path {}; ///< How it is called for that; empty where it keeps its own path.
+    };
+
+    std::map<std::string, Called, std::less<>> _called {}; ///< By the path of a source.
 };
 
 } // namespace isoline::dap::detail
