@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -286,13 +285,12 @@ class PausedGuestStack::Frame final: public IGuest
     [[nodiscard]] WasmValues globals(uint32_t first, uint32_t wanted)
     {
         auto result = WasmValues { .values = {}, .end = WasmValuesEnd::More };
-        // One more than is wanted, which tells whether there are more.
+        // One more than is wanted, which tells whether there are more. No module has 2^32 globals: the first
+        // that it has not ends the loop before the number overflows.
         for (auto const index: std::views::iota(uint64_t { first }, uint64_t { first } + wanted + 1))
         {
             auto const roots = api::RootScope { _guest->store() };
-            auto const value = index <= std::numeric_limits<uint32_t>::max()
-                                   ? _guest->global(_instance, static_cast<uint32_t>(index))
-                                   : std::unexpected { DebugError::NoSuchEntity };
+            auto const value = _guest->global(_instance, static_cast<uint32_t>(index));
             if (!value.has_value())
             {
                 result.end = value.error() == DebugError::NoSuchEntity ? WasmValuesEnd::Complete

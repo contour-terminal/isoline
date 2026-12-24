@@ -447,3 +447,26 @@ TEST_CASE("PausedGuestStack.tellsWhyTheMachinesValuesEnd")
     CHECK_FALSE(debugged.call(debugged.instantiate(module), "main", 7).has_value());
     CHECK(stops == 1);
 }
+
+TEST_CASE("PausedGuestStack.saysThatTheMachinesValuesCannotBeRead")
+{
+    // The store has no handle left for the object of the second global.
+    auto debugged = DebuggedGuest { api::bestDispatch(), {}, api::StoreLimits { .maxHostRoots = 1 } };
+    auto const module = debugged.load("a", R"((module (type $box (struct (field i32)))
+        (global i32 (i32.const 5)) (global $kept (mut anyref) (ref.null any))
+        (func (export "main") (param i32) (result i32)
+            (global.set $kept (struct.new $box (i32.const 3))) nop (local.get 0))))");
+    static_cast<void>(debugged.breakAt(module, 0, 3));
+    static_cast<void>(lookAt(debugged, module, [&](PausedGuest& paused) {
+        auto stack = PausedGuestStack { paused, module.module };
+        auto const read = [&stack] {
+            return stack.guest(0).wasmValues(WasmSpace::Global, 0, 10);
+        };
+        CHECK(read().end == WasmValuesEnd::Complete);
+        auto const held = paused.global(paused.frames().front().instance, 1);
+        REQUIRE(held.has_value());
+        auto const values = read();
+        CHECK(values.values.size() == 1);
+        CHECK(values.end == WasmValuesEnd::NotReadable);
+    }));
+}

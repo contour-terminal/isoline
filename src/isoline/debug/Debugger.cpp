@@ -420,13 +420,10 @@ class Debugger::Hook final: public runtime::IDebugHook, public detail::ISuspende
     [[nodiscard]] Running* belowOf(Running const& running) noexcept
     {
         auto* below = static_cast<Running*>(nullptr);
-        for (auto& other: _running)
-        {
-            if (&other == &running)
-                break;
+        for (auto& other:
+             _running | std::views::take_while([&running](Running const& each) { return &each != &running; }))
             if (other.context == running.context)
                 below = &other;
-        }
         return below;
     }
 
