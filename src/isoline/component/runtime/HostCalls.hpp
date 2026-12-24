@@ -223,6 +223,11 @@ class HostCall final: public ICompletionWork
     /// Its caller goes, and is told nothing more: results that arrive later are never built.
     void detachCaller() noexcept { _caller = nullptr; }
 
+    /// Has a failure of the host's be dropped too once the caller is gone, which otherwise is the store's:
+    /// the call was made by a call at a debugger's stop that failed, and nothing of that reaches the guest
+    /// later.
+    void dropFailure() noexcept { _detachedFailure = DetachedFailure::Dropped; }
+
     /// Keeps the ends lifted into its arguments, before the host starts, for argumentEndsSettled().
     /// @param ends The ends.
     void keepArgumentEnds(std::vector<canonical::EndValue> ends) noexcept { _argumentEnds = std::move(ends); }
@@ -247,6 +252,13 @@ class HostCall final: public ICompletionWork
   private:
     friend class HostCallTable;
 
+    /// What the host's failure does once the caller is gone.
+    enum class DetachedFailure : uint8_t
+    {
+        EndsStore, ///< It is the store's, which locks down.
+        Dropped,   ///< Nothing (dropFailure()).
+    };
+
     /// deliverSettlement() for @p outcome; the argument ends its results return are the caller's from then
     /// on.
     [[nodiscard]] std::expected<void, CallError> deliver(ComponentStore& store, HostOutcome outcome);
@@ -256,6 +268,7 @@ class HostCall final: public ICompletionWork
     InstanceSide _side;
     types::FunctionTypeId _type;
     ITaskCaller* _caller; ///< Null once detached.
+    DetachedFailure _detachedFailure = DetachedFailure::EndsStore;
     /// Set once by the table, which needs the call to open the record the settlement posts.
     std::shared_ptr<HostSettlement> _settlement {};
     /// The host's end, set with the settlement until the host takes it: unsettled, it abandons the call.
@@ -307,6 +320,14 @@ class HostCallTable
     /// @param id Its id.
     void end(HostCallId id) noexcept;
 
+    /// Tells the calls there are from those made later (abandonNew()): at a debugger's stop, and once a call
+    /// made there returned.
+    void keepAll() noexcept { _firstNew = _next; }
+
+    /// Has the failure of each call made since keepAll(), by a call that failed at a debugger's stop, be
+    /// dropped once its caller is gone (HostCall::dropFailure()). O(calls).
+    void abandonNew() noexcept;
+
     /// Ends every call (reconciliation item 9): at the store's end and its lockdown, once no thread's frames
     /// and no task are left, and before the waitables that are their callers go.
     void endAll() noexcept;
@@ -323,7 +344,8 @@ class HostCallTable
   private:
     CompletionQueue* _completions;
     std::unordered_map<uint64_t, std::shared_ptr<HostCall>> _calls {};
-    uint64_t _next = 1; ///< The next call's id: never reused, so a stale handle finds nothing.
+    uint64_t _next = 1;     ///< The next call's id: never reused, so a stale handle finds nothing.
+    uint64_t _firstNew = 1; ///< The first id given since keepAll().
 };
 
 } // namespace isoline::component::runtime

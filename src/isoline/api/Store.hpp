@@ -876,7 +876,8 @@ class Store
     /// @param args As call()'s.
     /// @param results As call()'s.
     /// @return As call(); Trap{WaitNotAllowed} for a call of a component store that would have waited
-    ///         (IDebuggerStops).
+    ///         (IDebuggerStops). One made by the host within another is a part of that, whose end alone the
+    ///         layer above the store is told, and which says that it would have waited.
     [[nodiscard]] std::expected<void, CallError> callForDebugger(DebuggerKey key,
                                                                  Function const& function,
                                                                  std::span<Value const> args,
@@ -1283,6 +1284,13 @@ class Store
     /// @return Nothing; LimitExceeded past maxHostRoots.
     [[nodiscard]] std::expected<void, RefError> toHandles(std::span<Value> values);
 
+    /// Whether a debugger's call is in progress (callForDebugger()).
+    enum class DebuggerCall : uint8_t
+    {
+        None,
+        InProgress,
+    };
+
     /// Whether the exnrefs a call gives its caller stay valid.
     enum class GivenExceptions : uint8_t
     {
@@ -1524,7 +1532,8 @@ class Store
     /// Its debugger. Declared before _runtime, whose instances read the debugger's state.
     DebuggerLease _debugger;
     IDebuggerStops* _debuggerStops; ///< StoreOptions::debuggerStops.
-    runtime::Store _runtime;        ///< The store proper.
+    DebuggerCall _debuggerCall = DebuggerCall::None;
+    runtime::Store _runtime; ///< The store proper.
     /// Where its threads' stacks end, which its executor refers to: its engine's, else the system's.
     std::shared_ptr<execution::IStackBounds const> _stackBounds;
     std::unique_ptr<runtime::ICodeExecutor> _executor; ///< Runs its code: one per store.
