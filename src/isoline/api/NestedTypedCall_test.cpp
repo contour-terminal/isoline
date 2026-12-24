@@ -750,3 +750,80 @@ TEST_CASE("NestedTypedCall.returnCallCallIndirectAndCallRefReachTheReenteringImp
         }
     });
 }
+
+TEST_CASE("NestedTypedCall.reentryRootSlotsNeverMoveAsTheyGrow", "[typed-host]")
+{
+    // A registered slot is linked into the store's root list by its address: growing the stack's slots past
+    // the inline ones adds chunks and moves none.
+    using isoline::execution::LaneRootSlots;
+    auto const index = isoline::execution::CompiledCodeIndex {};
+    auto const state = isoline::compiler::ExecutionState {};
+    auto const stack = isoline::runtime::NativeStackState {};
+    auto slots = LaneRootSlots { index, state, stack };
+    auto const lastInline = LaneRootSlots::InlineSlots - 1;
+    auto* const first = slots.at(0);
+    auto* const last = slots.at(lastInline);
+    REQUIRE(first != nullptr);
+    REQUIRE(last != nullptr);
+    CHECK(slots.at(lastInline + 1) == nullptr);
+    auto const deepIndex = lastInline + (2 * LaneRootSlots::ChunkSlots);
+    REQUIRE(slots.grow(deepIndex));
+    auto* const deep = slots.at(deepIndex);
+    REQUIRE(deep != nullptr);
+    CHECK(slots.at(deepIndex + LaneRootSlots::ChunkSlots) == nullptr);
+    REQUIRE(slots.grow(deepIndex + (3 * LaneRootSlots::ChunkSlots)));
+    CHECK(slots.at(0) == first);
+    CHECK(slots.at(lastInline) == last);
+    CHECK(slots.at(deepIndex) == deep);
+    CHECK_FALSE(first->registration.has_value());
+}
+
+TEST_CASE("NestedTypedCall.reentryCallsBackPastTheInlineRootSlots", "[typed-host]")
+{
+    // A re-entry callable's calls back through the lane, 40 deep: past the stack's inline root slots, each
+    // depth's roots registered from its own slot as its call begins and unregistered as it ends, so that the
+    // run returns 40 every time, and a deeper run after a shallower one reuses the slots it made.
+    auto const rows = isoline::api::testing::engineRows();
+    auto const compiled = std::ranges::find(rows, ExecutionEngine::Compiled, &EngineRow::engine);
+    if (compiled == rows.end())
+        SKIP("the compiled engine runs no code on this host");
+    isoline::api::testing::skipUnlessWithin(*compiled, GuestFeatures);
+    onSettledStack([&] {
+        auto const setup = Setup { *compiled, ExecutionMode::Production, StoreLimits {} };
+        auto const allocator = setup.engine().defaultMemoryAllocator();
+        auto store = Store { setup.engine(), *allocator };
+        auto down = std::optional<isoline::api::TypedCall<uint32_t(uint32_t)>> {};
+        auto const type =
+            FuncType { .params = { isoline::binary::I32 }, .results = { isoline::binary::I32 } };
+        auto imports = Imports {};
+        imports.define("host",
+                       "h",
+                       type,
+                       isoline::api::makeTypedHostFunction<uint32_t(uint32_t)>(
+                           [&down](isoline::api::ReentryContext& context, uint32_t value) noexcept {
+                               auto const nested = down->call(context, value - 1);
+                               return nested ? *nested + 1 : 0;
+                           }));
+        imports.define(
+            "host",
+            "interrupt",
+            FuncType {},
+            isoline::api::makeHostFunction(
+                [](HostContext& /*context*/,
+                   std::span<Value const> /*arguments*/,
+                   std::span<Value> /*results*/) noexcept -> std::expected<void, Abrupt> { return {}; }));
+        auto const instance = store.instantiate(setup.module(), imports);
+        REQUIRE(instance.has_value());
+        auto const typed = instance->typed<uint32_t(uint32_t)>("down");
+        REQUIRE(typed.has_value());
+        down.emplace(*typed);
+        for (auto const depth: { uint32_t { 3 }, uint32_t { 40 }, uint32_t { 40 }, uint32_t { 12 } })
+        {
+            CAPTURE(depth);
+            auto const result = down->call(store, depth);
+            REQUIRE(result.has_value());
+            CHECK(*result == depth);
+            CHECK(store.used(Limit::NestedInvocations) == 0);
+        }
+    });
+}

@@ -6,14 +6,19 @@
 // calls back into its store and its caller's memory. So its call, like a leaf's, keeps the budget lent to
 // generated code, and a typed call back runs straight on the lent counters, through the re-entry lane.
 
+#include <core/Assert.hpp>
+
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include <isoline/Inline.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
@@ -41,6 +46,82 @@ namespace isoline::execution
 
 class CompiledModuleCode;
 class ReentryEntry;
+
+/// The roots of one call back through the re-entry lane, at one depth of its stack: its frames'
+/// CompiledRoots, made once with the slot (the stack's, the lane's state and index, the depth: nothing of
+/// them changes between calls), and their registration with the store while the call runs. A slot of the
+/// stack's LaneRootSlots, so that neither lies on the C++ stack: published into the store's root list from
+/// there, the registration cost a call back some 8 cycles more on Zen 5 than from a slot (#416 milestone 2's
+/// prototype).
+struct LaneRootSlot
+{
+    std::optional<CompiledRoots> roots {}; ///< The roots of the call at the slot's depth, made with the slot.
+    /// Their registration while the call runs, in the store's root order (garbagecollection::RootSourceList):
+    /// linked last as the call begins (ReentryEntry), unlinked as it ends, as a registration on the C++ stack
+    /// would be.
+    std::optional<garbagecollection::RootSourceRegistration> registration {};
+};
+
+/// A stack's root slots for the re-entry lane (runtime::ExecutionContext::_laneRoots): one per depth on the
+/// stack, made as deep as its calls back have gone, never moved once made (a registered slot is linked into
+/// the store's root list by its address). The stack's own: its depths are its own invocations', which begin
+/// and end in LIFO order on it, so a slot serves one call at a time, whatever other stacks begin and end
+/// meanwhile (P12 item 13), and it moves with a fiber to any thread (P12 D7); no thread-local storage.
+class LaneRootSlots
+{
+  public:
+    /// The slots made at once, inline: the first InlineSlots depths of calls back on the stack, the
+    /// nested-calls benchmark's deep row's 32 among them, each found by one compare.
+    static constexpr auto InlineSlots = std::size_t { 64 };
+
+    /// The slots each later chunk adds.
+    static constexpr auto ChunkSlots = std::size_t { 16 };
+
+    /// Slots whose roots walk the invocations of @p stack by @p index and @p state: the re-entry lane's.
+    /// @param index The code the lane's executor runs; must outlive every call through a slot.
+    /// @param state The lane's execution state; likewise.
+    /// @param stack The stack's state (its ExecutionContext's); likewise.
+    LaneRootSlots(CompiledCodeIndex const& index,
+                  compiler::ExecutionState const& state,
+                  runtime::NativeStackState const& stack) noexcept;
+
+    LaneRootSlots(LaneRootSlots const&) = delete;
+    LaneRootSlots(LaneRootSlots&&) = delete;
+    LaneRootSlots& operator=(LaneRootSlots const&) = delete;
+    LaneRootSlots& operator=(LaneRootSlots&&) = delete;
+    /// Requires (checked) that no slot's roots are registered: a stack ends after its calls did.
+    ~LaneRootSlots();
+
+    /// The slot of index @p index (the stack's entries less one, as a call back begins); null past the
+    /// slots made (grow()).
+    /// @param index The index.
+    /// @return The slot, or null.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE LaneRootSlot* at(std::size_t index) noexcept
+    {
+        if (index < InlineSlots) [[likely]]
+            return &_inline[index];
+        auto const chunk = (index - InlineSlots) / ChunkSlots;
+        if (chunk >= _chunks.size())
+            return nullptr;
+        return &(*_chunks[chunk])[(index - InlineSlots) % ChunkSlots];
+    }
+
+    /// Makes slots up to index @p index, a chunk at a time, none of those made moving.
+    /// @param index The index.
+    /// @return Whether it could: false where the host has no memory for them.
+    [[nodiscard]] bool grow(std::size_t index) noexcept;
+
+  private:
+    /// Makes @p slot's roots, those of the call at index @p index: the stack's entries index + 1 as it
+    /// begins.
+    void make(LaneRootSlot& slot, std::size_t index) noexcept;
+
+    CompiledCodeIndex const* _index;         ///< The code the roots walk by.
+    compiler::ExecutionState const* _state;  ///< The state whose exit frame a running call's walk starts at.
+    runtime::NativeStackState const* _stack; ///< The stack's entries and parked exits.
+    std::array<LaneRootSlot, InlineSlots> _inline {};                              ///< The first slots.
+    std::vector<std::unique_ptr<std::array<LaneRootSlot, ChunkSlots>>> _chunks {}; ///< Those past them.
+};
 
 /// What a re-entry callable (runtime::TypedHostKind::Reentry) is given first: typed calls back into the store
 /// that called it (api::TypedCall::call(ReentryContext&, …)) and its caller's memory, nothing else of the
@@ -169,6 +250,21 @@ class ReentryLane
                && stack >= _state->nativeStackFloor + EntryBytes; // D7
     }
 
+    /// The root slot of a call back about to begin on the store's current stack, at its next depth: the
+    /// stack's slots made by its first call back, and grown past the deepest so far, out of line.
+    /// @return The slot; null where the host has no memory for it, which sends the call to the checked path.
+    [[nodiscard]] ISOLINE_ALWAYS_INLINE LaneRootSlot* rootSlot() noexcept
+    {
+        auto& context = *_store->_context;
+        // The invocation that called the callable is the stack's innermost: entries is at least 1, which the
+        // slow path checks (0 less one is past every slot made).
+        auto const index = static_cast<std::size_t>(context._native.entries) - 1;
+        if (auto* const slots = context._laneRoots.get(); slots != nullptr) [[likely]]
+            if (auto* const slot = slots->at(index); slot != nullptr) [[likely]]
+                return slot;
+        return growRootSlots(index);
+    }
+
     /// Ends a call whose entry returned with nothing pending: restores the invocation around it.
     /// @param entry What the call keeps on its caller's frame.
     /// @return Whether it did; else abandon() ends it.
@@ -196,6 +292,11 @@ class ReentryLane
     /// Restores what the entry saved, and uncounts it.
     ISOLINE_ALWAYS_INLINE void leave(ReentryEntry const& entry) noexcept;
 
+    /// rootSlot()'s slow path: the current stack's slots made, or grown to @p index.
+    /// @param index The slot's index.
+    /// @return The slot; null where the host has no memory for it.
+    [[nodiscard]] ISOLINE_COLD LaneRootSlot* growRootSlots(std::size_t index) noexcept;
+
     runtime::Store* _store;
     compiler::ExecutionState* _state;
     ExecutorRecord* _record;
@@ -206,16 +307,20 @@ class ReentryLane
 };
 
 /// What a call through the re-entry lane keeps on its caller's frame (D5 A): the fields of the invocation
-/// around it that its entry overwrites, the counts it nets, and its own roots. Made by the call's begin,
-/// once ReentryLane::admits() let it through; ReentryLane::end() or abandon() ends it.
+/// around it that its entry overwrites, the counts it nets, and the slot its own roots are registered from
+/// (LaneRootSlot), off the frame. Made by the call's begin, once ReentryLane::admits() let it through and
+/// ReentryLane::rootSlot() gave it a slot; ReentryLane::end() or abandon() ends it, and its end unregisters
+/// the roots.
 class ReentryEntry
 {
   public:
     /// Begins a call through @p lane: the exit frame parked for the invocation around it (what its roots and
     /// exceptions are walked from meanwhile), the growth record started afresh (D12), the invocation counted
-    /// at the stack's next depth and its roots linked (D11). Nothing of the budget: it stays lent (D8 C).
+    /// at the stack's next depth and its roots linked (D11) from @p slot. Nothing of the budget: it stays
+    /// lent (D8 C).
     /// @param lane The lane, which admitted the call.
-    ISOLINE_ALWAYS_INLINE explicit ReentryEntry(ReentryLane& lane) noexcept:
+    /// @param slot The call's root slot (ReentryLane::rootSlot()), which nothing registers from now.
+    ISOLINE_ALWAYS_INLINE ReentryEntry(ReentryLane& lane, LaneRootSlot& slot) noexcept:
         _entryStackPointer { lane._state->entryStackPointer },
         _faultResume { lane._state->faultResume },
         _parked { .exit = { .framePointer = lane._state->exitFramePointer,
@@ -227,12 +332,12 @@ class ReentryEntry
         _foreignDepth { lane._store->_context->_native.foreignCallDepth },
         _foreignValues { lane._store->_context->_native.foreignStackValues },
         _growth { std::exchange(lane._store->_context->_growthRecord, runtime::GrowthRecord {}) },
-        _roots { *lane._index, *lane._state, lane._store->_context->_native, _parked.depth + 1 },
-        _registration { lane._store->_rootSources, _roots, garbagecollection::InlineLink }
+        _slot { &slot }
     {
         auto& state = *lane._state;
         auto& context = *lane._store->_context;
         auto& native = context._native;
+        slot.registration.emplace(lane._store->_rootSources, *slot.roots, garbagecollection::InlineLink);
         native.parked = &_parked;
         state.exitFramePointer = 0;
         state.exitReturnAddress = 0;
@@ -245,7 +350,9 @@ class ReentryEntry
     ReentryEntry(ReentryEntry&&) = delete;
     ReentryEntry& operator=(ReentryEntry const&) = delete;
     ReentryEntry& operator=(ReentryEntry&&) = delete;
-    ~ReentryEntry() = default;
+
+    /// Unregisters the call's roots, on every way out (a stack that unwinds included).
+    ISOLINE_ALWAYS_INLINE ~ReentryEntry() { _slot->registration.reset(); }
 
   private:
     friend class ReentryLane;
@@ -258,8 +365,7 @@ class ReentryEntry
     int64_t _foreignDepth;             ///< The stack's foreign depth at the entry.
     int64_t _foreignValues;            ///< The stack's foreign stack values at the entry.
     runtime::GrowthRecord _growth;     ///< The outer invocation's record (RefusalScope's).
-    CompiledRoots _roots;              ///< The call's frames' roots, at its depth on the stack.
-    garbagecollection::RootSourceRegistration _registration; ///< Their inline link, for the call.
+    LaneRootSlot* _slot;               ///< Where the call's roots are registered from; non-owning.
 };
 
 ISOLINE_ALWAYS_INLINE inline void ReentryLane::leave(ReentryEntry const& entry) noexcept

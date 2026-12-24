@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/execution/ReentryLane.hpp>
 
+#include <core/Assert.hpp>
+#include <core/Utils.hpp>
+
+#include <algorithm>
+#include <memory>
+#include <new>
 #include <utility>
 #include <variant>
 
@@ -75,6 +81,78 @@ bool ReentryContext::pinThrown(runtime::ExnAddr exception)
                                           .heap = { .kind = binary::AbstractHeapType::Exn },
                                           .address = exception };
     return _borrowed->pin(store.hostRoots(), reference, store.innermostRootScope()).has_value();
+}
+
+void LaneRootSlotsDelete::operator()(LaneRootSlots* slots) const noexcept
+{
+    std::default_delete<LaneRootSlots> {}(slots);
+}
+
+LaneRootSlots::LaneRootSlots(CompiledCodeIndex const& index,
+                             compiler::ExecutionState const& state,
+                             runtime::NativeStackState const& stack) noexcept:
+    _index { &index }, _state { &state }, _stack { &stack }
+{
+    for (auto const [position, slot]: core::views::enumerate(_inline))
+        make(slot, static_cast<std::size_t>(position));
+}
+
+LaneRootSlots::~LaneRootSlots()
+{
+    auto const registered = [](LaneRootSlot const& slot) {
+        return slot.registration.has_value();
+    };
+    Require(std::ranges::none_of(_inline, registered));
+    for (auto const& chunk: _chunks)
+        Require(std::ranges::none_of(*chunk, registered));
+}
+
+void LaneRootSlots::make(LaneRootSlot& slot, std::size_t index) noexcept
+{
+    // The call at index begins with the stack's entries index + 1 (the invocation that called its callable
+    // among them), and runs at the next depth.
+    slot.roots.emplace(*_index, *_state, *_stack, static_cast<uint32_t>(index + 2));
+}
+
+bool LaneRootSlots::grow(std::size_t index) noexcept
+{
+    while (at(index) == nullptr)
+    {
+        auto chunk = std::unique_ptr<std::array<LaneRootSlot, ChunkSlots>> { new (
+            std::nothrow) std::array<LaneRootSlot, ChunkSlots> {} };
+        if (chunk == nullptr)
+            return false;
+        auto const first = InlineSlots + (_chunks.size() * ChunkSlots);
+        for (auto const [position, slot]: core::views::enumerate(*chunk))
+            make(slot, first + static_cast<std::size_t>(position));
+        try
+        {
+            _chunks.push_back(std::move(chunk));
+        }
+        catch (std::bad_alloc const&)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+LaneRootSlot* ReentryLane::growRootSlots(std::size_t index) noexcept
+{
+    auto& context = *_store->_context;
+    // A call back begins with its caller's invocation on the stack (entries is at least 1), and nests no
+    // deeper than the stack may.
+    Require(context._native.entries != 0 && index < context._nestingLimit);
+    if (context._laneRoots == nullptr)
+    {
+        auto* const made = new (std::nothrow) LaneRootSlots { *_index, *_state, context._native };
+        if (made == nullptr)
+            return nullptr;
+        context._laneRoots.reset(made);
+    }
+    if (!context._laneRoots->grow(index))
+        return nullptr;
+    return context._laneRoots->at(index);
 }
 
 runtime::Abrupt ReentryLane::abandon(ReentryEntry& entry) noexcept

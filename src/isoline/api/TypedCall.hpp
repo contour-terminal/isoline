@@ -122,8 +122,11 @@ class TypedCall<R(Args...)>
             auto& lane = *_target->reentry;
             if (!lane.admits(execution::stackPointerNow())) [[unlikely]]
                 return callBackAndPrepare(context, args...);
+            auto* const slot = lane.rootSlot();
+            if (slot == nullptr) [[unlikely]]
+                return callBackChecked(context, args...);
             using OnlyResult = detail::TypedValue<typename FirstOf<Results>::Type>;
-            auto entry = execution::ReentryEntry { lane };
+            auto entry = execution::ReentryEntry { lane, *slot };
             auto const returned = entryAs<typename OnlyResult::Host>()(
                 &_target->record, detail::TypedValue<Args>::toHost(args)...);
             if (!lane.end(entry)) [[unlikely]]
