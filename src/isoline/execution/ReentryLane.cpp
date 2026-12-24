@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <isoline/execution/ReentryLane.hpp>
 
-#include <core/Assert.hpp>
 #include <core/Utils.hpp>
 
 #include <algorithm>
@@ -125,9 +124,9 @@ LaneRootSlots::~LaneRootSlots()
     auto const registered = [](LaneRootSlot const& slot) {
         return slot.link->state() == garbagecollection::RootSourceLinkState::Linked;
     };
-    Require(std::ranges::none_of(_inlineSlots, registered));
+    ISOLINE_INVARIANT(std::ranges::none_of(_inlineSlots, registered));
     for (auto const& chunk: _chunks)
-        Require(std::ranges::none_of(*chunk, registered));
+        ISOLINE_INVARIANT(std::ranges::none_of(*chunk, registered));
 }
 
 void LaneRootSlots::make(LaneRootSlot& slot, std::size_t index) noexcept
@@ -165,7 +164,7 @@ LaneRootSlot* ReentryLane::growRootSlots(runtime::ExecutionContext& context, std
 {
     // A call back begins with its caller's invocation on the stack (entries is at least 1), and nests no
     // deeper than the stack may.
-    Require(context._native.entries != 0 && index < context._nestingLimit);
+    ISOLINE_PRECONDITION(context._native.entries != 0 && index < context._nestingLimit);
     if (context._laneRoots == nullptr)
     {
         auto* const made = new (std::nothrow) LaneRootSlots { *_index, *_state, context._native };
