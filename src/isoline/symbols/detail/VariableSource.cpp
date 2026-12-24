@@ -87,8 +87,7 @@ std::vector<Scope> VariableSource::scopes(LogicalFrame const& frame)
 }
 
 Children VariableSource::variables(LogicalFrame const& frame,
-                                   std::vector<uint64_t> files,
-                                   FrameBase frameBase,
+                                   Surroundings surroundings,
                                    Scope const& scope,
                                    IGuest& guest,
                                    uint64_t first,
@@ -97,8 +96,9 @@ Children VariableSource::variables(LogicalFrame const& frame,
     auto view = viewOf(frame);
     if (!view.has_value())
         return {};
-    view->files = std::move(files);
-    view->frameBase = frameBase;
+    view->files = std::move(surroundings.files);
+    view->frameBase = surroundings.frameBase;
+    view->writes = std::move(surroundings.writes);
     auto const context = std::make_shared<ValueContext const>(ValueContext {
         .types = Types { _names },
         .guest = guest,

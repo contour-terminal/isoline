@@ -104,6 +104,23 @@ void withRoot(SectionBuilder& builder,
     return result;
 }
 
+/// The code that the entry of a location list which holds at @p pc is for.
+[[nodiscard]] std::optional<AddressRange> codeAt(Bytes const& list, uint64_t pc, UnitUnderTest unit = {})
+{
+    unit.attribute = At::Location;
+    auto builder = SectionBuilder {};
+    builder.section(unit.version == 5 ? SectionId::LocLists : SectionId::Loc).append(list);
+    static_cast<void>(builder.addresses(unit.addressSize, { 0x1000, 0x1010, Dead, 0x2000 }));
+    auto result = std::optional<AddressRange> {};
+    withRoot(builder, unit, [&](Entry const& root) {
+        auto const found = locationAt(*root.attribute(At::Location).value(), pc);
+        REQUIRE(found.has_value());
+        REQUIRE(found->has_value());
+        result = (*found)->range;
+    });
+    return result;
+}
+
 /// The entry of a version 4 location list, whose expression is the byte @p mark.
 [[nodiscard]] Bytes location4(uint64_t begin, uint64_t end, uint8_t mark)
 {
@@ -474,6 +491,8 @@ TEST_CASE("DwarfLocationList.findsTheEntryAroundTheAddress", "[dwarf]")
     CHECK(markAt(list4, 0x100f, unit) == 0);
     CHECK(markAt(list4, 0x2000, unit) == 4);
     CHECK(markAt(list4, 0x61, unit) == 0); // where the dead base would wrap to
+    CHECK(codeAt(list4, 0x1020, unit) == AddressRange { .begin = 0x1020, .end = 0x1030 });
+    CHECK(codeAt(list4, 0x101f, unit) == AddressRange { .begin = 0x1010, .end = 0x1028 });
 }
 
 TEST_CASE("DwarfLocationList.version5HasEveryKindOfEntry", "[dwarf]")
@@ -524,6 +543,9 @@ TEST_CASE("DwarfLocationList.version5HasEveryKindOfEntry", "[dwarf]")
     CHECK(markAt(list, 0x5000) == 5);
     CHECK(markAt(list, 0x6000) == 6);
     CHECK(markAt(list, 0x7000) == 9);
+    CHECK(codeAt(list, 0x1001) == AddressRange { .begin = 0x1000, .end = 0x1002 });
+    CHECK(codeAt(list, 0x4000) == AddressRange { .begin = 0x4000, .end = 0x4001 });
+    CHECK(codeAt(list, 0x7000) == std::nullopt); // the default
     CHECK(markAt(Bytes {}.u8(9).u8(0), 0).error() == ErrorCode::BadForm);
     CHECK(markAt(Bytes {}.u8(5).uleb(4).u8(1), 0).error() == ErrorCode::Truncated);
 }
@@ -533,7 +555,41 @@ TEST_CASE("DwarfLocationList.oneExpressionHoldsEverywhere", "[dwarf]")
     auto const unit = UnitUnderTest { .form = Form::Exprloc, .value = Bytes {}.uleb(1).u8(7) };
     CHECK(markAt({}, 0, unit) == 7);
     CHECK(markAt({}, ~uint64_t { 0 }, unit) == 7);
+    CHECK(codeAt({}, 0, unit) == std::nullopt);
     // A constant is neither an expression nor a list.
     CHECK(markAt({}, 0, UnitUnderTest { .form = Form::Udata, .value = Bytes {}.uleb(1) }).error()
           == ErrorCode::BadForm);
+}
+
+TEST_CASE("DwarfLocationList.eachEntryInItsOrder", "[dwarf]")
+{
+    /// The marks of what a visitor gets, which stops at the mark @p last, and whether the list could be read.
+    auto const marksOf = [](Bytes const& list, UnitUnderTest unit, uint8_t last) {
+        unit.attribute = At::Location;
+        auto builder = SectionBuilder {};
+        builder.section(SectionId::Loc).append(list);
+        auto result = std::pair { std::vector<uint8_t> {}, std::optional<ErrorCode> {} };
+        withRoot(builder, unit, [&](Entry const& root) {
+            auto const read =
+                visitLocations(*root.attribute(At::Location).value(), [&](LocationAt const& each) {
+                    result.first.push_back(std::to_integer<uint8_t>(each.expression.front()));
+                    return result.first.back() == last ? Walk::Stop : Walk::GoOn;
+                });
+            if (!read.has_value())
+                result.second = read.error().code;
+        });
+        return result;
+    };
+    using Marks = std::vector<uint8_t>;
+    // The second one is empty, and the last one is cut off.
+    auto const list = Bytes {}
+                          .append(location4(0x30, 0x40, 1))
+                          .append(location4(0x40, 0x40, 2))
+                          .append(location4(0x10, 0x20, 3))
+                          .u32(0x20);
+    CHECK(marksOf(list, version4(), 3) == std::pair { Marks { 1, 3 }, std::optional<ErrorCode> {} });
+    CHECK(marksOf(list, version4(), 0)
+          == std::pair { Marks { 1, 3 }, std::optional { ErrorCode::Truncated } });
+    auto const single = UnitUnderTest { .form = Form::Exprloc, .value = Bytes {}.uleb(1).u8(7) };
+    CHECK(marksOf({}, single, 0) == std::pair { Marks { 7 }, std::optional<ErrorCode> {} });
 }

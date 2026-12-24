@@ -132,8 +132,7 @@ constexpr auto UnstatedVariables = std::to_array<Unstated>({
       "changing.maybe changing.names changing.row changing.text growing.last growing.names growing.numbers "
       "growing.tracked locals.emptyLocalBits locals.localBits ofInstances.failure run.failure" },
     { "catching", "run.returned run.thrown" },
-    { "inlined",
-      "looped.index middle.shifted middle.value pieces.left pieces.right templates.narrow twoCalls.both" },
+    { "inlined", "looped.index middle.shifted middle.value templates.narrow twoCalls.both" },
     { "linked", "run.counted run.there run.total" },
     { "loops",
       "collatz.number collatz.turns copied.count put.value split.choice split.count split.index split.sum "
@@ -236,6 +235,15 @@ void checkVariables(LiveGuest& live,
     }
 }
 
+/// What a value's explanation says of the local that it was in, as the case below states it.
+[[nodiscard]] std::string_view lossOf(Value const& value)
+{
+    auto const why = value.explanation();
+    if (why.starts_with("it was overwritten"))
+        return ", overwritten";
+    return why.starts_with("it may have been overwritten") ? ", maybe overwritten" : "";
+}
+
 } // namespace
 
 TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
@@ -322,4 +330,59 @@ TEST_CASE("LiveValues.everyStopShowsWhatItsSourceStates")
                 CHECK(run.compared.contains({ path, stated.line }));
             }
     }
+}
+
+TEST_CASE("LiveValues.aVariableWhoseLocalHasAnotherValueByNow")
+{
+    // clang computes results in the locals of the arguments, and goes on to name these.
+    struct Row
+    {
+        std::string_view line;
+        std::vector<std::string> values; ///< All arguments and locals there.
+    };
+    auto const rows = std::vector<Row> {
+        { "// stop: partial",
+          { "left = 3", "unused = 21", "half = {\u2026}", "first = not available", "second = 21" } },
+        { "return half.first;",
+          { "left = not available, maybe overwritten",
+            "unused = not available, maybe overwritten",
+            "half = {\u2026}",
+            "first = 8",
+            // Its entry in the list begins behind the write, but says of it what the one before said.
+            "second = not available, overwritten" } },
+        { "// stop: two-calls", { "value = 2" } },
+        { "return both;", { "value = not available, maybe overwritten" } },
+    };
+    for (auto const* const name: { "inlined-o1-v5", "inlined-o2-v5" })
+        for (auto const& row: rows)
+        {
+            CAPTURE(name, row.line);
+            auto live = LiveGuest { name };
+            live.breakAtLineWith("inlined.cpp", row.line);
+            auto seen = std::vector<std::string> {};
+            live.onStopped = [&](debug::PausedGuest& paused) {
+                auto program = live.program(paused);
+                auto const frames = program.frames();
+                auto const& frame = shownFrames(frames, paused.reason()).front();
+                auto const add = [&](Value const& value) {
+                    seen.push_back(std::format("{} = {}{}", value.name(), value.text(), lossOf(value)));
+                };
+                for (auto const& scope: live.symbols().scopes(frame))
+                    if (scope.kind != ScopeKind::Statics)
+                        for (auto const& value:
+                             live.symbols()
+                                 .variables(frame, scope, program.guest(frame.physicalFrame), 0, 10)
+                                 .values)
+                        {
+                            add(value);
+                            for (auto const& member: value.children(0, 10).values)
+                                add(member);
+                        }
+                return debug::Resume {};
+            };
+            CHECK(live.run() > 0);
+            CHECK(seen.size() >= row.values.size());
+            seen.resize(std::min(seen.size(), row.values.size()));
+            CHECK(seen == row.values);
+        }
 }

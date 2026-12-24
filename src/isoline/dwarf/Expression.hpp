@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <optional>
 #include <span>
 #include <variant>
@@ -72,6 +73,10 @@ class ITarget
     /// The canonical frame address: what the call frame information of a machine's program computes.
     /// @return The address; nothing where there is none, as in WebAssembly.
     [[nodiscard]] virtual std::optional<uint64_t> callFrameAddress();
+
+    /// What is read from now on is for another piece of the variable. The first one begins without it.
+    /// @param bit Where the piece begins in the variable, as ExpressionPiece::bit.
+    virtual void beginPiece(uint64_t bit);
 };
 
 /// A value in memory.
@@ -139,6 +144,24 @@ struct VariableSize
     uint64_t bytes = 0; ///< The size of its type; 0 if it is not known.
 };
 
+/// A part of an expression that describes one piece of a variable.
+struct ExpressionPiece
+{
+    uint64_t bit = 0; ///< Where the piece begins in the variable.
+    /// How many bits it has; the most there are for an expression that is not made of pieces.
+    uint64_t size = std::numeric_limits<uint64_t>::max();
+    uint64_t from = 0; ///< The first of them in the place that the operators describe.
+    /// The operators, without the one that ends the piece.
+    std::span<std::byte const> operators {};
+};
+
+/// Takes an expression apart: evaluate() finds each piece by its own operators alone.
+/// @param expression The expression.
+/// @param unit The unit it belongs to.
+/// @return Its pieces in their order, never none: one that is not made of pieces is one, and so is one with
+///         jumps or with an operator that cannot be read, as nobody can tell where its pieces end.
+[[nodiscard]] std::vector<ExpressionPiece> piecesOf(std::span<std::byte const> expression, Unit const& unit);
+
 /// Finds where a location expression leads.
 ///
 /// What DW_OP_WASM_location pushes is the content of a local, a global or an operand, and what an expression
@@ -169,7 +192,9 @@ struct VariableSize
 ///
 /// **Known limits.** No reader of the debug information can see where clang describes a place wrongly, which
 /// it does in optimised loops: a local may hold the variable's next value already, and an operand may be on
-/// the stack no more. Before DWARF 5 it may also write `x & 1` for a variable that is x.
+/// the stack no more. LLVM also gives one local to several values and goes on to name the first: who knows
+/// the code can tell (locationAt() gives the range to look at). Before DWARF 5 it may also write `x & 1` for
+/// a variable that is x.
 /// @param expression The bytes, as expressionAt() and Attribute::asExpression() give them; it may be empty.
 /// @param unit The unit it belongs to. Its Limits::expressionSteps and Limits::expressionStack bound the
 /// work.

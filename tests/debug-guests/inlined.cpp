@@ -85,12 +85,14 @@ template <typename T>
 /// `pair` lies in pieces: each member has a place of its own, and at the first stop one has none yet.
 ///
 /// At the second stop clang's debug information still names the Wasm locals of `left` and `right`, though
-/// `pair` has overwritten both: a reader shows 6 and 10, and cannot know better.
+/// `pair` has overwritten both, with 6 and 10: they are not available.
 [[gnu::noinline]] int pieces(int left, int right)
 {
     // shows at pieces: left = 1
     // shows at pieces: right = 2
     // shows at pieces: pair = { first = 6, second = not available }
+    // shows at pieces-changed: left = not available
+    // shows at pieces-changed: right = not available
     // shows at pieces-changed: pair = { first = 16, second = 10 }
     Pair pair { left + source, right * source };
     sink = pair.first; // stop: pieces
