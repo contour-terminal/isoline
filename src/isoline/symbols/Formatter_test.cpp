@@ -1791,3 +1791,16 @@ TEST_CASE("Formatter.anotherThreadMayChangeEveryKindAtAnyTime", "[symbols]")
           == std::set<std::string> {
               "3 inside", "[0] = 7, [1] = 8, [2] = 9", "damaged, or not constructed", "to = null" });
 }
+
+TEST_CASE("Formatter.sizeInASummaryIsTheNumberOfChildren", "[symbols]")
+{
+    auto kinds = EveryKind {};
+    for (auto const& row: EveryKind::Rows)
+    {
+        CAPTURE(row.name);
+        kinds.use(row);
+        kinds.fill();
+        CHECK(kinds.value().text() == "3 inside");
+        CHECK(pageText(kinds.value()) == "[0] = 7, [1] = 8, [2] = 9");
+    }
+}
