@@ -66,7 +66,7 @@ namespace
                     return;
                 case StepKind::Derive: derive(static_cast<StepProvider>(step.derive), operands); return;
                 case StepKind::Bind: bindAddress(operands); return;
-                case StepKind::Pseudo:
+                case StepKind::Pseudo: emitPseudo(static_cast<Pseudo>(step.form), operands); return;
                 case StepKind::Copy:
                     // No row of x86-64's is spelled with them yet: Instruction steps copy.
                     Require(false); // uncovered(step-form-no-row-uses)
@@ -201,6 +201,8 @@ namespace
         [[nodiscard]] int64_t displacementOf(int32_t value) const
         {
             auto const displacement = rowSteps::displacementOfValue(value);
+            if (displacement.fixed != FixedOffset::None)
+                return FixedOffsetValues[std::to_underlying(displacement.fixed)];
             if (displacement.source == 0)
                 return 0;
             auto const which = static_cast<uint8_t>(displacement.source - 1U);
@@ -243,8 +245,20 @@ namespace
                     return immediate(static_cast<int64_t>(immediateValueOf(operand)));
                 case Slot::ClampZero: return MachineOperand { _writer.clampZero() };
                 case Slot::Memory: {
-                    auto const base = registerOf(static_cast<Slot>(operand.a));
                     auto const displacement = displacementOf(operand.value);
+                    if (operand.a == ExecutionStateBase)
+                    {
+                        Require(static_cast<Slot>(operand.b) == Slot::None);
+                        return at(Gpr::R15, displacement);
+                    }
+                    // An index without a base: [index × scale].
+                    if (static_cast<Slot>(operand.a) == Slot::None)
+                    {
+                        Require(displacement == 0);
+                        return _writer.scaled(registerOf(static_cast<Slot>(operand.b)),
+                                              rowSteps::scaleOf(operand.value));
+                    }
+                    auto const base = registerOf(static_cast<Slot>(operand.a));
                     if (static_cast<Slot>(operand.b) == Slot::None)
                         return _writer.at(base, displacement);
                     auto const scale = rowSteps::scaleOf(operand.value);
@@ -269,6 +283,16 @@ namespace
             _writer.emit(form, std::span<MachineOperand const>(machineOperands).first(operands.size()));
         }
 
+        /// Emits the pseudo-instruction @p form of @p operands as an instruction (Writer::emit()), its
+        /// registers created at their definitions in operand order.
+        void emitPseudo(Pseudo form, std::span<StepOperand const> operands)
+        {
+            auto machineOperands = std::array<MachineOperand, MaxInstructionOperands> {};
+            for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
+                machineOperands[position] = operandOf(operands[position]);
+            _writer.emit(form, std::span<MachineOperand const>(machineOperands).first(operands.size()));
+        }
+
         /// The condition a Condition operand's @p value names: its own, the selection row's, or the folded
         /// comparison's.
         [[nodiscard]] ConditionCode conditionOf(int32_t value) const
@@ -283,13 +307,16 @@ namespace
             return static_cast<ConditionCode>(value);
         }
 
-        /// Emits the trap site of @p step: TrapIf on its condition, of its code.
+        /// Emits the trap site of @p step: TrapIf on its condition, of its code, or of the instruction's
+        /// immediate its second operand names.
         void emitTrap(Step const& step) const
         {
-            Require(step.count == 1 && step.operands[0].slot == Slot::Condition);
+            Require((step.count == 1 || step.count == 2) && step.operands[0].slot == Slot::Condition);
+            auto const code = step.count == 2 ? immediateValueOf(step.operands[1])
+                                              : uint64_t { std::to_underlying(step.trap) };
             _writer.emitTrap(Pseudo::TrapIf,
                              { conditionOperand(static_cast<ConditionCode>(step.operands[0].value)),
-                               immediate(static_cast<int64_t>(std::to_underlying(step.trap))) });
+                               immediate(static_cast<int64_t>(code)) });
         }
 
         /// Defines @p operands' first by @p provider from the rest.
@@ -321,6 +348,14 @@ namespace
                     Require(address.index.has_value()); // an index-clamped guard's, which folds its index
                     bindTo(operands[0], *address.index);
                 }
+                    return;
+                case StepProvider::TableView:
+                    Require(operands.size() == 2 && _inputs.selection != nullptr);
+                    bindTo(operands[0], _inputs.selection->tableViewOf(immediateValueOf(operands[1])));
+                    return;
+                case StepProvider::DispatchRows:
+                    Require(operands.size() == 1 && _inputs.selection != nullptr);
+                    bindTo(operands[0], _inputs.selection->dispatchRows());
                     return;
                 case StepProvider::FoldedComparison:
                     Require(operands.size() == 1 && operands[0].slot == Slot::Immediate

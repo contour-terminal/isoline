@@ -8,6 +8,7 @@
 // The facts a row's steps test are computed once per instruction, before its first step, by the selector.
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -45,7 +46,36 @@ enum class StepProvider : uint8_t
     /// (StepInputs::addresses): an index-clamped guard's selected index, which clampAddress takes. Emits
     /// nothing.
     AddressIndex,
+    /// The register of the view of the table its InstructionImmediate names (IStepSelection::tableViewOf()):
+    /// table 0's from the instance context, any other's through the context's tables.
+    TableView,
+    /// The store's dispatch rows, through the execution state (IStepSelection::dispatchRows()).
+    DispatchRows,
 };
+
+/// The fixed displacements a row's Memory operand names that no instruction immediate holds: fields of the
+/// runtime's records.
+enum class FixedOffset : uint8_t
+{
+    None,             ///< None: the displacement is an immediate's, or none.
+    TableData,        ///< runtime::TableView::data.
+    TableSize,        ///< runtime::TableView::size.
+    DispatchCapacity, ///< ExecutionState::dispatchCapacity.
+};
+
+/// Each FixedOffset's displacement, at its enumerator's index.
+inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
+    0,
+    static_cast<int64_t>(layoutOf(TableViewField::Data).offset),
+    static_cast<int64_t>(layoutOf(TableViewField::Size).offset),
+    static_cast<int64_t>(layoutOf(ExecutionStateField::DispatchCapacity).offset),
+});
+
+static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
+static_assert(layoutOf(TableViewField::Size).size == 8, "checkTable's cmp reads the size as a word");
+
+/// The base of a Memory operand that names the execution state's register (r15), not a slot's.
+inline constexpr auto ExecutionStateBase = uint8_t { 0xFD };
 
 /// How an InstructionImmediate operand's value is made from the instruction's immediates.
 enum class ImmediateTransform : uint8_t
@@ -142,6 +172,7 @@ namespace rowSteps
         /// The immediate's index plus one; 0 for no displacement.
         uint8_t source = 0;
         ImmediateTransform transform = ImmediateTransform::Itself; ///< How the immediate becomes it.
+        FixedOffset fixed = FixedOffset::None; ///< A fixed displacement, in place of an immediate's.
     };
 
     /// No displacement.
@@ -154,12 +185,20 @@ namespace rowSteps
         return Displacement { .source = static_cast<uint8_t>(which + 1U), .transform = transform };
     }
 
+    /// The fixed displacement @p fixed.
+    [[nodiscard]] constexpr Displacement fixedDisplacement(FixedOffset fixed) noexcept
+    {
+        return Displacement { .fixed = fixed };
+    }
+
     /// The `value` of a Memory operand of @p scale and @p displacement: the scale in bits 0 to 7, the
-    /// displacement's source in bits 8 to 15, its transform in bits 16 to 23.
+    /// displacement's source in bits 8 to 15, its transform in bits 16 to 23, its FixedOffset in bits 24 to
+    /// 30.
     [[nodiscard]] constexpr int32_t memoryValueOf(uint8_t scale, Displacement displacement) noexcept
     {
         return static_cast<int32_t>(scale | (uint32_t { displacement.source } << 8U)
-                                    | (uint32_t { std::to_underlying(displacement.transform) } << 16U));
+                                    | (uint32_t { std::to_underlying(displacement.transform) } << 16U)
+                                    | (uint32_t { std::to_underlying(displacement.fixed) } << 24U));
     }
 
     /// The scale of a Memory operand's @p value (memoryValueOf()).
@@ -173,7 +212,8 @@ namespace rowSteps
     {
         auto const bits = static_cast<uint32_t>(value);
         return Displacement { .source = static_cast<uint8_t>((bits >> 8U) & 0xFFU),
-                              .transform = static_cast<ImmediateTransform>((bits >> 16U) & 0xFFU) };
+                              .transform = static_cast<ImmediateTransform>((bits >> 16U) & 0xFFU),
+                              .fixed = static_cast<FixedOffset>((bits >> 24U) & 0x7FU) };
     }
 
     /// @p slot, defined.
@@ -205,6 +245,16 @@ namespace rowSteps
                  .a = std::to_underlying(base),
                  .b = std::to_underlying(index),
                  .value = memoryValueOf(scale, displacement) };
+    }
+
+    /// The memory operand [r15 + @p displacement]: a field of the execution state.
+    [[nodiscard]] constexpr StepOperand executionStateAt(Displacement displacement) noexcept
+    {
+        return { .slot = Slot::Memory,
+                 .role = Role::Value,
+                 .a = ExecutionStateBase,
+                 .b = std::to_underlying(Slot::None),
+                 .value = memoryValueOf(1, displacement) };
     }
 
     /// The condition code @p condition.
@@ -317,6 +367,25 @@ namespace rowSteps
         auto step = stepOf(StepKind::Trap, 0, { condition(cc) }, when, unless);
         step.trap = code;
         return step;
+    }
+
+    /// A branch to a trap site on @p cc (Pseudo::TrapIf), its code the instruction's immediate @p which.
+    [[nodiscard]] constexpr Step trapIfCode(ConditionCode cc,
+                                            uint8_t which,
+                                            Facts when = {},
+                                            Facts unless = {}) noexcept
+    {
+        return stepOf(StepKind::Trap, 0, { condition(cc), immediateOf(which) }, when, unless);
+    }
+
+    /// The pseudo-instruction @p form of @p operands, emitted as an instruction (Writer::emit()), not a trap
+    /// site.
+    [[nodiscard]] constexpr Step pseudo(Pseudo form,
+                                        std::initializer_list<StepOperand> operands,
+                                        Facts when = {},
+                                        Facts unless = {}) noexcept
+    {
+        return stepOf(StepKind::Pseudo, std::to_underlying(form), operands, when, unless);
     }
 
     /// @p slot, a new General register holding the instruction's immediate @p which through @p transform, at
@@ -509,6 +578,12 @@ class IStepSelection
     /// Emits the comparison folded into the instruction's operand @p position, as its cmp or test.
     /// @return The condition its result is.
     [[nodiscard]] virtual ConditionCode emitFoldedComparison(std::size_t position) = 0;
+
+    /// The register of table @p table's view (StepProvider::TableView).
+    [[nodiscard]] virtual machine::VirtualRegister tableViewOf(uint64_t table) = 0;
+
+    /// The register of the store's dispatch rows (StepProvider::DispatchRows).
+    [[nodiscard]] virtual machine::VirtualRegister dispatchRows() = 0;
 };
 
 /// The class of the register a row's Result is.

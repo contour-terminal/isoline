@@ -25,6 +25,7 @@
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
+#include <isoline/compiler/intermediate/testing/GuardEdges.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
@@ -34,8 +35,12 @@
 #include <isoline/compiler/x86_64/Selector.hpp>
 #include <isoline/compiler/x86_64/StepInterpreter.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
+#include <isoline/compiler/x86_64/testing/Evaluator.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/compiler/x86_64/testing/StepGuards.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
+#include <isoline/text/TextLimits.hpp>
+#include <isoline/text/TopLevel.hpp>
 
 namespace
 {
@@ -353,6 +358,103 @@ std::vector<GuardCase> guardCases()
         { "clamp address 16", ClampAddress, on, Bounds::GuardPages, 1, twice(localGet(0), 16) },
     };
 }
+
+/// One function, written as WebAssembly text, whose guard rows a case selects: the tables', the function
+/// references', the arrays' and the atomics' alignment check.
+struct TextCase
+{
+    std::string_view family; ///< The test that checks it.
+    std::string_view name;   ///< What it is, unique.
+    SelectionRowId row;      ///< A guard row it selects.
+    SpectreGuard spectre;    ///< The guard.
+    std::string_view wat;    ///< The module; its function 0 is selected.
+};
+
+/// The function @p text's case selects, selected.
+std::unique_ptr<isoline::compiler::x86_64::testing::Selected> selectedOf(TextCase const& text)
+{
+    auto const bytes = isoline::text::compileText(text.wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto options = SelectionOptions { .spectre = text.spectre };
+    options.translation.features =
+        isoline::compiler::translatedFeatures().with(isoline::Feature::GarbageCollection);
+    options.lowered = isoline::compiler::moduleFeatures(isoline::compiler::machine::Architecture::X64)
+                          .with(isoline::Feature::GarbageCollection);
+    return selectOf(*bytes, options);
+}
+
+/// Every text case.
+std::vector<TextCase> textCases()
+{
+    using enum SelectionRowId;
+    auto const on = SpectreGuard::Enabled;
+    auto const off = SpectreGuard::Disabled;
+    // clang-format off
+    constexpr auto TableGetText = std::string_view { R"((module (table 2 funcref)
+        (func (param i32) (result i32) (ref.is_null (table.get 0 (local.get 0))))))" };
+    constexpr auto TableGet64Text = std::string_view { R"((module (table i64 2 funcref)
+        (func (param i64) (result i32) (ref.is_null (table.get 0 (local.get 0))))))" };
+    constexpr auto TableGet1Text = std::string_view { R"((module (table 2 funcref) (table 2 funcref)
+        (func (param i32) (result i32) (ref.is_null (table.get 1 (local.get 0))))))" };
+    constexpr auto CallIndirectText = std::string_view { R"((module (type $t (func (param i32) (result i32)))
+        (table 2 funcref)
+        (func (type $t) (call_indirect (type $t) (local.get 0) (local.get 0)))))" };
+    constexpr auto CallIndirect64Text = std::string_view { R"((module (type $t (func (param i64) (result i32)))
+        (table i64 2 funcref)
+        (func (type $t) (call_indirect (type $t) (local.get 0) (local.get 0)))))" };
+    constexpr auto CallRefText = std::string_view { R"((module (type $t (func (param i32) (result i32)))
+        (elem declare func 0)
+        (func (type $t) (call_ref $t (local.get 0) (ref.func 0)))))" };
+    constexpr auto CallRefNullableText = std::string_view { R"((module (type $t (func (param i32) (result i32)))
+        (elem declare func 0)
+        (func (type $t) (call_ref $t (local.get 0)
+            (if (result (ref null $t)) (local.get 0) (then (ref.func 0)) (else (ref.null $t)))))))" };
+    constexpr auto ArrayI32Text = std::string_view { R"((module (type $a (array (mut i32)))
+        (func (param i32) (result i32) (array.get $a (array.new $a (local.get 0) (i32.const 3)) (local.get 0)))))" };
+    constexpr auto ArrayI8Text = std::string_view { R"((module (type $a (array (mut i8)))
+        (func (param i32) (result i32) (array.get_u $a (array.new $a (local.get 0) (i32.const 3)) (local.get 0)))))" };
+    constexpr auto ArrayI64Text = std::string_view { R"((module (type $a (array (mut i64)))
+        (func (param i32) (result i32)
+            (i32.wrap_i64 (array.get $a (array.new $a (i64.const 5) (i32.const 3)) (local.get 0))))))" };
+    constexpr auto ArrayV128Text = std::string_view { R"((module (type $a (array (mut v128)))
+        (func (param i32) (result i32)
+            (i32x4.extract_lane 0 (array.get $a (array.new $a (v128.const i32x4 1 2 3 4) (i32.const 3)) (local.get 0))))))" };
+    constexpr auto Atomic0Text = std::string_view { R"((module (memory 1)
+        (func (param i32) (result i32) (i32.atomic.load (local.get 0)))))" };
+    constexpr auto Atomic6Text = std::string_view { R"((module (memory 1)
+        (func (param i32) (result i32) (i32.atomic.load offset=6 (local.get 0)))))" };
+    constexpr auto Atomic64Text = std::string_view { R"((module (memory 1)
+        (func (param i32) (result i32) (i32.wrap_i64 (i64.atomic.load offset=13 (local.get 0))))))" };
+    constexpr auto Atomic8Text = std::string_view { R"((module (memory 1)
+        (func (param i32) (result i32) (i32.atomic.load8_u offset=3 (local.get 0)))))" };
+    return {
+        { "table", "table get on", CheckTable, on, TableGetText },
+        { "table", "table get off", CheckTable, off, TableGetText },
+        { "table", "table get i64 on", CheckTable, on, TableGet64Text },
+        { "table", "table get table 1", CheckTable, on, TableGet1Text },
+        { "table", "call indirect on", LoadTableRow, on, CallIndirectText },
+        { "table", "call indirect off", LoadTableRow, off, CallIndirectText },
+        { "table", "call indirect i64 on", LoadTableRow, on, CallIndirect64Text },
+        { "table", "call ref on", CheckFunctionReference, on, CallRefText },
+        { "table", "call ref off", CheckFunctionReference, off, CallRefText },
+        { "table", "call ref nullable on", CheckFunctionReference, on, CallRefNullableText },
+        { "table", "call ref nullable off", CheckFunctionReference, off, CallRefNullableText },
+        { "array", "array i32 on", CheckArrayIndex, on, ArrayI32Text },
+        { "array", "array i32 off", CheckArrayIndex, off, ArrayI32Text },
+        { "array", "array i8 on", CheckArrayIndex, on, ArrayI8Text },
+        { "array", "array i64 on", CheckArrayIndex, on, ArrayI64Text },
+        { "array", "array v128 on", CheckArrayIndex, on, ArrayV128Text },
+        { "array", "array v128 off", CheckArrayIndex, off, ArrayV128Text },
+        { "alignment", "atomic offset 0", CheckAlignment, on, Atomic0Text },
+        { "alignment", "atomic offset 6", CheckAlignment, on, Atomic6Text },
+        { "alignment", "atomic i64 offset 13", CheckAlignment, on, Atomic64Text },
+        { "alignment", "atomic byte offset 3", CheckAlignment, on, Atomic8Text },
+    };
+    // clang-format on
+}
+
+/// Checks every text case of @p family against the old emitters' function.
+void checkTextFamily(std::string_view family);
 
 /// One case's function as the C++ emitters the steps replaced selected it: captured from the tree before
 /// the change (b8658a083's emitters, Tasks 1 to 3 on top), by textOf().
@@ -1078,6 +1180,22 @@ std::string_view oldEmissionOf(std::string_view name)
     auto const text = findOldEmission(name);
     REQUIRE(text.has_value());
     return *text;
+}
+
+void checkTextFamily(std::string_view family)
+{
+    auto checked = 0;
+    for (auto const& text: textCases())
+    {
+        if (text.family != family)
+            continue;
+        INFO(text.name);
+        auto const selected = selectedOf(text);
+        CHECK(selected->statistics.hitsOf(text.row) >= 1);
+        CHECK(textOf(*selected->function) == oldEmissionOf(text.name));
+        ++checked;
+    }
+    CHECK(checked > 0);
 }
 
 // --- Meanings
@@ -2223,6 +2341,16 @@ TEST_CASE("X86_64Steps.captureOldGuardEmissions", "[.capture]")
         out << "    { \"" << guard.name << "\",\n      R\"text(" << textOf(*selected->function)
             << ")text\" },\n";
     }
+    for (auto const& text: textCases())
+    {
+        if (findOldEmission(text.name))
+            continue;
+        INFO(text.name);
+        auto const selected = selectedOf(text);
+        CHECK(selected->statistics.hitsOf(text.row) >= 1);
+        out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
+            << ")text\" },\n";
+    }
 }
 
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
@@ -2409,5 +2537,72 @@ TEST_CASE("X86_64Steps.guardAddressClampIsTheTrapCondition")
             auto const immediates = std::array { offset };
             auto const outcome = evaluateRow(StepRowId::GuardAddress, facts, operands, immediates);
             CHECK(outcome.result.low == (address == 0 ? 0 : address + offset));
+        }
+}
+
+TEST_CASE("X86_64Steps.tableAndReferenceGuardsEmitTheOldCode")
+{
+    // checkTable of table.get (a 32-bit and a 64-bit table, table 0 and table 1, Spectre on and off) and of
+    // call_indirect (its trap naming the index), call_indirect's loadTableRow, and checkFunctionReference of
+    // call_ref of a reference proved not null and of one that may be: each function as the C++ emitters
+    // selected it.
+    checkTextFamily("table");
+}
+
+TEST_CASE("X86_64Steps.arrayGuardsEmitTheOldCode")
+{
+    // checkArrayIndex of array.get of i32, i8, i64 and v128 elements (the 16-byte one shifted, not scaled),
+    // Spectre on and off: each function as the C++ emitters selected it.
+    checkTextFamily("array");
+}
+
+TEST_CASE("X86_64Steps.alignmentGuardsEmitTheOldCode")
+{
+    // checkAlignment of atomic loads at offsets whose low bits are 0 (the index tested alone) and not (a lea
+    // first), and of a byte, which needs none: each function as the C++ emitters selected it.
+    checkTextFamily("alignment");
+}
+
+TEST_CASE("X86_64Steps.checkTableClampIsTheTrapCondition")
+{
+    // CheckTable's clamp (cmovae of the function's 0) selects exactly where its trap is taken: its row run on
+    // a machine function and evaluated, past the trap as a mispredicted branch would run it, on the table
+    // guard edges (an i32 index's high half ignored, an i64's not), under every fact combination with
+    // SpectreGuard (Index64 by the edge's type, TrapNamesSubject by the code).
+    namespace x64 = isoline::compiler::x86_64;
+    using isoline::runtime::TrapCode;
+    constexpr auto Data = uint64_t { 0x2000'0000 };
+    constexpr auto View = uint64_t { 0x1000'0000 };
+    for (auto const& edge: isoline::compiler::intermediate::testing::TableGuardEdges)
+        for (auto const code: { TrapCode::UndefinedElement, TrapCode::OutOfBoundsTableAccess })
+        {
+            INFO("index " << edge.index << " size " << edge.size << " code " << static_cast<int>(code));
+            auto memory = std::pmr::monotonic_buffer_resource {};
+            auto function = MachineFunction { memory };
+            auto const block = function.createBlock(isoline::compiler::machine::Hotness::Normal);
+            auto const writer = x64::Writer { function, block };
+            auto const index = writer.general();
+            auto const view = writer.general();
+            auto const pointer = x64::testing::checkTable(
+                writer,
+                x64::testing::TableCheck {
+                    .index = index, .indexType = edge.indexType, .view = view, .code = code });
+            auto const read = [&](uint64_t at, uint32_t /*bytes*/) -> uint64_t {
+                return at
+                               == View
+                                      + isoline::compiler::layoutOf(isoline::compiler::TableViewField::Data)
+                                            .offset
+                           ? Data
+                           : edge.size;
+            };
+            auto const evaluation = x64::testing::evaluate(
+                function,
+                block,
+                { { std::to_underlying(index), edge.index }, { std::to_underlying(view), View } },
+                read);
+            CHECK(evaluation.misunderstood == 0);
+            CHECK(evaluation.trap.has_value()
+                  == (edge.outcome == isoline::compiler::intermediate::testing::EdgeOutcome::Traps));
+            CHECK((evaluation.valueOf(pointer) == 0) == evaluation.trap.has_value());
         }
 }

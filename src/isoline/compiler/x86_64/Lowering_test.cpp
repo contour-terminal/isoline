@@ -1436,11 +1436,12 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           { "Mov64RR", "Mov64RI", "Add64RR" } },
         { "checkTable (UndefinedElement, Enabled)",
           [&](Writer const& w) {
-              std::ignore = x64::checkTable(w,
-                                            x64::TableCheck { .index = general(w),
-                                                              .indexType = Type::I32,
-                                                              .view = general(w),
-                                                              .code = TrapCode::UndefinedElement });
+              std::ignore =
+                  x64::testing::checkTable(w,
+                                           x64::testing::TableCheck { .index = general(w),
+                                                                      .indexType = Type::I32,
+                                                                      .view = general(w),
+                                                                      .code = TrapCode::UndefinedElement });
           },
           { "Mov32RR",
             "Mov64RM",
@@ -1452,53 +1453,55 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
             "Cmovcc64RM" } },
         { "checkTable (OutOfBoundsTableAccess): no subject",
           [&](Writer const& w) {
-              std::ignore = x64::checkTable(w,
-                                            x64::TableCheck { .index = general(w),
-                                                              .indexType = Type::I64,
-                                                              .view = general(w),
-                                                              .code = TrapCode::OutOfBoundsTableAccess });
+              std::ignore = x64::testing::checkTable(
+                  w,
+                  x64::testing::TableCheck { .index = general(w),
+                                             .indexType = Type::I64,
+                                             .view = general(w),
+                                             .code = TrapCode::OutOfBoundsTableAccess });
           },
           { "Mov64RM", "Mov64RR", "Shl64RI8", "Lea64RM", "Cmp64RM", "trap-if", "Cmovcc64RM" } },
         { "loadTableRow: the slot's row, its null test naming the index",
           [&](Writer const& w) {
-              std::ignore = x64::loadTableRow(w,
-                                              x64::TableRowLoad { .slot = general(w),
-                                                                  .index = general(w),
-                                                                  .rowOffset = 8,
-                                                                  .code = TrapCode::UninitializedElement });
+              std::ignore = x64::testing::loadTableRow(
+                  w,
+                  x64::testing::TableRowLoad { .slot = general(w),
+                                               .index = general(w),
+                                               .rowOffset = 8,
+                                               .code = TrapCode::UninitializedElement });
           },
           { "Mov64RM", "Test64RR", "trap-if-subject" } },
         { "checkFunctionReference (Enabled): the null test, the row of the address clamped against the "
           "capacity",
           [&](Writer const& w) {
-              std::ignore = x64::checkFunctionReference(
+              std::ignore = x64::testing::checkFunctionReference(
                   w,
-                  x64::FunctionReferenceCheck { .reference = general(w),
-                                                .rows = general(w),
-                                                .code = TrapCode::NullFunctionReference,
-                                                .spectre = SpectreGuard::Enabled });
+                  x64::testing::FunctionReferenceCheck { .reference = general(w),
+                                                         .rows = general(w),
+                                                         .code = TrapCode::NullFunctionReference,
+                                                         .spectre = SpectreGuard::Enabled });
           },
           { "Test8RR", "trap-if", "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM", "Cmp32RM", "Cmovcc64RM" } },
         { "checkFunctionReference (Disabled)",
           [&](Writer const& w) {
-              std::ignore = x64::checkFunctionReference(
+              std::ignore = x64::testing::checkFunctionReference(
                   w,
-                  x64::FunctionReferenceCheck { .reference = general(w),
-                                                .rows = general(w),
-                                                .code = TrapCode::NullFunctionReference,
-                                                .spectre = SpectreGuard::Disabled });
+                  x64::testing::FunctionReferenceCheck { .reference = general(w),
+                                                         .rows = general(w),
+                                                         .code = TrapCode::NullFunctionReference,
+                                                         .spectre = SpectreGuard::Disabled });
           },
           { "Test8RR", "trap-if", "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM" } },
         { "checkFunctionReference (Disabled) of a reference proved not null: no test, no trap",
           [&](Writer const& w) {
-              std::ignore = x64::checkFunctionReference(
+              std::ignore = x64::testing::checkFunctionReference(
                   w,
-                  x64::FunctionReferenceCheck { .reference = general(w),
-                                                .rows = general(w),
-                                                .code = TrapCode::NullFunctionReference,
-                                                .spectre = SpectreGuard::Disabled,
-                                                .nullness =
-                                                    isoline::compiler::intermediate::Nullness::NonNull });
+                  x64::testing::FunctionReferenceCheck {
+                      .reference = general(w),
+                      .rows = general(w),
+                      .code = TrapCode::NullFunctionReference,
+                      .spectre = SpectreGuard::Disabled,
+                      .nullness = isoline::compiler::intermediate::Nullness::NonNull });
           },
           { "Mov64RR", "Shr64RI8", "Lea64RM", "Lea64RM" } },
         { "loadRef: the slot's word, one load",
@@ -1730,9 +1733,9 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                 auto scratch = Scratch {};
                 auto const index = scratch.writer.general();
                 auto const view = scratch.writer.general();
-                auto const pointer = x64::checkTable(
+                auto const pointer = x64::testing::checkTable(
                     scratch.writer,
-                    x64::TableCheck {
+                    x64::testing::TableCheck {
                         .index = index, .indexType = edge.indexType, .view = view, .code = code });
                 // The view's two fields, read through it: the size by the cmp itself.
                 auto const read = [&](uint64_t at, uint32_t bytes) -> uint64_t {
@@ -1787,12 +1790,12 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                 auto scratch = Scratch {};
                 auto const slot = scratch.writer.general();
                 auto const index = scratch.writer.general();
-                auto const loaded =
-                    x64::loadTableRow(scratch.writer,
-                                      x64::TableRowLoad { .slot = slot,
-                                                          .index = index,
-                                                          .rowOffset = RowOffset,
-                                                          .code = TrapCode::UninitializedElement });
+                auto const loaded = x64::testing::loadTableRow(
+                    scratch.writer,
+                    x64::testing::TableRowLoad { .slot = slot,
+                                                 .index = index,
+                                                 .rowOffset = RowOffset,
+                                                 .code = TrapCode::UninitializedElement });
                 auto const read = [&](uint64_t address, uint32_t bytes) -> uint64_t {
                     REQUIRE(address == slotAt + RowOffset);
                     REQUIRE(bytes == 8);
@@ -2690,13 +2693,13 @@ TEST_CASE("TypedReferences.dispatchClampHoldsUnderSpectre")
                 auto scratch = Scratch {};
                 auto const reference = scratch.writer.general();
                 auto const rows = scratch.writer.general();
-                auto const pointer = x64::checkFunctionReference(
+                auto const pointer = x64::testing::checkFunctionReference(
                     scratch.writer,
-                    x64::FunctionReferenceCheck { .reference = reference,
-                                                  .rows = rows,
-                                                  .code = TrapCode::NullFunctionReference,
-                                                  .spectre = spectre,
-                                                  .nullness = nullness });
+                    x64::testing::FunctionReferenceCheck { .reference = reference,
+                                                           .rows = rows,
+                                                           .code = TrapCode::NullFunctionReference,
+                                                           .spectre = spectre,
+                                                           .nullness = nullness });
                 auto const read = [&](uint64_t at, uint32_t /*bytes*/) -> uint64_t {
                     REQUIRE(at == capacityAt);
                     return edge.capacity;

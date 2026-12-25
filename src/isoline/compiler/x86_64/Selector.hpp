@@ -238,35 +238,32 @@ enum class EmitterKind : uint8_t
     StoredReadModifyWrite,
     /// readModifyWriteInMemoryImmediate() without the lock: the same of an imm8.
     StoredReadModifyWriteImmediate,
-    AtomicCompareExchange,  ///< atomicCompareExchange(): lock cmpxchg.
-    Fence,                  ///< Its form alone: mfence.
-    CheckTable,             ///< checkTable() on the table's view.
-    LoadTableElement,       ///< loadRef().
-    StoreTableElement,      ///< storeRef().
-    TableSize,              ///< A table's size through its view.
-    LoadTableRow,           ///< loadTableRow(): a table slot's dispatch row.
-    LoadDispatchType,       ///< A dispatch row's TypeId.
-    CheckFunctionReference, ///< checkFunctionReference() on the store's dispatch rows.
-    TypeId,                 ///< A module type's TypeId.
-    RefNull,                ///< A null Ref's word.
-    RefFunc,                ///< A function's Ref word, from its address.
-    RefIsNull,              ///< Whether a Ref's kind is Null.
-    LoadGlobal,             ///< A global's cell read.
-    StoreGlobal,            ///< A global's cell written.
-    LoadContext,            ///< A context value: the step countdown, memory 0's base or bound.
-    TrapCountdown,          ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
-    CountdownPastEntry,     ///< The countdown less one, or 0: its copy, sub 1, cmovb back from it.
-    InterruptFlagAddress,   ///< The interrupt flag's address, loaded from the execution state.
-    StoreContext,           ///< The step countdown stored.
-    Poll,             ///< The Poll pseudo-instruction on a copy of the countdown and the flag's address.
-    PollCountdown,    ///< The PollCountdown pseudo-instruction on a copy of the countdown.
-    PollStored,       ///< The PollStored pseudo-instruction.
-    EnterFrame,       ///< chargeFrame().
-    LeaveFrame,       ///< releaseFrame().
-    Call,             ///< callDirect().
-    CallIndirect,     ///< callIndirect(): call_indirect's and call_reference's.
-    CallImport,       ///< callImport().
-    CallStub,         ///< callStub().
+    AtomicCompareExchange, ///< atomicCompareExchange(): lock cmpxchg.
+    Fence,                 ///< Its form alone: mfence.
+    LoadTableElement,      ///< loadRef().
+    StoreTableElement,     ///< storeRef().
+    TableSize,             ///< A table's size through its view.
+    LoadDispatchType,      ///< A dispatch row's TypeId.
+    TypeId,                ///< A module type's TypeId.
+    RefNull,               ///< A null Ref's word.
+    RefFunc,               ///< A function's Ref word, from its address.
+    RefIsNull,             ///< Whether a Ref's kind is Null.
+    LoadGlobal,            ///< A global's cell read.
+    StoreGlobal,           ///< A global's cell written.
+    LoadContext,           ///< A context value: the step countdown, memory 0's base or bound.
+    TrapCountdown,         ///< The step countdown named to the trap sites after it (Writer::trapsStore()).
+    CountdownPastEntry,    ///< The countdown less one, or 0: its copy, sub 1, cmovb back from it.
+    InterruptFlagAddress,  ///< The interrupt flag's address, loaded from the execution state.
+    StoreContext,          ///< The step countdown stored.
+    Poll,                  ///< The Poll pseudo-instruction on a copy of the countdown and the flag's address.
+    PollCountdown,         ///< The PollCountdown pseudo-instruction on a copy of the countdown.
+    PollStored,            ///< The PollStored pseudo-instruction.
+    EnterFrame,            ///< chargeFrame().
+    LeaveFrame,            ///< releaseFrame().
+    Call,                  ///< callDirect().
+    CallIndirect,          ///< callIndirect(): call_indirect's and call_reference's.
+    CallImport,            ///< callImport().
+    CallStub,              ///< callStub().
     TailCall,         ///< tailCallDirect() or tailCallImport(): return_call, by its callee (P5b Decision D7).
     TailCallIndirect, ///< tailCallIndirect(): return_call_indirect's and return_call_reference's.
     CopyMemory,       ///< Pseudo::CopyMemory: memory.copy's checks inline, its stub out of line.

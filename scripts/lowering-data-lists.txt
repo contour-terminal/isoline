@@ -517,8 +517,6 @@ x86_64:CanonicalizeNanVectorAvx
 x86_64:CaughtValue
 x86_64:CheckAlignment
 x86_64:CheckArrayIndex
-x86_64:CheckFunctionReference
-x86_64:CheckTable
 x86_64:ConvertView
 x86_64:CopyArrayInline
 x86_64:CopyMemory
@@ -645,7 +643,6 @@ x86_64:LoadDispatchType
 x86_64:LoadField
 x86_64:LoadGlobal
 x86_64:LoadTableElement
-x86_64:LoadTableRow
 x86_64:MemoryBase
 x86_64:MemoryBound
 x86_64:Poll
