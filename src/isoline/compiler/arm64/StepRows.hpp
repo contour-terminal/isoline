@@ -28,6 +28,50 @@ namespace isoline::compiler::arm64
 /// arm64 is a register of its own. Read, it is 0, as a clamp selects; written, the value is discarded.
 inline constexpr auto ZeroSlot = machine::Slot::ClampZero;
 
+/// How an InstructionImmediate operand's value is computed from the IR instruction: from one of its
+/// immediates or from the constant one of its operands holds (the constant a pattern folded), as it is or
+/// transformed for its form's field. The width is the instruction's result type's (32 or 64 bits). A
+/// transform is a computation of the operand's value alone, which the meaning tests repeat
+/// (transformedImmediate()).
+enum class ImmediateTransform : uint8_t
+{
+    AsIs,            ///< Immediate `a`, as it is.
+    MaskedToWidth,   ///< Immediate `a`, masked to the width (a constant's bits).
+    Constant,        ///< Operand `a`'s constant, as it is (a logical immediate's).
+    AmountRight,     ///< Operand `a`'s constant modulo the width: a right shift's or rotate's amount.
+    AmountLeft,      ///< (width − (constant mod width)) mod width: a left shift's rotation, a rotl's ror.
+    ShiftLeftTopBit, ///< width − 1 − (constant mod width): lsl's ubfm top bit.
+};
+
+/// @return Whether @p transform reads an operand's constant rather than an immediate of the instruction.
+[[nodiscard]] constexpr bool readsOperandConstant(ImmediateTransform transform) noexcept
+{
+    return transform != ImmediateTransform::AsIs && transform != ImmediateTransform::MaskedToWidth;
+}
+
+/// The value of @p value under @p transform, at @p bits (32 or 64).
+/// @param transform The transform.
+/// @param value The immediate's or the operand's constant's bits.
+/// @param bits The instruction's width.
+/// @return The immediate the step's operand takes.
+[[nodiscard]] constexpr int64_t transformedImmediate(ImmediateTransform transform,
+                                                     uint64_t value,
+                                                     uint64_t bits) noexcept
+{
+    auto const mask = bits == 64 ? ~uint64_t { 0 } : (uint64_t { 1 } << bits) - 1;
+    auto const amount = value & (bits - 1);
+    switch (transform)
+    {
+        case ImmediateTransform::AsIs:
+        case ImmediateTransform::Constant: return static_cast<int64_t>(value);
+        case ImmediateTransform::MaskedToWidth: return static_cast<int64_t>(value & mask);
+        case ImmediateTransform::AmountRight: return static_cast<int64_t>(amount);
+        case ImmediateTransform::AmountLeft: return static_cast<int64_t>((bits - amount) % bits);
+        case ImmediateTransform::ShiftLeftTopBit: return static_cast<int64_t>(bits - 1 - amount);
+    }
+    return 0;
+}
+
 /// The facts arm64's selector computes of an instruction (its factsOf()); a row may name no other.
 inline constexpr auto ComputedFacts =
     machine::Facts { machine::Fact::SpectreGuard, machine::Fact::SpeculationBarrier };
@@ -76,12 +120,25 @@ namespace stepRows
     inline constexpr auto Operand3 = machine::Slot::Operand3; ///< Its fourth operand.
     inline constexpr auto General0 = machine::Slot::General0; ///< A General temporary.
     inline constexpr auto General1 = machine::Slot::General1; ///< A second General temporary.
+    inline constexpr auto General2 = machine::Slot::General2; ///< A third General temporary.
+    inline constexpr auto General3 = machine::Slot::General3; ///< A fourth General temporary.
+    inline constexpr auto General4 = machine::Slot::General4; ///< A fifth General temporary.
+    inline constexpr auto General5 = machine::Slot::General5; ///< A sixth General temporary.
+    inline constexpr auto Float0 = machine::Slot::Float0;     ///< A Float temporary.
+    inline constexpr auto Float1 = machine::Slot::Float1;     ///< A second Float temporary.
+    inline constexpr auto Float2 = machine::Slot::Float2;     ///< A third Float temporary.
     inline constexpr auto Vector0 = machine::Slot::Vector0;   ///< A vector temporary.
     inline constexpr auto Vector1 = machine::Slot::Vector1;   ///< A second vector temporary.
     inline constexpr auto Zero = ZeroSlot;                    ///< arm64's zero register.
 
     // The trap codes a row traps with.
     inline constexpr auto OutOfBoundsMemoryAccess = runtime::TrapCode::OutOfBoundsMemoryAccess; ///< Its code.
+    inline constexpr auto IntegerDivideByZero = runtime::TrapCode::IntegerDivideByZero;         ///< Its code.
+    inline constexpr auto IntegerOverflow = runtime::TrapCode::IntegerOverflow;                 ///< Its code.
+
+    // The widths a pseudo-instruction's width operand names.
+    inline constexpr auto W32 = static_cast<int64_t>(std::to_underlying(OperandWidth::W32)); ///< 32 bits.
+    inline constexpr auto X64 = static_cast<int64_t>(std::to_underlying(OperandWidth::X64)); ///< 64 bits.
 
     /// @p slot, written.
     constexpr machine::StepOperand def(machine::Slot slot) noexcept
@@ -123,10 +180,24 @@ namespace stepRows
                  .value = std::to_underlying(condition) };
     }
 
-    /// The IR instruction's immediate @p which, as it is.
-    constexpr machine::StepOperand immediateOf(uint8_t which) noexcept
+    /// The IR instruction's immediate @p which, under @p transform.
+    constexpr machine::StepOperand immediateOf(
+        uint8_t which, ImmediateTransform transform = ImmediateTransform::AsIs) noexcept
     {
-        return { .slot = machine::Slot::InstructionImmediate, .role = machine::Role::Value, .a = which };
+        return { .slot = machine::Slot::InstructionImmediate,
+                 .role = machine::Role::Value,
+                 .a = which,
+                 .b = std::to_underlying(transform) };
+    }
+
+    /// The constant the IR instruction's operand @p which holds (a folded constant), under @p transform.
+    constexpr machine::StepOperand constantOf(machine::Slot which, ImmediateTransform transform) noexcept
+    {
+        return { .slot = machine::Slot::InstructionImmediate,
+                 .role = machine::Role::Value,
+                 .a = static_cast<uint8_t>(std::to_underlying(which)
+                                           - std::to_underlying(machine::Slot::Operand0)),
+                 .b = std::to_underlying(transform) };
     }
 
     /// A step of @p kind and @p form of @p operands.
@@ -165,10 +236,19 @@ namespace stepRows
         return result;
     }
 
-    /// The result as the guarded address of @p operands: def(Result), its base, its index, its offset.
+    /// The result bound to @p operands, emitting nothing: def(Result), then its base, its index and its
+    /// offset (an InstructionImmediate) for a guarded address, or else the registers that hold the
+    /// instruction's results, in order.
     constexpr RowStep bind(std::initializer_list<machine::StepOperand> operands) noexcept
     {
         return stepOf(machine::StepKind::Bind, 0, operands);
+    }
+
+    /// A constant into a register the register allocator may materialize again: def(slot), its value, its
+    /// width (W32 or X64), as Pseudo::MoveConstant.
+    constexpr RowStep constant(std::initializer_list<machine::StepOperand> operands) noexcept
+    {
+        return stepOf(machine::StepKind::Constant, std::to_underlying(Pseudo::MoveConstant), operands);
     }
 } // namespace stepRows
 
@@ -190,6 +270,7 @@ struct StepRow
     std::array<machine::Step, MaxRowSteps> steps {}; ///< Its steps; the first count used.
     uint8_t count = 0;                               ///< How many steps.
     machine::Facts named {};                         ///< Every fact a step of it names.
+    uint8_t operandRegisters = 0; ///< Bit k for each instruction operand k a step reads as a register.
 
     /// @return Its steps.
     [[nodiscard]] constexpr std::span<machine::Step const> used() const noexcept
@@ -204,7 +285,23 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
     auto row = StepRow { .row = name, .count = static_cast<uint8_t>(steps.size()) };
     std::ranges::copy(steps | std::views::transform(&RowStep::step), row.steps.begin());
     for (auto const& [step]: steps)
+    {
         row.named = row.named.unitedWith(step.when).unitedWith(step.unless);
+        for (auto const& operand: std::span { step.operands }.first(step.count))
+        {
+            auto const slots =
+                std::array { operand.slot,
+                             operand.slot == machine::Slot::Memory ? static_cast<machine::Slot>(operand.a)
+                                                                   : machine::Slot::None,
+                             operand.slot == machine::Slot::Memory ? static_cast<machine::Slot>(operand.b)
+                                                                   : machine::Slot::None };
+            for (auto const slot: slots)
+                if (std::to_underlying(slot) >= std::to_underlying(machine::Slot::Operand0)
+                    && std::to_underlying(slot) <= std::to_underlying(machine::Slot::Operand3))
+                    row.operandRegisters |= static_cast<uint8_t>(
+                        1U << (std::to_underlying(slot) - std::to_underlying(machine::Slot::Operand0)));
+        }
+    }
     return row;
 }
 
@@ -224,11 +321,18 @@ inline constexpr auto StepRowTable = [] {
     return StepRowTable[std::to_underlying(row)];
 }
 
+/// @return Whether @p step binds the result to a guarded address: a Bind step whose last operand is the
+/// offset.
+[[nodiscard]] constexpr bool bindsGuardedAddress(machine::Step const& step) noexcept
+{
+    return step.kind == machine::StepKind::Bind && step.count == 4
+           && step.operands[3].slot == machine::Slot::InstructionImmediate;
+}
+
 /// @return Whether the row @p row binds its result to a guarded address (a Bind step) rather than a register.
 [[nodiscard]] constexpr bool bindsAddress(StepRowId row) noexcept
 {
-    return std::ranges::any_of(
-        stepRow(row).used(), [](machine::Step const& step) { return step.kind == machine::StepKind::Bind; });
+    return std::ranges::any_of(stepRow(row).used(), bindsGuardedAddress);
 }
 
 static_assert(std::ranges::all_of(StepRowTable,

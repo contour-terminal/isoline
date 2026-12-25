@@ -33,3 +33,14 @@ ISOLINE_ARM64_STEP_ROW(CheckMemoryIndex,
     instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier),
     bind({ def(Result), use(Operand1), use(Operand0), immediateOf(1) }).unless(SpectreGuard),
     bind({ def(Result), use(Operand1), use(General0), immediateOf(1) }).when(SpectreGuard))
+
+// A constant: its bits, masked to its width, into its register (MoveConstant), noted as the register's value so
+// that the register allocator may emit it again rather than spill it.
+ISOLINE_ARM64_STEP_ROW(I32Const, constant({ def(Result), immediateOf(0, ImmediateTransform::MaskedToWidth), imm(W32) }))
+ISOLINE_ARM64_STEP_ROW(I64Const, constant({ def(Result), immediateOf(0, ImmediateTransform::MaskedToWidth), imm(X64) }))
+
+// A value its operand's register already holds (a wrap of an operand known below 2^32, an extension of one known
+// zero-extended): the result is the operand's register, and nothing is emitted.
+ISOLINE_ARM64_STEP_ROW(I32WrapI64Narrow, bind({ def(Result), use(Operand0) }))
+ISOLINE_ARM64_STEP_ROW(I64ExtendZeroExtendedI32U, bind({ def(Result), use(Operand0) }))
+

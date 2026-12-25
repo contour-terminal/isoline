@@ -196,7 +196,6 @@ arm64:I32And
 arm64:I32AndImmediate
 arm64:I32AndShifted
 arm64:I32Clz
-arm64:I32Const
 arm64:I32Ctz
 arm64:I32CtzCssc
 arm64:I32DivS
@@ -258,7 +257,6 @@ arm64:I32TruncSatF32U
 arm64:I32TruncSatF64S
 arm64:I32TruncSatF64U
 arm64:I32WrapI64
-arm64:I32WrapI64Narrow
 arm64:I32Xor
 arm64:I32XorImmediate
 arm64:I32XorShifted
@@ -310,7 +308,6 @@ arm64:I64And
 arm64:I64AndImmediate
 arm64:I64AndShifted
 arm64:I64Clz
-arm64:I64Const
 arm64:I64Ctz
 arm64:I64CtzCssc
 arm64:I64DivS
@@ -323,7 +320,6 @@ arm64:I64Extend32S
 arm64:I64Extend8S
 arm64:I64ExtendI32S
 arm64:I64ExtendI32U
-arm64:I64ExtendZeroExtendedI32U
 arm64:I64GeS
 arm64:I64GeSImmediate
 arm64:I64GeU

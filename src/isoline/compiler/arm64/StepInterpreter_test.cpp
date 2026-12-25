@@ -232,6 +232,28 @@ constexpr auto TwoAccesses = std::string_view { R"((module (memory 1)
   (func (param i32) (result i32)
     (i32.add (i32.load offset=4 (local.get 0)) (i32.load8_u offset=8 (local.get 0))))))" };
 
+/// A row converted to steps, pinned by what the C++ it replaced emitted: a module whose function selects the
+/// row, and that function's machine instructions printed from the tree before the conversion.
+struct OldCode
+{
+    std::string_view name;    ///< What it selects.
+    SelectionRowId row;       ///< The row it selects.
+    std::string_view wat;     ///< The module.
+    std::string_view printed; ///< Its function, printed from the old emitter.
+};
+
+/// Checks that each of @p cases selects its row and emits what the old emitter printed, under @p options.
+void checkOldCode(std::span<OldCode const> cases, SelectionOptions const& options = {})
+{
+    for (auto const& oldCode: cases)
+    {
+        INFO(oldCode.name);
+        auto const selected = testing::selectOf(testing::bytesOf(oldCode.wat), options);
+        CHECK(selected->statistics.hitsOf(oldCode.row) >= 1);
+        CHECK(textOf(*selected->function) == oldCode.printed);
+    }
+}
+
 } // namespace
 
 TEST_CASE("Arm64Steps.i32AddEmitsTheOldAdd")
@@ -499,4 +521,60 @@ TEST_CASE("Arm64Steps.i8x16NeSequenceHasItsMeaning")
             lhs, rhs);
         CHECK(result == BitVector { .low = expected.lanes[0], .high = expected.lanes[1], .width = 128 });
     }
+}
+
+namespace
+{
+
+/// ConstantsAndSameRegisters
+constexpr auto ConstantsAndSameRegisters = std::to_array<OldCode>({
+    { "i32.const",
+      SelectionRowId::I32Const,
+      R"((module (func (param i32) (result i32) (i32.mul (local.get 0) (i32.const -1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg1:d #4294967295 #0
+MaddW vg2:d vg0:u vg1:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i64.const",
+      SelectionRowId::I64Const,
+      R"((module (func (param i64) (result i64) (i64.mul (local.get 0) (i64.const -2)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg1:d #-2 #1
+MaddX vg2:d vg0:u vg1:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i32.wrap_i64 narrow",
+      SelectionRowId::I32WrapI64Narrow,
+      R"((module (func (param i32) (result i32) (i32.wrap_i64 (i64.extend_i32_u (local.get 0))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg1:d pg32:u vg0:u
+B ?3
+B ?3
+)" },
+    { "i64.extend_i32_u zero-extended",
+      SelectionRowId::I64ExtendZeroExtendedI32U,
+      R"((module (func (param i64) (result i64) (i64.extend_i32_u (i32.wrap_i64 (local.get 0))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg1:d pg32:u vg0:u
+B ?3
+B ?3
+)" },
+});
+
+} // namespace
+
+TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
+{
+    checkOldCode(ConstantsAndSameRegisters);
 }

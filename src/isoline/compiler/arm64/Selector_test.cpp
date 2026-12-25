@@ -453,9 +453,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
     auto const alternate = encodingRow(emitter.alternate).name;
     switch (emitter.kind)
     {
-        case EmitterKind::Nothing:
-        case EmitterKind::SameRegister: return {};
-        case EmitterKind::Constant: return { { "MoveConstant" } };
+        case EmitterKind::Nothing: return {};
         case EmitterKind::FloatConstant:
             return { { "FmovSImmediate", "FmovDImmediate", "FmovSW", "FmovDX" } };
         case EmitterKind::CompareImmediate:
@@ -654,8 +652,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return emitters::nothing();
-        case EmitterKind::SameRegister:
-        case EmitterKind::Constant:
         case EmitterKind::FloatConstant:
         case EmitterKind::CopySign:
         case EmitterKind::CanonicalizeNan:
@@ -3129,7 +3125,7 @@ TEST_CASE("Arm64Selector.aRowsOwnWritesDecideAnUpperHalf")
                "(module (memory 1 1 shared) (func (param i32) (result i64) (i64.load (i32.atomic.load "
                "(local.get 0)))))",
                Operation::AtomicLoad,
-               isoline::compiler::arm64::emitters::special(EmitterKind::Constant) },
+               isoline::compiler::arm64::emitters::steps(StepRowId::I32Const) },
          }))
     {
         INFO(row.name);
