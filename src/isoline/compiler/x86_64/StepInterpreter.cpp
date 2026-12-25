@@ -315,6 +315,13 @@ namespace
                     _reserved[std::to_underlying(slot)] = created(slot);
                 }
                     return;
+                case StepProvider::AddressIndex: {
+                    Require(operands.size() == 2 && operands[1].slot == Slot::Immediate);
+                    auto const& address = addressAt(static_cast<std::size_t>(operands[1].value));
+                    Require(address.index.has_value()); // an index-clamped guard's, which folds its index
+                    bindTo(operands[0], *address.index);
+                }
+                    return;
                 case StepProvider::FoldedComparison:
                     Require(operands.size() == 1 && operands[0].slot == Slot::Immediate
                             && _inputs.selection != nullptr);
@@ -325,12 +332,26 @@ namespace
             Require(false); // uncovered(exhaustive-switch)
         }
 
-        /// Binds the result to the guarded address @p operands' second, a Memory operand of slots.
+        /// The guarded address of the instruction's operand @p position; Require: one.
+        [[nodiscard]] GuardedAddress const& addressAt(std::size_t position) const
+        {
+            Require(position < _inputs.addresses.size() && _inputs.addresses[position].has_value());
+            return *_inputs.addresses[position];
+        }
+
+        /// Binds the result to the guarded address @p operands' second: a Memory operand of slots, or an
+        /// operand's guarded address moved on (OperandAddress).
         void bindAddress(std::span<StepOperand const> operands)
         {
             Require(operands.size() == 2 && operands[0].slot == Slot::Result
-                    && operands[1].slot == Slot::Memory);
+                    && (operands[1].slot == Slot::Memory || operands[1].slot == Slot::OperandAddress));
             auto const& address = operands[1];
+            if (address.slot == Slot::OperandAddress)
+            {
+                _bindings.address =
+                    movedOn(addressAt(address.a), static_cast<uint64_t>(displacementOf(address.value)));
+                return;
+            }
             auto const index = static_cast<Slot>(address.b);
             _bindings.address =
                 GuardedAddress { .base = registerOf(static_cast<Slot>(address.a)),

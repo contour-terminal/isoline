@@ -1400,7 +1400,8 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           { "Mov32RR", "Cmp64RR", "trap-if" } },
         { "clampAddress32: the dominating guard's selected index, no instruction of its own",
           [&](Writer const& w) {
-              std::ignore = x64::clampAddress32(
+              std::ignore = x64::testing::clampAddress32(
+                  w,
                   x64::GuardedAddress { .base = general(w), .index = general(w), .displacement = 4 },
                   general(w),
                   8);
@@ -1413,10 +1414,14 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           },
           { "Mov32RR" } },
         { "guardAddress (Enabled)",
-          [&](Writer const& w) { std::ignore = x64::guardAddress(w, general(w), 4, SpectreGuard::Enabled); },
+          [&](Writer const& w) {
+              std::ignore = x64::testing::guardAddress(w, general(w), 4, SpectreGuard::Enabled);
+          },
           { "Lea64RM", "Test64RR", "Cmovcc64RR" } },
         { "guardAddress (Disabled)",
-          [&](Writer const& w) { std::ignore = x64::guardAddress(w, general(w), 4, SpectreGuard::Disabled); },
+          [&](Writer const& w) {
+              std::ignore = x64::testing::guardAddress(w, general(w), 4, SpectreGuard::Disabled);
+          },
           { "Lea64RM" } },
         { "inBoundsAddress",
           [&](Writer const& w) { std::ignore = x64::testing::inBoundsAddress(w, general(w), 0x7FFF'FFFF); },
@@ -1666,7 +1671,8 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
                     // clampAddress takes the selected index of a dominating checkMemoryIndex of the same
                     // index at another offset, which traps where it would have.
                     auto const address =
-                        clamp ? x64::clampAddress32(
+                        clamp ? x64::testing::clampAddress32(
+                                    scratch.writer,
                                     x64::testing::checkMemoryIndex32(scratch.writer,
                                                                      x64::MemoryCheck { .index = index,
                                                                                         .base = base,
@@ -1705,7 +1711,8 @@ TEST_CASE("Lowering.guardsHoldOnEveryEdgeRow")
             {
                 auto scratch = Scratch {};
                 auto const input = scratch.writer.general();
-                auto const moved = x64::guardAddress(scratch.writer, input, offset, SpectreGuard::Enabled);
+                auto const moved =
+                    x64::testing::guardAddress(scratch.writer, input, offset, SpectreGuard::Enabled);
                 auto const evaluation =
                     evaluate(scratch.function, scratch.block, { { std::to_underlying(input), address } });
                 CHECK(evaluation.misunderstood == 0);

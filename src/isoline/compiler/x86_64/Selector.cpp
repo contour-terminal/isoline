@@ -103,7 +103,7 @@ namespace
 
     /// Every operand read only as an address. guardAddress's moves an index-clamped address on by its delta
     /// (intermediate::MemoryClamp::Index), emitting nothing; clampAddress's dominating guard gives it only
-    /// its selected index (clampAddress32()).
+    /// its selected index (StepRows.def's ClampAddress).
     constexpr auto AddressOperandTable = std::to_array<AddressOperand>({
         { .operation = Operation::Load, .operand = 0 },
         { .operation = Operation::Store, .operand = 0 },
@@ -2439,14 +2439,39 @@ namespace
             Operation::CheckMemoryIndex,
         });
 
-        /// The operations whose immediate 1 is an access's static offset, which the offset facts read.
-        static constexpr auto OffsetOperations = std::to_array<Operation>({
-            Operation::CheckMemory,
-            Operation::CheckMemoryContained,
-            Operation::CheckMemoryIndex,
-            Operation::InBoundsAddress,
-            Operation::UnguardedAddress,
+        /// An operation one of whose immediates is an access's static offset, which the offset facts read.
+        struct OffsetOperation
+        {
+            Operation operation; ///< The operation.
+            uint8_t offset;      ///< Which of its immediates the offset is.
+        };
+
+        /// Every operation the offset facts read an offset of.
+        static constexpr auto OffsetOperations = std::to_array<OffsetOperation>({
+            { .operation = Operation::CheckMemory, .offset = 1 },
+            { .operation = Operation::CheckMemoryContained, .offset = 1 },
+            { .operation = Operation::CheckMemoryIndex, .offset = 1 },
+            { .operation = Operation::InBoundsAddress, .offset = 1 },
+            { .operation = Operation::UnguardedAddress, .offset = 1 },
+            { .operation = Operation::GuardAddress, .offset = 0 },
         });
+
+        /// The operations whose operand 0 may be a guarded address folded into its accesses (an index-clamped
+        /// guard's), which AddressFolded reads: such an operand has no register of its own to read.
+        static constexpr auto AddressOperations = std::to_array<Operation>({
+            Operation::GuardAddress,
+        });
+
+        static_assert(intermediate::DominatingGuardOperand == 2,
+                      "StepRows.def's ClampAddress reads the dominating guard's address as operand 2");
+
+        /// Whether the instruction at @p index's operand 0 is a guarded address folded into its accesses,
+        /// which its row reads as an address rather than a register (Fact::AddressFolded).
+        [[nodiscard]] bool isAddressFolded(uint32_t index) const
+        {
+            return std::ranges::contains(AddressOperations, _function.instruction(index).operation)
+                   && guardedAddressOf(operandsOf(index)[0]).has_value();
+        }
 
         /// What holds of the instruction at @p index, its operands in @p registers, as its row's steps test
         /// it: read once, before the first step, so that a step's write does not change what a later one
@@ -2463,9 +2488,11 @@ namespace
                 && !(guard && intermediate::needsNoSelect(*guard)))
                 facts = facts.with(Fact::SpectreGuard);
             auto const operands = operandsOf(index);
-            if (!registers.empty()
-                && machine::registerClassOf(_function.typeOf(operands[0])) == RegisterClass::General
-                && _writer.highHalfOf(registers[0]) == HighHalf::Zero)
+            if (isAddressFolded(index))
+                facts = facts.with(Fact::AddressFolded);
+            else if (!registers.empty()
+                     && machine::registerClassOf(_function.typeOf(operands[0])) == RegisterClass::General
+                     && _writer.highHalfOf(registers[0]) == HighHalf::Zero)
                 facts = facts.with(Fact::HighHalfZero);
             if (instruction.type == Type::F32 || instruction.type == Type::F64)
                 facts = facts.with(Fact::FloatType);
@@ -2473,10 +2500,12 @@ namespace
                 facts = facts.with(Fact::VectorType);
             if (vectorEncodingFor(_features) != VectorEncoding::Legacy)
                 facts = facts.with(Fact::VexEncoding);
-            if (!std::ranges::contains(OffsetOperations, instruction.operation))
+            auto const offsetOperation =
+                std::ranges::find(OffsetOperations, instruction.operation, &OffsetOperation::operation);
+            if (offsetOperation == OffsetOperations.end())
                 return facts;
             auto const immediates = immediatesOf(index);
-            auto const offset = immediates[1];
+            auto const offset = immediates[offsetOperation->offset];
             if (offset == 0)
                 facts = facts.with(Fact::OffsetIsZero);
             if (offset <= Int32Maximum)
@@ -2631,11 +2660,17 @@ namespace
             Require(operands.size() <= StepOperandSlots);
             // A register of each operand the steps read, in operand order; none of an operand read as an
             // immediate, which is then not materialized.
-            auto const read = StepRowTable[std::to_underlying(row)].operandsRead;
+            // An operand folded as a guarded address (AddressFolded) is read as its address, not a register.
+            auto const read =
+                StepRowTable[std::to_underlying(row)].operandsRead & (isAddressFolded(index) ? ~1U : ~0U);
             auto registers = std::array<VirtualRegister, StepOperandSlots> {};
+            auto addresses = std::array<std::optional<GuardedAddress>, StepOperandSlots> {};
             for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
+            {
                 if ((read & (1U << position)) != 0)
                     registers[position] = registerOf(operands[position]);
+                addresses[position] = guardedAddressOf(operands[position]);
+            }
             auto const used = std::span<VirtualRegister const>(registers).first(operands.size());
             auto const immediates = immediatesOf(index);
             // A memory check's bound - span, where the bound's definition made it (BoundLess).
@@ -2648,20 +2683,21 @@ namespace
                 facts = facts.unitedWith(divisionFactsOf(static_cast<uint32_t>(*constant)));
             auto const isI32 = !operands.empty() && _function.typeOf(operands[0]) == Type::I32;
             auto folded = FoldedOperands { *this, index };
-            auto const inputs =
-                StepInputs { .facts = facts,
-                             .operands = used,
-                             .immediates = immediates,
-                             .sharedLimit =
-                                 isMemoryCheck ? boundLessOf(operands[2], immediates[2]) : std::nullopt,
-                             .form = emitter.form,
-                             .alternate = emitter.alternate,
-                             .condition = emitter.condition,
-                             .constant = constant,
-                             .width = isI32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64,
-                             .scale = pattern ? pattern->scale : uint8_t { 1 },
-                             .result = resultClassOf(_function.instruction(index).type),
-                             .selection = &folded };
+            auto const inputs = StepInputs {
+                .facts = facts,
+                .operands = used,
+                .immediates = immediates,
+                .addresses = std::span<std::optional<GuardedAddress> const>(addresses).first(operands.size()),
+                .sharedLimit = isMemoryCheck ? boundLessOf(operands[2], immediates[2]) : std::nullopt,
+                .form = emitter.form,
+                .alternate = emitter.alternate,
+                .condition = emitter.condition,
+                .constant = constant,
+                .width = isI32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64,
+                .scale = pattern ? pattern->scale : uint8_t { 1 },
+                .result = resultClassOf(_function.instruction(index).type),
+                .selection = &folded
+            };
             auto const bindings = x86_64::emitSteps(_writer, stepsOf(row), inputs);
             auto const& second = bindings.registers[std::to_underlying(machine::Slot::Result1)];
             if (bindings.address)
@@ -3403,22 +3439,6 @@ namespace
             case EmitterKind::Shuffle: emitShuffle(index); return;
             case EmitterKind::SwizzleStub:
             case EmitterKind::FusedMultiplyAddStub: emitVectorStub(row, index); return;
-            case EmitterKind::GuardAddress:
-                // An index-clamped address stays within the bytes its check covered however far guardAddress
-                // moves it (guardCovers()), so it moves on with no select: the delta is a displacement.
-                if (auto const address = guardedAddressOf(operands[0]))
-                    defineAddress(index, movedOn(*address, immediates[0]));
-                else
-                    define(index, guardAddress(_writer, registerOf(operands[0]), immediates[0], spectre));
-                return;
-            case EmitterKind::ClampAddress: {
-                // The dominating guard's selected index (the verifier holds it to one of this memory and
-                // index), which an index guard always folds into its accesses.
-                auto const dominating = guardedAddressOf(operands[intermediate::DominatingGuardOperand]);
-                Require(dominating.has_value());
-                defineAddress(index, clampAddress32(*dominating, registerOf(operands[1]), immediates[1]));
-            }
-                return;
             case EmitterKind::Load: {
                 auto const size = static_cast<uint8_t>(immediates[1]);
                 auto const extension = static_cast<intermediate::Extension>(immediates[2]);

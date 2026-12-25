@@ -265,12 +265,13 @@ std::vector<AccessCase> accessCases()
 /// One function whose guard rows a case selects: (param i32 i32) (result i32) over one 32-bit memory.
 struct GuardCase
 {
-    std::string_view name; ///< What it is, unique.
-    SelectionRowId row;    ///< The guard row it selects.
-    SpectreGuard spectre;  ///< The guard.
-    Bounds bounds;         ///< How its memory is bounded.
-    uint64_t minimumPages; ///< The memory's declared minimum.
-    Bytes body;            ///< The function's body.
+    std::string_view name;                              ///< What it is, unique.
+    SelectionRowId row;                                 ///< The guard row it selects.
+    SpectreGuard spectre;                               ///< The guard.
+    Bounds bounds;                                      ///< How its memory is bounded.
+    uint64_t minimumPages;                              ///< The memory's declared minimum.
+    Bytes body;                                         ///< The function's body.
+    MemoryMinimums minimums = MemoryMinimums::Declared; ///< Whether selection is told the memory's minimum.
 };
 
 /// The module of @p guard.
@@ -296,7 +297,7 @@ SelectionOptions optionsOf(GuardCase const& guard)
                                           .offset = 0,
                                           .bounds = guard.bounds,
                                           .minimumPages = guard.minimumPages,
-                                          .minimums = MemoryMinimums::Declared,
+                                          .minimums = guard.minimums,
                                           .placement = Placement::Straight });
     options.optimization = isoline::compiler::x86_64::testing::Optimization::Passes;
     return options;
@@ -308,6 +309,7 @@ std::vector<GuardCase> guardCases()
     using enum SelectionRowId;
     auto const on = SpectreGuard::Enabled;
     auto const off = SpectreGuard::Disabled;
+    auto const unknown = MemoryMinimums::Unknown;
     auto const load = [](uint32_t offset) {
         return memoryAccess(0x28, 2, offset);
     };
@@ -343,6 +345,12 @@ std::vector<GuardCase> guardCases()
           Bounds::GuardPages,
           1,
           code({ sum, { 0x22, 0x00 }, load(0), localGet(0), load(4), { 0x6A } }) },
+        { "guard pointer on 4", GuardAddress, on, Bounds::Explicit, 1, twice(localGet(0), 4), unknown },
+        { "guard pointer off 4", GuardAddress, off, Bounds::Explicit, 1, twice(localGet(0), 4), unknown },
+        { "guard clamp on 4", GuardAddress, on, Bounds::Explicit, Big, twice(localGet(0), 4) },
+        { "guard clamp off 4", GuardAddress, off, Bounds::Explicit, Big, twice(localGet(0), 4) },
+        { "clamp address 4", ClampAddress, on, Bounds::GuardPages, 1, twice(localGet(0), 4) },
+        { "clamp address 16", ClampAddress, on, Bounds::GuardPages, 1, twice(localGet(0), 16) },
     };
 }
 
@@ -2380,4 +2388,26 @@ TEST_CASE("X86_64Steps.addressGuardsEmitTheOldCode")
         CHECK(selected->statistics.hitsOf(guard.row) >= 1);
         CHECK(textOf(*selected->function) == oldEmissionOf(guard.name));
     }
+}
+
+TEST_CASE("X86_64Steps.guardAddressClampIsTheTrapCondition")
+{
+    // GuardAddress compares and traps on nothing: its dominating check did, whose clamp left its address 0.
+    // Its select (test, cmove) keeps that 0 exactly where the address is 0, at offsets that fit a
+    // displacement and past one, so that 0 + offset never becomes an address the guest chose; elsewhere
+    // address + offset.
+    using isoline::compiler::machine::Fact;
+    using isoline::compiler::x86_64::StepRowId;
+    for (auto const offset: { uint64_t { 4 }, uint64_t { 0x7FFF'FFFF }, uint64_t { 0x9000'0000 } })
+        for (auto const address: GuardEdges)
+        {
+            auto facts = isoline::compiler::machine::Facts { Fact::SpectreGuard };
+            if (offset <= 0x7FFF'FFFF)
+                facts = facts.with(Fact::OffsetFitsDisplacement);
+            INFO("offset " << offset << " address " << address);
+            auto const operands = std::array { address };
+            auto const immediates = std::array { offset };
+            auto const outcome = evaluateRow(StepRowId::GuardAddress, facts, operands, immediates);
+            CHECK(outcome.result.low == (address == 0 ? 0 : address + offset));
+        }
 }

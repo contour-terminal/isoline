@@ -166,6 +166,19 @@ template <std::size_t N>
                                                 meaning::bitXor(minuend, difference))) };
 }
 
+/// @p value, an and's result, and the flags test and and set: CF and OF clear, ZF and SF of @p value.
+template <std::size_t N>
+[[nodiscard]] constexpr FlagTerms<N> logicOf(machine::MeaningTerm<N> value)
+{
+    namespace meaning = machine::meaning;
+    auto const clear = value.builder->constant(0, 1);
+    return { .result = value,
+             .carry = clear,
+             .zero = meaning::equal(value, value.builder->constant(0, value.width)),
+             .sign = signOf(value),
+             .overflow = clear };
+}
+
 /// Whether the condition code @p code (ConditionCode's encoding) holds of the flags, 1 bit.
 template <std::size_t N>
 [[nodiscard]] constexpr machine::MeaningTerm<N> conditionHolds(machine::MeaningBuilder<N>& build,

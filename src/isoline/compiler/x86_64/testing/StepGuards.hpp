@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -120,6 +121,49 @@ namespace isoline::compiler::x86_64::testing
     if (bindings.address)
         return pointerOf(writer, *bindings.address);
     return *bindings.registers[std::to_underlying(machine::Slot::Result)];
+}
+
+/// guardAddress (StepRows.def's GuardAddress) of the register @p address, not a folded one: @p address +
+/// @p offset, kept 0 where @p address is 0 under SpectreGuard::Enabled.
+/// @return The register its steps bound to the result.
+[[nodiscard]] inline machine::VirtualRegister guardAddress(Writer const& writer,
+                                                           machine::VirtualRegister address,
+                                                           uint64_t offset,
+                                                           SpectreGuard spectre)
+{
+    using machine::Fact;
+    constexpr auto Int32Maximum = uint64_t { std::numeric_limits<int32_t>::max() };
+    auto facts = machine::Facts {};
+    if (spectre == SpectreGuard::Enabled)
+        facts = facts.with(Fact::SpectreGuard);
+    if (offset <= Int32Maximum)
+        facts = facts.with(Fact::OffsetFitsDisplacement);
+    auto const operands = std::array { address };
+    auto const immediates = std::array { offset };
+    auto const bindings =
+        emitSteps(writer,
+                  stepsOf(StepRowId::GuardAddress),
+                  StepInputs { .facts = facts, .operands = operands, .immediates = immediates });
+    return *bindings.registers[std::to_underlying(machine::Slot::Result)];
+}
+
+/// clampAddress of a 32-bit memory (StepRows.def's ClampAddress): [@p base + the index of @p dominating, a
+/// guarded address that folds one, + @p offset], with no instruction of its own.
+/// @return The guarded address its Bind step made.
+[[nodiscard]] inline GuardedAddress clampAddress32(Writer const& writer,
+                                                   GuardedAddress const& dominating,
+                                                   machine::VirtualRegister base,
+                                                   uint64_t offset)
+{
+    auto const operands = std::array { machine::VirtualRegister {}, base, machine::VirtualRegister {} };
+    auto const addresses =
+        std::array<std::optional<GuardedAddress>, 3> { std::nullopt, std::nullopt, dominating };
+    auto const immediates = std::array<uint64_t, 3> { 0, offset, 0 };
+    auto const bindings =
+        emitSteps(writer,
+                  stepsOf(StepRowId::ClampAddress),
+                  StepInputs { .operands = operands, .immediates = immediates, .addresses = addresses });
+    return *bindings.address;
 }
 
 } // namespace isoline::compiler::x86_64::testing
