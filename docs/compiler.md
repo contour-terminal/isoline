@@ -1551,8 +1551,10 @@ target or instruction form is a matter of rows.
   production operation at each choice a target's `RelaxedChoices.hpp` names, which is what that target's row is
   checked against (the truncations' choice 1, say, x86-64's indefinite 0x80000000 for a NaN or out of range).
 - **The lint** (`scripts/check-lowering-data.py`, the `lint` label) holds `scripts/lowering-data-lists.txt` to the
-  rows that still name a C++ emitter, those without a meaning, and (`[provider]`) the providers that emit code:
-  the file names exactly what the tables compute. It also compares the file with its copy at the merge base of `HEAD` and `origin/master` (or the file
+  rows that still name a C++ emitter, those without a meaning, (`[provider]`) the providers that emit code,
+  (`[expansion]`) each target's pseudos without rows in its `ExpansionRows.def`, and (`[routine]`) each target's
+  `RoutineKind` (entry trampoline, trap exit, entry adapter, typed entry, host adapter) without rows in its
+  `Routines.def` (#541's E23; a table not written yet has no rows): the file names exactly what the tables compute. It also compares the file with its copy at the merge base of `HEAD` and `origin/master` (or the file
   `--base` names) and refuses a line the base has not, so the lists only shrink, and #528 ends with them empty.
   Without git, that ref or the file at the merge base (an offline tarball, the file's first version), there is no
   base, and only the match with the tables is checked.

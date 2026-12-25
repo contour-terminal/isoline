@@ -41,6 +41,60 @@ ISOLINE_ARM64_STEP_PROVIDER(SameAs,    EmitsNothing, "the register of its operan
 ISOLINE_ARM64_STEP_PROVIDER(TableView, EmitsCode, "the table's view")
 """
 
+X86_INSTRUCTIONS = """\
+/// x86-64's pseudo-instructions.
+enum class Pseudo : uint8_t
+{
+    Branch,     ///< Terminator: on a General Use, to its first label, else its second.
+    Return = 4, ///< Terminator: the epilogue and ret, reading the internal result registers, then
+                ///< the bytes ret pops, Immediate, Use.
+    /* An atomic loop, a block comment, with commas. */
+    AtomicLoop
+};
+"""
+
+ARM64_INSTRUCTIONS = """\
+enum class Pseudo : uint8_t
+{
+    /// A General Def, then the constant, then its OperandWidth: one to four words.
+    MoveConstant,
+    Entry, // emits nothing where it stands
+};
+"""
+
+X86_EXPANSIONS = """\
+// every pseudo has rows
+ISOLINE_X86_64_EXPANSION_ROW(Branch, steps)
+ISOLINE_X86_64_EXPANSION_ROW(Return, steps)
+ISOLINE_X86_64_EXPANSION_ROW(AtomicLoop, steps)
+"""
+
+ARM64_EXPANSIONS = """\
+ISOLINE_ARM64_EXPANSION_ROW(MoveConstant, steps)
+ISOLINE_ARM64_EXPANSION_ROW(Entry, steps)
+"""
+
+X86_TARGET = """\
+/// The routines.
+enum class RoutineKind : uint8_t
+{
+    EntryTrampoline, ///< The entry trampoline, the trap exit's start, its frame.
+    HostAdapter,     ///< A typed leaf host adapter.
+};
+"""
+
+ARM64_TARGET = X86_TARGET.replace("HostAdapter, ", "TypedEntry,  ")
+
+X86_ROUTINES = """\
+ISOLINE_X86_64_ROUTINE(EntryTrampoline, rows)
+ISOLINE_X86_64_ROUTINE(HostAdapter, rows)
+"""
+
+ARM64_ROUTINES = """\
+ISOLINE_ARM64_ROUTINE(EntryTrampoline, rows)
+ISOLINE_ARM64_ROUTINE(TypedEntry, rows)
+"""
+
 MEANINGS = """\
 ISOLINE_OPERATION_MEANING(I32Add, 3, ([](auto& build) { return operationTerms(build.constant(0, 32)); }))
 ISOLINE_TRAPPING_OPERATION_MEANING(I8x16Ne, 97, Unreachable, ([](auto& build) { return x; }))
@@ -54,7 +108,15 @@ class CheckLoweringDataTest(unittest.TestCase):
                                (checkLoweringData.TARGETS["arm64"][0], ARM64_ROWS),
                                (checkLoweringData.MEANINGS, MEANINGS),
                                (checkLoweringData.PROVIDERS["x86_64"][0], X86_PROVIDERS),
-                               (checkLoweringData.PROVIDERS["arm64"][0], ARM64_PROVIDERS)):
+                               (checkLoweringData.PROVIDERS["arm64"][0], ARM64_PROVIDERS),
+                               (checkLoweringData.EXPANSIONS["x86_64"][0], X86_INSTRUCTIONS),
+                               (checkLoweringData.EXPANSIONS["x86_64"][1], X86_EXPANSIONS),
+                               (checkLoweringData.EXPANSIONS["arm64"][0], ARM64_INSTRUCTIONS),
+                               (checkLoweringData.EXPANSIONS["arm64"][1], ARM64_EXPANSIONS),
+                               (checkLoweringData.ROUTINES["x86_64"][0], X86_TARGET),
+                               (checkLoweringData.ROUTINES["x86_64"][1], X86_ROUTINES),
+                               (checkLoweringData.ROUTINES["arm64"][0], ARM64_TARGET),
+                               (checkLoweringData.ROUTINES["arm64"][1], ARM64_ROUTINES)):
             (root / relative).parent.mkdir(parents=True, exist_ok=True)
             (root / relative).write_text(text, encoding="utf-8")
         if lists is not None:
@@ -242,6 +304,77 @@ class CheckLoweringDataTest(unittest.TestCase):
             computed = checkLoweringData.computeLists(root)
             self.assertEqual(computed["emitter"], set())
             self.assertEqual(computed["meaning"], {"x86_64:F32Ceil", "arm64:F32Ceil"})
+
+    def test_expansionListsEveryPseudoWithoutRows(self):
+        # A pseudo is listed unless its target's ExpansionRows.def has a row for it; without the file, none has.
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.tree(directory)
+            self.assertEqual(checkLoweringData.computeLists(root)["expansion"], set())
+            (root / checkLoweringData.EXPANSIONS["x86_64"][1]).write_text(
+                X86_EXPANSIONS.replace("ISOLINE_X86_64_EXPANSION_ROW(AtomicLoop, steps)\n", ""), encoding="utf-8")
+            (root / checkLoweringData.EXPANSIONS["arm64"][1]).unlink()
+            self.assertEqual(checkLoweringData.computeLists(root)["expansion"],
+                             {"x86_64:AtomicLoop", "arm64:MoveConstant", "arm64:Entry"})
+            self.assertEqual(self.run_main("--root", directory, "--write"), (0, ""))
+            self.assertIn("[expansion]\narm64:Entry\narm64:MoveConstant\nx86_64:AtomicLoop\n",
+                          (root / checkLoweringData.LISTS).read_text(encoding="utf-8"))
+            self.assertEqual(self.run_main("--root", directory, "--no-git-base")[0], 0)
+            # A row of no pseudo of the enum is refused, as is a header without the enum.
+            (root / checkLoweringData.EXPANSIONS["arm64"][1]).write_text(
+                "ISOLINE_ARM64_EXPANSION_ROW(Missing, steps)\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                checkLoweringData.computeLists(root)
+            (root / checkLoweringData.EXPANSIONS["arm64"][1]).unlink()
+            (root / checkLoweringData.EXPANSIONS["arm64"][0]).write_text("enum class Other {};\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                checkLoweringData.computeLists(root)
+
+    def test_routineListsEveryRoutineKind(self):
+        # A routine is listed unless its target's Routines.def has a row for it; without the file, none has.
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.tree(directory)
+            self.assertEqual(checkLoweringData.computeLists(root)["routine"], set())
+            (root / checkLoweringData.ROUTINES["x86_64"][1]).unlink()
+            (root / checkLoweringData.ROUTINES["arm64"][1]).write_text("ISOLINE_ARM64_ROUTINE(TypedEntry, rows)\n",
+                                                                         encoding="utf-8")
+            self.assertEqual(checkLoweringData.computeLists(root)["routine"],
+                             {"x86_64:EntryTrampoline", "x86_64:HostAdapter", "arm64:EntryTrampoline"})
+            # Unlisted, a routine without rows joins the list, and is refused.
+            self.run_main("--root", directory, "--write")
+            lists = root / checkLoweringData.LISTS
+            lists.write_text(lists.read_text(encoding="utf-8").replace("x86_64:HostAdapter\n", ""),
+                             encoding="utf-8")
+            code, errors = self.run_main("--root", directory, "--no-git-base")
+            self.assertEqual(code, 1)
+            self.assertIn("[routine] x86_64:HostAdapter joins the list: give the routine rows", errors)
+
+    def test_newSectionIsNotHeldToItsBase(self):
+        # A base of the three lists before #541 has no [expansion] or [routine] heading: both are new, seeded from
+        # the tables once, and held to the base only from the commit that has them on.
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.tree(directory)
+            (root / checkLoweringData.EXPANSIONS["x86_64"][1]).unlink()
+            (root / checkLoweringData.ROUTINES["arm64"][1]).unlink()
+            self.run_main("--root", directory, "--write")
+            base = root / "base.txt"
+            base.write_text(self.BASE_LISTS.replace("[emitter]\n", "[emitter]\narm64:I32Add\n"), encoding="utf-8")
+            self.assertEqual(self.run_main("--root", directory, "--base", str(base)), (0, ""))
+            # Once the base has the sections, they only shrink.
+            base.write_text((root / checkLoweringData.LISTS).read_text(encoding="utf-8").replace(
+                "x86_64:Return\n", ""), encoding="utf-8")
+            code, errors = self.run_main("--root", directory, "--base", str(base))
+            self.assertEqual(code, 1)
+            self.assertIn("[expansion] x86_64:Return is new against the base", errors)
+            base.write_text((root / checkLoweringData.LISTS).read_text(encoding="utf-8").replace(
+                "arm64:TypedEntry\n", ""), encoding="utf-8")
+            code, errors = self.run_main("--root", directory, "--base", str(base))
+            self.assertEqual(code, 1)
+            self.assertIn("[routine] arm64:TypedEntry is new against the base", errors)
+
+    def test_enumeratorsAreReadPastComments(self):
+        self.assertEqual(checkLoweringData.enumeratorsOf(X86_INSTRUCTIONS, "Pseudo"), ["Branch", "Return", "AtomicLoop"])
+        self.assertEqual(checkLoweringData.enumeratorsOf(ARM64_INSTRUCTIONS, "Pseudo"), ["MoveConstant", "Entry"])
+        self.assertIsNone(checkLoweringData.enumeratorsOf(X86_TARGET, "Pseudo"))
 
     def test_nestedArgumentsAreOneArgument(self):
         self.assertEqual(checkLoweringData.splitArguments("A, B(c, d), E"), ["A", "B(c, d)", "E"])

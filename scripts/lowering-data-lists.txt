@@ -1,7 +1,8 @@
-# #528's three lists (scripts/check-lowering-data.py): the selection rows that still name an emitter written in
-# C++, the rows whose operation has no meaning, and the Derive step providers that emit code. Each line is
-# <target>:<row> or <target>:<provider>. A name leaves a list in the change that converts it, and none joins one:
-# the lists only shrink, and #528 is done when they are empty.
+# #528's five lists (scripts/check-lowering-data.py): the selection rows that still name an emitter written in
+# C++, the rows whose operation has no meaning, the Derive step providers that emit code, the pseudo-instructions
+# whose expansion is still C++, and the routines generated outside a function body still emitted by C++ (#541).
+# Each line is <target>:<name>. A name leaves a list in the change that converts it, and none joins one: the lists
+# only shrink, and #528 is done when they are empty.
 
 [emitter]
 arm64:AllocateArray
@@ -230,3 +231,73 @@ x86_64:DispatchRows
 x86_64:FoldedComparison
 x86_64:TableView
 x86_64:ZeroExtended
+
+[expansion]
+arm64:AllocateStack
+arm64:CallDirect
+arm64:CallDispatched
+arm64:CallStub
+arm64:Entry
+arm64:ExclusiveCompareExchange
+arm64:ExclusiveReadModifyWrite
+arm64:LoadIncomingFloat
+arm64:LoadIncomingGeneral
+arm64:LoadIncomingVector
+arm64:LoadVectorConstant
+arm64:MoveConstant
+arm64:Poll
+arm64:PollCountdown
+arm64:PollStored
+arm64:RestoreInstanceContext
+arm64:Return
+arm64:Switch
+arm64:TailCallDirect
+arm64:TailCallDispatched
+arm64:ThrowExit
+arm64:Trap
+arm64:TrapIf
+arm64:TrapIfPending
+arm64:TrapIfSubject
+arm64:TrapIfZero
+arm64:TrapIfZeroSubject
+x86_64:AtomicLoop
+x86_64:Branch
+x86_64:CallDirect
+x86_64:CallDispatched
+x86_64:CallStub
+x86_64:CompareBranch
+x86_64:CopyMemory
+x86_64:Entry
+x86_64:FillMemory
+x86_64:FloatCompareBranch
+x86_64:LoadIncomingFloat
+x86_64:LoadIncomingGeneral
+x86_64:LoadIncomingVector
+x86_64:LoadVectorConstant
+x86_64:Poll
+x86_64:PollCountdown
+x86_64:PollStored
+x86_64:RestoreInstanceContext
+x86_64:Return
+x86_64:SharedCopyMemory
+x86_64:SharedFillMemory
+x86_64:Switch
+x86_64:TailCallDirect
+x86_64:TailCallDispatched
+x86_64:ThrowExit
+x86_64:Trap
+x86_64:TrapIf
+x86_64:TrapIfPending
+x86_64:TrapIfSubject
+
+[routine]
+arm64:EntryAdapter
+arm64:EntryTrampoline
+arm64:HostAdapter
+arm64:TrapExit
+arm64:TypedEntry
+x86_64:EntryAdapter
+x86_64:EntryTrampoline
+x86_64:HostAdapter
+x86_64:TrapExit
+x86_64:TypedEntry

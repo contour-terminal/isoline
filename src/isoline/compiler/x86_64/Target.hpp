@@ -8,6 +8,7 @@
 // a description it cannot serve; stateless thereafter, so one target serves every compile for its
 // description.
 
+#include <cstdint>
 #include <expected>
 #include <span>
 
@@ -20,6 +21,20 @@
 
 namespace isoline::compiler::x86_64
 {
+
+/// The routines the x86-64 target generates outside a function body (#541's E23), each emitted once per
+/// module or per signature by an ITarget member: scripts/lowering-data-lists.txt's [routine] lists those its
+/// Routines.def has no rows for yet, which stage 7 makes steps (machine/Routines.hpp's RoutineRow, Task L8).
+enum class RoutineKind : uint8_t
+{
+    EntryTrampoline, ///< The module's entry trampoline, up to its return (emitEntryTrampoline()).
+    /// The module's trap exit, which every trap site and failed stub jumps to: the unwinding path back to the
+    /// trampoline's frame, its shadow stack unwound (emitEntryTrampoline()).
+    TrapExit,
+    EntryAdapter, ///< The entry adapter of a signature (emitEntryAdapter()).
+    TypedEntry,   ///< The typed entry of a signature (emitTypedEntry()).
+    HostAdapter,  ///< The typed leaf host adapter of a signature (emitHostAdapter()).
+};
 
 /// The x86-64 code generator for one target description.
 class X64Target final: public machine::ITarget

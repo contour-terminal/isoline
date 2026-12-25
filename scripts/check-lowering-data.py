@@ -1,9 +1,10 @@
 #!/usr/bin/env -S python3 -I
 # SPDX-License-Identifier: Apache-2.0
-"""Holds #528's three lists to scripts/lowering-data-lists.txt, which may only shrink.
+"""Holds #528's five lists to scripts/lowering-data-lists.txt, which may only shrink.
 
 Lowering as data (#528, docs/design/528-lowering-as-data.md) converts every row of both targets' Selection.def to
-the step form, and gives every row a meaning. Three lists say how far that has come:
+the step form, and gives every row a meaning; stage 7 (#541) makes every pseudo-instruction's expansion and every
+routine generated outside a function body steps too. Five lists say how far that has come:
 
   [emitter]   rows that still name an emitter written in C++: anything but steps(), nothing(), stubCall() (a stub
               call by its StubRows.def row, #528's E6) and the step data a target already had (x86-64's
@@ -15,6 +16,12 @@ the step form, and gives every row a meaning. Three lists say how far that has c
               macro counts, a relaxed operation's ISOLINE_RELAXED_OPERATION_MEANING (one per choice) among them.
   [provider]  the providers of Derive steps that emit code (each target's StepProviders.def rows marked
               EmitsCode): C++ a step calls, which is no data yet.
+  [expansion] each target's pseudo-instructions (its Instructions.hpp's Pseudo enum) whose expansion after
+              register allocation is still a C++ case: every one its ExpansionRows.def has no row for (#541's E23;
+              a missing file has none).
+  [routine]   each target's routines generated outside a function body (its Target.hpp's RoutineKind enum: the
+              entry trampoline, the trap exit, the entry adapter, the typed entry, the host adapter) still emitted
+              by C++: every one its Routines.def has no row for (a missing file has none).
 
 The lists file must name exactly the rows the tables compute, so that a converted row is taken off it in the same
 change. It is also compared with an older copy of itself, the base: a line it has that the base has not is refused,
@@ -60,13 +67,41 @@ PROVIDERS = {
 # A provider row's effects (machine::ProviderEffect).
 EFFECTS = ("EmitsNothing", "EmitsCode")
 
-SECTIONS = ("emitter", "meaning", "provider")
+# Per target: the header of its Pseudo enum, and its table of expansion rows with the macro of a row, whose first
+# argument names the pseudo. The table may not exist yet: then no pseudo has rows.
+EXPANSIONS = {
+    "x86_64": (pathlib.Path("src/isoline/compiler/x86_64/Instructions.hpp"),
+               pathlib.Path("src/isoline/compiler/x86_64/ExpansionRows.def"), "ISOLINE_X86_64_EXPANSION_ROW"),
+    "arm64": (pathlib.Path("src/isoline/compiler/arm64/Instructions.hpp"),
+              pathlib.Path("src/isoline/compiler/arm64/ExpansionRows.def"), "ISOLINE_ARM64_EXPANSION_ROW"),
+}
+
+# Per target: the header of its RoutineKind enum, and its table of routine rows with the macro of a row, whose first
+# argument names the routine. The table may not exist yet: then no routine has rows.
+ROUTINES = {
+    "x86_64": (pathlib.Path("src/isoline/compiler/x86_64/Target.hpp"),
+               pathlib.Path("src/isoline/compiler/x86_64/Routines.def"), "ISOLINE_X86_64_ROUTINE"),
+    "arm64": (pathlib.Path("src/isoline/compiler/arm64/Target.hpp"),
+              pathlib.Path("src/isoline/compiler/arm64/Routines.def"), "ISOLINE_ARM64_ROUTINE"),
+}
+
+SECTIONS = ("emitter", "meaning", "provider", "expansion", "routine")
+
+# What converts an entry of each section, for the message that refuses one joining it.
+CONVERSIONS = {
+    "emitter": "convert its row to steps",
+    "meaning": "give its operation a meaning",
+    "provider": "make its provider steps",
+    "expansion": "give the pseudo expansion rows",
+    "routine": "give the routine rows",
+}
 
 HEADER = """\
-# #528's three lists (scripts/check-lowering-data.py): the selection rows that still name an emitter written in
-# C++, the rows whose operation has no meaning, and the Derive step providers that emit code. Each line is
-# <target>:<row> or <target>:<provider>. A name leaves a list in the change that converts it, and none joins one:
-# the lists only shrink, and #528 is done when they are empty.
+# #528's five lists (scripts/check-lowering-data.py): the selection rows that still name an emitter written in
+# C++, the rows whose operation has no meaning, the Derive step providers that emit code, the pseudo-instructions
+# whose expansion is still C++, and the routines generated outside a function body still emitted by C++ (#541).
+# Each line is <target>:<name>. A name leaves a list in the change that converts it, and none joins one: the lists
+# only shrink, and #528 is done when they are empty.
 """
 
 
@@ -118,6 +153,42 @@ def providersOf(text, macro):
     return providers
 
 
+def enumeratorsOf(text, name):
+    """The enumerators of the enum class @p name in a header's text, in order (comments dropped, an initializer
+    ignored)."""
+    match = re.search(r"\benum\s+class\s+" + name + r"\b[^{;]*\{(.*?)\}\s*;", text, re.DOTALL)
+    if match is None:
+        return None
+    body = re.sub(r"/\*.*?\*/", "", match.group(1), flags=re.DOTALL)
+    body = re.sub(r"//[^\n]*", "", body)
+    names = []
+    for part in body.split(","):
+        enumerator = re.match(r"\s*([A-Za-z_][A-Za-z0-9_]*)", part)
+        if enumerator:
+            names.append(enumerator.group(1))
+    return names
+
+
+def rowNamesOf(text, macro):
+    """The first argument of each row of an X-macro table's text: the name each row is for."""
+    return re.findall(r"^\s*" + macro + r"\(\s*([A-Za-z0-9_]+)\s*[,)]", text, re.MULTILINE)
+
+
+def uncoveredOf(root, target, header, enumName, table, macro):
+    """The enumerators of @p enumName in @p header under @p root that @p table's rows (by @p macro) do not name, as
+    '<target>:<name>'; refuses an enum that is missing, or a row that names no enumerator of it."""
+    names = enumeratorsOf((root / header).read_text(encoding="utf-8"), enumName)
+    if names is None:
+        raise SystemExit(f"{header}: no enum class {enumName}")
+    covered = set()
+    if (root / table).exists():
+        covered = set(rowNamesOf((root / table).read_text(encoding="utf-8"), macro))
+    unknown = sorted(covered - set(names))
+    if unknown:
+        raise SystemExit(f"{table}: {', '.join(unknown)} is no {enumName} of {header}")
+    return {f"{target}:{name}" for name in names if name not in covered}
+
+
 # An include of another meanings file, by its path under src/.
 INCLUDE = re.compile(r'^\s*#\s*include\s*<(isoline/compiler/intermediate/OperationMeanings[A-Za-z]*\.def)>', re.MULTILINE)
 
@@ -152,6 +223,10 @@ def computeLists(root):
         for name, effect in providersOf((root / table).read_text(encoding="utf-8"), macro).items():
             if effect == "EmitsCode":
                 lists["provider"].add(f"{target}:{name}")
+    for target, (header, table, macro) in EXPANSIONS.items():
+        lists["expansion"] |= uncoveredOf(root, target, header, "Pseudo", table, macro)
+    for target, (header, table, macro) in ROUTINES.items():
+        lists["routine"] |= uncoveredOf(root, target, header, "RoutineKind", table, macro)
     return lists
 
 
@@ -193,8 +268,7 @@ def problemsOf(computed, recorded, base=None, baseSections=SECTIONS):
     problems = []
     for section in SECTIONS:
         for entry in sorted(computed[section] - recorded[section]):
-            problems.append(f"[{section}] {entry} joins the list: convert it, give its operation a meaning, or "
-                            "make its provider steps; the lists only shrink")
+            problems.append(f"[{section}] {entry} joins the list: {CONVERSIONS[section]}; the lists only shrink")
         for entry in sorted(recorded[section] - computed[section]):
             problems.append(f"[{section}] {entry} has left the list: remove its line from {LISTS}")
         if base is not None and section in baseSections:
@@ -253,7 +327,8 @@ def main(argv=None):
     if problems:
         return 1
     print(f"lowering data: {len(recorded['emitter'])} rows name a C++ emitter, "
-          f"{len(recorded['meaning'])} rows have no meaning, {len(recorded['provider'])} providers emit code"
+          f"{len(recorded['meaning'])} rows have no meaning, {len(recorded['provider'])} providers emit code, "
+          f"{len(recorded['expansion'])} pseudos expand in C++, {len(recorded['routine'])} routines are C++"
           + (f"; none new against {baseName}" if base is not None else "; no base to compare with"))
     return 0
 

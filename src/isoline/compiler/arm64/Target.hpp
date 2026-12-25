@@ -25,6 +25,20 @@
 namespace isoline::compiler::arm64
 {
 
+/// The routines the arm64 target generates outside a function body (#541's E23), each emitted once per module
+/// or per signature by an ITarget member: scripts/lowering-data-lists.txt's [routine] lists those its
+/// Routines.def has no rows for yet, which stage 7 makes steps (machine/Routines.hpp's RoutineRow, Task L8).
+enum class RoutineKind : uint8_t
+{
+    EntryTrampoline, ///< The module's entry trampoline, up to its return (emitEntryTrampoline()).
+    /// The module's trap exit, which every trap site and failed stub jumps to: the unwinding path back to the
+    /// trampoline's frame, its shadow stack unwound (emitEntryTrampoline()).
+    TrapExit,
+    EntryAdapter, ///< The entry adapter of a signature (emitEntryAdapter()).
+    TypedEntry,   ///< The typed entry of a signature (emitTypedEntry()).
+    HostAdapter,  ///< The typed leaf host adapter of a signature (emitHostAdapter()).
+};
+
 /// The most bytes of code one arm64 module spans: what b and bl reach (±128 MiB), from its first byte to its
 /// last (P6 Decision "Branch ranges").
 inline constexpr auto Arm64CodeLimit = uint64_t { 128 } << 20;

@@ -96,9 +96,11 @@ library.
 
 ## The lint
 
-`check-lowering-data` (the `lint` label) computes from the tables three lists: the rows that still name a C++
+`check-lowering-data` (the `lint` label) computes from the tables five lists: the rows that still name a C++
 emitter of their own (`special()`, x86-64's `sequence()`, and the generic C++ shapes not yet steps), the rows
-without a meaning, and the Derive step providers marked `EmitsCode` in a target's `StepProviders.def`. It compares them with `scripts/lowering-data-lists.txt`, which must name exactly those rows, so a name that
+without a meaning, the Derive step providers marked `EmitsCode` in a target's `StepProviders.def`, and (stage 7,
+#541's E23) each target's pseudos whose expansion has no rows in its `ExpansionRows.def` (`[expansion]`) and each
+`RoutineKind` of its `Target.hpp` without rows in its `Routines.def` (`[routine]`). It compares them with `scripts/lowering-data-lists.txt`, which must name exactly those rows, so a name that
 left a list is removed from the file in the same change. It compares the file with its copy at the merge base of
 `HEAD` and `origin/master` too (or with the file `--base` names), and refuses a line that copy has not, so no name
 joins a list and the lists only shrink, reaching empty at stage 7. Where git, the ref or the file at the merge base
