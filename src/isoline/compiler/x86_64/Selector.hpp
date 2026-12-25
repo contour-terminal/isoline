@@ -315,11 +315,6 @@ enum class EmitterKind : uint8_t
     LoadTableElement,     ///< loadRef().
     StoreTableElement,    ///< storeRef().
     TableSize,            ///< A table's size through its view.
-    LoadDispatchType,     ///< A dispatch row's TypeId.
-    TypeId,               ///< A module type's TypeId.
-    RefNull,              ///< A null Ref's word.
-    RefFunc,              ///< A function's Ref word, from its address.
-    RefIsNull,            ///< Whether a Ref's kind is Null.
     LoadGlobal,           ///< A global's cell read.
     StoreGlobal,          ///< A global's cell written.
     LoadContext,          ///< A context value: the step countdown, memory 0's base or bound.
@@ -360,7 +355,7 @@ enum class EmitterKind : uint8_t
     ThrowReference,
     EntryPoll,   ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
     EntryCharge, ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
-    // Garbage collection (P20b; LoweringAggregates.cpp), from HeapBase to ConvertView one group.
+    // Garbage collection (P20b; LoweringAggregates.cpp), from HeapBase to CopyArrayInline one group.
     HeapBase,    ///< heapBase: the GC heap view's base, and its start and bound for the accesses of it.
     LoadField,   ///< loadField: an object's heap-bound check (D12), then the field's load.
     StoreField,  ///< storeField: an object's heap-bound check (D12), then the field's store.
@@ -373,10 +368,6 @@ enum class EmitterKind : uint8_t
     BulkArray, ///< bulkArray: the operands to the host scratch, then the BulkArray stub.
     /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.
     CopyArrayInline,
-    RefEq,       ///< ref.eq: both words compared but for their views' bytes.
-    RefI31,      ///< ref.i31: the low 31 bits shifted into the address, the I31 kind beside them.
-    I31Get,      ///< i31.get: the address shifted down, sign-extended from bit 30 for i31.get_s.
-    ConvertView, ///< convertView: the word's view byte rewritten, a null's to its hierarchy's bottom.
     /// An operation x86-64 does not lower: selection refuses it UnsupportedFeature, naming the feature its
     /// parameter holds, before anything of it is emitted. No row is one today (the tail-call terminators'
     /// were, until P5b Task 6 lowered them); checkModule() refuses such a feature's modules first, so only a

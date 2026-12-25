@@ -16,6 +16,7 @@
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/validate/Subtyping.hpp>
 
 namespace isoline::compiler::x86_64
 {
@@ -236,6 +237,16 @@ namespace
                 case ImmediateTransform::WordOfLane: return (value % 16) / 2;
                 case ImmediateTransform::TimesPointer: return value * sizeof(void*);
                 case ImmediateTransform::Pair: break; // emitForm() spreads it into two operands
+                case ImmediateTransform::TimesTypeId: return value * sizeof(runtime::TypeId);
+                case ImmediateTransform::TimesFunctionAddress: return value * sizeof(runtime::FuncAddr);
+                case ImmediateTransform::NullReference:
+                    return uint64_t { std::to_underlying(runtime::RefKind::Null) }
+                           | (value << intermediate::RefWordHeapKindShift);
+                case ImmediateTransform::HeapKindBits: return value << intermediate::RefWordHeapKindShift;
+                case ImmediateTransform::BottomHeapKindBits:
+                    return uint64_t {
+                        std::to_underlying(validate::HeapTable[static_cast<std::size_t>(value)].bottom)
+                    } << intermediate::RefWordHeapKindShift;
             }
             Require(false); // uncovered(exhaustive-switch)
             return value;   // uncovered(exhaustive-switch)

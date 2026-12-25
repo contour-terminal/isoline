@@ -94,7 +94,6 @@ x86_64:CallIndirect
 x86_64:CallReference
 x86_64:CallStub
 x86_64:CaughtValue
-x86_64:ConvertView
 x86_64:CopyArrayInline
 x86_64:CopyMemory
 x86_64:CountdownPastEntry
@@ -102,12 +101,10 @@ x86_64:EnterFrame
 x86_64:EnterFrameAtEntry
 x86_64:FillMemory
 x86_64:HeapBase
-x86_64:I31Get
 x86_64:InterruptFlagAddress
 x86_64:Jump
 x86_64:LeaveFrame
 x86_64:LoadContext
-x86_64:LoadDispatchType
 x86_64:LoadField
 x86_64:LoadGlobal
 x86_64:LoadTableElement
@@ -115,11 +112,6 @@ x86_64:Poll
 x86_64:PollCountdown
 x86_64:PollStored
 x86_64:PollStoredAtEntry
-x86_64:RefEq
-x86_64:RefFunc
-x86_64:RefI31
-x86_64:RefIsNull
-x86_64:RefNull
 x86_64:ReserveArray
 x86_64:ReserveObject
 x86_64:Return
@@ -141,7 +133,6 @@ x86_64:Trap
 x86_64:TrapCountdown
 x86_64:TrapIf
 x86_64:TrapIfCompare
-x86_64:TypeId
 
 [meaning]
 arm64:AllocateArray

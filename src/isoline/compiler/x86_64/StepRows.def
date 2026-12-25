@@ -1206,4 +1206,59 @@ ISOLINE_X86_64_STEP_ROW(StoredReadModifyWriteImmediate,
 ISOLINE_X86_64_STEP_ROW(Fence,
     instruction(Mnemonic::Mfence, {}))
 
+// References and types (#540). ref.null [heap kind]: its word, RefKind::Null and the heap kind above it, a constant;
+// ref.func [function]: the function's address from the instance context's functions, shifted above the kind and
+// heap kind of a function; ref.is_null: the kind byte tested (a null's is 0), set where zero.
+ISOLINE_X86_64_STEP_ROW(RefNull,
+    constant(Result, 0, NullReference))
+ISOLINE_X86_64_STEP_ROW(RefFunc,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextFunctions)) }),
+    instruction(Mnemonic::Mov32RM, { def(Result), memory(General0, None, 1, displacementOf(0, TimesFunctionAddress)) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(Result), immediateValue(RefAddressShift) }),
+    instruction(Mnemonic::Or64RI, { useDef(Result), immediateValue(FunctionReferenceBits) }))
+ISOLINE_X86_64_STEP_ROW(RefIsNull,
+    instruction(Mnemonic::Test8RR, { use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Setcc8R, { condition(Equal), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
+
+// ref.eq: both words less their heap kinds, compared; i31 boxing: the value's low 31 bits shifted to the address,
+// the kind and heap kind of an i31 or'd in; i31.get_s and i31.get_u [extension]: the address shifted down, its
+// bit 30 sign-extended where SignExtends.
+ISOLINE_X86_64_STEP_ROW(RefEq,
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::And64RI, { useDef(General0), immediateValue(RefWordWithoutView) }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand1) }),
+    instruction(Mnemonic::And64RI, { useDef(General1), immediateValue(RefWordWithoutView) }),
+    instruction(Mnemonic::Cmp64RR, { use(General0), use(General1) }),
+    instruction(Mnemonic::Setcc8R, { condition(Equal), def(General2) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General2) }))
+ISOLINE_X86_64_STEP_ROW(RefI31,
+    instruction(Mnemonic::Mov32RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::And32RI, { useDef(Result), immediateValue(I31PayloadMask) }),
+    instruction(Mnemonic::Shl64RI8, { useDef(Result), immediateValue(RefAddressShift) }),
+    instruction(Mnemonic::Or64RI, { useDef(Result), immediateValue(I31ReferenceBits) }))
+ISOLINE_X86_64_STEP_ROW(I31Get,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(Result), immediateValue(RefAddressShift) }),
+    instruction(Mnemonic::Shl32RI8, { useDef(Result), immediateValue(1) }, Facts { SignExtends }),
+    instruction(Mnemonic::Sar32RI8, { useDef(Result), immediateValue(1) }, Facts { SignExtends }))
+
+// any.convert_extern and extern.convert_any [top]: the word less its heap kind, the hierarchy's top or'd in, or its
+// bottom where the reference is null (its kind byte 0).
+ISOLINE_X86_64_STEP_ROW(ConvertView,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    instruction(Mnemonic::And64RI, { useDef(Result), immediateValue(RefWordWithoutView) }),
+    instruction(Mnemonic::Mov32RI, { def(General0), immediateOf(0, HeapKindBits) }),
+    instruction(Mnemonic::Mov32RI, { def(General1), immediateOf(0, BottomHeapKindBits) }),
+    instruction(Mnemonic::Test8RR, { use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Equal), useDef(General0), use(General1) }),
+    instruction(Mnemonic::Or64RR, { useDef(Result), use(General0) }))
+
+// A dispatch row's TypeId; a module type's [type], from the instance context's TypeIds.
+ISOLINE_X86_64_STEP_ROW(LoadDispatchType,
+    instruction(Mnemonic::Mov32RM, { def(Result), memory(Operand0, None, 1, fixedDisplacement(FixedOffset::DispatchTypeId)) }))
+ISOLINE_X86_64_STEP_ROW(TypeId,
+    instruction(Mnemonic::Mov64RM, { def(General0), instanceContextAt(fixedDisplacement(FixedOffset::ContextTypeIds)) }),
+    instruction(Mnemonic::Mov32RM, { def(Result), memory(General0, None, 1, displacementOf(0, TimesTypeId)) }))
+
 // clang-format on

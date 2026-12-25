@@ -85,9 +85,12 @@ enum class FixedOffset : uint8_t
     TableSize,        ///< runtime::TableView::size.
     DispatchCapacity, ///< ExecutionState::dispatchCapacity.
     // The instance context's tables of the runtime's records (#540), and the records' fields.
-    ContextMemories, ///< InstanceContext::memories: the memories' views.
-    MemoryViewBase,  ///< runtime::MemoryView::base.
-    MemoryViewBytes, ///< runtime::MemoryView::bytes.
+    ContextMemories,  ///< InstanceContext::memories: the memories' views.
+    MemoryViewBase,   ///< runtime::MemoryView::base.
+    MemoryViewBytes,  ///< runtime::MemoryView::bytes.
+    ContextTypeIds,   ///< InstanceContext::typeIds: the module's types' TypeIds.
+    ContextFunctions, ///< InstanceContext::functions: the functions' addresses.
+    DispatchTypeId,   ///< runtime::FunctionDispatch::typeId.
 };
 
 /// Each FixedOffset's displacement, at its enumerator's index.
@@ -99,9 +102,12 @@ inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
     static_cast<int64_t>(layoutOf(InstanceContextField::Memories).offset),
     static_cast<int64_t>(layoutOf(MemoryViewField::Base).offset),
     static_cast<int64_t>(layoutOf(MemoryViewField::Bytes).offset),
+    static_cast<int64_t>(layoutOf(InstanceContextField::TypeIds).offset),
+    static_cast<int64_t>(layoutOf(InstanceContextField::Functions).offset),
+    static_cast<int64_t>(layoutOf(FunctionDispatchField::TypeId).offset),
 });
 
-static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::MemoryViewBytes) + 1U,
+static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::DispatchTypeId) + 1U,
               "FixedOffsetValues must hold one displacement per FixedOffset, at its enumerator's index");
 
 static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
@@ -154,6 +160,15 @@ enum class ImmediateTransform : uint8_t
     /// the operand's `value` names (immediatePair(); a pseudo-instruction of more operands than a step
     /// holds).
     Pair,
+    TimesTypeId,          ///< The immediate times a runtime::TypeId's bytes: a module type's TypeId.
+    TimesFunctionAddress, ///< The immediate times a runtime::FuncAddr's bytes: a function's address.
+    /// A null Ref's word of the heap kind the immediate names: RefKind::Null, the kind above it
+    /// (intermediate::RefWordHeapKindShift).
+    NullReference,
+    HeapKindBits, ///< The heap kind the immediate names, at its place in a Ref's word.
+    /// The bottom of the heap hierarchy whose top the immediate names (validate::HeapTable), at its place in
+    /// a Ref's word: a converted null's view.
+    BottomHeapKindBits,
 };
 
 /// What a ForEach step of x86-64's iterates over (machine::StepKind::ForEach's source), one per row of
@@ -738,6 +753,29 @@ namespace rowSteps
     {
         return stepOf(StepKind::Bind, 0, { def(Slot::Result), address }, when, unless);
     }
+
+    /// A Ref word less its heap kind byte: what two references compare equal by, and what a converted
+    /// reference keeps of its word.
+    inline constexpr auto RefWordWithoutView =
+        static_cast<int32_t>(~(int64_t { 0xFF } << intermediate::RefWordHeapKindShift));
+
+    /// The kind and heap kind of a function's Ref word: RefKind::Func, and AbstractHeapType::Func above it.
+    inline constexpr auto FunctionReferenceBits = static_cast<int32_t>(
+        std::to_underlying(runtime::RefKind::Func)
+        | (std::to_underlying(binary::AbstractHeapType::Func) << intermediate::RefWordHeapKindShift));
+
+    /// The kind and heap kind of an i31's Ref word: RefKind::I31, and AbstractHeapType::Any above it.
+    inline constexpr auto I31ReferenceBits = static_cast<int32_t>(
+        std::to_underlying(runtime::RefKind::I31)
+        | (std::to_underlying(binary::AbstractHeapType::Any) << intermediate::RefWordHeapKindShift));
+
+    /// An i31's payload: the value's low 31 bits.
+    inline constexpr auto I31PayloadMask = int32_t { 0x7FFF'FFFF };
+
+    /// Where a Ref word's address starts (intermediate::RefWordAddressShift), as a shift's immediate.
+    inline constexpr auto RefAddressShift = static_cast<int32_t>(intermediate::RefWordAddressShift);
+
+    static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
 
     using enum machine::Slot;
     using enum machine::Fact;

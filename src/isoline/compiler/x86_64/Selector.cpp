@@ -339,7 +339,7 @@ namespace
         return isStepRow(baseline, StepRowId::Compare) || isStepRow(baseline, StepRowId::TestZero)
                || isStepRow(baseline, StepRowId::FloatCompare)
                || isStepRow(baseline, StepRowId::FloatCompareSwapped)
-               || baseline.kind == EmitterKind::RefIsNull;
+               || isStepRow(baseline, StepRowId::RefIsNull);
     }
 
     /// Whether @p operation's baseline row in @p table is a zero test (i32.eqz, i64.eqz).
@@ -1970,15 +1970,13 @@ namespace
                 folded.right = operandOf(operands[swapped ? 0 : 1]);
                 return folded;
             }
-            switch (baseline.kind)
+            if (isStepRow(baseline, StepRowId::RefIsNull))
             {
-                case EmitterKind::RefIsNull:
-                    // A null Ref's kind byte is 0 (RefIsNull's row): test of the low byte, true on Equal.
-                    folded.form = Mnemonic::Test8RR;
-                    folded.condition = ConditionCode::Equal;
-                    folded.right = folded.left;
-                    return folded;
-                default: break;
+                // A null Ref's kind byte is 0 (RefIsNull's row): test of the low byte, true on Equal.
+                folded.form = Mnemonic::Test8RR;
+                folded.condition = ConditionCode::Equal;
+                folded.right = folded.left;
+                return folded;
             }
             Require(isStepRow(baseline, StepRowId::Compare));
             // A dispatch row's TypeId its trap reads in memory (dispatchTypeReadOf()): the other operand
@@ -2491,6 +2489,13 @@ namespace
 
         /// Every fact of an operation's immediates its row's steps test.
         static constexpr auto ImmediateFacts = std::to_array<ImmediateFact>({
+            { .operation = Operation::I31Get,
+              .fact = machine::Fact::SignExtends,
+              .holds =
+                  [](std::span<uint64_t const> immediates) {
+                      return static_cast<intermediate::Extension>(immediates[0])
+                             == intermediate::Extension::Sign;
+                  } },
             { .operation = Operation::AtomicReadModifyWrite,
               .fact = machine::Fact::AtomicLoops,
               .holds =
@@ -3286,7 +3291,7 @@ namespace
             emitStepRow(row, index);
         else if (kind == EmitterKind::StubCall)
             emitStubCall(static_cast<StubRowId>(row.emitter.parameter), index);
-        else if (kind >= EmitterKind::HeapBase && kind <= EmitterKind::ConvertView)
+        else if (kind >= EmitterKind::HeapBase && kind <= EmitterKind::CopyArrayInline)
             emitAggregate(row, index);
         else if (kind <= EmitterKind::VectorSequence)
             emitArithmetic(row, index);
@@ -3541,25 +3546,6 @@ namespace
                 define(index, plan.copied);
             }
                 return;
-            case EmitterKind::RefEq:
-                define(index, referencesEqual(_writer, registerOf(operands[0]), registerOf(operands[1])));
-                return;
-            case EmitterKind::RefI31: define(index, boxI31(_writer, registerOf(operands[0]))); return;
-            case EmitterKind::I31Get:
-                define(index,
-                       unboxI31(_writer,
-                                registerOf(operands[0]),
-                                static_cast<intermediate::Extension>(immediates[0])));
-                return;
-            case EmitterKind::ConvertView: {
-                auto const top = static_cast<binary::AbstractHeapType>(immediates[0]);
-                define(index,
-                       convertView(_writer,
-                                   registerOf(operands[0]),
-                                   top,
-                                   validate::HeapTable[static_cast<std::size_t>(top)].bottom));
-            }
-                return;
             default: Require(false); // uncovered(kind-of-another-group)
         }
     }
@@ -3628,52 +3614,6 @@ namespace
         auto const immediates = immediatesOf(index);
         switch (row.emitter.kind)
         {
-            case EmitterKind::LoadDispatchType:
-                define(index,
-                       fieldOf(registerOf(operands[0]),
-                               layoutOf(FunctionDispatchField::TypeId).offset,
-                               IntegerWidth::Bits32));
-                return;
-            case EmitterKind::TypeId: {
-                auto const identifiers = _writer.general();
-                _writer.emit(Mnemonic::Mov64RM,
-                             { _writer.def(identifiers),
-                               at(Gpr::R14, layoutOf(InstanceContextField::TypeIds).offset) });
-                define(index,
-                       fieldOf(identifiers, immediates[0] * sizeof(runtime::TypeId), IntegerWidth::Bits32));
-            }
-                return;
-            case EmitterKind::RefNull:
-                define(index,
-                       materializeInteger(_writer,
-                                          IntegerWidth::Bits64,
-                                          uint64_t { std::to_underlying(runtime::RefKind::Null) }
-                                              | (immediates[0] << intermediate::RefWordHeapKindShift)));
-                return;
-            case EmitterKind::RefFunc: {
-                auto const functions = _writer.general();
-                _writer.emit(Mnemonic::Mov64RM,
-                             { _writer.def(functions),
-                               at(Gpr::R14, layoutOf(InstanceContextField::Functions).offset) });
-                auto const word =
-                    fieldOf(functions, immediates[0] * sizeof(runtime::FuncAddr), IntegerWidth::Bits32);
-                _writer.emit(Mnemonic::Shl64RI8,
-                             { _writer.useDef(word), immediate(intermediate::RefWordAddressShift) });
-                auto const kind = uint64_t { std::to_underlying(runtime::RefKind::Func) }
-                                  | (uint64_t { std::to_underlying(binary::AbstractHeapType::Func) }
-                                     << intermediate::RefWordHeapKindShift);
-                _writer.emit(Mnemonic::Or64RI,
-                             { _writer.useDef(word), immediate(static_cast<int64_t>(kind)) });
-                define(index, word);
-            }
-                return;
-            case EmitterKind::RefIsNull: {
-                auto const reference = registerOf(operands[0]);
-                static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
-                _writer.emit(Mnemonic::Test8RR, { _writer.use(reference), _writer.use(reference) });
-                define(index, flagOf(ConditionCode::Equal));
-            }
-                return;
             case EmitterKind::LoadGlobal:
             case EmitterKind::StoreGlobal: {
                 // A global's RawValue cell: a value at its own width in word 0, a Ref in both words.
