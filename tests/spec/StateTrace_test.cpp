@@ -737,7 +737,8 @@ TEST_CASE("StateTrace.debugCodeShowsTheInvocationsBelow")
                 CHECK(compared->read > 300);
                 CHECK(actual == expected);
                 // A failure passes through the host function or is swallowed there.
-                CHECK(std::ranges::contains(expected, "trap") != module.contains("(call $swallow"));
+                CHECK(std::ranges::contains(expected, std::string { "trap" })
+                      != module.contains("(call $swallow"));
             }
         }
 }
