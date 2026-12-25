@@ -160,10 +160,13 @@ enum class Fact : uint8_t
     PointerBiasUnscaled,
     /// The value the instruction stores is the constant 0: the zero register is stored.
     StoredValueIsZero,
+    /// The entry the instruction's immediate 0 indexes, of an array the instance context points at, is within
+    /// a scaled load's reach (arm64's ldr: at most 4095 entries of its width), so one load reads it.
+    ContextEntryInScaledReach,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::StoredValueIsZero;
+inline constexpr auto LastFact = Fact::ContextEntryInScaledReach;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).

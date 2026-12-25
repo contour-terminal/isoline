@@ -125,7 +125,7 @@ namespace
                          machine::Fact::PointerBiasUnscaled };
 
     /// How many of its units ldr's scaled unsigned offset reaches: the last entry of an array the instance
-    /// context points at that one load reaches (Fact::OffsetFitsDisplacement).
+    /// context points at that one load reaches (Fact::ContextEntryInScaledReach).
     constexpr auto ScaledEntryReach = uint64_t { 4095 };
 
     /// The largest value an int64_t holds, as an unsigned count.
@@ -2741,7 +2741,7 @@ namespace
         [[nodiscard]] machine::Facts entryFactsOf(uint32_t index) const
         {
             return immediatesOf(index)[0] <= ScaledEntryReach
-                       ? machine::Facts { machine::Fact::OffsetFitsDisplacement }
+                       ? machine::Facts { machine::Fact::ContextEntryInScaledReach }
                        : machine::Facts {};
         }
 
@@ -2921,7 +2921,7 @@ namespace
                   .holds = &FunctionSelection::storedValueFactsOf },
                 { .facts = machine::Facts { machine::Fact::OperandTransformed },
                   .holds = &FunctionSelection::operandTransformFactsOf },
-                { .facts = machine::Facts { machine::Fact::OffsetFitsDisplacement },
+                { .facts = machine::Facts { machine::Fact::ContextEntryInScaledReach },
                   .holds = &FunctionSelection::entryFactsOf },
                 { .facts = machine::Facts { machine::Fact::ReferenceValue },
                   .holds = &FunctionSelection::referenceValueFactsOf },

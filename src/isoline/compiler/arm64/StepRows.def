@@ -1300,14 +1300,14 @@ ISOLINE_ARM64_STEP_ROW(LoadDispatchType,
 
 // Sizes, types and function references (#540). An entry of an array the instance context points at (its field,
 // loaded from [x27]): the entry the instruction's immediate 0 indexes, of a field's width (its transform) by ldr's
-// scaled offset where it reaches (OffsetFitsDisplacement: at most 4095 entries), else from the offset made in a
+// scaled offset where it reaches (ContextEntryInScaledReach: at most 4095 entries), else from the offset made in a
 // register after the entry's, by the register-offset form (ISOLINE_ARM64_CONTEXT_ENTRY, into General1).
 #define ISOLINE_ARM64_CONTEXT_ENTRY(Field, Transform, Scaled, RegisterOffset) \
     instruction(LdrX, { def(General0), contextAt(InstanceContextField::Field) }), \
-    instruction(Scaled, { def(General1), memoryAt(General0, 0, ImmediateTransform::Transform) }).when(OffsetFitsDisplacement), \
-    reserve(General1).unless(OffsetFitsDisplacement), \
-    pseudo(Pseudo::MoveConstant, { def(General2), immediateOf(0, ImmediateTransform::Transform), imm(X64) }).unless(OffsetFitsDisplacement), \
-    instruction(RegisterOffset, { def(General1), indexedAt(General0, General2) }).unless(OffsetFitsDisplacement)
+    instruction(Scaled, { def(General1), memoryAt(General0, 0, ImmediateTransform::Transform) }).when(ContextEntryInScaledReach), \
+    reserve(General1).unless(ContextEntryInScaledReach), \
+    pseudo(Pseudo::MoveConstant, { def(General2), immediateOf(0, ImmediateTransform::Transform), imm(X64) }).unless(ContextEntryInScaledReach), \
+    instruction(RegisterOffset, { def(General1), indexedAt(General0, General2) }).unless(ContextEntryInScaledReach)
 
 // Memory accesses (#540). load(address) [memory, size, extension, type] and store(address, value) [memory, size]: the
 // form the row's FormTable gives (LoadFormTable's row of the type, size and extension, StoreFormTable's of the

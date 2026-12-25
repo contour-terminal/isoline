@@ -527,7 +527,7 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::GuardedOffsetIsZero,
                                                        machine::Fact::GuardedOffsetEncodes,
                                                        machine::Fact::OperandTransformed,
-                                                       machine::Fact::OffsetFitsDisplacement,
+                                                       machine::Fact::ContextEntryInScaledReach,
                                                        machine::Fact::ReferenceValue,
                                                        machine::Fact::GuardedOffsetUnscaled,
                                                        machine::Fact::GuardedOffsetScaled,
