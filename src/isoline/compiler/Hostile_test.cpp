@@ -1254,8 +1254,6 @@ constexpr auto SequenceProbes = std::to_array<SequenceProbe>({
     { isoline::compiler::x86_64::Sequence::ConvertU32, "unsigned conversions to floats" },
     { isoline::compiler::x86_64::Sequence::ConvertU64, "unsigned conversions to floats" },
     { isoline::compiler::x86_64::Sequence::PopcntBaseline, "bit counts without POPCNT, LZCNT and BMI1" },
-    { isoline::compiler::x86_64::Sequence::DivUnsignedConst, "unsigned divisions by constants" },
-    { isoline::compiler::x86_64::Sequence::RemUnsignedConst, "unsigned divisions by constants" },
     { isoline::compiler::x86_64::Sequence::CanonicalizeNan, "float minima, maxima and signs" },
 });
 

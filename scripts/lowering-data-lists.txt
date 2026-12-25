@@ -624,12 +624,10 @@ x86_64:I32AddOfAdd
 x86_64:I32AddScaled
 x86_64:I32AndMemory
 x86_64:I32AndNot
-x86_64:I32DivUConstant
 x86_64:I32MulMemory
 x86_64:I32OrMemory
 x86_64:I32Popcnt
 x86_64:I32ReinterpretF32
-x86_64:I32RemUConstant
 x86_64:I32SubMemory
 x86_64:I32TruncF32S
 x86_64:I32TruncF32U

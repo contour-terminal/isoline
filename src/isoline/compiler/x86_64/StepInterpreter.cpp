@@ -10,6 +10,7 @@
 #include <ranges>
 #include <utility>
 
+#include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 
 namespace isoline::compiler::x86_64
@@ -144,11 +145,36 @@ namespace
                 case ImmediateTransform::Itself: return value;
                 case ImmediateTransform::PlusNext: return value + _inputs.immediates[which + 1U];
                 case ImmediateTransform::ShiftCount: return value & countMask;
+                case ImmediateTransform::DivisorLessOne:
+                case ImmediateTransform::DivisionShift:
+                case ImmediateTransform::DivisionMultiplier:
+                case ImmediateTransform::DivisionMultiplierBits:
+                case ImmediateTransform::Divisor:
+                    return divisionValueOf(static_cast<uint32_t>(value), transform);
                 case ImmediateTransform::RotateLeftAsRight:
                     return (countMask + 1 - (value & countMask)) & countMask;
             }
             Require(false); // uncovered(exhaustive-switch)
             return value;   // uncovered(exhaustive-switch)
+        }
+
+        /// @p transform, one of an unsigned division's, of the division by @p divisor.
+        [[nodiscard]] static uint64_t divisionValueOf(uint32_t divisor, ImmediateTransform transform)
+        {
+            auto const plan = machine::unsignedDivision32(divisor);
+            Require(plan.has_value()); // the row's pattern (RhsNonZeroConst) matched a nonzero divisor
+            // A 32-bit immediate field's value, sign-extended as the encoder reads it.
+            auto const field = [](uint32_t bits) {
+                return static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(bits)));
+            };
+            switch (transform)
+            {
+                case ImmediateTransform::DivisorLessOne: return field(plan->divisor - 1);
+                case ImmediateTransform::DivisionShift: return plan->shift;
+                case ImmediateTransform::DivisionMultiplier: return field(plan->multiplier);
+                case ImmediateTransform::DivisionMultiplierBits: return plan->multiplier;
+                default: return field(plan->divisor);
+            }
         }
 
         /// The displacement of a Memory operand's @p value, at most a signed 32-bit one.

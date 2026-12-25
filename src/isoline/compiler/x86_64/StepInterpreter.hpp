@@ -46,6 +46,13 @@ enum class ImmediateTransform : uint8_t
     ShiftCount,
     /// A left rotate's count, masked to the width, as the right rotate by width - count that equals it.
     RotateLeftAsRight,
+    /// Of an unsigned 32-bit division by the immediate (machine::unsignedDivision32()): the divisor less one,
+    /// as a 32-bit immediate field holds it, sign-extended (a power of two's remainder mask).
+    DivisorLessOne,
+    DivisionShift,          ///< The division's final shift.
+    DivisionMultiplier,     ///< Its multiplier, as a 32-bit immediate field holds it, sign-extended.
+    DivisionMultiplierBits, ///< Its multiplier, zero-extended: a register's constant.
+    Divisor,                ///< The divisor, as a 32-bit immediate field holds it, sign-extended.
 };
 
 /// The constants a row's steps name that a step operand's 32-bit value cannot hold as the immediate the
@@ -286,12 +293,16 @@ namespace rowSteps
 
     /// @p slot, a new General register holding the instruction's immediate @p which at @p width
     /// (materializeInteger()): a 32-bit one zero-extended.
-    [[nodiscard]] constexpr Step constantOfWidth(
-        IntegerWidth width, Slot slot, uint8_t which, Facts when = {}, Facts unless = {}) noexcept
+    [[nodiscard]] constexpr Step constantOfWidth(IntegerWidth width,
+                                                 Slot slot,
+                                                 uint8_t which,
+                                                 ImmediateTransform transform = ImmediateTransform::Itself,
+                                                 Facts when = {},
+                                                 Facts unless = {}) noexcept
     {
         return stepOf(StepKind::Constant,
                       std::to_underlying(width),
-                      { def(slot), immediateOf(which, ImmediateTransform::Itself) },
+                      { def(slot), immediateOf(which, transform) },
                       when,
                       unless);
     }

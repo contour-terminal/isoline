@@ -1868,3 +1868,32 @@ TEST_CASE("X86_64Steps.divisionAndBitCountsEmitTheOldCode")
     for (auto const family: { "divide", "bitCount" })
         checkIntegerFamily(family);
 }
+
+TEST_CASE("X86_64Steps.divisionByAConstantEmitsTheOldCode")
+{
+    // i32.div_u and i32.rem_u by a constant, by machine::unsignedDivision32()'s plan: 1 (a shift by 0), 16 (a
+    // shift), 3 (a multiply), 7 (one that adds back), 10, 2^31 and 2^32 - 1 (a multiplier past INT32_MAX or
+    // not): each as the old emitter's machine function.
+    checkIntegerFamily("divideConstant");
+}
+
+TEST_CASE("X86_64Steps.remainderByAConstantOfAZeroExtendedDividend")
+{
+    // A dividend whose high half is known zero (i32.add's lea r32): zeroExtended() returns it as it is, so
+    // the remainder is written over a whole copy of it, never over the dividend itself.
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { isoline::binary::I32, isoline::binary::I32 },
+                            .results = { isoline::binary::I32 } });
+    builder.function(0, {}, code({ localGet(0), localGet(1), { 0x6A }, i32Const(7), { 0x70 } }));
+    auto const selected = selectOf(builder);
+    CHECK(selected->statistics.hitsOf(SelectionRowId::I32RemUConstant) == 1);
+    auto const text = textOf(*selected->function);
+    INFO(text);
+    CHECK(text.contains("  Imul64RRI v5:def v3:use #613566757\n"
+                        "  Shr64RI8 v5:usedef #32\n"
+                        "  Add64RR v5:usedef v3:use\n"
+                        "  Shr64RI8 v5:usedef #3\n"
+                        "  Imul32RRI v6:def v5:use #7\n"
+                        "  Mov64RR v7:def v3:use\n"
+                        "  Sub32RR v7:usedef v6:use\n"));
+}
