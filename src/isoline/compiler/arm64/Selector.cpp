@@ -1966,7 +1966,6 @@ namespace
                 case EmitterKind::SwappedBinary:
                 case EmitterKind::ByLaneZero:
                 case EmitterKind::HighHalf:
-                case EmitterKind::VectorSequence:
                 case EmitterKind::CanonicalizeNanVector:
                 case EmitterKind::VectorLoad:
                 case EmitterKind::LaneLoad:
@@ -3801,73 +3800,6 @@ namespace
             return check;
         }
 
-        /// The vector sequence @p sequence of the instruction at @p index: each step's form of its operands,
-        /// each register in the role its encoding row gives it, the temporaries created as a step first names
-        /// them (VectorSequences.hpp).
-        void emitSequence(VectorSequence sequence, uint32_t index)
-        {
-            auto const& row = vectorSequenceRow(sequence);
-            auto const operands = operandsOf(index);
-            // The result and each temporary, created as a step first names it; the operands' own registers.
-            auto created = std::pmr::map<SequenceSlot, VirtualRegister> { &_memory };
-            auto const registerFor = [&](SequenceSlot slot) -> VirtualRegister {
-                switch (slot)
-                {
-                    case SequenceSlot::Operand0: return registerOf(operands[0]);
-                    case SequenceSlot::Operand1: return registerOf(operands[1]);
-                    case SequenceSlot::Operand2: return registerOf(operands[2]);
-                    default: break;
-                }
-                if (auto const found = created.find(slot); found != created.end())
-                    return found->second;
-                auto const reg = [&] {
-                    if (slot == SequenceSlot::Result)
-                        return resultOf(index);
-                    if (slot == SequenceSlot::General0 || slot == SequenceSlot::General1)
-                        return _writer.create(RegisterClass::General);
-                    return _writer.createVector();
-                }();
-                created.emplace(slot, reg);
-                return reg;
-            };
-            for (auto const& step: std::span { row.steps.data(), row.count })
-            {
-                if (step.kind == SequenceStepKind::Constant)
-                {
-                    _writer.emit(Pseudo::MoveConstant,
-                                 { _writer.def(registerFor(step.operands[0].slot)),
-                                   immediate(static_cast<int64_t>(step.constant)),
-                                   immediate(std::to_underlying(OperandWidth::X64)) });
-                    continue;
-                }
-                auto const& encoding = encodingRow(step.form);
-                auto stepOperands = std::array<MachineOperand, MaximumSequenceOperands> {};
-                for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
-                {
-                    auto const& operand = step.operands[position];
-                    switch (operand.slot)
-                    {
-                        case SequenceSlot::Immediate:
-                            stepOperands[position] = immediate(operand.value);
-                            break;
-                        case SequenceSlot::Condition:
-                            stepOperands[position] =
-                                conditionOperand(static_cast<ConditionCode>(operand.value));
-                            break;
-                        case SequenceSlot::Zero:
-                            stepOperands[position] = zeroRegister(registerRoleOf(encoding, position));
-                            break;
-                        default:
-                            stepOperands[position] =
-                                machine::RegisterOperand { .name = _machine.name(registerFor(operand.slot)),
-                                                           .role = registerRoleOf(encoding, position) };
-                            break;
-                    }
-                }
-                _writer.emit(step.form, std::span<MachineOperand const> { stepOperands.data(), step.count });
-            }
-        }
-
         intermediate::Function const& _function;
         machine::SelectionContext const& _context;
         machine::CpuFeatures _features;
@@ -4375,9 +4307,6 @@ namespace
                 _writer.emit(emitter.form,
                              { _writer.def(resultOf(index)), use(operands[1]), use(operands[0]) });
                 return;
-            case EmitterKind::VectorSequence:
-                emitSequence(static_cast<VectorSequence>(emitter.parameter), index);
-                return;
             case EmitterKind::Steps: emitStepRow(emitter, index); return;
             case EmitterKind::StubCall:
                 // uncovered-begin(stub-row-none-yet)
@@ -4385,10 +4314,12 @@ namespace
                 return;
                 // uncovered-end(stub-row-none-yet)
             case EmitterKind::CanonicalizeNanVector:
-                emitSequence(static_cast<Type>(immediatesOf(index)[0]) == Type::F32
-                                 ? VectorSequence::CanonicalizeNanSingles
-                                 : VectorSequence::CanonicalizeNanDoubles,
-                             index);
+                emitStepRow(Emission { .kind = EmitterKind::Steps,
+                                       .parameter = std::to_underlying(
+                                           static_cast<Type>(immediatesOf(index)[0]) == Type::F32
+                                               ? StepRowId::CanonicalizeNanSingles
+                                               : StepRowId::CanonicalizeNanDoubles) },
+                            index);
                 return;
             case EmitterKind::VectorLoad: emitVectorLoad(index); return;
             case EmitterKind::LaneLoad:

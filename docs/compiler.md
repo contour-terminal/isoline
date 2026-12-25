@@ -757,7 +757,7 @@ that makes it. A sequence that needs one names k1 (k2 for a second) as row-inter
 reads it (`isWellFormed()`), and no other row names an opmask register (`X86_64Simd.kRegistersAreRowScratch`).
 
 **arm64** (Tasks 25 and 26). Every operation NEON computes in one instruction is one `Selection.def` row of that
-instruction; the others are rows of `arm64/VectorSequences.def`, step tables the selector interprets as x86-64's
+instruction; the others are vector sequences, rows of `arm64/StepRows.def` the step interpreter emits
 (`ne`, `bitselect`, `any_true`/`all_true`, `bitmask`, the narrowings, shifts by a register count, `i64x2.mul`, the
 dot products, `pmin`/`pmax`, the f64 conversions and `canonicalize_nan_vector`). Float `min`/`max` are `fmin`/`fmax`
 (correct with AH = 0, D13). Memory takes `ldur q`/`s`/`d`, `ld1r` and `ld1`/`st1` of a lane at the clamped

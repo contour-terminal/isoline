@@ -31,7 +31,6 @@
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/Lowering.hpp>
 #include <isoline/compiler/arm64/Selector.hpp>
-#include <isoline/compiler/arm64/VectorSequences.hpp>
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/intermediate/SimdOperations.hpp>
@@ -67,7 +66,6 @@ using isoline::compiler::arm64::SelectionRow;
 using isoline::compiler::arm64::SelectionRowCount;
 using isoline::compiler::arm64::SelectionTable;
 using isoline::compiler::arm64::StepRowId;
-using isoline::compiler::arm64::VectorSequence;
 using isoline::compiler::arm64::testing::AllFeatures;
 using isoline::compiler::arm64::testing::FrameRewrite;
 using isoline::compiler::arm64::testing::instructionsOf;
@@ -492,17 +490,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             }
             return names;
         }
-        case EmitterKind::VectorSequence: {
-            // Every step's form, from the sequence's row (a Constant step's MoveConstant).
-            auto names = std::vector<std::vector<std::string_view>> {};
-            auto const& sequence =
-                isoline::compiler::arm64::vectorSequenceRow(static_cast<VectorSequence>(emitter.parameter));
-            for (auto const& step: std::span { sequence.steps.data(), sequence.count })
-                names.push_back({ step.kind == isoline::compiler::arm64::SequenceStepKind::Constant
-                                      ? std::string_view { "MoveConstant" }
-                                      : encodingRow(step.form).name });
-            return names;
-        }
         case EmitterKind::CanonicalizeNanVector:
             return { { "FcmeqFourSingles", "FcmeqTwoDoubles" }, { "MoveConstant" }, { "BslSixteenBytes" } };
         case EmitterKind::VectorLoad:
@@ -687,8 +674,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::I31Get:
         case EmitterKind::ConvertView: return emitters::special(emitter.kind);
         case EmitterKind::SwappedBinary: return emitters::swapped(emitter.form);
-        case EmitterKind::VectorSequence:
-            return emitters::sequence(static_cast<VectorSequence>(emitter.parameter));
         case EmitterKind::Steps:
             return emitter.form == Mnemonic::Brk ? emitters::steps(static_cast<StepRowId>(emitter.parameter))
                                                  : emitters::steps(static_cast<StepRowId>(emitter.parameter),
@@ -1226,13 +1211,6 @@ TEST_CASE("Arm64Selector.tableIsComplete")
     {
         auto forms =
             std::vector<isoline::compiler::arm64::Mnemonic> { row.emitter.form, row.emitter.alternate };
-        if (row.emitter.kind == EmitterKind::VectorSequence)
-        {
-            auto const& sequence = isoline::compiler::arm64::vectorSequenceRow(
-                static_cast<VectorSequence>(row.emitter.parameter));
-            for (auto const& step: std::span { sequence.steps.data(), sequence.count })
-                forms.push_back(step.form);
-        }
         std::ranges::copy(stepFormsOf(row.emitter), std::back_inserter(forms));
         auto const fuses = std::ranges::any_of(forms, [](isoline::compiler::arm64::Mnemonic form) {
             return encodingRow(form).fusion == isoline::compiler::arm64::Fusion::RelaxedOnly;
@@ -3220,101 +3198,6 @@ TEST_CASE("Arm64Selector.aDirectTailCallHandsTheCountdownWhereItLives")
                 break;
             case Handed::Nothing: break;
         }
-    }
-}
-
-TEST_CASE("Arm64Selector.vectorSequencesAreWellFormedAtRunTime")
-{
-    // VectorSequenceTable's static_assert, run at run time: each row at its enumerator's index and well
-    // formed; the spelling VectorSequences.def is written in rebuilds a row as the table holds it; and rows
-    // broken one rule at a time are refused.
-    namespace arm64 = isoline::compiler::arm64;
-    namespace sq = arm64::sequences;
-    using arm64::isWellFormed;
-    using arm64::SequenceStep;
-    using arm64::VectorSequenceRow;
-    using arm64::VectorSequenceTable;
-    for (auto const index: std::views::iota(std::size_t { 0 }, VectorSequenceTable.size()))
-    {
-        INFO(index);
-        CHECK(static_cast<std::size_t>(VectorSequenceTable[index].sequence) == index);
-        CHECK(isWellFormed(VectorSequenceTable[index]));
-    }
-    auto const sameSteps = [](VectorSequenceRow const& left, VectorSequenceRow const& right) {
-        return left.sequence == right.sequence && left.count == right.count
-               && std::ranges::equal(std::span { left.steps }.first(left.count),
-                                     std::span { right.steps }.first(right.count),
-                                     [](SequenceStep const& one, SequenceStep const& other) {
-                                         return one.kind == other.kind && one.form == other.form
-                                                && one.count == other.count && one.constant == other.constant
-                                                && one.operands == other.operands;
-                                     });
-    };
-    // Values read at run time, so that the spelling's functions run there too rather than fold to constants.
-    auto const values = std::vector<int64_t> { 0, 1 };
-    auto const conditions = std::vector { ConditionCode::Equal };
-    auto const anyTrue = arm64::sequenceOf(
-        VectorSequence::AnyTrue,
-        { sq::step(Mnemonic::UmaxvFourWords, { sq::V0, sq::Op0 }),
-          sq::step(Mnemonic::FmovWS, { sq::G0, sq::V0 }),
-          sq::step(Mnemonic::SubsImmediateW, { sq::Z, sq::G0, sq::imm(values[0]), sq::imm(values[0]) }),
-          sq::step(Mnemonic::CsincW, { sq::Res, sq::Z, sq::Z, sq::cond(conditions[0]) }) });
-    CHECK(isWellFormed(anyTrue));
-    CHECK(sameSteps(anyTrue, VectorSequenceTable[std::to_underlying(VectorSequence::AnyTrue)]));
-    // A constant into a General temporary, then read.
-    auto const splatOfAConstant =
-        arm64::sequenceOf(VectorSequence::AnyTrue,
-                          { sq::constant(sq::G0, static_cast<uint64_t>(values[1])),
-                            sq::step(Mnemonic::DupGeneralTwoDoublewords, { sq::Res, sq::G0 }) });
-    CHECK(isWellFormed(splatOfAConstant));
-    CHECK(splatOfAConstant.steps[0].constant == uint64_t { 1 });
-    struct Broken
-    {
-        std::string_view name;
-        VectorSequenceRow row;
-    };
-    auto const negate = [](arm64::SequenceOperand destination, arm64::SequenceOperand source) {
-        return sq::step(Mnemonic::NotSixteenBytes, { destination, source });
-    };
-    auto tooManySteps = anyTrue;
-    tooManySteps.count = static_cast<uint8_t>(arm64::MaximumSequenceSteps + 1);
-    auto stepOfNoOperands = anyTrue;
-    stepOfNoOperands.steps[0].count = 0;
-    for (auto const& broken: std::to_array<Broken>({
-             { "no steps", VectorSequenceRow { .sequence = VectorSequence::AnyTrue } },
-             { "more steps than a row holds", tooManySteps },
-             { "a step of no operands", stepOfNoOperands },
-             { "a constant into a vector",
-               arm64::sequenceOf(VectorSequence::AnyTrue, { sq::constant(sq::V0, 1) }) },
-             { "a step short of its form's operands",
-               arm64::sequenceOf(VectorSequence::AnyTrue,
-                                 { sq::step(Mnemonic::NotSixteenBytes, { sq::Res }) }) },
-             { "a memory operand",
-               arm64::sequenceOf(VectorSequence::AnyTrue,
-                                 { sq::step(Mnemonic::LdrX, { sq::G0, sq::Op0 }) }) },
-             { "a register where an immediate goes",
-               arm64::sequenceOf(
-                   VectorSequence::AnyTrue,
-                   { sq::constant(sq::G0, 0),
-                     sq::step(Mnemonic::SubsImmediateW, { sq::Z, sq::G0, sq::Op0, sq::imm(0) }) }) },
-             { "an immediate where a register goes",
-               arm64::sequenceOf(VectorSequence::AnyTrue, { negate(sq::Res, sq::imm(1)) }) },
-             { "a General temporary where a vector goes",
-               arm64::sequenceOf(VectorSequence::AnyTrue,
-                                 { sq::constant(sq::G0, 0), negate(sq::Res, sq::G0) }) },
-             { "an operand written",
-               arm64::sequenceOf(VectorSequence::AnyTrue, { negate(sq::Op0, sq::Op1) }) },
-             { "a temporary read before it is written",
-               arm64::sequenceOf(VectorSequence::AnyTrue, { negate(sq::Res, sq::V0) }) },
-             { "a temporary written twice",
-               arm64::sequenceOf(
-                   VectorSequence::AnyTrue,
-                   { negate(sq::V0, sq::Op0), negate(sq::V0, sq::Op0), negate(sq::Res, sq::V0) }) },
-             { "no result", arm64::sequenceOf(VectorSequence::AnyTrue, { negate(sq::V0, sq::Op0) }) },
-         }))
-    {
-        INFO(broken.name);
-        CHECK_FALSE(isWellFormed(broken.row));
     }
 }
 

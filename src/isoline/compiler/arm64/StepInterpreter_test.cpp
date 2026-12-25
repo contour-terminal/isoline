@@ -32,7 +32,6 @@
 #include <isoline/compiler/arm64/Selector.hpp>
 #include <isoline/compiler/arm64/StepInterpreter.hpp>
 #include <isoline/compiler/arm64/StepRows.hpp>
-#include <isoline/compiler/arm64/VectorSequences.hpp>
 #include <isoline/compiler/arm64/testing/Selection.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
@@ -497,12 +496,10 @@ TEST_CASE("Arm64Steps.i8x16NeSequenceHasItsMeaning")
 {
     // NotEqualBytes' cmeq and not, composed by their meanings, are i8x16.ne's meaning, and both agree with
     // the lanes on the 32 vectors OperationMeanings.i8x16NeAgreesWithLanes draws.
-    using isoline::compiler::arm64::SequenceSlot;
     using isoline::runtime::V128;
     auto const operation = isoline::compiler::intermediate::meaningOf(Operation::I8x16Ne);
     REQUIRE(operation.has_value());
-    auto const& sequence =
-        isoline::compiler::arm64::vectorSequenceRow(isoline::compiler::arm64::VectorSequence::NotEqualBytes);
+    auto const steps = isoline::compiler::arm64::stepRow(StepRowId::NotEqualBytes).used();
     auto state = uint64_t { 528 };
     for (auto const vector: std::views::iota(0U, 32U))
     {
@@ -512,26 +509,13 @@ TEST_CASE("Arm64Steps.i8x16NeSequenceHasItsMeaning")
                              ? V128 { .lanes = { splitMix(state), splitMix(state) } }
                              : V128 { .lanes = { lhs.lanes[0] ^ (mask.lanes[0] & 0x00FF'0000'FF00'00FF),
                                                  lhs.lanes[1] ^ (mask.lanes[1] & 0xFF00'00FF'0000'FF00) } };
-        auto values = std::array<BitVector, std::to_underlying(SequenceSlot::Condition) + 1> {};
-        values[std::to_underlying(SequenceSlot::Operand0)] =
-            BitVector { .low = lhs.lanes[0], .high = lhs.lanes[1], .width = 128 };
-        values[std::to_underlying(SequenceSlot::Operand1)] =
-            BitVector { .low = rhs.lanes[0], .high = rhs.lanes[1], .width = 128 };
-        for (auto const& step: std::span { sequence.steps.data(), sequence.count })
-        {
-            auto const meaning = isoline::compiler::arm64::meaningOf(step.form);
-            REQUIRE(meaning.has_value());
-            REQUIRE(meaning->result.has_value());
-            auto variables = std::array<BitVector, isoline::compiler::arm64::InstructionVariables> {};
-            for (auto const position: std::views::iota(std::size_t { 1 }, std::size_t { step.count }))
-                variables[position] = values[std::to_underlying(step.operands[position].slot)];
-            values[std::to_underlying(step.operands[0].slot)] =
-                evaluate(meaning->nodes, *meaning->result, variables);
-        }
+        auto const operands =
+            std::array { BitVector { .low = lhs.lanes[0], .high = lhs.lanes[1], .width = 128 },
+                         BitVector { .low = rhs.lanes[0], .high = rhs.lanes[1], .width = 128 } };
+        auto const result = composed(steps, Facts {}, operands, {}).slots[std::to_underlying(Slot::Result)];
         auto variables = std::array<BitVector, 8> {};
-        variables[operationVariableOf(0)] = values[std::to_underlying(SequenceSlot::Operand0)];
-        variables[operationVariableOf(1)] = values[std::to_underlying(SequenceSlot::Operand1)];
-        auto const result = values[std::to_underlying(SequenceSlot::Result)];
+        variables[operationVariableOf(0)] = operands[0];
+        variables[operationVariableOf(1)] = operands[1];
         CHECK(result == evaluate(operation->nodes, *operation->result, variables));
         auto const expected = isoline::numerics::mapLanes<
             uint8_t,
@@ -7698,6 +7682,16 @@ TEST_CASE("Arm64Steps.sharedRowsTakeTheFastPath")
     STATIC_CHECK(arm64::stepRow(StepRowId::Unary).shape == machine::StepRowShape::Single);
     STATIC_CHECK(arm64::stepRow(StepRowId::Binary).shape == machine::StepRowShape::Single);
     STATIC_CHECK(arm64::stepRow(StepRowId::SwappedBinary).shape == machine::StepRowShape::Single);
+}
+
+TEST_CASE("Arm64Steps.vectorReductionsAreNoComparisons")
+{
+    // any_true and all_true end in a cset as a comparison does, but their flags come of a vector's lanes: no
+    // branch, trap or select folds them (comparisonConditionOf()), as none folded their sequences before.
+    namespace arm64 = isoline::compiler::arm64;
+    STATIC_CHECK_FALSE(arm64::comparisonConditionOf(StepRowId::AnyTrue).has_value());
+    STATIC_CHECK_FALSE(arm64::comparisonConditionOf(StepRowId::AllTrueDoublewords).has_value());
+    STATIC_CHECK(arm64::comparisonConditionOf(StepRowId::I32Eq).has_value());
 }
 
 TEST_CASE("Arm64Steps.swappedVectorInstructionsEmitTheOldCode")

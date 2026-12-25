@@ -44,7 +44,6 @@
 #include <isoline/compiler/arm64/ShufflePatterns.hpp>
 #include <isoline/compiler/arm64/StepRows.hpp>
 #include <isoline/compiler/arm64/StubRows.hpp>
-#include <isoline/compiler/arm64/VectorSequences.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
@@ -336,13 +335,11 @@ enum class EmitterKind : uint8_t
     /// The folded shuffle's source's high half widened (form: ushll2, sshll2), then converted (alternate)
     /// (HighHalfOperand).
     HighHalf,
-    /// A vector sequence (VectorSequences.def), the parameter its VectorSequence.
-    VectorSequence,
     /// A row as steps (StepRows.def), the parameter its StepRowId: the step interpreter's
     /// (StepInterpreter.hpp).
     Steps,
     /// canonicalizeNanVector of the lane type its immediate names: the CanonicalizeNanSingles or
-    /// CanonicalizeNanDoubles sequence.
+    /// CanonicalizeNanDoubles step row.
     CanonicalizeNanVector,
     VectorLoad,  ///< loadVector by its VectorLoad: ldur q, s or d, ld1r of its address, or ldur d and an
                  ///< extension.
@@ -472,12 +469,6 @@ namespace emitters
     constexpr Emission swapped(Mnemonic form) noexcept
     {
         return Emission { .kind = EmitterKind::SwappedBinary, .form = form };
-    }
-
-    /// The vector sequence @p sequence.
-    constexpr Emission sequence(VectorSequence sequence) noexcept
-    {
-        return Emission { .kind = EmitterKind::VectorSequence, .parameter = std::to_underlying(sequence) };
     }
 
     /// The stub call of StubRows.def's row @p row.
