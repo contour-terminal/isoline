@@ -1519,8 +1519,11 @@ target or instruction form is a matter of rows.
   instruction in each target's `Meanings.def` (results and flags). A constexpr evaluator checks a row's composed instructions against its operation's meaning;
   an SMT-LIB printer (`machine/testing/SmtLib.hpp`, tests and tools only) is what #531's verifier reads.
 - **The lint** (`scripts/check-lowering-data.py`, the `lint` label) holds `scripts/lowering-data-lists.txt` to the
-  rows that still name a C++ emitter and those without a meaning. The lists only shrink, and #528 ends with both
-  empty.
+  rows that still name a C++ emitter and those without a meaning: the file names exactly the rows the tables
+  compute. It also compares the file with its copy at the merge base of `HEAD` and `origin/master` (or the file
+  `--base` names) and refuses a line the base has not, so the lists only shrink, and #528 ends with them empty.
+  Without git, that ref or the file at the merge base (an offline tarball, the file's first version), there is no
+  base, and only the match with the tables is checked.
 
 **Adding a row.** Write its steps in the target's `StepRows.def` and name them from `Selection.def` with
 `steps(Name)`; give its operation a row in `OperationMeanings.def` and each instruction it emits one in `Meanings.def`;

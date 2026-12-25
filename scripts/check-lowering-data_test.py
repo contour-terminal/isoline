@@ -6,6 +6,8 @@ import contextlib
 import importlib.util
 import io
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -87,6 +89,74 @@ class CheckLoweringDataTest(unittest.TestCase):
             code, errors = self.run_main("--root", directory, "--base", str(base))
             self.assertEqual(code, 1)
             self.assertIn("[emitter] arm64:I32Add is new against the base", errors)
+
+    def git(self, root, *arguments):
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=lint", "-c", "user.email=lint@example.invalid",
+                        "-c", "commit.gpgsign=false", *arguments], check=True, capture_output=True)
+
+    def gitTree(self, directory, baseLists):
+        """A git checkout whose origin/master has @p baseLists as its lists file, its HEAD a commit after it."""
+        root = self.tree(directory, baseLists)
+        self.git(root, "init", "-q")
+        self.git(root, "add", "-A")
+        self.git(root, "commit", "-q", "-m", "base")
+        self.git(root, "update-ref", "refs/remotes/origin/master", "HEAD")
+        return root
+
+    BASE_LISTS = "[emitter]\nx86_64:I32Const\nx86_64:I32Sub\n[meaning]\nx86_64:I32Const\nx86_64:I32Sub\n"
+
+    @unittest.skipIf(shutil.which("git") is None, "needs git")
+    def test_theBaseIsTheMergeBaseWithOriginMaster(self):
+        # The lists grew by a line that matches the tables: refused against the merge base, without --base.
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.gitTree(directory, self.BASE_LISTS)
+            self.run_main("--root", directory, "--write")
+            self.git(root, "commit", "-q", "-am", "grow")
+            code, errors = self.run_main("--root", directory)
+            self.assertEqual(code, 1)
+            self.assertIn("[emitter] arm64:I32Add is new against the base", errors)
+            self.assertEqual(self.run_main("--root", directory, "--no-git-base")[0], 0)
+
+    @unittest.skipIf(shutil.which("git") is None, "needs git")
+    def test_shrinkingAgainstTheMergeBaseIsAccepted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.gitTree(directory, self.BASE_LISTS.replace("[emitter]\n", "[emitter]\narm64:I32Add\n"
+                                                                   "x86_64:I8x16Ne\n"))
+            self.run_main("--root", directory, "--write")
+            self.git(root, "commit", "-q", "-am", "shrink")
+            self.assertEqual(self.run_main("--root", directory), (0, ""))
+
+    @unittest.skipIf(shutil.which("git") is None, "needs git")
+    def test_withoutTheRefThereIsNoBase(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.gitTree(directory, self.BASE_LISTS)
+            self.git(root, "update-ref", "-d", "refs/remotes/origin/master")
+            self.run_main("--root", directory, "--write")
+            self.assertEqual(self.run_main("--root", directory), (0, ""))
+
+    @unittest.skipIf(shutil.which("git") is None, "needs git")
+    def test_aFileTheMergeBaseLacksHasNoBase(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.gitTree(directory, self.BASE_LISTS)
+            self.git(root, "rm", "-q", "--cached", str(checkLoweringData.LISTS))
+            self.git(root, "commit", "-q", "-m", "no lists")
+            self.git(root, "update-ref", "refs/remotes/origin/master", "HEAD")
+            self.run_main("--root", directory, "--write")
+            self.assertEqual(self.run_main("--root", directory), (0, ""))
+
+    def test_outsideGitThereIsNoBase(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.tree(directory)
+            self.run_main("--root", directory, "--write")
+            self.assertEqual(self.run_main("--root", directory), (0, ""))
+
+    def test_aSectionTheBaseHasNoHeadingForIsNotHeld(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.tree(directory)
+            self.run_main("--root", directory, "--write")
+            base = root / "base.txt"
+            base.write_text("[emitter]\narm64:I32Add\nx86_64:I32Const\nx86_64:I32Sub\n", encoding="utf-8")
+            self.assertEqual(self.run_main("--root", directory, "--base", str(base)), (0, ""))
 
     def test_everyMeaningMacroNamesItsOperation(self):
         text = MEANINGS + ("ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(CheckTable, 40, "

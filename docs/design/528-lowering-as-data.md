@@ -92,8 +92,12 @@ library.
 
 `check-lowering-data` (the `lint` label) computes from the tables two lists: the rows that still name a C++ emitter
 of their own (`special()`, x86-64's `sequence()`, and the generic C++ shapes not yet steps), and the rows without a
-meaning. It compares them with `scripts/lowering-data-lists.txt`. A name may leave a list, never join it, and a
-name that left is removed from the file in the same change, so the lists only shrink and reach empty at stage 7.
+meaning. It compares them with `scripts/lowering-data-lists.txt`, which must name exactly those rows, so a name that
+left a list is removed from the file in the same change. It compares the file with its copy at the merge base of
+`HEAD` and `origin/master` too (or with the file `--base` names), and refuses a line that copy has not, so no name
+joins a list and the lists only shrink, reaching empty at stage 7. Where git, the ref or the file at the merge base
+is missing (an offline tarball, the file's first version), there is no base and only the match is checked; a
+section the base has no heading for is new, and not held to it.
 
 ## Stage 1's three rows
 
