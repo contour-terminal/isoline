@@ -131,4 +131,25 @@ ISOLINE_X86_64_STEP_ROW(RotateRightImmediate,
 ISOLINE_X86_64_STEP_ROW(LeaImmediate,
     rowForm({ def(Result), memory(Operand0, None, 1, displacementOf(ConstantOperandIndex)) }))
 
+// An integer comparison of two registers, the row's form (cmp), its result the row's condition as 0 or 1:
+// setcc into a register of its own, then movzx r32, r8 of it into the result.
+ISOLINE_X86_64_STEP_ROW(Compare,
+    rowForm({ use(Operand0), use(Operand1) }),
+    instruction(Mnemonic::Setcc8R, { rowCondition(), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
+
+// An integer comparison with its constant operand: the row's alternate form (cmp imm8) where the constant
+// fits a signed byte (ImmediateEncodes), else its form (cmp imm32); then setcc and movzx.
+ISOLINE_X86_64_STEP_ROW(CompareImmediate,
+    rowAlternate({ use(Operand0), constantOperand() }, Facts { ImmediateEncodes }),
+    rowForm({ use(Operand0), constantOperand() }, {}, Facts { ImmediateEncodes }),
+    instruction(Mnemonic::Setcc8R, { rowCondition(), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
+
+// eqz: test of the operand with itself, the row's form, then sete and movzx.
+ISOLINE_X86_64_STEP_ROW(TestZero,
+    rowForm({ use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Setcc8R, { rowCondition(), def(General0) }),
+    instruction(Mnemonic::Movzx32R8, { def(Result), use(General0) }))
+
 // clang-format on

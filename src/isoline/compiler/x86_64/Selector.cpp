@@ -278,6 +278,12 @@ namespace
         return std::nullopt; // uncovered(stored-immediate-without-case)
     }
 
+    /// Whether @p emitter is the steps of StepRows.def's @p row.
+    [[nodiscard]] constexpr bool isStepRow(Emission const& emitter, StepRowId row) noexcept
+    {
+        return emitter.kind == EmitterKind::Steps && emitter.parameter == std::to_underlying(row);
+    }
+
     /// Whether @p operation's baseline row in @p table emits a comparison whose result is one condition,
     /// which CompareIntoBranch, CompareIntoSelect and CompareIntoTrap fold: an integer compare or zero test,
     /// a float ordering (not eq or ne, whose results combine two flags), or ref.is_null's test of the kind
@@ -286,16 +292,16 @@ namespace
                                                       Operation operation) noexcept
     {
         auto const& range = RowsByOperation[static_cast<std::size_t>(operation)];
-        auto const kind = table[range.end - 1].emitter.kind;
-        return kind == EmitterKind::Compare || kind == EmitterKind::TestZero
-               || kind == EmitterKind::FloatCompare || kind == EmitterKind::RefIsNull;
+        auto const& baseline = table[range.end - 1].emitter;
+        return isStepRow(baseline, StepRowId::Compare) || isStepRow(baseline, StepRowId::TestZero)
+               || baseline.kind == EmitterKind::FloatCompare || baseline.kind == EmitterKind::RefIsNull;
     }
 
     /// Whether @p operation's baseline row in @p table is a zero test (i32.eqz, i64.eqz).
     [[nodiscard]] constexpr bool isZeroTest(std::span<SelectionRow const> table, Operation operation) noexcept
     {
         auto const& range = RowsByOperation[static_cast<std::size_t>(operation)];
-        return table[range.end - 1].emitter.kind == EmitterKind::TestZero;
+        return isStepRow(table[range.end - 1].emitter, StepRowId::TestZero);
     }
 
     /// Per row of machine::FoldRuleTable, a barrier column of @p instructions entries, each -1 (none yet).
@@ -1992,9 +1998,13 @@ namespace
             // block of its own leaves no closing brace after its return, which coverage counts as a line
             // never run.
             auto const swapped = static_cast<OperandOrder>(baseline.parameter) == OperandOrder::Swapped;
+            if (isStepRow(baseline, StepRowId::TestZero))
+            {
+                folded.right = folded.left;
+                return folded;
+            }
             switch (baseline.kind)
             {
-                case EmitterKind::TestZero: folded.right = folded.left; return folded;
                 case EmitterKind::RefIsNull:
                     // A null Ref's kind byte is 0 (RefIsNull's row): test of the low byte, true on Equal.
                     folded.form = Mnemonic::Test8RR;
@@ -2007,7 +2017,7 @@ namespace
                     return folded;
                 default: break;
             }
-            Require(baseline.kind == EmitterKind::Compare);
+            Require(isStepRow(baseline, StepRowId::Compare));
             // A dispatch row's TypeId its trap reads in memory (dispatchTypeReadOf()): the other operand
             // against it, an equality's operands swapped where it is the first.
             for (auto const [position, operand]: core::views::enumerate(operands))
@@ -2029,7 +2039,7 @@ namespace
                 return folded;
             }
             auto const& immediateRow = _table[range.begin].emitter;
-            Require(immediateRow.kind == EmitterKind::CompareImmediate);
+            Require(isStepRow(immediateRow, StepRowId::CompareImmediate));
             auto const value = immediateOperand(operands[1], type);
             folded.form = fitsByte(value) ? immediateRow.alternate : immediateRow.form;
             folded.right = immediate(value);
@@ -3247,24 +3257,6 @@ namespace
                                _writer.use(registerOf(folded->operand)),
                                _writer.use(registerOf(operands[1 - folded->position])) });
                 define(index, result);
-            }
-                return;
-            case EmitterKind::Compare:
-                _writer.emit(emitter.form,
-                             { _writer.use(registerOf(operands[0])), _writer.use(registerOf(operands[1])) });
-                define(index, flagOf(emitter.condition));
-                return;
-            case EmitterKind::CompareImmediate: {
-                auto const value = immediateOperand(operands[1], _function.typeOf(operands[0]));
-                _writer.emit(fitsByte(value) ? emitter.alternate : emitter.form,
-                             { _writer.use(registerOf(operands[0])), immediate(value) });
-                define(index, flagOf(emitter.condition));
-            }
-                return;
-            case EmitterKind::TestZero: {
-                auto const reg = registerOf(operands[0]);
-                _writer.emit(emitter.form, { _writer.use(reg), _writer.use(reg) });
-                define(index, flagOf(emitter.condition));
             }
                 return;
             case EmitterKind::FloatCompare: {

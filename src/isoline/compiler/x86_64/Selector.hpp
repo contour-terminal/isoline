@@ -192,16 +192,13 @@ enum class EmitterKind : uint8_t
     FloatConstant,     ///< A float constant: zero by xorps, any other loaded from the function's pool.
     BinaryMemory,      ///< Two-address op of a register and the folded load's memory operand.
     AddOfAddImmediate, ///< lea of two registers plus a constant: the folded add's (AddOfAddConst).
-    ScaledAdd, ///< lea of a register plus a register times 2, 4 or 8: the folded shl's (ScaledIndexAdd).
-    AndNot,    ///< andn of the folded not's operand and the other: three-address, no copy (AndOfNot).
-    Compare,   ///< cmp, setcc, movzx.
-    CompareImmediate, ///< cmp with an immediate (form, alternate for imm8), setcc, movzx.
-    TestZero,         ///< test, sete, movzx: eqz.
-    FloatCompare,     ///< ucomis (operands in order or swapped), setcc of an above-or-equal-style condition.
-    FloatEqual,       ///< ucomis, sete and setnp, and'd.
-    FloatNotEqual,    ///< ucomis, setne and setp, or'd.
-    Unary,            ///< One instruction of a Def and a Use: a bit count, a conversion, sqrt, a move.
-    FloatBinary, ///< A float op of two registers: two-address, or its VEX form of three operands under AVX.
+    ScaledAdd,     ///< lea of a register plus a register times 2, 4 or 8: the folded shl's (ScaledIndexAdd).
+    AndNot,        ///< andn of the folded not's operand and the other: three-address, no copy (AndOfNot).
+    FloatCompare,  ///< ucomis (operands in order or swapped), setcc of an above-or-equal-style condition.
+    FloatEqual,    ///< ucomis, sete and setnp, and'd.
+    FloatNotEqual, ///< ucomis, setne and setp, or'd.
+    Unary,         ///< One instruction of a Def and a Use: a bit count, a conversion, sqrt, a move.
+    FloatBinary,   ///< A float op of two registers: two-address, or its VEX form of three operands under AVX.
     FloatBinaryMemory, ///< The same of a register and the folded load's memory operand.
     /// The same of a register and the function's pool entry of the operand RhsFloatConst or LhsFloatConst
     /// names.
@@ -417,20 +414,6 @@ namespace emitters
         return Emission { .kind = kind, .form = form };
     }
 
-    /// Compare of @p form on @p condition.
-    constexpr Emission compare(Mnemonic form, ConditionCode condition) noexcept
-    {
-        return Emission { .kind = EmitterKind::Compare, .form = form, .condition = condition };
-    }
-
-    /// CompareImmediate of @p form, @p imm8 for a byte, on @p condition.
-    constexpr Emission compareImmediate(Mnemonic form, Mnemonic imm8, ConditionCode condition) noexcept
-    {
-        return Emission {
-            .kind = EmitterKind::CompareImmediate, .form = form, .alternate = imm8, .condition = condition
-        };
-    }
-
     /// CarryChain of @p low on the low halves, then @p high on the high ones, which reads the carry.
     constexpr Emission carryChain(Mnemonic low, Mnemonic high) noexcept
     {
@@ -441,12 +424,6 @@ namespace emitters
     constexpr Emission carryChainImmediate(Mnemonic low, Mnemonic high) noexcept
     {
         return Emission { .kind = EmitterKind::CarryChainImmediate, .form = low, .alternate = high };
-    }
-
-    /// TestZero of @p form.
-    constexpr Emission testZero(Mnemonic form) noexcept
-    {
-        return Emission { .kind = EmitterKind::TestZero, .form = form, .condition = ConditionCode::Equal };
     }
 
     /// FloatCompare of @p form on @p condition, the operands in @p order.
