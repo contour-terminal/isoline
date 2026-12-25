@@ -642,6 +642,13 @@ class Writer
         return _function->createVirtualRegister(registerClass);
     }
 
+    /// Notes that @p reg holds @p bits from its one definition on, which the allocator may emit again rather
+    /// than spill (machine::MachineFunction::noteRegisterConstant()).
+    void noteRegisterConstant(machine::VirtualRegister reg, uint64_t bits) const
+    {
+        _function->noteRegisterConstant(reg, bits);
+    }
+
     /// A new virtual register of @p registerClass holding a value of @p width.
     [[nodiscard]] machine::VirtualRegister create(machine::RegisterClass registerClass,
                                                   machine::ValueWidth width) const

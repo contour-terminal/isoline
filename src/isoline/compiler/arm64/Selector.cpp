@@ -2026,8 +2026,6 @@ namespace
                     return ConditionCode::Equal;
                 // uncovered-begin(flags-of-a-non-comparison)
                 case EmitterKind::Nothing:
-                case EmitterKind::SameRegister:
-                case EmitterKind::Constant:
                 case EmitterKind::FloatConstant:
                 case EmitterKind::Unary:
                 case EmitterKind::UnaryPair:
@@ -2918,20 +2916,33 @@ namespace
         {
             auto const& steps = stepRow(row);
             auto const operands = operandsOf(index);
-            auto registers = std::array<VirtualRegister, 4> {};
+            auto registers = std::array<std::optional<VirtualRegister>, 4> {};
+            auto constants = std::array<uint64_t, 4> {};
             Require(operands.size() <= registers.size());
             for (auto const [position, operand]: core::views::enumerate(operands))
-                registers[static_cast<std::size_t>(position)] = registerOf(operand);
+            {
+                auto const at = static_cast<std::size_t>(position);
+                // Only the operands a step reads as registers: a folded constant has none.
+                if ((steps.operandRegisters & (1U << at)) != 0)
+                    registers[at] = registerOf(operand);
+                constants[at] = constantOf(operand).value_or(0);
+            }
             auto const bindings =
                 emitSteps(_writer,
                           steps.used(),
                           factsOf(steps.named),
                           StepInputs { .operands = std::span { registers }.first(operands.size()),
                                        .immediates = immediatesOf(index),
+                                       .constants = std::span { constants }.first(operands.size()),
                                        .resultType = _function.instruction(index).type });
             if (bindings.address.has_value())
             {
                 indexedResult(index, *bindings.address);
+                return;
+            }
+            if (bindings.resultCount > 0)
+            {
+                defineAll(index, std::span { bindings.results }.first(bindings.resultCount));
                 return;
             }
             if (auto const& result = bindings.registers[std::to_underlying(machine::Slot::Result)];
@@ -3839,19 +3850,6 @@ namespace
         switch (emitter.kind)
         {
             case EmitterKind::Nothing: return;
-            case EmitterKind::SameRegister: define(index, registerOf(operands[0])); return;
-            case EmitterKind::Constant: {
-                // The register holds the constant from here on, which the allocator may emit again rather
-                // than spill: a 32-bit one zero-extended, as its w form writes it.
-                auto const bits = immediatesOf(index)[0] & maskOf(width);
-                auto const result = resultOf(index);
-                _machine.noteRegisterConstant(result, bits);
-                _writer.emit(Pseudo::MoveConstant,
-                             { _writer.def(result),
-                               immediate(static_cast<int64_t>(bits)),
-                               immediate(std::to_underlying(width)) });
-            }
-                return;
             case EmitterKind::FloatConstant:
                 floatConstant(
                     _writer, floatWidthOf(instruction.type), immediatesOf(index)[0], resultOf(index));

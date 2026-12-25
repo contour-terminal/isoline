@@ -9,6 +9,7 @@
 #include <ranges>
 #include <span>
 #include <utility>
+#include <variant>
 
 #include <isoline/compiler/arm64/Registers.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
@@ -53,6 +54,7 @@ namespace
                 _bindings.registers[std::to_underlying(Slot::Operand0) + position] =
                     inputs.operands[position];
             }
+            _bits = inputs.resultType == intermediate::Type::I64 ? 64U : 32U;
         }
 
         /// Emits @p step.
@@ -80,11 +82,21 @@ namespace
                     return;
                 }
                 case StepKind::Bind: bind(step); return;
-                case StepKind::Constant:
+                case StepKind::Constant: {
+                    // A constant the register allocator may materialize again rather than spill (its value).
+                    Require(step.count == 3 && step.operands[0].role == Role::Def);
+                    auto const reg = registerOf(step.operands[0].slot, Role::Def);
+                    auto const value = operandOf(step.operands[1]);
+                    _writer.noteRegisterConstant(
+                        reg, static_cast<uint64_t>(std::get<machine::Immediate>(value).value));
+                    _writer.emit(static_cast<Pseudo>(step.form),
+                                 { _writer.def(reg), value, operandOf(step.operands[2]) });
+                    return;
+                }
                 case StepKind::Copy:
                 case StepKind::Derive: break;
             }
-            Require(false); // no arm64 row has a Constant, Copy or Derive step yet
+            Require(false); // no arm64 row has a Copy or Derive step yet
         }
 
         /// What the steps left.
@@ -128,10 +140,14 @@ namespace
             {
                 case Slot::Immediate:
                 case Slot::Condition: return machine::Immediate { .value = operand.value };
-                case Slot::InstructionImmediate:
-                    Require(operand.a < _inputs.immediates.size() && operand.b == 0);
-                    return machine::Immediate { .value =
-                                                    static_cast<int64_t>(_inputs.immediates[operand.a]) };
+                case Slot::InstructionImmediate: {
+                    auto const transform = static_cast<ImmediateTransform>(operand.b);
+                    auto const values =
+                        readsOperandConstant(transform) ? _inputs.constants : _inputs.immediates;
+                    Require(operand.a < values.size());
+                    return machine::Immediate { .value = transformedImmediate(
+                                                    transform, values[operand.a], _bits) };
+                }
                 case ZeroSlot:
                     return machine::RegisterOperand { .name = machine::RegisterName::of(
                                                           physical(GeneralRegister::Zero)),
@@ -161,11 +177,20 @@ namespace
             return std::span { _operands }.first(step.count - first);
         }
 
-        /// A Bind step: the result as the guarded address of its base, its index and its offset.
+        /// A Bind step: the result as the guarded address of its base, its index and its offset, or the
+        /// instruction's results as the registers of its other operands.
         void bind(Step const& step)
         {
-            Require(step.count == 4 && step.operands[0].slot == Slot::Result
-                    && step.operands[3].slot == Slot::InstructionImmediate);
+            Require(step.count >= 2 && step.operands[0].slot == Slot::Result);
+            if (!bindsGuardedAddress(step))
+            {
+                Require(step.count - 1U <= MaxStepResults);
+                for (auto const position: std::views::iota(std::size_t { 1 }, std::size_t { step.count }))
+                    _bindings.results[position - 1] = registerOf(step.operands[position].slot, Role::Use);
+                _bindings.resultCount = static_cast<uint8_t>(step.count - 1U);
+                _bindings.registers[std::to_underlying(Slot::Result)] = _bindings.results[0];
+                return;
+            }
             auto const offset = step.operands[3].a;
             Require(offset < _inputs.immediates.size());
             _bindings.address = IndexedAddress { .base = registerOf(step.operands[1].slot, Role::Use),
@@ -177,6 +202,7 @@ namespace
         StepInputs const& _inputs;
         StepBindings _bindings {};
         std::array<MachineOperand, machine::MaxStepOperands> _operands {};
+        uint64_t _bits = 32; ///< The instruction's width, which an immediate's transform reads.
     };
 } // namespace
 

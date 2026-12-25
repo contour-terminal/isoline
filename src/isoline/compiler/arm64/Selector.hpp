@@ -201,8 +201,6 @@ inline constexpr auto ZeroExtendingI32Operations = std::to_array<intermediate::O
 enum class EmitterKind : uint8_t
 {
     Nothing,             ///< Emits nothing: a removed instruction.
-    SameRegister,        ///< Emits nothing: the result is its operand's register, which already holds it.
-    Constant,            ///< An integer constant: MoveConstant, synthesized at its width.
     FloatConstant,       ///< A float constant of its type: floatConstant(), by FloatFormTable's forms.
     CompareZero,         ///< subs of the operand and #0 (form), then cset of condition: eqz.
     CompareImmediate,    ///< subs of an immediate (form), or adds of its negation (alternate); cset.
@@ -680,14 +678,16 @@ inline constexpr auto AlwaysWWrittenI32Operations = std::to_array<intermediate::
     intermediate::Operation::I32WrapI64,
 });
 
-static_assert(std::ranges::all_of(SelectionTable,
-                                  [](SelectionRow const& row) {
-                                      return row.root != intermediate::Operation::I32WrapI64
-                                             || (row.emitter.kind == EmitterKind::Move
-                                                 && row.emitter.form == Mnemonic::OrrW)
-                                             || (row.pattern == Pattern::NarrowI64Operand
-                                                 && row.emitter.kind == EmitterKind::SameRegister);
-                                  }),
+static_assert(std::ranges::all_of(
+                  SelectionTable,
+                  [](SelectionRow const& row) {
+                      return row.root != intermediate::Operation::I32WrapI64
+                             || (row.emitter.kind == EmitterKind::Move && row.emitter.form == Mnemonic::OrrW)
+                             || (row.pattern == Pattern::NarrowI64Operand
+                                 && row.emitter.kind == EmitterKind::Steps
+                                 && stepRow(static_cast<StepRowId>(row.emitter.parameter)).used().front().kind
+                                        == machine::StepKind::Bind);
+                  }),
               "AlwaysWWrittenI32Operations: every i32.wrap_i64 row must be a W move, or keep an operand "
               "known below 2^32 in its register");
 

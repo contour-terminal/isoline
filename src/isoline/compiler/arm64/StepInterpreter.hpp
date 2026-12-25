@@ -24,10 +24,17 @@ namespace isoline::compiler::arm64
 /// What the interpreter reads of the IR instruction whose row it emits.
 struct StepInputs
 {
-    std::span<machine::VirtualRegister const> operands;      ///< Its operands' registers, Operand0 first.
-    std::span<uint64_t const> immediates;                    ///< Its immediates.
+    /// Its operands' registers, Operand0 first: none for an operand no step reads as a register (a folded
+    /// constant, whose register is never made).
+    std::span<std::optional<machine::VirtualRegister> const> operands;
+    std::span<uint64_t const> immediates; ///< Its immediates.
+    std::span<uint64_t const>
+        constants; ///< Each operand's constant, where an integer constant defines it, else 0.
     intermediate::Type resultType = intermediate::Type::I32; ///< Its result's type: a Result register's.
 };
+
+/// The most results a row binds: a wide arithmetic's two halves.
+inline constexpr auto MaxStepResults = std::size_t { 2 };
 
 /// What a row's steps left: the register of each register slot they defined, and the guarded address a Bind
 /// step made the result.
@@ -36,6 +43,9 @@ struct StepBindings
     /// Each register slot's register, by machine::Slot; none for a slot no step defined.
     std::array<std::optional<machine::VirtualRegister>, machine::SlotCount> registers {};
     std::optional<IndexedAddress> address {}; ///< The result as a guarded address, where a Bind step made it.
+    /// The registers a Bind step bound the instruction's results to, in order: the first `resultCount`.
+    std::array<machine::VirtualRegister, MaxStepResults> results {};
+    uint8_t resultCount = 0; ///< How many results a Bind step bound to registers.
 };
 
 /// Emits @p steps through @p writer: each step that applies under @p facts, in order.
