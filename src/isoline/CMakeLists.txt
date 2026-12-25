@@ -1580,7 +1580,7 @@ if(ISOLINE_TESTING)
     set(isolineEnumTablesChecks
         "isoline_enum_tables_check|isoline/meta/reflection/CoreEnumTablesScope.hpp|isoline_core,isoline_text,isoline_cli,isoline_cache,isoline_dwarf,isoline_json,isoline_symbols|isoline::cli,isoline::cache,isoline::dwarf,isoline::json,isoline::symbols|/testing/,^isoline/meta/reflection/,^isoline/meta/(fallback/)?contracts/,^isoline/c/,^isoline/component/,^isoline/wasi/,^isoline/wit/"
         "isoline_component_enum_tables_check|isoline/meta/reflection/ComponentEnumTablesScope.hpp|isoline_component,isoline_component_text|isoline::component,isoline::component_text,isoline::component_async_task|/testing/"
-        "isoline_wasi_enum_tables_check|isoline/meta/reflection/WasiEnumTablesScope.hpp|isoline_wasi,isoline_wasi_http|isoline::wasi,isoline::wasi_http|/testing/"
+        "isoline_wasi_enum_tables_check|isoline/meta/reflection/WasiEnumTablesScope.hpp|isoline_wasi,isoline_wasi_http|isoline::wasi,isoline::wasi_http|/testing/,/HttpTestRig[.]hpp$"
         "isoline_wit_enum_tables_check|isoline/meta/reflection/WitEnumTablesScope.hpp|isoline_wit,isoline_wit_component,isoline_wit_generator,isoline_wit_loader|isoline::wit,isoline::wit_component,isoline::wit_generator,isoline::wit_loader|/testing/")
     # The C API's scope, where it is built (its directory precedes this block): its private C++ headers include
     # its C headers, wasm.h among them, which its static library's include path reaches.
