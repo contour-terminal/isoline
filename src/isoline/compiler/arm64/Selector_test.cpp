@@ -456,8 +456,7 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::Nothing: return {};
         case EmitterKind::FloatConstant:
             return { { "FmovSImmediate", "FmovDImmediate", "FmovSW", "FmovDX" } };
-        case EmitterKind::CompareImmediate:
-        case EmitterKind::ArithmeticImmediate: return { { form, alternate } };
+        case EmitterKind::CompareImmediate: return { { form, alternate } };
         case EmitterKind::CompareZero:
         case EmitterKind::Compare:
         case EmitterKind::FloatCompare:
@@ -732,7 +731,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
             return emitters::access(emitter.kind,
                                     static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter));
         case EmitterKind::HighHalf:
-        case EmitterKind::ArithmeticImmediate:
         case EmitterKind::Select:
         case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
         case EmitterKind::CompareZero:

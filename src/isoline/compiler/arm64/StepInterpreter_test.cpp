@@ -1387,6 +1387,74 @@ B ?3
 )" },
 });
 
+/// ArithmeticImmediates
+constexpr auto ArithmeticImmediates = std::to_array<OldCode>({
+    { "i32.add of an immediate",
+      SelectionRowId::I32AddImmediate,
+      R"((module (func (param i32) (result i32) (i32.mul (i32.mul (i32.add (local.get 0) (i32.const 5)) (i32.add (local.get 0) (i32.const -5))) (i32.mul (i32.add (local.get 0) (i32.const 20480)) (i32.add (local.get 0) (i32.const -20480)))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddImmediateW vg1:d vg0:u #5 #0
+SubImmediateW vg2:d vg0:u #5 #0
+MaddW vg3:d vg1:u vg2:u pg32:u
+AddImmediateW vg4:d vg0:u #5 #1
+SubImmediateW vg5:d vg0:u #5 #1
+MaddW vg6:d vg4:u vg5:u pg32:u
+MaddW vg7:d vg3:u vg6:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i32.sub of an immediate",
+      SelectionRowId::I32SubImmediate,
+      R"((module (func (param i32) (result i32) (i32.mul (i32.mul (i32.sub (local.get 0) (i32.const 5)) (i32.sub (local.get 0) (i32.const -5))) (i32.mul (i32.sub (local.get 0) (i32.const 20480)) (i32.sub (local.get 0) (i32.const -20480)))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubImmediateW vg1:d vg0:u #5 #0
+AddImmediateW vg2:d vg0:u #5 #0
+MaddW vg3:d vg1:u vg2:u pg32:u
+SubImmediateW vg4:d vg0:u #5 #1
+AddImmediateW vg5:d vg0:u #5 #1
+MaddW vg6:d vg4:u vg5:u pg32:u
+MaddW vg7:d vg3:u vg6:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i64.add of an immediate",
+      SelectionRowId::I64AddImmediate,
+      R"((module (func (param i64) (result i64) (i64.mul (i64.mul (i64.add (local.get 0) (i64.const 5)) (i64.add (local.get 0) (i64.const -5))) (i64.mul (i64.add (local.get 0) (i64.const 20480)) (i64.add (local.get 0) (i64.const -20480)))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddImmediateX vg1:d vg0:u #5 #0
+SubImmediateX vg2:d vg0:u #5 #0
+MaddX vg3:d vg1:u vg2:u pg32:u
+AddImmediateX vg4:d vg0:u #5 #1
+SubImmediateX vg5:d vg0:u #5 #1
+MaddX vg6:d vg4:u vg5:u pg32:u
+MaddX vg7:d vg3:u vg6:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i64.sub of an immediate",
+      SelectionRowId::I64SubImmediate,
+      R"((module (func (param i64) (result i64) (i64.mul (i64.mul (i64.sub (local.get 0) (i64.const 5)) (i64.sub (local.get 0) (i64.const -5))) (i64.mul (i64.sub (local.get 0) (i64.const 20480)) (i64.sub (local.get 0) (i64.const -20480)))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubImmediateX vg1:d vg0:u #5 #0
+AddImmediateX vg2:d vg0:u #5 #0
+MaddX vg3:d vg1:u vg2:u pg32:u
+SubImmediateX vg4:d vg0:u #5 #1
+AddImmediateX vg5:d vg0:u #5 #1
+MaddX vg6:d vg4:u vg5:u pg32:u
+MaddX vg7:d vg3:u vg6:u pg32:u
+B ?3
+B ?3
+)" },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -1412,4 +1480,9 @@ TEST_CASE("Arm64Steps.divisionsEmitTheOldCode")
 TEST_CASE("Arm64Steps.immediatesEmitTheOldCode")
 {
     checkOldCode(Immediates);
+}
+
+TEST_CASE("Arm64Steps.arithmeticImmediatesEmitTheOldCode")
+{
+    checkOldCode(ArithmeticImmediates);
 }

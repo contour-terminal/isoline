@@ -37,10 +37,14 @@ enum class ImmediateTransform : uint8_t
 {
     AsIs,            ///< Immediate `a`, as it is.
     MaskedToWidth,   ///< Immediate `a`, masked to the width (a constant's bits).
-    Constant,        ///< Operand `a`'s constant, as it is (a logical immediate's).
+    Constant,        ///< Operand `a`'s constant, masked to the width (a logical immediate's).
     AmountRight,     ///< Operand `a`'s constant modulo the width: a right shift's or rotate's amount.
     AmountLeft,      ///< (width − (constant mod width)) mod width: a left shift's rotation, a rotl's ror.
     ShiftLeftTopBit, ///< width − 1 − (constant mod width): lsl's ubfm top bit.
+    /// The 12-bit field of operand `a`'s constant as an add/sub immediate (encodeArithmeticImmediate()), its
+    /// sign dropped: the form the row picks by Fact::ImmediateEncodes says whether it adds or subtracts.
+    ArithmeticImmediate12,
+    ArithmeticImmediateShift, ///< That immediate's shift: 1 for lsl #12, else 0.
 };
 
 /// @return Whether @p transform reads an operand's constant rather than an immediate of the instruction.
@@ -51,7 +55,7 @@ enum class ImmediateTransform : uint8_t
 
 /// The value of @p value under @p transform, at @p bits (32 or 64).
 /// @param transform The transform.
-/// @param value The immediate's or the operand's constant's bits.
+/// @param value The immediate's bits, or the operand's constant sign-extended from its type's width.
 /// @param bits The instruction's width.
 /// @return The immediate the step's operand takes.
 [[nodiscard]] constexpr int64_t transformedImmediate(ImmediateTransform transform,
@@ -62,19 +66,30 @@ enum class ImmediateTransform : uint8_t
     auto const amount = value & (bits - 1);
     switch (transform)
     {
-        case ImmediateTransform::AsIs:
-        case ImmediateTransform::Constant: return static_cast<int64_t>(value);
+        case ImmediateTransform::AsIs: return static_cast<int64_t>(value);
+        case ImmediateTransform::Constant:
         case ImmediateTransform::MaskedToWidth: return static_cast<int64_t>(value & mask);
         case ImmediateTransform::AmountRight: return static_cast<int64_t>(amount);
         case ImmediateTransform::AmountLeft: return static_cast<int64_t>((bits - amount) % bits);
         case ImmediateTransform::ShiftLeftTopBit: return static_cast<int64_t>(bits - 1 - amount);
+        case ImmediateTransform::ArithmeticImmediate12:
+        case ImmediateTransform::ArithmeticImmediateShift: {
+            // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.
+            auto const encoded = encodeArithmeticImmediate(static_cast<int64_t>(value));
+            if (!encoded)
+                return 0;
+            if (transform == ImmediateTransform::ArithmeticImmediate12)
+                return encoded->immediate12;
+            return encoded->shift == ImmediateShift::Lsl12 ? 1 : 0;
+        }
     }
     return 0;
 }
 
 /// The facts arm64's selector computes of an instruction (its factsOf()); a row may name no other.
-inline constexpr auto ComputedFacts =
-    machine::Facts { machine::Fact::SpectreGuard, machine::Fact::SpeculationBarrier };
+inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGuard,
+                                                       machine::Fact::SpeculationBarrier,
+                                                       machine::Fact::ImmediateEncodes };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
