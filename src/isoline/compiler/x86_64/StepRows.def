@@ -645,4 +645,34 @@ ISOLINE_X86_64_STEP_ROW(ShuffleWords,
     instruction(Mnemonic::VpinsrwRRRI, { def(Vector0), use(Result), use(General0), iterationIndex() }, Facts { VexEncoding }, Facts { WordInPlace }),
     endForEach())
 
+// A scalar float operation of two registers (addss, subss, mulss, divss and their sd forms; #538): under the
+// legacy encoding a copy of operand 0 (movaps), then the row's two-address form rewriting it with operand 1;
+// under VEX (D10) the row's alternate, its VEX form of three operands, which leaves operand 0 as it is. The
+// result's upper lanes are operand 0's under either (Review Focus 1: VEX's first source).
+ISOLINE_X86_64_STEP_ROW(FloatBinary,
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Operand0) }, {}, Facts { VexEncoding }),
+    rowForm({ useDef(Result), use(Operand1) }, {}, Facts { VexEncoding }),
+    rowAlternate({ def(Result), use(Operand0), use(Operand1) }, Facts { VexEncoding }))
+
+// The same of a register and the load folded into it (RhsSingleUseLoad): the load's memory operand in place
+// of operand 1.
+ISOLINE_X86_64_STEP_ROW(FloatBinaryMemory,
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Operand0) }, {}, Facts { VexEncoding }),
+    rowForm({ useDef(Result), foldedLoad(1) }, {}, Facts { VexEncoding }),
+    rowAlternate({ def(Result), use(Operand0), foldedLoad(1) }, Facts { VexEncoding }))
+
+// The same of a register and a float constant (RhsFloatConst): the constant operand 1 is the function's pool
+// entry of its bits, read as the form's memory operand, in no register.
+ISOLINE_X86_64_STEP_ROW(FloatBinaryConstant,
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Operand0) }, {}, Facts { VexEncoding }),
+    rowForm({ useDef(Result), floatConstantOperand(1) }, {}, Facts { VexEncoding }),
+    rowAlternate({ def(Result), use(Operand0), floatConstantOperand(1) }, Facts { VexEncoding }))
+
+// The same of a commuting operation whose constant is its first operand (LhsFloatConst): operand 1 the
+// register, operand 0's pool entry the memory operand.
+ISOLINE_X86_64_STEP_ROW(FloatBinaryConstantLeft,
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Operand1) }, {}, Facts { VexEncoding }),
+    rowForm({ useDef(Result), floatConstantOperand(0) }, {}, Facts { VexEncoding }),
+    rowAlternate({ def(Result), use(Operand1), floatConstantOperand(0) }, Facts { VexEncoding }))
+
 // clang-format on

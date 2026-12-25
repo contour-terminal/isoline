@@ -2060,6 +2060,181 @@ std::vector<ShuffleCaseText> const& shuffleTexts()
     return texts;
 }
 
+/// The tiers a float case (#538) is selected at: SSE2 (legacy forms, no roundss), SSE4.1 (roundss), AVX2
+/// (VEX forms, FMA) and AVX-512.
+constexpr auto FloatTiers = std::to_array<std::string_view>({ "SSE2", "SSE4.1", "AVX2", "AVX-512 full" });
+
+/// Which of FloatTiers a float case is selected at.
+enum class FloatTierSet : uint8_t
+{
+    Every,    ///< Every tier.
+    BelowFma, ///< SSE2 and SSE4.1: a fused multiply-add's stub.
+    Sse2,     ///< SSE2 alone.
+    Avx,      ///< AVX2 and AVX-512: a VEX row's.
+};
+
+/// One float case's text (#538): its family, the row it selects at SSE2 and at the tiers above it, its mode.
+struct FloatText
+{
+    std::string_view family; ///< The test that checks it.
+    SelectionRowId row;      ///< Its row at SSE2.
+    SelectionRowId sse41Row; ///< Its row at SSE4.1 and above.
+    std::string_view wat;    ///< The module.
+    isoline::runtime::ExecutionMode mode = isoline::runtime::ExecutionMode::Production; ///< Its mode.
+    FloatTierSet tiers = FloatTierSet::Every; ///< Where it is selected.
+};
+
+/// Every float case's text: the scalar float rows of every emitter #538 converts, and the vector ones.
+std::vector<FloatText> const& floatTexts()
+{
+    static auto const texts = [] {
+        using enum SelectionRowId;
+        using isoline::runtime::ExecutionMode;
+        auto result = std::vector<FloatText> {};
+        auto const add = [&](std::string_view family,
+                             SelectionRowId row,
+                             std::string_view wat,
+                             ExecutionMode mode = ExecutionMode::Production,
+                             FloatTierSet tiers = FloatTierSet::Every) {
+            result.push_back({ family, row, row, wat, mode, tiers });
+        };
+        // clang-format off
+        add("floatArithmetic", F32Sqrt, R"((module (func (param f32) (result f32) (f32.sqrt (local.get 0)))))");
+        add("floatArithmetic", F64Sqrt, R"((module (func (param f64) (result f64) (f64.sqrt (local.get 0)))))");
+        add("floatArithmetic", F32ConvertI32S, R"((module (func (param i32) (result f32) (f32.convert_i32_s (local.get 0)))))");
+        add("floatArithmetic", F32ConvertI64S, R"((module (func (param i64) (result f32) (f32.convert_i64_s (local.get 0)))))");
+        add("floatArithmetic", F64ConvertI32S, R"((module (func (param i32) (result f64) (f64.convert_i32_s (local.get 0)))))");
+        add("floatArithmetic", F64ConvertI64S, R"((module (func (param i64) (result f64) (f64.convert_i64_s (local.get 0)))))");
+        add("floatArithmetic", F32DemoteF64, R"((module (func (param f64) (result f32) (f32.demote_f64 (local.get 0)))))");
+        add("floatArithmetic", F64PromoteF32, R"((module (func (param f32) (result f64) (f64.promote_f32 (local.get 0)))))");
+        add("floatArithmetic", I32ReinterpretF32, R"((module (func (param f32) (result i32) (i32.reinterpret_f32 (local.get 0)))))");
+        add("floatArithmetic", I64ReinterpretF64, R"((module (func (param f64) (result i64) (i64.reinterpret_f64 (local.get 0)))))");
+        add("floatArithmetic", F32ReinterpretI32, R"((module (func (param i32) (result f32) (f32.reinterpret_i32 (local.get 0)))))");
+        add("floatArithmetic", F64ReinterpretI64, R"((module (func (param i64) (result f64) (f64.reinterpret_i64 (local.get 0)))))");
+        add("floatArithmetic", F32Add, R"((module (func (param f32 f32) (result f32) (f32.add (local.get 0) (local.get 1)))))");
+        add("floatArithmetic", F32Sub, R"((module (func (param f32 f32) (result f32) (f32.sub (local.get 0) (local.get 1)))))");
+        add("floatArithmetic", F32Mul, R"((module (func (param f32 f32) (result f32) (f32.mul (local.get 0) (local.get 1)))))");
+        add("floatArithmetic", F32Div, R"((module (func (param f32 f32) (result f32) (f32.div (local.get 0) (local.get 1)))))");
+        add("floatArithmetic", F64Add, R"((module (func (param f64 f64) (result f64) (f64.add (local.get 0) (local.get 1)))))");
+        add("floatArithmetic", F64Sub, R"((module (func (param f64 f64) (result f64) (f64.sub (local.get 0) (local.get 1)))))");
+        add("floatArithmetic", F64Mul, R"((module (func (param f64 f64) (result f64) (f64.mul (local.get 0) (local.get 1)))))");
+        add("floatArithmetic", F64Div, R"((module (func (param f64 f64) (result f64) (f64.div (local.get 0) (local.get 1)))))");
+        add("floatArithmetic", F32AddMemory, R"((module (memory 1) (func (param f32 i32) (result f32) (f32.add (local.get 0) (f32.load (local.get 1))))))");
+        add("floatArithmetic", F32SubMemory, R"((module (memory 1) (func (param f32 i32) (result f32) (f32.sub (local.get 0) (f32.load offset=8 (local.get 1))))))");
+        add("floatArithmetic", F32MulMemory, R"((module (memory 1) (func (param f32 i32) (result f32) (f32.mul (local.get 0) (f32.load (local.get 1))))))");
+        add("floatArithmetic", F32DivMemory, R"((module (memory 1) (func (param f32 i32) (result f32) (f32.div (local.get 0) (f32.load (local.get 1))))))");
+        add("floatArithmetic", F64AddMemory, R"((module (memory 1) (func (param f64 i32) (result f64) (f64.add (local.get 0) (f64.load (local.get 1))))))");
+        add("floatArithmetic", F64SubMemory, R"((module (memory 1) (func (param f64 i32) (result f64) (f64.sub (local.get 0) (f64.load (local.get 1))))))");
+        add("floatArithmetic", F64MulMemory, R"((module (memory 1) (func (param f64 i32) (result f64) (f64.mul (local.get 0) (f64.load offset=16 (local.get 1))))))");
+        add("floatArithmetic", F64DivMemory, R"((module (memory 1) (func (param f64 i32) (result f64) (f64.div (local.get 0) (f64.load (local.get 1))))))");
+        add("floatArithmetic", F32AddConstant, R"((module (func (param f32) (result f32) (f32.add (local.get 0) (f32.const 1.5)))))");
+        add("floatArithmetic", F32SubConstant, R"((module (func (param f32) (result f32) (f32.sub (local.get 0) (f32.const 1.5)))))");
+        add("floatArithmetic", F32MulConstant, R"((module (func (param f32) (result f32) (f32.mul (local.get 0) (f32.const -3)))))");
+        add("floatArithmetic", F32DivConstant, R"((module (func (param f32) (result f32) (f32.div (local.get 0) (f32.const 7)))))");
+        add("floatArithmetic", F32AddConstantLeft, R"((module (func (param f32) (result f32) (f32.add (f32.const 1.5) (local.get 0)))))");
+        add("floatArithmetic", F32MulConstantLeft, R"((module (func (param f32) (result f32) (f32.mul (f32.const 2.5) (local.get 0)))))");
+        add("floatArithmetic", F64AddConstant, R"((module (func (param f64) (result f64) (f64.add (local.get 0) (f64.const 1.5)))))");
+        add("floatArithmetic", F64SubConstant, R"((module (func (param f64) (result f64) (f64.sub (local.get 0) (f64.const 1.5)))))");
+        add("floatArithmetic", F64MulConstant, R"((module (func (param f64) (result f64) (f64.mul (local.get 0) (f64.const -3)))))");
+        add("floatArithmetic", F64DivConstant, R"((module (func (param f64) (result f64) (f64.div (local.get 0) (f64.const 7)))))");
+        add("floatArithmetic", F64AddConstantLeft, R"((module (func (param f64) (result f64) (f64.add (f64.const 1.5) (local.get 0)))))");
+        add("floatArithmetic", F64MulConstantLeft, R"((module (func (param f64) (result f64) (f64.mul (f64.const 2.5) (local.get 0)))))");
+        add("floatCompare", F32Eq, R"((module (func (param f32 f32) (result i32) (f32.eq (local.get 0) (local.get 1)))))");
+        add("floatCompare", F32Ne, R"((module (func (param f32 f32) (result i32) (f32.ne (local.get 0) (local.get 1)))))");
+        add("floatCompare", F32Lt, R"((module (func (param f32 f32) (result i32) (f32.lt (local.get 0) (local.get 1)))))");
+        add("floatCompare", F32Gt, R"((module (func (param f32 f32) (result i32) (f32.gt (local.get 0) (local.get 1)))))");
+        add("floatCompare", F32Le, R"((module (func (param f32 f32) (result i32) (f32.le (local.get 0) (local.get 1)))))");
+        add("floatCompare", F32Ge, R"((module (func (param f32 f32) (result i32) (f32.ge (local.get 0) (local.get 1)))))");
+        add("floatCompare", F64Eq, R"((module (func (param f64 f64) (result i32) (f64.eq (local.get 0) (local.get 1)))))");
+        add("floatCompare", F64Ne, R"((module (func (param f64 f64) (result i32) (f64.ne (local.get 0) (local.get 1)))))");
+        add("floatCompare", F64Lt, R"((module (func (param f64 f64) (result i32) (f64.lt (local.get 0) (local.get 1)))))");
+        add("floatCompare", F64Gt, R"((module (func (param f64 f64) (result i32) (f64.gt (local.get 0) (local.get 1)))))");
+        add("floatCompare", F64Le, R"((module (func (param f64 f64) (result i32) (f64.le (local.get 0) (local.get 1)))))");
+        add("floatCompare", F64Ge, R"((module (func (param f64 f64) (result i32) (f64.ge (local.get 0) (local.get 1)))))");
+        add("floatConstant", F32Const, R"((module (func (result f32) (f32.const 0))))");
+        add("floatConstant", F32Const, R"((module (func (result f32) (f32.const -1.5))))");
+        add("floatConstant", F32Const, R"((module (func (result f32) (f32.const -0))))");
+        add("floatConstant", F64Const, R"((module (func (result f64) (f64.const 0))))");
+        add("floatConstant", F64Const, R"((module (func (result f64) (f64.const 1e300))))");
+        add("floatConstant", F64Const, R"((module (func (result f64) (f64.const nan:0x1))))");
+        // clang-format on
+        // The rounding rows: the stub at SSE2, roundss and roundsd above it.
+        auto const rounding = [&](SelectionRowId row, SelectionRowId sse41Row, std::string_view wat) {
+            result.push_back({ "rounding", row, sse41Row, wat });
+        };
+        // clang-format off
+        rounding(F32Ceil, F32CeilSse41, R"((module (func (param f32) (result f32) (f32.ceil (local.get 0)))))");
+        rounding(F32Floor, F32FloorSse41, R"((module (func (param f32) (result f32) (f32.floor (local.get 0)))))");
+        rounding(F32Trunc, F32TruncSse41, R"((module (func (param f32) (result f32) (f32.trunc (local.get 0)))))");
+        rounding(F32Nearest, F32NearestSse41, R"((module (func (param f32) (result f32) (f32.nearest (local.get 0)))))");
+        rounding(F64Ceil, F64CeilSse41, R"((module (func (param f64) (result f64) (f64.ceil (local.get 0)))))");
+        rounding(F64Floor, F64FloorSse41, R"((module (func (param f64) (result f64) (f64.floor (local.get 0)))))");
+        rounding(F64Trunc, F64TruncSse41, R"((module (func (param f64) (result f64) (f64.trunc (local.get 0)))))");
+        rounding(F64Nearest, F64NearestSse41, R"((module (func (param f64) (result f64) (f64.nearest (local.get 0)))))");
+        add("floatSign", F32Abs, R"((module (func (param f32) (result f32) (f32.abs (local.get 0)))))");
+        add("floatSign", F32Neg, R"((module (func (param f32) (result f32) (f32.neg (local.get 0)))))");
+        add("floatSign", F32Copysign, R"((module (func (param f32 f32) (result f32) (f32.copysign (local.get 0) (local.get 1)))))");
+        add("floatSign", F64Abs, R"((module (func (param f64) (result f64) (f64.abs (local.get 0)))))");
+        add("floatSign", F64Neg, R"((module (func (param f64) (result f64) (f64.neg (local.get 0)))))");
+        add("floatSign", F64Copysign, R"((module (func (param f64 f64) (result f64) (f64.copysign (local.get 0) (local.get 1)))))");
+        add("floatMinMax", F32Min, R"((module (func (param f32 f32) (result f32) (f32.min (local.get 0) (local.get 1)))))");
+        add("floatMinMax", F32Max, R"((module (func (param f32 f32) (result f32) (f32.max (local.get 0) (local.get 1)))))");
+        add("floatMinMax", F64Min, R"((module (func (param f64 f64) (result f64) (f64.min (local.get 0) (local.get 1)))))");
+        add("floatMinMax", F64Max, R"((module (func (param f64 f64) (result f64) (f64.max (local.get 0) (local.get 1)))))");
+        add("floatMinMax", CanonicalizeNan, R"((module (func (param f32 f32) (result f32) (f32.add (local.get 0) (local.get 1)))))", ExecutionMode::Deterministic);
+        add("floatMinMax", CanonicalizeNan, R"((module (func (param f64 f64) (result f64) (f64.div (local.get 0) (local.get 1)))))", ExecutionMode::Deterministic);
+        add("floatConvert", F32ConvertI32U, R"((module (func (param i32) (result f32) (f32.convert_i32_u (local.get 0)))))");
+        add("floatConvert", F64ConvertI32U, R"((module (func (param i32) (result f64) (f64.convert_i32_u (local.get 0)))))");
+        add("floatConvert", F32ConvertI64U, R"((module (func (param i64) (result f32) (f32.convert_i64_u (local.get 0)))))");
+        add("floatConvert", F64ConvertI64U, R"((module (func (param i64) (result f64) (f64.convert_i64_u (local.get 0)))))");
+        add("truncation", I32TruncF32S, R"((module (func (param f32) (result i32) (i32.trunc_f32_s (local.get 0)))))");
+        add("truncation", I32TruncF32U, R"((module (func (param f32) (result i32) (i32.trunc_f32_u (local.get 0)))))");
+        add("truncation", I32TruncF64S, R"((module (func (param f64) (result i32) (i32.trunc_f64_s (local.get 0)))))");
+        add("truncation", I32TruncF64U, R"((module (func (param f64) (result i32) (i32.trunc_f64_u (local.get 0)))))");
+        add("truncation", I64TruncF32S, R"((module (func (param f32) (result i64) (i64.trunc_f32_s (local.get 0)))))");
+        add("truncation", I64TruncF32U, R"((module (func (param f32) (result i64) (i64.trunc_f32_u (local.get 0)))))");
+        add("truncation", I64TruncF64S, R"((module (func (param f64) (result i64) (i64.trunc_f64_s (local.get 0)))))");
+        add("truncation", I64TruncF64U, R"((module (func (param f64) (result i64) (i64.trunc_f64_u (local.get 0)))))");
+        add("truncation", I32TruncSatF32S, R"((module (func (param f32) (result i32) (i32.trunc_sat_f32_s (local.get 0)))))");
+        add("truncation", I32TruncSatF32U, R"((module (func (param f32) (result i32) (i32.trunc_sat_f32_u (local.get 0)))))");
+        add("truncation", I32TruncSatF64S, R"((module (func (param f64) (result i32) (i32.trunc_sat_f64_s (local.get 0)))))");
+        add("truncation", I32TruncSatF64U, R"((module (func (param f64) (result i32) (i32.trunc_sat_f64_u (local.get 0)))))");
+        add("truncation", I64TruncSatF32S, R"((module (func (param f32) (result i64) (i64.trunc_sat_f32_s (local.get 0)))))");
+        add("truncation", I64TruncSatF32U, R"((module (func (param f32) (result i64) (i64.trunc_sat_f32_u (local.get 0)))))");
+        add("truncation", I64TruncSatF64S, R"((module (func (param f64) (result i64) (i64.trunc_sat_f64_s (local.get 0)))))");
+        add("truncation", I64TruncSatF64U, R"((module (func (param f64) (result i64) (i64.trunc_sat_f64_u (local.get 0)))))");
+        add("floatVector", FusedMultiplyAddF32x4, R"((module (func (param v128 v128 v128) (result v128) (f32x4.relaxed_madd (local.get 0) (local.get 1) (local.get 2)))))", ExecutionMode::Production, FloatTierSet::BelowFma);
+        add("floatVector", FusedNegatedMultiplyAddF32x4, R"((module (func (param v128 v128 v128) (result v128) (f32x4.relaxed_nmadd (local.get 0) (local.get 1) (local.get 2)))))", ExecutionMode::Production, FloatTierSet::BelowFma);
+        add("floatVector", FusedMultiplyAddF64x2, R"((module (func (param v128 v128 v128) (result v128) (f64x2.relaxed_madd (local.get 0) (local.get 1) (local.get 2)))))", ExecutionMode::Production, FloatTierSet::BelowFma);
+        add("floatVector", FusedNegatedMultiplyAddF64x2, R"((module (func (param v128 v128 v128) (result v128) (f64x2.relaxed_nmadd (local.get 0) (local.get 1) (local.get 2)))))", ExecutionMode::Production, FloatTierSet::BelowFma);
+        // clang-format on
+        // canonicalizeNanVector after a vector float operation in Deterministic mode: legacy SSE at SSE2 and
+        // SSE4.1, its VEX row above.
+        for (
+            auto const wat:
+            { std::string_view {
+                  R"((module (func (param v128 v128) (result v128) (f32x4.add (local.get 0) (local.get 1)))))" },
+              std::string_view {
+                  R"((module (func (param v128 v128) (result v128) (f64x2.div (local.get 0) (local.get 1)))))" } })
+        {
+            result.push_back({ "floatVector",
+                               CanonicalizeNanVector,
+                               CanonicalizeNanVector,
+                               wat,
+                               ExecutionMode::Deterministic,
+                               FloatTierSet::BelowFma });
+            result.push_back({ "floatVector",
+                               CanonicalizeNanVectorAvx,
+                               CanonicalizeNanVectorAvx,
+                               wat,
+                               ExecutionMode::Deterministic,
+                               FloatTierSet::Avx });
+        }
+        return result;
+    }();
+    return texts;
+}
+
 /// Every vector case: each text at each tier that selects its row.
 std::vector<VectorCase> vectorCases()
 {
@@ -2098,6 +2273,18 @@ std::vector<VectorCase> vectorCases()
         if (shuffle.kind == ShuffleText::Random && shuffle.index < 4)
             cases.push_back({ "shuffle", AvxAloneTier, Shuffle, ExecutionMode::Production, shuffle.text });
     }
+    for (auto const& text: floatTexts())
+        for (auto const tier: FloatTiers)
+        {
+            auto const isSse2 = tier == FloatTiers.front();
+            auto const isFma =
+                tier == std::string_view { "AVX2" } || tier == std::string_view { "AVX-512 full" };
+            if ((text.tiers == FloatTierSet::BelowFma && isFma)
+                || (text.tiers == FloatTierSet::Sse2 && !isSse2)
+                || (text.tiers == FloatTierSet::Avx && !isFma))
+                continue;
+            cases.push_back({ text.family, tier, isSse2 ? text.row : text.sse41Row, text.mode, text.wat });
+        }
     return cases;
 }
 
@@ -2125,6 +2312,8 @@ std::unique_ptr<isoline::compiler::x86_64::testing::Selected> selectedOf(VectorC
 /// (X86_64Steps.captureOldVectorEmissions).
 constexpr auto OldVectorEmissions = std::to_array<OldEmission>({
 #include "testing/OldVectorEmissions.inc"
+// The float cases (#538), captured before their rows were converted.
+#include "testing/OldFloatEmissions.inc"
 });
 
 /// Checks every vector case of @p family against the old emitters' function.
@@ -2671,6 +2860,15 @@ TEST_CASE("X86_64Steps.shuffleEmitsTheOldCode")
     // operands it chose with its parameter, pshufb's and vpermi2b's indices pool constants, and SSE2's
     // fallback (legacy and VEX) each word not in place made in General registers and inserted.
     checkVectorFamily("shuffle");
+}
+
+TEST_CASE("X86_64Steps.floatArithmeticEmitsTheOldCode")
+{
+    // The scalar float rows of one instruction (#538) at SSE2, SSE4.1, AVX2 and AVX-512: sqrt, the signed
+    // conversions, demote, promote and the reinterpretations by Unary; add, sub, mul and div of two
+    // registers, of a folded load and of a pool constant (either side of a commuting one), a copy and the
+    // two-address form under the legacy encoding, the VEX form of three operands under AVX.
+    checkVectorFamily("floatArithmetic");
 }
 
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
