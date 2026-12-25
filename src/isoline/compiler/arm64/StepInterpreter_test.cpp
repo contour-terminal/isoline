@@ -555,6 +555,17 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
     constexpr auto Broken =
         std::array { instruction(AddW, { def(Result), use(General0), use(Operand1) }).step };
     STATIC_CHECK(machine::isWellFormed(Broken) == machine::WellFormedness::ReadBeforeDefined);
+    // A row of a ForEach or a Copy is well formed, but the interpreter does not apply either yet: refused
+    // (StepRows.hpp's static_assert holds every row to it).
+    constexpr auto Looping = std::array {
+        instruction(AddW, { def(Result), use(Operand0), use(Operand1) }).step,
+        machine::forEach(0, 2),
+        instruction(AddW, { def(General0), use(Operand0), use(Operand1) }).step,
+        machine::endForEach(),
+    };
+    STATIC_CHECK(machine::isWellFormed(Looping) == machine::WellFormedness::Ok);
+    STATIC_CHECK_FALSE(isoline::compiler::arm64::appliesEveryStepOf(Looping));
+    STATIC_CHECK(isoline::compiler::arm64::appliesEveryStepOf(Broken));
 }
 
 TEST_CASE("Arm64Steps.i32AddRowHasItsMeaning")

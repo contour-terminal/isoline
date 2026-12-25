@@ -112,7 +112,8 @@ namespace
                 case StepKind::ForEach:
                 case StepKind::EndForEach: break;
             }
-            Require(false); // no arm64 row has a Copy or ForEach step yet
+            Require(
+                false); // no arm64 row has a Copy or ForEach step yet (StepRows.hpp: appliesEveryStepOf())
         }
 
         /// What the steps left.

@@ -1004,8 +1004,21 @@ inline constexpr auto StepRowTable = [] {
     });
 }
 
+/// Whether arm64's interpreter applies every step of @p steps: none is a Copy, a ForEach or an EndForEach,
+/// which machine::isWellFormed() accepts but StepInterpreter.cpp does not apply yet (it refuses them).
+/// @param steps A row's steps.
+/// @return Whether it has none of them.
+[[nodiscard]] constexpr bool appliesEveryStepOf(std::span<machine::Step const> steps) noexcept
+{
+    return std::ranges::none_of(steps, [](machine::Step const& step) {
+        return step.kind == machine::StepKind::Copy || step.kind == machine::StepKind::ForEach
+               || step.kind == machine::StepKind::EndForEach;
+    });
+}
+
 /// Whether StepRowTable's rows from index @p first, below @p last, are well formed under every combination of
-/// their facts, of no more steps than a row holds, and name only facts the selector computes.
+/// their facts, of no more steps than a row holds, name only facts the selector computes, and have only steps
+/// the interpreter applies (appliesEveryStepOf()).
 /// @param first The first row's index.
 /// @param last The index past the last row's (clamped to the table's size).
 /// @return Whether every row checked is.
@@ -1015,6 +1028,7 @@ inline constexpr auto StepRowTable = [] {
                                [](std::size_t index) {
                                    auto const& row = StepRowTable[index];
                                    return row.count <= MaxRowSteps && ComputedFacts.containsAll(row.named)
+                                          && appliesEveryStepOf(row.used())
                                           && machine::isWellFormed(row.used()) == machine::WellFormedness::Ok;
                                });
 }
