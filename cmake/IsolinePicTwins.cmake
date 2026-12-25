@@ -235,7 +235,9 @@ function(isoline_pic_twins)
         endif()
         # So is a directory's CMAKE_COLOR_DIAGNOSTICS, a variable read when its targets are generated (libunicode
         # sets it ON): where the twin's directory differs, the twin gets the flag CMake would have added, ahead
-        # of the copied COMPILE_OPTIONS, where CMake places it.
+        # of the copied COMPILE_OPTIONS, where CMake places it. As SHELL: options, which CMake does not merge with
+        # an equal plain option: libunicode's COMPILE_OPTIONS hold GCC's -fdiagnostics-color=always as well, which
+        # its original is passed twice, and the twin would otherwise be passed once.
         get_directory_property(originalColor DIRECTORY "${sourceDir}" DEFINITION CMAKE_COLOR_DIAGNOSTICS)
         if(NOT "${originalColor}" STREQUAL "" AND NOT "${originalColor}" STREQUAL "${CMAKE_COLOR_DIAGNOSTICS}")
             set(colorSuffix "")
@@ -245,7 +247,7 @@ function(isoline_pic_twins)
             set(colorOptions "")
             foreach(language IN ITEMS C CXX)
                 foreach(colorOption IN LISTS CMAKE_${language}_COMPILE_OPTIONS_COLOR_DIAGNOSTICS${colorSuffix})
-                    list(APPEND colorOptions "$<$<COMPILE_LANGUAGE:${language}>:${colorOption}>")
+                    list(APPEND colorOptions "$<$<COMPILE_LANGUAGE:${language}>:SHELL:${colorOption}>")
                 endforeach()
             endforeach()
             get_target_property(twinOptions ${twin} COMPILE_OPTIONS)
