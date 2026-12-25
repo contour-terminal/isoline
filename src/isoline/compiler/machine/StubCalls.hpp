@@ -39,6 +39,10 @@ enum class StubWordKind : uint8_t
     /// The half of the instruction's v128 operand `index` the call is for, in a General register: its low
     /// half in the first call, its high half in the second; a word of a StubResult::Halves row only.
     OperandHalf,
+    /// The bits of the instruction's float operand `index`, in a General register (#538's rounding stub): the
+    /// target moves every float operand a word names so before the words are made, in the order the words
+    /// first name them, and its operandRegister then gives that register.
+    OperandBits,
 };
 
 /// @return Whether a word of @p kind passes a 64-bit half of a v128 operand.
@@ -65,6 +69,9 @@ enum class StubResult : uint8_t
     /// half and then the high one, after every v128 operand a word names was split into its halves (in the
     /// order the words first name them), and the two values are joined (D10's SSE2 fallback by a stub).
     Halves,
+    /// The instruction's float result: the stub's value is its bits, which the target moves into a float
+    /// register of the instruction's type (#538's rounding stub).
+    Bits,
 };
 
 /// The most words one stub call passes.
@@ -131,6 +138,12 @@ namespace stubWords
     {
         return { .kind = StubWordKind::OperandHalf, .index = index };
     }
+
+    /// The bits of the instruction's float operand @p index, in a General register.
+    [[nodiscard]] constexpr StubWord operandBits(uint8_t index) noexcept
+    {
+        return { .kind = StubWordKind::OperandBits, .index = index };
+    }
 } // namespace stubWords
 
 /// The row @p name: a call of @p stub passing @p words, its parameter @p parameter, its value @p result.
@@ -161,7 +174,9 @@ namespace stubWords
     {
         if (isHalfWord(word.kind) && row.result != StubResult::Halves)
             return false;
-        if ((word.kind == StubWordKind::Operand || isHalfWord(word.kind)) && word.index >= operands)
+        if ((word.kind == StubWordKind::Operand || word.kind == StubWordKind::OperandBits
+             || isHalfWord(word.kind))
+            && word.index >= operands)
             return false;
         if (word.kind == StubWordKind::Immediate && word.index >= immediates)
             return false;
@@ -206,6 +221,8 @@ template <typename Register, typename OperandRegister, typename HalfRegister, ty
                 registers[position] = halfRegister(word.index, uint8_t { 1 });
                 break;
             case StubWordKind::OperandHalf: registers[position] = halfRegister(word.index, half); break;
+            // The target moved the operand's bits to a General register before the words.
+            case StubWordKind::OperandBits: registers[position] = operandRegister(word.index); break;
         }
     }
     return registers;

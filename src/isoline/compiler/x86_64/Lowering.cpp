@@ -558,27 +558,6 @@ VirtualRegister floatSign(Writer const& writer,
     return bitsInFloat(writer, width, bits);
 }
 
-VirtualRegister nearestSse41(Writer const& writer, FloatWidth width, RoundingMode mode, VirtualRegister a)
-{
-    auto const result = writer.vector();
-    writer.emit(pick(width, Mnemonic::RoundssRRI, Mnemonic::RoundsdRRI),
-                { writer.def(result), writer.use(a), immediate(std::to_underlying(mode)) });
-    return result;
-}
-
-VirtualRegister nearestBaseline(Writer const& writer,
-                                CallConventions const& conventions,
-                                FloatWidth width,
-                                FloatRoundOperation operation,
-                                VirtualRegister a)
-{
-    auto const bits = bitsInGeneral(writer, width, a);
-    auto const selected = materializeInteger(writer, IntegerWidth::Bits32, std::to_underlying(operation));
-    auto const operands = std::to_array({ selected, bits });
-    auto const rounded = callStub(writer, conventions, RuntimeStub::FloatRound, operands);
-    return bitsInFloat(writer, width, rounded);
-}
-
 namespace
 {
     /// The open interval @p row's shape converts exactly (intermediate::TruncationBoundTable): the row of its

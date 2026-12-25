@@ -11,16 +11,18 @@
 // Name       the StubRowId enumerator.
 // Stub       the RuntimeStub it calls.
 // Parameter  what a parameter() word passes: an operation's code (FloatRoundOperation, …), else 0.
-// Result     None; Value: the stub's value is the instruction's result; or Halves: the stub is called per
+// Result     None; Value: the stub's value is the instruction's result; Halves: the stub is called per
 //            64-bit half of the instruction's v128 result, the low then the high, and its two values joined
-//            (vectorHalvesOf() of each v128 operand a word names first, joinedHalves() of the values).
+//            (vectorHalvesOf() of each v128 operand a word names first, joinedHalves() of the values); or
+//            Bits: the stub's value is the bits of the instruction's float result, moved into a Float register
+//            (movd or movq).
 // words      at most machine::MaxStubWords, spelled with namespace machine::stubWords: parameter(),
 //            operand(k) (the instruction's operand k, its register), immediate(k) (its immediate k),
 //            constant(value), and in a Halves row operandLow(k), operandHigh(k) (a half of the v128 operand k)
-//            and operandHalf(k) (the half of operand k the call is for).
+//            and operandHalf(k) (the half of operand k the call is for); operandBits(k), the bits of the float
+//            operand k, moved to a General register (movd or movq) before the words are made.
 //
-// Stages 4, 6 and 7 move the other stub calls written in C++ here (roundingStub, fusedMultiplyAddStub,
-// AllocateObject, BulkArray).
+// Stages 6 and 7 move the other stub calls written in C++ here (AllocateObject, BulkArray).
 //
 // The file has no include guard; each includer defines ISOLINE_X86_64_STUB_ROW.
 //
@@ -31,3 +33,14 @@
 // halves and that half of the indices; i8x16.relaxed_swizzle's rows of both modes too, which compute the
 // deterministic profile there.
 ISOLINE_X86_64_STUB_ROW(Swizzle, VectorSwizzle, 0, Halves, operandLow(0), operandHigh(0), operandHalf(1))
+
+// ceil, floor, trunc and nearest without SSE4.1, which has no roundss (#538): the FloatRound stub, given the
+// operation's code and the operand's bits, returns the result's bits.
+ISOLINE_X86_64_STUB_ROW(RoundF32Ceil, FloatRound, std::to_underlying(FloatRoundOperation::F32Ceil), Bits, parameter(), operandBits(0))
+ISOLINE_X86_64_STUB_ROW(RoundF32Floor, FloatRound, std::to_underlying(FloatRoundOperation::F32Floor), Bits, parameter(), operandBits(0))
+ISOLINE_X86_64_STUB_ROW(RoundF32Trunc, FloatRound, std::to_underlying(FloatRoundOperation::F32Trunc), Bits, parameter(), operandBits(0))
+ISOLINE_X86_64_STUB_ROW(RoundF32Nearest, FloatRound, std::to_underlying(FloatRoundOperation::F32Nearest), Bits, parameter(), operandBits(0))
+ISOLINE_X86_64_STUB_ROW(RoundF64Ceil, FloatRound, std::to_underlying(FloatRoundOperation::F64Ceil), Bits, parameter(), operandBits(0))
+ISOLINE_X86_64_STUB_ROW(RoundF64Floor, FloatRound, std::to_underlying(FloatRoundOperation::F64Floor), Bits, parameter(), operandBits(0))
+ISOLINE_X86_64_STUB_ROW(RoundF64Trunc, FloatRound, std::to_underlying(FloatRoundOperation::F64Trunc), Bits, parameter(), operandBits(0))
+ISOLINE_X86_64_STUB_ROW(RoundF64Nearest, FloatRound, std::to_underlying(FloatRoundOperation::F64Nearest), Bits, parameter(), operandBits(0))
