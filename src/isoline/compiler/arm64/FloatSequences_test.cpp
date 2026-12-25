@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // arm64's float rows of instructions composed from their meanings (#538): each selection row of a float
-// operation that emits NEON as data (one instruction: of(Unary), of(Binary), swapped(); its steps,
-// StepRows.def), run step by step through Meanings.def's meanings (testing/StepMeanings.hpp's
+// operation that emits NEON as data (one instruction: the shared Unary, Binary and SwappedBinary rows; its
+// steps, StepRows.def), run step by step through Meanings.def's meanings (testing/StepMeanings.hpp's
 // composedResultOf(), each Apply by its kernel) on values of the float edge sets, leaves what its operation's
 // meaning allows in its result, at the operation's width: equal under NanRule::Exact, accepted by the
 // meaning's predicate under AnyNan, and a relaxed row the meaning of the choice arm64 names
