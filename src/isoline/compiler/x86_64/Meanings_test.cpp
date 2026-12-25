@@ -19,12 +19,16 @@
 #include <vector>
 
 #include <isoline/HostArchitecture.hpp>
+#include <isoline/compiler/intermediate/testing/SimdMeanings.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/testing/ExecuteOne.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Meanings.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
+#include <isoline/compiler/x86_64/VectorSequences.hpp>
+#include <isoline/execution/CpuFeatureProbe.hpp>
 
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::BitVector;
@@ -428,4 +432,142 @@ TEST_CASE("X86_64Meanings.spotValues")
           == std::pair { std::optional<uint64_t> { 0x8000'0000 }, CF | SF | OF });
     // setcc writes the low byte only.
     CHECK(evaluated(Mnemonic::Setcc8R, Operands { 4, 0xFFFF'FF00 }, ZF).first == 0xFFFF'FF01);
+}
+
+namespace
+{
+
+/// The CPU features a vector form needs on the host, roughly by its prefix: a legacy SSE form SSE4.2 and
+/// SSSE3, a VEX one AVX, an EVEX one AVX-512 F, VL, BW and DQ; and the extensions of the few that need more.
+isoline::compiler::machine::CpuFeatures hostFeaturesFor(Mnemonic form)
+{
+    using isoline::compiler::machine::CpuFeature;
+    using isoline::compiler::machine::CpuFeatures;
+    auto const kind =
+        isoline::compiler::x86_64::prefixRow(isoline::compiler::x86_64::encodingRow(form).prefix).kind;
+    auto features = CpuFeatures {}.with(CpuFeature::Ssse3).with(CpuFeature::Sse41).with(CpuFeature::Sse42);
+    if (kind == isoline::compiler::x86_64::PrefixKind::Vex)
+        features = features.with(CpuFeature::Avx);
+    if (kind == isoline::compiler::x86_64::PrefixKind::Evex)
+        features = features.with(CpuFeature::Avx512F)
+                       .with(CpuFeature::Avx512Vl)
+                       .with(CpuFeature::Avx512Bw)
+                       .with(CpuFeature::Avx512Dq);
+    switch (form)
+    {
+        case Mnemonic::VpopcntbRR: return features.with(CpuFeature::Avx512Bitalg);
+        case Mnemonic::VpdpwssdRRR: return features.with(CpuFeature::Avx512Vnni);
+        case Mnemonic::VpdpwssdVexRRR: return features.with(CpuFeature::AvxVnni);
+        case Mnemonic::Vgf2p8affineqbRRRI: return features.with(CpuFeature::Gfni);
+        default: return features;
+    }
+}
+
+} // namespace
+
+TEST_CASE("X86_64Meanings.vectorAgreeWithTheCpu")
+{
+    // Every form with a vector operand and a meaning (the SIMD forms of #537, and stage 1's), run on 64
+    // inputs: its XMM operands in xmm0 to xmm3 (the destination first), its General ones in rax, rdx and rbx,
+    // an immediate random; what it writes, and the vector and General registers it does not, compared with
+    // its meaning. A form of an opmask or a memory operand is left out (the harness has neither); a form
+    // whose features the host lacks is skipped.
+    using isoline::compiler::x86_64::OperandKind;
+    if (isoline::HostArchitecture != Architecture::X64)
+        SKIP("the code is x86-64's");
+    auto const host = isoline::execution::HostCpuFeatureProbe {}.features();
+    auto const vectors = isoline::compiler::intermediate::testing::simdTestVectors(60, 5372);
+    auto state = uint64_t { 5373 };
+    auto checked = 0U;
+    auto skipped = 0U;
+    for (auto const& row: isoline::compiler::x86_64::InstructionMeaningTable)
+    {
+        auto const& encoding = isoline::compiler::x86_64::encodingRow(row.mnemonic);
+        auto const explicitSlots =
+            encoding.slots.first(isoline::compiler::x86_64::explicitOperandsOf(encoding));
+        auto const isVector = std::ranges::any_of(
+            explicitSlots, [](auto const& slot) { return slot.kind == OperandKind::Vector; });
+        auto const isHarnessed = std::ranges::all_of(explicitSlots, [](auto const& slot) {
+            return slot.kind == OperandKind::Vector || slot.kind == OperandKind::General32
+                   || slot.kind == OperandKind::General64 || slot.kind == OperandKind::Unsigned8
+                   || slot.kind == OperandKind::Signed8;
+        });
+        if (!isVector || !isHarnessed || !row.result || encoding.slots.size() != explicitSlots.size())
+            continue;
+        if (!host.containsAll(hostFeaturesFor(row.mnemonic)))
+        {
+            ++skipped;
+            continue;
+        }
+        CAPTURE(encoding.name);
+        auto failures = 0U;
+        for (auto const sample: std::views::iota(std::size_t { 0 }, std::size_t { 64 }))
+        {
+            auto input = MachineState {};
+            for (auto const index: std::views::iota(std::size_t { 0 }, input.vectors.size()))
+            {
+                auto const& vector = vectors[(sample + (index * 13)) % vectors.size()];
+                input.vectors[index] = { vector.lanes[0], vector.lanes[1] };
+            }
+            input.registers = { splitMix(state), splitMix(state), splitMix(state), splitMix(state) };
+            auto variables = std::array<BitVector, 32> {};
+            auto operands = std::vector<MachineOperand> {};
+            auto vectorsTaken = 0U;
+            auto generalsTaken = std::size_t { 0 };
+            auto destination = std::optional<std::pair<OperandKind, std::size_t>> {};
+            for (auto const [index, slot]: core::views::enumerate(explicitSlots))
+            {
+                auto const position = static_cast<std::size_t>(index);
+                if (slot.kind == OperandKind::Vector)
+                {
+                    auto const place = vectorsTaken++;
+                    destination = destination.value_or(std::pair { slot.kind, std::size_t { place } });
+                    variables[position] = BitVector { .low = input.vectors[place][0],
+                                                      .high = input.vectors[place][1],
+                                                      .width = 128 };
+                    operands.emplace_back(RegisterOperand {
+                        .name =
+                            RegisterName::of(physical(static_cast<isoline::compiler::x86_64::Xmm>(place))) });
+                    continue;
+                }
+                if (slot.kind == OperandKind::General32 || slot.kind == OperandKind::General64)
+                {
+                    auto const place = ExplicitPlaces[generalsTaken];
+                    destination = destination.value_or(std::pair { slot.kind, place });
+                    variables[position] = BitVector { .low = input.registers[place], .width = 64 };
+                    operands.emplace_back(RegisterOperand {
+                        .name = RegisterName::of(physical(ExplicitRegisters[generalsTaken])) });
+                    ++generalsTaken;
+                    continue;
+                }
+                auto const value = static_cast<int64_t>(splitMix(state) % 256U);
+                variables[position] = BitVector { .low = static_cast<uint64_t>(value), .width = 64 };
+                operands.emplace_back(Immediate { .value = value });
+            }
+            REQUIRE(destination.has_value());
+            auto const output = executeOne(Architecture::X64, bytesOf(row.mnemonic, operands), input);
+            REQUIRE(output.has_value());
+            auto expected = input;
+            auto const result = evaluate(row.nodes, *row.result, variables);
+            if (destination->first == OperandKind::Vector)
+                expected.vectors[destination->second] = { result.low, result.high };
+            else
+                expected.registers[destination->second] = result.low;
+            if ((output->vectors != expected.vectors || output->registers != expected.registers)
+                && failures++ < 3)
+            {
+                CAPTURE(sample,
+                        input.vectors,
+                        input.registers,
+                        output->vectors,
+                        output->registers,
+                        expected.vectors);
+                CHECK(false);
+            }
+        }
+        CHECK(failures == 0);
+        ++checked;
+    }
+    CAPTURE(skipped);
+    CHECK(checked > 0);
 }
