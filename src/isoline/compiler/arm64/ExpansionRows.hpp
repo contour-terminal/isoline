@@ -3,9 +3,9 @@
 
 // arm64's pseudo-instruction bodies as post-allocation steps (#528's E8, machine/ExpansionSteps.hpp): the
 // LL/SC retry loops of the exclusive read-modify-write and compare-exchange (P21 Task 17), which the register
-// allocator sees as one instruction each. Their forms come of the pseudo's width and operation immediates
-// through AtomicWidthTable and AtomicOperationTable (ExclusiveForm), so no row names a width; expandSteps()
-// interprets them, and verifyExclusivePairs() still checks the code they make.
+// allocator sees as one instruction each, rows of ExpansionRows.def. Their forms come of the pseudo's width
+// and operation immediates through AtomicWidthTable and AtomicOperationTable (ExclusiveForm), so no row names
+// a width; expandSteps() interprets them, and verifyExclusivePairs() still checks the code they make.
 
 #include <algorithm>
 #include <array>
@@ -47,9 +47,10 @@ enum class ExclusiveLoop : uint8_t
     NarrowCompare, ///< A compare-exchange of a byte or a halfword: the expected value wrapped to it first.
 };
 
-/// One exclusive loop: its body.
+/// One exclusive loop: its pseudo and its body.
 struct ExclusiveLoopRow
 {
+    Pseudo pseudo;      ///< The pseudo that expands into it.
     ExclusiveLoop loop; ///< The loop; equal to its index.
     std::array<machine::ExpansionStep, machine::MaxExpansionSteps> steps {}; ///< Its body; the first count.
     uint8_t count = 0;                                                       ///< How many steps.
@@ -94,80 +95,26 @@ namespace expansionRows
     inline constexpr auto Store = uint8_t { 1 }; ///< A compare-exchange's stlxr, where it matched.
     inline constexpr auto Exit = uint8_t { 2 };  ///< Past a compare-exchange's loop, where it did not.
 
-    /// The row @p loop of @p steps.
-    constexpr ExclusiveLoopRow rowOf(ExclusiveLoop loop,
+    /// The row @p loop of @p pseudo, of @p steps.
+    constexpr ExclusiveLoopRow rowOf(Pseudo pseudo,
+                                     ExclusiveLoop loop,
                                      std::initializer_list<machine::ExpansionStep> steps) noexcept
     {
-        auto row = ExclusiveLoopRow { .loop = loop, .count = static_cast<uint8_t>(steps.size()) };
+        auto row =
+            ExclusiveLoopRow { .pseudo = pseudo, .loop = loop, .count = static_cast<uint8_t>(steps.size()) };
         std::ranges::copy(steps, row.steps.begin());
-        return row;
-    }
-
-    /// A compare-exchange's loop, comparing @p compared: ldaxr into the result and its compare; on a match
-    /// stlxr of the replacement with its status in w17, and back while it failed; on a mismatch clrex, for
-    /// the monitor the ldaxr left open, and out. The match branches over the mismatch exit, so that a success
-    /// runs no clrex and no branch past it.
-    constexpr ExclusiveLoopRow compareLoopOf(ExclusiveLoop loop, machine::ExpansionOperand compared) noexcept
-    {
-        auto const body = std::to_array({
-            bind(Loop),
-            instruction(table(ExclusiveForm::Load), { Result, Memory }, ExpansionAccess::LoadExclusive),
-            instruction(table(ExclusiveForm::Compare), { Zero, Result, compared }),
-            // b.eq: Equal is condition 0, as eq's encoding is.
-            branchTo(
-                form(Mnemonic::BCond), { imm(std::to_underlying(ConditionCode::Equal)), label() }, Store),
-            instruction(form(Mnemonic::Clrex), {}),
-            branchTo(form(Mnemonic::B), { label() }, Exit),
-            bind(Store),
-            instruction(table(ExclusiveForm::Store),
-                        { LoopStatus, Replacement, Memory },
-                        ExpansionAccess::StoreExclusive),
-            branchTo(form(Mnemonic::CbnzW), { LoopStatus, label() }, Loop),
-            bind(Exit),
-        });
-        auto row = ExclusiveLoopRow { .loop = loop };
-        if (loop == ExclusiveLoop::NarrowCompare)
-            row.steps[row.count++] =
-                instruction(form(Mnemonic::UbfmW),
-                            { LoopValue,
-                              Value,
-                              imm(0),
-                              tableImmediate(std::to_underlying(ExclusiveImmediate::CompareTopBit)) });
-        for (auto const& step: body)
-            row.steps[row.count++] = step;
         return row;
     }
 } // namespace expansionRows
 
-/// Every exclusive loop, at its ExclusiveLoop's index.
+/// Every exclusive loop, at its ExclusiveLoop's index (ExpansionRows.def).
 inline constexpr auto ExclusiveLoopTable = [] {
     using namespace expansionRows;
     return std::to_array<ExclusiveLoopRow>({
-        // ldaxr into the result, the operation into x16, stlxr of x16 with its status in w17, back while it
-        // failed.
-        rowOf(ExclusiveLoop::Operation,
-              {
-                  bind(Loop),
-                  instruction(table(ExclusiveForm::Load), { Result, Memory }, ExpansionAccess::LoadExclusive),
-                  instruction(table(ExclusiveForm::Operation), { LoopValue, Result, Value }),
-                  instruction(table(ExclusiveForm::Store),
-                              { LoopStatus, LoopValue, Memory },
-                              ExpansionAccess::StoreExclusive),
-                  branchTo(form(Mnemonic::CbnzW), { LoopStatus, label() }, Loop),
-              }),
-        // The same storing the operand itself.
-        rowOf(ExclusiveLoop::Exchange,
-              {
-                  bind(Loop),
-                  instruction(table(ExclusiveForm::Load), { Result, Memory }, ExpansionAccess::LoadExclusive),
-                  instruction(table(ExclusiveForm::Store),
-                              { LoopStatus, Value, Memory },
-                              ExpansionAccess::StoreExclusive),
-                  branchTo(form(Mnemonic::CbnzW), { LoopStatus, label() }, Loop),
-              }),
-        compareLoopOf(ExclusiveLoop::Compare, Value),
-        // The expected value wrapped to the width into x16 (uxtb, uxth) first, and x16 compared.
-        compareLoopOf(ExclusiveLoop::NarrowCompare, LoopValue),
+#define ISOLINE_ARM64_EXPANSION_ROW(PseudoName, LoopName, ...) \
+    rowOf(Pseudo::PseudoName, ExclusiveLoop::LoopName, { __VA_ARGS__ }),
+#include <isoline/compiler/arm64/ExpansionRows.def>
+#undef ISOLINE_ARM64_EXPANSION_ROW
     });
 }();
 
@@ -182,6 +129,17 @@ static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, ExclusiveL
                                       return std::to_underlying(ExclusiveLoopTable[index].loop) == index;
                                   }),
               "ExclusiveLoopTable must hold one row per ExclusiveLoop, at its index");
+
+static_assert(
+    std::ranges::all_of(ExclusiveLoopTable,
+                        [](ExclusiveLoopRow const& row) {
+                            auto const isCompare = row.loop == ExclusiveLoop::Compare
+                                                   || row.loop == ExclusiveLoop::NarrowCompare;
+                            return row.pseudo
+                                   == (isCompare ? Pseudo::ExclusiveCompareExchange
+                                                 : Pseudo::ExclusiveReadModifyWrite);
+                        }),
+    "a compare-exchange's loops are ExclusiveCompareExchange's, the others ExclusiveReadModifyWrite's");
 
 static_assert(
     std::ranges::all_of(ExclusiveLoopTable,

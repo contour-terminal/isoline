@@ -185,8 +185,6 @@ arm64:CallDirect
 arm64:CallDispatched
 arm64:CallStub
 arm64:Entry
-arm64:ExclusiveCompareExchange
-arm64:ExclusiveReadModifyWrite
 arm64:LoadIncomingFloat
 arm64:LoadIncomingGeneral
 arm64:LoadIncomingVector

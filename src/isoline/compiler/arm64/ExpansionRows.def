@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// arm64's pseudo-instruction bodies as post-allocation steps (#528's E8, machine/ExpansionSteps.hpp): one row per
+// loop a pseudo expands into, in ExclusiveLoop order. ExpansionRows.hpp generates ExclusiveLoopTable's rows from
+// them; scripts/check-lowering-data.py's [expansion] list names every Pseudo no row names, whose expansion is
+// still a C++ case (#541's E23).
+//
+//     ISOLINE_ARM64_EXPANSION_ROW(Pseudo, Loop, Steps...)
+//
+// Pseudo   the Pseudo enumerator the row expands.
+// Loop     the ExclusiveLoop enumerator: which of the pseudo's loops its operands choose (exclusiveLoopOf()).
+// Steps    its body, machine::ExpansionSteps over expansionRows' slots, labels and forms.
+//
+// The file has no include guard; each includer defines ISOLINE_ARM64_EXPANSION_ROW.
+//
+// clang-format off
+
+// ldaxr into the result, the operation into x16, stlxr of x16 with its status in w17, back while it failed.
+ISOLINE_ARM64_EXPANSION_ROW(ExclusiveReadModifyWrite, Operation,
+    bind(Loop),
+    instruction(table(ExclusiveForm::Load), { Result, Memory }, ExpansionAccess::LoadExclusive),
+    instruction(table(ExclusiveForm::Operation), { LoopValue, Result, Value }),
+    instruction(table(ExclusiveForm::Store), { LoopStatus, LoopValue, Memory }, ExpansionAccess::StoreExclusive),
+    branchTo(form(Mnemonic::CbnzW), { LoopStatus, label() }, Loop))
+
+// The same storing the operand itself.
+ISOLINE_ARM64_EXPANSION_ROW(ExclusiveReadModifyWrite, Exchange,
+    bind(Loop),
+    instruction(table(ExclusiveForm::Load), { Result, Memory }, ExpansionAccess::LoadExclusive),
+    instruction(table(ExclusiveForm::Store), { LoopStatus, Value, Memory }, ExpansionAccess::StoreExclusive),
+    branchTo(form(Mnemonic::CbnzW), { LoopStatus, label() }, Loop))
+
+// A compare-exchange's loop: ldaxr into the result and its compare with the expected value; on a match stlxr of
+// the replacement with its status in w17, and back while it failed; on a mismatch clrex, for the monitor the ldaxr
+// left open, and out. The match branches over the mismatch exit, so that a success runs no clrex and no branch past
+// it. b.eq: Equal is condition 0, as eq's encoding is.
+ISOLINE_ARM64_EXPANSION_ROW(ExclusiveCompareExchange, Compare,
+    bind(Loop),
+    instruction(table(ExclusiveForm::Load), { Result, Memory }, ExpansionAccess::LoadExclusive),
+    instruction(table(ExclusiveForm::Compare), { Zero, Result, Value }),
+    branchTo(form(Mnemonic::BCond), { imm(std::to_underlying(ConditionCode::Equal)), label() }, Store),
+    instruction(form(Mnemonic::Clrex), {}),
+    branchTo(form(Mnemonic::B), { label() }, Exit),
+    bind(Store),
+    instruction(table(ExclusiveForm::Store), { LoopStatus, Replacement, Memory }, ExpansionAccess::StoreExclusive),
+    branchTo(form(Mnemonic::CbnzW), { LoopStatus, label() }, Loop),
+    bind(Exit))
+
+// The same of a byte or a halfword: the expected value wrapped to the width into x16 (uxtb, uxth) first, and x16
+// compared.
+ISOLINE_ARM64_EXPANSION_ROW(ExclusiveCompareExchange, NarrowCompare,
+    instruction(form(Mnemonic::UbfmW),
+                { LoopValue, Value, imm(0), tableImmediate(std::to_underlying(ExclusiveImmediate::CompareTopBit)) }),
+    bind(Loop),
+    instruction(table(ExclusiveForm::Load), { Result, Memory }, ExpansionAccess::LoadExclusive),
+    instruction(table(ExclusiveForm::Compare), { Zero, Result, LoopValue }),
+    branchTo(form(Mnemonic::BCond), { imm(std::to_underlying(ConditionCode::Equal)), label() }, Store),
+    instruction(form(Mnemonic::Clrex), {}),
+    branchTo(form(Mnemonic::B), { label() }, Exit),
+    bind(Store),
+    instruction(table(ExclusiveForm::Store), { LoopStatus, Replacement, Memory }, ExpansionAccess::StoreExclusive),
+    branchTo(form(Mnemonic::CbnzW), { LoopStatus, label() }, Loop),
+    bind(Exit))
+
+// clang-format on

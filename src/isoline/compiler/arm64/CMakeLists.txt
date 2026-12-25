@@ -32,6 +32,8 @@ target_sources(isoline_core
             Encodings.def
             EncodingSamples.hpp
             Expansion.hpp
+            ExpansionRows.def
+            ExpansionRows.hpp
             Hardening.hpp
             Immediates.hpp
             InstructionMeanings.hpp
