@@ -54,7 +54,10 @@ namespace
                 case StepKind::Constant: {
                     Require(operands.size() == 2);
                     auto const width = static_cast<IntegerWidth>(step.form);
-                    bindTo(operands[0], materializeInteger(_writer, width, immediateValueOf(operands[1])));
+                    auto const value = operands[1].slot == Slot::Immediate
+                                           ? static_cast<uint64_t>(rowImmediateOf(operands[1]))
+                                           : immediateValueOf(operands[1]);
+                    bindTo(operands[0], materializeInteger(_writer, width, value));
                 }
                     return;
                 case StepKind::Derive: derive(static_cast<StepProvider>(step.derive), operands); return;
@@ -95,6 +98,14 @@ namespace
         {
             Require(operand.role == Role::Def && machine::isRegisterSlot(operand.slot));
             _bindings.registers[std::to_underlying(operand.slot)] = reg;
+        }
+
+        /// The value of the Immediate @p operand: its own, or the WideConstant it names.
+        [[nodiscard]] static int64_t rowImmediateOf(StepOperand const& operand) noexcept
+        {
+            if (operand.a == WideImmediate)
+                return static_cast<int64_t>(WideConstantValues[static_cast<std::size_t>(operand.value)]);
+            return operand.value;
         }
 
         /// The value of the InstructionImmediate @p operand.
@@ -181,7 +192,7 @@ namespace
                     return conditionOperand(operand.value == RowConditionValue
                                                 ? _inputs.condition
                                                 : static_cast<ConditionCode>(operand.value));
-                case Slot::Immediate: return immediate(operand.value);
+                case Slot::Immediate: return immediate(rowImmediateOf(operand));
                 case Slot::InstructionImmediate:
                     return immediate(static_cast<int64_t>(immediateValueOf(operand)));
                 case Slot::ClampZero: return MachineOperand { _writer.clampZero() };

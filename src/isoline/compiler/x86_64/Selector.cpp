@@ -4045,16 +4045,6 @@ namespace
                 case Sequence::ConvertU64:
                     return type == Type::F32 ? convertU64ToF32(_writer, a) : convertU64ToF64(_writer, a);
                 case Sequence::PopcntBaseline: return popcntBaseline(_writer, integerWidthOf(type), a);
-                case Sequence::ClzBaseline: return clzBaseline(_writer, integerWidthOf(type), a);
-                case Sequence::CtzBaseline: return ctzBaseline(_writer, integerWidthOf(type), a);
-                case Sequence::DivSigned: return divSigned(_writer, integerWidthOf(type), a, second());
-                case Sequence::RemSigned: return remSigned(_writer, integerWidthOf(type), a, second());
-                case Sequence::DivUnsigned:
-                    return divideUnsigned(
-                        _writer, integerWidthOf(type), DivisionResult::Quotient, a, second());
-                case Sequence::RemUnsigned:
-                    return divideUnsigned(
-                        _writer, integerWidthOf(type), DivisionResult::Remainder, a, second());
                 case Sequence::DivUnsignedConst:
                 case Sequence::RemUnsignedConst: {
                     Require(type == Type::I32); // only I32 rows name these sequences

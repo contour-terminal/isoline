@@ -350,12 +350,6 @@ enum class Sequence : uint8_t
     ConvertU32,         ///< convertU32().
     ConvertU64,         ///< convertU64ToF32() or convertU64ToF64().
     PopcntBaseline,     ///< popcntBaseline().
-    ClzBaseline,        ///< clzBaseline().
-    CtzBaseline,        ///< ctzBaseline().
-    DivSigned,          ///< divSigned().
-    RemSigned,          ///< remSigned().
-    DivUnsigned,        ///< divideUnsigned(Quotient).
-    RemUnsigned,        ///< divideUnsigned(Remainder).
     DivUnsignedConst,   ///< divideUnsignedByConstant(Quotient).
     RemUnsignedConst,   ///< divideUnsignedByConstant(Remainder).
     CanonicalizeNan,    ///< canonicalizeNan().

@@ -1859,3 +1859,12 @@ TEST_CASE("X86_64Steps.unaryEmitsTheOldCode")
     // register of its own.
     checkIntegerFamily("unary");
 }
+
+TEST_CASE("X86_64Steps.divisionAndBitCountsEmitTheOldCode")
+{
+    // div_s, div_u, rem_s and rem_u of two registers at both widths, with their trap sites; and clz and ctz
+    // without LZCNT or BMI1. (popcnt's baseline is still popcntBaseline(): i64's needs a temporary more than
+    // a row has. Its cases hold it all the same.)
+    for (auto const family: { "divide", "bitCount" })
+        checkIntegerFamily(family);
+}
