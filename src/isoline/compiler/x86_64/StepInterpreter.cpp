@@ -341,7 +341,7 @@ namespace
             auto const code = step.count == 2 ? immediateValueOf(step.operands[1])
                                               : uint64_t { std::to_underlying(step.trap) };
             _writer.emitTrap(Pseudo::TrapIf,
-                             { conditionOperand(static_cast<ConditionCode>(step.operands[0].value)),
+                             { conditionOperand(conditionOf(step.operands[0].value)),
                                immediate(static_cast<int64_t>(code)) });
         }
 

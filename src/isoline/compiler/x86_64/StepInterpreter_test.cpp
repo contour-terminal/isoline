@@ -16,6 +16,7 @@
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -2052,6 +2053,28 @@ TEST_CASE("X86_64Steps.factsAreReadBeforeTheFirstStep")
     CHECK(names == std::vector<std::string_view> { "Add32RR", "Mov64RR" });
     REQUIRE(bindings.registers[std::to_underlying(Result)].has_value());
     CHECK_FALSE(bindings.address.has_value());
+}
+
+TEST_CASE("X86_64Steps.trapConditionIsReadAsEveryConditionOperandIs")
+{
+    // A Trap step's condition names its selection row's condition (rowCondition()) as an instruction step's
+    // does: the trap site branches on the row's code, not on the value that names it.
+    using namespace isoline::compiler::x86_64::rowSteps;
+    using isoline::compiler::x86_64::ConditionCode;
+    auto trap = stepOf(StepKind::Trap, 0, { rowCondition() }, {}, {});
+    trap.trap = isoline::runtime::TrapCode::IntegerOverflow;
+    auto const row = std::array { trap };
+    auto memory = std::pmr::monotonic_buffer_resource {};
+    auto function = MachineFunction { memory };
+    auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+    auto const writer = isoline::compiler::x86_64::Writer { function, block };
+    std::ignore = isoline::compiler::x86_64::emitSteps(
+        writer, row, isoline::compiler::x86_64::StepInputs { .condition = ConditionCode::Below });
+    auto const instructions = function.instructions(block);
+    REQUIRE(instructions.size() == 1);
+    auto const operands = function.operands(instructions[0]);
+    REQUIRE(!operands.empty());
+    CHECK(operands[0] == isoline::compiler::x86_64::conditionOperand(ConditionCode::Below));
 }
 
 TEST_CASE("X86_64Steps.i8x16NeSequencesHaveItsMeaning")
