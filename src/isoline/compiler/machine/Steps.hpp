@@ -50,7 +50,10 @@ enum class Fact : uint8_t
     /// The guard's trap code names its index as the trap's subject (UndefinedElement, UninitializedElement).
     TrapNamesSubject,
     ReferenceNonNull, ///< The guarded reference is proved not null (intermediate::Nullness::NonNull).
-    WideElement, ///< The array's element is 16 bytes wide, which no scale addresses: the index is shifted.
+    WideElement,   ///< The array's element is 16 bytes wide, which no scale addresses: the index is shifted.
+    AccessIsByte,  ///< The access is one byte wide: always aligned.
+    OffsetAligned, ///< The static offset is a multiple of the access's span: the index alone decides
+                   ///< alignment.
 };
 
 /// A set of Facts: one bit per Fact.
@@ -238,6 +241,14 @@ enum class WellFormedness : uint8_t
     TooManyFacts,      ///< The steps name more than MaxStepFacts facts.
     TooManyOperands,   ///< A step's count is above MaxStepOperands.
     TooManySteps,      ///< The row has more than MaxSteps steps.
+    ResultDefined,     ///< A row of no result (RowResult::None) defines the result under some combination.
+};
+
+/// Whether a row's instruction has a result, which its steps must then define.
+enum class RowResult : uint8_t
+{
+    Defined, ///< It has one: the steps define Slot::Result under every combination of their facts.
+    None,    ///< It has none (a check that only traps): no step defines Slot::Result.
 };
 
 /// The most steps one row may have: isWellFormed() keeps a flag per step.
@@ -284,9 +295,10 @@ namespace detail
         return defines && isRegisterSlot(operand.slot) ? slotBit(operand.slot) : 0;
     }
 
-    /// @return The fault of @p steps under the facts @p facts, Ok if none; records in @p applied the steps
-    ///         that apply.
+    /// @return The fault of @p steps, of a row whose result is @p result, under the facts @p facts, Ok if
+    ///         none; records in @p applied the steps that apply.
     [[nodiscard]] constexpr WellFormedness faultUnder(std::span<Step const> steps,
+                                                      RowResult result,
                                                       Facts facts,
                                                       std::span<bool> applied) noexcept
     {
@@ -311,16 +323,22 @@ namespace detail
                 return WellFormedness::DefinedTwice;
             defined |= definitions;
         }
-        return (defined & slotBit(Slot::Result)) != 0 ? WellFormedness::Ok : WellFormedness::ResultUndefined;
+        auto const isDefined = (defined & slotBit(Slot::Result)) != 0;
+        if (result == RowResult::None)
+            return isDefined ? WellFormedness::ResultDefined : WellFormedness::Ok;
+        return isDefined ? WellFormedness::Ok : WellFormedness::ResultUndefined;
     }
 } // namespace detail
 
 /// Checks a row's steps under every combination of the facts they name: each register defined before it is
 /// read and at most once (the instruction's operands are defined on entry and never again), each step
-/// applying under some combination, and the result defined at the end under each.
+/// applying under some combination, and the result defined at the end under each (never, of a row of no
+/// result).
 /// @param steps The row's steps, in order.
+/// @param result Whether the row's instruction has a result.
 /// @return Ok, or the first fault found.
-[[nodiscard]] constexpr WellFormedness isWellFormed(std::span<Step const> steps) noexcept
+[[nodiscard]] constexpr WellFormedness isWellFormed(std::span<Step const> steps,
+                                                    RowResult result = RowResult::Defined) noexcept
 {
     auto named = Facts {};
     for (auto const& step: steps)
@@ -351,7 +369,7 @@ namespace detail
         for (auto const position: std::views::iota(0U, factCount))
             if ((mask & (1U << position)) != 0)
                 facts |= factBits[position];
-        if (auto const fault = detail::faultUnder(steps, Facts::fromBits(facts), applied);
+        if (auto const fault = detail::faultUnder(steps, result, Facts::fromBits(facts), applied);
             fault != WellFormedness::Ok)
             return fault;
     }

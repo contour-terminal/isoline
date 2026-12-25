@@ -7,6 +7,7 @@
 // provider's memo (zeroExtended(), Writer::boundLess()), and a Trap step is a trap site (Writer::emitTrap()).
 // The facts a row's steps test are computed once per instruction, before its first step, by the selector.
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -112,6 +113,11 @@ enum class ImmediateTransform : uint8_t
     /// The immediate plus an array's header (garbagecollection::ArrayHeaderBytes): an element's end past the
     /// array's offset, of an element index 0.
     PlusArrayHeader,
+    /// The immediate's bits below the next immediate, a power of two of at most 8: an offset modulo the
+    /// access's span.
+    LowBits,
+    /// The immediate less one, a power of two of at most 8: the mask of its low bits.
+    LessOne,
 };
 
 /// The constants a row's steps name that a step operand's 32-bit value cannot hold as the immediate the
@@ -542,22 +548,28 @@ namespace rowSteps
     return read;
 }
 
+/// The rows whose instruction has no result (machine::RowResult::None): checks that only trap.
+inline constexpr auto ResultlessStepRows = std::to_array<StepRowId>({ StepRowId::CheckAlignment });
+
 /// One row of StepRowTable.
 struct StepRow
 {
-    StepRowId row = StepRowId {};         ///< The row.
-    std::string_view name;                ///< Its name in StepRows.def.
-    std::span<machine::Step const> steps; ///< Its steps.
-    uint8_t operandsRead = 0;             ///< operandsReadBy() its steps.
+    StepRowId row = StepRowId {};                            ///< The row.
+    std::string_view name;                                   ///< Its name in StepRows.def.
+    std::span<machine::Step const> steps;                    ///< Its steps.
+    uint8_t operandsRead = 0;                                ///< operandsReadBy() its steps.
+    machine::RowResult result = machine::RowResult::Defined; ///< Whether its instruction has a result.
 };
 
 /// Every row that is steps, at the index of its StepRowId.
 inline constexpr auto StepRowTable = std::to_array<StepRow>({
-#define ISOLINE_X86_64_STEP_ROW(Name, ...) \
-    { .row = StepRowId::Name,              \
-      .name = #Name,                       \
-      .steps = rowSteps::Name##Steps,      \
-      .operandsRead = operandsReadBy(rowSteps::Name##Steps) },
+#define ISOLINE_X86_64_STEP_ROW(Name, ...)                                                            \
+    { .row = StepRowId::Name,                                                                         \
+      .name = #Name,                                                                                  \
+      .steps = rowSteps::Name##Steps,                                                                 \
+      .operandsRead = operandsReadBy(rowSteps::Name##Steps),                                          \
+      .result = std::ranges::contains(ResultlessStepRows, StepRowId::Name) ? machine::RowResult::None \
+                                                                           : machine::RowResult::Defined },
 #include <isoline/compiler/x86_64/StepRows.def>
 #undef ISOLINE_X86_64_STEP_ROW
 });
@@ -570,7 +582,8 @@ inline constexpr auto LastStepRowId = static_cast<StepRowId>(StepRowTable.size()
 {
     for (auto const index: std::views::iota(std::size_t { 0 }, StepRowTable.size()))
         if (std::to_underlying(StepRowTable[index].row) != index
-            || machine::isWellFormed(StepRowTable[index].steps) != machine::WellFormedness::Ok)
+            || machine::isWellFormed(StepRowTable[index].steps, StepRowTable[index].result)
+                   != machine::WellFormedness::Ok)
             return false;
     return true;
 }

@@ -292,7 +292,7 @@ ISOLINE_SELECTION(StoreImmediate,    Store,             StoredConst,       Basel
 ISOLINE_SELECTION(Store,             Store,             Any,               Baseline, 2,  special(Store))
 ISOLINE_SELECTION(MemoryBase,        MemoryBase,        Any,               Baseline, 2,  special(MemoryBase))
 ISOLINE_SELECTION(MemoryBound,       MemoryBound,       Any,               Baseline, 2,  special(MemoryBound))
-ISOLINE_SELECTION(CheckAlignment,    CheckAlignment,    Any,               Baseline, 3,  special(CheckAlignment))
+ISOLINE_SELECTION(CheckAlignment,    CheckAlignment,    Any,               Baseline, 3,  steps(StepRowId::CheckAlignment))
 ISOLINE_SELECTION(AtomicLoad,        AtomicLoad,        Any,               Baseline, 1,  special(Load))
 ISOLINE_SELECTION(AtomicStore,       AtomicStore,       Any,               Baseline, 2,  special(AtomicStore))
 ISOLINE_SELECTION(AtomicUnusedReadModifyWriteImmediate, AtomicReadModifyWrite, UnusedResultConst, Baseline, 1, special(AtomicUnusedReadModifyWriteImmediate))

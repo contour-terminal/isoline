@@ -515,7 +515,6 @@ x86_64:CanonicalizeNan
 x86_64:CanonicalizeNanVector
 x86_64:CanonicalizeNanVectorAvx
 x86_64:CaughtValue
-x86_64:CheckAlignment
 x86_64:ConvertView
 x86_64:CopyArrayInline
 x86_64:CopyMemory

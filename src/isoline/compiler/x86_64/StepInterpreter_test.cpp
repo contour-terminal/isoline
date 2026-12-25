@@ -1961,7 +1961,7 @@ TEST_CASE("X86_64Steps.rowsAreWellFormed")
     for (auto const& row: isoline::compiler::x86_64::StepRowTable)
     {
         INFO(row.name);
-        CHECK(isoline::compiler::machine::isWellFormed(row.steps) == WellFormedness::Ok);
+        CHECK(isoline::compiler::machine::isWellFormed(row.steps, row.result) == WellFormedness::Ok);
     }
 }
 

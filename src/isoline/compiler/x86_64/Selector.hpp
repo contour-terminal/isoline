@@ -228,7 +228,6 @@ enum class EmitterKind : uint8_t
     StoreImmediate,              ///< A store of a constant by its StoreFormTable row's immediate form.
     MemoryBase,                  ///< A memory's base through the instance's views.
     MemoryBound,                 ///< A memory's size through the instance's views.
-    CheckAlignment,              ///< checkAlignment().
     AtomicStore,                 ///< atomicStore(): xchg.
     AtomicReadModifyWrite,       ///< atomicReadModifyWrite(): lock xadd, xchg, or Pseudo::AtomicLoop.
     AtomicUnusedReadModifyWrite, ///< readModifyWriteInMemory(): lock add, sub, and, or or xor in memory.

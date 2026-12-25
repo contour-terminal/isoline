@@ -1608,12 +1608,6 @@ static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, AtomicWidt
 /// The forms of an access of @p size bytes (Require: 1, 2, 4 or 8).
 [[nodiscard]] AtomicWidthRow const& atomicWidthOf(uint64_t size) noexcept;
 
-/// checkAlignment: a trap of UnalignedAtomic unless @p index + @p offset is a multiple of @p span, the
-/// access's width; test of the index's low bits, or of a lea of them and the offset's, then TrapIf. A span
-/// of 1 checks nothing.
-/// @param index The access's index, I32 or I64: only its low bits are read.
-void checkAlignment(Writer const& writer, machine::VirtualRegister index, uint64_t offset, uint64_t span);
-
 /// An atomic store (D3): xchg of a copy of @p value into @p access, whose implicit lock orders it.
 /// @param access The access's memory operand.
 /// @param size The bytes it writes.
