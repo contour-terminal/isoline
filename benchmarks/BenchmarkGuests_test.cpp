@@ -785,7 +785,8 @@ TEST_CASE("GuestRun.runsDebugCodeUnderADebugger", "[benchmark]")
     // What isoline-benchmark --debug runs: a guest lowered to debug code, in a store with a debugger
     // attached, returns what production code returns, under every interpreter dispatch of the build. The
     // checksums alone would also agree for production code, or without a debugger.
-    auto const guest = std::ranges::find(committedGuests(), "shootout-ratelimit.wasm", &GuestRow::file);
+    auto const guest =
+        std::ranges::find(committedGuests(), std::string { "shootout-ratelimit.wasm" }, &GuestRow::file);
     REQUIRE(guest != committedGuests().end());
     auto const bytes = guestBytes(*guest);
     /// What a run's store holds.
