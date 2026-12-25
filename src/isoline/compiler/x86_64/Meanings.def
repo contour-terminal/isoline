@@ -1759,3 +1759,441 @@ ISOLINE_X86_64_MEANING(Vpermi2bRRR, 258, ([](auto& build) {
 }))
 
 // clang-format on
+
+// Stage 4 (#538): the float forms the float rows and the float vector sequences emit. An XMM operand is its 128
+// bits. A scalar form computes its low float and keeps the upper bits of operand 0 (the destination's own) in the
+// legacy encoding, of operand 1 (its first source) under VEX (withUpperOf()). Bit operations, moves, minss/minps
+// (the second operand's bits where either is a NaN or both are zeros), cmpps and ucomis (whose PF is written),
+// shufps and the truncations (the integer indefinite outside TruncationBoundTable's interval) are exact;
+// arithmetic, square root, rounding, promote and demote apply their kernel, and a NaN they give may be any NaN
+// (anyNan()). A memory source (an RM form) is a Load of its address.
+// clang-format off
+ISOLINE_X86_64_MEANING(AddssRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Add, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32)))), 32);
+}))
+ISOLINE_X86_64_MEANING(AddssRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Add, lowFloatOf(lhs, 32), meaning::load(operand(build, 1), 4)))), 32);
+}))
+ISOLINE_X86_64_MEANING(VaddssRRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Add, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 2, 128), 32)))), 32);
+}))
+ISOLINE_X86_64_MEANING(VaddssRRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Add, lowFloatOf(lhs, 32), meaning::load(operand(build, 2), 4)))), 32);
+}))
+ISOLINE_X86_64_MEANING(SubssRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Sub, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32)))), 32);
+}))
+ISOLINE_X86_64_MEANING(SubssRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Sub, lowFloatOf(lhs, 32), meaning::load(operand(build, 1), 4)))), 32);
+}))
+ISOLINE_X86_64_MEANING(VsubssRRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Sub, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 2, 128), 32)))), 32);
+}))
+ISOLINE_X86_64_MEANING(VsubssRRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Sub, lowFloatOf(lhs, 32), meaning::load(operand(build, 2), 4)))), 32);
+}))
+ISOLINE_X86_64_MEANING(MulssRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Mul, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32)))), 32);
+}))
+ISOLINE_X86_64_MEANING(MulssRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Mul, lowFloatOf(lhs, 32), meaning::load(operand(build, 1), 4)))), 32);
+}))
+ISOLINE_X86_64_MEANING(VmulssRRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Mul, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 2, 128), 32)))), 32);
+}))
+ISOLINE_X86_64_MEANING(VmulssRRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Mul, lowFloatOf(lhs, 32), meaning::load(operand(build, 2), 4)))), 32);
+}))
+ISOLINE_X86_64_MEANING(DivssRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Div, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32)))), 32);
+}))
+ISOLINE_X86_64_MEANING(DivssRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Div, lowFloatOf(lhs, 32), meaning::load(operand(build, 1), 4)))), 32);
+}))
+ISOLINE_X86_64_MEANING(VdivssRRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Div, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 2, 128), 32)))), 32);
+}))
+ISOLINE_X86_64_MEANING(VdivssRRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Div, lowFloatOf(lhs, 32), meaning::load(operand(build, 2), 4)))), 32);
+}))
+ISOLINE_X86_64_MEANING(MinssRR, 16, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return writing(withUpperOf(lhs, pickedExtremumOf(numerics::NumericKernel::F32Lt, 32, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32))));
+}))
+ISOLINE_X86_64_MEANING(MaxssRR, 16, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return writing(withUpperOf(lhs, pickedExtremumOf(numerics::NumericKernel::F32Gt, 32, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32))));
+}))
+ISOLINE_X86_64_MEANING(SqrtssRR, 10, ([](auto& build) {
+    return anyNan(writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F32Sqrt, lowFloatOf(operand(build, 1, 128), 32)))), 32);
+}))
+ISOLINE_X86_64_MEANING(RoundssRRI, 32, ([](auto& build) {
+    auto const kernels = std::array { numerics::NumericKernel::F32Nearest, numerics::NumericKernel::F32Floor, numerics::NumericKernel::F32Ceil, numerics::NumericKernel::F32Trunc };
+    return anyNan(writing(withUpperOf(operand(build, 0, 128), roundedBy(operand(build, 2), kernels, lowFloatOf(operand(build, 1, 128), 32)))), 32);
+}))
+ISOLINE_X86_64_MEANING(UcomissRR, 32, ([](auto& build) {
+    return flagsOnly(unorderedCompareOf(numerics::NumericKernel::F32Lt, numerics::NumericKernel::F32Eq, lowFloatOf(operand(build, 0, 128), 32), lowFloatOf(operand(build, 1, 128), 32)));
+}))
+ISOLINE_X86_64_MEANING(Cvtsi2ss32, 8, ([](auto& build) {
+    return writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F32ConvertI32S, meaning::extract(operand(build, 1), 31, 0))));
+}))
+ISOLINE_X86_64_MEANING(Cvttss2si32, 24, ([](auto& build) {
+    auto const truncated = truncatedOrIndefinite(numerics::NumericKernel::I32TruncSatF32S, boundsOf(intermediate::Operation::I32TruncF32S), uint64_t { 1 } << 31U, lowFloatOf(operand(build, 1, 128), 32));
+    return writing(meaning::zeroExtend(truncated, 64));
+}))
+ISOLINE_X86_64_MEANING(Cvtsi2ss64, 8, ([](auto& build) {
+    return writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F32ConvertI64S, operand(build, 1))));
+}))
+ISOLINE_X86_64_MEANING(Cvttss2si64, 24, ([](auto& build) {
+    auto const truncated = truncatedOrIndefinite(numerics::NumericKernel::I64TruncSatF32S, boundsOf(intermediate::Operation::I64TruncF32S), uint64_t { 1 } << 63U, lowFloatOf(operand(build, 1, 128), 32));
+    return writing(meaning::zeroExtend(truncated, 64));
+}))
+ISOLINE_X86_64_MEANING(AddsdRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Add, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64)))), 64);
+}))
+ISOLINE_X86_64_MEANING(AddsdRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Add, lowFloatOf(lhs, 64), meaning::load(operand(build, 1), 8)))), 64);
+}))
+ISOLINE_X86_64_MEANING(VaddsdRRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Add, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 2, 128), 64)))), 64);
+}))
+ISOLINE_X86_64_MEANING(VaddsdRRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Add, lowFloatOf(lhs, 64), meaning::load(operand(build, 2), 8)))), 64);
+}))
+ISOLINE_X86_64_MEANING(SubsdRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Sub, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64)))), 64);
+}))
+ISOLINE_X86_64_MEANING(SubsdRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Sub, lowFloatOf(lhs, 64), meaning::load(operand(build, 1), 8)))), 64);
+}))
+ISOLINE_X86_64_MEANING(VsubsdRRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Sub, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 2, 128), 64)))), 64);
+}))
+ISOLINE_X86_64_MEANING(VsubsdRRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Sub, lowFloatOf(lhs, 64), meaning::load(operand(build, 2), 8)))), 64);
+}))
+ISOLINE_X86_64_MEANING(MulsdRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Mul, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64)))), 64);
+}))
+ISOLINE_X86_64_MEANING(MulsdRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Mul, lowFloatOf(lhs, 64), meaning::load(operand(build, 1), 8)))), 64);
+}))
+ISOLINE_X86_64_MEANING(VmulsdRRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Mul, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 2, 128), 64)))), 64);
+}))
+ISOLINE_X86_64_MEANING(VmulsdRRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Mul, lowFloatOf(lhs, 64), meaning::load(operand(build, 2), 8)))), 64);
+}))
+ISOLINE_X86_64_MEANING(DivsdRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Div, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64)))), 64);
+}))
+ISOLINE_X86_64_MEANING(DivsdRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Div, lowFloatOf(lhs, 64), meaning::load(operand(build, 1), 8)))), 64);
+}))
+ISOLINE_X86_64_MEANING(VdivsdRRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Div, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 2, 128), 64)))), 64);
+}))
+ISOLINE_X86_64_MEANING(VdivsdRRM, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Div, lowFloatOf(lhs, 64), meaning::load(operand(build, 2), 8)))), 64);
+}))
+ISOLINE_X86_64_MEANING(MinsdRR, 16, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return writing(withUpperOf(lhs, pickedExtremumOf(numerics::NumericKernel::F64Lt, 64, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64))));
+}))
+ISOLINE_X86_64_MEANING(MaxsdRR, 16, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    return writing(withUpperOf(lhs, pickedExtremumOf(numerics::NumericKernel::F64Gt, 64, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64))));
+}))
+ISOLINE_X86_64_MEANING(SqrtsdRR, 10, ([](auto& build) {
+    return anyNan(writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F64Sqrt, lowFloatOf(operand(build, 1, 128), 64)))), 64);
+}))
+ISOLINE_X86_64_MEANING(RoundsdRRI, 32, ([](auto& build) {
+    auto const kernels = std::array { numerics::NumericKernel::F64Nearest, numerics::NumericKernel::F64Floor, numerics::NumericKernel::F64Ceil, numerics::NumericKernel::F64Trunc };
+    return anyNan(writing(withUpperOf(operand(build, 0, 128), roundedBy(operand(build, 2), kernels, lowFloatOf(operand(build, 1, 128), 64)))), 64);
+}))
+ISOLINE_X86_64_MEANING(UcomisdRR, 32, ([](auto& build) {
+    return flagsOnly(unorderedCompareOf(numerics::NumericKernel::F64Lt, numerics::NumericKernel::F64Eq, lowFloatOf(operand(build, 0, 128), 64), lowFloatOf(operand(build, 1, 128), 64)));
+}))
+ISOLINE_X86_64_MEANING(Cvtsi2sd32, 8, ([](auto& build) {
+    return writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F64ConvertI32S, meaning::extract(operand(build, 1), 31, 0))));
+}))
+ISOLINE_X86_64_MEANING(Cvttsd2si32, 24, ([](auto& build) {
+    auto const truncated = truncatedOrIndefinite(numerics::NumericKernel::I32TruncSatF64S, boundsOf(intermediate::Operation::I32TruncF64S), uint64_t { 1 } << 31U, lowFloatOf(operand(build, 1, 128), 64));
+    return writing(meaning::zeroExtend(truncated, 64));
+}))
+ISOLINE_X86_64_MEANING(Cvtsi2sd64, 8, ([](auto& build) {
+    return writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F64ConvertI64S, operand(build, 1))));
+}))
+ISOLINE_X86_64_MEANING(Cvttsd2si64, 24, ([](auto& build) {
+    auto const truncated = truncatedOrIndefinite(numerics::NumericKernel::I64TruncSatF64S, boundsOf(intermediate::Operation::I64TruncF64S), uint64_t { 1 } << 63U, lowFloatOf(operand(build, 1, 128), 64));
+    return writing(meaning::zeroExtend(truncated, 64));
+}))
+ISOLINE_X86_64_MEANING(Cvtss2sd, 8, ([](auto& build) {
+    return anyNan(writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F64PromoteF32, lowFloatOf(operand(build, 1, 128), 32)))), 64);
+}))
+ISOLINE_X86_64_MEANING(Cvtsd2ss, 8, ([](auto& build) {
+    return anyNan(writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F32DemoteF64, lowFloatOf(operand(build, 1, 128), 64)))), 32);
+}))
+ISOLINE_X86_64_MEANING(MovdRX, 4, ([](auto& build) { return writing(meaning::zeroExtend(lowFloatOf(operand(build, 1, 128), 32), 64)); }))
+ISOLINE_X86_64_MEANING(MovqRX, 3, ([](auto& build) { return writing(lowFloatOf(operand(build, 1, 128), 64)); }))
+ISOLINE_X86_64_MEANING(AndpsRR, 5, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    auto const rhs = operand(build, 1, 128);
+    return writing(meaning::bitAnd(lhs, rhs));
+}))
+ISOLINE_X86_64_MEANING(OrpsRR, 5, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    auto const rhs = operand(build, 1, 128);
+    return writing(meaning::bitOr(lhs, rhs));
+}))
+ISOLINE_X86_64_MEANING(XorpsRR, 5, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    auto const rhs = operand(build, 1, 128);
+    return writing(meaning::bitXor(lhs, rhs));
+}))
+ISOLINE_X86_64_MEANING(AndnpsRR, 5, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    auto const rhs = operand(build, 1, 128);
+    return writing(meaning::bitAnd(meaning::bitNot(lhs), rhs));
+}))
+ISOLINE_X86_64_MEANING(VandpsRRR, 5, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    auto const rhs = operand(build, 2, 128);
+    return writing(meaning::bitAnd(lhs, rhs));
+}))
+ISOLINE_X86_64_MEANING(VorpsRRR, 5, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    auto const rhs = operand(build, 2, 128);
+    return writing(meaning::bitOr(lhs, rhs));
+}))
+ISOLINE_X86_64_MEANING(VxorpsRRR, 5, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    auto const rhs = operand(build, 2, 128);
+    return writing(meaning::bitXor(lhs, rhs));
+}))
+ISOLINE_X86_64_MEANING(VandnpsRRR, 5, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    auto const rhs = operand(build, 2, 128);
+    return writing(meaning::bitAnd(meaning::bitNot(lhs), rhs));
+}))
+ISOLINE_X86_64_MEANING(AddpsRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4Add, operand(build, 0, 128), operand(build, 1, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(SubpsRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4Sub, operand(build, 0, 128), operand(build, 1, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(MulpsRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4Mul, operand(build, 0, 128), operand(build, 1, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(DivpsRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4Div, operand(build, 0, 128), operand(build, 1, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(MinpsRR, 24, ([](auto& build) {
+    return writing(pickedExtremumOf(numerics::NumericKernel::F32Lt, 32, operand(build, 0, 128), operand(build, 1, 128)));
+}))
+ISOLINE_X86_64_MEANING(MaxpsRR, 24, ([](auto& build) {
+    return writing(pickedExtremumOf(numerics::NumericKernel::F32Gt, 32, operand(build, 0, 128), operand(build, 1, 128)));
+}))
+ISOLINE_X86_64_MEANING(SqrtpsRR, 3, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4Sqrt, operand(build, 1, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(RoundpsRRI, 20, ([](auto& build) {
+    auto const kernels = std::array { numerics::NumericKernel::F32x4Nearest, numerics::NumericKernel::F32x4Floor, numerics::NumericKernel::F32x4Ceil, numerics::NumericKernel::F32x4Trunc };
+    return anyNan(writing(roundedBy(operand(build, 2), kernels, operand(build, 1, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(CmppsRRI, 420, ([](auto& build) {
+    return writing(comparedLanesOf(operand(build, 2), 32, operand(build, 0, 128), operand(build, 1, 128)));
+}))
+ISOLINE_X86_64_MEANING(VaddpsRRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4Add, operand(build, 1, 128), operand(build, 2, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(VsubpsRRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4Sub, operand(build, 1, 128), operand(build, 2, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(VmulpsRRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4Mul, operand(build, 1, 128), operand(build, 2, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(VdivpsRRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4Div, operand(build, 1, 128), operand(build, 2, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(VminpsRRR, 24, ([](auto& build) {
+    return writing(pickedExtremumOf(numerics::NumericKernel::F32Lt, 32, operand(build, 1, 128), operand(build, 2, 128)));
+}))
+ISOLINE_X86_64_MEANING(VmaxpsRRR, 24, ([](auto& build) {
+    return writing(pickedExtremumOf(numerics::NumericKernel::F32Gt, 32, operand(build, 1, 128), operand(build, 2, 128)));
+}))
+ISOLINE_X86_64_MEANING(VsqrtpsRR, 3, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4Sqrt, operand(build, 1, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(VroundpsRRI, 20, ([](auto& build) {
+    auto const kernels = std::array { numerics::NumericKernel::F32x4Nearest, numerics::NumericKernel::F32x4Floor, numerics::NumericKernel::F32x4Ceil, numerics::NumericKernel::F32x4Trunc };
+    return anyNan(writing(roundedBy(operand(build, 2), kernels, operand(build, 1, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(VcmppsRRRI, 420, ([](auto& build) {
+    return writing(comparedLanesOf(operand(build, 3), 32, operand(build, 1, 128), operand(build, 2, 128)));
+}))
+ISOLINE_X86_64_MEANING(AddpdRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2Add, operand(build, 0, 128), operand(build, 1, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(SubpdRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2Sub, operand(build, 0, 128), operand(build, 1, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(MulpdRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2Mul, operand(build, 0, 128), operand(build, 1, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(DivpdRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2Div, operand(build, 0, 128), operand(build, 1, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(MinpdRR, 24, ([](auto& build) {
+    return writing(pickedExtremumOf(numerics::NumericKernel::F64Lt, 64, operand(build, 0, 128), operand(build, 1, 128)));
+}))
+ISOLINE_X86_64_MEANING(MaxpdRR, 24, ([](auto& build) {
+    return writing(pickedExtremumOf(numerics::NumericKernel::F64Gt, 64, operand(build, 0, 128), operand(build, 1, 128)));
+}))
+ISOLINE_X86_64_MEANING(SqrtpdRR, 3, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2Sqrt, operand(build, 1, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(RoundpdRRI, 20, ([](auto& build) {
+    auto const kernels = std::array { numerics::NumericKernel::F64x2Nearest, numerics::NumericKernel::F64x2Floor, numerics::NumericKernel::F64x2Ceil, numerics::NumericKernel::F64x2Trunc };
+    return anyNan(writing(roundedBy(operand(build, 2), kernels, operand(build, 1, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(CmppdRRI, 210, ([](auto& build) {
+    return writing(comparedLanesOf(operand(build, 2), 64, operand(build, 0, 128), operand(build, 1, 128)));
+}))
+ISOLINE_X86_64_MEANING(VaddpdRRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2Add, operand(build, 1, 128), operand(build, 2, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(VsubpdRRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2Sub, operand(build, 1, 128), operand(build, 2, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(VmulpdRRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2Mul, operand(build, 1, 128), operand(build, 2, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(VdivpdRRR, 4, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2Div, operand(build, 1, 128), operand(build, 2, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(VminpdRRR, 24, ([](auto& build) {
+    return writing(pickedExtremumOf(numerics::NumericKernel::F64Lt, 64, operand(build, 1, 128), operand(build, 2, 128)));
+}))
+ISOLINE_X86_64_MEANING(VmaxpdRRR, 24, ([](auto& build) {
+    return writing(pickedExtremumOf(numerics::NumericKernel::F64Gt, 64, operand(build, 1, 128), operand(build, 2, 128)));
+}))
+ISOLINE_X86_64_MEANING(VsqrtpdRR, 3, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2Sqrt, operand(build, 1, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(VroundpdRRI, 20, ([](auto& build) {
+    auto const kernels = std::array { numerics::NumericKernel::F64x2Nearest, numerics::NumericKernel::F64x2Floor, numerics::NumericKernel::F64x2Ceil, numerics::NumericKernel::F64x2Trunc };
+    return anyNan(writing(roundedBy(operand(build, 2), kernels, operand(build, 1, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(VcmppdRRRI, 210, ([](auto& build) {
+    return writing(comparedLanesOf(operand(build, 3), 64, operand(build, 1, 128), operand(build, 2, 128)));
+}))
+ISOLINE_X86_64_MEANING(Cvtdq2psRR, 3, ([](auto& build) { return writing(meaning::apply(numerics::NumericKernel::F32x4ConvertI32x4S, operand(build, 1, 128))); }))
+ISOLINE_X86_64_MEANING(Cvtdq2pdRR, 3, ([](auto& build) { return writing(meaning::apply(numerics::NumericKernel::F64x2ConvertLowI32x4S, operand(build, 1, 128))); }))
+ISOLINE_X86_64_MEANING(Cvtps2pdRR, 3, ([](auto& build) { return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2PromoteLowF32x4, operand(build, 1, 128))), 64); }))
+ISOLINE_X86_64_MEANING(Cvtpd2psRR, 3, ([](auto& build) { return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4DemoteF64x2Zero, operand(build, 1, 128))), 32); }))
+ISOLINE_X86_64_MEANING(Cvttps2dqRR, 64, ([](auto& build) {
+    auto const source = operand(build, 1, 128);
+    return writing(meaning::perLane(128, 32, [&](unsigned index) {
+        return truncatedOrIndefinite(numerics::NumericKernel::I32TruncSatF32S, boundsOf(intermediate::Operation::I32TruncF32S), 0x8000'0000, meaning::lane(source, index, 32));
+    }));
+}))
+ISOLINE_X86_64_MEANING(Cvttpd2dqRR, 40, ([](auto& build) {
+    auto const source = operand(build, 1, 128);
+    return writing(meaning::perLane(128, 32, [&](unsigned index) {
+        if (index >= 2)
+            return build.constant(0, 32);
+        return truncatedOrIndefinite(numerics::NumericKernel::I32TruncSatF64S, boundsOf(intermediate::Operation::I32TruncF64S), 0x8000'0000, meaning::lane(source, index, 64));
+    }));
+}))
+ISOLINE_X86_64_MEANING(Vcvtdq2psRR, 3, ([](auto& build) { return writing(meaning::apply(numerics::NumericKernel::F32x4ConvertI32x4S, operand(build, 1, 128))); }))
+ISOLINE_X86_64_MEANING(Vcvtdq2pdRR, 3, ([](auto& build) { return writing(meaning::apply(numerics::NumericKernel::F64x2ConvertLowI32x4S, operand(build, 1, 128))); }))
+ISOLINE_X86_64_MEANING(Vcvtps2pdRR, 3, ([](auto& build) { return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2PromoteLowF32x4, operand(build, 1, 128))), 64); }))
+ISOLINE_X86_64_MEANING(Vcvtpd2psRR, 3, ([](auto& build) { return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4DemoteF64x2Zero, operand(build, 1, 128))), 32); }))
+ISOLINE_X86_64_MEANING(Vcvttps2dqRR, 64, ([](auto& build) {
+    auto const source = operand(build, 1, 128);
+    return writing(meaning::perLane(128, 32, [&](unsigned index) {
+        return truncatedOrIndefinite(numerics::NumericKernel::I32TruncSatF32S, boundsOf(intermediate::Operation::I32TruncF32S), 0x8000'0000, meaning::lane(source, index, 32));
+    }));
+}))
+ISOLINE_X86_64_MEANING(Vcvttpd2dqRR, 40, ([](auto& build) {
+    auto const source = operand(build, 1, 128);
+    return writing(meaning::perLane(128, 32, [&](unsigned index) {
+        if (index >= 2)
+            return build.constant(0, 32);
+        return truncatedOrIndefinite(numerics::NumericKernel::I32TruncSatF64S, boundsOf(intermediate::Operation::I32TruncF64S), 0x8000'0000, meaning::lane(source, index, 64));
+    }));
+}))
+ISOLINE_X86_64_MEANING(UnpcklpsRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 0, 128);
+    auto const rhs = operand(build, 1, 128);
+    return writing(meaning::perLane(128, 32, [&](unsigned index) { return meaning::lane(index % 2U == 0 ? lhs : rhs, index / 2U, 32); }));
+}))
+ISOLINE_X86_64_MEANING(VunpcklpsRRR, 12, ([](auto& build) {
+    auto const lhs = operand(build, 1, 128);
+    auto const rhs = operand(build, 2, 128);
+    return writing(meaning::perLane(128, 32, [&](unsigned index) { return meaning::lane(index % 2U == 0 ? lhs : rhs, index / 2U, 32); }));
+}))
+ISOLINE_X86_64_MEANING(Vfmadd213psRRR, 5, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4FusedMultiplyAdd, operand(build, 1, 128), operand(build, 0, 128), operand(build, 2, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(Vfnmadd213psRRR, 9, ([](auto& build) {
+    auto const negated = meaning::bitXor(operand(build, 1, 128), meaning::constant128(build, 0x8000'0000'8000'0000, 0x8000'0000'8000'0000));
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F32x4FusedMultiplyAdd, negated, operand(build, 0, 128), operand(build, 2, 128))), 32);
+}))
+ISOLINE_X86_64_MEANING(Vfmadd213pdRRR, 5, ([](auto& build) {
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2FusedMultiplyAdd, operand(build, 1, 128), operand(build, 0, 128), operand(build, 2, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(Vfnmadd213pdRRR, 9, ([](auto& build) {
+    auto const negated = meaning::bitXor(operand(build, 1, 128), meaning::constant128(build, 0x8000'0000'0000'0000, 0x8000'0000'0000'0000));
+    return anyNan(writing(meaning::apply(numerics::NumericKernel::F64x2FusedMultiplyAdd, negated, operand(build, 0, 128), operand(build, 2, 128))), 64);
+}))
+ISOLINE_X86_64_MEANING(Vcvtudq2psRR, 3, ([](auto& build) { return writing(meaning::apply(numerics::NumericKernel::F32x4ConvertI32x4U, operand(build, 1, 128))); }))
+ISOLINE_X86_64_MEANING(Vcvtudq2pdRR, 3, ([](auto& build) { return writing(meaning::apply(numerics::NumericKernel::F64x2ConvertLowI32x4U, operand(build, 1, 128))); }))
+ISOLINE_X86_64_MEANING(Vcvttps2udqRR, 64, ([](auto& build) {
+    auto const source = operand(build, 1, 128);
+    return writing(meaning::perLane(128, 32, [&](unsigned index) {
+        return truncatedOrIndefinite(numerics::NumericKernel::I32TruncSatF32U, boundsOf(intermediate::Operation::I32TruncF32U), 0xFFFF'FFFF, meaning::lane(source, index, 32));
+    }));
+}))
+ISOLINE_X86_64_MEANING(Vcvttpd2udqRR, 40, ([](auto& build) {
+    auto const source = operand(build, 1, 128);
+    return writing(meaning::perLane(128, 32, [&](unsigned index) {
+        if (index >= 2)
+            return build.constant(0, 32);
+        return truncatedOrIndefinite(numerics::NumericKernel::I32TruncSatF64U, boundsOf(intermediate::Operation::I32TruncF64U), 0xFFFF'FFFF, meaning::lane(source, index, 64));
+    }));
+}))
+// clang-format on
