@@ -993,21 +993,6 @@ struct IndexedAddress
     uint64_t offset = 0;               ///< The static offset, which the guard holds.
 };
 
-/// clampAddress of a 32-bit memory: @p base + the dominating guard's index + @p offset, the index that
-/// guard's select left (checkMemoryIndex's steps, StepRows.def, or clampAddress32()), so no instruction of
-/// its own.
-/// @param dominating The dominating guard's address.
-/// @return The address.
-[[nodiscard]] IndexedAddress clampAddress32(IndexedAddress const& dominating,
-                                            machine::VirtualRegister base,
-                                            uint64_t offset) noexcept;
-
-/// unguardedAddress of a 32-bit memory (runtime::BoundsStrategy::Elided): @p base + uxtw(@p index) +
-/// @p offset, checked nowhere.
-[[nodiscard]] IndexedAddress unguardedAddress32(machine::VirtualRegister base,
-                                                machine::VirtualRegister index,
-                                                uint64_t offset) noexcept;
-
 /// Which column of its LoadForm or StoreForm an access takes: how its instruction addresses memory.
 enum class AccessForm : uint8_t
 {

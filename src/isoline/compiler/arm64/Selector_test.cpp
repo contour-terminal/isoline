@@ -563,7 +563,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
                      { "TrapIf" } };
         case EmitterKind::GuardAddress:
         case EmitterKind::InBoundsAddress: return { { "AddImmediateX", "AddX" } };
-        case EmitterKind::GuardPageAddress: return {};
         case EmitterKind::Load:
         case EmitterKind::Store: {
             // One of the forms of its table, addressed as its parameter says: a guard-page address's access
@@ -668,7 +667,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CheckMemory:
         case EmitterKind::GuardAddress:
         case EmitterKind::InBoundsAddress:
-        case EmitterKind::GuardPageAddress:
         case EmitterKind::MemoryBase:
         case EmitterKind::MemoryBound:
         case EmitterKind::CheckTable:

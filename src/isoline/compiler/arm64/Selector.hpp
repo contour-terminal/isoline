@@ -239,7 +239,6 @@ enum class EmitterKind : uint8_t
     CheckMemory,      ///< checkMemory32() or checkMemory64(), by the index's type.
     GuardAddress,     ///< guardAddress().
     InBoundsAddress,  ///< inBoundsAddress().
-    GuardPageAddress, ///< The guard-page addresses: never emitted, the target row withholding them.
     Load,             ///< A load of LoadFormTable's form, addressed as the parameter (an AccessAddress) says.
     Store,            ///< A store of StoreFormTable's form, addressed as the parameter says.
     MemoryBase,       ///< A memory's base through the instance's views.
@@ -461,11 +460,10 @@ namespace emitters
 
 /// @return Whether @p emitter leaves its result a guard-page address (IndexedAddress) that its accesses read:
 /// a
-///         GuardPageAddress row's, or a row of steps that binds one (bindsAddress()).
+///         row of steps that binds one (bindsAddress()).
 [[nodiscard]] constexpr bool leavesGuardPageAddress(Emission const& emitter) noexcept
 {
-    return emitter.kind == EmitterKind::GuardPageAddress
-           || (emitter.kind == EmitterKind::Steps && bindsAddress(static_cast<StepRowId>(emitter.parameter)));
+    return emitter.kind == EmitterKind::Steps && bindsAddress(static_cast<StepRowId>(emitter.parameter));
 }
 
 /// The Requires column's spelling: the CPU features a row needs, Baseline for none.

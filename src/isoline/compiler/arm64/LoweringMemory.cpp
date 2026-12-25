@@ -296,18 +296,6 @@ VirtualRegister guardAddress(Writer const& writer,
     return clamped(writer, moved, ConditionCode::NotEqual, barrier);
 }
 
-IndexedAddress clampAddress32(IndexedAddress const& dominating,
-                              VirtualRegister base,
-                              uint64_t offset) noexcept
-{
-    return IndexedAddress { .base = base, .index = dominating.index, .offset = offset };
-}
-
-IndexedAddress unguardedAddress32(VirtualRegister base, VirtualRegister index, uint64_t offset) noexcept
-{
-    return IndexedAddress { .base = base, .index = index, .offset = offset };
-}
-
 IndexedOperand indexedAccess(Writer const& writer,
                              IndexedAddress const& address,
                              uint32_t memory,

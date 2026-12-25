@@ -220,3 +220,12 @@ ISOLINE_ARM64_STEP_ROW(I64AddImmediate,
 ISOLINE_ARM64_STEP_ROW(I64SubImmediate,
     instruction(SubImmediateX, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
     instruction(AddImmediateX, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes))
+
+// The guard-page guards that emit nothing (of a 32-bit memory, runtime::boundsStrategyFor()): the result is the
+// address their accesses read (IndexedAddress), base + uxtw(index) + offset. A clampAddress reads the index its
+// dominating guard's steps selected (the verifier holds that guard to one of this memory and index): the clamped
+// one under SpectreGuard::Enabled. An unguardedAddress's index is its own: the guard holds every 32-bit index.
+ISOLINE_ARM64_STEP_ROW(ClampAddress,
+    derive(Derivation::GuardedIndex, { def(General0), valueOf(Operand2) }),
+    bind({ def(Result), use(Operand1), use(General0), immediateOf(1) }))
+ISOLINE_ARM64_STEP_ROW(UnguardedAddress, bind({ def(Result), use(Operand1), use(Operand0), immediateOf(1) }))

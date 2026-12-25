@@ -47,6 +47,15 @@ enum class ImmediateTransform : uint8_t
     ArithmeticImmediateShift, ///< That immediate's shift: 1 for lsl #12, else 0.
 };
 
+/// What a Derive step's provider derives: a register that is already the value it names, so that the step
+/// emits nothing and creates nothing.
+enum class Derivation : uint8_t
+{
+    /// The index register of the guarded address its operand (an earlier guard's result) holds: the index
+    /// that guard's clamp selected, which a clampAddress dominated by it reuses.
+    GuardedIndex,
+};
+
 /// @return Whether @p transform reads an operand's constant rather than an immediate of the instruction.
 [[nodiscard]] constexpr bool readsOperandConstant(ImmediateTransform transform) noexcept
 {
@@ -259,6 +268,22 @@ namespace stepRows
         return stepOf(machine::StepKind::Bind, 0, operands);
     }
 
+    /// The value of @p slot, which a Derive step reads without reading its register.
+    constexpr machine::StepOperand valueOf(machine::Slot slot) noexcept
+    {
+        return { .slot = slot, .role = machine::Role::Value };
+    }
+
+    /// The register @p derivation gives @p operands' last, into their first: def(slot), then the value it
+    /// reads.
+    constexpr RowStep derive(Derivation derivation,
+                             std::initializer_list<machine::StepOperand> operands) noexcept
+    {
+        auto result = stepOf(machine::StepKind::Derive, 0, operands);
+        result.step.derive = std::to_underlying(derivation);
+        return result;
+    }
+
     /// A constant into a register the register allocator may materialize again: def(slot), its value, its
     /// width (W32 or X64), as Pseudo::MoveConstant.
     constexpr RowStep constant(std::initializer_list<machine::StepOperand> operands) noexcept
@@ -302,6 +327,9 @@ constexpr StepRow stepRowOf(StepRowId name, std::initializer_list<RowStep> steps
     for (auto const& [step]: steps)
     {
         row.named = row.named.unitedWith(step.when).unitedWith(step.unless);
+        // A Derive step reads its operand's value through its provider, not its register.
+        if (step.kind == machine::StepKind::Derive)
+            continue;
         for (auto const& operand: std::span { step.operands }.first(step.count))
         {
             auto const slots =
