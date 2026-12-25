@@ -306,4 +306,19 @@ ISOLINE_X86_64_STEP_ROW(RemUnsignedConst,
     instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, Facts { HighHalfZero }, Facts { DivisionByShift }),
     instruction(Mnemonic::Sub32RR, { useDef(Result), use(General3) }, {}, Facts { DivisionByShift }))
 
+// An add of an add and its constant operand, folded into the row's lea: [base + index + constant], the
+// inner add's two operands (AddOfAddConst's Operand0 and Operand1), one hop and no copy.
+ISOLINE_X86_64_STEP_ROW(LeaOfAdd,
+    rowForm({ def(Result), memory(Operand0, Operand1, 1, displacementOf(ConstantOperandIndex)) }))
+
+// An add of a shl by a constant, folded into the row's lea: [other + index × scale], ScaledIndexAdd's
+// other operand and the shl's index, and the scale it folds (PatternScale); no shl and no copy.
+ISOLINE_X86_64_STEP_ROW(ScaledAdd,
+    rowForm({ def(Result), memory(Operand0, Operand1, PatternScale, NoDisplacement) }))
+
+// A three-address operation of two registers into a register of its own: andn dst, x, y = ~x & y, the
+// folded not's operand (AndOfNot's Operand0) complemented, with no not and no copy.
+ISOLINE_X86_64_STEP_ROW(ThreeAddress,
+    rowForm({ def(Result), use(Operand0), use(Operand1) }))
+
 // clang-format on

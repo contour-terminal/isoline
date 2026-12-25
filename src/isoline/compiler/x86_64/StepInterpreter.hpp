@@ -83,6 +83,9 @@ inline constexpr auto RowFormValue = uint16_t { 0xFFFF };
 /// A step's form that names its selection row's alternate form (Emission::alternate): an imm8 variant.
 inline constexpr auto RowAlternateValue = uint16_t { 0xFFFE };
 
+/// The scale of a Memory operand that names the scale its selection row's pattern folds (StepInputs::scale).
+inline constexpr auto PatternScale = uint8_t { 0 };
+
 /// The value of a Condition operand that names its selection row's condition (Emission::condition).
 inline constexpr auto RowConditionValue = int32_t { -1 };
 
@@ -432,6 +435,8 @@ struct StepInputs
     /// sign-extended for an I32), where its pattern folds one (constantOperand()).
     std::optional<int64_t> constant {};
     IntegerWidth width = IntegerWidth::Bits64; ///< The instruction's integer width: a shift count's mask.
+    uint8_t scale =
+        1; ///< The scale the row's pattern folds (a shl's), which a Memory operand's PatternScale names.
 };
 
 /// What a row's steps bound to their slots: a register per register slot, and the guarded address a Bind step

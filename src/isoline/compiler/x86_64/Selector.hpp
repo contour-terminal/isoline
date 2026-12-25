@@ -188,12 +188,9 @@ inline constexpr auto VectorRotateTable = std::to_array<VectorRotateRow>({
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {
-    Nothing,           ///< Emits nothing: a removed instruction.
-    FloatConstant,     ///< A float constant: zero by xorps, any other loaded from the function's pool.
-    BinaryMemory,      ///< Two-address op of a register and the folded load's memory operand.
-    AddOfAddImmediate, ///< lea of two registers plus a constant: the folded add's (AddOfAddConst).
-    ScaledAdd,     ///< lea of a register plus a register times 2, 4 or 8: the folded shl's (ScaledIndexAdd).
-    AndNot,        ///< andn of the folded not's operand and the other: three-address, no copy (AndOfNot).
+    Nothing,       ///< Emits nothing: a removed instruction.
+    FloatConstant, ///< A float constant: zero by xorps, any other loaded from the function's pool.
+    BinaryMemory,  ///< Two-address op of a register and the folded load's memory operand.
     FloatCompare,  ///< ucomis (operands in order or swapped), setcc of an above-or-equal-style condition.
     FloatEqual,    ///< ucomis, sete and setnp, and'd.
     FloatNotEqual, ///< ucomis, setne and setp, or'd.

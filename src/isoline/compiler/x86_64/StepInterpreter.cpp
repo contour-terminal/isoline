@@ -227,9 +227,10 @@ namespace
                     auto const displacement = displacementOf(operand.value);
                     if (static_cast<Slot>(operand.b) == Slot::None)
                         return _writer.at(base, displacement);
+                    auto const scale = rowSteps::scaleOf(operand.value);
                     return _writer.indexed(base,
                                            registerOf(static_cast<Slot>(operand.b)),
-                                           rowSteps::scaleOf(operand.value),
+                                           scale == PatternScale ? _inputs.scale : scale,
                                            displacement);
                 }
                 default: break;
