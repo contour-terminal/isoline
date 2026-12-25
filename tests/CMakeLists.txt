@@ -987,6 +987,16 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME check-portable-ranges-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-portable-ranges_test.py")
     set_tests_properties(check-portable-ranges-selftest PROPERTIES LABELS lint)
+    # Lowering as data (#528): the selection rows that still name an emitter written in C++, and those whose
+    # operation has no meaning, are scripts/lowering-data-lists.txt exactly, which only shrinks
+    # (scripts/check-lowering-data.py). And its fixtures.
+    add_test(NAME lowering-data-current
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-lowering-data.py"
+                     --root "${PROJECT_SOURCE_DIR}")
+    set_tests_properties(lowering-data-current PROPERTIES LABELS lint)
+    add_test(NAME lowering-data-selftest
+             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-lowering-data_test.py")
+    set_tests_properties(lowering-data-selftest PROPERTIES LABELS lint)
     add_test(NAME check-engine-free-selftest
              COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/scripts/check-engine-free_test.py")
     set_tests_properties(check-engine-free-selftest PROPERTIES LABELS lint)
