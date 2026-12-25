@@ -162,7 +162,10 @@ class TypedLane
             store.adoptInlineAllocations();
         state.exitFramePointer = 0;
         state.exitReturnAddress = 0;
-        *_invocations = 0;
+        // A fiber the call started may wait on with its compiled invocations in progress, which the next
+        // entry carries the depth count on from (CompiledExecutor::enter()): the count gives back this call's
+        // alone.
+        --*_invocations;
         context._native.entries = 0;
         context._invocationDepth = 0;
         // Another stack's gains show in the depth, as it has frames in progress: abandon() nets them.

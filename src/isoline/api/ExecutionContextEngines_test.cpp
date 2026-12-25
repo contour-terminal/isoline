@@ -418,8 +418,7 @@ TEST_CASE("ExecutionContext.aTypedCallRunsAFiberUnderIt")
     // A typed call in the lane, whose host function starts a fiber that makes a typed call of its own,
     // suspends in the guest, and is resumed to its end while the first call is in progress. Every stack's
     // frames count, the lane is shut on both stacks until the first call ends, however either ends, and is
-    // open after it. (A guest suspended past the end of the outermost call needs a held invocation, under
-    // which the lane is shut: the other cases'.)
+    // open after it. (A guest suspended past the end of the call: aFiberOutlivesTheTypedCallItStartedUnder.)
     isoline::fiber::testing::requireFiberBackends();
     auto const row = GENERATE(from_range(engineRows()));
     auto const outer = GENERATE(std::string_view { "dive" }, std::string_view { "dive-then-trap" });
@@ -476,6 +475,45 @@ TEST_CASE("ExecutionContext.aTypedCallRunsAFiberUnderIt")
             CHECK(cases.callTyped("probe", 63) == Result { 63U });
             CHECK(trapOf(cases.callTyped("probe", 64)) == TrapCode::CallStackExhausted);
         }
+    });
+}
+
+TEST_CASE("ExecutionContext.aFiberOutlivesTheTypedCallItStartedUnder")
+{
+    // #508: a typed call in the lane, whose host function starts a fiber that suspends in the guest, ends
+    // while the fiber waits. The fiber's invocation stays in progress: the thread's later calls count its
+    // frames, and a call on another thread resumes it to its end, its frames giving back what they took.
+    isoline::fiber::testing::requireFiberBackends();
+    auto const row = GENERATE(from_range(engineRows()));
+    CAPTURE(row.name);
+    onSettledStack([&] {
+        auto cases = Interleaving { row };
+        cases.makeTyped(TypedExports);
+        openLane(cases, row);
+        auto fiberResult = Result {};
+        auto started = std::optional<FiberState> {};
+        cases.hook = [&] {
+            started = cases.first().start([&] { fiberResult = cases.call("dive", 10); });
+        };
+        CHECK(cases.callTyped("dive", 5) == Result { 5U });
+        cases.hook = nullptr;
+        REQUIRE(started == FiberState::Suspended);
+        CHECK(cases.callTyped("probe", 52) == Result { 52U }); // 11 + 53 = 64.
+        CHECK(trapOf(cases.callTyped("probe", 53)) == TrapCode::CallStackExhausted);
+        auto resumed = std::optional<FiberState> {};
+        cases.hook = [&] {
+            resumed = cases.first().resume();
+        };
+        auto const onOther = onPreparedThread(cases.engine(), [&] { return cases.callTyped("dive", 1); });
+        cases.hook = nullptr;
+        REQUIRE(onOther.has_value());
+        CHECK(*onOther == Result { 1U });
+        CHECK(resumed == FiberState::Finished);
+        CHECK(fiberResult == Result { 10U });
+        CHECK(runtimeOf(cases.store()).chargedStackValues() == 0);
+        openLane(cases, row);
+        CHECK(cases.callTyped("probe", 63) == Result { 63U });
+        CHECK(trapOf(cases.callTyped("probe", 64)) == TrapCode::CallStackExhausted);
     });
 }
 
