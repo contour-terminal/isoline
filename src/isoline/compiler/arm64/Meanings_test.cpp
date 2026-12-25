@@ -20,6 +20,7 @@
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/InstructionMeanings.hpp>
 #include <isoline/compiler/arm64/Registers.hpp>
+#include <isoline/compiler/intermediate/testing/SimdMeanings.hpp>
 #include <isoline/compiler/machine/CodeBuffer.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/testing/ExecuteOne.hpp>
@@ -266,4 +267,121 @@ TEST_CASE("Arm64Meanings.agreeWithTheCpu")
         }
         CHECK(failures == 0);
     }
+}
+
+TEST_CASE("Arm64Meanings.vectorAgreeWithTheCpu")
+{
+    // Every form with a SIMD and floating-point register operand and a meaning (the NEON forms of #537, and
+    // stage 1's), run on 128 inputs: its Float registers in v0 to v3 (the destination first), its General
+    // ones in x0 to x3, an immediate drawn until the encoder takes it (a shift's range, a lane's, ext's
+    // index); what it writes, every vector and General register and NZCV compared with its meaning. A form of
+    // the float lanes is stage 4's.
+    using isoline::compiler::arm64::OperandRole;
+    if (isoline::HostArchitecture != Architecture::Arm64)
+        SKIP("the code is arm64's");
+    auto const vectors = isoline::compiler::intermediate::testing::simdTestVectors(60, 5376);
+    auto state = uint64_t { 5377 };
+    auto checked = 0U;
+    for (auto const& row: isoline::compiler::arm64::InstructionMeaningTable)
+    {
+        auto const& encoding = isoline::compiler::arm64::encodingRow(row.mnemonic);
+        auto const isRegisterOrImmediate = [](auto const& slot) {
+            return slot.role == OperandRole::Float || slot.role == OperandRole::GeneralOrZero
+                   || slot.role == OperandRole::Immediate || slot.role == OperandRole::Condition;
+        };
+        if (std::ranges::none_of(encoding.slots,
+                                 [](auto const& slot) { return slot.role == OperandRole::Float; })
+            || !std::ranges::all_of(encoding.slots, isRegisterOrImmediate))
+            continue;
+        CAPTURE(encoding.name);
+        auto failures = 0U;
+        for (auto const sample: std::views::iota(std::size_t { 0 }, std::size_t { 128 }))
+        {
+            auto input = MachineState {};
+            for (auto const index: std::views::iota(std::size_t { 0 }, input.vectors.size()))
+            {
+                auto const& vector = vectors[(sample + (index * 13)) % vectors.size()];
+                input.vectors[index] = { vector.lanes[0], vector.lanes[1] };
+            }
+            input.registers = { splitMix(state), splitMix(state), splitMix(state), splitMix(state) };
+            input.flags = (splitMix(state) & 0xFU) << 28U;
+            auto bytes = std::vector<uint8_t> {};
+            auto variables = std::array<BitVector, InstructionVariables> {};
+            auto destination = std::optional<std::pair<OperandRole, std::size_t>> {};
+            for (auto const attempt: std::views::iota(0U, 512U))
+            {
+                auto operands = std::vector<MachineOperand> {};
+                auto floats = std::size_t { 0 };
+                auto generals = std::size_t { 0 };
+                destination.reset();
+                for (auto const [index, slot]: core::views::enumerate(encoding.slots))
+                {
+                    auto const position = static_cast<std::size_t>(index);
+                    if (slot.role == OperandRole::Float)
+                    {
+                        destination = destination.value_or(std::pair { slot.role, floats });
+                        variables[position] = BitVector { .low = input.vectors[floats][0],
+                                                          .high = input.vectors[floats][1],
+                                                          .width = 128 };
+                        operands.emplace_back(RegisterOperand {
+                            .name = RegisterName::of(
+                                physical(static_cast<isoline::compiler::arm64::FloatRegister>(floats))) });
+                        ++floats;
+                        continue;
+                    }
+                    if (slot.role == OperandRole::GeneralOrZero)
+                    {
+                        destination = destination.value_or(std::pair { slot.role, generals });
+                        variables[position] = BitVector { .low = input.registers[generals], .width = 64 };
+                        operands.emplace_back(RegisterOperand {
+                            .name = RegisterName::of(physical(static_cast<GeneralRegister>(generals))) });
+                        ++generals;
+                        continue;
+                    }
+                    auto const value = static_cast<int64_t>(splitMix(state) % (attempt < 256 ? 17U : 65U));
+                    variables[position] = BitVector { .low = static_cast<uint64_t>(value), .width = 64 };
+                    operands.emplace_back(Immediate { .value = value });
+                }
+                auto memory = std::pmr::monotonic_buffer_resource {};
+                auto buffer = CodeBuffer { memory };
+                if (isoline::compiler::arm64::encode(row.mnemonic, operands, EncodeLabels {}, buffer)
+                        .has_value())
+                {
+                    bytes.assign(buffer.bytes().begin(), buffer.bytes().end());
+                    break;
+                }
+            }
+            REQUIRE_FALSE(bytes.empty());
+            REQUIRE(destination.has_value());
+            variables[FlagsVariable] = BitVector { .low = input.flags >> 28U, .width = 4 };
+            auto const output = executeOne(Architecture::Arm64, bytes, input);
+            REQUIRE(output.has_value());
+            auto expected = input;
+            if (row.result)
+            {
+                auto const result = evaluate(row.nodes, *row.result, variables);
+                if (destination->first == OperandRole::Float)
+                    expected.vectors[destination->second] = { result.low, result.high };
+                else
+                    expected.registers[destination->second] = result.low;
+            }
+            if (row.flags)
+                expected.flags = evaluate(row.nodes, *row.flags, variables).low << 28U;
+            if ((output->vectors != expected.vectors || output->registers != expected.registers
+                 || output->flags != expected.flags)
+                && failures++ < 3)
+            {
+                CAPTURE(sample,
+                        input.vectors,
+                        output->vectors,
+                        expected.vectors,
+                        input.registers,
+                        output->registers);
+                CHECK(false);
+            }
+        }
+        CHECK(failures == 0);
+        ++checked;
+    }
+    CHECK(checked > 130);
 }
