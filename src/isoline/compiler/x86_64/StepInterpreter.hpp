@@ -391,6 +391,13 @@ namespace rowSteps
         return { .slot = Slot::FoldedLoad, .role = Role::Value, .a = position };
     }
 
+    /// The function's pool entry of the bits of the float constant the instruction's operand @p position is
+    /// (a RhsFloatConst or LhsFloatConst row's), as a memory operand (IStepSelection::floatConstantAt()).
+    [[nodiscard]] constexpr StepOperand floatConstantOperand(uint8_t position) noexcept
+    {
+        return { .slot = Slot::Pool, .role = Role::Value, .a = position };
+    }
+
     /// The function's zero constant, a Spectre clamp's (Writer::clampZero()).
     [[nodiscard]] constexpr StepOperand clampZero() noexcept
     {
@@ -702,6 +709,10 @@ class IStepSelection
     /// The array of the instruction's operand 1, checked against the heap of its operand 0
     /// (StepProvider::CheckedArray): its header's reach checked and its length read, where the block has not.
     [[nodiscard]] virtual CheckedArrayRegisters checkedArrayOf() = 0;
+
+    /// The function's pool entry of the bits of the float constant the instruction's operand @p position is,
+    /// as a memory operand (rowSteps::floatConstantOperand()).
+    [[nodiscard]] virtual machine::MachineOperand floatConstantAt(std::size_t position) = 0;
 };
 
 /// The class of the register a row's Result is.

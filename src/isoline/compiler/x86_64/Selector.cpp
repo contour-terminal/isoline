@@ -1862,33 +1862,6 @@ namespace
             return result;
         }
 
-        /// The scalar float operation @p form, a legacy two-address one, of @p left and @p right, a register
-        /// or a memory operand, into a register of its own: under AVX by its VEX form of three operands,
-        /// which leaves @p left as it is (D10); else of a copy of @p left.
-        [[nodiscard]] VirtualRegister floatArithmetic(Mnemonic form,
-                                                      ValueId left,
-                                                      MachineOperand const& right)
-        {
-            if (vectorEncodingFor(_features) == VectorEncoding::Legacy)
-            {
-                auto const result = floatCopyOf(left);
-                _writer.emit(form, { _writer.useDef(result), right });
-                return result;
-            }
-            auto const vex = vexFormOf(form);
-            Require(vex.has_value()); // VexFormTable has every scalar float operation's
-            auto const result = _writer.vector();
-            _writer.emit(*vex, { _writer.def(result), _writer.use(registerOf(left)), right });
-            return result;
-        }
-
-        [[nodiscard]] VirtualRegister floatCopyOf(ValueId value)
-        {
-            auto const copy = _writer.vector();
-            _writer.emit(Mnemonic::MovapsRR, { _writer.def(copy), _writer.use(registerOf(value)) });
-            return copy;
-        }
-
         /// setcc of @p condition into a fresh register, zero-extended.
         [[nodiscard]] VirtualRegister flagOf(ConditionCode condition)
         {
@@ -2696,6 +2669,13 @@ namespace
 
             [[nodiscard]] VirtualRegister dispatchRows() override { return _selection.dispatchRows(); }
 
+            [[nodiscard]] MachineOperand floatConstantAt(std::size_t position) override
+            {
+                auto const constant = _selection.floatConstantOf(_selection.operandsOf(_index)[position]);
+                Require(constant.has_value()); // its pattern (RhsFloatConst, LhsFloatConst) matched it
+                return _selection._machine.addConstant(*constant);
+            }
+
             [[nodiscard]] CheckedArrayRegisters checkedArrayOf() override
             {
                 auto const operands = _selection.operandsOf(_index);
@@ -3429,28 +3409,6 @@ namespace
                 _writer.emit(isEqual ? Mnemonic::And32RR : Mnemonic::Or32RR,
                              { _writer.useDef(zero), _writer.use(parity) });
                 define(index, zero);
-            }
-                return;
-            case EmitterKind::Unary: {
-                auto const result = _writer.create(type);
-                _writer.emit(emitter.form, { _writer.def(result), _writer.use(registerOf(operands[0])) });
-                define(index, result);
-            }
-                return;
-            case EmitterKind::FloatBinary:
-                define(index,
-                       floatArithmetic(emitter.form, operands[0], _writer.use(registerOf(operands[1]))));
-                return;
-            case EmitterKind::FloatBinaryMemory:
-                define(index, floatArithmetic(emitter.form, operands[0], foldedLoadAt(index, 1)));
-                return;
-            case EmitterKind::FloatBinaryConstant: {
-                auto const [left, right] = row.pattern == Pattern::LhsFloatConst
-                                               ? std::pair { operands[1], operands[0] }
-                                               : std::pair { operands[0], operands[1] };
-                auto const constant = floatConstantOf(right);
-                Require(constant.has_value()); // its pattern matched it
-                define(index, floatArithmetic(emitter.form, left, _machine.addConstant(*constant)));
             }
                 return;
             case EmitterKind::Rounding:

@@ -307,15 +307,9 @@ enum class EmitterKind : uint8_t
     FloatCompare,  ///< ucomis (operands in order or swapped), setcc of an above-or-equal-style condition.
     FloatEqual,    ///< ucomis, sete and setnp, and'd.
     FloatNotEqual, ///< ucomis, setne and setp, or'd.
-    Unary,         ///< One instruction of a Def and a Use: a bit count, a conversion, sqrt, a move.
-    FloatBinary,   ///< A float op of two registers: two-address, or its VEX form of three operands under AVX.
-    FloatBinaryMemory, ///< The same of a register and the folded load's memory operand.
-    /// The same of a register and the function's pool entry of the operand RhsFloatConst or LhsFloatConst
-    /// names.
-    FloatBinaryConstant,
-    Rounding,     ///< roundss/roundsd with its mode (SSE4.1).
-    RoundingStub, ///< callStub(FloatRound) with its operation (baseline).
-    Sequence,     ///< A lowering sequence (Lowering.hpp), by its Sequence.
+    Rounding,      ///< roundss/roundsd with its mode (SSE4.1).
+    RoundingStub,  ///< callStub(FloatRound) with its operation (baseline).
+    Sequence,      ///< A lowering sequence (Lowering.hpp), by its Sequence.
     /// A vector sequence (VectorSequences.hpp), by its VectorSequence, in the row's VectorEncoding.
     VectorSequence,
     /// canonicalizeNanVector: the CanonicalizeNanSingles or CanonicalizeNanDoubles sequence, by the lanes

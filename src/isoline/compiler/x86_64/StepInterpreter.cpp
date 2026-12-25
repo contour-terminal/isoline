@@ -310,6 +310,9 @@ namespace
                         static_cast<uint8_t>(which), static_cast<ImmediateTransform>(operand.b))));
                 }
                 case Slot::ClampZero: return MachineOperand { _writer.clampZero() };
+                case Slot::Pool:
+                    Require(_inputs.selection != nullptr);
+                    return _inputs.selection->floatConstantAt(operand.a);
                 case Slot::Memory: {
                     auto const displacement = displacementOf(operand.value);
                     if (operand.a == ExecutionStateBase)
