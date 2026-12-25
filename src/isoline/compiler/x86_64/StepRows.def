@@ -101,4 +101,34 @@ ISOLINE_X86_64_STEP_ROW(TwoAddress,
     instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
     rowForm({ useDef(Result), use(Operand1) }))
 
+// A two-address operation of a register and its constant operand (sub, and, or, xor): the result a whole
+// copy of operand 0, then the row's alternate form (imm8) where the constant fits a signed byte
+// (ImmediateEncodes), else its form (imm32).
+ISOLINE_X86_64_STEP_ROW(TwoAddressImmediate,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    rowAlternate({ useDef(Result), constantOperand() }, Facts { ImmediateEncodes }),
+    rowForm({ useDef(Result), constantOperand() }, {}, Facts { ImmediateEncodes }))
+
+// A shift or rotate by its constant operand: a whole copy of operand 0, then the row's form, its count
+// masked to the width as the operation masks it.
+ISOLINE_X86_64_STEP_ROW(ShiftImmediate,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }),
+    rowForm({ useDef(Result), constantOperand(ShiftCount) }))
+
+// A three-address operation of a register and its constant operand (imul r, r, imm32).
+ISOLINE_X86_64_STEP_ROW(ThreeAddressImmediate,
+    rowForm({ def(Result), use(Operand0), constantOperand() }))
+
+// rorx by a constant into a register of its own, so that a source that stays live is not copied first; the
+// form rotates right, and a left rotate by k is a right one by width - k.
+ISOLINE_X86_64_STEP_ROW(RotateLeftImmediate,
+    rowForm({ def(Result), use(Operand0), constantOperand(RotateLeftAsRight) }))
+ISOLINE_X86_64_STEP_ROW(RotateRightImmediate,
+    rowForm({ def(Result), use(Operand0), constantOperand(ShiftCount) }))
+
+// An add of a register and its constant operand as the row's lea, [a + constant]: three-address, so that
+// an operand that stays live needs no copy.
+ISOLINE_X86_64_STEP_ROW(LeaImmediate,
+    rowForm({ def(Result), memory(Operand0, None, 1, displacementOf(ConstantOperandIndex)) }))
+
 // clang-format on

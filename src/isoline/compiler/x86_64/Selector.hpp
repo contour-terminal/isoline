@@ -190,22 +190,17 @@ enum class EmitterKind : uint8_t
 {
     Nothing,           ///< Emits nothing: a removed instruction.
     FloatConstant,     ///< A float constant: zero by xorps, any other loaded from the function's pool.
-    BinaryImmediate,   ///< Two-address op of a register and an immediate: form, or alternate for imm8.
     BinaryMemory,      ///< Two-address op of a register and the folded load's memory operand.
-    AddImmediate,      ///< lea of a register plus a constant.
     AddOfAddImmediate, ///< lea of two registers plus a constant: the folded add's (AddOfAddConst).
     ScaledAdd, ///< lea of a register plus a register times 2, 4 or 8: the folded shl's (ScaledIndexAdd).
     AndNot,    ///< andn of the folded not's operand and the other: three-address, no copy (AndOfNot).
-    MultiplyImmediate, ///< imul r, r, imm32.
-    ShiftImmediate,    ///< A shift by an immediate count, masked to the width.
-    RotateImmediate,   ///< rorx: a rotate by an immediate into a register of its own, in its RotateDirection.
-    Compare,           ///< cmp, setcc, movzx.
-    CompareImmediate,  ///< cmp with an immediate (form, alternate for imm8), setcc, movzx.
-    TestZero,          ///< test, sete, movzx: eqz.
-    FloatCompare,      ///< ucomis (operands in order or swapped), setcc of an above-or-equal-style condition.
-    FloatEqual,        ///< ucomis, sete and setnp, and'd.
-    FloatNotEqual,     ///< ucomis, setne and setp, or'd.
-    Unary,             ///< One instruction of a Def and a Use: a bit count, a conversion, sqrt, a move.
+    Compare,   ///< cmp, setcc, movzx.
+    CompareImmediate, ///< cmp with an immediate (form, alternate for imm8), setcc, movzx.
+    TestZero,         ///< test, sete, movzx: eqz.
+    FloatCompare,     ///< ucomis (operands in order or swapped), setcc of an above-or-equal-style condition.
+    FloatEqual,       ///< ucomis, sete and setnp, and'd.
+    FloatNotEqual,    ///< ucomis, setne and setp, or'd.
+    Unary,            ///< One instruction of a Def and a Use: a bit count, a conversion, sqrt, a move.
     FloatBinary, ///< A float op of two registers: two-address, or its VEX form of three operands under AVX.
     FloatBinaryMemory, ///< The same of a register and the folded load's memory operand.
     /// The same of a register and the function's pool entry of the operand RhsFloatConst or LhsFloatConst
@@ -379,13 +374,6 @@ enum class OperandOrder : uint8_t
     Swapped, ///< ucomis b, a: lt and le as gt and ge.
 };
 
-/// The direction a RotateImmediate row's operation rotates in; its form (rorx) rotates right.
-enum class RotateDirection : uint8_t
-{
-    Right, ///< rotr: the count as it is.
-    Left,  ///< rotl: the width less the count, modulo the width.
-};
-
 /// The Emitter column: what interprets a row, and the data it is given.
 struct Emission
 {
@@ -393,7 +381,7 @@ struct Emission
     Mnemonic form = Mnemonic::Ud2;                     ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Ud2;                ///< A second form: an imm8 variant.
     ConditionCode condition = ConditionCode::Overflow; ///< A comparison's condition.
-    /// A Sequence, a VectorSequence, an OperandOrder, a RotateDirection, a RoundingMode or a
+    /// A Sequence, a VectorSequence, an OperandOrder, a RoundingMode, a StepRowId or a
     /// FloatRoundOperation: 16 bits wide, as VectorSequence is (P5b Task 21's integer sequences took it past
     /// 256).
     uint16_t parameter = 0;
@@ -427,12 +415,6 @@ namespace emitters
     constexpr Emission of(EmitterKind kind, Mnemonic form) noexcept
     {
         return Emission { .kind = kind, .form = form };
-    }
-
-    /// BinaryImmediate of @p form, and @p imm8 for a constant that fits a byte.
-    constexpr Emission binaryImmediate(Mnemonic form, Mnemonic imm8) noexcept
-    {
-        return Emission { .kind = EmitterKind::BinaryImmediate, .form = form, .alternate = imm8 };
     }
 
     /// Compare of @p form on @p condition.
@@ -474,14 +456,6 @@ namespace emitters
                           .form = form,
                           .condition = condition,
                           .parameter = static_cast<uint8_t>(order) };
-    }
-
-    /// RotateImmediate of @p form, rotating in @p direction.
-    constexpr Emission rotateImmediate(Mnemonic form, RotateDirection direction) noexcept
-    {
-        return Emission { .kind = EmitterKind::RotateImmediate,
-                          .form = form,
-                          .parameter = static_cast<uint8_t>(direction) };
     }
 
     /// Rounding of @p form in @p mode.
@@ -667,7 +641,6 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using enum ConditionCode;                                          \
                        using enum x86_64::Sequence;                                       \
                        using enum OperandOrder;                                           \
-                       using enum RotateDirection;                                        \
                        using enum RoundingMode;                                           \
                        using enum FloatRoundOperation;                                    \
                        using enum VectorEncoding;                                         \

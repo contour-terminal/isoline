@@ -3203,25 +3203,9 @@ namespace
         {
             case EmitterKind::Nothing: return;
             case EmitterKind::FloatConstant: define(index, floatConstant(type, immediates[0])); return;
-            case EmitterKind::BinaryImmediate: {
-                auto const result = twoAddressCopyOf(operands[0]);
-                auto const value = immediateOperand(operands[1], type);
-                _writer.emit(fitsByte(value) ? emitter.alternate : emitter.form,
-                             { _writer.useDef(result), immediate(value) });
-                define(index, result);
-            }
-                return;
             case EmitterKind::BinaryMemory: {
                 auto const result = twoAddressCopyOf(operands[0]);
                 _writer.emit(emitter.form, { _writer.useDef(result), foldedLoadAt(index, 1) });
-                define(index, result);
-            }
-                return;
-            case EmitterKind::AddImmediate: {
-                auto const result = _writer.general();
-                _writer.emit(leaOf(type),
-                             { _writer.def(result),
-                               _writer.at(registerOf(operands[0]), immediateOperand(operands[1], type)) });
                 define(index, result);
             }
                 return;
@@ -3262,40 +3246,6 @@ namespace
                              { _writer.def(result),
                                _writer.use(registerOf(folded->operand)),
                                _writer.use(registerOf(operands[1 - folded->position])) });
-                define(index, result);
-            }
-                return;
-            case EmitterKind::MultiplyImmediate: {
-                auto const result = _writer.general();
-                _writer.emit(emitter.form,
-                             { _writer.def(result),
-                               _writer.use(registerOf(operands[0])),
-                               immediate(immediateOperand(operands[1], type)) });
-                define(index, result);
-            }
-                return;
-            case EmitterKind::ShiftImmediate: {
-                auto const result = twoAddressCopyOf(operands[0]);
-                auto const mask = type == Type::I32 ? 31 : 63;
-                _writer.emit(
-                    emitter.form,
-                    { _writer.useDef(result), immediate(immediateOperand(operands[1], type) & mask) });
-                define(index, result);
-            }
-                return;
-            case EmitterKind::RotateImmediate: {
-                // Three-address: the result is a register of its own, so a source that stays live is not
-                // copied first. The form rotates right; a left rotate by k is a right one by width − k.
-                auto const width = type == Type::I32 ? uint64_t { 32 } : uint64_t { 64 };
-                auto const count = static_cast<uint64_t>(immediateOperand(operands[1], type)) & (width - 1);
-                auto const right = static_cast<RotateDirection>(emitter.parameter) == RotateDirection::Left
-                                       ? (width - count) & (width - 1)
-                                       : count;
-                auto const result = _writer.general();
-                _writer.emit(emitter.form,
-                             { _writer.def(result),
-                               _writer.use(registerOf(operands[0])),
-                               immediate(static_cast<int64_t>(right)) });
                 define(index, result);
             }
                 return;
