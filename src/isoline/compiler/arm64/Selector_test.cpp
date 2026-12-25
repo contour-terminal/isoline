@@ -452,8 +452,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
     switch (emitter.kind)
     {
         case EmitterKind::Nothing: return {};
-        case EmitterKind::HighHalf: return { { form }, { alternate } };
-        case EmitterKind::ByLaneZero: return { { form } };
         case EmitterKind::Steps: {
             // Every step that applies under every fact, from the row's steps: an instruction's form, a trap
             // site's or a pseudo's name; a Bind and a Derive leave nothing. A comparison's cset is the
@@ -478,8 +476,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
             }
             return names;
         }
-        case EmitterKind::CanonicalizeNanVector:
-            return { { "FcmeqFourSingles", "FcmeqTwoDoubles" }, { "MoveConstant" }, { "BslSixteenBytes" } };
         case EmitterKind::VectorLoad:
             return { { "LdurQ",
                        "LdurS",
@@ -629,7 +625,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CaughtValue:
         case EmitterKind::Throw:
         case EmitterKind::ThrowReference:
-        case EmitterKind::CanonicalizeNanVector:
         case EmitterKind::VectorLoad:
         case EmitterKind::LaneLoad:
         case EmitterKind::LaneStore:
@@ -661,7 +656,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::Store:
             return emitters::access(emitter.kind,
                                     static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter));
-        case EmitterKind::HighHalf:
         case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
         default: return emitters::of(emitter.kind, emitter.form);
     }

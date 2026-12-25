@@ -901,17 +901,15 @@ ISOLINE_ARM64_STEP_ROW(SplatSingle, instruction(DupElementFourWords, { def(Resul
 ISOLINE_ARM64_STEP_ROW(SplatDouble, instruction(DupElementTwoDoublewords, { def(Result), use(Operand0), imm(0) }))
 
 // canonicalizeNanVector (P5b Decision D13): the lanes equal to themselves kept, every NaN lane replaced by the
-// canonical NaN of its width (positive, quiet, the payload's top bit alone).
-ISOLINE_ARM64_STEP_ROW(CanonicalizeNanSingles,
-    instruction(FcmeqFourSingles, { def(Result), use(Operand0), use(Operand0) }),
-    pseudo(Pseudo::MoveConstant, { def(General0), rowConstant(RowConstant::CanonicalNanSingle), imm(X64) }),
-    instruction(DupGeneralFourWords, { def(Vector0), use(General0) }),
-    instruction(BslSixteenBytes, { useDef(Result), use(Operand0), use(Vector0) }))
-
-ISOLINE_ARM64_STEP_ROW(CanonicalizeNanDoubles,
-    instruction(FcmeqTwoDoubles, { def(Result), use(Operand0), use(Operand0) }),
-    pseudo(Pseudo::MoveConstant, { def(General0), rowConstant(RowConstant::CanonicalNanDouble), imm(X64) }),
-    instruction(DupGeneralTwoDoublewords, { def(Vector0), use(General0) }),
+// canonical NaN of its width (positive, quiet, the payload's top bit alone): four f32s, or two f64s
+// (LanesAreDoubles).
+ISOLINE_ARM64_STEP_ROW(CanonicalizeNanVector,
+    instruction(FcmeqFourSingles, { def(Result), use(Operand0), use(Operand0) }).unless(LanesAreDoubles),
+    instruction(FcmeqTwoDoubles, { def(Result), use(Operand0), use(Operand0) }).when(LanesAreDoubles),
+    pseudo(Pseudo::MoveConstant, { def(General0), rowConstant(RowConstant::CanonicalNanSingle), imm(X64) }).unless(LanesAreDoubles),
+    pseudo(Pseudo::MoveConstant, { def(General0), rowConstant(RowConstant::CanonicalNanDouble), imm(X64) }).when(LanesAreDoubles),
+    instruction(DupGeneralFourWords, { def(Vector0), use(General0) }).unless(LanesAreDoubles),
+    instruction(DupGeneralTwoDoublewords, { def(Vector0), use(General0) }).when(LanesAreDoubles),
     instruction(BslSixteenBytes, { useDef(Result), use(Operand0), use(Vector0) }))
 
 // Relaxed SIMD (P5b Decision D14). madd and nmadd: the text's deterministic profile unfused (a * b rounded,
@@ -1178,3 +1176,16 @@ ISOLINE_ARM64_STEP_ROW(I64TruncF64U,
     trap(Pseudo::TrapIf, IntegerOverflow, { cond(GreaterOrEqual) }),
     instruction(FcvtzuXD, { def(General1), use(Operand0) }),
     bind({ def(Result), use(General1) }))
+
+// A product by lane 0 of a folded splat's scalar (SplatOperand), which commutes: the row form (fmul by element)
+// of the other operand and the splat's operand, Folded0, whose register's lane 0 it is.
+ISOLINE_ARM64_STEP_ROW(ByLaneZero,
+    rowForm({ def(Result), use(Operand0), use(Folded0) }).unless(FirstOperandFolded),
+    rowForm({ def(Result), use(Operand1), use(Folded0) }).when(FirstOperandFolded))
+
+// A conversion of a folded shuffle's high half (HighHalfOperand): the row form (sshll2, ushll2) widens the high
+// doubleword of the shuffle's operand that holds it (HighHalfSecond: its second), the row alternate converts.
+ISOLINE_ARM64_STEP_ROW(HighHalf,
+    rowForm({ def(Vector0), use(Folded0) }).unless(HighHalfSecond),
+    rowForm({ def(Vector0), use(Folded1) }).when(HighHalfSecond),
+    rowAlternate({ def(Result), use(Vector0) }))

@@ -101,10 +101,15 @@ enum class Fact : uint8_t
     /// The instruction's immediate 0, masked to its type's width, is 0: a float constant's bits are +0.0's, which
     /// a register's xor with itself (x86-64) or an fmov of the zero register (arm64) makes.
     ImmediateIsZero,
+    /// The folded shuffle's low doubleword is its second operand's high doubleword, not its first's (arm64's
+    /// HighHalfOperand).
+    HighHalfSecond,
+    /// The instruction's lanes are two f64s, not four f32s: canonicalizeNanVector's Type immediate is F64.
+    LanesAreDoubles,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::ImmediateIsZero;
+inline constexpr auto LastFact = Fact::LanesAreDoubles;
 
 /// The most Facts a Facts holds: one bit of its 64 each (#528's E1, widened from 32 for stages 3 to 7).
 inline constexpr auto FactCapacity = 64U;

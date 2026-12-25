@@ -1945,9 +1945,6 @@ namespace
                 case EmitterKind::AtomicCompareExchange:
                 case EmitterKind::Fence:
                 case EmitterKind::SharedMemorySize:
-                case EmitterKind::ByLaneZero:
-                case EmitterKind::HighHalf:
-                case EmitterKind::CanonicalizeNanVector:
                 case EmitterKind::VectorLoad:
                 case EmitterKind::LaneLoad:
                 case EmitterKind::LaneStore:
@@ -2795,6 +2792,24 @@ namespace
                        : machine::Facts {};
         }
 
+        /// The folded shuffle whose high half the instruction at @p index converts holds it in its second
+        /// operand (HighHalfOperand matched it).
+        [[nodiscard]] machine::Facts highHalfSideFactsOf(uint32_t index) const
+        {
+            auto const high = highHalfOf(index);
+            return high && high->second != operandsOf(high->first)[0]
+                       ? machine::Facts { machine::Fact::HighHalfSecond }
+                       : machine::Facts {};
+        }
+
+        /// canonicalizeNanVector's lanes are f64s: its Type immediate.
+        [[nodiscard]] machine::Facts laneTypeFactsOf(uint32_t index) const
+        {
+            return static_cast<Type>(immediatesOf(index)[0]) == Type::F64
+                       ? machine::Facts { machine::Fact::LanesAreDoubles }
+                       : machine::Facts {};
+        }
+
         /// The float constant at @p index is +0: its bits, masked to its width, are 0.
         [[nodiscard]] machine::Facts zeroFactsOf(uint32_t index) const
         {
@@ -2868,6 +2883,10 @@ namespace
                   .holds = &FunctionSelection::scalarFactsOf },
                 { .facts = machine::Facts { machine::Fact::ImmediateIsZero },
                   .holds = &FunctionSelection::zeroFactsOf },
+                { .facts = machine::Facts { machine::Fact::HighHalfSecond },
+                  .holds = &FunctionSelection::highHalfSideFactsOf },
+                { .facts = machine::Facts { machine::Fact::LanesAreDoubles },
+                  .holds = &FunctionSelection::laneTypeFactsOf },
             });
 
             static_assert(
@@ -3017,9 +3036,14 @@ namespace
             auto foldedOperation = std::optional<Operation> {};
             if ((named.operandRegisters >> FoldedConstantBase) != 0)
             {
-                auto const instruction = foldedAt(index, isFoldedValue(operands[1]) ? 1 : 0);
+                // A unary instruction folds its one operand's (a conversion of a shuffle's high half).
+                auto const instruction =
+                    foldedAt(index, operands.size() > 1 && isFoldedValue(operands[1]) ? 1 : 0);
                 foldedOperation = _function.instruction(instruction).operation;
-                for (auto const [position, operand]: core::views::enumerate(operandsOf(instruction).first(2)))
+                // Its first two operands: a splat has one.
+                auto const foldedOperands = operandsOf(instruction);
+                for (auto const [position, operand]: core::views::enumerate(
+                         foldedOperands.first(std::min(foldedOperands.size(), folded.size()))))
                 {
                     auto const at = static_cast<std::size_t>(position);
                     if ((named.operandRegisters & (1U << (FoldedConstantBase + at))) != 0)
@@ -4204,39 +4228,12 @@ namespace
                 _machine.setEdges(_writer.block(), {});
                 _writer.emitTrap(Pseudo::Trap, { immediate(static_cast<int64_t>(immediatesOf(index)[0])) });
                 return;
-            case EmitterKind::HighHalf: {
-                auto const high = highHalfOf(index);
-                Require(high.has_value()); // HighHalfOperand matched it
-                auto const widened = _writer.createVector();
-                _writer.emit(emitter.form, { _writer.def(widened), use(high->second) });
-                _writer.emit(emitter.alternate, { _writer.def(resultOf(index)), _writer.use(widened) });
-            }
-                return;
-            case EmitterKind::ByLaneZero: {
-                // The product commutes: the other operand by lane 0 of the splat's scalar, which is its
-                // register's lane 0.
-                auto const splat = splatOperandOf(index);
-                Require(splat.has_value()); // SplatOperand matched it
-                _writer.emit(emitter.form,
-                             { _writer.def(resultOf(index)),
-                               use(operands[1 - splat->second]),
-                               use(operandsOf(splat->first)[0]) });
-            }
-                return;
             case EmitterKind::Steps: emitStepRow(emitter, index); return;
             case EmitterKind::StubCall:
                 // uncovered-begin(stub-row-none-yet)
                 emitStubCall(static_cast<StubRowId>(emitter.parameter), index);
                 return;
                 // uncovered-end(stub-row-none-yet)
-            case EmitterKind::CanonicalizeNanVector:
-                emitStepRow(Emission { .kind = EmitterKind::Steps,
-                                       .parameter = std::to_underlying(
-                                           static_cast<Type>(immediatesOf(index)[0]) == Type::F32
-                                               ? StepRowId::CanonicalizeNanSingles
-                                               : StepRowId::CanonicalizeNanDoubles) },
-                            index);
-                return;
             case EmitterKind::VectorLoad: emitVectorLoad(index); return;
             case EmitterKind::LaneLoad:
             case EmitterKind::LaneStore: emitLaneAccess(emitter.kind, index); return;

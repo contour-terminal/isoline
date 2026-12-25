@@ -322,17 +322,9 @@ enum class EmitterKind : uint8_t
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
     /// cell.
     CaughtValue,
-    /// The other operand and lane 0 of the folded splat's scalar (SplatOperand): form (fmul by element).
-    ByLaneZero,
-    /// The folded shuffle's source's high half widened (form: ushll2, sshll2), then converted (alternate)
-    /// (HighHalfOperand).
-    HighHalf,
     /// A row as steps (StepRows.def), the parameter its StepRowId: the step interpreter's
     /// (StepInterpreter.hpp).
     Steps,
-    /// canonicalizeNanVector of the lane type its immediate names: the CanonicalizeNanSingles or
-    /// CanonicalizeNanDoubles step row.
-    CanonicalizeNanVector,
     VectorLoad, ///< loadVector by its VectorLoad: ldur q, s or d, ld1r of its address, or ldur d and an
                 ///< extension.
     LaneLoad,   ///< loadLane: the vector copied, then ld1 of one lane at the address.
