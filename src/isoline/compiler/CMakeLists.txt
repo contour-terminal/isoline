@@ -166,6 +166,7 @@ target_sources(isoline_core
             x86_64/ShufflePatterns.hpp
             x86_64/SlotCopies.hpp
             x86_64/StepInterpreter.hpp
+            x86_64/StepProviders.def
             x86_64/StepRows.def
             WindowsUnwind.hpp
             x86_64/Target.hpp

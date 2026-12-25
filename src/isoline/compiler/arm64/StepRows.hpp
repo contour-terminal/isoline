@@ -16,6 +16,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <string_view>
 #include <utility>
 
 #include <isoline/compiler/ContextLayout.hpp>
@@ -245,36 +246,44 @@ enum class ConditionSource : uint8_t
     FoldedInverse, ///< That condition's inverse.
 };
 
-/// What a Derive step's provider derives: a register that is already the value it names, so that the step
-/// emits nothing and creates nothing.
+/// What a Derive step's provider derives: a register that already holds the value it names. One enumerator
+/// per row of StepProviders.def, in its order.
 enum class Derivation : uint8_t
 {
-    /// The index register of the guarded address its operand (an earlier guard's result) holds: the index
-    /// that guard's clamp selected, which a clampAddress dominated by it reuses.
-    GuardedIndex,
-    /// A new register for the slot its operand names (an Immediate of the Slot's value), created here, before
-    /// the step that defines it: where the handwritten code created a register before an earlier step's.
-    Reserved,
-    /// The register of the slot its operand reads (valueOf()): the same value under a second name, where a
-    /// fact leaves an earlier step out (an index that needs no zero-extension is its own).
-    SameAs,
-    // The selector's own (StepProviders): registers it keeps per function or block, made where it has not
-    // made them yet.
-    TableView,    ///< The view of the table the instruction's immediate 0 names (its data and size words).
-    DispatchRows, ///< The store's dispatch rows, through the execution state.
-    DispatchCapacity, ///< Their capacity, which SpectreGuard::Enabled compares against.
-    /// An index-clamped memory check's limit, bound − size, shared by a block's checks of one bound and size
-    /// (or made at the bound's definition).
-    BoundLess,
-    /// A 32-bit memory check's index zero-extended (Fact::IndexWidened): the register a W write defined, or
-    /// the widening the block's checks of it share, made by its first.
-    WidenedIndex,
-    // The GC heap's registers (heapOf()) and a checked array's (checkedArray()), which this block shares.
-    HeapBase,      ///< The heap's base.
-    HeapBound,     ///< The heap's bound.
-    ArrayLength,   ///< The array's length, loaded once.
-    ArrayRelative, ///< The array's offset less the active half's start.
+#define ISOLINE_ARM64_STEP_PROVIDER(Name, ...) Name,
+#include <isoline/compiler/arm64/StepProviders.def>
+#undef ISOLINE_ARM64_STEP_PROVIDER
 };
+
+/// One row of DerivationTable.
+struct DerivationRow
+{
+    Derivation derivation;          ///< The provider; equal to the row's index.
+    std::string_view name;          ///< Its name in StepProviders.def.
+    machine::ProviderEffect effect; ///< Whether it may emit code: then it is the selector's.
+    std::string_view meaning;       ///< What it defines, and from what.
+};
+
+/// Every provider of arm64's Derive steps, at its enumerator's index (StepProviders.def).
+inline constexpr auto DerivationTable = std::to_array<DerivationRow>({
+#define ISOLINE_ARM64_STEP_PROVIDER(Name, Effect, Meaning) \
+    { .derivation = Derivation::Name,                      \
+      .name = #Name,                                       \
+      .effect = machine::ProviderEffect::Effect,           \
+      .meaning = Meaning },
+#include <isoline/compiler/arm64/StepProviders.def>
+#undef ISOLINE_ARM64_STEP_PROVIDER
+});
+
+static_assert(machine::isProviderTable(DerivationTable, &DerivationRow::derivation),
+              "DerivationTable must hold one row per Derivation, at the index of its enumerator");
+
+/// @return What @p derivation does to the code: a provider that may emit code is the selector's
+///         (StepProviders::derived()), the others the interpreter's.
+[[nodiscard]] constexpr machine::ProviderEffect effectOf(Derivation derivation) noexcept
+{
+    return DerivationTable[std::to_underlying(derivation)].effect;
+}
 
 /// Where a Memory operand's displacement comes from (stepRows::memoryAt(), memoryAtOffset()): set in its
 /// `value`, whose low byte then names the instruction's immediate that is the displacement; clear, `value` is

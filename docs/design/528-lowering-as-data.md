@@ -56,7 +56,9 @@ struct StepOperand { Slot slot; Role role; uint8_t a; uint8_t b; int32_t value; 
   `requirement`, which is already decided when the row is chosen.
 - **Derived operands** (`Derive` steps) are small named providers that keep today's memos: `ZeroExtended(slot)`
   (`zeroExtended()`, memoized per block by `Writer::zeroExtensionOf()`), `BoundLess(slot, size)`, arm64's
-  `WidenedFor(slot)`. Each has a meaning of its own, so it is as checkable as a step.
+  `WidenedFor(slot)`. Each has a meaning of its own, so it is as checkable as a step. A provider is C++, so each
+  target's `StepProviders.def` is a table of them, each row marked `EmitsNothing` or `EmitsCode` with its meaning,
+  and the lint lists those that emit code (`[provider]`), which only shrinks as later stages make them steps.
 - **Results** may be composite: a guard's `Bind` step returns a `GuardedAddress { base, index, displacement }` of
   slots instead of one register.
 
@@ -90,9 +92,9 @@ library.
 
 ## The lint
 
-`check-lowering-data` (the `lint` label) computes from the tables two lists: the rows that still name a C++ emitter
-of their own (`special()`, x86-64's `sequence()`, and the generic C++ shapes not yet steps), and the rows without a
-meaning. It compares them with `scripts/lowering-data-lists.txt`, which must name exactly those rows, so a name that
+`check-lowering-data` (the `lint` label) computes from the tables three lists: the rows that still name a C++
+emitter of their own (`special()`, x86-64's `sequence()`, and the generic C++ shapes not yet steps), the rows
+without a meaning, and the Derive step providers marked `EmitsCode` in a target's `StepProviders.def`. It compares them with `scripts/lowering-data-lists.txt`, which must name exactly those rows, so a name that
 left a list is removed from the file in the same change. It compares the file with its copy at the merge base of
 `HEAD` and `origin/master` too (or with the file `--base` names), and refuses a line that copy has not, so no name
 joins a list and the lists only shrink, reaching empty at stage 7. Where git, the ref or the file at the merge base

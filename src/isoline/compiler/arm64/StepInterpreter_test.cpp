@@ -20,6 +20,7 @@
 #include <tuple>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/compiler/SpectreGuard.hpp>
@@ -4185,4 +4186,70 @@ TEST_CASE("Arm64Steps.immediateTransformsReadTheOperandsWidth")
           == machine::MachineOperand { machine::Immediate { .value = 40 } });
     CHECK(function.operands(instructions[1])[4]
           == machine::MachineOperand { machine::Immediate { .value = 40 } });
+}
+
+TEST_CASE("Arm64Steps.providersAreClassifiedByTheirTable")
+{
+    // A provider DerivationTable marks EmitsCode is the selector's (StepProviders::derived()), asked once by
+    // its step; the others are the interpreter's and emit nothing. Neither is told apart by its enumerator's
+    // place.
+    namespace arm64 = isoline::compiler::arm64;
+    using namespace arm64::stepRows;
+    using machine::ProviderEffect;
+    /// Counts what it is asked, and answers each with one register.
+    class CountingProviders final: public arm64::StepProviders
+    {
+      public:
+        explicit CountingProviders(machine::VirtualRegister reg): _reg { reg } {}
+        [[nodiscard]] machine::VirtualRegister derived(arm64::Derivation derivation) override
+        {
+            asked.push_back(derivation);
+            return _reg;
+        }
+        std::vector<arm64::Derivation> asked;
+
+      private:
+        machine::VirtualRegister _reg;
+    };
+    CHECK(arm64::effectOf(arm64::Derivation::SameAs) == ProviderEffect::EmitsNothing);
+    CHECK(arm64::effectOf(arm64::Derivation::TableView) == ProviderEffect::EmitsCode);
+    for (auto const& provider: arm64::DerivationTable)
+    {
+        INFO(provider.name);
+        CHECK(!provider.meaning.empty());
+        auto memory = std::pmr::monotonic_buffer_resource {};
+        auto function = machine::MachineFunction { memory };
+        auto const block = function.createBlock(isoline::compiler::intermediate::Hotness::Normal);
+        auto const writer = arm64::Writer { function, block };
+        auto const operand = writer.create(machine::RegisterClass::General);
+        auto const operands = std::array { std::optional { operand } };
+        auto const guarded = std::array { std::optional { arm64::IndexedAddress {
+            .base = writer.create(machine::RegisterClass::General), .index = operand, .offset = 0 } } };
+        auto providers = CountingProviders { writer.create(machine::RegisterClass::General) };
+        auto const step = [&] {
+            switch (provider.derivation)
+            {
+                case arm64::Derivation::Reserved: return reserve(General0).step;
+                case arm64::Derivation::GuardedIndex:
+                case arm64::Derivation::SameAs:
+                    return derive(provider.derivation, { def(General0), use(Operand0) }).step;
+                default: return derive(provider.derivation, { def(General0) }).step;
+            }
+        }();
+        std::ignore = arm64::emitSteps(writer,
+                                       std::span { &step, 1 },
+                                       Facts {},
+                                       arm64::StepInputs { .operands = operands,
+                                                           .immediates = {},
+                                                           .constants = {},
+                                                           .folded = {},
+                                                           .foldedOperation = std::nullopt,
+                                                           .foldedCondition = std::nullopt,
+                                                           .guarded = guarded,
+                                                           .providers = &providers });
+        CHECK(function.instructions(block).empty());
+        auto const isSelectors = provider.effect == ProviderEffect::EmitsCode;
+        CHECK(providers.asked
+              == (isSelectors ? std::vector { provider.derivation } : std::vector<arm64::Derivation> {}));
+    }
 }

@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// x86-64's providers of Derive steps (#528): each defines its step's first operand from the rest, through C++
+// that keeps its memo or reaches the selection. StepInterpreter.hpp generates the StepProvider enumerator and
+// StepProviderTable's row from each. A provider is C++ a step calls, not data: scripts/lowering-data-lists.txt's
+// [provider] lists each that emits code, which #528 makes steps, and the lint refuses one that joins it.
+//
+//     ISOLINE_X86_64_STEP_PROVIDER(Name, Effect, Meaning)
+//
+// Name     the StepProvider enumerator.
+// Effect   machine::ProviderEffect: EmitsNothing (it names a register that already holds the value, or
+//          creates one), or EmitsCode (it may emit instructions).
+// Meaning  what it defines, and from what.
+//
+// The file has no include guard; each includer defines ISOLINE_X86_64_STEP_PROVIDER.
+//
+// clang-format off
+
+ISOLINE_X86_64_STEP_PROVIDER(ZeroExtended, EmitsCode,
+    "Its operand with its high half zero: zeroExtended(), the operand itself where the high half is known Zero, "
+    "else the block's zero-extending copy of it, made the first time.")
+ISOLINE_X86_64_STEP_PROVIDER(BoundLess, EmitsCode,
+    "bound - size, the bound its first operand, the size its InstructionImmediate: the bound's shared one where "
+    "its definition made it (StepInputs::sharedLimit), else Writer::boundLess()'s, made the first time.")
+ISOLINE_X86_64_STEP_PROVIDER(Reserve, EmitsNothing,
+    "Creates the register of the slot its Immediate operand names, which a later step defines: a register the "
+    "C++ it replaces made before the steps before that definition.")
+ISOLINE_X86_64_STEP_PROVIDER(FoldedComparison, EmitsCode,
+    "The comparison folded into the instruction's operand its Immediate operand names, emitted as its cmp or "
+    "test (IStepSelection::emitFoldedComparison()): the condition foldedCondition() then names.")
+ISOLINE_X86_64_STEP_PROVIDER(AddressIndex, EmitsNothing,
+    "The index register of the guarded address the instruction's operand its Immediate operand names is "
+    "(StepInputs::addresses): an index-clamped guard's selected index, which clampAddress takes.")
+ISOLINE_X86_64_STEP_PROVIDER(TableView, EmitsCode,
+    "The register of the view of the table its InstructionImmediate names (IStepSelection::tableViewOf()): table "
+    "0's from the instance context, any other's through the context's tables, loaded the first time.")
+ISOLINE_X86_64_STEP_PROVIDER(DispatchRows, EmitsCode,
+    "The store's dispatch rows, through the execution state (IStepSelection::dispatchRows()), loaded the first "
+    "time.")
+ISOLINE_X86_64_STEP_PROVIDER(CheckedArray, EmitsCode,
+    "The array of the instruction's operand 1 checked against the heap of its operand 0 "
+    "(IStepSelection::checkedArrayOf()): its four Def operands, in order, the array's half-relative offset, its "
+    "length, the heap's base and the heap's bound; its header's reach checked and its length read where the "
+    "block has not.")

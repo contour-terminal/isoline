@@ -47,6 +47,7 @@ target_sources(isoline_core
             ShufflePatterns.def
             ShufflePatterns.hpp
             StepInterpreter.hpp
+            StepProviders.def
             StepRows.def
             StepRows.hpp
             Target.hpp

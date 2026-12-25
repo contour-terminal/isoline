@@ -28,35 +28,42 @@ namespace isoline::compiler::x86_64
 {
 
 /// The providers of x86-64's Derive steps: each defines its step's first operand from the rest, through the
-/// C++ that keeps its memo.
+/// C++ that keeps its memo. One enumerator per row of StepProviders.def, in its order.
 enum class StepProvider : uint8_t
 {
-    /// Its operand with its high half zero: zeroExtended(), the operand itself where the high half is known
-    /// Zero, else the block's zero-extending copy of it, made the first time.
-    ZeroExtended,
-    /// bound - size, the bound its first operand, the size its InstructionImmediate: the bound's shared one
-    /// where its definition made it (StepInputs::sharedLimit), else Writer::boundLess()'s.
-    BoundLess,
-    /// Creates the register of the slot its Immediate operand names, which a later step defines: a register
-    /// the C++ it replaces made before the steps before that definition. Emits nothing.
-    Reserve,
-    /// The comparison folded into the instruction's operand its Immediate operand names, emitted as its cmp
-    /// or test (IStepSelection::emitFoldedComparison()): the condition foldedCondition() then names.
-    FoldedComparison,
-    /// The index register of the guarded address the instruction's operand its Immediate operand names is
-    /// (StepInputs::addresses): an index-clamped guard's selected index, which clampAddress takes. Emits
-    /// nothing.
-    AddressIndex,
-    /// The register of the view of the table its InstructionImmediate names (IStepSelection::tableViewOf()):
-    /// table 0's from the instance context, any other's through the context's tables.
-    TableView,
-    /// The store's dispatch rows, through the execution state (IStepSelection::dispatchRows()).
-    DispatchRows,
-    /// The array of the instruction's operand 1 checked against the heap of its operand 0
-    /// (IStepSelection::checkedArrayOf()): its four Def operands, in order, the array's half-relative offset,
-    /// its length, the heap's base and the heap's bound.
-    CheckedArray,
+#define ISOLINE_X86_64_STEP_PROVIDER(Name, ...) Name,
+#include <isoline/compiler/x86_64/StepProviders.def>
+#undef ISOLINE_X86_64_STEP_PROVIDER
 };
+
+/// One row of StepProviderTable.
+struct StepProviderRow
+{
+    StepProvider provider;          ///< The provider; equal to the row's index.
+    std::string_view name;          ///< Its name in StepProviders.def.
+    machine::ProviderEffect effect; ///< Whether it may emit code.
+    std::string_view meaning;       ///< What it defines, and from what.
+};
+
+/// Every provider of x86-64's Derive steps, at its enumerator's index (StepProviders.def).
+inline constexpr auto StepProviderTable = std::to_array<StepProviderRow>({
+#define ISOLINE_X86_64_STEP_PROVIDER(Name, Effect, Meaning) \
+    { .provider = StepProvider::Name,                       \
+      .name = #Name,                                        \
+      .effect = machine::ProviderEffect::Effect,            \
+      .meaning = Meaning },
+#include <isoline/compiler/x86_64/StepProviders.def>
+#undef ISOLINE_X86_64_STEP_PROVIDER
+});
+
+static_assert(machine::isProviderTable(StepProviderTable, &StepProviderRow::provider),
+              "StepProviderTable must hold one row per StepProvider, at the index of its enumerator");
+
+/// @return What @p provider does to the code.
+[[nodiscard]] constexpr machine::ProviderEffect effectOf(StepProvider provider) noexcept
+{
+    return StepProviderTable[std::to_underlying(provider)].effect;
+}
 
 /// What IStepSelection::checkedArrayOf() gives of a checked array: its registers and its heap's.
 struct CheckedArrayRegisters

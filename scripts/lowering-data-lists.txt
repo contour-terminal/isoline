@@ -1,6 +1,7 @@
-# #528's two lists (scripts/check-lowering-data.py): the selection rows that still name an emitter written in C++,
-# and the rows whose operation has no meaning. Each line is <target>:<row>. A row leaves a list in the change that
-# converts it, and no row joins one: the lists only shrink, and #528 is done when both are empty.
+# #528's three lists (scripts/check-lowering-data.py): the selection rows that still name an emitter written in
+# C++, the rows whose operation has no meaning, and the Derive step providers that emit code. Each line is
+# <target>:<row> or <target>:<provider>. A name leaves a list in the change that converts it, and none joins one:
+# the lists only shrink, and #528 is done when they are empty.
 
 [emitter]
 arm64:AllocateArray
@@ -1760,3 +1761,20 @@ x86_64:V128Xor
 x86_64:V128XorAvx
 x86_64:V128XorTernaryLogicAvx512
 x86_64:WriteBarrier
+
+[provider]
+arm64:ArrayLength
+arm64:ArrayRelative
+arm64:BoundLess
+arm64:DispatchCapacity
+arm64:DispatchRows
+arm64:HeapBase
+arm64:HeapBound
+arm64:TableView
+arm64:WidenedIndex
+x86_64:BoundLess
+x86_64:CheckedArray
+x86_64:DispatchRows
+x86_64:FoldedComparison
+x86_64:TableView
+x86_64:ZeroExtended

@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// arm64's providers of Derive steps (#528): each defines its step's first operand as a register that already
+// holds the value it names. StepRows.hpp generates the Derivation enumerator and DerivationTable's row from each.
+// The step interpreter derives a provider that emits nothing itself; one that may emit code is the selector's
+// (StepProviders::derived()), C++ a step calls rather than data: scripts/lowering-data-lists.txt's [provider]
+// lists each, which #528 makes steps, and the lint refuses one that joins it.
+//
+//     ISOLINE_ARM64_STEP_PROVIDER(Name, Effect, Meaning)
+//
+// Name     the Derivation enumerator.
+// Effect   machine::ProviderEffect: EmitsNothing (the interpreter's: it names a register that already holds the
+//          value, or creates one), or EmitsCode (the selector's: it may emit instructions, the first time).
+// Meaning  what it defines, and from what.
+//
+// The file has no include guard; each includer defines ISOLINE_ARM64_STEP_PROVIDER.
+//
+// clang-format off
+
+ISOLINE_ARM64_STEP_PROVIDER(GuardedIndex, EmitsNothing,
+    "The index register of the guarded address its operand (an earlier guard's result) holds: the index that "
+    "guard's clamp selected, which a clampAddress dominated by it reuses.")
+ISOLINE_ARM64_STEP_PROVIDER(Reserved, EmitsNothing,
+    "A new register for the slot its operand names (an Immediate of the Slot's value), created here, before the "
+    "step that defines it: where the handwritten code created a register before an earlier step's.")
+ISOLINE_ARM64_STEP_PROVIDER(SameAs, EmitsNothing,
+    "The register of the slot its operand reads: the same value under a second name, where a fact leaves an "
+    "earlier step out (an index that needs no zero-extension is its own).")
+ISOLINE_ARM64_STEP_PROVIDER(TableView, EmitsCode,
+    "The view of the table the instruction's immediate 0 names (its data and size words), loaded the first time.")
+ISOLINE_ARM64_STEP_PROVIDER(DispatchRows, EmitsCode,
+    "The store's dispatch rows, through the execution state, loaded the first time.")
+ISOLINE_ARM64_STEP_PROVIDER(DispatchCapacity, EmitsCode,
+    "Their capacity, which SpectreGuard::Enabled compares against, loaded the first time.")
+ISOLINE_ARM64_STEP_PROVIDER(BoundLess, EmitsCode,
+    "An index-clamped memory check's limit, bound - size, shared by a block's checks of one bound and size (or "
+    "made at the bound's definition).")
+ISOLINE_ARM64_STEP_PROVIDER(WidenedIndex, EmitsCode,
+    "A 32-bit memory check's index zero-extended (Fact::IndexWidened): the register a W write defined, or the "
+    "widening the block's checks of it share, made by its first.")
+ISOLINE_ARM64_STEP_PROVIDER(HeapBase, EmitsCode,
+    "The GC heap's base (heapOf()), which the block shares, loaded the first time.")
+ISOLINE_ARM64_STEP_PROVIDER(HeapBound, EmitsCode,
+    "The GC heap's bound (heapOf()), which the block shares, loaded the first time.")
+ISOLINE_ARM64_STEP_PROVIDER(ArrayLength, EmitsCode,
+    "A checked array's length (checkedArray()), its header's reach checked and its length loaded once a block.")
+ISOLINE_ARM64_STEP_PROVIDER(ArrayRelative, EmitsCode,
+    "A checked array's offset less the active half's start (checkedArray()).")
