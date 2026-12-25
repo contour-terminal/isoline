@@ -98,6 +98,9 @@ grep -q '^-- \[isoline\] core-cpp: installed ' "$buildDirectory/configure.log" \
 # The libraries the package installs, the cache's tests and everything of the C API's.
 cmake --build "$tree" --parallel "$jobs" --target isoline_identity isoline_core isoline_text isoline_cache \
       isoline_dwarf isoline_json isoline_symbols isoline_cache_test src/isoline/c/all tests/c/all
+# The prefix's shared libraries (libunicode's) are found as a distribution's are, in a directory the linker and the
+# loader search by themselves: a consumer of the C API's shared library names only that one.
+export LD_LIBRARY_PATH="$prefix/lib64:$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # Both runs, whatever the first finds.
 status=0
 ctest --test-dir "$tree" --output-on-failure --no-tests=error --parallel "$jobs" -L '^(c-api|install)$' || status=1

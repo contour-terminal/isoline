@@ -138,6 +138,13 @@ if(EXISTS "${pc}")
             string(APPEND missing "\n  the path of the installed core-cpp-base's archive in Libs.private "
                                   "(found: '${field_Libs.private}')")
         endif()
+        # What core-cpp links in turn, static or shared.
+        set(unicode "${libsPrivate}")
+        list(FILTER unicode INCLUDE REGEX "/libunicode[.][^/]*$")
+        if(NOT unicode OR NOT EXISTS "${unicode}")
+            string(APPEND missing "\n  the path of the libunicode core-cpp-text links in Libs.private "
+                                  "(found: '${field_Libs.private}')")
+        endif()
     endif()
     set(namedRuntimes "${libsPrivate}")
     list(FILTER namedRuntimes INCLUDE REGEX "^-l(stdc|c)[+][+]$")
@@ -168,12 +175,17 @@ if(PKG_CONFIG)
          "    printf(\"isoline-c ABI %u\\n\", (unsigned) isoline_abi_version());\n"
          "    return 0;\n}\n")
     separate_arguments(cFlags NATIVE_COMMAND "${C_FLAGS}")
-    # Only the prefix's .pc files are visible, and only the prefix's libraries are loaded.
+    # Only the prefix's .pc files are visible, and its libraries are loaded first; the caller's own path follows, where
+    # what an installed core-cpp links may be (scripts/system-core-cpp.sh).
     set(pcEnvironment "PKG_CONFIG_LIBDIR=${pcDirectory}" "PKG_CONFIG_PATH=")
     if(APPLE)
         set(loaderVariable DYLD_LIBRARY_PATH)
     else()
         set(loaderVariable LD_LIBRARY_PATH)
+    endif()
+    set(callerPath "$ENV{${loaderVariable}}")
+    if(callerPath)
+        string(PREPEND callerPath ":")
     endif()
     # The static link pulls in an object of the closure that calls the contract violation handler, whatever the
     # program uses: on a native-contracts build that is every object with a contracted function (Engine.cpp.o
@@ -202,10 +214,10 @@ if(PKG_CONFIG)
     endif()
     foreach(variant IN ITEMS shared static)
         set(pcArguments --cflags --libs isoline-c)
-        set(runEnvironment "${loaderVariable}=${libraryDirectory}")
+        set(runEnvironment "${loaderVariable}=${libraryDirectory}${callerPath}")
         if(variant STREQUAL "static")
             set(pcArguments --static ${pcArguments})
-            set(runEnvironment "${loaderVariable}=")
+            set(runEnvironment "${loaderVariable}=$ENV{${loaderVariable}}")
             file(GLOB sharedLibraries "${libraryDirectory}/libisoline_c.so*" "${libraryDirectory}/libisoline_c.*dylib")
             file(REMOVE ${sharedLibraries})
         endif()

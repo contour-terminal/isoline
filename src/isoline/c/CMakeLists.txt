@@ -124,8 +124,9 @@ endfunction()
 
 ## @brief Appends to @p outVar, a depth-first post-order, @p target and the static libraries it links,
 ## transitively: each library after every library it links. @p visitedVar holds the libraries met so far.
-## An INTERFACE library is walked through but not listed: what it links is linked as well. An installed core-cpp's
-## libraries, which are imported, are listed too: a static link needs them.
+## An INTERFACE library is walked through but not listed: what it links is linked as well. Imported libraries, which
+## an installed core-cpp's are and what core-cpp links (libunicode's, OpenSSL's), are listed too, of whatever
+## kind they are: a static link needs them.
 function(_isoline_c_static_postorder target visitedVar outVar)
     set(visited ${${visitedVar}})
     set(order ${${outVar}})
@@ -134,7 +135,12 @@ function(_isoline_c_static_postorder target visitedVar outVar)
         set(target ${aliased})
     endif()
     get_target_property(type ${target} TYPE)
-    set(walked STATIC_LIBRARY INTERFACE_LIBRARY)
+    get_target_property(imported ${target} IMPORTED)
+    set(listed STATIC_LIBRARY)
+    if(imported)
+        list(APPEND listed SHARED_LIBRARY UNKNOWN_LIBRARY)
+    endif()
+    set(walked ${listed} INTERFACE_LIBRARY)
     if(NOT type IN_LIST walked OR target IN_LIST visited)
         return()
     endif()
@@ -146,7 +152,7 @@ function(_isoline_c_static_postorder target visitedVar outVar)
             _isoline_c_static_postorder(${library} visited order)
         endif()
     endforeach()
-    if(type STREQUAL "STATIC_LIBRARY")
+    if(type IN_LIST listed)
         list(APPEND order ${target})
     endif()
     set(${visitedVar} ${visited} PARENT_SCOPE)
