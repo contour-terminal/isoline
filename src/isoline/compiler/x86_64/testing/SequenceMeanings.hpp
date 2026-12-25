@@ -3,7 +3,8 @@
 
 // A vector sequence's meaning, composed (#537): each step's form's meaning (x86_64/Meanings.def) evaluated in
 // order over the values its operands name, through sequenceStepView(), the way the selector's emitter emits
-// the steps. A sequence's composed result is held to its operation's meaning by X86_64Sequences.*.
+// the steps; a float form's Apply by its numeric kernel (#538). A sequence's composed result is held to its
+// operation's meaning by X86_64Sequences.* and X86_64Steps.floatSequencesComputeTheirOperationsMeaning.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/machine/testing/KernelEvaluation.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Meanings.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
@@ -138,7 +140,8 @@ inline machine::BitVector composedResultOf(VectorSequenceRow const& row,
                     break;
             }
         }
-        auto result = machine::evaluate(meaning->nodes, *meaning->result, variables, memory);
+        auto result =
+            machine::testing::evaluateWithKernels(meaning->nodes, *meaning->result, variables, memory);
         REQUIRE(view->written.has_value());
         if (view->mask != Opmask::K0)
         {
