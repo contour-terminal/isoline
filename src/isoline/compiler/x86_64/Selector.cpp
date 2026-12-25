@@ -2495,6 +2495,12 @@ namespace
             { .operation = Operation::CheckArrayIndex,
               .fact = machine::Fact::WideElement,
               .holds = [](std::span<uint64_t const> immediates) { return immediates[0] == 16; } },
+            { .operation = Operation::Shuffle,
+              .fact = machine::Fact::ShuffleStartsSecond,
+              .holds =
+                  [](std::span<uint64_t const> immediates) {
+                      return shuffleStartOf(shuffleLanesOf(immediates)) == 1;
+                  } },
             { .operation = Operation::CheckAlignment,
               .fact = machine::Fact::SpanIsOne,
               .holds = [](std::span<uint64_t const> immediates) { return immediates[2] == 1; } },
@@ -4179,9 +4185,10 @@ namespace
             context.access = accessAt(operands[0], immediates[0]);
         emitVectorSequence(choice->sequence, vectorEncodingFor(_features), index, context);
     }
-    /// i8x16.shuffle at @p index (EmitterKind::Shuffle): ShufflePatternTable's cheapest row the target's
-    /// features run, in the function's encoding: its sequence (shuffleSequenceOf()), or SSE2's fallback
-    /// (shuffleWords()).
+    /// i8x16.shuffle at @p index (EmitterKind::Shuffle, shufflePattern()): ShufflePatternTable's cheapest row
+    /// the target's features run, emitted as its shape's ShuffleShapeTable row says: its sequence template
+    /// made concrete by the match (shuffleSequenceOf()), in the function's encoding, or SSE2's fallback by
+    /// the steps of StepRows.def's ShuffleWords.
     void FunctionSelection::emitShuffle(uint32_t index)
     {
         // Index the lanes by their own extent, not the immediates': GCC's release optimizer cannot bound
@@ -4189,20 +4196,17 @@ namespace
         auto const immediates = immediatesOf(index);
         Require(immediates.size()
                 == std::tuple_size_v<ShuffleLanes>); // i8x16.shuffle has sixteen lane immediates
-        auto lanes = ShuffleLanes {};
-        for (auto const position: std::views::iota(std::size_t { 0 }, lanes.size()))
-            lanes[position] = static_cast<uint8_t>(immediates[position]);
-        auto const encoding = vectorEncodingFor(_features);
+        auto const lanes = shuffleLanesOf(immediates);
         auto const match = selectShuffle(lanes, _features);
-        if (auto const sequence = shuffleSequenceOf(lanes, match))
+        auto const& shape = shuffleShapeRow(ShufflePatternTable[std::to_underlying(match.pattern)].shape);
+        if (shape.stepRow)
         {
-            Require(isWellFormed(*sequence));
-            emitVectorSequence(*sequence, encoding, index, {});
+            emitStepRow(*shape.stepRow, index);
             return;
         }
-        auto const operands = operandsOf(index);
-        define(index,
-               shuffleWords(_writer, encoding, lanes, { registerOf(operands[0]), registerOf(operands[1]) }));
+        auto const sequence = shuffleSequenceOf(shape, lanes, match);
+        Require(isWellFormed(sequence));
+        emitVectorSequence(sequence, vectorEncodingFor(_features), index, {});
     }
 
     void FunctionSelection::emitStubCall(StubRowId row, uint32_t index)

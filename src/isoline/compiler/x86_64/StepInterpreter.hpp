@@ -22,6 +22,7 @@
 #include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
+#include <isoline/compiler/x86_64/ShufflePatterns.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 namespace isoline::compiler::x86_64
@@ -125,7 +126,59 @@ enum class ImmediateTransform : uint8_t
     LowBits,
     /// The immediate less one, a power of two of at most 8: the mask of its low bits.
     LessOne,
+    /// A shuffle lane's word in its operand, (lane % 16) / 2: pextrw's immediate of the byte it names.
+    WordOfLane,
 };
+
+/// What a ForEach step of x86-64's iterates over (machine::StepKind::ForEach's source), one per row of
+/// IterationSourceTable.
+enum class IterationSource : uint8_t
+{
+    /// The words of an i8x16.shuffle's result (ShuffleWordCount), word w of its lane immediates 2w and 2w +
+    /// 1: each iteration's facts are shuffleWordFactsOf() of the start operand Fact::ShuffleStartsSecond
+    /// names.
+    ShuffleWords,
+};
+
+/// One row of IterationSourceTable.
+struct IterationSourceRow
+{
+    IterationSource source; ///< The source; equal to the row's index.
+    int32_t count;          ///< How many iterations it has: a ForEach of it names this bound.
+};
+
+/// Every iteration source, at its enumerator's index.
+inline constexpr auto IterationSourceTable = std::to_array<IterationSourceRow>({
+    { .source = IterationSource::ShuffleWords, .count = static_cast<int32_t>(ShuffleWordCount) },
+});
+
+static_assert(machine::isProviderTable(IterationSourceTable, &IterationSourceRow::source),
+              "IterationSourceTable must hold one row per IterationSource, at the index of its enumerator");
+
+/// @return How many iterations @p source has.
+[[nodiscard]] constexpr int32_t iterationCountOf(IterationSource source) noexcept
+{
+    return IterationSourceTable[std::to_underlying(source)].count;
+}
+
+/// The facts of iteration @p iteration of @p source (machine::IterationFacts), of the instruction whose
+/// immediates are @p immediates and of which @p facts hold.
+/// @return The iteration's facts.
+[[nodiscard]] constexpr machine::Facts iterationFactsOf(IterationSource source,
+                                                        std::span<uint64_t const> immediates,
+                                                        machine::Facts facts,
+                                                        std::size_t iteration) noexcept
+{
+    switch (source)
+    {
+        case IterationSource::ShuffleWords: {
+            auto const start =
+                facts.contains(machine::Fact::ShuffleStartsSecond) ? uint8_t { 1 } : uint8_t { 0 };
+            return shuffleWordFactsOf(shuffleLanesOf(immediates), start, iteration);
+        }
+    }
+    return {}; // uncovered(exhaustive-switch)
+}
 
 /// The constants a row's steps name that a step operand's 32-bit value cannot hold as the immediate the
 /// handwritten code passed: an Immediate operand names one by its `a` 1 and its `value` the enumerator.
@@ -197,6 +250,8 @@ namespace rowSteps
     using machine::StepOperand;
     // The shared builders (machine/Steps.hpp): the selection row's main form (Emission::form),
     // its alternate (Emission::alternate) and its condition (Emission::condition).
+    using machine::endForEach;
+    using machine::iterationIndex;
     using machine::rowAlternate;
     using machine::rowCondition;
     using machine::rowForm;
@@ -352,6 +407,33 @@ namespace rowSteps
                  .b = std::to_underlying(transform) };
     }
 
+    /// The instruction's immediate @p which + @p stride × the index of the ForEach iteration that reads it,
+    /// through @p transform.
+    [[nodiscard]] constexpr StepOperand iterationImmediateOf(
+        uint8_t which, int32_t stride, ImmediateTransform transform = ImmediateTransform::Itself) noexcept
+    {
+        return { .slot = Slot::IterationImmediate,
+                 .role = Role::Value,
+                 .a = which,
+                 .b = std::to_underlying(transform),
+                 .value = stride };
+    }
+
+    /// A ForEach over @p source's iterations (its IterationSourceTable count), carrying, where @p carry is
+    /// not Slot::None, the register @p next holds at the end of an iteration that defines it into @p carry.
+    [[nodiscard]] constexpr Step forEachOf(IterationSource source,
+                                           Slot carry = Slot::None,
+                                           Slot next = Slot::None) noexcept
+    {
+        return machine::forEach(std::to_underlying(source), iterationCountOf(source), carry, next);
+    }
+
+    /// @p slot bound to the register @p from names, emitting nothing.
+    [[nodiscard]] constexpr Step alias(Slot slot, Slot from, Facts when = {}, Facts unless = {}) noexcept
+    {
+        return stepOf(StepKind::Bind, 0, { def(slot), use(from) }, when, unless);
+    }
+
     /// The instruction @p form of @p operands, in its encoding row's order.
     [[nodiscard]] constexpr Step instruction(Mnemonic form,
                                              std::initializer_list<StepOperand> operands,
@@ -500,6 +582,7 @@ namespace rowSteps
     using enum ImmediateTransform;
     using enum IntegerWidth;
     using enum WideConstant;
+    using enum IterationSource;
     using runtime::TrapCode;
 
 #define ISOLINE_X86_64_STEP_ROW(Name, ...) \

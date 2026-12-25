@@ -3,6 +3,7 @@
 
 #include <core/Assert.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -67,14 +68,43 @@ namespace
                 }
                     return;
                 case StepKind::Derive: derive(static_cast<StepProvider>(step.derive), operands); return;
-                case StepKind::Bind: bindAddress(operands); return;
+                case StepKind::Bind: bind(operands); return;
                 case StepKind::Pseudo: emitForm(static_cast<Pseudo>(step.form), operands); return;
-                case StepKind::Copy:
                 case StepKind::ForEach:
                 case StepKind::EndForEach:
-                    // No row of x86-64's is spelled with them yet: Instruction steps copy.
+                    // emitSteps() runs a loop by loop(), its body by run().
+                    Require(false); // uncovered(exhaustive-switch)
+                    return;         // uncovered(exhaustive-switch)
+                case StepKind::Copy:
+                    // No row of x86-64's is spelled with one yet: Instruction steps copy.
                     Require(false); // uncovered(step-form-no-row-uses)
                     return;         // uncovered(step-form-no-row-uses)
+            }
+        }
+
+        /// Runs the ForEach @p step over @p body, its steps up to its EndForEach: each iteration of its
+        /// source the body's steps that apply under the instruction's facts and the iteration's, the carry
+        /// then the register its next one holds where the iteration defined it.
+        void loop(Step const& step, std::span<Step const> body)
+        {
+            auto const source = static_cast<IterationSource>(step.form);
+            auto const count = iterationCountOf(source);
+            Require(step.count >= 1 && count <= step.operands[0].value);
+            auto const carries = step.count == 3;
+            auto const carry = std::to_underlying(step.operands[1].slot);
+            auto const next = std::to_underlying(step.operands[2].slot);
+            for (auto const iteration: std::views::iota(std::size_t { 0 }, static_cast<std::size_t>(count)))
+            {
+                _iteration = iteration;
+                auto const facts = _inputs.facts.unitedWith(
+                    iterationFactsOf(source, _inputs.immediates, _inputs.facts, iteration));
+                if (carries)
+                    _bindings.registers[next] = std::nullopt;
+                for (auto const& inner: body)
+                    if (machine::appliesUnder(inner, facts))
+                        run(inner);
+                if (carries && _bindings.registers[next])
+                    _bindings.registers[carry] = _bindings.registers[next];
             }
         }
 
@@ -186,6 +216,7 @@ namespace
                 }
                 case ImmediateTransform::RotateLeftAsRight:
                     return (countMask + 1 - (value & countMask)) & countMask;
+                case ImmediateTransform::WordOfLane: return (value % 16) / 2;
             }
             Require(false); // uncovered(exhaustive-switch)
             return value;   // uncovered(exhaustive-switch)
@@ -270,6 +301,14 @@ namespace
                 case Slot::Immediate: return immediate(rowImmediateOf(operand));
                 case Slot::InstructionImmediate:
                     return immediate(static_cast<int64_t>(immediateValueOf(operand)));
+                case Slot::Iteration: return immediate(static_cast<int64_t>(_iteration));
+                case Slot::IterationImmediate: {
+                    auto const which = static_cast<std::size_t>(operand.a)
+                                       + (static_cast<std::size_t>(operand.value) * _iteration);
+                    Require(which < _inputs.immediates.size());
+                    return immediate(static_cast<int64_t>(immediateValueOf(
+                        static_cast<uint8_t>(which), static_cast<ImmediateTransform>(operand.b))));
+                }
                 case Slot::ClampZero: return MachineOperand { _writer.clampZero() };
                 case Slot::Memory: {
                     auto const displacement = displacementOf(operand.value);
@@ -398,11 +437,18 @@ namespace
             return *_inputs.addresses[position];
         }
 
-        /// Binds the result to the guarded address @p operands' second: a Memory operand of slots, or an
-        /// operand's guarded address moved on (OperandAddress).
-        void bindAddress(std::span<StepOperand const> operands)
+        /// Binds @p operands' first to their second: a register slot to the register another names; the
+        /// result to a guarded address, a Memory operand of slots or an operand's guarded address moved on
+        /// (OperandAddress).
+        void bind(std::span<StepOperand const> operands)
         {
-            Require(operands.size() == 2 && operands[0].slot == Slot::Result
+            Require(operands.size() == 2);
+            if (operands[1].role == Role::Use)
+            {
+                bindTo(operands[0], registerOf(operands[1].slot));
+                return;
+            }
+            Require(operands[0].slot == Slot::Result
                     && (operands[1].slot == Slot::Memory || operands[1].slot == Slot::OperandAddress));
             auto const& address = operands[1];
             if (address.slot == Slot::OperandAddress)
@@ -425,7 +471,8 @@ namespace
         /// The registers Reserve steps created, by Slot, until the step that defines each.
         std::array<std::optional<VirtualRegister>, machine::SlotCount> _reserved {};
         std::optional<ConditionCode>
-            _foldedCondition {}; ///< The folded comparison's condition, once emitted.
+            _foldedCondition {};    ///< The folded comparison's condition, once emitted.
+        std::size_t _iteration = 0; ///< The index of the ForEach iteration that runs, in a loop's body.
     };
 } // namespace
 
@@ -440,9 +487,26 @@ bool operandHighHalfIsZero(Writer const& writer,
 StepBindings emitSteps(Writer const& writer, std::span<Step const> steps, StepInputs const& inputs)
 {
     auto run = StepRun { writer, inputs };
-    for (auto const& step: steps)
+    // The steps up to the end of the last loop's body, which the loop ran.
+    auto bodyEnd = std::size_t { 0 };
+    for (auto const index: std::views::iota(std::size_t { 0 }, steps.size()))
+    {
+        if (index < bodyEnd)
+            continue;
+        auto const& step = steps[index];
+        if (step.kind == StepKind::ForEach)
+        {
+            // isWellFormed(): an EndForEach closes the body.
+            auto const rest = steps.subspan(index + 1);
+            auto const end = std::ranges::find(rest, StepKind::EndForEach, &Step::kind);
+            auto const body = rest.first(static_cast<std::size_t>(end - rest.begin()));
+            run.loop(step, body);
+            bodyEnd = index + body.size() + 2;
+            continue;
+        }
         if (machine::appliesUnder(step, inputs.facts))
             run.run(step);
+    }
     return run.bindings();
 }
 
