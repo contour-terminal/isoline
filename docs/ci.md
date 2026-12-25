@@ -583,8 +583,8 @@ its memory for its owner's work; the laptop a Fedora slot and a GCC 14 slot):
 **The images: the developers' own compilers** (`.github/runner/image`). CI and local builds share one compile cache
 (below), and a cache entry is keyed by the compiler's fingerprint, which matches byte-identical toolchains alone. So
 our runners run the compilers the developers' machines run:
-- **`Containerfile.fedora`: the clang lanes** (ASan, clang-tidy) and the documentation site. It is Fedora 44,
-  with the host's exact clang 22.1.8, LLVM, GCC 16 and CMake builds. `install.sh` passes their Koji URLs
+- **`Containerfile.fedora`: the clang lanes** (ASan, clang-tidy) and the documentation site. It is Fedora 45,
+  with the host's exact clang 23.1.8, LLVM, GCC 16 and CMake builds. `install.sh` passes their Koji URLs
   (`TOOLCHAIN_PACKAGES`), and the image checks each RPM against Fedora's signing keys. Runners carry the label
   `isoline-fedora`.
 - **`Containerfile.gcc14`: the minimum GCC's lane.** It is built `FROM` the image the developers check GCC 14 with

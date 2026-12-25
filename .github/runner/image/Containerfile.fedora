@@ -8,7 +8,7 @@
 
 # Pace, built from the commit the fleet runs (pace-node --version: 0.8.0-20-g9a165df2): no release carries it, and the
 # release the workflow pins for hosted runs writes a value generation the fleet refuses. The commit is the pin.
-FROM registry.fedoraproject.org/fedora:44@sha256:90e2fa9815ff49423117086992e7bd0dc0412239d26c27879047460ebe73de2c AS pace
+FROM registry.fedoraproject.org/fedora:45@sha256:d6fed9d867dfa666f09fb8b1a2447b8e80bc63fefd59c6b2e1860232f19605e3 AS pace
 ARG PACE_COMMIT=9a165df22f0b13d9701f40a2a663b96a45582048
 RUN dnf -y -q install --setopt=install_weak_deps=False git gcc-c++ libstdc++-static cmake ninja-build make \
  && git clone -q --filter=blob:none --no-checkout https://github.com/LASTRADA-Software/pace /src \
@@ -18,10 +18,10 @@ RUN dnf -y -q install --setopt=install_weak_deps=False git gcc-c++ libstdc++-sta
  && cmake --build /build --target pace-cc pace-node pacectl \
  && install -D -m 0755 -t /opt/pace/bin /build/target/pace-cc /build/target/pace-node /build/target/pacectl
 
-FROM registry.fedoraproject.org/fedora:44@sha256:90e2fa9815ff49423117086992e7bd0dc0412239d26c27879047460ebe73de2c
+FROM registry.fedoraproject.org/fedora:45@sha256:d6fed9d867dfa666f09fb8b1a2447b8e80bc63fefd59c6b2e1860232f19605e3
 ARG RUNNER_VERSION=2.339.1
 ARG RUNNER_SHA256=54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f
-ARG LLVM_VERSION=22
+ARG LLVM_VERSION=23
 # The host's toolchain, one Koji URL per RPM, separated by spaces (install.sh, TOOLCHAIN_PACKAGES).
 ARG TOOLCHAIN_URLS
 
@@ -34,7 +34,7 @@ RUN dnf -y -q install --setopt=install_weak_deps=False sudo ca-certificates curl
 # The toolchain: the host's exact builds, every signature checked before one is installed. Older than the repository's
 # newest where the host is: dnf downgrades the base image's runtime libraries to match.
 RUN test -n "$TOOLCHAIN_URLS" \
- && rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary \
+ && rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary \
  && mkdir /tmp/toolchain && cd /tmp/toolchain \
  && for url in $TOOLCHAIN_URLS; do curl -fsSLO --retry 3 "$url"; done \
  && rpm -K *.rpm | awk '!/digests signatures OK$/ { print; bad = 1 } END { exit bad }' \
@@ -58,6 +58,6 @@ WORKDIR /opt/actions-runner
 # The trust boundary (docs/ci.md): the runner runs this before any step of every job, and it ends the runner unless
 # the job's event is a trusted one. A workflow cannot change it: it is part of this image.
 ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/libexec/isoline-runner/job-started.sh \
-    ISOLINE_PACE_BIN=/opt/pace/bin LANG=C.UTF-8 ImageOS=fedora44 \
+    ISOLINE_PACE_BIN=/opt/pace/bin LANG=C.UTF-8 ImageOS=fedora45 \
     RUNNER_TOOL_CACHE=/opt/hostedtoolcache AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache
 ENTRYPOINT ["/usr/local/bin/isoline-runner-entrypoint"]

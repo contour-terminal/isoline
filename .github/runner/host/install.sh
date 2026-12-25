@@ -32,8 +32,8 @@ BUILD_PARALLEL=${BUILD_PARALLEL:-${ROW_BUILD_PARALLEL[$MACHINE]}}
 declare -A IMAGE_FILES=([fedora]=Containerfile.fedora [gcc14]=Containerfile.gcc14)
 # The Fedora image's toolchain: these packages at this host's exact builds (Koji URLs), so that its fingerprints are
 # the host's and CI and local builds share the fleet's cache. A package the host lacks is left to the repository.
-# Koji's copies signed by Fedora 44's key (its short id), which the image checks every RPM against.
-FEDORA_SIGNING_KEY=6d9f90a6
+# Koji's copies signed by Fedora 45's key (its short id), which the image checks every RPM against.
+FEDORA_SIGNING_KEY=f577861e
 TOOLCHAIN_PACKAGES="clang clang-libs clang-resource-filesystem clang-tools-extra compiler-rt libomp libomp-devel lld \
   lld-libs llvm llvm-libs llvm-filesystem cpp gcc gcc-c++ libgcc libstdc++ libstdc++-devel libgomp libatomic \
   gcc-plugin-annobin cmake cmake-data cmake-filesystem ninja-build"
