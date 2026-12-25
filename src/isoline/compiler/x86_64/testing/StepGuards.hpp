@@ -170,14 +170,18 @@ namespace isoline::compiler::x86_64::testing
     return *bindings.address;
 }
 
-/// The registers a guard row's Derive steps take from the selection, given: a table's view (TableView) and
-/// the store's dispatch rows (DispatchRows). A row that folds a load or a comparison is not run with it.
+/// The registers a guard row's Derive steps take from the selection, given: a table's view (TableView), the
+/// store's dispatch rows (DispatchRows) and a checked array's (CheckedArray). A row that folds a load or a
+/// comparison is not run with it.
 class GivenSelection final: public IStepSelection
 {
   public:
-    /// The selection whose table view is @p view and whose dispatch rows are @p rows.
-    GivenSelection(machine::VirtualRegister view, machine::VirtualRegister rows) noexcept:
-        _view { view }, _rows { rows }
+    /// The selection whose table view is @p view, whose dispatch rows are @p rows and whose checked array is
+    /// @p array.
+    GivenSelection(machine::VirtualRegister view,
+                   machine::VirtualRegister rows,
+                   CheckedArrayRegisters array = {}) noexcept:
+        _view { view }, _rows { rows }, _array { array }
     {
     }
 
@@ -197,9 +201,12 @@ class GivenSelection final: public IStepSelection
 
     [[nodiscard]] machine::VirtualRegister dispatchRows() override { return _rows; }
 
+    [[nodiscard]] CheckedArrayRegisters checkedArrayOf() override { return _array; }
+
   private:
     machine::VirtualRegister _view;
     machine::VirtualRegister _rows;
+    CheckedArrayRegisters _array;
 };
 
 /// Whether trap code @p code names its guard's index as the trap's subject, as the selector's
@@ -303,6 +310,33 @@ struct FunctionReferenceCheck
     auto const bindings = emitSteps(
         writer,
         stepsOf(StepRowId::CheckFunctionReference),
+        StepInputs {
+            .facts = facts, .operands = operands, .immediates = immediates, .selection = &selection });
+    return *bindings.registers[std::to_underlying(machine::Slot::Result)];
+}
+
+/// checkArrayIndex (StepRows.def's CheckArrayIndex) of @p index into the checked array @p array of
+/// elements of @p elementBytes, its trap @p code, clamped under @p spectre.
+/// @return The register its steps bound to the result: the element's address, heap base + index × width.
+[[nodiscard]] inline machine::VirtualRegister checkArrayIndex(Writer const& writer,
+                                                              CheckedArrayRegisters const& array,
+                                                              machine::VirtualRegister index,
+                                                              uint64_t elementBytes,
+                                                              runtime::TrapCode code,
+                                                              SpectreGuard spectre)
+{
+    using machine::Fact;
+    auto facts = machine::Facts {};
+    if (spectre == SpectreGuard::Enabled)
+        facts = facts.with(Fact::SpectreGuard);
+    if (elementBytes == 16)
+        facts = facts.with(Fact::WideElement);
+    auto selection = GivenSelection { machine::VirtualRegister {}, machine::VirtualRegister {}, array };
+    auto const operands = std::array { machine::VirtualRegister {}, machine::VirtualRegister {}, index };
+    auto const immediates = std::array<uint64_t, 2> { elementBytes, std::to_underlying(code) };
+    auto const bindings = emitSteps(
+        writer,
+        stepsOf(StepRowId::CheckArrayIndex),
         StepInputs {
             .facts = facts, .operands = operands, .immediates = immediates, .selection = &selection });
     return *bindings.registers[std::to_underlying(machine::Slot::Result)];

@@ -51,6 +51,19 @@ enum class StepProvider : uint8_t
     TableView,
     /// The store's dispatch rows, through the execution state (IStepSelection::dispatchRows()).
     DispatchRows,
+    /// The array of the instruction's operand 1 checked against the heap of its operand 0
+    /// (IStepSelection::checkedArrayOf()): its four Def operands, in order, the array's half-relative offset,
+    /// its length, the heap's base and the heap's bound.
+    CheckedArray,
+};
+
+/// What IStepSelection::checkedArrayOf() gives of a checked array: its registers and its heap's.
+struct CheckedArrayRegisters
+{
+    machine::VirtualRegister relative {}; ///< The array's offset less the active half's start (D12).
+    machine::VirtualRegister length {};   ///< Its length, read from its header.
+    machine::VirtualRegister base {};     ///< The heap's base.
+    machine::VirtualRegister bound {};    ///< The heap's bound.
 };
 
 /// The fixed displacements a row's Memory operand names that no instruction immediate holds: fields of the
@@ -96,6 +109,9 @@ enum class ImmediateTransform : uint8_t
     DivisionMultiplier,     ///< Its multiplier, as a 32-bit immediate field holds it, sign-extended.
     DivisionMultiplierBits, ///< Its multiplier, zero-extended: a register's constant.
     Divisor,                ///< The divisor, as a 32-bit immediate field holds it, sign-extended.
+    /// The immediate plus an array's header (garbagecollection::ArrayHeaderBytes): an element's end past the
+    /// array's offset, of an element index 0.
+    PlusArrayHeader,
 };
 
 /// The constants a row's steps name that a step operand's 32-bit value cannot hold as the immediate the
@@ -136,6 +152,10 @@ inline constexpr auto RowAlternateValue = uint16_t { 0xFFFE };
 
 /// The scale of a Memory operand that names the scale its selection row's pattern folds (StepInputs::scale).
 inline constexpr auto PatternScale = uint8_t { 0 };
+
+/// The scale of a Memory operand that names the instruction's immediate 0 as its scale: an array element's
+/// width of 1, 2, 4 or 8 bytes.
+inline constexpr auto ImmediateScale = uint8_t { 0xFF };
 
 /// The value of a Condition operand that names its selection row's condition (Emission::condition).
 inline constexpr auto RowConditionValue = int32_t { -1 };
@@ -584,6 +604,10 @@ class IStepSelection
 
     /// The register of the store's dispatch rows (StepProvider::DispatchRows).
     [[nodiscard]] virtual machine::VirtualRegister dispatchRows() = 0;
+
+    /// The array of the instruction's operand 1, checked against the heap of its operand 0
+    /// (StepProvider::CheckedArray): its header's reach checked and its length read, where the block has not.
+    [[nodiscard]] virtual CheckedArrayRegisters checkedArrayOf() = 0;
 };
 
 /// The class of the register a row's Result is.

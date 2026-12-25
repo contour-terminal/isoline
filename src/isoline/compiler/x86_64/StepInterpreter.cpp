@@ -13,6 +13,7 @@
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
 
 namespace isoline::compiler::x86_64
 {
@@ -171,6 +172,7 @@ namespace
                 case ImmediateTransform::DivisionMultiplierBits:
                 case ImmediateTransform::Divisor:
                     return divisionValueOf(static_cast<uint32_t>(value), transform);
+                case ImmediateTransform::PlusArrayHeader: return value + garbagecollection::ArrayHeaderBytes;
                 case ImmediateTransform::RotateLeftAsRight:
                     return (countMask + 1 - (value & countMask)) & countMask;
             }
@@ -219,6 +221,20 @@ namespace
             return static_cast<int64_t>(bits);
         }
 
+        /// The scale of a Memory operand's @p value: its own, the pattern's (PatternScale) or the
+        /// instruction's immediate 0 (ImmediateScale).
+        [[nodiscard]] uint8_t scaleOf(int32_t value) const
+        {
+            auto const scale = rowSteps::scaleOf(value);
+            if (scale == PatternScale)
+                return _inputs.scale;
+            if (scale != ImmediateScale)
+                return scale;
+            auto const width = _inputs.immediates[0];
+            Require(width == 1 || width == 2 || width == 4 || width == 8);
+            return static_cast<uint8_t>(width);
+        }
+
         /// The machine operand of @p operand, creating the register of a definition.
         [[nodiscard]] MachineOperand operandOf(StepOperand const& operand)
         {
@@ -261,11 +277,8 @@ namespace
                     auto const base = registerOf(static_cast<Slot>(operand.a));
                     if (static_cast<Slot>(operand.b) == Slot::None)
                         return _writer.at(base, displacement);
-                    auto const scale = rowSteps::scaleOf(operand.value);
-                    return _writer.indexed(base,
-                                           registerOf(static_cast<Slot>(operand.b)),
-                                           scale == PatternScale ? _inputs.scale : scale,
-                                           displacement);
+                    return _writer.indexed(
+                        base, registerOf(static_cast<Slot>(operand.b)), scaleOf(operand.value), displacement);
                 }
                 default: break;
             }
@@ -356,6 +369,15 @@ namespace
                 case StepProvider::DispatchRows:
                     Require(operands.size() == 1 && _inputs.selection != nullptr);
                     bindTo(operands[0], _inputs.selection->dispatchRows());
+                    return;
+                case StepProvider::CheckedArray: {
+                    Require(operands.size() == 4 && _inputs.selection != nullptr);
+                    auto const array = _inputs.selection->checkedArrayOf();
+                    bindTo(operands[0], array.relative);
+                    bindTo(operands[1], array.length);
+                    bindTo(operands[2], array.base);
+                    bindTo(operands[3], array.bound);
+                }
                     return;
                 case StepProvider::FoldedComparison:
                     Require(operands.size() == 1 && operands[0].slot == Slot::Immediate

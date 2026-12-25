@@ -2492,6 +2492,9 @@ namespace
                   [](std::span<uint64_t const> immediates) {
                       return immediates[1] == std::to_underlying(intermediate::Nullness::NonNull);
                   } },
+            { .operation = Operation::CheckArrayIndex,
+              .fact = machine::Fact::WideElement,
+              .holds = [](std::span<uint64_t const> immediates) { return immediates[0] == 16; } },
         });
 
         static_assert(intermediate::DominatingGuardOperand == 2,
@@ -2674,6 +2677,18 @@ namespace
             }
 
             [[nodiscard]] VirtualRegister dispatchRows() override { return _selection.dispatchRows(); }
+
+            [[nodiscard]] CheckedArrayRegisters checkedArrayOf() override
+            {
+                auto const operands = _selection.operandsOf(_index);
+                auto const& heap = _selection.heapOf(operands[0]);
+                auto const& array = _selection.checkedArray(operands[0], operands[1]);
+                Require(array.length.has_value() && array.reach >= garbagecollection::ArrayHeaderBytes);
+                return CheckedArrayRegisters { .relative = array.relative,
+                                               .length = *array.length,
+                                               .base = heap.base,
+                                               .bound = heap.bound };
+            }
 
           private:
             FunctionSelection& _selection;
@@ -3229,17 +3244,6 @@ namespace
             }
             case EmitterKind::ArrayLength:
                 define(index, *checkedArray(operands[0], operands[1]).length);
-                return;
-            case EmitterKind::CheckArrayIndex:
-                define(
-                    index,
-                    checkArrayIndex(_writer,
-                                    ArrayIndexCheck { .heap = heapOf(operands[0]),
-                                                      .array = &checkedArray(operands[0], operands[1]),
-                                                      .index = registerOf(operands[2]),
-                                                      .elementBytes = immediates[0],
-                                                      .code = static_cast<runtime::TrapCode>(immediates[1]),
-                                                      .spectre = spectre }));
                 return;
             case EmitterKind::TestCast: {
                 auto const heapType = static_cast<binary::AbstractHeapType>(immediates[0]);

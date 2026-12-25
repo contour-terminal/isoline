@@ -351,7 +351,7 @@ ISOLINE_SELECTION(LoadField,         LoadField,         Any,               Basel
 ISOLINE_SELECTION(StoreField,        StoreField,        Any,               Baseline, 8,  special(StoreField))
 ISOLINE_SELECTION(WriteBarrier,      WriteBarrier,      Any,               Baseline, 0,  nothing())
 ISOLINE_SELECTION(ArrayLength,       ArrayLength,       Any,               Baseline, 7,  special(ArrayLength))
-ISOLINE_SELECTION(CheckArrayIndex,   CheckArrayIndex,   Any,               Baseline, 16, special(CheckArrayIndex))
+ISOLINE_SELECTION(CheckArrayIndex,   CheckArrayIndex,   Any,               Baseline, 16, steps(StepRowId::CheckArrayIndex))
 ISOLINE_SELECTION(TestCast,          TestCast,          Any,               Baseline, 20, special(TestCast))
 ISOLINE_SELECTION(BulkArray,         BulkArray,         Any,               Baseline, 12, special(BulkArray))
 ISOLINE_SELECTION(CopyArrayInline,   CopyArrayInline,   Any,               Baseline, 48, special(CopyArrayInline))
