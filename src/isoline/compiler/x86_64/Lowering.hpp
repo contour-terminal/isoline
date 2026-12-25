@@ -769,25 +769,12 @@ struct GuardedAddress
                                             machine::VirtualRegister base,
                                             uint64_t offset);
 
-/// unguardedAddress of a 32-bit memory (BoundsStrategy::Elided): [base + index + offset], the index
-/// zero-extended and folded into the access with the offset as its displacement, compared with nothing
-/// (MemoryCheck::bound and spectre are not read).
-/// Precondition (checked): the offset fits a signed 32-bit displacement.
-/// @return The address.
-[[nodiscard]] GuardedAddress unguardedAddress32(Writer const& writer, MemoryCheck const& check);
-
 /// guardAddress: @p address + @p offset, kept 0 when @p address is 0 (test, cmove) under
 /// SpectreGuard::Enabled.
 [[nodiscard]] machine::VirtualRegister guardAddress(Writer const& writer,
                                                     machine::VirtualRegister address,
                                                     uint64_t offset,
                                                     SpectreGuard spectre);
-
-/// inBoundsAddress: @p base + @p offset: @p base itself for an offset of 0 (an access takes [base], with no
-/// copy), lea when the offset fits a signed 32-bit displacement, else mov imm64 and add.
-[[nodiscard]] machine::VirtualRegister inBoundsAddress(Writer const& writer,
-                                                       machine::VirtualRegister base,
-                                                       uint64_t offset);
 
 /// One checkTable's operands: the index and the table's view.
 struct TableCheck

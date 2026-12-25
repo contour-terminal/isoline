@@ -224,9 +224,7 @@ enum class EmitterKind : uint8_t
     /// VectorFusedMultiplyAdd stub per 64-bit half, its FusedMultiplyAddOperation the parameter.
     FusedMultiplyAddStub,
     GuardAddress,                ///< guardAddress().
-    InBoundsAddress,             ///< inBoundsAddress().
     ClampAddress,                ///< clampAddress32().
-    UnguardedAddress,            ///< unguardedAddress32().
     Load,                        ///< A load by LoadFormTable.
     Store,                       ///< A store by StoreFormTable.
     StoreImmediate,              ///< A store of a constant by its StoreFormTable row's immediate form.

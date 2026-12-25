@@ -483,4 +483,22 @@ ISOLINE_X86_64_STEP_ROW(PopcntBaseline64,
     instruction(Mnemonic::Imul64RR, { useDef(Result), use(General8) }),
     instruction(Mnemonic::Shr64RI8, { useDef(Result), immediateValue(56) }))
 
+// in_bounds_address(base) [memory, effective, size]: an access the memory's declared minimum holds, at
+// base + effective. Of an effective 0 the base itself, a guarded address of no index and no displacement;
+// else a lea where it fits a displacement, or mov, mov imm and add.
+ISOLINE_X86_64_STEP_ROW(InBoundsAddress,
+    bind(memory(Operand0, None, 1, NoDisplacement), Facts { OffsetIsZero }),
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(Operand0, None, 1, displacementOf(1)) },
+                Facts { OffsetFitsDisplacement }, Facts { OffsetIsZero }),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, {}, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+    constant(General0, 1, Itself, {}, Facts { OffsetIsZero, OffsetFitsDisplacement }),
+    instruction(Mnemonic::Add64RR, { useDef(Result), use(General0) }, {}, Facts { OffsetIsZero, OffsetFitsDisplacement }))
+
+// unguarded_address(index, base[, bound]) [memory, offset, span] of a 32-bit memory under guard pages, whose
+// index a dominating check proved below the bound (Spectre guard off): [base + index + offset], the index
+// zero-extended; the offset fits a displacement (runtime::MaximumGuardBytes).
+ISOLINE_X86_64_STEP_ROW(UnguardedAddress,
+    derive(ZeroExtended, { def(General0), use(Operand0) }),
+    bind(memory(Operand1, General0, 1, displacementOf(1))))
+
 // clang-format on

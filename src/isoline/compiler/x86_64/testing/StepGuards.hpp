@@ -91,4 +91,35 @@ namespace isoline::compiler::x86_64::testing
     return *bindings.registers[std::to_underlying(machine::Slot::Result)];
 }
 
+/// unguardedAddress of a 32-bit memory (StepRows.def's UnguardedAddress) of @p check: its bound and spectre
+/// are not read.
+[[nodiscard]] inline GuardedAddress unguardedAddress32(Writer const& writer, MemoryCheck const& check)
+{
+    return guardOf(writer, StepRowId::UnguardedAddress, check);
+}
+
+/// inBoundsAddress (StepRows.def's InBoundsAddress) of @p base and @p offset: @p base itself for an offset
+/// of 0, else the register its steps bound to the result.
+[[nodiscard]] inline machine::VirtualRegister inBoundsAddress(Writer const& writer,
+                                                              machine::VirtualRegister base,
+                                                              uint64_t offset)
+{
+    using machine::Fact;
+    constexpr auto Int32Maximum = uint64_t { std::numeric_limits<int32_t>::max() };
+    auto facts = machine::Facts {};
+    if (offset == 0)
+        facts = facts.with(Fact::OffsetIsZero);
+    if (offset <= Int32Maximum)
+        facts = facts.with(Fact::OffsetFitsDisplacement);
+    auto const operands = std::array { base };
+    auto const immediates = std::array<uint64_t, 3> { 0, offset, 0 };
+    auto const bindings =
+        emitSteps(writer,
+                  stepsOf(StepRowId::InBoundsAddress),
+                  StepInputs { .facts = facts, .operands = operands, .immediates = immediates });
+    if (bindings.address)
+        return pointerOf(writer, *bindings.address);
+    return *bindings.registers[std::to_underlying(machine::Slot::Result)];
+}
+
 } // namespace isoline::compiler::x86_64::testing
