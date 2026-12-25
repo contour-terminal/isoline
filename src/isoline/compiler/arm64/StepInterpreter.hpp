@@ -87,14 +87,17 @@ struct TableForms
 };
 
 /// The forms @p table gives an instruction of @p immediates: an atomic's by its width (immediate 1) and, for
-/// a read-modify-write, its operation (immediate 2); a global's by the type of the value it moves.
+/// a read-modify-write, its operation (immediate 2); a global's by the type of the value it moves; a load's
+/// or a store's by its type, size and extension, in the column its address takes by @p facts.
 /// @param table The selection row's table (not FormTable::None).
 /// @param immediates The instruction's immediates.
-/// @param value The type of the value it moves: its first operand's, or its result's where it has none.
+/// @param value The type of the value it moves: its last operand's, or its result's where it has none.
+/// @param facts What holds of the instruction (its address's facts).
 /// @return Its forms.
 [[nodiscard]] TableForms tableFormsOf(FormTable table,
                                       std::span<uint64_t const> immediates,
-                                      intermediate::Type value) noexcept;
+                                      intermediate::Type value,
+                                      machine::Facts facts = {}) noexcept;
 
 /// @return Whether the read-modify-write @p operation transforms its operand before its FEAT_LSE form takes
 /// it (Fact::OperandTransformed).

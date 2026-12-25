@@ -543,6 +543,28 @@ TEST_CASE("Arm64Steps.rowsAreWellFormed")
                                                                         .alternate = formsOfType.alternate });
             }
         }
+        else if (forms == isoline::compiler::arm64::FormTable::Load
+                 || forms == isoline::compiler::arm64::FormTable::LoadRegisterOffset
+                 || forms == isoline::compiler::arm64::FormTable::Store
+                 || forms == isoline::compiler::arm64::FormTable::StoreRegisterOffset)
+        {
+            // A load's or a store's every form of its table, in each column an address takes.
+            emitters.clear();
+            using isoline::compiler::arm64::AccessForm;
+            for (auto const column: { AccessForm::Unscaled, AccessForm::Scaled, AccessForm::RegisterOffset })
+            {
+                for (auto const& entry: isoline::compiler::arm64::LoadFormTable)
+                    if (forms == isoline::compiler::arm64::FormTable::Load
+                        || forms == isoline::compiler::arm64::FormTable::LoadRegisterOffset)
+                        emitters.push_back(isoline::compiler::arm64::Emission {
+                            .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
+                for (auto const& entry: isoline::compiler::arm64::StoreFormTable)
+                    if (forms == isoline::compiler::arm64::FormTable::Store
+                        || forms == isoline::compiler::arm64::FormTable::StoreRegisterOffset)
+                        emitters.push_back(isoline::compiler::arm64::Emission {
+                            .form = isoline::compiler::arm64::mnemonicOf(entry, column) });
+            }
+        }
         else if (forms != isoline::compiler::arm64::FormTable::None)
         {
             emitters.clear();
@@ -11730,6 +11752,1042 @@ B ?3
 )" },
 });
 
+/// The passes run first: checks widened over a window of accesses.
+SelectionOptions withPasses()
+{
+    return SelectionOptions { .optimization = testing::Optimization::Passes };
+}
+
+/// A capped layout (CappedLayout), the passes run: an index checked, its offset left to the guard pages.
+SelectionOptions cappedLayout()
+{
+    auto options = SelectionOptions { .optimization = testing::Optimization::Passes };
+    options.translation.guardLayout = CappedLayout;
+    return options;
+}
+
+/// The guard pages of a 4 GiB reservation, the passes run: guard-page addresses.
+SelectionOptions guardPageLayout()
+{
+    auto options = SelectionOptions { .optimization = testing::Optimization::Passes };
+    options.translation.guardLayout =
+        isoline::runtime::MemoryLayout { .reservationBytes = uint64_t { 4 } << 30,
+                                         .guardBytes = uint64_t { 32 } << 20 };
+    return options;
+}
+
+/// Memory accesses (#540): loads and stores of each type and width, of a pointer within and past ldur's
+/// reach, a check's folded address, and a guard-page address at each of its offsets' forms; explicit bounds,
+/// without the Spectre guard, after the passes, capped and guard pages.
+constexpr auto MemoryAccesses = std::to_array<OldCode>({
+    { "i32.load, explicit",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #4 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurW vg7:d [vg6,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "i64.load8_s offset=16, explicit",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result i64) (i64.load8_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #17 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdursbX vg7:d [vg6,-,s1,x0,f0,c-,-1]
+B ?3
+B ?3
+)" },
+    { "f32.load offset=300, explicit",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result f32) (f32.load offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #304 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurS vf7:d [vg6,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "f64.load offset=301, explicit",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result f64) (f64.load offset=301 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #309 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf7:d [vg6,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)" },
+    { "i32.load16_u offset=70000, explicit",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load16_u offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #70002 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+CselX vg7:d vg6:u pg32:u #9
+LdurH vg8:d [vg7,-,s1,x0,f0,c-,-2]
+B ?3
+B ?3
+)" },
+    { "i32.store, explicit",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32 i32)  (i32.store (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #4 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SturW vg1:u [vg7,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "i64.store32 offset=8, explicit",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32 i64)  (i64.store32 offset=8 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #12 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SturW vg1:u [vg7,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "f64.store offset=1000, explicit",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32 f64)  (f64.store offset=1000 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+FmovD vf1:d pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #1008 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SturD vf1:u [vg7,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)" },
+    { "i32.store of 0, explicit",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32)  (i32.store (local.get 0) (i32.const 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #4 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SturW pg32:u [vg6,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)" },
+    { "i64.store of 0 offset=4096, explicit",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32)  (i64.store offset=4096 (local.get 0) (i64.const 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #4104 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+CselX vg7:d vg6:u pg32:u #9
+SturX pg32:u [vg7,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)" },
+    { "i64.load of a memory64, explicit",
+      SelectionRowId::Load,
+      R"((module (memory i64 1) (func (param i64) (result i64) (i64.load offset=24 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg4:d #32 #1
+AddsX vg3:d vg0:u vg4:u
+CsinvX vg5:d vg3:u pg32:u #3
+SubsX pg32:d vg5:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg5:u
+CselX vg7:d vg6:u pg32:u #9
+LdurX vg8:d [vg7,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)" },
+    { "i32.store8 of a memory64, explicit",
+      SelectionRowId::Store,
+      R"((module (memory i64 1) (func (param i64 i32)  (i32.store8 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+MoveConstant vg5:d #1 #1
+AddsX vg4:d vg0:u vg5:u
+CsinvX vg6:d vg4:u pg32:u #3
+SubsX pg32:d vg6:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg6:u
+CselX vg8:d vg7:u pg32:u #9
+SturB vg1:u [vg8,-,s1,x0,f0,c-,-1]
+B ?3
+B ?3
+)" },
+    { "i32.load, without the Spectre guard",
+      SelectionRowId::LoadRegisterOffset,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #4 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+LdrWRegister vg5:d [vg1,vg0,s1,x1,f0,c-,0]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "i64.load8_s offset=16, without the Spectre guard",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result i64) (i64.load8_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #17 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+LdursbX vg6:d [vg5,-,s1,x0,f0,c-,-1]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "f32.load offset=300, without the Spectre guard",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result f32) (f32.load offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #304 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+LdurS vf6:d [vg5,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "f64.load offset=301, without the Spectre guard",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result f64) (f64.load offset=301 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #309 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+LdurD vf6:d [vg5,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "i32.load16_u offset=70000, without the Spectre guard",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load16_u offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #70002 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+LdurH vg7:d [vg6,-,s1,x0,f0,c-,-2]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "i32.store, without the Spectre guard",
+      SelectionRowId::StoreRegisterOffset,
+      R"((module (memory 1) (func (param i32 i32)  (i32.store (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #4 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+StrWRegister vg1:u [vg2,vg0,s1,x1,f0,c-,0]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "i64.store32 offset=8, without the Spectre guard",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32 i64)  (i64.store32 offset=8 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #12 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+SturW vg1:u [vg6,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "f64.store offset=1000, without the Spectre guard",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32 f64)  (f64.store offset=1000 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+FmovD vf1:d pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #1008 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+SturD vf1:u [vg6,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "i32.store of 0, without the Spectre guard",
+      SelectionRowId::StoreRegisterOffset,
+      R"((module (memory 1) (func (param i32)  (i32.store (local.get 0) (i32.const 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #4 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+StrWRegister pg32:u [vg1,vg0,s1,x1,f0,c-,0]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "i64.store of 0 offset=4096, without the Spectre guard",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32)  (i64.store offset=4096 (local.get 0) (i64.const 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #4104 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+SturX pg32:u [vg6,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "i64.load of a memory64, without the Spectre guard",
+      SelectionRowId::Load,
+      R"((module (memory i64 1) (func (param i64) (result i64) (i64.load offset=24 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg4:d #32 #1
+AddsX vg3:d vg0:u vg4:u
+CsinvX vg5:d vg3:u pg32:u #3
+SubsX pg32:d vg5:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg5:u
+LdurX vg7:d [vg6,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "i32.store8 of a memory64, without the Spectre guard",
+      SelectionRowId::StoreRegisterOffset,
+      R"((module (memory i64 1) (func (param i64 i32)  (i32.store8 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+MoveConstant vg5:d #1 #1
+AddsX vg4:d vg0:u vg5:u
+CsinvX vg6:d vg4:u pg32:u #3
+SubsX pg32:d vg6:u vg3:u
+TrapIf #8 #4
+StrBRegister vg1:u [vg2,vg0,s1,x0,f0,c-,0]
+B ?3
+B ?3
+)",
+      &withoutSpectreGuard },
+    { "i32.load, the passes run",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #4 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurW vg7:d [vg6,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "i64.load8_s offset=16, the passes run",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result i64) (i64.load8_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #17 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdursbX vg7:d [vg6,-,s1,x0,f0,c-,-1]
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "f32.load offset=300, the passes run",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result f32) (f32.load offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #304 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurS vf7:d [vg6,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "f64.load offset=301, the passes run",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result f64) (f64.load offset=301 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #309 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+LdurD vf7:d [vg6,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "i32.load16_u offset=70000, the passes run",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load16_u offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #70002 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+CselX vg7:d vg6:u pg32:u #9
+LdurH vg8:d [vg7,-,s1,x0,f0,c-,-2]
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "i32.store, the passes run",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32 i32)  (i32.store (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #4 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SturW vg1:u [vg7,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "i64.store32 offset=8, the passes run",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32 i64)  (i64.store32 offset=8 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #12 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SturW vg1:u [vg7,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "f64.store offset=1000, the passes run",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32 f64)  (f64.store offset=1000 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+FmovD vf1:d pf0:u
+B ?3
+OrrW vg5:d pg32:u vg0:u
+AddImmediateX vg4:d vg5:u #1008 #0
+SubsX pg32:d vg4:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg4:u
+CselX vg7:d vg6:u pg32:u #9
+SturD vf1:u [vg7,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "i32.store of 0, the passes run",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32)  (i32.store (local.get 0) (i32.const 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #4 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SturW pg32:u [vg6,-,s1,x0,f0,c-,-4]
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "i64.store of 0 offset=4096, the passes run",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32)  (i64.store offset=4096 (local.get 0) (i64.const 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+MoveConstant vg5:d #4104 #1
+AddX vg3:d vg5:u vg4:u
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg3:u
+CselX vg7:d vg6:u pg32:u #9
+SturX pg32:u [vg7,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "i64.load of a memory64, the passes run",
+      SelectionRowId::Load,
+      R"((module (memory i64 1) (func (param i64) (result i64) (i64.load offset=24 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg4:d #32 #1
+AddsX vg3:d vg0:u vg4:u
+CsinvX vg5:d vg3:u pg32:u #3
+SubsX pg32:d vg5:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg5:u
+CselX vg7:d vg6:u pg32:u #9
+LdurX vg8:d [vg7,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "i32.store8 of a memory64, the passes run",
+      SelectionRowId::Store,
+      R"((module (memory i64 1) (func (param i64 i32)  (i32.store8 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+MoveConstant vg5:d #1 #1
+AddsX vg4:d vg0:u vg5:u
+CsinvX vg6:d vg4:u pg32:u #3
+SubsX pg32:d vg6:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg6:u
+CselX vg8:d vg7:u pg32:u #9
+SturB vg1:u [vg8,-,s1,x0,f0,c-,-1]
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "i32.load, a capped layout",
+      SelectionRowId::LoadGuardPage,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+LdrWRegister vg4:d [vg1,vg3,s1,x1,f1,c-,0]
+B ?3
+B ?3
+)",
+      &cappedLayout },
+    { "i64.load8_s offset=16, a capped layout",
+      SelectionRowId::LoadGuardPage,
+      R"((module (memory 1) (func (param i32) (result i64) (i64.load8_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg4:d vg1:u vg3:u #2
+LdursbX vg5:d [vg4,-,s1,x0,f1,c-,16]
+B ?3
+B ?3
+)",
+      &cappedLayout },
+    { "f32.load offset=300, a capped layout",
+      SelectionRowId::LoadGuardPage,
+      R"((module (memory 1) (func (param i32) (result f32) (f32.load offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg4:d vg1:u vg3:u #2
+LdrS vf5:d [vg4,-,s1,x0,f1,c-,300]
+B ?3
+B ?3
+)",
+      &cappedLayout },
+    { "f64.load offset=301, a capped layout",
+      SelectionRowId::LoadGuardPage,
+      R"((module (memory 1) (func (param i32) (result f64) (f64.load offset=301 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg4:d vg1:u vg3:u #2
+AddImmediateX vg5:d vg4:u #301 #0
+LdurD vf6:d [vg5,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      &cappedLayout },
+    { "i32.load16_u offset=70000, a capped layout",
+      SelectionRowId::LoadGuardPage,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load16_u offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg4:d vg1:u vg3:u #2
+MoveConstant vg6:d #70000 #1
+AddX vg5:d vg4:u vg6:u
+LdurH vg7:d [vg5,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      &cappedLayout },
+    { "i32.store, a capped layout",
+      SelectionRowId::StoreGuardPage,
+      R"((module (memory 1) (func (param i32 i32)  (i32.store (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+StrWRegister vg1:u [vg2,vg4,s1,x1,f1,c-,0]
+B ?3
+B ?3
+)",
+      &cappedLayout },
+    { "i64.store32 offset=8, a capped layout",
+      SelectionRowId::StoreGuardPage,
+      R"((module (memory 1) (func (param i32 i64)  (i64.store32 offset=8 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+SturW vg1:u [vg5,-,s1,x0,f1,c-,8]
+B ?3
+B ?3
+)",
+      &cappedLayout },
+    { "f64.store offset=1000, a capped layout",
+      SelectionRowId::StoreGuardPage,
+      R"((module (memory 1) (func (param i32 f64)  (f64.store offset=1000 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+FmovD vf1:d pf0:u
+B ?3
+SubsExtendedX pg32:d vg3:u vg0:u #2
+TrapIf #9 #4
+CselW vg4:d vg0:u pg32:u #8
+AddExtendedX vg5:d vg2:u vg4:u #2
+StrD vf1:u [vg5,-,s1,x0,f1,c-,1000]
+B ?3
+B ?3
+)",
+      &cappedLayout },
+    { "i32.store of 0, a capped layout",
+      SelectionRowId::StoreGuardPage,
+      R"((module (memory 1) (func (param i32)  (i32.store (local.get 0) (i32.const 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+StrWRegister pg32:u [vg1,vg3,s1,x1,f1,c-,0]
+B ?3
+B ?3
+)",
+      &cappedLayout },
+    { "i64.store of 0 offset=4096, a capped layout",
+      SelectionRowId::StoreGuardPage,
+      R"((module (memory 1) (func (param i32)  (i64.store offset=4096 (local.get 0) (i64.const 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+SubsExtendedX pg32:d vg2:u vg0:u #2
+TrapIf #9 #4
+CselW vg3:d vg0:u pg32:u #8
+AddExtendedX vg4:d vg1:u vg3:u #2
+StrX pg32:u [vg4,-,s1,x0,f1,c-,4096]
+B ?3
+B ?3
+)",
+      &cappedLayout },
+    { "i64.load of a memory64, a capped layout",
+      SelectionRowId::Load,
+      R"((module (memory i64 1) (func (param i64) (result i64) (i64.load offset=24 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg4:d #32 #1
+AddsX vg3:d vg0:u vg4:u
+CsinvX vg5:d vg3:u pg32:u #3
+SubsX pg32:d vg5:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg5:u
+CselX vg7:d vg6:u pg32:u #9
+LdurX vg8:d [vg7,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)",
+      &cappedLayout },
+    { "i32.store8 of a memory64, a capped layout",
+      SelectionRowId::Store,
+      R"((module (memory i64 1) (func (param i64 i32)  (i32.store8 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+MoveConstant vg5:d #1 #1
+AddsX vg4:d vg0:u vg5:u
+CsinvX vg6:d vg4:u pg32:u #3
+SubsX pg32:d vg6:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg6:u
+CselX vg8:d vg7:u pg32:u #9
+SturB vg1:u [vg8,-,s1,x0,f0,c-,-1]
+B ?3
+B ?3
+)",
+      &cappedLayout },
+    { "i32.load, guard pages",
+      SelectionRowId::LoadGuardPage,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+LdrWRegister vg2:d [vg1,vg0,s1,x1,f1,c-,0]
+B ?3
+B ?3
+)",
+      &guardPageLayout },
+    { "i64.load8_s offset=16, guard pages",
+      SelectionRowId::LoadGuardPage,
+      R"((module (memory 1) (func (param i32) (result i64) (i64.load8_s offset=16 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg2:d vg1:u vg0:u #2
+LdursbX vg3:d [vg2,-,s1,x0,f1,c-,16]
+B ?3
+B ?3
+)",
+      &guardPageLayout },
+    { "f32.load offset=300, guard pages",
+      SelectionRowId::LoadGuardPage,
+      R"((module (memory 1) (func (param i32) (result f32) (f32.load offset=300 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg2:d vg1:u vg0:u #2
+LdrS vf3:d [vg2,-,s1,x0,f1,c-,300]
+B ?3
+B ?3
+)",
+      &guardPageLayout },
+    { "f64.load offset=301, guard pages",
+      SelectionRowId::LoadGuardPage,
+      R"((module (memory 1) (func (param i32) (result f64) (f64.load offset=301 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg2:d vg1:u vg0:u #2
+AddImmediateX vg3:d vg2:u #301 #0
+LdurD vf4:d [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      &guardPageLayout },
+    { "i32.load16_u offset=70000, guard pages",
+      SelectionRowId::LoadGuardPage,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.load16_u offset=70000 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg2:d vg1:u vg0:u #2
+MoveConstant vg4:d #70000 #1
+AddX vg3:d vg2:u vg4:u
+LdurH vg5:d [vg3,-,s1,x0,f1,c-,0]
+B ?3
+B ?3
+)",
+      &guardPageLayout },
+    { "i32.store, guard pages",
+      SelectionRowId::StoreGuardPage,
+      R"((module (memory 1) (func (param i32 i32)  (i32.store (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+StrWRegister vg1:u [vg2,vg0,s1,x1,f1,c-,0]
+B ?3
+B ?3
+)",
+      &guardPageLayout },
+    { "i64.store32 offset=8, guard pages",
+      SelectionRowId::StoreGuardPage,
+      R"((module (memory 1) (func (param i32 i64)  (i64.store32 offset=8 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+SturW vg1:u [vg3,-,s1,x0,f1,c-,8]
+B ?3
+B ?3
+)",
+      &guardPageLayout },
+    { "f64.store offset=1000, guard pages",
+      SelectionRowId::StoreGuardPage,
+      R"((module (memory 1) (func (param i32 f64)  (f64.store offset=1000 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+FmovD vf1:d pf0:u
+B ?3
+AddExtendedX vg3:d vg2:u vg0:u #2
+StrD vf1:u [vg3,-,s1,x0,f1,c-,1000]
+B ?3
+B ?3
+)",
+      &guardPageLayout },
+    { "i32.store of 0, guard pages",
+      SelectionRowId::StoreGuardPage,
+      R"((module (memory 1) (func (param i32)  (i32.store (local.get 0) (i32.const 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+StrWRegister pg32:u [vg1,vg0,s1,x1,f1,c-,0]
+B ?3
+B ?3
+)",
+      &guardPageLayout },
+    { "i64.store of 0 offset=4096, guard pages",
+      SelectionRowId::StoreGuardPage,
+      R"((module (memory 1) (func (param i32)  (i64.store offset=4096 (local.get 0) (i64.const 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+AddExtendedX vg2:d vg1:u vg0:u #2
+StrX pg32:u [vg2,-,s1,x0,f1,c-,4096]
+B ?3
+B ?3
+)",
+      &guardPageLayout },
+    { "i64.load of a memory64, guard pages",
+      SelectionRowId::Load,
+      R"((module (memory i64 1) (func (param i64) (result i64) (i64.load offset=24 (local.get 0)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg4:d #32 #1
+AddsX vg3:d vg0:u vg4:u
+CsinvX vg5:d vg3:u pg32:u #3
+SubsX pg32:d vg5:u vg2:u
+TrapIf #8 #4
+AddX vg6:d vg1:u vg5:u
+CselX vg7:d vg6:u pg32:u #9
+LdurX vg8:d [vg7,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)",
+      &guardPageLayout },
+    { "i32.store8 of a memory64, guard pages",
+      SelectionRowId::Store,
+      R"((module (memory i64 1) (func (param i64 i32)  (i32.store8 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+MoveConstant vg5:d #1 #1
+AddsX vg4:d vg0:u vg5:u
+CsinvX vg6:d vg4:u pg32:u #3
+SubsX pg32:d vg6:u vg3:u
+TrapIf #8 #4
+AddX vg7:d vg2:u vg6:u
+CselX vg8:d vg7:u pg32:u #9
+SturB vg1:u [vg8,-,s1,x0,f0,c-,-1]
+B ?3
+B ?3
+)",
+      &guardPageLayout },
+    { "two i32.loads of one check, the passes run",
+      SelectionRowId::Load,
+      R"((module (memory 1) (func (param i32) (result i32) (i32.add (i32.load (local.get 0)) (i32.load offset=1000 (local.get 0))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg3:d vg4:u #1004 #0
+SubsX pg32:d vg3:u vg2:u
+TrapIf #8 #4
+AddX vg5:d vg1:u vg3:u
+CselX vg6:d vg5:u pg32:u #9
+SubImmediateX vg7:d vg6:u #1004 #0
+LdurW vg8:d [vg7,-,s1,x0,f0,c-,0]
+AddImmediateX vg9:d vg6:u #1000 #0
+SubsImmediateX pg32:d vg6:u #0 #0
+CselX vg10:d vg9:u pg32:u #1
+SubImmediateX vg11:d vg10:u #1004 #0
+LdurW vg12:d [vg11,-,s1,x0,f0,c-,0]
+AddW vg13:d vg8:u vg12:u
+B ?3
+B ?3
+)",
+      &withPasses },
+    { "two i64.stores of one check, the passes run",
+      SelectionRowId::Store,
+      R"((module (memory 1) (func (param i32 i64) (i64.store (local.get 0) (local.get 1)) (i64.store offset=2000 (local.get 0) (local.get 1)))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+OrrX vg1:d pg32:u pg1:u
+B ?3
+OrrW vg4:d pg32:u vg0:u
+AddImmediateX vg5:d vg4:u #8 #0
+SubsX pg32:d vg5:u vg3:u
+TrapIf #8 #4
+AddX vg6:d vg2:u vg5:u
+CselX vg7:d vg6:u pg32:u #9
+SturX vg1:u [vg7,-,s1,x0,f0,c-,-8]
+AddImmediateX vg8:d vg4:u #2008 #0
+SubsX pg32:d vg8:u vg3:u
+TrapIf #8 #4
+AddX vg9:d vg2:u vg8:u
+CselX vg10:d vg9:u pg32:u #9
+SturX vg1:u [vg10,-,s1,x0,f0,c-,-8]
+B ?3
+B ?3
+)",
+      &withPasses },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -12124,6 +13182,11 @@ B ?3
 )" },
     });
     checkOldCode(cases);
+}
+
+TEST_CASE("Arm64Steps.memoryAccessesEmitTheOldCode")
+{
+    checkOldCode(MemoryAccesses);
 }
 
 TEST_CASE("Arm64Steps.singleStepRowsEmitAsTheLoopDoes")

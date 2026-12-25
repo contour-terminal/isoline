@@ -512,29 +512,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::CallImport: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
         case EmitterKind::CallStub: return { { "CallStub" }, { "TrapIfPending" } };
         case EmitterKind::TrapIf: return { { "TrapIf" } };
-        case EmitterKind::Load:
-        case EmitterKind::Store: {
-            // One of the forms of its table, addressed as its parameter says: a guard-page address's access
-            // in whichever its offset takes (indexedAccess()), every other in its row's alone.
-            auto const address = static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter);
-            auto forms = std::vector<std::string_view> {};
-            using isoline::compiler::arm64::AccessAddress;
-            using isoline::compiler::arm64::AccessForm;
-            auto columns = std::vector { AccessForm::RegisterOffset };
-            if (address == AccessAddress::GuardPage)
-                columns = { AccessForm::Unscaled, AccessForm::Scaled, AccessForm::RegisterOffset };
-            else if (address == AccessAddress::Unscaled)
-                columns = { AccessForm::Unscaled };
-            auto const add = [&](auto const& entry) {
-                for (auto const column: columns)
-                    forms.push_back(encodingRow(isoline::compiler::arm64::mnemonicOf(entry, column)).name);
-            };
-            if (emitter.kind == EmitterKind::Load)
-                std::ranges::for_each(isoline::compiler::arm64::LoadFormTable, add);
-            else
-                std::ranges::for_each(isoline::compiler::arm64::StoreFormTable, add);
-            return { forms };
-        }
         case EmitterKind::CallIndirect: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
         case EmitterKind::Switch: return { { "Switch" } };
         case EmitterKind::Return: return { { "Return" } };
@@ -606,10 +583,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
                                                                    emitter.lanes);
         case EmitterKind::Unlowered:
             return emitters::unlowered(static_cast<isoline::Feature>(emitter.parameter));
-        case EmitterKind::Load:
-        case EmitterKind::Store:
-            return emitters::access(emitter.kind,
-                                    static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter));
         case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
         default: return emitters::of(emitter.kind, emitter.form);
     }

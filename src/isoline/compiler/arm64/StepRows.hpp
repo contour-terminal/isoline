@@ -97,6 +97,7 @@ enum class ImmediateTransform : uint8_t
     TimesPointer,         ///< A pointer's: a memory's or a table's view, a global's cell.
     TimesTypeId,          ///< A type's id (runtime::TypeId).
     TimesFunctionAddress, ///< A function's address (runtime::FuncAddr).
+    Negated,              ///< Immediate `a`, negated: a displacement below the base (a pointer's bias).
 };
 
 /// The low bits of @p offset below @p span (a power of two): what an alignment check adds to its index, at W
@@ -370,6 +371,19 @@ inline constexpr auto PinnedContextMemory = int32_t { 1 } << 28;
 /// PinnedContextMemory.
 inline constexpr auto PinnedStateMemory = int32_t { 1 } << 27;
 
+/// A Memory operand whose displacement is the selector's value of the instruction (SelectedValue) its low
+/// byte names, under the transform above it, as DisplacementFromImmediate's (stepRows::memoryAtSelected()).
+inline constexpr auto DisplacementFromSelected = int32_t { 1 } << 26;
+
+/// A Memory operand of an index (its `b`) that is zero-extended from 32 bits (uxtw): a 32-bit memory's index
+/// (stepRows::indexedAt()).
+inline constexpr auto IndexZeroExtended = int32_t { 1 } << 25;
+
+/// The flags of a Memory operand's `value`; a constant displacement (stepRows::memoryAtOffset()) lies below
+/// the lowest of them, never negative.
+inline constexpr auto MemoryFlags = DisplacementFromImmediate | FaultSiteMemory | PinnedContextMemory
+                                    | PinnedStateMemory | DisplacementFromSelected | IndexZeroExtended;
+
 /// The displacement bits of a pinned Memory operand's `value`.
 inline constexpr auto PinnedDisplacementMask = PinnedStateMemory - 1;
 
@@ -390,7 +404,14 @@ enum class FormTable : uint8_t
     /// transform its alternate (OperandTransformed).
     AtomicReadModifyWrite,
     GlobalLoad,  ///< The value's load from word 0 of its cell (ValueFormTable, of the result's type).
-    GlobalStore, ///< The value's store into word 0 of its cell (ValueFormTable, of operand 0's type).
+    GlobalStore, ///< The value's store into word 0 of its cell (ValueFormTable, of its operand's type).
+    /// A load's LoadFormTable row (immediates 3, 1 and 2: its type, size and extension), the column its
+    /// address takes: register-offset for a guard-page address at offset 0, scaled where the offset is
+    /// (GuardedOffsetScaled), else unscaled.
+    Load,
+    Store, ///< A store's StoreFormTable row (its value's type, immediate 1), the column as Load's.
+    LoadRegisterOffset,  ///< A load's LoadFormTable row, its register-offset column.
+    StoreRegisterOffset, ///< A store's StoreFormTable row, its register-offset column.
 };
 
 /// The value of @p value under @p transform, at @p bits (32 or 64).
@@ -453,6 +474,7 @@ enum class FormTable : uint8_t
         case ImmediateTransform::TimesTypeId: return static_cast<int64_t>(value * sizeof(runtime::TypeId));
         case ImmediateTransform::TimesFunctionAddress:
             return static_cast<int64_t>(value * sizeof(runtime::FuncAddr));
+        case ImmediateTransform::Negated: return -static_cast<int64_t>(value);
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
             // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.
@@ -506,7 +528,11 @@ inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGua
                                                        machine::Fact::GuardedOffsetEncodes,
                                                        machine::Fact::OperandTransformed,
                                                        machine::Fact::OffsetFitsDisplacement,
-                                                       machine::Fact::ReferenceValue };
+                                                       machine::Fact::ReferenceValue,
+                                                       machine::Fact::GuardedOffsetUnscaled,
+                                                       machine::Fact::GuardedOffsetScaled,
+                                                       machine::Fact::PointerBiasUnscaled,
+                                                       machine::Fact::StoredValueIsZero };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -825,6 +851,38 @@ namespace stepRows
                  .value = FaultSiteMemory };
     }
 
+    /// The memory operand [@p base, #displacement], the displacement the selector's value @p which of the
+    /// instruction under @p transform (DisplacementFromSelected).
+    constexpr machine::StepOperand memoryAtSelected(
+        machine::Slot base,
+        SelectedValue which,
+        ImmediateTransform transform = ImmediateTransform::AsIs) noexcept
+    {
+        return { .slot = machine::Slot::Memory,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(base),
+                 .b = std::to_underlying(machine::Slot::None),
+                 .value = DisplacementFromSelected | std::to_underlying(which)
+                          | (std::to_underlying(transform) << DisplacementTransformShift) };
+    }
+
+    /// @p operand, a fault site (FaultSiteMemory) besides: an access of a guard-page address.
+    constexpr machine::StepOperand faultSite(machine::StepOperand operand) noexcept
+    {
+        operand.value |= FaultSiteMemory;
+        return operand;
+    }
+
+    /// The memory operand [@p base, @p index, uxtw]: a 32-bit index zero-extended (IndexZeroExtended).
+    constexpr machine::StepOperand indexedAtWord(machine::Slot base, machine::Slot index) noexcept
+    {
+        return { .slot = machine::Slot::Memory,
+                 .role = machine::Role::Value,
+                 .a = std::to_underlying(base),
+                 .b = std::to_underlying(index),
+                 .value = IndexZeroExtended };
+    }
+
     /// The trap code the IR instruction carries as its immediate @p which: a Trap step's second operand
     /// (trap(Pseudo, …)).
     constexpr machine::StepOperand trapCodeOf(uint8_t which) noexcept
@@ -878,7 +936,7 @@ namespace stepRows
     }
 
     /// The memory operand [@p base, #@p displacement]: a Memory slot without an index, of a constant
-    /// displacement.
+    /// displacement, never negative and below MemoryFlags' lowest bit.
     constexpr machine::StepOperand memoryAtOffset(machine::Slot base, int32_t displacement) noexcept
     {
         return { .slot = machine::Slot::Memory,

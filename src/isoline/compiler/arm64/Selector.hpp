@@ -294,8 +294,6 @@ enum class EmitterKind : uint8_t
     CallImport,    ///< A call of an import through its dispatch row (Pseudo::CallDispatched).
     CallStub,      ///< A runtime stub under the host convention (Pseudo::CallStub), its status tested.
     TrapIf,        ///< A comparison of the condition with #0, then Pseudo::TrapIf on ne.
-    Load,          ///< A load of LoadFormTable's form, addressed as the parameter (an AccessAddress) says.
-    Store,         ///< A store of StoreFormTable's form, addressed as the parameter says.
     CallIndirect,  ///< A call through loadTableRow's or checkFunctionReference's row
                    ///< (Pseudo::CallDispatched).
     /// caughtValue (P5b Decision D15): a landing pad's caught value, from its ExecutionState::hostScratch
@@ -353,24 +351,13 @@ enum class EmitterKind : uint8_t
     StubCall,
 };
 
-/// How a Load or Store row addresses memory: its parameter.
-enum class AccessAddress : uint8_t
-{
-    Unscaled,       ///< [pointer, #−bias]: ldur, stur.
-    RegisterOffset, ///< [base, index]: the address an unclamped checkMemory of offset 0 left to it.
-    /// A guard-page address's (IndexedAddress): the form its offset takes (indexedAccess()), which no row
-    /// can know, since a guard-page address is no value of the IR but the guard's address, its offset the
-    /// guard's.
-    GuardPage,
-};
-
 /// The Emitter column: what interprets a row, and the data it is given.
 struct Emission
 {
     EmitterKind kind = EmitterKind::Nothing; ///< The emitter.
     Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
-    uint16_t parameter = 0;                  ///< An AccessAddress or a StepRowId (past 255 rows: #540).
+    uint16_t parameter = 0;                  ///< A StepRowId (past 255 rows: #540), or the kind's own.
     uint8_t lanes = 0; ///< A Steps row's lane bits (ImmediateTransform::LaneAmount, Fact::CountIsZero).
     /// Where a Steps row's forms come from, by the instruction's immediates, if not `form` and `alternate`.
     FormTable forms = FormTable::None;
@@ -455,11 +442,6 @@ namespace emitters
         return Emission { .kind = EmitterKind::Steps, .parameter = std::to_underlying(row), .forms = table };
     }
 
-    /// A memory access of @p kind (Load or Store), addressed as @p address says.
-    constexpr Emission access(EmitterKind kind, AccessAddress address) noexcept
-    {
-        return Emission { .kind = kind, .parameter = static_cast<uint8_t>(address) };
-    }
 } // namespace emitters
 
 /// The form an Instruction step @p step of a Steps row emits for the selection row of @p emitter: its own, or

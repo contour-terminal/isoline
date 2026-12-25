@@ -112,6 +112,18 @@ namespace
                                           .role = role };
     }
 
+    /// The highest displacement an unscaled access (ldur, stur) encodes: its signed 9-bit immediate's
+    /// (Fact::GuardedOffsetUnscaled).
+    constexpr auto UnscaledHighest = uint64_t { 255 };
+
+    /// The facts of an access's address (accessAddressFactsOf()): what a row names that reads the selector's
+    /// values of it (SelectedValue).
+    constexpr auto AddressFacts =
+        machine::Facts { machine::Fact::OperandGuarded,        machine::Fact::PointerBiasIsZero,
+                         machine::Fact::GuardedOffsetIsZero,   machine::Fact::GuardedOffsetEncodes,
+                         machine::Fact::GuardedOffsetUnscaled, machine::Fact::GuardedOffsetScaled,
+                         machine::Fact::PointerBiasUnscaled };
+
     /// How many of its units ldr's scaled unsigned offset reaches: the last entry of an array the instance
     /// context points at that one load reaches (Fact::OffsetFitsDisplacement).
     constexpr auto ScaledEntryReach = uint64_t { 4095 };
@@ -789,6 +801,27 @@ namespace
             if (instruction.operation != Operation::I32Const && instruction.operation != Operation::I64Const)
                 return std::nullopt;
             return _function.immediates(instruction.immediates)[0] & maskOf(widthOf(instruction.type));
+        }
+
+        /// The check whose address the access at @p index folds (RegisterOffsetAccess): its operand 0's
+        /// definition, where the row folded it; none otherwise.
+        [[nodiscard]] std::optional<uint32_t> addressFoldedCheckOf(uint32_t index) const noexcept
+        {
+            auto const operands = operandsOf(index);
+            if (operands.empty())
+                return std::nullopt;
+            auto const definition = definitionOf(operands[0]);
+            if (!definition || _coverage[*definition] != Coverage::AddressFolded)
+                return std::nullopt;
+            return definition;
+        }
+
+        /// The type of the value the instruction at @p index moves: its last operand's (a store's value), or
+        /// its result's where it has none (a load's).
+        [[nodiscard]] Type movedTypeOf(uint32_t index) const noexcept
+        {
+            auto const operands = operandsOf(index);
+            return operands.empty() ? _function.instruction(index).type : _function.typeOf(operands.back());
         }
 
         /// Whether the instruction at @p index stores an integer zero: from the zero register, which every
@@ -1924,8 +1957,6 @@ namespace
                 case EmitterKind::CallImport:
                 case EmitterKind::CallStub:
                 case EmitterKind::TrapIf:
-                case EmitterKind::Load:
-                case EmitterKind::Store:
                 case EmitterKind::CallIndirect:
                 case EmitterKind::VectorLoad:
                 case EmitterKind::LaneLoad:
@@ -2502,29 +2533,17 @@ namespace
             return start;
         }
 
-        /// The address of the access at @p index as its row's @p address says: [pointer, #−bias], or the
-        /// [base, index] of the checkMemory that left it its address (uxtw for a 32-bit memory's index). A
-        /// bias past ldur's and stur's reach (a check widened over a window of accesses, up to
-        /// MaximumCheckSpan bytes) is subtracted first, by a sub immediate of its own: a constant of the
-        /// compiler's, never the guest's, so a pointer its clamp left 0 still reaches below 0.
-        [[nodiscard]] MachineOperand accessAddressOf(uint32_t index, AccessAddress address)
+        /// The address of the access at @p index: [pointer, #−bias]. A bias past ldur's and stur's reach (a
+        /// check widened over a window of accesses, up to MaximumCheckSpan bytes) is subtracted first, by a
+        /// sub immediate of its own: a constant of the compiler's, never the guest's, so a pointer its clamp
+        /// left 0 still reaches below 0 (StepRows.def's Load and Store rows address it as this does).
+        [[nodiscard]] MachineOperand unscaledAccessAddressOf(uint32_t index)
         {
             auto const pointer = operandsOf(index)[0];
-            if (address == AccessAddress::Unscaled)
-            {
-                auto const bias = pointerBiasOf(pointer);
-                if (bias <= UnscaledReach)
-                    return _writer.at(registerOf(pointer), -static_cast<int64_t>(bias));
-                return _writer.at(startOf(pointer));
-            }
-            auto const check = definitionOf(pointer);
-            Require(check.has_value() && _coverage[*check] == Coverage::AddressFolded);
-            auto const checked = operandsOf(*check);
-            return machine::MemoryOperand { .base = _machine.name(registerOf(checked[1])),
-                                            .index = _machine.name(registerOf(checked[0])),
-                                            .extension = _function.typeOf(checked[0]) == Type::I32
-                                                             ? machine::IndexExtension::ZeroExtend32
-                                                             : machine::IndexExtension::None };
+            auto const bias = pointerBiasOf(pointer);
+            if (bias <= UnscaledReach)
+                return _writer.at(registerOf(pointer), -static_cast<int64_t>(bias));
+            return _writer.at(startOf(pointer));
         }
 
         /// Gives the result of the guard at @p index the guard-page address @p address, which its accesses
@@ -2656,12 +2675,13 @@ namespace
             return facts;
         }
 
-        /// A guard's index is an i64, read whole.
+        /// A guard's index is an i64, read whole; an access's, of the check whose address it folds.
         [[nodiscard]] machine::Facts indexFactsOf(uint32_t index) const
         {
-            return _function.typeOf(operandsOf(index)[0]) == Type::I64
-                       ? machine::Facts { machine::Fact::Index64 }
-                       : machine::Facts {};
+            auto const check = addressFoldedCheckOf(index);
+            auto const guarded = check ? operandsOf(*check)[0] : operandsOf(index)[0];
+            return _function.typeOf(guarded) == Type::I64 ? machine::Facts { machine::Fact::Index64 }
+                                                          : machine::Facts {};
         }
 
         /// A guard's index is an i32 whose high half a W write left 0.
@@ -2671,33 +2691,49 @@ namespace
                                                            : machine::Facts {};
         }
 
-        /// An atomic's address: a guard-page address (OperandGuarded), its offset 0 or an add immediate; else
-        /// a pointer whose bias is 0.
+        /// An access's address: a guard-page address (OperandGuarded), its offset 0, an add immediate, within
+        /// an unscaled access's displacement or a scaled one's of the access's size (immediate 1); else a
+        /// pointer whose bias is 0, or within an unscaled access's negative displacement.
         [[nodiscard]] machine::Facts accessAddressFactsOf(uint32_t index) const
         {
             auto const pointer = operandsOf(index)[0];
             auto const& indexed = _indexed[std::to_underlying(pointer)];
             if (!indexed.has_value())
-                return pointerBiasOf(pointer) == 0 ? machine::Facts { machine::Fact::PointerBiasIsZero }
-                                                   : machine::Facts {};
+            {
+                auto const bias = pointerBiasOf(pointer);
+                auto facts =
+                    bias == 0 ? machine::Facts { machine::Fact::PointerBiasIsZero } : machine::Facts {};
+                return bias <= UnscaledReach ? facts.with(machine::Fact::PointerBiasUnscaled) : facts;
+            }
             auto facts = machine::Facts { machine::Fact::OperandGuarded };
-            if (indexed->offset == 0)
+            auto const offset = indexed->offset;
+            if (offset == 0)
                 facts = facts.with(machine::Fact::GuardedOffsetIsZero);
-            if (auto const encoded = indexed->offset <= Int64Maximum
-                                         ? encodeArithmeticImmediate(static_cast<int64_t>(indexed->offset))
+            if (auto const encoded = offset <= Int64Maximum
+                                         ? encodeArithmeticImmediate(static_cast<int64_t>(offset))
                                          : std::nullopt;
                 encoded && encoded->sign == ImmediateSign::AsIs)
                 facts = facts.with(machine::Fact::GuardedOffsetEncodes);
+            auto const size = immediatesOf(index)[1];
+            if (offset != 0 && offset <= UnscaledHighest)
+                facts = facts.with(machine::Fact::GuardedOffsetUnscaled);
+            else if (offset > UnscaledHighest && offset % size == 0 && offset / size <= ScaledEntryReach)
+                facts = facts.with(machine::Fact::GuardedOffsetScaled);
             return facts;
         }
 
-        /// The value the instruction moves, its first operand or else its result, is a Ref.
+        /// The store's value is the constant 0, which the zero register stores.
+        [[nodiscard]] machine::Facts storedValueFactsOf(uint32_t index) const
+        {
+            return storesZero(index) ? machine::Facts { machine::Fact::StoredValueIsZero }
+                                     : machine::Facts {};
+        }
+
+        /// The value the instruction moves (movedTypeOf()) is a Ref.
         [[nodiscard]] machine::Facts referenceValueFactsOf(uint32_t index) const
         {
-            auto const operands = operandsOf(index);
-            auto const value =
-                operands.empty() ? _function.instruction(index).type : _function.typeOf(operands[0]);
-            return value == Type::Ref ? machine::Facts { machine::Fact::ReferenceValue } : machine::Facts {};
+            return movedTypeOf(index) == Type::Ref ? machine::Facts { machine::Fact::ReferenceValue }
+                                                   : machine::Facts {};
         }
 
         /// The entry the instruction's immediate 0 indexes, of an array the instance context points at, is
@@ -2880,11 +2916,9 @@ namespace
                   .holds = &FunctionSelection::highHalfSideFactsOf },
                 { .facts = machine::Facts { machine::Fact::LanesAreDoubles },
                   .holds = &FunctionSelection::laneTypeFactsOf },
-                { .facts = machine::Facts { machine::Fact::OperandGuarded,
-                                            machine::Fact::PointerBiasIsZero,
-                                            machine::Fact::GuardedOffsetIsZero,
-                                            machine::Fact::GuardedOffsetEncodes },
-                  .holds = &FunctionSelection::accessAddressFactsOf },
+                { .facts = AddressFacts, .holds = &FunctionSelection::accessAddressFactsOf },
+                { .facts = machine::Facts { machine::Fact::StoredValueIsZero },
+                  .holds = &FunctionSelection::storedValueFactsOf },
                 { .facts = machine::Facts { machine::Fact::OperandTransformed },
                   .holds = &FunctionSelection::operandTransformFactsOf },
                 { .facts = machine::Facts { machine::Fact::OffsetFitsDisplacement },
@@ -3021,6 +3055,7 @@ namespace
                 Require(compare != operands.end()); // the row's pattern folded a comparison
                 foldedCondition = emitFlags(*definitionOf(*compare));
             }
+            auto const facts = factsOf(named.named, index);
             auto registers = std::array<std::optional<VirtualRegister>, 4> {};
             auto constants = std::array<uint64_t, FoldedConstantBase + 2> {};
             auto guarded = std::array<std::optional<IndexedAddress>, 4> {};
@@ -3030,9 +3065,12 @@ namespace
                 auto const at = static_cast<std::size_t>(position);
                 // Only the operands a step reads as registers: a folded constant has none, nor an operand
                 // whose instruction the row folds.
-                // Nor a guard-page address, which has none: its base and index (OperandGuarded).
+                // Nor a guard-page address, which has none: its base and index (OperandGuarded); nor a check
+                // whose address the row folds; nor a stored 0, which the zero register stores.
+                auto const isStoredZero = at == 1 && facts.contains(machine::Fact::StoredValueIsZero);
                 if ((named.operandRegisters & (1U << at)) != 0 && !isFoldedValue(operand)
-                    && !_indexed[std::to_underlying(operand)].has_value())
+                    && !_indexed[std::to_underlying(operand)].has_value() && !isStoredZero
+                    && !(at == 0 && addressFoldedCheckOf(index)))
                     registers[at] = registerOf(operand);
                 constants[at] = static_cast<uint64_t>(signedConstantOf(operand).value_or(0));
                 guarded[at] = _indexed[std::to_underlying(operand)];
@@ -3043,9 +3081,12 @@ namespace
             auto foldedOperation = std::optional<Operation> {};
             if ((named.operandRegisters >> FoldedConstantBase) != 0)
             {
-                // A unary instruction folds its one operand's (a conversion of a shuffle's high half).
+                // A unary instruction folds its one operand's (a conversion of a shuffle's high half); an
+                // access the check whose address it folds (its index, then its base).
+                auto const check = addressFoldedCheckOf(index);
                 auto const instruction =
-                    foldedAt(index, operands.size() > 1 && isFoldedValue(operands[1]) ? 1 : 0);
+                    check ? *check
+                          : foldedAt(index, operands.size() > 1 && isFoldedValue(operands[1]) ? 1 : 0);
                 foldedOperation = _function.instruction(instruction).operation;
                 // Its first two operands: a splat has one.
                 auto const foldedOperands = operandsOf(instruction);
@@ -3059,26 +3100,24 @@ namespace
                         static_cast<uint64_t>(signedConstantOf(operand).value_or(0));
                 }
             }
-            // What an atomic's address is made of, where its row names it (OperandGuarded): the guard-page
-            // address's offset, or the pointer's bias.
+            // What an access's address is made of, where its row names a fact of it (AddressFacts): the
+            // guard-page address's offset, or the pointer's bias.
             auto selected = std::array<uint64_t, SelectedValueCount> {};
-            if (named.named.intersects(machine::Facts { machine::Fact::OperandGuarded }))
+            if (named.named.intersects(AddressFacts))
             {
                 if (auto const& indexed = _indexed[std::to_underlying(operands[0])]; indexed.has_value())
                     selected[std::to_underlying(SelectedValue::GuardedOffset)] = indexed->offset;
                 else
                     selected[std::to_underlying(SelectedValue::PointerBias)] = pointerBiasOf(operands[0]);
             }
-            auto const forms = emitter.forms == FormTable::None
-                                   ? TableForms { .form = emitter.form, .alternate = emitter.alternate }
-                                   : tableFormsOf(emitter.forms,
-                                                  immediatesOf(index),
-                                                  operands.empty() ? _function.instruction(index).type
-                                                                   : _function.typeOf(operands[0]));
+            auto const forms =
+                emitter.forms == FormTable::None
+                    ? TableForms { .form = emitter.form, .alternate = emitter.alternate }
+                    : tableFormsOf(emitter.forms, immediatesOf(index), movedTypeOf(index), facts);
             auto providers = InstructionProviders { *this, index };
             return emitSteps(_writer,
                              steps,
-                             factsOf(named.named, index),
+                             facts,
                              StepInputs { .operands = std::span { registers }.first(operands.size()),
                                           .immediates = immediatesOf(index),
                                           .constants = constants,
@@ -3116,38 +3155,6 @@ namespace
             if (auto const& result = bindings.registers[std::to_underlying(machine::Slot::Result)];
                 result.has_value())
                 define(index, *result);
-        }
-
-        /// The load or store at @p index, of its LoadFormTable or StoreFormTable form, at its row's address:
-        /// a guard-page address's in the form its offset takes (indexedAccess()).
-        void emitAccess(Emission const& emitter, uint32_t index)
-        {
-            auto const immediates = immediatesOf(index);
-            auto const size = static_cast<uint8_t>(immediates[1]);
-            auto const& indexed = _indexed[std::to_underlying(operandsOf(index)[0])];
-            auto const address = static_cast<AccessAddress>(emitter.parameter);
-            Require(indexed.has_value() == (address == AccessAddress::GuardPage));
-            auto access = IndexedOperand { .operand = {}, .form = AccessForm::Unscaled };
-            if (indexed)
-                access = indexedAccess(_writer, *indexed, static_cast<uint32_t>(immediates[0]), size);
-            else
-                access = IndexedOperand {
-                    .operand = std::get<machine::MemoryOperand>(accessAddressOf(index, address)),
-                    .form =
-                        address == AccessAddress::Unscaled ? AccessForm::Unscaled : AccessForm::RegisterOffset
-                };
-            if (emitter.kind == EmitterKind::Load)
-            {
-                auto const& form = loadFormOf(static_cast<Type>(immediates[3]),
-                                              size,
-                                              static_cast<intermediate::Extension>(immediates[2]));
-                _writer.emit(mnemonicOf(form, access.form), { _writer.def(resultOf(index)), access.operand });
-                return;
-            }
-            auto const value = operandsOf(index)[1];
-            auto const& form = storeFormOf(_function.typeOf(value), size);
-            auto const stored = storesZero(index) ? zeroRegister(machine::OperandRole::Use) : use(value);
-            _writer.emit(mnemonicOf(form, access.form), { stored, access.operand });
         }
 
         /// The address of cell @p cell of ExecutionState::hostScratch, whose address @p cells holds, as a
@@ -3392,8 +3399,7 @@ namespace
                 access.extension = machine::IndexExtension::None;
                 return access;
             }
-            auto const address =
-                std::get<machine::MemoryOperand>(accessAddressOf(index, AccessAddress::Unscaled));
+            auto const address = std::get<machine::MemoryOperand>(unscaledAccessAddressOf(index));
             if (address.displacement == 0)
                 return address;
             auto const base = _writer.create(RegisterClass::General);
@@ -3413,7 +3419,7 @@ namespace
         {
             if (_indexed[std::to_underlying(operandsOf(index)[0])])
                 return vectorAccessBaseOf(index, bytes);
-            return accessAddressOf(index, AccessAddress::Unscaled);
+            return unscaledAccessAddressOf(index);
         }
 
         /// loadVector at @p index: [memory, size, vector_load] (EmitterKind::VectorLoad).
@@ -4011,8 +4017,6 @@ namespace
             case EmitterKind::Throw:
             case EmitterKind::ThrowReference: emitThrow(emitter.kind, index); return;
             case EmitterKind::TrapIf: emitTrapIf(index); return;
-            case EmitterKind::Load:
-            case EmitterKind::Store: emitAccess(emitter, index); return;
             case EmitterKind::CallIndirect: {
                 // Its first operand is loadTableRow's or checkFunctionReference's row (GuardedUseTable),
                 // whose host-call path reads the function address from the row.

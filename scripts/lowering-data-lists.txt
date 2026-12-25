@@ -29,12 +29,9 @@ arm64:HeapBase
 arm64:InterruptFlagAddress
 arm64:Jump
 arm64:LeaveFrame
-arm64:Load
 arm64:LoadContext
 arm64:LoadField
-arm64:LoadGuardPage
 arm64:LoadLane
-arm64:LoadRegisterOffset
 arm64:LoadVector
 arm64:Poll
 arm64:PollCountdown
@@ -46,12 +43,9 @@ arm64:Return
 arm64:ReturnCall
 arm64:ReturnCallIndirect
 arm64:ReturnCallReference
-arm64:Store
 arm64:StoreContext
 arm64:StoreField
-arm64:StoreGuardPage
 arm64:StoreLane
-arm64:StoreRegisterOffset
 arm64:Switch
 arm64:TestCast
 arm64:Throw

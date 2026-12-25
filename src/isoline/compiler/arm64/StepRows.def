@@ -1309,6 +1309,60 @@ ISOLINE_ARM64_STEP_ROW(LoadDispatchType,
     pseudo(Pseudo::MoveConstant, { def(General2), immediateOf(0, ImmediateTransform::Transform), imm(X64) }).unless(OffsetFitsDisplacement), \
     instruction(RegisterOffset, { def(General1), indexedAt(General0, General2) }).unless(OffsetFitsDisplacement)
 
+// Memory accesses (#540). load(address) [memory, size, extension, type] and store(address, value) [memory, size]: the
+// form the row's FormTable gives (LoadFormTable's row of the type, size and extension, StoreFormTable's of the
+// value's type and size) in the column of the address, the value stored the zero register where it is the constant 0
+// (StoredValueIsZero).
+// - A pointer its check left: [pointer, #-bias] (SelectedValue::PointerBias, negated) where the bias is within ldur's
+//   reach (PointerBiasUnscaled), else the pointer less the bias by a sub immediate first (a check widened over a
+//   window of accesses).
+// - A check's address folded (RegisterOffsetAccess): [base, index] of the check's operands (its index Folded0, its
+//   base Folded1), the index zero-extended unless it is an i64.
+// - A guard-page address, its base and index (Derivation::GuardedBase, GuardedIndex), each access a fault site:
+//   [base, wIndex, uxtw] at offset 0; else sum = base + uxtw(index), then [sum, #offset] where an unscaled or a scaled
+//   access reaches the offset, else the offset added to the sum first (an add immediate where it encodes, else from
+//   a constant's register made after the sum's) and [sum].
+#define ISOLINE_ARM64_ACCESS_VALUE(Address, ...) \
+    rowForm({ use(Operand1), Address }).unless(StoredValueIsZero) __VA_ARGS__, \
+    rowForm({ use(Zero), Address }).when(StoredValueIsZero) __VA_ARGS__
+
+#define ISOLINE_ARM64_UNSCALED_ACCESS(Access) \
+    instruction(SubImmediateX, { def(General0), use(Operand0), selectedOf(SelectedValue::PointerBias, ImmediateTransform::ArithmeticImmediate12), selectedOf(SelectedValue::PointerBias, ImmediateTransform::ArithmeticImmediateShift) }).unless(PointerBiasUnscaled), \
+    Access(memoryAtSelected(Operand0, SelectedValue::PointerBias, ImmediateTransform::Negated), .when(PointerBiasUnscaled)), \
+    Access(memoryAtOffset(General0, 0), .unless(PointerBiasUnscaled))
+
+#define ISOLINE_ARM64_REGISTER_OFFSET_ACCESS(Access) \
+    Access(indexedAtWord(Folded1, Folded0), .unless(Index64)), \
+    Access(indexedAt(Folded1, Folded0), .when(Index64))
+
+#define ISOLINE_ARM64_GUARD_PAGE_ACCESS(Access) \
+    derive(Derivation::GuardedBase, { def(General1), valueOf(Operand0) }), \
+    derive(Derivation::GuardedIndex, { def(General2), valueOf(Operand0) }), \
+    Access(faultSite(indexedAtWord(General1, General2)), .when(GuardedOffsetIsZero)), \
+    instruction(AddExtendedX, { def(General0), use(General1), use(General2), imm(UnsignedExtendWord) }).unless(GuardedOffsetIsZero), \
+    Access(faultSite(memoryAtSelected(General0, SelectedValue::GuardedOffset)), .when(GuardedOffsetUnscaled).unless(GuardedOffsetIsZero)), \
+    Access(faultSite(memoryAtSelected(General0, SelectedValue::GuardedOffset)), .when(GuardedOffsetScaled).unless(GuardedOffsetIsZero, GuardedOffsetUnscaled)), \
+    instruction(AddImmediateX, { def(General4), use(General0), selectedOf(SelectedValue::GuardedOffset, ImmediateTransform::ArithmeticImmediate12), selectedOf(SelectedValue::GuardedOffset, ImmediateTransform::ArithmeticImmediateShift) }).when(GuardedOffsetEncodes).unless(GuardedOffsetIsZero, GuardedOffsetUnscaled, GuardedOffsetScaled), \
+    reserve(General4).unless(GuardedOffsetIsZero, GuardedOffsetUnscaled, GuardedOffsetScaled, GuardedOffsetEncodes), \
+    pseudo(Pseudo::MoveConstant, { def(General3), selectedOf(SelectedValue::GuardedOffset), imm(X64) }).unless(GuardedOffsetIsZero, GuardedOffsetUnscaled, GuardedOffsetScaled, GuardedOffsetEncodes), \
+    instruction(AddX, { def(General4), use(General0), use(General3) }).unless(GuardedOffsetIsZero, GuardedOffsetUnscaled, GuardedOffsetScaled, GuardedOffsetEncodes), \
+    Access(faultSite(memoryAtOffset(General4, 0)), .unless(GuardedOffsetIsZero, GuardedOffsetUnscaled, GuardedOffsetScaled))
+
+#define ISOLINE_ARM64_LOAD(Address, ...) rowForm({ def(Result), Address }) __VA_ARGS__
+
+ISOLINE_ARM64_STEP_ROW(Load, ISOLINE_ARM64_UNSCALED_ACCESS(ISOLINE_ARM64_LOAD))
+ISOLINE_ARM64_STEP_ROW(LoadRegisterOffset, ISOLINE_ARM64_REGISTER_OFFSET_ACCESS(ISOLINE_ARM64_LOAD))
+ISOLINE_ARM64_STEP_ROW(LoadGuardPage, ISOLINE_ARM64_GUARD_PAGE_ACCESS(ISOLINE_ARM64_LOAD))
+ISOLINE_ARM64_STEP_ROW(Store, ISOLINE_ARM64_UNSCALED_ACCESS(ISOLINE_ARM64_ACCESS_VALUE), noResult())
+ISOLINE_ARM64_STEP_ROW(StoreRegisterOffset, ISOLINE_ARM64_REGISTER_OFFSET_ACCESS(ISOLINE_ARM64_ACCESS_VALUE), noResult())
+ISOLINE_ARM64_STEP_ROW(StoreGuardPage, ISOLINE_ARM64_GUARD_PAGE_ACCESS(ISOLINE_ARM64_ACCESS_VALUE), noResult())
+
+#undef ISOLINE_ARM64_LOAD
+#undef ISOLINE_ARM64_GUARD_PAGE_ACCESS
+#undef ISOLINE_ARM64_REGISTER_OFFSET_ACCESS
+#undef ISOLINE_ARM64_UNSCALED_ACCESS
+#undef ISOLINE_ARM64_ACCESS_VALUE
+
 // Tables (#540). load_table_element(slot) [table, word_offset, row_offset]: the slot's word (ldur x), the slot
 // checkTable's guarded address.
 ISOLINE_ARM64_STEP_ROW(LoadTableElement,

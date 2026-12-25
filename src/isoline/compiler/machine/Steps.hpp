@@ -150,10 +150,20 @@ enum class Fact : uint8_t
     /// The instruction's operand is transformed before its form takes it (arm64's LSE sub and and: the
     /// operand negated, complemented).
     OperandTransformed,
+    /// The guard-page address's offset is past 0 and within an unscaled access's displacement (arm64's ldur:
+    /// up to 255 bytes).
+    GuardedOffsetUnscaled,
+    /// The guard-page address's offset is past an unscaled access's reach, and a scaled access's displacement
+    /// (arm64's ldr: a multiple of the access's size, up to 4095 of them).
+    GuardedOffsetScaled,
+    /// The pointer's bias is within an unscaled access's negative displacement (arm64's ldur: down to -256).
+    PointerBiasUnscaled,
+    /// The value the instruction stores is the constant 0: the zero register is stored.
+    StoredValueIsZero,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::OperandTransformed;
+inline constexpr auto LastFact = Fact::StoredValueIsZero;
 
 /// The most Facts a Facts holds: one bit of its 128 each (#528's E1, widened from 32 for stages 3 and 4, and
 /// from 64 for stages 5 to 7 by #541's E12).

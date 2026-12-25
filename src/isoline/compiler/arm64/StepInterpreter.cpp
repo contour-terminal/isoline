@@ -195,46 +195,7 @@ namespace
                     return machine::RegisterOperand { .name = machine::RegisterName::of(
                                                           physical(GeneralRegister::Zero)),
                                                       .role = operandRoleOf(operand.role) };
-                case Slot::Memory: {
-                    // [base, #displacement]: a constant (memoryAtOffset()), or an immediate of the
-                    // instruction (memoryAt()); a pinned register's field (contextAt(), stateAt()); or
-                    // [base, index] (indexedAt()).
-                    if ((operand.value & (PinnedContextMemory | PinnedStateMemory)) != 0)
-                    {
-                        auto const pinned = (operand.value & PinnedStateMemory) != 0
-                                                ? ExecutionStateRegister
-                                                : InstanceContextRegister;
-                        return machine::MemoryOperand { .base = machine::RegisterName::of(physical(pinned)),
-                                                        .displacement = static_cast<int64_t>(
-                                                            operand.value & PinnedDisplacementMask) };
-                    }
-                    if (static_cast<Slot>(operand.b) != Slot::None)
-                        return _writer.indexed(registerOf(static_cast<Slot>(operand.a), Role::Use),
-                                               registerOf(static_cast<Slot>(operand.b), Role::Use),
-                                               1);
-                    if ((operand.value & FaultSiteMemory) != 0)
-                    {
-                        // [base], a fault site: the memory the instruction's immediate 0 names, the block's
-                        // countdown (Writer::trapCountdownName()), as a guard-page access's.
-                        Require(!_inputs.immediates.empty());
-                        auto memory = std::get<machine::MemoryOperand>(
-                            _writer.at(registerOf(static_cast<Slot>(operand.a), Role::Use)));
-                        memory.faultMode = FaultMode::MayFault;
-                        memory.memory = static_cast<uint32_t>(_inputs.immediates[0]);
-                        memory.countdown = _writer.trapCountdownName();
-                        return memory;
-                    }
-                    auto displacement = static_cast<int64_t>(operand.value);
-                    if ((operand.value & DisplacementFromImmediate) != 0)
-                    {
-                        auto const which = static_cast<std::size_t>(operand.value & 0xFF);
-                        auto const transform = static_cast<ImmediateTransform>(
-                            (operand.value & ~DisplacementFromImmediate) >> DisplacementTransformShift);
-                        Require(which < _inputs.immediates.size());
-                        displacement = transformedImmediate(transform, _inputs.immediates[which], 64);
-                    }
-                    return _writer.at(registerOf(static_cast<Slot>(operand.a), Role::Use), displacement);
-                }
+                case Slot::Memory: return memoryOf(operand);
                 case Slot::Pool: // a row constant (RowConstantTable)
                     return machine::Immediate {
                         .value =
@@ -253,6 +214,56 @@ namespace
                 case Role::Value: break;
             }
             return _writer.use(reg);
+        }
+
+        /// The memory operand of the Memory step operand @p operand: a pinned register's field (contextAt(),
+        /// stateAt()); [base, index] (indexedAt(), indexedAtWord()); or [base, #displacement], a constant
+        /// (memoryAtOffset()), an immediate of the instruction (memoryAt()) or a selector's value of it
+        /// (memoryAtSelected()). A fault site (faultSite()) names the memory the instruction's immediate 0
+        /// does and the block's countdown (Writer::trapCountdownName()), as a guard-page access's.
+        [[nodiscard]] MachineOperand memoryOf(StepOperand const& operand)
+        {
+            if ((operand.value & (PinnedContextMemory | PinnedStateMemory)) != 0)
+            {
+                auto const pinned = (operand.value & PinnedStateMemory) != 0 ? ExecutionStateRegister
+                                                                             : InstanceContextRegister;
+                return machine::MemoryOperand { .base = machine::RegisterName::of(physical(pinned)),
+                                                .displacement = static_cast<int64_t>(
+                                                    operand.value & PinnedDisplacementMask) };
+            }
+            auto const base = registerOf(static_cast<Slot>(operand.a), Role::Use);
+            auto memory = machine::MemoryOperand {};
+            if (static_cast<Slot>(operand.b) != Slot::None)
+            {
+                memory = std::get<machine::MemoryOperand>(
+                    _writer.indexed(base, registerOf(static_cast<Slot>(operand.b), Role::Use), 1));
+                if ((operand.value & IndexZeroExtended) != 0)
+                    memory.extension = machine::IndexExtension::ZeroExtend32;
+            }
+            else
+                memory = std::get<machine::MemoryOperand>(_writer.at(base, displacementOf(operand)));
+            if ((operand.value & FaultSiteMemory) != 0)
+            {
+                Require(!_inputs.immediates.empty());
+                memory.faultMode = FaultMode::MayFault;
+                memory.memory = static_cast<uint32_t>(_inputs.immediates[0]);
+                memory.countdown = _writer.trapCountdownName();
+            }
+            return memory;
+        }
+
+        /// The displacement of the Memory step operand @p operand, which has no index.
+        [[nodiscard]] int64_t displacementOf(StepOperand const& operand) const
+        {
+            auto const fromImmediate = (operand.value & DisplacementFromImmediate) != 0;
+            if (!fromImmediate && (operand.value & DisplacementFromSelected) == 0)
+                return static_cast<int64_t>(operand.value & ~MemoryFlags);
+            auto const values = fromImmediate ? _inputs.immediates : _inputs.selected;
+            auto const which = static_cast<std::size_t>(operand.value & 0xFF);
+            auto const transform =
+                static_cast<ImmediateTransform>((operand.value & ~MemoryFlags) >> DisplacementTransformShift);
+            Require(which < values.size());
+            return transformedImmediate(transform, values[which], 64);
         }
 
         /// The code of the Condition operand @p operand: its own, or the folded comparison's
@@ -351,13 +362,37 @@ namespace
 
 TableForms tableFormsOf(FormTable table,
                         std::span<uint64_t const> immediates,
-                        intermediate::Type value) noexcept
+                        intermediate::Type value,
+                        machine::Facts facts) noexcept
 {
     // A global's value at its own width in word 0 of its cell (a Ref's row takes neither form).
     if (table == FormTable::GlobalLoad)
         return { .form = valueFormOf(value).load };
     if (table == FormTable::GlobalStore)
         return { .form = valueFormOf(value).store };
+    if (table == FormTable::Load || table == FormTable::LoadRegisterOffset || table == FormTable::Store
+        || table == FormTable::StoreRegisterOffset)
+    {
+        // A guard-page address at offset 0 is [base, index]; one of an offset a scaled access reaches
+        // [sum, #offset] scaled; any other address unscaled.
+        auto const column = table == FormTable::LoadRegisterOffset || table == FormTable::StoreRegisterOffset
+                                    || facts.containsAll(machine::Facts {
+                                        machine::Fact::OperandGuarded, machine::Fact::GuardedOffsetIsZero })
+                                ? AccessForm::RegisterOffset
+                            : facts.contains(machine::Fact::GuardedOffsetScaled) ? AccessForm::Scaled
+                                                                                 : AccessForm::Unscaled;
+        ISOLINE_PRECONDITION(immediates.size() > 1);
+        auto const size = static_cast<uint8_t>(immediates[1]);
+        if (table == FormTable::Load || table == FormTable::LoadRegisterOffset)
+        {
+            ISOLINE_PRECONDITION(immediates.size() > 3);
+            return { .form = mnemonicOf(loadFormOf(static_cast<intermediate::Type>(immediates[3]),
+                                                   size,
+                                                   static_cast<intermediate::Extension>(immediates[2])),
+                                        column) };
+        }
+        return { .form = mnemonicOf(storeFormOf(value, size), column) };
+    }
     ISOLINE_PRECONDITION(immediates.size() > 1);
     auto const& width = atomicWidthForms(immediates[1]);
     switch (table)
@@ -374,6 +409,10 @@ TableForms tableFormsOf(FormTable table,
         }
         case FormTable::GlobalLoad:
         case FormTable::GlobalStore:
+        case FormTable::Load:
+        case FormTable::Store:
+        case FormTable::LoadRegisterOffset:
+        case FormTable::StoreRegisterOffset:
         case FormTable::None: break;
     }
     ISOLINE_INVARIANT(false); // a row of its own forms reads no table
