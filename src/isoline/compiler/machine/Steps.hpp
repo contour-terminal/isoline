@@ -9,6 +9,7 @@
 // some combination, and the result is defined under each. What a step's form means is the target's (its
 // Meanings.def); this header holds only what every target shares. See docs/design/528-lowering-as-data.md.
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstddef>
@@ -140,6 +141,36 @@ class Facts
 
     uint32_t _bits = 0;
 };
+
+/// One fact that implies another: whatever computes the first finds the second true too, so no instruction
+/// has the first without the second.
+struct FactImplication
+{
+    Fact fact;    ///< The fact.
+    Fact implied; ///< What it implies.
+};
+
+/// Every fact that implies another. isWellFormed() checks a row under the combinations of its facts that can
+/// hold: none that has a fact without what it implies.
+inline constexpr auto FactImplications = std::to_array<FactImplication>({
+    /// 0 fits any displacement.
+    { .fact = Fact::OffsetIsZero, .implied = Fact::OffsetFitsDisplacement },
+    /// Every offset is a multiple of 1.
+    { .fact = Fact::SpanIsOne, .implied = Fact::OffsetAlignedToSpan },
+    /// 1 is a power of two: its division is a shift (machine::unsignedDivision32()).
+    { .fact = Fact::DivisorIsOne, .implied = Fact::DivisionByShift },
+});
+
+/// @return Whether some instruction of which a row tests @p named can have exactly @p facts of them: none
+///         holds without what it implies, where the row tests that too (FactImplications). A fact the row
+///         does not test is not in @p facts whether or not it holds.
+[[nodiscard]] constexpr bool isPossible(Facts facts, Facts named) noexcept
+{
+    return std::ranges::none_of(FactImplications, [facts, named](FactImplication const& implication) {
+        return facts.contains(implication.fact) && named.contains(implication.implied)
+               && !facts.contains(implication.implied);
+    });
+}
 
 /// What a step does.
 enum class StepKind : uint8_t
@@ -440,10 +471,10 @@ namespace detail
     }
 } // namespace detail
 
-/// Checks a row's steps under every combination of the facts they name: each register defined before it is
-/// read and at most once (the instruction's operands are defined on entry and never again), each step
-/// applying under some combination, and the result defined at the end under each (never, of a row of no
-/// result).
+/// Checks a row's steps under every combination of the facts they name that can hold (isPossible()): each
+/// register defined before it is read and at most once (the instruction's operands are defined on entry and
+/// never again), each step applying under some combination, and the result defined at the end under each
+/// (never, of a row of no result).
 /// @param steps The row's steps, in order.
 /// @param result Whether the row's instruction has a result.
 /// @return Ok, or the first fault found.
@@ -479,6 +510,8 @@ namespace detail
         for (auto const position: std::views::iota(0U, factCount))
             if ((mask & (1U << position)) != 0)
                 facts |= factBits[position];
+        if (!isPossible(Facts::fromBits(facts), named))
+            continue;
         if (auto const fault = detail::faultUnder(steps, result, Facts::fromBits(facts), applied);
             fault != WellFormedness::Ok)
             return fault;

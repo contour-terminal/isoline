@@ -263,3 +263,43 @@ TEST_CASE("Steps.slotsAreClassifiedByKindNotPosition")
     CHECK_FALSE(isRegisterSlot(Slot::OperandAddress));
     CHECK_FALSE(isRegisterSlot(Slot::None));
 }
+
+TEST_CASE("Steps.impossibleFactCombinationsAreNotChecked")
+{
+    // A fact that implies another (FactImplications) never holds without it: a row is checked under the
+    // combinations that can hold. A step live only where the first holds and the second not never applies,
+    // and a result left undefined only there is no fault.
+    for (auto const& implication: isoline::compiler::machine::FactImplications)
+    {
+        auto const fact = Facts { implication.fact };
+        auto const implied = Facts { implication.implied };
+        auto const both = fact.unitedWith(implied);
+        auto const covered = std::array {
+            step(StepKind::Copy, { def(Slot::Result), use(Slot::Operand0) }, implied),
+            step(StepKind::Copy, { def(Slot::Result), use(Slot::Operand0) }, Facts {}, both),
+        };
+        CHECK(isWellFormed(covered) == WellFormedness::Ok);
+        auto const impossible = std::array {
+            covered[0],
+            covered[1],
+            step(StepKind::Copy, { def(Slot::Result), use(Slot::Operand0) }, fact, implied),
+        };
+        CHECK(isWellFormed(impossible) == WellFormedness::NeverApplies);
+    }
+    // Of a row that tests both, and of one that tests only the first: what it does not test is no fact.
+    using isoline::compiler::machine::isPossible;
+    auto const named = Facts { Fact::OffsetIsZero, Fact::OffsetFitsDisplacement };
+    CHECK(isPossible(named, named));
+    CHECK_FALSE(isPossible(Facts { Fact::OffsetIsZero }, named));
+    CHECK(isPossible(Facts { Fact::OffsetFitsDisplacement }, named));
+    CHECK(isPossible(Facts { Fact::OffsetIsZero }, Facts { Fact::OffsetIsZero }));
+    // A row that tests the first alone is checked where it holds.
+    auto const alone = std::array {
+        step(StepKind::Copy, { def(Slot::Result), use(Slot::Operand0) }, Facts { Fact::OffsetIsZero }),
+        step(StepKind::Copy,
+             { def(Slot::Result), use(Slot::Operand0) },
+             Facts {},
+             Facts { Fact::OffsetIsZero }),
+    };
+    CHECK(isWellFormed(alone) == WellFormedness::Ok);
+}
