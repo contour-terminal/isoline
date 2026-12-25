@@ -2065,17 +2065,34 @@ std::vector<ShuffleCaseText> const& shuffleTexts()
     return texts;
 }
 
-/// The tiers a float case (#538) is selected at: SSE2 (legacy forms, no roundss), SSE4.1 (roundss), AVX2
-/// (VEX forms, FMA) and AVX-512.
-constexpr auto FloatTiers = std::to_array<std::string_view>({ "SSE2", "SSE4.1", "AVX2", "AVX-512 full" });
+/// A tier a float case (#538) is selected at, and what of the float rows its features reach.
+struct FloatTier
+{
+    std::string_view name; ///< Its SimdTierTable row's name, or AvxAloneTier.
+    bool hasRoundss;       ///< SSE4.1's roundss and the rows that need it.
+    bool hasVex;           ///< AVX: the VEX forms.
+    bool hasFma;           ///< FMA: no fused multiply-add stub.
+};
+
+/// The tiers a float case is selected at: SSE2 (legacy forms, no roundss), SSSE3 (the same), SSE4.1 and
+/// SSE4.2 (roundss), AVX alone (VEX forms, neither SSE4.1's rows nor FMA), AVX2 (VEX forms, FMA) and AVX-512.
+constexpr auto FloatTiers = std::to_array<FloatTier>({
+    { "SSE2", false, false, false },
+    { "SSSE3", false, false, false },
+    { "SSE4.1", true, false, false },
+    { "SSE4.2", true, false, false },
+    { AvxAloneTier, false, true, false },
+    { "AVX2", true, true, true },
+    { "AVX-512 full", true, true, true },
+});
 
 /// Which of FloatTiers a float case is selected at.
 enum class FloatTierSet : uint8_t
 {
     Every,    ///< Every tier.
-    BelowFma, ///< SSE2 and SSE4.1: a fused multiply-add's stub.
-    Sse2,     ///< SSE2 alone.
-    Avx,      ///< AVX2 and AVX-512: a VEX row's.
+    BelowFma, ///< The tiers without FMA: a fused multiply-add's stub.
+    Legacy,   ///< The tiers without AVX: a legacy SSE row's.
+    Avx,      ///< The tiers with AVX: a VEX row's.
 };
 
 /// One float case's text (#538): its family, the row it selects at SSE2 and at the tiers above it, its mode.
@@ -2213,8 +2230,8 @@ std::vector<FloatText> const& floatTexts()
         add("floatVector", FusedMultiplyAddF64x2, R"((module (func (param v128 v128 v128) (result v128) (f64x2.relaxed_madd (local.get 0) (local.get 1) (local.get 2)))))", ExecutionMode::Production, FloatTierSet::BelowFma);
         add("floatVector", FusedNegatedMultiplyAddF64x2, R"((module (func (param v128 v128 v128) (result v128) (f64x2.relaxed_nmadd (local.get 0) (local.get 1) (local.get 2)))))", ExecutionMode::Production, FloatTierSet::BelowFma);
         // clang-format on
-        // canonicalizeNanVector after a vector float operation in Deterministic mode: legacy SSE at SSE2 and
-        // SSE4.1, its VEX row above.
+        // canonicalizeNanVector after a vector float operation in Deterministic mode: legacy SSE below AVX,
+        // its VEX row from AVX on.
         for (
             auto const wat:
             { std::string_view {
@@ -2227,7 +2244,7 @@ std::vector<FloatText> const& floatTexts()
                                CanonicalizeNanVector,
                                wat,
                                ExecutionMode::Deterministic,
-                               FloatTierSet::BelowFma });
+                               FloatTierSet::Legacy });
             result.push_back({ "floatVector",
                                CanonicalizeNanVectorAvx,
                                CanonicalizeNanVectorAvx,
@@ -2281,14 +2298,12 @@ std::vector<VectorCase> vectorCases()
     for (auto const& text: floatTexts())
         for (auto const tier: FloatTiers)
         {
-            auto const isSse2 = tier == FloatTiers.front();
-            auto const isFma =
-                tier == std::string_view { "AVX2" } || tier == std::string_view { "AVX-512 full" };
-            if ((text.tiers == FloatTierSet::BelowFma && isFma)
-                || (text.tiers == FloatTierSet::Sse2 && !isSse2)
-                || (text.tiers == FloatTierSet::Avx && !isFma))
+            if ((text.tiers == FloatTierSet::BelowFma && tier.hasFma)
+                || (text.tiers == FloatTierSet::Legacy && tier.hasVex)
+                || (text.tiers == FloatTierSet::Avx && !tier.hasVex))
                 continue;
-            cases.push_back({ text.family, tier, isSse2 ? text.row : text.sse41Row, text.mode, text.wat });
+            cases.push_back(
+                { text.family, tier.name, tier.hasRoundss ? text.sse41Row : text.row, text.mode, text.wat });
         }
     // The stubs' calls under the Microsoft x64 convention too, whose words cross the stack and whose results
     // return through a hidden pointer: a rounding below SSE4.1 of each width, and a fused multiply-add.
@@ -2296,7 +2311,7 @@ std::vector<VectorCase> vectorCases()
         if (text.row == SelectionRowId::F64Nearest || text.row == SelectionRowId::F32Ceil
             || text.row == SelectionRowId::FusedMultiplyAddF32x4)
             cases.push_back({ text.family,
-                              FloatTiers.front(),
+                              FloatTiers.front().name,
                               text.row,
                               text.mode,
                               text.wat,
