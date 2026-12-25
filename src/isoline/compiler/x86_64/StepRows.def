@@ -610,4 +610,10 @@ ISOLINE_X86_64_STEP_ROW(CheckAlignment,
     instruction(Mnemonic::Test32RI, { use(Operand0), immediateOf(2, LessOne) }, Facts { OffsetAlignedToSpan }, Facts { SpanIsOne }),
     trapIf(NotEqual, TrapCode::UnalignedAtomic, {}, Facts { SpanIsOne }))
 
+// v128.const (P5b Decision D11): Pseudo::LoadVectorConstant of its two quadwords into a V128 register, whose
+// expansion makes zero by pxor, all ones by pcmpeqd and any other a load of the module's pool, in the
+// function's encoding: which one is the constant's to say, not a fact of the row's.
+ISOLINE_X86_64_STEP_ROW(VectorConstant,
+    pseudo(Pseudo::LoadVectorConstant, { def(Result), immediateOf(0), immediateOf(1) }))
+
 // clang-format on

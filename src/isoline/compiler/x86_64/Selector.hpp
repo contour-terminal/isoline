@@ -321,9 +321,6 @@ enum class EmitterKind : uint8_t
     /// canonicalizeNanVector: the CanonicalizeNanSingles or CanonicalizeNanDoubles sequence, by the lanes
     /// its immediate names, in the row's VectorEncoding (P5b Decision D13).
     CanonicalizeNanVector,
-    /// v128.const (P5b Decision D11): pxor for zero, pcmpeqd for all ones, else a load of the module's pool,
-    /// in the function's encoding (vectorEncodingFor()).
-    VectorConstant,
     /// The vector sequence VectorChoiceTable chooses for the instruction's shape and lane at the row's
     /// VectorTier (its parameter), in the function's encoding: a vector load, a lane's load, store, extract
     /// or replace (P5b Task 23).

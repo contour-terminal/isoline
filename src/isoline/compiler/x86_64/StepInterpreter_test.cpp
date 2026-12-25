@@ -35,11 +35,14 @@
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/Meanings.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/StepInterpreter.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
 #include <isoline/compiler/x86_64/testing/Evaluator.hpp>
 #include <isoline/compiler/x86_64/testing/Selection.hpp>
+#include <isoline/compiler/x86_64/testing/SimdLowering.hpp>
 #include <isoline/compiler/x86_64/testing/StepGuards.hpp>
+#include <isoline/runtime/ExecutionMode.hpp>
 #include <isoline/runtime/MemoryLayoutTable.hpp>
 #include <isoline/text/TextLimits.hpp>
 #include <isoline/text/TopLevel.hpp>
@@ -1978,6 +1981,96 @@ void checkIntegerFamily(std::string_view family)
     CHECK(checked > 0);
 }
 
+/// One function, written as WebAssembly text, whose vector row (#537) a case selects at a SimdTierTable tier.
+struct VectorCase
+{
+    std::string_view family;              ///< The test that checks it.
+    std::string_view tier;                ///< Its SimdTierTable row's name.
+    SelectionRowId row;                   ///< The row it selects.
+    isoline::runtime::ExecutionMode mode; ///< The mode it translates in (a relaxed operation's row).
+    std::string_view wat;                 ///< The module; its function 0 is selected.
+};
+
+/// The name of @p vector's case: its text's family, its tier and its mode, and its text.
+std::string nameOf(VectorCase const& vector)
+{
+    return std::format("{} {} {} {}",
+                       vector.family,
+                       vector.tier,
+                       vector.mode == isoline::runtime::ExecutionMode::Production ? "production"
+                                                                                  : "deterministic",
+                       vector.wat);
+}
+
+/// Every vector case: each text at each tier that selects its row.
+std::vector<VectorCase> vectorCases()
+{
+    using enum SelectionRowId;
+    using isoline::runtime::ExecutionMode;
+    // clang-format off
+    constexpr auto ConstantTexts = std::to_array<std::string_view>({
+        R"((module (func (result v128) (v128.const i64x2 0 0))))",
+        R"((module (func (result v128) (v128.const i64x2 -1 -1))))",
+        R"((module (func (result v128) (v128.const i32x4 1 2 3 4))))",
+        R"((module (func (result v128) (local v128) (local.set 0 (v128.const i32x4 1 2 3 4))
+            (i32x4.add (local.get 0) (local.get 0)))))",
+    });
+    constexpr auto SwizzleText = std::string_view {
+        R"((module (func (param v128 v128) (result v128) (i8x16.swizzle (local.get 0) (local.get 1)))))" };
+    constexpr auto RelaxedSwizzleText = std::string_view {
+        R"((module (func (param v128 v128) (result v128) (i8x16.relaxed_swizzle (local.get 0) (local.get 1)))))" };
+    // clang-format on
+    auto cases = std::vector<VectorCase> {};
+    for (auto const tier: { "SSE2", "AVX2", "AVX-512 full" })
+        for (auto const text: ConstantTexts)
+            cases.push_back({ "constant", tier, V128Const, ExecutionMode::Production, text });
+    cases.push_back({ "swizzle", "SSE2", I8x16Swizzle, ExecutionMode::Production, SwizzleText });
+    cases.push_back(
+        { "swizzle", "SSE2", I8x16RelaxedSwizzle, ExecutionMode::Deterministic, RelaxedSwizzleText });
+    cases.push_back(
+        { "swizzle", "SSE2", I8x16RelaxedSwizzleProduction, ExecutionMode::Production, RelaxedSwizzleText });
+    return cases;
+}
+
+/// The function @p vector's case selects, selected at its tier.
+std::unique_ptr<isoline::compiler::x86_64::testing::Selected> selectedOf(VectorCase const& vector)
+{
+    auto const bytes = isoline::text::compileText(vector.wat, isoline::text::TextLimits {});
+    REQUIRE(bytes.has_value());
+    auto const tier = std::ranges::find(
+        isoline::compiler::x86_64::SimdTierTable, vector.tier, &isoline::compiler::x86_64::SimdTierRow::name);
+    REQUIRE(tier != isoline::compiler::x86_64::SimdTierTable.end());
+    auto options = isoline::compiler::x86_64::testing::simdSelection(tier->features);
+    options.translation.mode = vector.mode;
+    return selectOf(*bytes, options);
+}
+
+/// What the old emitters selected for every vector case, captured from the tree before its row was converted
+/// (X86_64Steps.captureOldVectorEmissions).
+constexpr auto OldVectorEmissions = std::to_array<OldEmission>({
+#include "testing/OldVectorEmissions.inc"
+});
+
+/// Checks every vector case of @p family against the old emitters' function.
+void checkVectorFamily(std::string_view family)
+{
+    auto checked = 0;
+    for (auto const& vector: vectorCases())
+    {
+        if (vector.family != family)
+            continue;
+        auto const name = nameOf(vector);
+        INFO(name);
+        auto const selected = selectedOf(vector);
+        CHECK(selected->statistics.hitsOf(vector.row) == 1);
+        auto const row = std::ranges::find(OldVectorEmissions, std::string_view { name }, &OldEmission::name);
+        REQUIRE(row != OldVectorEmissions.end());
+        CHECK(textOf(*selected->function) == row->text);
+        ++checked;
+    }
+    CHECK(checked > 0);
+}
+
 } // namespace
 
 TEST_CASE("X86_64Steps.rowsAreWellFormed")
@@ -2456,6 +2549,43 @@ TEST_CASE("X86_64Steps.captureOldGuardEmissions", "[.capture]")
         out << "    { \"" << text.name << "\",\n      R\"text(" << textOf(*selected->function)
             << ")text\" },\n";
     }
+}
+
+TEST_CASE("X86_64Steps.captureOldVectorEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldVectorEmissions for every vector case it
+    // lacks: run on the tree before a vector row is converted, and appended to
+    // testing/OldVectorEmissions.inc.
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& vector: vectorCases())
+    {
+        auto const name = nameOf(vector);
+        if (std::ranges::contains(OldVectorEmissions, std::string_view { name }, &OldEmission::name))
+            continue;
+        INFO(name);
+        auto const selected = selectedOf(vector);
+        CHECK(selected->statistics.hitsOf(vector.row) == 1);
+        out << "    { R\"name(" << name << ")name\",\n      R\"text(" << textOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
+
+TEST_CASE("X86_64Steps.vectorConstantEmitsTheOldCode")
+{
+    // v128.const at SSE2, AVX2 and AVX-512: Pseudo::LoadVectorConstant of its two quadwords into a V128
+    // register, whose expansion makes zero, all ones or a load of the module's pool entry (P5b D11).
+    checkVectorFamily("constant");
+}
+
+TEST_CASE("X86_64Steps.swizzleStubEmitsTheOldCode")
+{
+    // i8x16.swizzle and i8x16.relaxed_swizzle (both modes) at SSE2, which has no pshufb: both operands split
+    // into their quadwords (movq, pshufd 0xEE, movq), VectorSwizzle called per half on the vector's two and
+    // the half's indices, and the two values joined (movq, movq, movaps, punpcklqdq).
+    checkVectorFamily("swizzle");
 }
 
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")

@@ -3499,16 +3499,6 @@ namespace
         auto const immediates = immediatesOf(index);
         switch (row.emitter.kind)
         {
-            case EmitterKind::VectorConstant: {
-                // Zero, all ones or a pool entry, by the pseudo-instruction's expansion (P5b Decision D11).
-                auto const result = _writer.wide();
-                _writer.emit(Pseudo::LoadVectorConstant,
-                             { _writer.def(result),
-                               immediate(static_cast<int64_t>(immediates[0])),
-                               immediate(static_cast<int64_t>(immediates[1])) });
-                define(index, result);
-            }
-                return;
             case EmitterKind::VectorChoice: emitVectorChoice(row, index); return;
             case EmitterKind::Shuffle: emitShuffle(index); return;
             case EmitterKind::SwizzleStub:
