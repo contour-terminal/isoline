@@ -27,7 +27,7 @@ import pathlib
 import shutil
 import sys
 
-PINNED_VERSION = "0.263.0"  # wit-parser of wasm-tools 1.263.0, pinned apart from the tool (scripts/tools.lock)
+PINNED_VERSION = "0.264.0"  # wit-parser of wasm-tools 1.264.0 (scripts/tools.lock)
 DESTINATION = pathlib.Path(__file__).resolve().parent / "corpus"
 # The tests' file kinds, as wit-parser's tests/all.rs finds them: every other file is not a test.
 TEST_SUFFIXES = (".wit", ".md", ".wat", ".wasm")

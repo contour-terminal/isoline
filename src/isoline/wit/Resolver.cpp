@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <limits>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -206,6 +207,8 @@ class Resolver
                 item.resolved = *world;
             }
         }
+        if (auto deep = refuseDeepTypes(); !deep)
+            return std::unexpected { std::move(deep.error()) };
         if (auto checked = checkFunctionResults(); !checked)
             return std::unexpected { std::move(checked.error()) };
         return std::move(_resolve);
@@ -447,19 +450,16 @@ class Resolver
         auto const* package = &_packages[from.package];
         if (path.package)
         {
-            auto const matches = [&path](Package const& candidate) {
+            auto const exact = std::ranges::find_if(_packages, [&path](Package const& candidate) {
                 return candidate.name.packageNamespace == path.package->packageNamespace
-                       && candidate.name.name == path.package->name;
-            };
-            auto const exact = std::ranges::find_if(_packages, [&](Package const& candidate) {
-                return matches(candidate) && candidate.name.version == path.package->version;
+                       && candidate.name.name == path.package->name
+                       && candidate.name.version == path.package->version;
             });
-            if (exact != _packages.end())
-                package = &*exact;
-            else if (!path.package->version && std::ranges::count_if(_packages, matches) == 1)
-                package = &*std::ranges::find_if(_packages, matches);
-            else
+            // A path without a version names the unversioned package only, as wit-parser 0.264 has it
+            // (its unversioned-dep test): never a versioned one, even the only one of that name.
+            if (exact == _packages.end())
                 return unknown();
+            package = &*exact;
         }
         else if (kind == ItemKind::Interface)
         {
@@ -787,7 +787,9 @@ class Resolver
             case ast::TypeExpressionKind::ErrorContext: type.children = std::move(children); break;
         }
         type.kind = std::ranges::find(ExpressionRows, expression.kind, &ExpressionRow::expression)->kind;
-        return _resolve._types.intern(std::move(type));
+        auto const id = _resolve._types.intern(std::move(type));
+        _depthChecks.push_back(DepthCheck { .type = id, .document = document });
+        return id;
     }
 
     /// Brings the names of a `use` into a scope, as aliases owned by the interface or world using them.
@@ -817,6 +819,7 @@ class Resolver
             alias.children = { found->second };
             alias.position = name.position;
             auto const id = _resolve._types.add(std::move(alias));
+            _depthChecks.push_back(DepthCheck { .type = id, .document = document });
             scope.emplace(local, id);
             types.push_back(id);
         }
@@ -851,11 +854,128 @@ class Resolver
             type.docs = definition->docs;
             type.position = definition->position;
             auto const id = _resolve._types.add(std::move(type));
+            _depthChecks.push_back(DepthCheck { .type = id, .document = document });
             scope.emplace(definition->name, id);
             types.push_back(id);
             slots.emplace_back(definition, id);
         }
         return slots;
+    }
+
+    /// A type to hold to WitLimits::maxTypeNesting once every type is filled, and the file that writes it.
+    struct DepthCheck
+    {
+        TypeId type {};           ///< The type.
+        std::size_t document = 0; ///< The file that writes it.
+    };
+
+    /// How a type adds to the depth of the deepest type it names directly (wit-parser's check_type_depth).
+    enum class DepthStep : uint8_t
+    {
+        None, ///< A primitive, which wit-parser holds as no type definition: none deep.
+        Same, ///< An alias of an anonymous type: one definition with it in wit-parser, as deep as it.
+        One,  ///< Any other type: one deeper.
+    };
+
+    [[nodiscard]] DepthStep depthStepOf(Type const& type) const
+    {
+        if (type.kind == TypeKind::ErrorContext
+            || std::ranges::contains(PrimitiveRows, type.kind, &PrimitiveRow::kind))
+            return DepthStep::None;
+        if (type.kind == TypeKind::Alias && !type.children.empty())
+        {
+            auto const& target = _resolve._types.at(type.children.front());
+            if (target.name.empty() && depthStepOf(target) == DepthStep::One)
+                return DepthStep::Same;
+        }
+        return DepthStep::One;
+    }
+
+    /// The types a type names directly, for its depth: its children and present payloads; a resource's
+    /// functions are not part of it.
+    [[nodiscard]] static std::vector<TypeId> depthPartsOf(Type const& type)
+    {
+        auto parts = type.children;
+        for (auto const& payload: type.payloads)
+            if (payload)
+                parts.push_back(*payload);
+        return parts;
+    }
+
+    /// How deep a type is, through named types and aliases: one deeper than the deepest type it names
+    /// directly (DepthStep), with an explicit stack.
+    /// @param root The type.
+    /// @param depths The depths known so far, by TypeId; unknown ones are the maximum value.
+    /// @return Its depth; or none when it is WitLimits::maxTypeNesting deep or deeper.
+    [[nodiscard]] std::optional<uint32_t> depthOf(TypeId root, std::vector<uint32_t>& depths) const
+    {
+        constexpr auto Unknown = std::numeric_limits<uint32_t>::max();
+        struct Frame
+        {
+            TypeId type;               ///< The type.
+            DepthStep step;            ///< What it adds.
+            std::vector<TypeId> parts; ///< The types it names directly.
+            std::size_t next;          ///< How many of them are measured.
+            uint32_t deepest;          ///< The deepest of them so far.
+            uint32_t onPath; ///< The types adding one from the root to it: no more than root's depth.
+        };
+        auto const frameOf = [this](TypeId type, uint32_t above) {
+            auto const& of = _resolve._types.at(type);
+            auto const step = depthStepOf(of);
+            return Frame { .type = type,
+                           .step = step,
+                           .parts = depthPartsOf(of),
+                           .next = 0,
+                           .deepest = 0,
+                           .onPath = above + (step == DepthStep::One ? 1U : 0U) };
+        };
+        if (depths.at(root) != Unknown)
+            return depths[root] < _limits.maxTypeNesting ? std::optional { depths[root] } : std::nullopt;
+        auto stack = std::vector<Frame> { frameOf(root, 0) };
+        while (!stack.empty())
+        {
+            auto& frame = stack.back();
+            if (frame.onPath >= _limits.maxTypeNesting)
+                return std::nullopt;
+            if (frame.next < frame.parts.size())
+            {
+                auto const part = frame.parts[frame.next++];
+                if (depths.at(part) != Unknown)
+                    frame.deepest = std::max(frame.deepest, depths[part]);
+                else
+                    stack.push_back(frameOf(part, frame.onPath));
+                continue;
+            }
+            auto depth = uint32_t { 0 };
+            switch (frame.step)
+            {
+                case DepthStep::None: break;
+                case DepthStep::Same: depth = frame.deepest; break;
+                case DepthStep::One: depth = frame.deepest + 1; break;
+            }
+            depths[frame.type] = depth;
+            if (depth >= _limits.maxTypeNesting)
+                return std::nullopt;
+            stack.pop_back();
+            if (!stack.empty())
+                stack.back().deepest = std::max(stack.back().deepest, depth);
+        }
+        return depths[root];
+    }
+
+    /// Refuses a type WitLimits::maxTypeNesting deep or deeper, counting named types and aliases
+    /// (wit-parser's MAX_TYPE_DEPTH), the first in the order the types were written.
+    [[nodiscard]] WitResult<void> refuseDeepTypes() const
+    {
+        auto depths = std::vector<uint32_t>(_resolve._types.size(), std::numeric_limits<uint32_t>::max());
+        for (auto const& [type, document]: _depthChecks)
+            if (!depthOf(type, depths))
+            {
+                auto const& deep = _resolve._types.at(type);
+                return std::unexpected { error(
+                    WitErrorCode::NestingTooDeep, document, deep.position, deep.name) };
+            }
+        return {};
     }
 
     /// Fills a record's slot with its fields.
@@ -1604,6 +1724,8 @@ class Resolver
         0; ///< The entries of every world resolved so far (WitLimits::maxWorldEntries).
     /// The requirements on types not filled yet, of the scope fillTypeSlots() fills: checked at its end.
     std::vector<TypeCheck> _deferredChecks;
+    /// Every type written, in the order written: held to WitLimits::maxTypeNesting once all are filled.
+    std::vector<DepthCheck> _depthChecks;
 };
 
 WitResult<Resolve> resolve(std::span<PackageSource const> packages,

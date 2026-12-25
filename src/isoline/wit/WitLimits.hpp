@@ -28,7 +28,8 @@ struct WitLimits
     uint32_t maxIdentifierBytes = 1'024;
 
     /// The deepest nesting of type expressions accepted: P11's maxTypeDepth, so that every type a WIT
-    /// document spells is one a component may carry.
+    /// document spells is one a component may carry. Resolution holds types to it through named types and
+    /// aliases too (wit-parser 0.264's MAX_TYPE_DEPTH): a type this many deep is refused.
     uint32_t maxTypeNesting = 100;
 
     /// The most syntax nodes (items, functions, fields, cases, type expressions) one document may hold.

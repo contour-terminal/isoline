@@ -273,8 +273,100 @@ TEST_CASE("Resolver.versionsMatchExactly")
     CHECK(error.code == WitErrorCode::UnknownName);
     CHECK(error.subject == "x:y@1.0.0/i");
     resolveOk({ supplied, packageOf("a.wit", "package a:b; interface j { use x:y/i@1.2.0.{t}; }") });
-    // Without a version, the only package of that name.
-    resolveOk({ supplied, packageOf("a.wit", "package a:b; interface j { use x:y/i.{t}; }") });
+    // Without a version, a path names the unversioned package only (wit-parser 0.264's unversioned-dep), even
+    // when a versioned one is the only package of that name.
+    auto const unversioned =
+        resolveError({ supplied, packageOf("a.wit", "package a:b; interface j { use x:y/i.{t}; }") });
+    CHECK(unversioned.code == WitErrorCode::UnknownName);
+    CHECK(unversioned.subject == "x:y/i");
+    resolveOk({ packageOf("x.wit", "package x:y; interface i { type t = u8; }"),
+                packageOf("a.wit", "package a:b; interface j { use x:y/i.{t}; }") });
+}
+
+namespace
+{
+
+/// An interface `i` of `count` type definitions, each built on the previous one by @p step, which forms the
+/// definition of type `n` from the name of type `n - 1`; type 0 is @p first.
+std::string chainOf(std::size_t count, std::string_view first, std::string (*step)(std::size_t, std::string))
+{
+    auto text = std::format("package a:b; interface i {{ {}", first);
+    for (auto const n: std::views::iota(std::size_t { 1 }, count))
+        text += step(n, std::format("t{}", n - 1));
+    return text + " }";
+}
+
+std::string aliasStep(std::size_t n, std::string previous)
+{
+    return std::format(" type t{} = {};", n, previous);
+}
+
+std::string recordStep(std::size_t n, std::string previous)
+{
+    return std::format(" record t{} {{ x: {} }}", n, previous);
+}
+
+} // namespace
+
+TEST_CASE("Resolver.typeNestingCountsNames")
+{
+    // wit-parser 0.264's MAX_TYPE_DEPTH, through named types and aliases: a type is one deeper than the
+    // deepest type it names directly (a primitive is none deep), and one 100 deep is refused.
+    resolveOk({ packageOf("a.wit", chainOf(99, "type t0 = u32;", aliasStep)) });
+    auto const aliases = resolveError({ packageOf("a.wit", chainOf(100, "type t0 = u32;", aliasStep)) });
+    CHECK(aliases.code == WitErrorCode::NestingTooDeep);
+    CHECK(aliases.subject == "t99");
+
+    resolveOk({ packageOf("a.wit", chainOf(99, "record t0 { x: u32 }", recordStep)) });
+    auto const records =
+        resolveError({ packageOf("a.wit", chainOf(100, "record t0 { x: u32 }", recordStep)) });
+    CHECK(records.code == WitErrorCode::NestingTooDeep);
+    CHECK(records.subject == "t99");
+
+    // Written in any order: a type declared before the types it names counts once they are filled.
+    auto reversed = chainOf(99, "type t0 = u32;", aliasStep);
+    reversed.insert(reversed.find('{') + 1, " type t99 = t98;");
+    CHECK(resolveError({ packageOf("a.wit", reversed) }).subject == "t99");
+}
+
+TEST_CASE("Resolver.typeNestingCountsAnonymousTypes")
+{
+    // An anonymous type is a type too: a list of a type 99 deep is 100 deep, in a function or a resource's
+    // method as in a definition. A definition of an anonymous type is that type, not one more.
+    auto const chain = chainOf(99, "type t0 = u32;", aliasStep);
+    auto const with = [&chain](std::string_view tail) {
+        return chain.substr(0, chain.size() - 1) + std::string { tail } + " }";
+    };
+    resolveOk({ packageOf("a.wit", with("type ok = option<t97>; record r { x: list<t96> }")) });
+    auto const named = resolveError({ packageOf("a.wit", with("type deep = list<t98>;")) });
+    CHECK(named.code == WitErrorCode::NestingTooDeep);
+    CHECK(named.subject == "deep");
+    for (auto const* tail: { "record r { x: list<t98> }",
+                             "f: func(a: list<t98>);",
+                             "f: func() -> result<t98>;",
+                             "resource r { m: func(a: tuple<t98>); }" })
+    {
+        INFO(tail);
+        CHECK(resolveError({ packageOf("a.wit", with(tail)) }).code == WitErrorCode::NestingTooDeep);
+    }
+}
+
+TEST_CASE("Resolver.typeNestingCountsHandlesAndUses")
+{
+    // A handle is one deeper than its resource; a `use` brings a type in as an alias, one deeper again.
+    auto const handles = chainOf(98, "resource t0;", [](std::size_t n, std::string previous) {
+        return n == 1 ? std::format(" type t1 = own<{}>;", previous) : aliasStep(n, std::move(previous));
+    });
+    resolveOk({ packageOf("a.wit", handles) });
+    auto const deeper = handles.substr(0, handles.size() - 1) + "type t98 = t97; type t99 = t98; }";
+    CHECK(resolveError({ packageOf("a.wit", deeper) }).subject == "t99");
+
+    resolveOk(
+        { packageOf("a.wit", chainOf(98, "type t0 = u32;", aliasStep) + " interface j { use i.{t97}; }") });
+    auto const used = resolveError(
+        { packageOf("a.wit", chainOf(99, "type t0 = u32;", aliasStep) + " interface j { use i.{t98}; }") });
+    CHECK(used.code == WitErrorCode::NestingTooDeep);
+    CHECK(used.subject == "t98");
 }
 
 TEST_CASE("Resolver.fixedLengthListRefused")
