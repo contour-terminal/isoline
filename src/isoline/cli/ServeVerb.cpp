@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <core/async/Task.hpp>
-#include <core/async/ThreadPoolExecutor.hpp>
 #include <core/net/EventLoop.hpp>
 #include <core/net/Sockets.hpp>
 #include <core/net/TerminationRequests.hpp>
@@ -36,12 +35,14 @@
 #include <isoline/component/api/Component.hpp>
 #include <isoline/component/api/ComponentStore.hpp>
 #include <isoline/component/api/Linker.hpp>
+#include <isoline/wasi/BlockingExecutor.hpp>
 #include <isoline/wasi/CallRecorder.hpp>
 #include <isoline/wasi/NativeWasiServices.hpp>
 #include <isoline/wasi/StoreThread.hpp>
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/WasiHost.hpp>
 #include <isoline/wasi/WasiLimits.hpp>
+#include <isoline/wasi/http/ComponentNetwork.hpp>
 #include <isoline/wasi/http/HostService.hpp>
 #include <isoline/wasi/http/WasiHttp.hpp>
 #include <isoline/wasi/policy/KeyDirectoryGuard.hpp>
@@ -57,9 +58,6 @@ namespace
 
     /// The start of the name of the interface a service exports (D9).
     constexpr auto ServiceInterface = std::string_view { "wasi:http/handler@" };
-
-    /// The threads the WASI services' blocking calls run on (as `run`'s).
-    constexpr auto WasiBlockingThreads = std::size_t { 2 };
 
     /// How long the serve waits, once it drained, for the flows its stores spawned on the loop to end.
     constexpr auto PumpDrainDeadline = std::chrono::seconds { 5 };
@@ -385,12 +383,12 @@ namespace
                 Refusal::EngineRefused,
                 std::format("{}: error: the engine cannot run here: this thread cannot be prepared", input));
         // uncovered-end(thread-unprepared)
-        auto blocking = core::async::ThreadPoolExecutor { WasiBlockingThreads };
-        auto tls = co_await clientTlsFor(context, arguments, &blocking);
+        auto const blocking = wasi::BlockingExecutor::defaultPool();
+        auto tls = co_await clientTlsFor(context, arguments, &blocking->executor());
         if (!tls)
             co_return std::unexpected { std::move(tls.error()) };
         auto native = wasi::makeNativeWasiServices(*loop,
-                                                   blocking,
+                                                   blocking->executor(),
                                                    context.environment.fileSystem,
                                                    wasi::NativeNetworkOptions { .policy = *policy });
         auto const& logPath = arguments.option(VerbOption::WasiCallLog);
@@ -400,7 +398,8 @@ namespace
             log.emplace(context.files, std::string { *logPath });
         auto closedInput = ClosedStandardInput {};
         auto const services = serviceServices(native->services(log ? &*log : nullptr), closedInput);
-        auto network = ComponentNetwork { *loop, services.resolver, std::move(*policy), std::move(*tls) };
+        auto network =
+            wasi::http::ComponentNetwork { *loop, services.resolver, std::move(*policy), std::move(*tls) };
         auto const host = wasi::WasiHost { services, limits };
         auto const http = wasi::http::WasiHttp { host, network.services() };
         auto linker = componentApi::Linker { config };

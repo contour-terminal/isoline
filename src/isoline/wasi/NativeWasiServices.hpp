@@ -101,6 +101,22 @@ class NativeWasiServices
 [[nodiscard]] std::expected<std::unique_ptr<NativeWasiServices>, WasiSetupError> makeNativeWasiServices(
     core::net::EventLoop& loop, core::async::IExecutor& blocking, NativeNetworkOptions network = {});
 
+/// The native services over @p loop and @p blocking with standard @p streams the caller made (the C API's:
+/// its callbacks, nothing, or the process's own), the file system the operating system's (D8).
+/// @param loop Where host tasks run; outlives the services.
+/// @param blocking Where blocking calls run; outlives the services.
+/// @param streams The standard streams, used on @p loop's thread.
+/// @param terminals Which of them are terminals.
+/// @param network The network policy and the lookup bound (P14b D3); by default every operation is denied.
+/// @return The services; or FileSystemFailed (subject: the file system's error) when the native file system
+///         cannot be made.
+[[nodiscard]] std::expected<std::unique_ptr<NativeWasiServices>, WasiSetupError> makeNativeWasiServices(
+    core::net::EventLoop& loop,
+    core::async::IExecutor& blocking,
+    core::net::StandardStreams streams,
+    TerminalPresence terminals,
+    NativeNetworkOptions network = {});
+
 /// The native services over @p loop and @p blocking and the caller's @p fileSystem (D8, D9).
 /// @param loop Where host tasks run; outlives the services.
 /// @param blocking Where blocking calls run, at least two threads; outlives the services.

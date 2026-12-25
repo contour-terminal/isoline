@@ -232,6 +232,22 @@ second part (P17b) adds components, async and WASI 0.3.
   an engine's key (`isoline_engine_options_set_cache_key()`); a per-directory cache (`isoline_cache_open()`,
   `isoline_module_new_cached()`, `isoline_cache_statistics()`), usable from any thread and creating none.
 
+The second part (P17b), *Components*, *Asynchronous calls, host functions and streams* and *WASI*, below:
+
+- **Components** (`component.h`): loaded with keyed features and caps (and an AOT cache for their core modules),
+  their imports and exports described; linkers, component stores with keyed caps, instantiation, an instance's
+  functions by path, synchronous calls.
+- **Component values** (`component_value.h`): a builder of one checked step per value in pre-order, and a reader
+  of 8-byte positions; neither recurses, and both are bounded by the store's value budget.
+- **WIT host interfaces** (`component.h`): one interface of a WIT package document the host supplies, its
+  functions bound to C callbacks and its resources to C resource types.
+- **Async** (`async.h`): every component store runs its own loop, ticked or run until a call resolves, with a wake
+  callback for an event loop; asynchronous host functions settled from any thread through counted completions;
+  byte streams and futures between C hosts and guests.
+- **WASI 0.3** (`wasi.h`): grants, keyed options and standard streams, a WASI host over its own loop and blocking
+  pool (or the embedder's executor), stores it serves, `wasi:cli/command` runs, and the network's rules and TLS
+  trust for `wasi:sockets` and `wasi:http`'s client.
+
 ## Preconditions
 
 A C caller's input never reaches a precondition (`Require`) of the C++ code: the C layer refuses it first, as
@@ -303,6 +319,17 @@ did not seal itself, under a key it holds, and verify again before any of it is 
   what a binding author writes first: the structs by hand, their sizes and the ABI version held to the headers',
   a module run, a trap, an error, keyed options, an interrupt from a Python thread, a finalizer, and a Python
   exception in a callback turned into a trap. It runs on every uninstrumented Linux and macOS build.
+- **Isoline's own examples** (`tests/c/examples-isoline/`, `c_api.isoline_example.<name>`), in the upstream
+  examples' style and held to hand-written goldens likewise: `component_hello.c` (a component called
+  synchronously, its string read), `async_host.c` (an asynchronous host function settled by a worker thread, the
+  store's wake callback writing a pipe the main loop polls) and `wasi_command.c` (a `wasi:cli/command` run with a
+  standard output callback).
+- **The component binding** (`tests/c/bindings/python/smoke_component.py`, `c_api.bindings.python_component`):
+  a component called, a record of every kind read back as a Python tree, an asynchronous host function driven from
+  asyncio both ways a loop integrates the wake callback (`call_soon_threadsafe`, and `add_reader` on a pipe the
+  callback writes), a Python exception in a result producer or a start becoming the call's failure, and a WASI
+  command. `c_api.bindings.python_asan` runs it under AddressSanitizer in an address-sanitized build, the
+  compiler's shared runtime preloaded into a plain interpreter.
 
 ## ABI stability
 
@@ -513,10 +540,17 @@ argument, which `wasm_val_t` cannot hold, says to use `isoline_func_call()`, whe
 | `ISOLINE_CALL_FAILURE_HOST_FAILURE` | a host function returned a trap of `wasm_trap_new()`, or results not of its type | none |
 | `ISOLINE_CALL_FAILURE_UNCAUGHT_EXCEPTION` | the guest threw an exception nothing caught (`isoline_trap_exception()`) | none |
 | `ISOLINE_CALL_FAILURE_ARGUMENT_MISMATCH` | refused before the guest ran, or a result it returned not handed over (`wasm_` functions only) | none |
+| `ISOLINE_CALL_FAILURE_LOCKED_DOWN` | a component call refused before its guest ran: an earlier failure locked its store down | none |
+| `ISOLINE_CALL_FAILURE_CANCELLED` | a component call that resolved cancelled, as its caller asked | none |
+| `ISOLINE_CALL_FAILURE_STORE_DELETED` | a component call whose store was deleted before it resolved | none |
 
 - **A host function's trap comes back by identity.** The trap a callback returns is handed to whoever called
   into the guest as the same object, its message intact, however deeply the callback ran. A nested call's
   trap stays with the nested caller (the callback that made the call) unless that callback returns it.
+- **A component host function's error comes back by its message.** A callback bound to a WIT interface
+  (`isoline_component_interface_bind_func()`) returns an `isoline_error_t`; the library takes it, the call ends
+  with an `ISOLINE_CALL_FAILURE_HOST_FAILURE` trap whose message ends with the error's, and the store locks down.
+  Its arguments and its results builder are lent for the callback; the call finishes the results.
 - **`isoline_trap_refused_growth()`** names the first `memory.grow` and `table.grow` the call was refused, which
   may be why the guest gave up.
 - **Results.** A callback's results start of their kinds and zero (a null reference) until it writes them; one
@@ -545,6 +579,15 @@ What a host function, or a finalizer, may call on the store it runs in, on the s
 | `wasm_instance_new`, `wasm_func_new*`, `wasm_{memory,table,global}_new`, `isoline_instance_new`, `isoline_func_new` | refused: `REENTRANT_CALL`, or NULL (and a trap from `wasm_instance_new()`), so that no store grows under an activation |
 | `isoline_interrupt_handle_*` | allowed |
 | calls on another store | allowed: an independent unit |
+| `isoline_component_store_tick`, `isoline_component_store_run_until` | refused: `REENTRANT_CALL`: only the outermost caller runs a component store's loop |
+| `isoline_component_func_call_async`, `isoline_call_cancel`, `isoline_call_state`, `isoline_call_take_results`, `isoline_call_delete` | allowed: a call started inside runs on in the outer loop |
+| `isoline_component_store_delete` | deferred: to the end of the outermost entry into the store; its calls end FAILED, and every later call on the store is refused (`STORE_DELETED`) |
+| `isoline_component_func_call` | allowed: a synchronous call into the store (P12 D12): the component model's may-enter rule decides, a trap if not |
+| `isoline_component_instantiate` on the same store | refused: `REENTRANT_CALL`, so that no store grows under a call |
+| `isoline_host_completion_resolve`, `_fail`, `_cancelled`, `_on_cancel`, `_copy`, `_release` | allowed: a settlement is delivered in a later turn, or before the call returns when made during its start |
+| value builders and readers, `isoline_stream_destination_*`, `isoline_stream_source_*`, `isoline_stream_waker_*` | allowed |
+| any call on a component store from a callback its teardown runs | refused: `STORE_DELETED`: the store is gone for every handle into it |
+| `isoline_wasi_host_run_until`, `isoline_component_store_new_wasi`, from a callback the WASI host's loop runs | refused: `REENTRANT_CALL`; from another thread while one drives the host, every call into its stores too |
 
 <!-- c-api-reentrancy-docs: end -->
 
@@ -552,7 +595,8 @@ A finalizer that a store's deletion runs finds the store gone: any call on it is
 
 ## Threads
 
-Isoline creates no thread, installs no signal handler and keeps no thread-local state: every call runs on the
+Isoline installs no signal handler and keeps no thread-local state, and creates no thread but a WASI host's
+blocking pool (*WASI*, below), which an embedder may replace with its own executor: every other call runs on the
 caller's thread. What may be shared (`tests/c/threads_test.c` and `tests/c/signal_test.c`, label `threading`):
 
 | Object | Used from |
@@ -583,6 +627,147 @@ caller's thread. What may be shared (`tests/c/threads_test.c` and `tests/c/signa
   their preparation is empty, and nothing checks it. Guard-page engines, which would, are a later option key.
 - **The AOT cache** (`isoline_cache_t`) serialises its operations internally and drives each on the calling
   thread, so any number of threads share one cache (*Serialized modules and the AOT cache*, above).
+
+### A component store's loop
+
+Every component store runs its own loop (`async.h`). `isoline_component_func_call_async()` starts a call and
+returns an `isoline_call_t`; `isoline_component_store_tick()` runs one turn and never waits;
+`isoline_component_store_run_until(store, call, timeout, &outcome)` runs until the call resolves, parking on the
+store's waiter while it awaits the host, for at most the timeout (`ISOLINE_RUN_TIMED_OUT` is an outcome, not an
+error). Both run on the store's thread, and are refused from inside the store (`REENTRANT_CALL`).
+
+The store's wake callback (`isoline_component_store_options_set_wake_callback()`) is how an event loop learns
+that a store has work without polling: a host completion, from any thread, calls it. It is a hint, may come
+spuriously and on any thread, and must not block or call into Isoline; its finalizer runs once the options and
+every store made with them are gone, after the last wake. The interrupt never calls it: it ends a `run_until`
+park itself, and the call fails `INTERRUPTED`.
+
+Two worked integrations run as tests. An asyncio loop's wake callback calls `loop.call_soon_threadsafe(drive)`, or
+writes a byte to a non-blocking pipe the loop watches with `loop.add_reader()`, and the drive runs
+`isoline_component_store_run_until(store, call, 0, &outcome)` on the loop's thread
+(`tests/c/bindings/python/smoke_component.py`, `asyncioCallSoonThreadsafe` and `asyncioAddReader`). A poll, epoll or
+kqueue loop does the same with a pipe or an eventfd beside its other descriptors (`tests/c/examples-isoline/async_host.c`,
+which waits with `poll()`, or `WaitForSingleObject()` on an event on Windows).
+
+## Components
+
+A component (`isoline_component_new()`) is loaded by an engine with options set key by key: the gated features
+it may use (`ISOLINE_COMPONENT_FEATURE_*`) and its caps (`ISOLINE_COMPONENT_LIMIT_*`), each a row over the
+component model's own tables, and optionally an AOT cache its core modules are compiled through. It is decoded and
+validated whole before a core module is loaded; a refusal is `COMPONENT_DECODE`, `COMPONENT_VALIDATION` or
+`CORE_MODULE_LOAD` (which names the module by its ordinal and carries its loader's refusal as its cause). A
+component is immutable: any thread may read it, and any store of an engine of its identity instantiate it.
+
+- **Stores, instances, functions.** `isoline_component_store_new()` takes keyed caps and, from `async.h`, a wake
+  callback. As with core stores, every handle into a store (instance, function, call, value builder) is weak: once
+  the store is deleted a handle is refused (`STORE_DELETED`); a store deleted from inside one of its callbacks ends
+  when its outermost entry returns. `isoline_component_instantiate()` refuses an import nothing satisfies
+  (`UNSATISFIED_IMPORT`, naming it), one of another type (`IMPORT_TYPE_MISMATCH`), an instance of another store
+  (`FOREIGN_INSTANCE`), and a trap during instantiation (`INSTANTIATION_FAILURE`).
+- **Calls.** `isoline_component_func_arguments()` gives a builder for one function's parameters;
+  `isoline_component_func_call()` lends the arguments and returns the results as owned values. Arguments built for
+  another function are `VALUE_TYPE_MISMATCH` before anything runs. An async export called synchronously runs the
+  store's loop inside the call, and traps "deadlock detected" when nothing can progress. A trap locks the store
+  down: later calls fail `LOCKED_DOWN`.
+- **Values.** A builder takes one step per value in pre-order (`_scalar`, `_string`, `_begin`/`_end`, `_resource`,
+  then `_finish`), each checked against the type its position expects; a refused step spends the builder. Counts
+  are charged against the store's value budget before anything is allocated (`VALUE_BUDGET_EXCEEDED`). A reader
+  walks `isoline_component_value_t` positions (`_kind`, `_scalar_bits`, `_string_utf8`, `_child_count`,
+  `_first_child`, `_next_sibling`, `_case_index`, `_flag_bits`, `_resource`), each O(1) and bounds-checked: a
+  position of other values reads what lies there or is refused, never out of bounds. Nothing recurses, so a value
+  nested 10⁵ deep reads in constant stack.
+
+### WIT host interfaces
+
+The unit a C host defines is one interface of a WIT package document it supplies
+(`isoline_component_interface_new(wit, ..., "local:host/api", ...)`), resolved alone: an external `use` is refused,
+and a WIT error is `WIT` with its position in the host's own text (`isoline_error_source_position()`). Each function
+is bound by its name in the interface (`add`, `[method]counter.get`) to a synchronous callback
+(`isoline_component_interface_bind_func()`) or an asynchronous start (`_bind_async_func()`, below), and each
+resource to an `isoline_component_resource_type_t` whose destroy callback runs once per resource dropped.
+`isoline_component_linker_define_interface()` refuses an unbound function or resource (`WIT`, naming it) before it
+defines anything, so the handles a guest passes are checked against the host's own resource types. A callback's
+error reaches the caller by its message: the call fails `HOST_FAILURE` and the store locks down. Contexts are
+finalized once the interface and every linker and store that defined it are gone.
+
+## Asynchronous calls, host functions and streams
+
+The store's loop, its wake callback and the event-loop patterns are *A component store's loop*, above.
+
+- **Calls.** An `isoline_call_t` (`isoline_component_func_call_async()`) is `RUNNING`, `RETURNED`, `CANCELLED` or
+  `FAILED` (`isoline_call_state()`). There is no completion callback: after a wake the embedder runs the store and
+  reads the state. `isoline_call_take_results()` hands the results (or the trap) over once;
+  `isoline_call_cancel()` asks the callee to cancel, on the store's thread; `isoline_call_delete()` lets the call
+  go, and it runs on. Failures of `tick`, `run_until` and `cancel` come back as an error of code `CALL` holding the
+  trap.
+- **Asynchronous host functions.** A start callback (`isoline_component_interface_bind_async_func()`) receives one
+  reference to an `isoline_host_completion_t`, counted (`_copy`, `_release`, any thread) and weak to its store. It
+  settles the call once, from any thread: `isoline_host_completion_resolve()` with a result producer, which runs on
+  the store's thread with a lent value builder (once, or never when the call ended first: its finalizer runs either
+  way); `_fail(embedder_code)`, which fails the call `HOST_FAILURE`; or `_cancelled()` after a cancel request, which
+  `_on_cancel()` reports. A second settlement is `INVALID_ARGUMENT`, except after a cancel request, where the first
+  wins. A completion whose last reference goes unsettled is abandoned, as in C++: its call never resolves and no
+  longer counts as outstanding, so a guest that only it could wake deadlocks rather than waiting for ever. After the
+  store is gone every settlement does nothing and returns NULL.
+- **Streams and futures** of bytes. A C producer (`isoline_component_value_builder_stream()`) serves a guest's reads
+  through a lent destination, a C consumer (`isoline_component_value_stream_consume()`) a guest's writes through a
+  lent source, on the store's thread and only inside the callback. Each answers `ISOLINE_STREAM_COMPLETED`,
+  `PENDING`, `DROPPED` or `CANCELLED`; one that answers `PENDING` keeps a copy of the lent
+  `isoline_stream_waker_t`, woken from any thread (after the store too, where it does nothing). Backpressure is the
+  pull model's: a producer is asked only for what a guest's read takes. Futures (`isoline_component_value_builder_future()`,
+  `isoline_component_value_future_consume()`) carry one `list<u8>` the same way.
+
+Callbacks of every kind (synchronous host functions, starts, result producers, cancel callbacks, resource destroys,
+stream producers and consumers, WASI's standard streams) run on the thread driving the store, inside
+`isoline_component_store_tick()`, `_run_until()`, `isoline_component_func_call()`, `isoline_wasi_host_run_until()`,
+`isoline_wasi_run_command()`, or a host call one of them made. Only the wake callback and a blocking executor's
+submit run on any thread, and they must not call in. What a callback may call on its own store is the table of
+*Re-entrancy*, above.
+
+## WASI
+
+`wasi.h` hosts WASI 0.3. A WASI host (`isoline_wasi_host_new(options, &host)`) owns its event loop, the pool its
+blocking calls run on, and the native services (file system, clocks, random sources, standard streams, network). It
+defines WASI's interfaces on a linker (`isoline_wasi_host_define()`; `wasi:http`'s types and client with
+`isoline_wasi_host_define_http()`) and serves stores made for it, each with its own grants
+(`isoline_component_store_new_wasi()`). A linker that holds a host's WASI instantiates only in that host's stores:
+a plain store, or one of another host, is refused (`WASI_SETUP`), as its guest's WASI calls would find no context
+of that host.
+
+- **Grants are capabilities** (`isoline_wasi_grants_*`). A guest gets its arguments, standard streams, clocks and
+  randomness, and nothing else it is not given: environment variables, directories (`_add_directory(grants,
+  host_path, ..., guest_path, ..., ISOLINE_DIRECTORY_READ_ONLY)`, opened when the store is made: one that does not
+  open is `WASI_SETUP`) and an initial working directory are appended one by one, UTF-8 checked. A guest reaches
+  nothing outside a granted directory, by `..`, absolute paths or symbolic links, for reading or for creating
+  (`wasi.preopenEscapeRefused`).
+- **Options** (`isoline_wasi_options_*`) are keyed: a cap per `WasiLimits` member (`ISOLINE_WASI_LIMIT_*`), the
+  blocking pool's threads (`ISOLINE_WASI_LIMIT_BLOCKING_THREADS`, 2 by default and at least), a mode per standard
+  stream (`ISOLINE_STDIO_NULL` by default, `_INHERIT`, `_CALLBACK`), and the network (below). A read callback that
+  has nothing answers `ISOLINE_STDIO_READ_WOULD_BLOCK` and must not block; the guest's read waits until
+  `isoline_wasi_host_input_ready()`, from any thread.
+- **Blocking work.** By default a host's blocking calls (file system, standard input) run on a pool of the library's
+  threads. `isoline_wasi_options_set_blocking_executor(options, submit, context, finalizer)` replaces the pool with
+  the embedder's: `submit` is handed each `isoline_blocking_work_t` on any thread, and the embedder runs it once with
+  `isoline_blocking_work_run()` on a thread of its own, never on the store's while the store is driven. The library
+  then makes no thread. As a host ends it waits for the work running then; work run after it is gone does nothing.
+- **Driving.** A WASI store is driven on its host's loop: `isoline_wasi_host_run_until(host, store, call, timeout,
+  &outcome)` turns the host's loop and the store's in turn, waking when either has work, and
+  `isoline_component_store_run_until()` refuses a WASI store (`WASI_SETUP`). An interrupt ends the drive within
+  10 ms. While one thread drives a host, every call into its stores from another is `REENTRANT_CALL`.
+- **Commands.** `isoline_wasi_run_command(host, store, instance, timeout, &outcome, &trap)` runs an instance's
+  `wasi:cli/run@0.3.2#run` (`NOT_A_COMMAND` when it exports none) and writes a size-first
+  `isoline_command_outcome_t`: `RETURNED` (`ok` 0, `err` 1), `EXIT_REQUESTED` (the guest's code), `TRAPPED` (134,
+  the trap in `out_trap`), `HOST_FAILURE`, `NO_RESULT` and `STUCK` (1, as `isoline run` exits), or `TIMED_OUT`. Ten of the pinned wasi-testsuite's
+  commands run through it alone (`isoline_c_test.testsuiteSubset`, label `wasi-suite`).
+- **The network** denies everything by default. `isoline_wasi_options_add_network_rule(options,
+  ISOLINE_NETWORK_CONNECT, "10.0.0.0/8:80-443", ...)` admits one operation (`CONNECT`, `BIND`, `LISTEN`: a rule for
+  one never admits another) on an address and port range; `_add_lookup()` admits names (IDNA-mapped, `*.SUFFIX`,
+  `*`). A rule that does not parse is `NETWORK_RULE`. Every connect, bind, listen and lookup of the host's guests,
+  and every dial of `wasi:http`'s client, passes them.
+- **TLS trust** for outgoing HTTPS (`isoline_wasi_options_set_tls_trust()`): the system's store (the default), none
+  (HTTPS is a `configuration-error`), or a PEM bundle, read when the host is made (one that cannot be read is
+  `WASI_SETUP`, never an unverified connection). Verification cannot be turned off; a build without TLS refuses
+  `SYSTEM` and `FILE`. Serving `wasi:http` from C is a later release.
 
 ## What the C layer costs
 
@@ -674,6 +859,19 @@ give every value.
 | `ISOLINE_ERROR_NATIVE_GRANT_BELOW_REQUIRED` | 33 | A Deterministic engine's native stack grant below what a module's code needs: a module that involves a v128 takes the wide frame rate. Nothing was added to the store. | always 0 |
 | `ISOLINE_ERROR_OBJECT_REFUSED` | 34 | Bytes that are no object sealed under the engine's key, refused before any of them is decoded: too large, truncated, another key's, tampered with. | [ObjectError](#details-objecterror) |
 | `ISOLINE_ERROR_RESULT_UNAVAILABLE` | 35 | The call ran to its end, and a result could not be handed to the caller: its cause says why (a reference past ISOLINE_LIMIT_HOST_ROOTS). Whatever the guest did, it did. | always 0 |
+| `ISOLINE_ERROR_COMPONENT_DECODE` | 36 | A component that is malformed: its message names what and where. | always 0 |
+| `ISOLINE_ERROR_COMPONENT_VALIDATION` | 37 | A component that is invalid, or of a gated feature its options do not admit. | always 0 |
+| `ISOLINE_ERROR_CORE_MODULE_LOAD` | 38 | An embedded core module of a valid component that could not be loaded: its message names the module's ordinal, its cause what refused it. | always 0 |
+| `ISOLINE_ERROR_UNSATISFIED_IMPORT` | 39 | A component's import its linker defines nothing for: the message names it. | always 0 |
+| `ISOLINE_ERROR_IMPORT_TYPE_MISMATCH` | 40 | A component's import its linker defines with something of another type: the message names it and why. | always 0 |
+| `ISOLINE_ERROR_FOREIGN_INSTANCE` | 41 | A component's import its linker defines with an instance of another store: the message names it. | always 0 |
+| `ISOLINE_ERROR_INSTANTIATION_FAILURE` | 42 | An instantiation that failed once it ran, or that its store refused to begin. | always 0 |
+| `ISOLINE_ERROR_VALUE_TYPE_MISMATCH` | 43 | A component value that is not of the type its position expects, or outside it: the message names the path. | always 0 |
+| `ISOLINE_ERROR_VALUE_BUDGET_EXCEEDED` | 44 | A component value past its store's live-bytes budget, refused before it was allocated. | always 0 |
+| `ISOLINE_ERROR_WASI_SETUP` | 45 | A WASI host, store or grant that could not be set up: the message names what and why. | always 0 |
+| `ISOLINE_ERROR_NOT_A_COMMAND` | 46 | A component run as a WASI command that exports no wasi:cli/run. | always 0 |
+| `ISOLINE_ERROR_NETWORK_RULE` | 47 | A network rule that does not parse, or names no operation: the message names it. | always 0 |
+| `ISOLINE_ERROR_WIT` | 48 | WIT a host interface is read from that does not resolve, or an interface item bound wrongly or left unbound: the message names it, and isoline_error_source_position() gives where in the host's text. | always 0 |
 
 <a id="details-invalidtypereason"></a>
 ### Details: InvalidTypeReason

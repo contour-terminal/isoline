@@ -98,37 +98,6 @@ class ClosedStandardInput final: public core::net::IInputStream
         std::size_t maxBytes) override;
 };
 
-/// The network of a component's wasi:http (P14b D3, D7): the system's connector dialing literal addresses
-/// only, behind the policed connector, which resolves through the WASI host's policed resolver and checks
-/// every address against the policy; and the client TLS context. One per WasiHost.
-class ComponentNetwork
-{
-  public:
-    /// @param loop Where every connection runs; outlives it.
-    /// @param resolver The WASI host's policed resolver (WasiServices::resolver); outlives it.
-    /// @param policy The WASI host's network policy.
-    /// @param tls The client TLS context; null: `https` is configuration-error.
-    ComponentNetwork(core::net::EventLoop& loop,
-                     core::net::IAsyncAddressResolver& resolver,
-                     wasi::policy::NetworkPolicy policy,
-                     std::shared_ptr<core::net::ITlsContext> tls);
-
-    ComponentNetwork(ComponentNetwork const&) = delete;
-    ComponentNetwork& operator=(ComponentNetwork const&) = delete;
-    ComponentNetwork(ComponentNetwork&&) = delete;
-    ComponentNetwork& operator=(ComponentNetwork&&) = delete;
-    ~ComponentNetwork() = default;
-
-    /// The wasi:http services over this network; valid while it lives.
-    [[nodiscard]] wasi::http::WasiHttpServices services() noexcept;
-
-  private:
-    core::net::InlineAddressResolver _literals {};
-    std::unique_ptr<core::net::IConnector> _system;
-    std::unique_ptr<core::net::IConnector> _policed;
-    std::shared_ptr<core::net::ITlsContext> _tls;
-};
-
 /// The client TLS context `--tls-trust` asks for (D8): none in a build without TLS, or where the tool has no
 /// file system to read trust from.
 /// @param context The verb's environment: the file system and the process's environment trust is read with.

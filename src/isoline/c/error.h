@@ -22,6 +22,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -110,8 +111,39 @@ enum isoline_error_code_enum
     /** The call ran to its end, and a result could not be handed to the caller: its cause says why (a
      * reference past ISOLINE_LIMIT_HOST_ROOTS). Whatever the guest did, it did; the results are untouched. */
     ISOLINE_ERROR_RESULT_UNAVAILABLE = 35,
+    /** A component that is malformed: its message names what and where. */
+    ISOLINE_ERROR_COMPONENT_DECODE = 36,
+    /** A component that is invalid, or of a gated feature its options do not admit. */
+    ISOLINE_ERROR_COMPONENT_VALIDATION = 37,
+    /** An embedded core module of a valid component that could not be loaded: its message names the module's
+     * ordinal, its cause what refused it. */
+    ISOLINE_ERROR_CORE_MODULE_LOAD = 38,
+    /** A component's import its linker defines nothing for: the message names it. */
+    ISOLINE_ERROR_UNSATISFIED_IMPORT = 39,
+    /** A component's import its linker defines with something of another type: the message names it and why.
+     */
+    ISOLINE_ERROR_IMPORT_TYPE_MISMATCH = 40,
+    /** A component's import its linker defines with an instance of another store: the message names it. */
+    ISOLINE_ERROR_FOREIGN_INSTANCE = 41,
+    /** An instantiation that failed once it ran, or that its store refused to begin; the store may be locked
+     * down. */
+    ISOLINE_ERROR_INSTANTIATION_FAILURE = 42,
+    /** A component value that is not of the type its position expects, or outside it: the message names the
+     * path. */
+    ISOLINE_ERROR_VALUE_TYPE_MISMATCH = 43,
+    /** A component value past its store's live-bytes budget, refused before it was allocated. */
+    ISOLINE_ERROR_VALUE_BUDGET_EXCEEDED = 44,
+    /** A WASI host, store or grant that could not be set up: the message names what and why. */
+    ISOLINE_ERROR_WASI_SETUP = 45,
+    /** A component run as a WASI command that exports no wasi:cli/run. */
+    ISOLINE_ERROR_NOT_A_COMMAND = 46,
+    /** A network rule that does not parse, or names no operation: the message names it. */
+    ISOLINE_ERROR_NETWORK_RULE = 47,
+    /** WIT a host interface is read from that does not resolve, or an interface item bound wrongly or left
+     * unbound: the message names it, and isoline_error_source_position() gives where in the host's text. */
+    ISOLINE_ERROR_WIT = 48,
     /** The highest code. */
-    ISOLINE_ERROR_LAST = ISOLINE_ERROR_RESULT_UNAVAILABLE
+    ISOLINE_ERROR_LAST = ISOLINE_ERROR_WIT
 };
 
 /**
@@ -202,6 +234,17 @@ extern "C"
      */
     ISOLINE_API const isoline_error_t* ISOLINE_CALL isoline_error_cause(isoline_error_t const* error)
         ISOLINE_NOEXCEPT;
+
+    /**
+     * Where in a text the library read @p error was found: a WIT error's line and column in the host's own
+     * text (isoline_component_interface_new()), both counted from 1, the column in bytes.
+     * @param outLine Receives the line; untouched when there is no position.
+     * @param outColumn Receives the column; untouched when there is no position.
+     * @return Whether @p error has a position: false for NULL arguments and for every error of no text.
+     */
+    ISOLINE_API bool ISOLINE_CALL isoline_error_source_position(isoline_error_t const* error,
+                                                                uint32_t* outLine,
+                                                                uint32_t* outColumn) ISOLINE_NOEXCEPT;
 
 #if defined(__cplusplus)
 }

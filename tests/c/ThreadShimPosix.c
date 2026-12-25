@@ -136,3 +136,13 @@ void c_test_watchdog_stop(void)
     pthread_mutex_unlock(&c_test_watchdog_mutex);
     pthread_join(c_test_watchdog_thread, NULL);
 }
+
+void c_test_counter_increment(long* counter)
+{
+    __atomic_fetch_add(counter, 1, __ATOMIC_SEQ_CST);
+}
+
+long c_test_counter_load(long* counter)
+{
+    return __atomic_load_n(counter, __ATOMIC_SEQ_CST);
+}

@@ -961,6 +961,11 @@ class QueueParkedLoop final: public isoline::component::runtime::IHostCompletion
         return {};
     }
 
+    [[nodiscard]] isoline::runtime::MonotonicTime now() const noexcept override
+    {
+        return _environment.clock().now();
+    }
+
     void wake() noexcept override { _queue->wake(); }
 
     std::function<void()> beforeAttach {}; ///< What runs once, between the loop's tick and its attach.
