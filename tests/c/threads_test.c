@@ -414,11 +414,11 @@ ISOLINE_TEST_CASE(storeOnASmallStack)
         REQUIRE(isoline_engine_limit(engine, ISOLINE_LIMIT_NESTED_INVOCATIONS, &engineNestings) == NULL);
         CHECK(small.nestings > 0);
         CHECK(small.nestings <= engineNestings);
-        /* ISOLINE_STACK_FIT_AS_GIVEN keeps the engine's nestings: refused exactly where the fit lowered them.
-         */
-        CHECK(small.asGiven
-              == (small.nestings < engineNestings ? (isoline_error_code_t) ISOLINE_ERROR_INVALID_ARGUMENT
-                                                  : (isoline_error_code_t) 0));
+        /* ISOLINE_STACK_FIT_AS_GIVEN keeps the engine's nestings, refused only where the fit lowered them.
+         * The fit sets the store options' reserved stack aside and as given does not, so the fit may lower a
+         * limit that as given accepts: the interpreter of a -O2 build on this stack, 92 of 100 nestings. */
+        CHECK((small.asGiven == 0 || small.asGiven == (isoline_error_code_t) ISOLINE_ERROR_INVALID_ARGUMENT));
+        CHECK((small.asGiven == 0 || small.nestings < engineNestings));
         wasm_module_delete(module);
         wasm_engine_delete(engine);
     }
