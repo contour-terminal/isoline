@@ -32,7 +32,6 @@ arm64:CopyArrayInline
 arm64:CountdownPastEntry
 arm64:EnterFrame
 arm64:EnterFrameAtEntry
-arm64:ExtractLane
 arm64:F32Abs
 arm64:F32Add
 arm64:F32Ceil
@@ -190,7 +189,6 @@ arm64:RefFunc
 arm64:RefI31
 arm64:RefIsNull
 arm64:RefNull
-arm64:ReplaceLane
 arm64:ReserveArray
 arm64:ReserveObject
 arm64:Return
