@@ -2121,14 +2121,16 @@ template <typename TableTarget, typename Row>
     return tableTargetOf<compiler::x86_64::testing::TableTarget>(description, std::move(table));
 }
 
-/// arm64's target for @p description, its f32.lt row taking pl (not less, or unordered) for mi (less).
+/// arm64's target for @p description, its f32.lt row taking f32.ge's steps (fcmp, then cset ge: not less, of
+/// ordered operands) for its own (cset mi). The condition is the step row's (comparisonConditionOf()), which
+/// a branch folding the comparison reads too.
 [[nodiscard]] std::shared_ptr<compiler::machine::ITarget const> arm64InvertedLessThan(
     compiler::machine::TargetDescription const& description)
 {
     auto table = std::vector<compiler::arm64::SelectionRow>(compiler::arm64::SelectionTable.begin(),
                                                             compiler::arm64::SelectionTable.end());
-    table[std::to_underlying(compiler::arm64::SelectionRowId::F32Lt)].emitter.condition =
-        compiler::arm64::ConditionCode::Plus;
+    table[std::to_underlying(compiler::arm64::SelectionRowId::F32Lt)].emitter.parameter =
+        std::to_underlying(compiler::arm64::StepRowId::F32Ge);
     return tableTargetOf<compiler::arm64::testing::TableTarget>(description, std::move(table));
 }
 
