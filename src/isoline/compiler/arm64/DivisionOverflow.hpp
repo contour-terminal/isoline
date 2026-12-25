@@ -1,21 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// Whether an arm64 division checks its one overflowing quotient, a Divide row's parameter (Selection.def),
-// and which result a division by a constant computes, a DivideByConstant row's: on their own so that the
-// selection table names them without the lowering sequences that interpret them.
+// Which result an arm64 division by a constant computes, a DivideByConstant row's parameter (Selection.def): on
+// its own so that the selection table names it without the lowering sequence that interprets it. (A division by
+// a register is steps, StepRows.def: its rows say whether it checks the one overflowing quotient.)
 
 #include <cstdint>
 
 namespace isoline::compiler::arm64
 {
-
-/// Whether a division traps the one quotient that overflows, the minimum divided by −1.
-enum class DivisionOverflow : uint8_t
-{
-    Unchecked, ///< None can: an unsigned division, or a remainder (msub gives 0 for it).
-    Trapped,   ///< div_s: IntegerOverflow, which sdiv itself would not raise (it gives the minimum).
-};
 
 /// Which of a division's results a division by a constant computes.
 enum class DivisionResult : uint8_t

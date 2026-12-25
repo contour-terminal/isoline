@@ -463,8 +463,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::FloatCompare:
             return { { form }, { "CsincW", "BCond", "CselW", "CselX", "FcselS", "FcselD" } };
         case EmitterKind::HighHalf: return { { form }, { alternate } };
-        case EmitterKind::Divide: return { { "TrapIfZero" }, { form } };
-        case EmitterKind::Remainder: return { { "TrapIfZero" }, { form }, { alternate } };
         case EmitterKind::DivideByConstant:
             return { { "UmaddlX", "UbfmW", "AndImmediateW", "MoveConstant" } };
         case EmitterKind::TruncateChecked: return { { "FcmpS", "FcmpD" }, { "TrapIf" }, { form } };
@@ -734,7 +732,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
             return emitters::access(emitter.kind,
                                     static_cast<isoline::compiler::arm64::AccessAddress>(emitter.parameter));
         case EmitterKind::HighHalf:
-        case EmitterKind::Remainder:
         case EmitterKind::ArithmeticImmediate:
         case EmitterKind::Select:
         case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
@@ -751,9 +748,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
                 emitter.form, static_cast<isoline::compiler::arm64::ShiftDirection>(emitter.parameter));
         case EmitterKind::VectorShiftImmediate:
             return emitters::vectorShiftImmediate(emitter.form, emitter.alternate, emitter.parameter);
-        case EmitterKind::Divide:
-            return emitters::divide(
-                emitter.form, static_cast<isoline::compiler::arm64::DivisionOverflow>(emitter.parameter));
         case EmitterKind::DivideByConstant:
             return emitters::divideByConstant(
                 static_cast<isoline::compiler::arm64::DivisionResult>(emitter.parameter));
