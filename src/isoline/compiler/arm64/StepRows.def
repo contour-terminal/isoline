@@ -522,3 +522,49 @@ ISOLINE_ARM64_STEP_ROW(CheckFunctionReference,
     instruction(CselX, { def(General4), use(General3), use(Zero), cond(CarryClear) }).when(SpectreGuard),
     instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier),
     bind({ def(Result), use(General4) }).when(SpectreGuard))
+
+// checkMemory and checkMemoryContained, by their forms. Its operands are the index, the memory's base and its
+// bound; its immediates the memory, the access's offset (1) and size (2), the end their sum (StaticEnd).
+// - A 64-bit memory's (IndexIsWide): the end index + (offset + size, synthesized) by adds, a carry folded into all
+//   ones (csinv of xzr on lo), so that the one compare, trap and clamp below cover the overflow too.
+// - A 32-bit memory's index-clamped check (IndexClamp: offset 0, the size within the declared minimum): the
+//   index, zero-extended, compared with the limit, bound − size (Derivation::BoundLess), the trap on lo, and the
+//   pointer base + index formed beside the compare; under SpectreGuard::Enabled clamped to the base (csel hs),
+//   which reads the memory's first size bytes, then csdb under SpeculationBarrier. The pointer's bias is 0.
+// - Else a 32-bit index is its low word, zero-extended: the end one W add of the end where the index's bound keeps
+//   the sum below 2^32 (EndIsAWordAdd), else an X add of the index zero-extended (Derivation::WidenedIndex where
+//   it is already, IndexWidened, else a W move of its own) and the end, an add immediate where it encodes
+//   (SpanEncodes), else from a constant's register, made after the end's.
+// Then, but for the index-clamped form, cmp of the end and the bound, the trap on hi, and where the address is
+// formed (not AddressFolded: a register-offset access reads base and index) the pointer base + end, under
+// SpectreGuard::Enabled clamped to 0 (csel ls, the trap's hi inverted), then csdb under SpeculationBarrier.
+ISOLINE_ARM64_STEP_ROW(CheckMemory,
+    reserve(General6).when(IndexIsWide).unless(IndexClamp),
+    pseudo(Pseudo::MoveConstant, { def(General5), immediateOf(1, ImmediateTransform::StaticEnd), imm(X64) }).when(IndexIsWide).unless(IndexClamp),
+    instruction(AddsX, { def(General6), use(Operand0), use(General5) }).when(IndexIsWide).unless(IndexClamp),
+    instruction(CsinvX, { def(General2), use(General6), use(Zero), cond(CarryClear) }).when(IndexIsWide).unless(IndexClamp),
+    derive(Derivation::BoundLess, { def(General0) }).when(IndexClamp),
+    derive(Derivation::WidenedIndex, { def(General1) }).when(IndexClamp, IndexWidened),
+    instruction(OrrW, { def(General1), use(Zero), use(Operand0) }).when(IndexClamp).unless(IndexWidened),
+    instruction(AddX, { def(General3), use(Operand1), use(General1) }).when(IndexClamp),
+    instruction(SubsX, { def(Zero), use(General0), use(General1) }).when(IndexClamp),
+    trap(Pseudo::TrapIf, OutOfBoundsMemoryAccess, { cond(CarryClear) }).when(IndexClamp),
+    bind({ def(Result), use(General3) }).when(IndexClamp).unless(SpectreGuard),
+    instruction(CselX, { def(General4), use(General3), use(Operand1), cond(CarrySet) }).when(IndexClamp, SpectreGuard),
+    instruction(Csdb, {}).when(IndexClamp, SpectreGuard, SpeculationBarrier),
+    bind({ def(Result), use(General4) }).when(IndexClamp, SpectreGuard),
+    instruction(AddImmediateW, { def(General2), use(Operand0), immediateOf(1, ImmediateTransform::StaticEnd12), immediateOf(1, ImmediateTransform::StaticEndShift) }).when(EndIsAWordAdd).unless(IndexClamp, IndexIsWide),
+    derive(Derivation::WidenedIndex, { def(General1) }).when(IndexWidened).unless(IndexClamp, IndexIsWide, EndIsAWordAdd),
+    reserve(General2).unless(IndexClamp, IndexIsWide, EndIsAWordAdd),
+    instruction(OrrW, { def(General1), use(Zero), use(Operand0) }).unless(IndexClamp, IndexIsWide, EndIsAWordAdd, IndexWidened),
+    instruction(AddImmediateX, { def(General2), use(General1), immediateOf(1, ImmediateTransform::StaticEnd12), immediateOf(1, ImmediateTransform::StaticEndShift) }).when(SpanEncodes).unless(IndexClamp, IndexIsWide, EndIsAWordAdd),
+    pseudo(Pseudo::MoveConstant, { def(General5), immediateOf(1, ImmediateTransform::StaticEnd), imm(X64) }).unless(IndexClamp, IndexIsWide, EndIsAWordAdd, SpanEncodes),
+    instruction(AddX, { def(General2), use(General5), use(General1) }).unless(IndexClamp, IndexIsWide, EndIsAWordAdd, SpanEncodes),
+    instruction(SubsX, { def(Zero), use(General2), use(Operand2) }).unless(IndexClamp),
+    trap(Pseudo::TrapIf, OutOfBoundsMemoryAccess, { cond(Higher) }).unless(IndexClamp),
+    noResult().when(AddressFolded).unless(IndexClamp),
+    instruction(AddX, { def(General3), use(Operand1), use(General2) }).unless(IndexClamp, AddressFolded),
+    bind({ def(Result), use(General3) }).unless(IndexClamp, AddressFolded, SpectreGuard),
+    instruction(CselX, { def(General4), use(General3), use(Zero), cond(LowerOrSame) }).when(SpectreGuard).unless(IndexClamp, AddressFolded),
+    instruction(Csdb, {}).when(SpectreGuard, SpeculationBarrier).unless(IndexClamp, AddressFolded),
+    bind({ def(Result), use(General4) }).when(SpectreGuard).unless(IndexClamp, AddressFolded))

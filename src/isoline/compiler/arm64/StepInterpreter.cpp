@@ -159,11 +159,12 @@ namespace
                             ? _inputs.constants
                             : _inputs.immediates;
                     Require(operand.a < values.size());
-                    if (transform == ImmediateTransform::AlignmentRemainder)
+                    if (readsTwoImmediates(transform))
                     {
-                        Require(operand.a + 1U < values.size()); // the span follows the offset
-                        return machine::Immediate { .value = static_cast<int64_t>(alignmentRemainder(
-                                                        values[operand.a], values[operand.a + 1U])) };
+                        Require(operand.a + 1U < values.size()); // the size or span follows the offset
+                        return machine::Immediate {
+                            .value = pairedImmediate(transform, values[operand.a], values[operand.a + 1U])
+                        };
                     }
                     if (readsFoldedShift(transform))
                     {

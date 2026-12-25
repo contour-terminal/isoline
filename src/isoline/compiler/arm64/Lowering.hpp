@@ -83,6 +83,7 @@
 #include <isoline/compiler/machine/HostAdapterTable.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Registers.hpp>
+#include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/compiler/machine/Target.hpp>
 #include <isoline/runtime/RawValue.hpp>
 #include <isoline/runtime/Trap.hpp>
@@ -904,7 +905,7 @@ struct MemoryCheck
     SpeculationBarrier barrier = SpeculationBarrier::None;
     AddressUse address = AddressUse::Formed; ///< Whether the pointer is formed.
     /// An upper bound on a 32-bit memory's index (intermediate::knownBitsOf()): where index + offset + size
-    /// stays below 2^32, checkMemory32() forms the end with one W add.
+    /// stays below 2^32, the CheckMemory row forms the end with one W add (Fact::EndIsAWordAdd).
     uint64_t indexMaximum = std::numeric_limits<uint32_t>::max();
     /// A 32-bit memory's index zero-extended into a register of its own (a W move), which the selector
     /// shares among the checks of one index in a block, or the index itself where a W write defined it
@@ -921,10 +922,11 @@ struct MemoryCheck
     std::optional<machine::VirtualRegister> limit {};
 };
 
-/// Whether @p check takes MemoryClamp::Index's form in checkMemory32(): `cmp limit, wIndex, uxtw; b.lo trap`,
-/// the index clamped by a W csel (zero under misspeculation, which reads the memory's own first bytes), then
-/// base + it: a pointer of bias 0. Its clamp must be Index and its offset 0, so that no guest offset is added
-/// past the clamp, and its pointer formed (no register-offset access folds it).
+/// Whether @p check takes MemoryClamp::Index's form in the CheckMemory row (StepRows.def): `cmp limit,
+/// wIndex, uxtw; b.lo trap`, the index clamped by a W csel (zero under misspeculation, which reads the
+/// memory's own first bytes), then base + it: a pointer of bias 0. Its clamp must be Index and its offset 0,
+/// so that no guest offset is added past the clamp, and its pointer formed (no register-offset access folds
+/// it).
 [[nodiscard]] constexpr bool indexClampsOf(intermediate::MemoryClamp clamp,
                                            uint64_t offset,
                                            AddressUse address) noexcept
@@ -932,28 +934,28 @@ struct MemoryCheck
     return clamp == intermediate::MemoryClamp::Index && offset == 0 && address == AddressUse::Formed;
 }
 
-/// Whether checkMemory32() would form @p check's end of a widened index: no W add of its index forms it, and
+/// Whether the CheckMemory row forms @p check's end of a widened index: no W add of its index forms it, and
 /// its offset + size encodes as an add immediate.
 [[nodiscard]] bool takesAWidenedIndex(MemoryCheck const& check) noexcept;
 
-/// checkMemory of a 32-bit memory: end = (offset + size, synthesized) + wIndex, uxtw, which never wraps, or,
-/// where check.indexMaximum + offset + size stays below 2^32 and offset + size encodes as an add immediate,
-/// `add wEnd, wIndex, #(offset + size)`, which cannot wrap either and zero-extends, or else, given a widened
-/// index and an encodable offset + size, `add xEnd, xWidened, #(offset + size)`; `cmp end, bound; b.hi
-/// trap`; then, when the pointer is formed, base + end, and under SpectreGuard::Enabled `csel …, xzr, ls;
-/// csdb`. An index-clamped check (indexClampsOf()) compares the index with check.limit instead (bound − size,
-/// which the memory's minimum keeps from wrapping) and clamps the index, not the pointer: base + uxtw(index),
-/// of bias 0.
-/// @return The pointer, of bias check.size (0 when index-clamped); none when its address is folded into its
-///         user.
-[[nodiscard]] std::optional<machine::VirtualRegister> checkMemory32(Writer const& writer,
-                                                                    MemoryCheck const& check);
+/// Whether a 32-bit memory check's index is zero-extended already where its row reads it.
+enum class IndexWidening : uint8_t
+{
+    None,    ///< It is not: the row zero-extends it by a W move of its own where it needs it.
+    Widened, ///< A W write's register, or the widening its checks share (Derivation::WidenedIndex).
+};
 
-/// checkMemory of a 64-bit memory: end = index + (offset + size) by adds, a carry folded into all ones by
-/// `csinv …, xzr, lo`, so that the one compare, trap and clamp of checkMemory32() cover the overflow too.
-/// @return The pointer, of bias check.size; none when its address is folded into its user.
-[[nodiscard]] std::optional<machine::VirtualRegister> checkMemory64(Writer const& writer,
-                                                                    MemoryCheck const& check);
+/// The facts of @p check that StepRows.def's CheckMemory row branches on: its index an i64 (IndexIsWide);
+/// else its form, index-clamped (IndexClamp, indexClampsOf()), its end one W add (EndIsAWordAdd), its end an
+/// add immediate (SpanEncodes), its index widened already (IndexWidened, by @p widening); its address folded
+/// into its user (AddressFolded); and its clamp and barrier (SpectreGuard, SpeculationBarrier).
+/// @param check The check: its offset, size, index maximum, clamp, address use, Spectre guard and barrier.
+/// @param indexType Its index's type: I32 for a 32-bit memory, I64 for a 64-bit one.
+/// @param widening Whether its 32-bit index is zero-extended already.
+/// @return Its facts.
+[[nodiscard]] machine::Facts memoryCheckFactsOf(MemoryCheck const& check,
+                                                intermediate::Type indexType,
+                                                IndexWidening widening) noexcept;
 
 // Guard pages (BoundsMode::GuardPages, P7) bound a 32-bit memory by its reservation and guard rather than by
 // a compare of the end: an access past the end faults in the guard, and the encoder records a fault site at
@@ -1167,15 +1169,6 @@ inline constexpr auto StoreFormTable = std::to_array<StoreForm>({
                                                  machine::VirtualRegister record,
                                                  uint64_t offset,
                                                  std::size_t bytes);
-
-/// What a guard knows of an I32 index's upper half: nothing, so that it zero-extends the index by a W move
-/// first, or that it is 0, its definition having written a W register (the selector's isZeroExtendedI32()),
-/// so that it reads the register as it is.
-enum class IndexHighHalf : uint8_t
-{
-    Unknown, ///< An argument's, say: AAPCS64 leaves it unspecified.
-    Zero,    ///< A W register's write zeroed it.
-};
 
 /// Whether a trap of @p code names a subject (runtime::Trap::subject): UndefinedElement and
 /// UninitializedElement name the element index (TrapIfSubject, TrapIfZeroSubject).

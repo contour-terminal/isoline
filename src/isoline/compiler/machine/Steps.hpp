@@ -61,6 +61,11 @@ enum class Fact : uint8_t
     /// The instruction's static offset encodes as an add immediate as it is (arm64's 12-bit field, shifted or
     /// not).
     OffsetEncodes,
+    /// A memory check's end is one 32-bit add of its index and its offset + size (arm64's endIsAWordAdd()).
+    EndIsAWordAdd,
+    SpanEncodes,  ///< A memory check's offset + size encodes as an add immediate as it is.
+    IndexWidened, ///< A memory check's index is zero-extended already: a W write's, or its checks' shared
+                  ///< one.
     DivisorIsOne = ShiftIsZero,          ///< arm64's synonym, until the reconciliation (#536).
     ResultIsFloat = FloatType,           ///< arm64's synonym, until the reconciliation (#536).
     ResultIsVector = VectorType,         ///< arm64's synonym, until the reconciliation (#536).
@@ -271,7 +276,7 @@ enum class RowResult : uint8_t
 inline constexpr auto MaxSteps = std::size_t { 64 };
 
 /// The most facts one row's steps may name: isWellFormed() checks 2^k combinations, which bounds its work.
-inline constexpr auto MaxStepFacts = 6U;
+inline constexpr auto MaxStepFacts = 8U;
 
 namespace detail
 {

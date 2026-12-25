@@ -173,6 +173,31 @@ void checkClampIsTheTrapCondition(arm64::StepRowId row, isoline::compiler::machi
     }
 }
 
+/// The CheckMemory row's steps (StepRows.def) for @p check of an index of @p indexType, emitted into
+/// @p scratch: its limit and widened index the ones @p check holds, if any (the selector's).
+/// @return The pointer; none where the address is folded into its user.
+std::optional<VirtualRegister> checkMemoryRow(Scratch const& scratch,
+                                              Type indexType,
+                                              arm64::MemoryCheck const& check)
+{
+    auto providers = GivenProviders {};
+    if (check.limit)
+        providers.give(arm64::Derivation::BoundLess, *check.limit);
+    if (check.widenedIndex)
+        providers.give(arm64::Derivation::WidenedIndex, *check.widenedIndex);
+    auto const facts = arm64::memoryCheckFactsOf(
+        check, indexType, check.widenedIndex ? arm64::IndexWidening::Widened : arm64::IndexWidening::None);
+    auto const operands = std::array { std::optional { check.index },
+                                       std::optional { check.base },
+                                       std::optional { check.bound } };
+    auto const immediates = std::array { uint64_t { 0 }, check.offset, check.size };
+    auto const bindings =
+        emitRow(scratch, arm64::StepRowId::CheckMemory, facts, operands, immediates, &providers);
+    if (bindings.resultCount == 0)
+        return std::nullopt;
+    return bindings.results[0];
+}
+
 /// @p names joined by spaces, for a failure's message.
 std::string joined(std::vector<std::string_view> const& names)
 {
@@ -966,14 +991,15 @@ TEST_CASE("Arm64Memory.aBoundedIndexEndsWithOneWAdd")
             auto const index = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
             auto const base = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
             auto const bound = scratch.writer.create(isoline::compiler::machine::RegisterClass::General);
-            auto const pointer = arm64::checkMemory32(scratch.writer,
-                                                      arm64::MemoryCheck { .index = index,
-                                                                           .base = base,
-                                                                           .bound = bound,
-                                                                           .offset = edge.offset,
-                                                                           .size = edge.size,
-                                                                           .spectre = SpectreGuard::Enabled,
-                                                                           .indexMaximum = maximum });
+            auto const pointer = checkMemoryRow(scratch,
+                                                Type::I32,
+                                                arm64::MemoryCheck { .index = index,
+                                                                     .base = base,
+                                                                     .bound = bound,
+                                                                     .offset = edge.offset,
+                                                                     .size = edge.size,
+                                                                     .spectre = SpectreGuard::Enabled,
+                                                                     .indexMaximum = maximum });
             REQUIRE(pointer.has_value());
             auto const names = namesOf(scratch.function);
             INFO(joined(names));
@@ -1107,8 +1133,9 @@ TEST_CASE("Arm64Memory.anIndexClampedCheckHoldsOnEveryEdgeRow")
             auto const base = create();
             auto const bound = create();
             auto const limit = create();
-            auto const pointer = arm64::checkMemory32(
-                scratch.writer,
+            auto const pointer = checkMemoryRow(
+                scratch,
+                Type::I32,
                 arm64::MemoryCheck { .index = index,
                                      .base = base,
                                      .bound = bound,
@@ -1215,7 +1242,7 @@ TEST_CASE("Arm64Memory.aWidenedIndexEndsWithOneXAdd")
                                                 .spectre = SpectreGuard::Enabled,
                                                 .widenedIndex = widened };
         CHECK(arm64::takesAWidenedIndex(check) == edge.isWidened);
-        auto const pointer = arm64::checkMemory32(scratch.writer, check);
+        auto const pointer = checkMemoryRow(scratch, Type::I32, check);
         REQUIRE(pointer.has_value());
         auto const names = namesOf(scratch.function);
         INFO(joined(names));
@@ -1379,9 +1406,8 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                                                         .size = edge.size,
                                                         .spectre = spectre,
                                                         .barrier = barrier };
-                auto const pointer = edge.indexType == Type::I32
-                                         ? arm64::checkMemory32(scratch.writer, check)
-                                         : arm64::checkMemory64(scratch.writer, check);
+                auto const pointer = edge.indexType == Type::I32 ? checkMemoryRow(scratch, Type::I32, check)
+                                                                 : checkMemoryRow(scratch, Type::I64, check);
                 REQUIRE(pointer.has_value());
                 auto const evaluation = evaluate(scratch.function,
                                                  scratch.block,
@@ -1389,6 +1415,12 @@ TEST_CASE("Arm64Memory.guardsHoldOnEveryEdgeRow")
                                                    { std::to_underlying(base), Base },
                                                    { std::to_underlying(bound), edge.bound } });
                 CHECK(evaluation.misunderstood == 0);
+                // What intermediate/Guards.hpp says checkMemory computes.
+                auto const computed = isoline::compiler::intermediate::guardMemoryAccess(
+                    edge.indexType, edge.index, edge.offset, edge.size, edge.bound);
+                CHECK(computed.has_value() == !evaluation.trap.has_value());
+                if (computed.has_value() && !evaluation.trap.has_value())
+                    CHECK(evaluation.valueOf(*pointer) - edge.size == Base + *computed);
                 // The csdb follows the clamp where both are asked for, and nowhere else.
                 CHECK(evaluation.barriers
                       == (spectre == SpectreGuard::Enabled && barrier == SpeculationBarrier::AfterClamp
@@ -1833,4 +1865,20 @@ TEST_CASE("Arm64Steps.checkTableClampIsTheTrapCondition")
                              isoline::compiler::machine::Facts { Fact::SpectreGuard, Fact::TrapHasSubject },
                              isoline::compiler::machine::Facts { Fact::SpectreGuard, Fact::IndexIsWide } })
         checkClampIsTheTrapCondition(arm64::StepRowId::CheckTable, facts);
+}
+
+TEST_CASE("Arm64Steps.checkMemoryClampIsTheTrapCondition")
+{
+    // Each form's csel keeps the pointer exactly where it does not trap: ls of the end against the bound (the
+    // trap's hi inverted), and an index-clamped check's hs of the limit against the index (its lo inverted).
+    using isoline::compiler::machine::Fact;
+    using isoline::compiler::machine::Facts;
+    for (auto const facts: { Facts { Fact::SpectreGuard, Fact::IndexIsWide },
+                             Facts { Fact::SpectreGuard, Fact::EndIsAWordAdd },
+                             Facts { Fact::SpectreGuard, Fact::SpanEncodes },
+                             Facts { Fact::SpectreGuard, Fact::SpanEncodes, Fact::IndexWidened },
+                             Facts { Fact::SpectreGuard },
+                             Facts { Fact::SpectreGuard, Fact::IndexClamp },
+                             Facts { Fact::SpectreGuard, Fact::IndexClamp, Fact::IndexWidened } })
+        checkClampIsTheTrapCondition(arm64::StepRowId::CheckMemory, facts);
 }
