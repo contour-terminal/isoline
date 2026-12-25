@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <cstdint>
+#include <span>
+#include <type_traits>
+
+#include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/machine/testing/SmtLib.hpp>
+
+using isoline::compiler::machine::BitVector;
+using isoline::compiler::machine::evaluate;
+using isoline::compiler::machine::Meaning;
+using isoline::compiler::machine::MeaningBuilder;
+using isoline::compiler::machine::testing::smtLibOf;
+namespace meaning = isoline::compiler::machine::meaning;
+
+namespace
+{
+
+/// A value of @p width bits.
+constexpr BitVector bits(uint64_t low, uint8_t width, uint64_t high = 0)
+{
+    return BitVector { .low = low, .high = high, .width = width };
+}
+
+/// What @p built computes on @p variables.
+template <std::size_t N>
+constexpr BitVector valueOf(Meaning<N> const& built, std::span<BitVector const> variables)
+{
+    return evaluate(built.nodes, built.root, variables);
+}
+
+/// v0 + v1, both of @p Width bits.
+template <uint8_t Width>
+constexpr auto Sum = [] {
+    auto builder = MeaningBuilder<3> {};
+    auto const sum = meaning::add(builder.variable(0, Width), builder.variable(1, Width));
+    return builder.finish(sum);
+}();
+
+/// v0 OP v1 at 32 bits, for a binary operation OP of namespace meaning.
+template <auto Operation>
+constexpr auto binaryOf32(uint64_t lhs, uint64_t rhs)
+{
+    auto builder = MeaningBuilder<3> {};
+    auto const result = Operation(builder.variable(0, 32), builder.variable(1, 32));
+    auto const built = builder.finish(result);
+    auto const variables = std::array { bits(lhs, 32), bits(rhs, 32) };
+    return valueOf(built, variables);
+}
+
+/// ite(v0 == 0, v1, v2) at 32 bits.
+constexpr auto Choice = [] {
+    auto builder = MeaningBuilder<6> {};
+    auto const zero = builder.constant(0, 32);
+    auto const isZero = meaning::equal(builder.variable(0, 32), zero);
+    auto const chosen = meaning::ifThenElse(isZero, builder.variable(1, 32), builder.variable(2, 32));
+    return builder.finish(chosen);
+}();
+
+/// Whether calling @p Build is a constant expression.
+template <auto Build>
+concept IsConstantExpression = requires { typename std::bool_constant<(static_cast<void>(Build()), true)>; };
+
+constexpr auto WellTypedAdd = [] {
+    auto builder = MeaningBuilder<3> {};
+    return builder.finish(meaning::add(builder.variable(0, 32), builder.variable(1, 32))).root;
+};
+
+constexpr auto MismatchedAdd = [] {
+    auto builder = MeaningBuilder<3> {};
+    return builder.finish(meaning::add(builder.variable(0, 32), builder.variable(1, 64))).root;
+};
+
+constexpr auto ExtractPastTheWidth = [] {
+    auto builder = MeaningBuilder<2> {};
+    return builder.finish(meaning::extract(builder.variable(0, 32), 32, 0)).root;
+};
+
+constexpr auto OverfullBuilder = [] {
+    auto builder = MeaningBuilder<2> {};
+    return builder.finish(meaning::add(builder.variable(0, 32), builder.variable(1, 32))).root;
+};
+
+} // namespace
+
+TEST_CASE("Meaning.addWrapsAt32Bits")
+{
+    auto const variables = std::array { bits(0xFFFF'FFFF, 32), bits(1, 32) };
+    CHECK(valueOf(Sum<32>, variables) == bits(0, 32));
+    auto const wide = std::array { bits(0xFFFF'FFFF, 64), bits(1, 64) };
+    CHECK(valueOf(Sum<64>, wide) == bits(0x1'0000'0000, 64));
+}
+
+TEST_CASE("Meaning.arithmeticCarriesAcross64BitsAt128")
+{
+    auto const sum = std::array { bits(~uint64_t { 0 }, 128, 1), bits(1, 128) };
+    CHECK(valueOf(Sum<128>, sum) == bits(0, 128, 2));
+    auto const wraps = std::array { bits(~uint64_t { 0 }, 128, ~uint64_t { 0 }), bits(1, 128) };
+    CHECK(valueOf(Sum<128>, wraps) == bits(0, 128, 0));
+
+    auto builder = MeaningBuilder<4> {};
+    auto const lhs = builder.variable(0, 128);
+    auto const rhs = builder.variable(1, 128);
+    auto const product = builder.finish(meaning::mul(lhs, rhs));
+    auto const difference = builder.finish(meaning::sub(lhs, rhs));
+    // (2^64 - 1)^2 = 2^128 - 2^65 + 1.
+    auto const squares = std::array { bits(~uint64_t { 0 }, 128), bits(~uint64_t { 0 }, 128) };
+    CHECK(valueOf(product, squares) == bits(1, 128, ~uint64_t { 0 } - 1));
+    auto const borrows = std::array { bits(0, 128, 1), bits(1, 128) };
+    CHECK(valueOf(difference, borrows) == bits(~uint64_t { 0 }, 128, 0));
+}
+
+TEST_CASE("Meaning.shiftsDoNotMaskTheirCount")
+{
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::shl(a, b);
+          }>(1, 33)
+          == bits(0, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::shl(a, b);
+          }>(1, 31)
+          == bits(0x8000'0000, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::lshr(a, b);
+          }>(0x8000'0000, 32)
+          == bits(0, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::lshr(a, b);
+          }>(0x8000'0000, 31)
+          == bits(1, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::ashr(a, b);
+          }>(0x8000'0000, 40)
+          == bits(0xFFFF'FFFF, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::ashr(a, b);
+          }>(0x8000'0000, 4)
+          == bits(0xF800'0000, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::ashr(a, b);
+          }>(0x4000'0000, 4)
+          == bits(0x0400'0000, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::ashr(a, b);
+          }>(0x4000'0000, 32)
+          == bits(0, 32));
+}
+
+TEST_CASE("Meaning.rotatesTakeTheirCountModuloTheWidth")
+{
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::rotl(a, b);
+          }>(0x8000'0001, 1)
+          == bits(3, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::rotl(a, b);
+          }>(0x8000'0001, 33)
+          == bits(3, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::rotl(a, b);
+          }>(0x1234'5678, 32)
+          == bits(0x1234'5678, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::rotr(a, b);
+          }>(3, 1)
+          == bits(0x8000'0001, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::rotr(a, b);
+          }>(3, 0)
+          == bits(3, 32));
+
+    // A count of 2^64 + 1 at width 96: 2^64 mod 96 is 64, so the rotate is by 65.
+    auto builder = MeaningBuilder<3> {};
+    auto const rotated = builder.finish(meaning::rotl(builder.variable(0, 96), builder.variable(1, 96)));
+    auto const variables = std::array { bits(1, 96), bits(1, 96, 1) };
+    CHECK(valueOf(rotated, variables) == bits(0, 96, 2));
+}
+
+TEST_CASE("Meaning.bitwiseOperations")
+{
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::bitAnd(a, b);
+          }>(0xFF00'FF00, 0x0FF0'0FF0)
+          == bits(0x0F00'0F00, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::bitOr(a, b);
+          }>(0xFF00'0000, 0x0000'00FF)
+          == bits(0xFF00'00FF, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::bitXor(a, b);
+          }>(0xFFFF'0000, 0xFF00'FF00)
+          == bits(0x00FF'FF00, 32));
+    CHECK(binaryOf32<[](auto a, auto) {
+              return meaning::bitNot(a);
+          }>(0xFFFF'0000, 0)
+          == bits(0x0000'FFFF, 32));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::unsignedLess(a, b);
+          }>(1, 0xFFFF'FFFF)
+          == bits(1, 1));
+    CHECK(binaryOf32<[](auto a, auto b) {
+              return meaning::unsignedLess(a, b);
+          }>(0xFFFF'FFFF, 1)
+          == bits(0, 1));
+}
+
+TEST_CASE("Meaning.extractAndConcatRoundTrip")
+{
+    auto builder = MeaningBuilder<8> {};
+    auto const value = builder.variable(0, 64);
+    auto const topHalf = meaning::extract(value, 63, 32);
+    auto const bottomHalf = meaning::extract(value, 31, 0);
+    auto const joined = builder.finish(meaning::concat(topHalf, bottomHalf));
+    auto const swapped = builder.finish(meaning::concat(bottomHalf, topHalf));
+    auto const extended = builder.finish(meaning::zeroExtend(bottomHalf, 128));
+    auto const signExtended = builder.finish(meaning::signExtend(topHalf, 128));
+    auto const variables = std::array { bits(0x8765'4321'1234'5678, 64) };
+    CHECK(valueOf(joined, variables) == variables[0]);
+    CHECK(valueOf(swapped, variables) == bits(0x1234'5678'8765'4321, 64));
+    CHECK(valueOf(extended, variables) == bits(0x1234'5678, 128));
+    CHECK(valueOf(signExtended, variables) == bits(0xFFFF'FFFF'8765'4321, 128, ~uint64_t { 0 }));
+}
+
+TEST_CASE("Meaning.fullWidthExtensionsAndShiftsAt128")
+{
+    auto builder = MeaningBuilder<6> {};
+    auto const value = builder.variable(0, 128);
+    auto const count = builder.variable(1, 128);
+    auto const same = builder.finish(meaning::signExtend(value, 128));
+    auto const sameZero = builder.finish(meaning::zeroExtend(value, 128));
+    auto const shifted = builder.finish(meaning::ashr(value, count));
+    auto const negative = bits(0, 128, 0x8000'0000'0000'0000);
+    auto const byNothing = std::array { negative, bits(0, 128) };
+    CHECK(valueOf(same, byNothing) == negative);
+    CHECK(valueOf(sameZero, byNothing) == negative);
+    CHECK(valueOf(shifted, byNothing) == negative);
+    auto const byOne = std::array { negative, bits(1, 128) };
+    CHECK(valueOf(shifted, byOne) == bits(0, 128, 0xC000'0000'0000'0000));
+    auto const byHundred = std::array { negative, bits(100, 128) };
+    CHECK(valueOf(shifted, byHundred) == bits(~uint64_t { 0 } << 27U, 128, ~uint64_t { 0 }));
+}
+
+TEST_CASE("Meaning.signedLessIsTwosComplement")
+{
+    auto const less = [](uint64_t lhs, uint64_t rhs) {
+        return binaryOf32<[](auto a, auto b) {
+            return meaning::signedLess(a, b);
+        }>(lhs, rhs);
+    };
+    CHECK(less(0x8000'0000, 0) == bits(1, 1));
+    CHECK(less(0, 0x8000'0000) == bits(0, 1));
+    CHECK(less(0xFFFF'FFFF, 0) == bits(1, 1));
+    CHECK(less(0xFFFF'FFFE, 0xFFFF'FFFF) == bits(1, 1));
+    CHECK(less(1, 2) == bits(1, 1));
+    CHECK(less(2, 2) == bits(0, 1));
+
+    auto builder = MeaningBuilder<3> {};
+    auto const wide = builder.finish(meaning::signedLess(builder.variable(0, 128), builder.variable(1, 128)));
+    auto const variables = std::array { bits(0, 128, 0x8000'0000'0000'0000), bits(0, 128) };
+    CHECK(valueOf(wide, variables) == bits(1, 1));
+}
+
+TEST_CASE("Meaning.ifThenElseSelects")
+{
+    auto const zero = std::array { bits(0, 32), bits(11, 32), bits(22, 32) };
+    auto const other = std::array { bits(5, 32), bits(11, 32), bits(22, 32) };
+    CHECK(valueOf(Choice, zero) == bits(11, 32));
+    CHECK(valueOf(Choice, other) == bits(22, 32));
+}
+
+TEST_CASE("Meaning.loadReadsLittleEndian")
+{
+    auto builder = MeaningBuilder<3> {};
+    auto const address = builder.variable(0, 64);
+    auto const word = builder.finish(meaning::load(address, 4));
+    auto const byte = builder.finish(meaning::load(address, 1));
+    auto const memory = std::array<uint8_t, 6> { 0x00, 0x11, 0x22, 0x33, 0x44, 0x55 };
+    auto const at1 = std::array { bits(1, 64) };
+    CHECK(evaluate(word.nodes, word.root, at1, memory) == bits(0x4433'2211, 32));
+    CHECK(evaluate(byte.nodes, byte.root, at1, memory) == bits(0x11, 8));
+    CHECK(smtLibOf(byte.nodes, byte.root) == "(select mem v0)");
+    CHECK(smtLibOf(word.nodes, word.root)
+          == "(concat (select mem (bvadd v0 #x0000000000000003)) (select mem (bvadd v0 #x0000000000000002)) "
+             "(select mem (bvadd v0 #x0000000000000001)) (select mem v0))");
+}
+
+TEST_CASE("Meaning.evaluatesAtBuildTime")
+{
+    static constexpr auto Variables = std::array { bits(0xFFFF'FFFF, 32), bits(2, 32) };
+    static_assert(valueOf(Sum<32>, Variables) == bits(1, 32));
+    static constexpr auto Chosen = std::array { bits(0, 32), bits(7, 32), bits(9, 32) };
+    static_assert(valueOf(Choice, Chosen) == bits(7, 32));
+    static_assert(binaryOf32<[](auto a, auto b) {
+                      return meaning::signedLess(a, b);
+                  }>(0x8000'0000, 0)
+                  == bits(1, 1));
+    CHECK(valueOf(Sum<32>, Variables) == bits(1, 32));
+}
+
+TEST_CASE("Meaning.printsSmtLib")
+{
+    CHECK(smtLibOf(Sum<32>.nodes, Sum<32>.root) == "(bvadd v0 v1)");
+    CHECK(smtLibOf(Choice.nodes, Choice.root) == "(ite (= v0 #x00000000) v1 v2)");
+
+    auto builder = MeaningBuilder<16> {};
+    auto const value = builder.variable(0, 32);
+    auto const count = builder.variable(1, 32);
+    auto const bit = meaning::extract(value, 0, 0);
+    auto const printed = [](auto const& built) {
+        return smtLibOf(built.nodes, built.root);
+    };
+    CHECK(printed(builder.finish(meaning::equal(value, count))) == "(ite (= v0 v1) #b1 #b0)");
+    CHECK(printed(builder.finish(meaning::ifThenElse(bit, value, count)))
+          == "(ite (= ((_ extract 0 0) v0) #b1) v0 v1)");
+    CHECK(printed(builder.finish(meaning::ifThenElse(meaning::unsignedLess(value, count), value, count)))
+          == "(ite (bvult v0 v1) v0 v1)");
+    CHECK(printed(builder.finish(meaning::signedLess(value, count))) == "(ite (bvslt v0 v1) #b1 #b0)");
+    CHECK(printed(builder.finish(meaning::zeroExtend(value, 64))) == "((_ zero_extend 32) v0)");
+    CHECK(printed(builder.finish(meaning::signExtend(value, 64))) == "((_ sign_extend 32) v0)");
+    CHECK(
+        printed(builder.finish(meaning::rotl(value, count)))
+        == "(bvor (bvshl v0 (bvurem v1 #x00000020)) (bvlshr v0 (bvsub #x00000020 (bvurem v1 #x00000020))))");
+    CHECK(printed(builder.finish(builder.constant(5, 3))) == "#b101");
+}
+
+TEST_CASE("Meaning.widthMismatchIsRefusedAtBuildTime")
+{
+    STATIC_CHECK(IsConstantExpression<WellTypedAdd>);
+    STATIC_CHECK_FALSE(IsConstantExpression<MismatchedAdd>);
+    STATIC_CHECK_FALSE(IsConstantExpression<ExtractPastTheWidth>);
+    STATIC_CHECK_FALSE(IsConstantExpression<OverfullBuilder>);
+}
