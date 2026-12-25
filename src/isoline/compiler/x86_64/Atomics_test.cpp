@@ -1243,9 +1243,9 @@ std::vector<uint32_t> instructionsNamed(isoline::compiler::machine::MachineFunct
 
 TEST_CASE("X86Atomics.alignmentCheckAddsTheOffsetsLowBits")
 {
-    // checkAlignment() tests the effective address's low bits: the offset's low bits added to the index where
-    // they are not zero (lea), the sum's low bits tested (test #span-1), and a trap of UnalignedAtomic where
-    // any is set. A byte is always aligned.
+    // checkAlignment (StepRows.def's CheckAlignment) tests the effective address's low bits: the offset's low
+    // bits added to the index where they are not zero (lea), the sum's low bits tested (test #span-1), and a
+    // trap of UnalignedAtomic where any is set. A byte is always aligned.
     struct Row
     {
         Opcode opcode;   ///< A load of a dynamic address.

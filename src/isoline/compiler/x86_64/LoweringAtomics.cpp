@@ -73,27 +73,6 @@ AtomicWidthRow const& atomicWidthOf(uint64_t size) noexcept
     return AtomicWidthTable[static_cast<std::size_t>(std::countr_zero(size))];
 }
 
-void checkAlignment(Writer const& writer, VirtualRegister index, uint64_t offset, uint64_t span)
-{
-    Require(std::has_single_bit(span) && span <= 8);
-    if (span == 1)
-        return;
-    // Only the low bits decide: the offset's modulo the span, added to the index's.
-    auto const mask = span - 1;
-    auto const low = offset & mask;
-    auto tested = index;
-    if (low != 0)
-    {
-        tested = writer.general();
-        writer.emit(Mnemonic::Lea32RM, { writer.def(tested), writer.at(index, static_cast<int64_t>(low)) });
-    }
-    writer.emit(Mnemonic::Test32RI, { writer.use(tested), immediate(static_cast<int64_t>(mask)) });
-    writer.emitTrap(
-        Pseudo::TrapIf,
-        { conditionOperand(ConditionCode::NotEqual),
-          immediate(static_cast<int64_t>(std::to_underlying(runtime::TrapCode::UnalignedAtomic))) });
-}
-
 void atomicStore(Writer const& writer, MachineOperand const& access, VirtualRegister value, uint64_t size)
 {
     // xchg writes what the bytes held into its register, so it exchanges a copy.

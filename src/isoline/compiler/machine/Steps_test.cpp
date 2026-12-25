@@ -14,6 +14,7 @@ using isoline::compiler::machine::Facts;
 using isoline::compiler::machine::isWellFormed;
 using isoline::compiler::machine::MaxSteps;
 using isoline::compiler::machine::Role;
+using isoline::compiler::machine::RowResult;
 using isoline::compiler::machine::Slot;
 using isoline::compiler::machine::Step;
 using isoline::compiler::machine::StepKind;
@@ -175,6 +176,28 @@ TEST_CASE("Steps.resultMustBeDefinedUnderEveryFactCombination")
     static_assert(isWellFormed(ResultUndefinedRow) == WellFormedness::ResultUndefined);
     CHECK(isWellFormed(ResultUndefinedRow) == WellFormedness::ResultUndefined);
     static_assert(isWellFormed(std::span<Step const> {}) == WellFormedness::ResultUndefined);
+}
+
+TEST_CASE("Steps.rowOfNoResultMustNotDefineIt")
+{
+    // A check that only traps (RowResult::None): its steps may define temporaries but never the result, and
+    // none at all under some combination of their facts (the steps that apply under none) is well formed.
+    constexpr auto Check = std::array {
+        step(StepKind::Instruction,
+             { def(Slot::General0), memory(Slot::Operand0, Slot::None) },
+             Facts {},
+             Facts { Fact::OffsetIsZero }),
+        step(StepKind::Instruction,
+             { use(Slot::General0), immediate(3) },
+             Facts {},
+             Facts { Fact::OffsetIsZero }),
+    };
+    static_assert(isWellFormed(Check, RowResult::None) == WellFormedness::Ok);
+    static_assert(isWellFormed(Check) == WellFormedness::ResultUndefined);
+    static_assert(isWellFormed(std::span<Step const> {}, RowResult::None) == WellFormedness::Ok);
+    static_assert(isWellFormed(WellFormedRow, RowResult::None) == WellFormedness::ResultDefined);
+    CHECK(isWellFormed(Check, RowResult::None) == WellFormedness::Ok);
+    CHECK(isWellFormed(WellFormedRow, RowResult::None) == WellFormedness::ResultDefined);
 }
 
 TEST_CASE("Steps.boundsOfTheCheckAreRefused")

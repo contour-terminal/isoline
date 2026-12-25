@@ -600,4 +600,14 @@ ISOLINE_X86_64_STEP_ROW(CheckArrayIndex,
     instruction(Mnemonic::Lea64RM, { def(Result), memory(General2, General4, ImmediateScale, NoDisplacement) }, {}, Facts { WideElement }),
     instruction(Mnemonic::Lea64RM, { def(Result), memory(General2, General4, 1, NoDisplacement) }, Facts { WideElement }))
 
+// check_alignment(index) [memory, offset, span] of an atomic access, which has no result: only the low bits
+// decide, the offset's modulo the span added to the index's (a lea r32 first where they are not 0,
+// OffsetAligned), `test index, span - 1; jne trap`. A byte is always aligned (AccessIsByte): nothing.
+ISOLINE_X86_64_STEP_ROW(CheckAlignment,
+    instruction(Mnemonic::Lea32RM, { def(General0), memory(Operand0, None, 1, displacementOf(1, LowBits)) },
+                {}, Facts { AccessIsByte, OffsetAligned }),
+    instruction(Mnemonic::Test32RI, { use(General0), immediateOf(2, LessOne) }, {}, Facts { AccessIsByte, OffsetAligned }),
+    instruction(Mnemonic::Test32RI, { use(Operand0), immediateOf(2, LessOne) }, Facts { OffsetAligned }, Facts { AccessIsByte }),
+    trapIf(NotEqual, TrapCode::UnalignedAtomic, {}, Facts { AccessIsByte }))
+
 // clang-format on

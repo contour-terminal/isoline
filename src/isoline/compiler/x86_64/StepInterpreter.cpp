@@ -4,6 +4,7 @@
 #include <core/Assert.hpp>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -173,6 +174,13 @@ namespace
                 case ImmediateTransform::Divisor:
                     return divisionValueOf(static_cast<uint32_t>(value), transform);
                 case ImmediateTransform::PlusArrayHeader: return value + garbagecollection::ArrayHeaderBytes;
+                case ImmediateTransform::LowBits:
+                case ImmediateTransform::LessOne: {
+                    auto const span =
+                        transform == ImmediateTransform::LowBits ? _inputs.immediates[which + 1U] : value;
+                    Require(std::has_single_bit(span) && span <= 8);
+                    return transform == ImmediateTransform::LowBits ? value & (span - 1) : span - 1;
+                }
                 case ImmediateTransform::RotateLeftAsRight:
                     return (countMask + 1 - (value & countMask)) & countMask;
             }

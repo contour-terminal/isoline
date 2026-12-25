@@ -2495,6 +2495,15 @@ namespace
             { .operation = Operation::CheckArrayIndex,
               .fact = machine::Fact::WideElement,
               .holds = [](std::span<uint64_t const> immediates) { return immediates[0] == 16; } },
+            { .operation = Operation::CheckAlignment,
+              .fact = machine::Fact::AccessIsByte,
+              .holds = [](std::span<uint64_t const> immediates) { return immediates[2] == 1; } },
+            { .operation = Operation::CheckAlignment,
+              .fact = machine::Fact::OffsetAligned,
+              .holds =
+                  [](std::span<uint64_t const> immediates) {
+                      return immediates[2] != 0 && (immediates[1] & (immediates[2] - 1)) == 0;
+                  } },
         });
 
         static_assert(intermediate::DominatingGuardOperand == 2,
@@ -2758,6 +2767,8 @@ namespace
                 .selection = &folded
             };
             auto const bindings = x86_64::emitSteps(_writer, stepsOf(row), inputs);
+            if (StepRowTable[std::to_underlying(row)].result == machine::RowResult::None)
+                return;
             auto const& second = bindings.registers[std::to_underlying(machine::Slot::Result1)];
             if (bindings.address)
                 defineAddress(index, *bindings.address);
@@ -3515,9 +3526,6 @@ namespace
                 Require(value.has_value()); // StoredConst matched it
                 _writer.emit(form.immediateForm, { accessAt(operands[0], immediates[0]), immediate(*value) });
             }
-                return;
-            case EmitterKind::CheckAlignment:
-                checkAlignment(_writer, registerOf(operands[0]), immediates[1], immediates[2]);
                 return;
             case EmitterKind::AtomicStore:
                 atomicStore(
