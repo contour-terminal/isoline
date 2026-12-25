@@ -236,6 +236,9 @@ As A9; `Closes #539`, `Closes #540`.
 
 ## PR C1 and C2: stage 7 (#541), stacked on B
 
+> Superseded by [528-stage-7-plan.md](528-stage-7-plan.md), written after the owner's ruling on #541 (everything
+> becomes steps); this section and the ruling request above are kept as history.
+
 **Inventory:** 37 rows per target (x86: 35 `special`, 2 `nothing`; arm64: 32 `special`, `of(Jump)`, `pair(Branch)`,
 3 `nothing`): context and countdown (`LoadContext`, `StoreContext`, `TrapCountdown`, `CountdownPastEntry`,
 `InterruptFlagAddress`), polls (`Poll`, `PollCountdown`, `PollStored` ×2), frames (`EnterFrame` ×2, `LeaveFrame`), calls
