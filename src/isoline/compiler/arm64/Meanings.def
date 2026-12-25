@@ -1527,7 +1527,8 @@ ISOLINE_ARM64_MEANING(Zip2TwoDoublewords, 5, ([](auto& build) {
 // writes its whole V register, the bits above its result zero; a vector form all 128 bits. Bit operations (fabs,
 // fneg, fmov, fcsel) and conversions to integers are exact; arithmetic, square root, rounding, min and max,
 // promote and demote apply their kernel, and a NaN they give may be any NaN (anyNan(): the CPU quiets a NaN
-// operand or gives the default NaN where the kernel gives the canonical one). fcmp's NZCV is the kernels'
+// operand or gives the default NaN where the kernel gives the canonical one; an S or D form's in its low float
+// alone, anyNanInLowLane()). fcmp's NZCV is the kernels'
 // predicates and an unordered pair's, on bits.
 // clang-format off
 ISOLINE_ARM64_MEANING(FmovS, 4, ([](auto& build) { return writes(scalarFloatResult(floatSourceOf(build, 1, 32))); }))
@@ -1538,37 +1539,37 @@ ISOLINE_ARM64_MEANING(FnegS, 6, ([](auto& build) {
     return writes(scalarFloatResult(meaning::bitXor(floatSourceOf(build, 1, 32), build.constant(0x8000'0000, 32))));
 }))
 ISOLINE_ARM64_MEANING(FaddS, 8, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Add, floatSourceOf(build, 1, 32), floatSourceOf(build, 2, 32)))), 32);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Add, floatSourceOf(build, 1, 32), floatSourceOf(build, 2, 32)))), 32);
 }))
 ISOLINE_ARM64_MEANING(FsubS, 8, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Sub, floatSourceOf(build, 1, 32), floatSourceOf(build, 2, 32)))), 32);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Sub, floatSourceOf(build, 1, 32), floatSourceOf(build, 2, 32)))), 32);
 }))
 ISOLINE_ARM64_MEANING(FmulS, 8, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Mul, floatSourceOf(build, 1, 32), floatSourceOf(build, 2, 32)))), 32);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Mul, floatSourceOf(build, 1, 32), floatSourceOf(build, 2, 32)))), 32);
 }))
 ISOLINE_ARM64_MEANING(FdivS, 8, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Div, floatSourceOf(build, 1, 32), floatSourceOf(build, 2, 32)))), 32);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Div, floatSourceOf(build, 1, 32), floatSourceOf(build, 2, 32)))), 32);
 }))
 ISOLINE_ARM64_MEANING(FminS, 8, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Min, floatSourceOf(build, 1, 32), floatSourceOf(build, 2, 32)))), 32);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Min, floatSourceOf(build, 1, 32), floatSourceOf(build, 2, 32)))), 32);
 }))
 ISOLINE_ARM64_MEANING(FmaxS, 8, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Max, floatSourceOf(build, 1, 32), floatSourceOf(build, 2, 32)))), 32);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Max, floatSourceOf(build, 1, 32), floatSourceOf(build, 2, 32)))), 32);
 }))
 ISOLINE_ARM64_MEANING(FsqrtS, 6, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Sqrt, floatSourceOf(build, 1, 32)))), 32);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Sqrt, floatSourceOf(build, 1, 32)))), 32);
 }))
 ISOLINE_ARM64_MEANING(FrintnS, 6, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Nearest, floatSourceOf(build, 1, 32)))), 32);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Nearest, floatSourceOf(build, 1, 32)))), 32);
 }))
 ISOLINE_ARM64_MEANING(FrintpS, 6, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Ceil, floatSourceOf(build, 1, 32)))), 32);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Ceil, floatSourceOf(build, 1, 32)))), 32);
 }))
 ISOLINE_ARM64_MEANING(FrintmS, 6, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Floor, floatSourceOf(build, 1, 32)))), 32);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Floor, floatSourceOf(build, 1, 32)))), 32);
 }))
 ISOLINE_ARM64_MEANING(FrintzS, 6, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Trunc, floatSourceOf(build, 1, 32)))), 32);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32Trunc, floatSourceOf(build, 1, 32)))), 32);
 }))
 ISOLINE_ARM64_MEANING(FcmpS, 32, ([](auto& build) {
     return setsOnlyFlags(floatCompareFlags(numerics::NumericKernel::F32Lt, numerics::NumericKernel::F32Eq, floatSourceOf(build, 0, 32), floatSourceOf(build, 1, 32)));
@@ -1588,37 +1589,37 @@ ISOLINE_ARM64_MEANING(FnegD, 6, ([](auto& build) {
     return writes(scalarFloatResult(meaning::bitXor(floatSourceOf(build, 1, 64), build.constant(0x8000'0000'0000'0000, 64))));
 }))
 ISOLINE_ARM64_MEANING(FaddD, 8, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Add, floatSourceOf(build, 1, 64), floatSourceOf(build, 2, 64)))), 64);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Add, floatSourceOf(build, 1, 64), floatSourceOf(build, 2, 64)))), 64);
 }))
 ISOLINE_ARM64_MEANING(FsubD, 8, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Sub, floatSourceOf(build, 1, 64), floatSourceOf(build, 2, 64)))), 64);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Sub, floatSourceOf(build, 1, 64), floatSourceOf(build, 2, 64)))), 64);
 }))
 ISOLINE_ARM64_MEANING(FmulD, 8, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Mul, floatSourceOf(build, 1, 64), floatSourceOf(build, 2, 64)))), 64);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Mul, floatSourceOf(build, 1, 64), floatSourceOf(build, 2, 64)))), 64);
 }))
 ISOLINE_ARM64_MEANING(FdivD, 8, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Div, floatSourceOf(build, 1, 64), floatSourceOf(build, 2, 64)))), 64);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Div, floatSourceOf(build, 1, 64), floatSourceOf(build, 2, 64)))), 64);
 }))
 ISOLINE_ARM64_MEANING(FminD, 8, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Min, floatSourceOf(build, 1, 64), floatSourceOf(build, 2, 64)))), 64);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Min, floatSourceOf(build, 1, 64), floatSourceOf(build, 2, 64)))), 64);
 }))
 ISOLINE_ARM64_MEANING(FmaxD, 8, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Max, floatSourceOf(build, 1, 64), floatSourceOf(build, 2, 64)))), 64);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Max, floatSourceOf(build, 1, 64), floatSourceOf(build, 2, 64)))), 64);
 }))
 ISOLINE_ARM64_MEANING(FsqrtD, 6, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Sqrt, floatSourceOf(build, 1, 64)))), 64);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Sqrt, floatSourceOf(build, 1, 64)))), 64);
 }))
 ISOLINE_ARM64_MEANING(FrintnD, 6, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Nearest, floatSourceOf(build, 1, 64)))), 64);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Nearest, floatSourceOf(build, 1, 64)))), 64);
 }))
 ISOLINE_ARM64_MEANING(FrintpD, 6, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Ceil, floatSourceOf(build, 1, 64)))), 64);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Ceil, floatSourceOf(build, 1, 64)))), 64);
 }))
 ISOLINE_ARM64_MEANING(FrintmD, 6, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Floor, floatSourceOf(build, 1, 64)))), 64);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Floor, floatSourceOf(build, 1, 64)))), 64);
 }))
 ISOLINE_ARM64_MEANING(FrintzD, 6, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Trunc, floatSourceOf(build, 1, 64)))), 64);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64Trunc, floatSourceOf(build, 1, 64)))), 64);
 }))
 ISOLINE_ARM64_MEANING(FcmpD, 32, ([](auto& build) {
     return setsOnlyFlags(floatCompareFlags(numerics::NumericKernel::F64Lt, numerics::NumericKernel::F64Eq, floatSourceOf(build, 0, 64), floatSourceOf(build, 1, 64)));
@@ -1631,10 +1632,10 @@ ISOLINE_ARM64_MEANING(FmovDImmediate, 24, ([](auto& build) {
     return writes(scalarFloatResult(expandedFloatImmediate(meaning::extract(build.variable(operandVariableOf(1), 64), 7, 0), 64)));
 }))
 ISOLINE_ARM64_MEANING(FcvtDS, 6, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64PromoteF32, floatSourceOf(build, 1, 32)))), 64);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F64PromoteF32, floatSourceOf(build, 1, 32)))), 64);
 }))
 ISOLINE_ARM64_MEANING(FcvtSD, 6, ([](auto& build) {
-    return anyNan(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32DemoteF64, floatSourceOf(build, 1, 64)))), 32);
+    return anyNanInLowLane(writes(scalarFloatResult(meaning::apply(numerics::NumericKernel::F32DemoteF64, floatSourceOf(build, 1, 64)))), 32);
 }))
 ISOLINE_ARM64_MEANING(FmovXD, 4, ([](auto& build) { return writes(floatSourceOf(build, 1, 64)); }))
 ISOLINE_ARM64_MEANING(FmovSW, 4, ([](auto& build) { return writes(scalarFloatResult(sourceOf(build, 1, 32))); }))

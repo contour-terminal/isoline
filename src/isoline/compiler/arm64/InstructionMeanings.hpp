@@ -37,6 +37,9 @@ struct InstructionMeaning
     /// How its NaN results bind the CPU (#538): AnyNan where a float form's NaN may be any NaN.
     machine::NanRule nanRule = machine::NanRule::Exact;
     uint8_t nanLaneBits = 0; ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
+    /// Under NanRule::AnyNan, how many of those lanes, from the lowest, it computes: an S or D form's one.
+    /// The lanes above them it zeroes, and they are held bit for bit.
+    uint8_t nanLanes = 0;
     std::span<machine::MemoryEffect const> effects {}; ///< What it writes to memory, in order (#528's E7).
     machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
 };
@@ -72,7 +75,8 @@ struct InstructionTerms
     machine::MeaningTerm<N> root;                  ///< A node of the meaning: the result, or any.
     /// How its NaN results bind the CPU: Exact but for a float form whose NaN may be any NaN (anyNan()).
     machine::NanRule nanRule = machine::NanRule::Exact;
-    uint8_t nanLaneBits = 0;            ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
+    uint8_t nanLaneBits = 0; ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
+    uint8_t nanLanes = 0; ///< Under NanRule::AnyNan, how many of those lanes, from the lowest, it computes.
     machine::EffectTerms<N> effects {}; ///< What it writes to memory, in order (#528's E7).
     machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
 };
@@ -360,8 +364,22 @@ template <std::size_t N>
 template <std::size_t N>
 [[nodiscard]] constexpr InstructionTerms<N> anyNan(InstructionTerms<N> terms, uint8_t laneBits) noexcept
 {
+    Require(terms.result.has_value() && terms.result->width % laneBits == 0);
     terms.nanRule = machine::NanRule::AnyNan;
     terms.nanLaneBits = laneBits;
+    terms.nanLanes = static_cast<uint8_t>(terms.result->width / laneBits);
+    return terms;
+}
+
+/// The terms @p terms of a scalar float form whose NaN result may be any NaN, in its lowest float lane of
+/// @p laneBits alone (NanRule::AnyNan): the lanes above it the form zeroes (an S or D form's upper bits), and
+/// they are held bit for bit, a NaN there included.
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> anyNanInLowLane(InstructionTerms<N> terms,
+                                                            uint8_t laneBits) noexcept
+{
+    terms = anyNan(terms, laneBits);
+    terms.nanLanes = 1;
     return terms;
 }
 
@@ -432,6 +450,7 @@ struct BuiltInstructionMeaning
     std::optional<uint16_t> flags;                            ///< The node of its flags, if any.
     machine::NanRule nanRule = machine::NanRule::Exact;       ///< How its NaN results bind the CPU.
     uint8_t nanLaneBits = 0;                                  ///< Under AnyNan, its float lanes.
+    uint8_t nanLanes = 0;                                     ///< Under AnyNan, how many of them it computes.
     machine::BuiltEffects effects {};                         ///< What it writes to memory, in order.
     machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
 };
@@ -455,6 +474,7 @@ template <std::size_t N, typename Build>
              .flags = terms.flags.transform(indexOf),
              .nanRule = terms.nanRule,
              .nanLaneBits = terms.nanLaneBits,
+             .nanLanes = terms.nanLanes,
              .effects = machine::builtEffectsOf(terms.effects),
              .order = terms.order };
 }
@@ -476,6 +496,7 @@ inline constexpr auto InstructionMeaningTable = std::to_array<InstructionMeaning
       .flags = detail::Name##Meaning.flags,             \
       .nanRule = detail::Name##Meaning.nanRule,         \
       .nanLaneBits = detail::Name##Meaning.nanLaneBits, \
+      .nanLanes = detail::Name##Meaning.nanLanes,       \
       .effects = detail::Name##Meaning.effects.view(),  \
       .order = detail::Name##Meaning.order },
 #include <isoline/compiler/arm64/Meanings.def>

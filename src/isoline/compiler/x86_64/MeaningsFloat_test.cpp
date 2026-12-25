@@ -27,12 +27,11 @@
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/machine/testing/ExecuteOne.hpp>
 #include <isoline/compiler/machine/testing/KernelEvaluation.hpp>
+#include <isoline/compiler/machine/testing/NanAgreement.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Meanings.hpp>
 #include <isoline/compiler/x86_64/Registers.hpp>
 #include <isoline/execution/CpuFeatureProbe.hpp>
-#include <isoline/numerics/Float.hpp>
-#include <isoline/runtime/Value.hpp>
 
 using isoline::compiler::machine::Architecture;
 using isoline::compiler::machine::BitVector;
@@ -43,6 +42,7 @@ using isoline::compiler::machine::MachineOperand;
 using isoline::compiler::machine::NanRule;
 using isoline::compiler::machine::RegisterName;
 using isoline::compiler::machine::RegisterOperand;
+using isoline::compiler::machine::testing::agreesUnderNanRule;
 using isoline::compiler::machine::testing::evaluateWithKernels;
 using isoline::compiler::machine::testing::executeOne;
 using isoline::compiler::machine::testing::MachineState;
@@ -237,36 +237,6 @@ uint64_t immediateOf(OperandKind kind, uint64_t random)
     }
 }
 
-/// Whether the lane at @p index, of @p laneBits, of the 128-bit @p value is a NaN.
-bool isNanLane(std::array<uint64_t, 2> const& value, unsigned index, unsigned laneBits)
-{
-    auto const word = value[index * laneBits / 64];
-    if (laneBits == 64)
-        return isoline::numerics::isNan(isoline::runtime::F64 { word });
-    return isoline::numerics::isNan(
-        isoline::runtime::F32 { static_cast<uint32_t>(word >> ((index * laneBits) % 64)) });
-}
-
-/// Whether the CPU's @p actual agrees with the meaning's @p expected under @p rule.
-bool agrees(std::array<uint64_t, 2> const& actual,
-            std::array<uint64_t, 2> const& expected,
-            NanRule rule,
-            unsigned laneBits)
-{
-    if (rule != NanRule::AnyNan)
-        return actual == expected;
-    for (auto const index: std::views::iota(0U, 128U / laneBits))
-    {
-        auto const word = index * laneBits / 64;
-        auto const shift = (index * laneBits) % 64;
-        auto const mask = laneBits == 64 ? ~uint64_t { 0 } : uint64_t { 0xFFFF'FFFF } << shift;
-        auto const nan = isNanLane(expected, index, laneBits);
-        if (nan ? !isNanLane(actual, index, laneBits) : (actual[word] & mask) != (expected[word] & mask))
-            return false;
-    }
-    return true;
-}
-
 /// The bytes of @p mnemonic over @p operands.
 std::vector<uint8_t> bytesOf(Mnemonic mnemonic, std::span<MachineOperand const> operands)
 {
@@ -417,11 +387,13 @@ TEST_CASE("X86_64Meanings.floatAgreeWithTheCpu")
             auto const run = runOnce(mnemonic, *meaning, state);
             auto vectorsAgree = true;
             for (auto const index: std::views::iota(std::size_t { 0 }, run.output.vectors.size()))
-                vectorsAgree = vectorsAgree
-                               && agrees(run.output.vectors[index],
-                                         run.expected.vectors[index],
-                                         run.vectorDestination == index ? meaning->nanRule : NanRule::Exact,
-                                         meaning->nanLaneBits);
+                vectorsAgree =
+                    vectorsAgree
+                    && agreesUnderNanRule(run.output.vectors[index],
+                                          run.expected.vectors[index],
+                                          run.vectorDestination == index ? meaning->nanRule : NanRule::Exact,
+                                          meaning->nanLaneBits,
+                                          meaning->nanLanes);
             auto const agreed =
                 vectorsAgree && run.output.registers == run.expected.registers
                 && (run.output.flags & run.comparedFlags) == (run.expected.flags & run.comparedFlags);
@@ -484,4 +456,35 @@ TEST_CASE("X86_64Meanings.scalarFloatUpperLanesAgreeWithTheCpu")
         }
     }
     CHECK(checked > 0);
+}
+
+TEST_CASE("X86_64Meanings.scalarFloatNanIsAnyNanInTheLowLaneAlone")
+{
+    // A scalar form's NaN may be any NaN in the float it computes, never in the upper lanes it copies: a NaN
+    // there is operand 0's (or under VEX operand 1's), and the CPU keeps it bit for bit. Checked on any host.
+    auto checked = 0U;
+    for (auto const mnemonic: FloatForms)
+    {
+        auto const name = isoline::compiler::x86_64::encodingRow(mnemonic).name;
+        auto const holds = holdsOf(name);
+        auto const meaning = *meaningOf(mnemonic);
+        if ((holds != Holds::Single && holds != Holds::Double) || meaning.nanRule != NanRule::AnyNan)
+            continue;
+        CAPTURE(name);
+        CHECK(meaning.nanLanes == 1);
+        ++checked;
+    }
+    CHECK(checked > 0);
+    // addss's result: a NaN in its low float, and in its lane 1 operand 0's NaN, which it copied.
+    auto const addss = *meaningOf(Mnemonic::AddssRR);
+    auto const expected = std::array<uint64_t, 2> { 0x7FC0'0001'7FC0'0000, 0 };
+    auto const otherLowNan = std::array<uint64_t, 2> { 0x7FC0'0001'FFC0'0000, 0 };
+    auto const otherUpperNan = std::array<uint64_t, 2> { 0x7FC0'0002'7FC0'0000, 0 };
+    CHECK(agreesUnderNanRule(otherLowNan, expected, addss.nanRule, addss.nanLaneBits, addss.nanLanes));
+    CHECK_FALSE(
+        agreesUnderNanRule(otherUpperNan, expected, addss.nanRule, addss.nanLaneBits, addss.nanLanes));
+    // A packed form computes every lane: a NaN in any of them may be any NaN.
+    auto const addps = *meaningOf(Mnemonic::AddpsRR);
+    CHECK(addps.nanLanes == 4);
+    CHECK(agreesUnderNanRule(otherUpperNan, expected, addps.nanRule, addps.nanLaneBits, addps.nanLanes));
 }

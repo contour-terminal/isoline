@@ -1766,71 +1766,72 @@ ISOLINE_X86_64_MEANING(Vpermi2bRRR, 258, ([](auto& build) {
 // (the second operand's bits where either is a NaN or both are zeros), cmpps and ucomis (whose PF is written),
 // shufps and the truncations (the integer indefinite outside TruncationBoundTable's interval) are exact;
 // arithmetic, square root, rounding, promote and demote apply their kernel, and a NaN they give may be any NaN
-// (anyNan()). A memory source (an RM form) is a Load of its address.
+// (anyNan(); a scalar form's in its low float alone, anyNanInLowLane(), the upper lanes it copies exact). A
+// memory source (an RM form) is a Load of its address.
 // clang-format off
 ISOLINE_X86_64_MEANING(AddssRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Add, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Add, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32)))), 32);
 }))
 ISOLINE_X86_64_MEANING(AddssRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Add, lowFloatOf(lhs, 32), meaning::load(operand(build, 1), 4)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Add, lowFloatOf(lhs, 32), meaning::load(operand(build, 1), 4)))), 32);
 }))
 ISOLINE_X86_64_MEANING(VaddssRRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Add, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 2, 128), 32)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Add, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 2, 128), 32)))), 32);
 }))
 ISOLINE_X86_64_MEANING(VaddssRRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Add, lowFloatOf(lhs, 32), meaning::load(operand(build, 2), 4)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Add, lowFloatOf(lhs, 32), meaning::load(operand(build, 2), 4)))), 32);
 }))
 ISOLINE_X86_64_MEANING(SubssRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Sub, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Sub, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32)))), 32);
 }))
 ISOLINE_X86_64_MEANING(SubssRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Sub, lowFloatOf(lhs, 32), meaning::load(operand(build, 1), 4)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Sub, lowFloatOf(lhs, 32), meaning::load(operand(build, 1), 4)))), 32);
 }))
 ISOLINE_X86_64_MEANING(VsubssRRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Sub, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 2, 128), 32)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Sub, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 2, 128), 32)))), 32);
 }))
 ISOLINE_X86_64_MEANING(VsubssRRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Sub, lowFloatOf(lhs, 32), meaning::load(operand(build, 2), 4)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Sub, lowFloatOf(lhs, 32), meaning::load(operand(build, 2), 4)))), 32);
 }))
 ISOLINE_X86_64_MEANING(MulssRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Mul, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Mul, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32)))), 32);
 }))
 ISOLINE_X86_64_MEANING(MulssRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Mul, lowFloatOf(lhs, 32), meaning::load(operand(build, 1), 4)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Mul, lowFloatOf(lhs, 32), meaning::load(operand(build, 1), 4)))), 32);
 }))
 ISOLINE_X86_64_MEANING(VmulssRRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Mul, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 2, 128), 32)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Mul, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 2, 128), 32)))), 32);
 }))
 ISOLINE_X86_64_MEANING(VmulssRRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Mul, lowFloatOf(lhs, 32), meaning::load(operand(build, 2), 4)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Mul, lowFloatOf(lhs, 32), meaning::load(operand(build, 2), 4)))), 32);
 }))
 ISOLINE_X86_64_MEANING(DivssRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Div, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Div, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32)))), 32);
 }))
 ISOLINE_X86_64_MEANING(DivssRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Div, lowFloatOf(lhs, 32), meaning::load(operand(build, 1), 4)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Div, lowFloatOf(lhs, 32), meaning::load(operand(build, 1), 4)))), 32);
 }))
 ISOLINE_X86_64_MEANING(VdivssRRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Div, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 2, 128), 32)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Div, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 2, 128), 32)))), 32);
 }))
 ISOLINE_X86_64_MEANING(VdivssRRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Div, lowFloatOf(lhs, 32), meaning::load(operand(build, 2), 4)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F32Div, lowFloatOf(lhs, 32), meaning::load(operand(build, 2), 4)))), 32);
 }))
 ISOLINE_X86_64_MEANING(MinssRR, 16, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
@@ -1841,11 +1842,11 @@ ISOLINE_X86_64_MEANING(MaxssRR, 16, ([](auto& build) {
     return writing(withUpperOf(lhs, pickedExtremumOf(numerics::NumericKernel::F32Gt, 32, lowFloatOf(lhs, 32), lowFloatOf(operand(build, 1, 128), 32))));
 }))
 ISOLINE_X86_64_MEANING(SqrtssRR, 10, ([](auto& build) {
-    return anyNan(writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F32Sqrt, lowFloatOf(operand(build, 1, 128), 32)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F32Sqrt, lowFloatOf(operand(build, 1, 128), 32)))), 32);
 }))
 ISOLINE_X86_64_MEANING(RoundssRRI, 32, ([](auto& build) {
     auto const kernels = std::array { numerics::NumericKernel::F32Nearest, numerics::NumericKernel::F32Floor, numerics::NumericKernel::F32Ceil, numerics::NumericKernel::F32Trunc };
-    return anyNan(writing(withUpperOf(operand(build, 0, 128), roundedBy(operand(build, 2), kernels, lowFloatOf(operand(build, 1, 128), 32)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(operand(build, 0, 128), roundedBy(operand(build, 2), kernels, lowFloatOf(operand(build, 1, 128), 32)))), 32);
 }))
 ISOLINE_X86_64_MEANING(UcomissRR, 32, ([](auto& build) {
     return flagsOnly(unorderedCompareOf(numerics::NumericKernel::F32Lt, numerics::NumericKernel::F32Eq, lowFloatOf(operand(build, 0, 128), 32), lowFloatOf(operand(build, 1, 128), 32)));
@@ -1866,67 +1867,67 @@ ISOLINE_X86_64_MEANING(Cvttss2si64, 24, ([](auto& build) {
 }))
 ISOLINE_X86_64_MEANING(AddsdRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Add, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Add, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64)))), 64);
 }))
 ISOLINE_X86_64_MEANING(AddsdRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Add, lowFloatOf(lhs, 64), meaning::load(operand(build, 1), 8)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Add, lowFloatOf(lhs, 64), meaning::load(operand(build, 1), 8)))), 64);
 }))
 ISOLINE_X86_64_MEANING(VaddsdRRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Add, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 2, 128), 64)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Add, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 2, 128), 64)))), 64);
 }))
 ISOLINE_X86_64_MEANING(VaddsdRRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Add, lowFloatOf(lhs, 64), meaning::load(operand(build, 2), 8)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Add, lowFloatOf(lhs, 64), meaning::load(operand(build, 2), 8)))), 64);
 }))
 ISOLINE_X86_64_MEANING(SubsdRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Sub, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Sub, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64)))), 64);
 }))
 ISOLINE_X86_64_MEANING(SubsdRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Sub, lowFloatOf(lhs, 64), meaning::load(operand(build, 1), 8)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Sub, lowFloatOf(lhs, 64), meaning::load(operand(build, 1), 8)))), 64);
 }))
 ISOLINE_X86_64_MEANING(VsubsdRRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Sub, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 2, 128), 64)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Sub, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 2, 128), 64)))), 64);
 }))
 ISOLINE_X86_64_MEANING(VsubsdRRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Sub, lowFloatOf(lhs, 64), meaning::load(operand(build, 2), 8)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Sub, lowFloatOf(lhs, 64), meaning::load(operand(build, 2), 8)))), 64);
 }))
 ISOLINE_X86_64_MEANING(MulsdRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Mul, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Mul, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64)))), 64);
 }))
 ISOLINE_X86_64_MEANING(MulsdRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Mul, lowFloatOf(lhs, 64), meaning::load(operand(build, 1), 8)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Mul, lowFloatOf(lhs, 64), meaning::load(operand(build, 1), 8)))), 64);
 }))
 ISOLINE_X86_64_MEANING(VmulsdRRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Mul, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 2, 128), 64)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Mul, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 2, 128), 64)))), 64);
 }))
 ISOLINE_X86_64_MEANING(VmulsdRRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Mul, lowFloatOf(lhs, 64), meaning::load(operand(build, 2), 8)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Mul, lowFloatOf(lhs, 64), meaning::load(operand(build, 2), 8)))), 64);
 }))
 ISOLINE_X86_64_MEANING(DivsdRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Div, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Div, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64)))), 64);
 }))
 ISOLINE_X86_64_MEANING(DivsdRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Div, lowFloatOf(lhs, 64), meaning::load(operand(build, 1), 8)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Div, lowFloatOf(lhs, 64), meaning::load(operand(build, 1), 8)))), 64);
 }))
 ISOLINE_X86_64_MEANING(VdivsdRRR, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Div, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 2, 128), 64)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Div, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 2, 128), 64)))), 64);
 }))
 ISOLINE_X86_64_MEANING(VdivsdRRM, 12, ([](auto& build) {
     auto const lhs = operand(build, 1, 128);
-    return anyNan(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Div, lowFloatOf(lhs, 64), meaning::load(operand(build, 2), 8)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(lhs, meaning::apply(numerics::NumericKernel::F64Div, lowFloatOf(lhs, 64), meaning::load(operand(build, 2), 8)))), 64);
 }))
 ISOLINE_X86_64_MEANING(MinsdRR, 16, ([](auto& build) {
     auto const lhs = operand(build, 0, 128);
@@ -1937,11 +1938,11 @@ ISOLINE_X86_64_MEANING(MaxsdRR, 16, ([](auto& build) {
     return writing(withUpperOf(lhs, pickedExtremumOf(numerics::NumericKernel::F64Gt, 64, lowFloatOf(lhs, 64), lowFloatOf(operand(build, 1, 128), 64))));
 }))
 ISOLINE_X86_64_MEANING(SqrtsdRR, 10, ([](auto& build) {
-    return anyNan(writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F64Sqrt, lowFloatOf(operand(build, 1, 128), 64)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F64Sqrt, lowFloatOf(operand(build, 1, 128), 64)))), 64);
 }))
 ISOLINE_X86_64_MEANING(RoundsdRRI, 32, ([](auto& build) {
     auto const kernels = std::array { numerics::NumericKernel::F64Nearest, numerics::NumericKernel::F64Floor, numerics::NumericKernel::F64Ceil, numerics::NumericKernel::F64Trunc };
-    return anyNan(writing(withUpperOf(operand(build, 0, 128), roundedBy(operand(build, 2), kernels, lowFloatOf(operand(build, 1, 128), 64)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(operand(build, 0, 128), roundedBy(operand(build, 2), kernels, lowFloatOf(operand(build, 1, 128), 64)))), 64);
 }))
 ISOLINE_X86_64_MEANING(UcomisdRR, 32, ([](auto& build) {
     return flagsOnly(unorderedCompareOf(numerics::NumericKernel::F64Lt, numerics::NumericKernel::F64Eq, lowFloatOf(operand(build, 0, 128), 64), lowFloatOf(operand(build, 1, 128), 64)));
@@ -1961,10 +1962,10 @@ ISOLINE_X86_64_MEANING(Cvttsd2si64, 24, ([](auto& build) {
     return writing(meaning::zeroExtend(truncated, 64));
 }))
 ISOLINE_X86_64_MEANING(Cvtss2sd, 8, ([](auto& build) {
-    return anyNan(writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F64PromoteF32, lowFloatOf(operand(build, 1, 128), 32)))), 64);
+    return anyNanInLowLane(writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F64PromoteF32, lowFloatOf(operand(build, 1, 128), 32)))), 64);
 }))
 ISOLINE_X86_64_MEANING(Cvtsd2ss, 8, ([](auto& build) {
-    return anyNan(writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F32DemoteF64, lowFloatOf(operand(build, 1, 128), 64)))), 32);
+    return anyNanInLowLane(writing(withUpperOf(operand(build, 0, 128), meaning::apply(numerics::NumericKernel::F32DemoteF64, lowFloatOf(operand(build, 1, 128), 64)))), 32);
 }))
 ISOLINE_X86_64_MEANING(MovdRX, 4, ([](auto& build) { return writing(meaning::zeroExtend(lowFloatOf(operand(build, 1, 128), 32), 64)); }))
 ISOLINE_X86_64_MEANING(MovqRX, 3, ([](auto& build) { return writing(lowFloatOf(operand(build, 1, 128), 64)); }))

@@ -27,8 +27,7 @@
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/testing/ExecuteOne.hpp>
 #include <isoline/compiler/machine/testing/KernelEvaluation.hpp>
-#include <isoline/numerics/Float.hpp>
-#include <isoline/runtime/Value.hpp>
+#include <isoline/compiler/machine/testing/NanAgreement.hpp>
 
 using isoline::compiler::arm64::EncodeLabels;
 using isoline::compiler::arm64::FlagsVariable;
@@ -47,6 +46,7 @@ using isoline::compiler::machine::MachineOperand;
 using isoline::compiler::machine::NanRule;
 using isoline::compiler::machine::RegisterName;
 using isoline::compiler::machine::RegisterOperand;
+using isoline::compiler::machine::testing::agreesUnderNanRule;
 using isoline::compiler::machine::testing::evaluateWithKernels;
 using isoline::compiler::machine::testing::executeOne;
 using isoline::compiler::machine::testing::MachineState;
@@ -245,37 +245,6 @@ std::array<uint64_t, 2> floatValueOf(unsigned laneBits, FloatShape shape, uint64
     return { pick() | (pick() << 32U), pick() | (pick() << 32U) };
 }
 
-/// Whether the lane at @p index, of @p laneBits, of the 128-bit @p value is a NaN.
-bool isNanLane(std::array<uint64_t, 2> const& value, unsigned index, unsigned laneBits)
-{
-    auto const word = value[index * laneBits / 64];
-    if (laneBits == 64)
-        return isoline::numerics::isNan(isoline::runtime::F64 { word });
-    auto const lane = static_cast<uint32_t>(word >> ((index * laneBits) % 64));
-    return isoline::numerics::isNan(isoline::runtime::F32 { lane });
-}
-
-/// Whether the CPU's @p actual agrees with the meaning's @p expected under @p rule: a NaN lane of an AnyNan
-/// form any NaN, every other bit equal.
-bool agrees(std::array<uint64_t, 2> const& actual,
-            std::array<uint64_t, 2> const& expected,
-            NanRule rule,
-            unsigned laneBits)
-{
-    if (rule != NanRule::AnyNan)
-        return actual == expected;
-    for (auto const index: std::views::iota(0U, 128U / laneBits))
-    {
-        auto const word = index * laneBits / 64;
-        auto const shift = (index * laneBits) % 64;
-        auto const mask = laneBits == 64 ? ~uint64_t { 0 } : uint64_t { 0xFFFF'FFFF } << shift;
-        auto const nan = isNanLane(expected, index, laneBits);
-        if (nan ? !isNanLane(actual, index, laneBits) : (actual[word] & mask) != (expected[word] & mask))
-            return false;
-    }
-    return true;
-}
-
 /// The bytes of @p mnemonic over @p operands.
 std::vector<uint8_t> bytesOf(Mnemonic mnemonic, std::span<MachineOperand const> operands)
 {
@@ -391,8 +360,11 @@ TEST_CASE("Arm64Meanings.floatAgreeWithTheCpu")
             }
             if (meaning->flags)
                 expected.flags = evaluateWithKernels(meaning->nodes, *meaning->flags, variables).low << 28U;
-            auto const destinationAgrees =
-                agrees(output->vectors[0], expected.vectors[0], meaning->nanRule, meaning->nanLaneBits);
+            auto const destinationAgrees = agreesUnderNanRule(output->vectors[0],
+                                                              expected.vectors[0],
+                                                              meaning->nanRule,
+                                                              meaning->nanLaneBits,
+                                                              meaning->nanLanes);
             auto const othersAgree = output->registers == expected.registers
                                      && output->flags == expected.flags
                                      && std::ranges::equal(output->vectors | std::views::drop(1),
@@ -414,4 +386,15 @@ TEST_CASE("Arm64Meanings.floatAgreeWithTheCpu")
         }
         CHECK(failures == 0);
     }
+}
+
+TEST_CASE("Arm64Meanings.scalarFloatNanIsAnyNanInTheLowLaneAlone")
+{
+    // An S or D form's NaN may be any NaN in the float it computes; the bits above it it zeroes, held bit for
+    // bit. Checked on any host.
+    auto const fadd = *meaningOf(Mnemonic::FaddS);
+    CHECK(fadd.nanRule == NanRule::AnyNan);
+    CHECK(fadd.nanLanes == 1);
+    CHECK(meaningOf(Mnemonic::FsqrtD)->nanLanes == 1);
+    CHECK(meaningOf(Mnemonic::FaddFourSingles)->nanLanes == 4);
 }

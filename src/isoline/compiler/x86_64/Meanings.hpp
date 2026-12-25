@@ -91,7 +91,8 @@ struct InstructionTerms
     /// How its NaN results bind the CPU (#538): Exact but for a float form whose NaN may be any NaN
     /// (anyNan()).
     machine::NanRule nanRule = machine::NanRule::Exact;
-    uint8_t nanLaneBits = 0;            ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
+    uint8_t nanLaneBits = 0; ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
+    uint8_t nanLanes = 0; ///< Under NanRule::AnyNan, how many of those lanes, from the lowest, it computes.
     machine::EffectTerms<N> effects {}; ///< What it writes to memory, in order (#528's E7).
     machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
 };
@@ -480,8 +481,22 @@ template <std::size_t N>
 template <std::size_t N>
 [[nodiscard]] constexpr InstructionTerms<N> anyNan(InstructionTerms<N> terms, uint8_t laneBits) noexcept
 {
+    Require(terms.result.has_value() && terms.result->width % laneBits == 0);
     terms.nanRule = machine::NanRule::AnyNan;
     terms.nanLaneBits = laneBits;
+    terms.nanLanes = static_cast<uint8_t>(terms.result->width / laneBits);
+    return terms;
+}
+
+/// The terms @p terms of a scalar float form whose NaN result may be any NaN, in its lowest float lane of
+/// @p laneBits alone (NanRule::AnyNan): the lanes above it the form copies (a scalar form's upper lanes,
+/// operand 0's or operand 1's), and they are held bit for bit, a NaN there included.
+template <std::size_t N>
+[[nodiscard]] constexpr InstructionTerms<N> anyNanInLowLane(InstructionTerms<N> terms,
+                                                            uint8_t laneBits) noexcept
+{
+    terms = anyNan(terms, laneBits);
+    terms.nanLanes = 1;
     return terms;
 }
 
@@ -677,6 +692,9 @@ struct InstructionMeaning
     /// How its NaN results bind the CPU (#538): AnyNan where a float form's NaN may be any NaN.
     machine::NanRule nanRule = machine::NanRule::Exact;
     uint8_t nanLaneBits = 0; ///< Under NanRule::AnyNan, its result's float lanes: 32 or 64.
+    /// Under NanRule::AnyNan, how many of those lanes, from the lowest, it computes: a scalar form's one. The
+    /// lanes above them it copies, and they are held bit for bit.
+    uint8_t nanLanes = 0;
     std::span<machine::MemoryEffect const> effects {}; ///< What it writes to memory, in order (#528's E7).
     machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
 };
@@ -691,8 +709,9 @@ struct BuiltInstructionMeaning
     std::array<std::optional<uint16_t>, StatedFlags> flags {}; ///< The nodes of its flags, if it sets them.
     machine::NanRule nanRule = machine::NanRule::Exact;        ///< How its NaN results bind the CPU.
     uint8_t nanLaneBits = 0;                                   ///< Under AnyNan, its float lanes.
-    machine::BuiltEffects effects {};                          ///< What it writes to memory, in order.
-    machine::MemoryOrder order = machine::MemoryOrder::Plain;  ///< The order its access gives.
+    uint8_t nanLanes = 0;                                     ///< Under AnyNan, how many of them it computes.
+    machine::BuiltEffects effects {};                         ///< What it writes to memory, in order.
+    machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
 };
 
 /// Builds a row's meaning with @p build.
@@ -721,6 +740,7 @@ template <std::size_t N, typename Build>
         .result = terms.result.transform([](auto const& term) { return term.index; }),
         .nanRule = terms.nanRule,
         .nanLaneBits = terms.nanLaneBits,
+        .nanLanes = terms.nanLanes,
         .effects = machine::builtEffectsOf(terms.effects),
         .order = terms.order,
     };
@@ -756,6 +776,7 @@ inline constexpr auto InstructionMeaningTable = std::to_array<InstructionMeaning
       .flags = detail::Name##InstructionMeaning.flags,             \
       .nanRule = detail::Name##InstructionMeaning.nanRule,         \
       .nanLaneBits = detail::Name##InstructionMeaning.nanLaneBits, \
+      .nanLanes = detail::Name##InstructionMeaning.nanLanes,       \
       .effects = detail::Name##InstructionMeaning.effects.view(),  \
       .order = detail::Name##InstructionMeaning.order },
 #include <isoline/compiler/x86_64/Meanings.def>
