@@ -27,8 +27,8 @@
 // clang-format off
 
 ISOLINE_SELECTION(Removed,           Removed,           Any,               Baseline, 0,  nothing())
-ISOLINE_SELECTION(I32Const,          I32Const,          Any,               Baseline, 1,  special(Constant))
-ISOLINE_SELECTION(I64Const,          I64Const,          Any,               Baseline, 1,  special(Constant))
+ISOLINE_SELECTION(I32Const,          I32Const,          Any,               Baseline, 1,  steps(StepRowId::Constant32))
+ISOLINE_SELECTION(I64Const,          I64Const,          Any,               Baseline, 1,  steps(StepRowId::Constant64))
 ISOLINE_SELECTION(F32Const,          F32Const,          Any,               Baseline, 1,  special(FloatConstant))
 ISOLINE_SELECTION(F64Const,          F64Const,          Any,               Baseline, 1,  special(FloatConstant))
 ISOLINE_SELECTION(I32Eqz,            I32Eqz,            Any,               Baseline, 3,  testZero(Test32RR))

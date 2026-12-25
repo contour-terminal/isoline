@@ -629,7 +629,6 @@ x86_64:I32AndMemory
 x86_64:I32AndNot
 x86_64:I32Clz
 x86_64:I32ClzLzcnt
-x86_64:I32Const
 x86_64:I32Ctz
 x86_64:I32CtzTzcnt
 x86_64:I32DivS
@@ -709,7 +708,6 @@ x86_64:I64AndMemory
 x86_64:I64AndNot
 x86_64:I64Clz
 x86_64:I64ClzLzcnt
-x86_64:I64Const
 x86_64:I64Ctz
 x86_64:I64CtzTzcnt
 x86_64:I64DivS
