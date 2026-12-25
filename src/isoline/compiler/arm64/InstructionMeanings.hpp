@@ -17,7 +17,9 @@
 #include <span>
 #include <utility>
 
+#include <isoline/binary/MemoryAccess.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
+#include <isoline/compiler/machine/LaneMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
 
@@ -282,6 +284,28 @@ template <std::size_t N>
 
 /// A row's meaning, built at build time.
 /// @tparam N The builder's capacity.
+// The vector instructions' building blocks (#537).
+
+/// sshl and ushl of one lane: @p value shifted by the signed low byte of @p count, left where it is positive,
+/// right (copies of the sign in for @p extension Sign, zeros for Zero) by its magnitude where it is negative;
+/// a shift of the lane's width or more gives 0 (a signed right one copies of the sign).
+/// @return Its term, as wide as @p value.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> shiftedByLane(machine::MeaningTerm<N> value,
+                                                              machine::MeaningTerm<N> count,
+                                                              binary::Extension extension)
+{
+    namespace meaning = machine::meaning;
+    auto const width = value.width;
+    auto const amount = meaning::extract(count, 7, 0);
+    auto const right = meaning::zeroExtend(meaning::negate(amount), width);
+    auto const shiftedRight =
+        extension == binary::Extension::Sign ? meaning::ashr(value, right) : meaning::lshr(value, right);
+    return meaning::ifThenElse(meaning::extract(amount, 7, 7),
+                               shiftedRight,
+                               meaning::shl(value, meaning::zeroExtend(amount, width)));
+}
+
 template <std::size_t N>
 struct BuiltInstructionMeaning
 {
