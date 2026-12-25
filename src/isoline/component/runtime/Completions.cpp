@@ -57,12 +57,26 @@ void CompletionHandle::release() const noexcept
 
 std::shared_ptr<CompletionQueue> CompletionQueue::create(std::shared_ptr<canonical::LiveBytesBudget> budget)
 {
-    return std::make_shared<CompletionQueue>(Key {}, std::move(budget));
+    return create(std::move(budget), nullptr);
 }
 
-CompletionQueue::CompletionQueue(Key /*key*/, std::shared_ptr<canonical::LiveBytesBudget> budget):
-    _budget { std::move(budget) }
+std::shared_ptr<CompletionQueue> CompletionQueue::create(std::shared_ptr<canonical::LiveBytesBudget> budget,
+                                                         std::shared_ptr<IStoreWaker> waker)
 {
+    return std::make_shared<CompletionQueue>(Key {}, std::move(budget), std::move(waker));
+}
+
+CompletionQueue::CompletionQueue(Key /*key*/,
+                                 std::shared_ptr<canonical::LiveBytesBudget> budget,
+                                 std::shared_ptr<IStoreWaker> waker):
+    _budget { std::move(budget) }, _waker { std::move(waker) }
+{
+}
+
+void CompletionQueue::wakeEmbedder() const noexcept
+{
+    if (_waker != nullptr)
+        _waker->wake();
 }
 
 CompletionQueue::~CompletionQueue()
@@ -139,28 +153,34 @@ void CompletionQueue::release(CompletionHandle const& handle) noexcept
         // Nothing may ever be posted again, so the parked wait looks at what is outstanding now.
         wakeLocked();
     }
+    // An embedder that ticks looks at what is outstanding again too: the loop may be idle now.
+    wakeEmbedder();
     // The work's last reference may go here, outside the lock, so that its end may post or release.
 }
 
 void CompletionQueue::post(CompletionHandle const& handle) noexcept
 {
-    auto const lock = std::lock_guard { _mutex };
-    // Closed first: a closed queue's slab is gone, so the record is not read.
-    if (_state == QueueState::Closed)
-        return;
-    auto& record = *handle._record;
-    if (record.generation != handle._generation || record.state != CompletionState::Open)
-        return;
-    record.state = CompletionState::Posted;
-    record.sequence = ++_posts;
-    record.next = nullptr;
-    record.previous = _tail;
-    if (_tail != nullptr)
-        _tail->next = &record;
-    else
-        _head = &record;
-    _tail = &record;
-    wakeLocked();
+    {
+        auto const lock = std::lock_guard { _mutex };
+        // Closed first: a closed queue's slab is gone, so the record is not read.
+        if (_state == QueueState::Closed)
+            return;
+        auto& record = *handle._record;
+        if (record.generation != handle._generation || record.state != CompletionState::Open)
+            return;
+        record.state = CompletionState::Posted;
+        record.sequence = ++_posts;
+        record.next = nullptr;
+        record.previous = _tail;
+        if (_tail != nullptr)
+            _tail->next = &record;
+        else
+            _head = &record;
+        _tail = &record;
+        wakeLocked();
+    }
+    // Outside the lock: the embedder's waker may take locks of its own.
+    wakeEmbedder();
 }
 
 std::expected<std::size_t, CallError> CompletionQueue::drain(ComponentStore& store) noexcept
@@ -235,15 +255,16 @@ CompletionAttachment CompletionQueue::attach(WaitRecord& record, LoopWakes wakes
 
 void CompletionQueue::wake() noexcept
 {
-    auto const lock = std::lock_guard { _mutex };
-    if (_state == QueueState::Closed)
-        return;
-    if (_attached == nullptr)
     {
-        _wakePending = WakePending::Yes;
-        return;
+        auto const lock = std::lock_guard { _mutex };
+        if (_state == QueueState::Closed)
+            return;
+        if (_attached == nullptr)
+            _wakePending = WakePending::Yes;
+        else
+            wakeLocked();
     }
-    wakeLocked();
+    wakeEmbedder();
 }
 
 void CompletionQueue::detach() noexcept

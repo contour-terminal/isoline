@@ -8,6 +8,7 @@ add_library(isoline::wasi_http ALIAS isoline_wasi_http)
 target_sources(isoline_wasi_http
     PRIVATE
         Bodies.cpp
+        ComponentNetwork.cpp
         ErrorMapping.cpp
         HostClient.cpp
         HostFields.cpp
@@ -19,6 +20,7 @@ target_sources(isoline_wasi_http
         BASE_DIRS "${PROJECT_SOURCE_DIR}/src"
         FILES
             Bodies.hpp
+            ComponentNetwork.hpp
             ErrorMapping.hpp
             Guarded.hpp
             HostClient.hpp

@@ -583,6 +583,43 @@ ValueView Values::root(std::size_t index) const
     return ValueView { *this, _roots[index], 0, ViewForm::Node };
 }
 
+std::optional<ValueView> Values::at(ValuePosition position) const noexcept
+{
+    if (position.node >= _nodes.size())
+        return std::nullopt;
+    if (position.element == 0)
+        return ValueView { *this, position.node, 0, ViewForm::Node };
+    auto const& node = _nodes[position.node];
+    auto const shape = valueShapeRow(node.kind).shape;
+    if (shape != ValueShape::List && shape != ValueShape::FixedList)
+        return std::nullopt;
+    auto const& range = _ranges[node.payload];
+    if (range.storage != ElementStorage::Pool || position.element - 1 >= range.count)
+        return std::nullopt;
+    return ValueView { *this, position.node, position.element - 1, ViewForm::Element };
+}
+
+std::optional<ValueView> Values::nextChild(ValueView parent, ValueView child) const noexcept
+{
+    if (parent._values != this || child._values != this || parent._form != ViewForm::Node)
+        return std::nullopt;
+    if (child._form == ViewForm::Element)
+    {
+        if (child._node != parent._node || child._element + 1 >= parent.childCount())
+            return std::nullopt;
+        return ValueView { *this, child._node, child._element + 1, ViewForm::Element };
+    }
+    // A pre-order: the parent's subtree ends past its last descendant, and a child's sibling starts past the
+    // child's own subtree.
+    auto const end = uint64_t { parent._node } + _nodes[parent._node].subtreeSize;
+    if (child._node <= parent._node || child._node >= end)
+        return std::nullopt;
+    auto const next = uint64_t { child._node } + _nodes[child._node].subtreeSize;
+    if (next >= end)
+        return std::nullopt;
+    return ValueView { *this, static_cast<uint32_t>(next), 0, ViewForm::Node };
+}
+
 ValueNode const& ValueView::node() const
 {
     return _values->_nodes[_node];
@@ -886,6 +923,16 @@ std::expected<void, ValueError> ValueBuilder::reserve(ChargedVector<T>& vector, 
         error.budget = refusal.scope;
         return error;
     });
+}
+
+std::optional<Ownership> ValueBuilder::nextHandleOwnership() const
+{
+    if (_state != BuildState::Building || _error)
+        return std::nullopt;
+    auto const slot = slotFor(BuildStep::Resource);
+    if (!slot)
+        return std::nullopt;
+    return ownershipOf(slot->kind);
 }
 
 std::expected<ValueBuilder::Slot, ValueError> ValueBuilder::slotFor(BuildStep step) const

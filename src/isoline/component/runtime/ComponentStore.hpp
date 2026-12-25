@@ -453,6 +453,9 @@ class StoreCompletions final: public IHostCompletions
     [[nodiscard]] uint32_t outstandingOf(uint32_t instance) const noexcept override;
     /// @copydoc IHostCompletions::wait
     [[nodiscard]] std::expected<void, CallError> wait(SuspendedWaits const& suspended) override;
+    /// The clock of the store's loop wait environment, which wait() parks on.
+    /// @copydoc IHostCompletions::now
+    [[nodiscard]] isoline::runtime::MonotonicTime now() const noexcept override;
     /// @copydoc IHostCompletions::wake
     void wake() noexcept override;
 
@@ -521,6 +524,9 @@ struct ComponentStoreConfig
     ConcurrencyConfig concurrency {};
     /// The collector of its core store: its engine's, or a test's (CoreCollector).
     CoreCollector collector {};
+    /// Told whenever its loop has something new to look at (IStoreWaker), from any thread; held by its
+    /// completion queue until that is destroyed. None when null.
+    std::shared_ptr<IStoreWaker> waker {};
 };
 
 /// A component store (D2): one api::Store holding every core instance of every component instance,

@@ -58,6 +58,8 @@ MachineFunction::MachineFunction(std::pmr::memory_resource& memory,
     _registers { &memory },
     _edges { &memory },
     _constants { &memory },
+    _registerConstants { &memory },
+    _registerConstantOf { &memory },
     _vectorConstants { &memory },
     _callSites { &memory },
     _movesBefore { &memory },
@@ -297,6 +299,25 @@ ConstantOperand MachineFunction::addConstant(uint64_t bits)
     auto const slot = narrow(_constants.size());
     _constants.push_back(bits);
     return ConstantOperand { .slot = slot };
+}
+
+void MachineFunction::noteRegisterConstant(VirtualRegister reg, uint64_t bits)
+{
+    auto const index = std::to_underlying(reg);
+    Require(index < _registerClasses.size() && _registerClasses[index] == RegisterClass::General);
+    if (_registerConstantOf.size() <= index)
+        _registerConstantOf.resize(index + 1, NoRegisterConstant);
+    Require(_registerConstantOf[index] == NoRegisterConstant); // one definition, one note
+    _registerConstantOf[index] = narrow(_registerConstants.size());
+    _registerConstants.push_back(bits);
+}
+
+std::optional<uint32_t> MachineFunction::registerConstantOf(VirtualRegister reg) const noexcept
+{
+    auto const index = std::to_underlying(reg);
+    if (index >= _registerConstantOf.size() || _registerConstantOf[index] == NoRegisterConstant)
+        return std::nullopt;
+    return _registerConstantOf[index];
 }
 
 ConstantOperand MachineFunction::addVectorConstant(VectorConstant constant)

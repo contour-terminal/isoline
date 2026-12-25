@@ -99,6 +99,43 @@ inline constexpr auto AddModule = std::to_array<uint8_t>({
 /// The modules a script loads, by index; the last is the input's own next bytes.
 inline constexpr auto Modules = std::to_array<std::span<uint8_t const>>({ ImporterModule, AddModule });
 
+/// tests/c/data/components/hello.wat (P17b): exports hello: func() -> string.
+inline constexpr auto HelloComponent = std::to_array<uint8_t>({
+    0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x01, 0x5f, 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00,
+    0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01,
+    0x07, 0x0f, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x05, 0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x00, 0x00,
+    0x0a, 0x14, 0x01, 0x12, 0x00, 0x41, 0x00, 0x41, 0x10, 0x36, 0x02, 0x00, 0x41, 0x04, 0x41, 0x0d, 0x36,
+    0x02, 0x00, 0x41, 0x00, 0x0b, 0x0b, 0x13, 0x01, 0x00, 0x41, 0x10, 0x0b, 0x0d, 0x48, 0x65, 0x6c, 0x6c,
+    0x6f, 0x2c, 0x20, 0x57, 0x6f, 0x72, 0x6c, 0x64, 0x21, 0x00, 0x09, 0x04, 0x6e, 0x61, 0x6d, 0x65, 0x00,
+    0x02, 0x01, 0x4d, 0x02, 0x04, 0x01, 0x00, 0x00, 0x00, 0x07, 0x05, 0x01, 0x40, 0x00, 0x00, 0x73, 0x06,
+    0x13, 0x02, 0x00, 0x00, 0x01, 0x00, 0x05, 0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x00, 0x02, 0x01, 0x00, 0x03,
+    0x6d, 0x65, 0x6d, 0x08, 0x08, 0x01, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00, 0x00, 0x0b, 0x0b, 0x01, 0x00,
+    0x05, 0x68, 0x65, 0x6c, 0x6c, 0x6f, 0x01, 0x00, 0x00, 0x00, 0x1f, 0x0e, 0x63, 0x6f, 0x6d, 0x70, 0x6f,
+    0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x6e, 0x61, 0x6d, 0x65, 0x01, 0x06, 0x00, 0x11, 0x01, 0x00, 0x01, 0x4d,
+    0x01, 0x06, 0x00, 0x12, 0x01, 0x00, 0x01, 0x6d,
+});
+
+/// tests/c/data/components/slow.wat (P17b): imports the host's local:host/api#slow: async func(x: u32) ->
+/// u32, and re-exports it.
+inline constexpr auto SlowComponent = std::to_array<uint8_t>({
+    0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00, 0x07, 0x14, 0x01, 0x42, 0x02, 0x01, 0x43, 0x01,
+    0x01, 0x78, 0x79, 0x00, 0x79, 0x04, 0x00, 0x04, 0x73, 0x6c, 0x6f, 0x77, 0x01, 0x00, 0x0a, 0x13,
+    0x01, 0x00, 0x0e, 0x6c, 0x6f, 0x63, 0x61, 0x6c, 0x3a, 0x68, 0x6f, 0x73, 0x74, 0x2f, 0x61, 0x70,
+    0x69, 0x05, 0x00, 0x06, 0x09, 0x01, 0x01, 0x00, 0x00, 0x04, 0x73, 0x6c, 0x6f, 0x77, 0x0b, 0x0a,
+    0x01, 0x00, 0x04, 0x73, 0x6c, 0x6f, 0x77, 0x01, 0x00, 0x00, 0x00, 0x22, 0x0e, 0x63, 0x6f, 0x6d,
+    0x70, 0x6f, 0x6e, 0x65, 0x6e, 0x74, 0x2d, 0x6e, 0x61, 0x6d, 0x65, 0x01, 0x08, 0x01, 0x01, 0x00,
+    0x04, 0x73, 0x6c, 0x6f, 0x77, 0x01, 0x07, 0x05, 0x01, 0x00, 0x03, 0x61, 0x70, 0x69,
+});
+
+/// The components a script loads, by index; the last is the input's own next bytes.
+inline constexpr auto Components = std::to_array<std::span<uint8_t const>>({ HelloComponent, SlowComponent });
+
+/// The WIT of slow's host interface, and the names a script asks for, real or not.
+inline constexpr auto SlowWit = std::string_view { "package local:host;\ninterface api {\n"
+                                                   "  slow: async func(x: u32) -> u32;\n}\n" };
+inline constexpr auto ComponentNames =
+    std::to_array<std::string_view>({ "hello", "slow", "local:host/api", "" });
+
 /// How many of each handle a script keeps at once: what bounds its memory.
 inline constexpr auto MaxHandles = std::size_t { 16 };
 
@@ -115,8 +152,17 @@ struct World
     std::vector<wasm_instance_t*> instances;
     std::vector<wasm_extern_t*> externs;
     std::vector<wasm_ref_t*> refs;
+    // P17b's component handles.
+    std::vector<isoline_component_t*> components;
+    std::vector<isoline_component_linker_t*> linkers;
+    std::vector<isoline_component_store_t*> componentStores;
+    std::vector<isoline_component_instance_t*> componentInstances;
+    std::vector<isoline_component_func_t*> componentFuncs;
+    std::vector<isoline_call_t*> calls;
+    std::vector<isoline_host_completion_t*> completions;
     Reader* reader = nullptr;
     int depth = 0;
+    int synchronousCalls = 0; ///< isoline_component_func_call()s running: their starts settle at once.
     int operations = 0;
 
     World() = default;
@@ -124,6 +170,21 @@ struct World
     World& operator=(World const&) = delete;
     ~World()
     {
+        // Component handles: each is weak to its store, so any order is the API's.
+        for (auto* const value: completions)
+            isoline_host_completion_release(value);
+        for (auto* const value: calls)
+            isoline_call_delete(value);
+        for (auto* const value: componentFuncs)
+            isoline_component_func_delete(value);
+        for (auto* const value: componentInstances)
+            isoline_component_instance_delete(value);
+        for (auto* const value: componentStores)
+            isoline_component_store_delete(value);
+        for (auto* const value: linkers)
+            isoline_component_linker_delete(value);
+        for (auto* const value: components)
+            isoline_component_delete(value);
         // Handles first or stores first, as the input says: both orders are the API's.
         for (auto* const value: externs)
             wasm_extern_delete(value);
@@ -297,14 +358,138 @@ inline void isolineCallFunc(World& world, wasm_func_t const* func)
         isoline_val_delete(&result);
 }
 
+/// Runs up to three operations from inside a component store's callback (re-entry, the P17b table).
+inline void reenterComponent(World& world)
+{
+    if (world.depth >= MaxReentry)
+        return;
+    ++world.depth;
+    for ([[maybe_unused]] auto const index: std::views::iota(0, static_cast<int>(world.reader->byte() % 4)))
+        runOperation(world);
+    --world.depth;
+}
+
+/// A result producer: re-enters, then builds a scalar the input chooses (one past u32 is refused).
+inline auto ISOLINE_CALL produceResult(void* context, isoline_component_value_builder_t* results)
+    -> isoline_error_t*
+{
+    auto& world = *static_cast<World*>(context);
+    reenterComponent(world);
+    return isoline_component_value_builder_scalar(results,
+                                                  world.reader->byte() % 2 == 0 ? 42 : world.reader->u64());
+}
+
+/// slow's start: re-enters, then keeps the completion, settles it at once, or lets it go unsettled. Inside a
+/// synchronous call it settles at once: a call the host may still settle would park that call's loop for good
+/// (as it should: the host could settle it from another thread), and the script must never wait.
+inline void ISOLINE_CALL startSlow(void* context,
+                                   isoline_component_caller_t* /*caller*/,
+                                   isoline_component_values_t const* /*arguments*/,
+                                   isoline_host_completion_t* completion)
+{
+    auto& world = *static_cast<World*>(context);
+    reenterComponent(world);
+    auto const choice = world.reader->byte() % 4;
+    switch (world.synchronousCalls > 0 ? 1 + (choice % 2) : choice)
+    {
+        case 0: keep(world.completions, completion, &isoline_host_completion_release); return;
+        case 1:
+            isoline_error_delete(isoline_host_completion_resolve(completion, produceResult, &world, nullptr));
+            break;
+        case 2: isoline_error_delete(isoline_host_completion_fail(completion, world.reader->byte())); break;
+        default: break;
+    }
+    isoline_host_completion_release(completion);
+}
+
+/// A store's wake callback: any thread, it never calls in.
+inline void ISOLINE_CALL wakeNothing(void* /*context*/)
+{
+}
+
+/// Builds arguments for @p func as the input says: half the time the right ones of hello or slow (none, or
+/// one small u32), else a few steps of any kind, right or not; then finish.
+inline auto componentArguments(World& world, isoline_component_func_t const* func)
+    -> isoline_component_values_t*
+{
+    auto& reader = *world.reader;
+    auto* values = static_cast<isoline_component_values_t*>(nullptr);
+    auto* builder = static_cast<isoline_component_value_builder_t*>(nullptr);
+    if (reader.byte() % 2 == 0)
+    {
+        for (auto const count: { 0, 1 })
+        {
+            if (auto* const error = isoline_component_func_arguments(func, &builder); error != nullptr)
+            {
+                isoline_error_delete(error);
+                return nullptr;
+            }
+            if (count == 1)
+                isoline_error_delete(isoline_component_value_builder_scalar(builder, reader.byte()));
+            auto* const refused = isoline_component_value_builder_finish(builder, &values);
+            isoline_error_delete(refused);
+            isoline_component_value_builder_delete(builder);
+            if (refused == nullptr)
+                return values;
+        }
+        return nullptr;
+    }
+    if (auto* const error = isoline_component_func_arguments(func, &builder); error != nullptr)
+    {
+        isoline_error_delete(error);
+        return nullptr;
+    }
+    for ([[maybe_unused]] auto const index: std::views::iota(0, static_cast<int>(reader.byte() % 4)))
+        switch (reader.byte() % 4)
+        {
+            case 0:
+                isoline_error_delete(isoline_component_value_builder_scalar(
+                    builder, reader.byte() % 2 == 0 ? reader.byte() : reader.u64()));
+                break;
+            case 1:
+                isoline_error_delete(
+                    isoline_component_value_builder_string(builder, "ab", reader.byte() % 3));
+                break;
+            case 2:
+                isoline_error_delete(
+                    isoline_component_value_builder_begin(builder, static_cast<uint32_t>(reader.u64())));
+                break;
+            default: isoline_error_delete(isoline_component_value_builder_end(builder)); break;
+        }
+    isoline_error_delete(isoline_component_value_builder_finish(builder, &values));
+    isoline_component_value_builder_delete(builder);
+    return values;
+}
+
+/// Reads the first root of @p values as a reader would, whatever it holds.
+inline void readValues(isoline_component_values_t const* values)
+{
+    auto root = isoline_component_value_t {};
+    if (auto* const error = isoline_component_values_root(values, 0, &root); error != nullptr)
+    {
+        isoline_error_delete(error);
+        return;
+    }
+    static_cast<void>(isoline_component_value_kind(values, root));
+    static_cast<void>(isoline_component_value_scalar_bits(values, root));
+    auto text = wasm_byte_vec_t {};
+    if (auto* const error = isoline_component_value_string_utf8(values, root, &text); error != nullptr)
+        isoline_error_delete(error);
+    else
+        wasm_byte_vec_delete(&text);
+}
+
 // clang-format off
 /// The operations, one row per family of C entry; the input's next byte picks one.
 inline constexpr auto CApiOperationRows = std::to_array<Operation>({
     { "engine", [](World& world) {
         auto& reader = *world.reader;
         auto* options = static_cast<isoline_engine_options_t*>(nullptr);
-        if (isoline_engine_options_new(&options) != nullptr)
+        if (auto* const error = isoline_engine_options_new(&options); error != nullptr)
+        {
+            isoline_error_delete(error);
             return;
+        }
         // Keys known or not, values in range or not: an unknown key is UNKNOWN_OPTION, never a precondition.
         // A known key's value stays below 16 Mi, so that no store the script makes may hold gigabytes.
         auto const limit = isoline_limit_t { reader.byte() };
@@ -321,8 +506,11 @@ inline constexpr auto CApiOperationRows = std::to_array<Operation>({
     { "store", [](World& world) {
         auto& reader = *world.reader;
         auto* options = static_cast<isoline_store_options_t*>(nullptr);
-        if (isoline_store_options_new(&options) != nullptr)
+        if (auto* const error = isoline_store_options_new(&options); error != nullptr)
+        {
+            isoline_error_delete(error);
             return;
+        }
         isoline_error_delete(isoline_store_options_set_limit(options, reader.byte(), reader.u64() % 100000U));
         auto* store = static_cast<wasm_store_t*>(nullptr);
         isoline_error_delete(isoline_store_new(pick(reader, world.engines), options, &store));
@@ -349,8 +537,11 @@ inline constexpr auto CApiOperationRows = std::to_array<Operation>({
         {
             // A lying size is refused before a byte past the data is read: by the module byte limit.
             auto* options = static_cast<isoline_engine_options_t*>(nullptr);
-            if (isoline_engine_options_new(&options) != nullptr)
+            if (auto* const error = isoline_engine_options_new(&options); error != nullptr)
+            {
+                isoline_error_delete(error);
                 return;
+            }
             isoline_error_delete(isoline_engine_options_set_module_byte_limit(options, data.size()));
             auto* engine = static_cast<wasm_engine_t*>(nullptr);
             isoline_error_delete(isoline_engine_new(options, &engine));
@@ -503,6 +694,194 @@ inline constexpr auto CApiOperationRows = std::to_array<Operation>({
             size = std::size_t { 1 } << 20U;
         wasm_byte_vec_new_uninitialized(&bytes, size);
         wasm_byte_vec_delete(&bytes);
+    } },
+    // --- P17b: components, their stores' loops, async calls, host completions and WASI's options ---------------
+    { "component", [](World& world) {
+        auto& reader = *world.reader;
+        auto const choice = reader.byte() % (Components.size() + 1);
+        auto bytes = std::array<uint8_t, 64> {};
+        auto data = choice < Components.size() ? Components[choice] : std::span<uint8_t const> { bytes };
+        if (choice == Components.size())
+            for (auto& value: bytes)
+                value = reader.byte();
+        // A lie of 2^32 and more is refused by the component byte cap before a byte is read; a smaller one
+        // would read past the data, which is the caller's fault.
+        auto size = reader.size(data.size());
+        if (size > data.size() && size < (std::size_t { 1 } << 32U))
+            size = data.size();
+        auto* options = static_cast<isoline_component_options_t*>(nullptr);
+        if (reader.byte() % 2 == 0 && isoline_component_options_new(&options) == nullptr)
+            isoline_error_delete(isoline_component_options_set_feature(options, reader.byte(), reader.byte()));
+        auto* component = static_cast<isoline_component_t*>(nullptr);
+        isoline_error_delete(isoline_component_new(pick(reader, world.engines), options, data.data(), size, &component));
+        isoline_component_options_delete(options);
+        keep(world.components, component, &isoline_component_delete);
+    } },
+    { "component_linker", [](World& world) {
+        auto& reader = *world.reader;
+        auto* linker = static_cast<isoline_component_linker_t*>(nullptr);
+        if (auto* const error = isoline_component_linker_new(nullptr, &linker); error != nullptr)
+        {
+            isoline_error_delete(error);
+            return;
+        }
+        // slow's interface, or text the input writes; a name of it or not; bound or not.
+        auto text = std::array<char, 32> {};
+        for (auto& value: text)
+            value = static_cast<char>(reader.byte());
+        auto const wit = reader.byte() % 4 == 0 ? std::string_view { text.data(), text.size() } : SlowWit;
+        auto const name = reader.byte() % 4 == 0 ? ComponentNames[reader.byte() % ComponentNames.size()] : "slow";
+        auto* api = static_cast<isoline_component_interface_t*>(nullptr);
+        isoline_error_delete(isoline_component_interface_new(wit.data(), wit.size(), "local:host/api", 14, &api));
+        if (api != nullptr && reader.byte() % 4 != 0)
+            isoline_error_delete(isoline_component_interface_bind_async_func(api, name.data(), name.size(), startSlow, &world, nullptr));
+        isoline_error_delete(isoline_component_linker_define_interface(linker, api));
+        isoline_component_interface_delete(api);
+        keep(world.linkers, linker, &isoline_component_linker_delete);
+    } },
+    { "component_store", [](World& world) {
+        auto& reader = *world.reader;
+        auto* options = static_cast<isoline_component_store_options_t*>(nullptr);
+        if (reader.byte() % 2 == 0 && isoline_component_store_options_new(&options) == nullptr)
+        {
+            isoline_error_delete(isoline_component_store_options_set_limit(options, reader.byte(), reader.u64() % 100000U));
+            isoline_error_delete(isoline_component_store_options_set_wake_callback(options, wakeNothing, nullptr, nullptr));
+        }
+        auto* store = static_cast<isoline_component_store_t*>(nullptr);
+        isoline_error_delete(isoline_component_store_new(pick(reader, world.engines), options, &store));
+        isoline_component_store_options_delete(options);
+        keep(world.componentStores, store, &isoline_component_store_delete);
+    } },
+    { "component_instantiate", [](World& world) {
+        auto& reader = *world.reader;
+        auto* instance = static_cast<isoline_component_instance_t*>(nullptr);
+        isoline_error_delete(isoline_component_instantiate(pick(reader, world.componentStores),
+                                                           pick(reader, world.components),
+                                                           pick(reader, world.linkers),
+                                                           &instance));
+        keep(world.componentInstances, instance, &isoline_component_instance_delete);
+    } },
+    { "component_func", [](World& world) {
+        auto& reader = *world.reader;
+        auto const name = ComponentNames[reader.byte() % ComponentNames.size()];
+        auto* func = static_cast<isoline_component_func_t*>(nullptr);
+        isoline_error_delete(isoline_component_instance_func(pick(reader, world.componentInstances), name.data(), name.size(), &func));
+        keep(world.componentFuncs, func, &isoline_component_func_delete);
+    } },
+    { "component_call", [](World& world) {
+        auto& reader = *world.reader;
+        // Arguments built for one function, passed to it or to another.
+        auto* const builtFor = pick(reader, world.componentFuncs);
+        auto* const func = reader.byte() % 4 == 0 ? pick(reader, world.componentFuncs) : builtFor;
+        auto* arguments = builtFor == nullptr ? nullptr : componentArguments(world, builtFor);
+        auto* results = static_cast<isoline_component_values_t*>(nullptr);
+        auto* trap = static_cast<wasm_trap_t*>(nullptr);
+        if (reader.byte() % 2 == 0)
+        {
+            ++world.synchronousCalls;
+            isoline_error_delete(isoline_component_func_call(func, arguments, &results, &trap));
+            --world.synchronousCalls;
+        }
+        else
+        {
+            auto* call = static_cast<isoline_call_t*>(nullptr);
+            isoline_error_delete(isoline_component_func_call_async(func, arguments, &call, &trap));
+            keep(world.calls, call, &isoline_call_delete);
+        }
+        readValues(results);
+        isoline_component_values_delete(results);
+        isoline_component_values_delete(arguments);
+        wasm_trap_delete(trap);
+    } },
+    { "component_loop", [](World& world) {
+        auto& reader = *world.reader;
+        // Never a wait: a call no completion settles would hold the script for the whole timeout.
+        auto* const store = pick(reader, world.componentStores);
+        if (reader.byte() % 2 == 0)
+        {
+            auto result = isoline_tick_result_t {};
+            isoline_error_delete(isoline_component_store_tick(store, &result));
+        }
+        else
+        {
+            auto outcome = isoline_run_outcome_t {};
+            isoline_error_delete(isoline_component_store_run_until(store, pick(reader, world.calls), 0, &outcome));
+        }
+    } },
+    { "call", [](World& world) {
+        auto& reader = *world.reader;
+        auto* const call = pick(reader, world.calls);
+        static_cast<void>(isoline_call_state(call));
+        if (reader.byte() % 2 == 0)
+            isoline_error_delete(isoline_call_cancel(call));
+        auto* results = static_cast<isoline_component_values_t*>(nullptr);
+        auto* trap = static_cast<wasm_trap_t*>(nullptr);
+        isoline_error_delete(isoline_call_take_results(call, &results, &trap));
+        readValues(results);
+        isoline_component_values_delete(results);
+        wasm_trap_delete(trap);
+    } },
+    { "host_completion", [](World& world) {
+        auto& reader = *world.reader;
+        auto* const completion = take(reader, world.completions);
+        if (completion == nullptr)
+            return;
+        // Twice sometimes: a second settlement is refused, never a precondition.
+        for ([[maybe_unused]] auto const index: std::views::iota(0, 1 + (reader.byte() % 2)))
+            switch (reader.byte() % 4)
+            {
+                case 0: isoline_error_delete(isoline_host_completion_resolve(completion, produceResult, &world, nullptr)); break;
+                case 1: isoline_error_delete(isoline_host_completion_fail(completion, reader.byte())); break;
+                case 2: isoline_error_delete(isoline_host_completion_cancelled(completion)); break;
+                default: isoline_host_completion_release(isoline_host_completion_copy(completion)); break;
+            }
+        isoline_host_completion_release(completion);
+    } },
+    { "component_delete", [](World& world) {
+        auto& reader = *world.reader;
+        // A component store may be deleted from inside its own callback (deferred to the outermost entry); the
+        // other handles only outside one, as the handle whose call runs the callback could be among them.
+        if (world.depth > 0)
+        {
+            isoline_component_store_delete(take(reader, world.componentStores));
+            return;
+        }
+        switch (reader.byte() % 6)
+        {
+            case 0: isoline_component_store_delete(take(reader, world.componentStores)); break;
+            case 1: isoline_component_instance_delete(take(reader, world.componentInstances)); break;
+            case 2: isoline_component_func_delete(take(reader, world.componentFuncs)); break;
+            case 3: isoline_call_delete(take(reader, world.calls)); break;
+            case 4: isoline_component_linker_delete(take(reader, world.linkers)); break;
+            default: isoline_component_delete(take(reader, world.components)); break;
+        }
+    } },
+    { "wasi_options", [](World& world) {
+        auto& reader = *world.reader;
+        // Hostile text, its length true: a C string's length is the caller's to know.
+        auto text = std::array<char, 16> {};
+        for (auto& value: text)
+            value = static_cast<char>(reader.byte());
+        auto const length = std::size_t { reader.byte() % (text.size() + 1) };
+        auto* grants = static_cast<isoline_wasi_grants_t*>(nullptr);
+        if (isoline_wasi_grants_new(&grants) == nullptr)
+        {
+            isoline_error_delete(isoline_wasi_grants_add_argument(grants, text.data(), length));
+            isoline_error_delete(isoline_wasi_grants_add_environment(grants, text.data(), length, text.data(), length));
+            isoline_error_delete(isoline_wasi_grants_add_directory(grants, text.data(), length, text.data(), length, reader.byte()));
+            isoline_error_delete(isoline_wasi_grants_set_working_directory(grants, text.data(), length));
+            isoline_wasi_grants_delete(grants);
+        }
+        auto* options = static_cast<isoline_wasi_options_t*>(nullptr);
+        if (isoline_wasi_options_new(&options) == nullptr)
+        {
+            isoline_error_delete(isoline_wasi_options_set_limit(options, reader.byte(), reader.u64()));
+            isoline_error_delete(isoline_wasi_options_set_stdio_mode(options, reader.byte(), reader.byte()));
+            isoline_error_delete(isoline_wasi_options_add_network_rule(options, reader.byte(), text.data(), length));
+            isoline_error_delete(isoline_wasi_options_add_lookup(options, text.data(), length));
+            isoline_error_delete(isoline_wasi_options_set_tls_trust(options, reader.byte(), text.data(), length));
+            isoline_wasi_options_delete(options);
+        }
     } },
 });
 // clang-format on

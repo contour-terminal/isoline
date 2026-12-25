@@ -33,6 +33,12 @@ void c_test_thread_join(c_test_thread_t* thread);
 /** Sleeps for @p milliseconds. */
 void c_test_sleep_ms(uint32_t milliseconds);
 
+/** Adds one to @p counter, which other threads count and read through these two at the same time. */
+void c_test_counter_increment(long* counter);
+
+/** What @p counter holds, read as c_test_counter_increment() writes it. */
+long c_test_counter_load(long* counter);
+
 /** Ends the process with exit status 3 and @p what on stderr unless c_test_watchdog_stop() is called within
  * @p seconds. One watchdog at a time. */
 void c_test_watchdog_start(uint32_t seconds, char const* what);

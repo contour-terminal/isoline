@@ -6,6 +6,8 @@
 #
 #   cmake -DTOOL=<readelf> -DLIBRARY=<library> -DLIST=<exported-symbols.txt> -DNODE=<ISOLINE_C_0.minor> -P CheckSymbolVersions.cmake
 
+cmake_minimum_required(VERSION 3.25) # Script mode has no project policies: IN_LIST needs CMP0057.
+
 foreach(argument IN ITEMS TOOL LIBRARY LIST NODE)
     if(NOT DEFINED ${argument})
         message(FATAL_ERROR "CheckSymbolVersions: -D${argument}=... is required")

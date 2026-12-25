@@ -853,7 +853,8 @@ bool ComponentInstance::belongsTo(ComponentStore const& store) const noexcept
 StoreState::StoreState(isoline::api::Engine const& engine,
                        isoline::api::IMemoryAllocator& allocator,
                        ComponentConfig const& config,
-                       isoline::api::IPollObserver* observer):
+                       isoline::api::IPollObserver* observer,
+                       std::shared_ptr<IStoreWaker> waker):
     runtime { engine,
               allocator,
               runtime::ComponentStoreConfig { .limits = config.limits,
@@ -861,7 +862,9 @@ StoreState::StoreState(isoline::api::Engine const& engine,
                                               .debugger = config.debugger,
                                               .hostOwns = this,
                                               .fiberStacks = nullptr,
-                                              .concurrency = config.concurrency } },
+                                              .concurrency = config.concurrency,
+                                              .collector = {},
+                                              .waker = std::move(waker) } },
     serial { nextSerial() },
     engine { engine.identity() },
     limits { config.limits }
@@ -912,9 +915,10 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
                                isoline::api::IMemoryAllocator& allocator,
                                ComponentConfig const& config,
                                isoline::api::IPollObserver* observer):
-    _state { std::make_unique<StoreState>(engine, allocator, config, observer) }
+    ComponentStore {
+        engine, allocator, config, StoreEmbedding { .embedderState = {}, .waker = {}, .observer = observer }
+    }
 {
-    _state->owner = this;
 }
 
 ComponentStore::ComponentStore(isoline::api::Engine const& engine,
@@ -922,9 +926,23 @@ ComponentStore::ComponentStore(isoline::api::Engine const& engine,
                                ComponentConfig const& config,
                                std::unique_ptr<IEmbedderState> embedderState,
                                isoline::api::IPollObserver* observer):
-    ComponentStore { engine, allocator, config, observer }
+    ComponentStore { engine,
+                     allocator,
+                     config,
+                     StoreEmbedding {
+                         .embedderState = std::move(embedderState), .waker = {}, .observer = observer } }
 {
-    _state->embedderState = std::move(embedderState);
+}
+
+ComponentStore::ComponentStore(isoline::api::Engine const& engine,
+                               isoline::api::IMemoryAllocator& allocator,
+                               ComponentConfig const& config,
+                               StoreEmbedding embedding):
+    _state { std::make_unique<StoreState>(
+        engine, allocator, config, embedding.observer, std::move(embedding.waker)) }
+{
+    _state->owner = this;
+    _state->embedderState = std::move(embedding.embedderState);
 }
 
 std::expected<ComponentStore, isoline::api::StoreError> ComponentStore::create(

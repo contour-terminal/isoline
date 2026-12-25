@@ -60,6 +60,7 @@
 #include <isoline/wasi/WasiContext.hpp>
 #include <isoline/wasi/WasiHost.hpp>
 #include <isoline/wasi/WasiLimits.hpp>
+#include <isoline/wasi/http/ComponentNetwork.hpp>
 #include <isoline/wasi/http/WasiHttp.hpp>
 #include <isoline/wasi/policy/NetworkPolicy.hpp>
 
@@ -287,7 +288,7 @@ int failed(std::string_view text)
                                                         .terminals = native.terminals,
                                                         .recorder = nullptr };
     auto const limits = isoline::wasi::WasiLimits {};
-    auto network = isoline::cli::ComponentNetwork {
+    auto network = isoline::wasi::http::ComponentNetwork {
         loop, services.resolver, isoline::wasi::policy::NetworkPolicy::denyAll(), nullptr
     };
     auto const host = isoline::wasi::WasiHost { services, limits };

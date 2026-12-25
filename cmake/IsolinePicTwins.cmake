@@ -23,8 +23,9 @@ include_guard(GLOBAL)
 set(ISOLINE_PIC_TWIN_FORMAT_ROWS
     "elf|code is position dependent (PIE, in an executable) unless compiled -fPIC")
 
-# What a twin copies from its original. Usage requirements that name targets (LINK_LIBRARIES,
-# INTERFACE_LINK_LIBRARIES) are copied with each library that has a twin replaced by it.
+# What a twin copies from its original (and COMPILE_DEFINITIONS from its original's directory too, below).
+# Usage requirements that name targets (LINK_LIBRARIES, INTERFACE_LINK_LIBRARIES) are copied with each
+# library that has a twin replaced by it.
 set(_isolinePicTwinProperties
     COMPILE_DEFINITIONS
     COMPILE_FEATURES
@@ -48,6 +49,13 @@ set(_isolinePicTwinProperties
     SYSTEM
     VISIBILITY_INLINES_HIDDEN)
 
+# What a twin copies from each of its original's sources (set in the original's directory).
+set(_isolinePicTwinSourceProperties
+    COMPILE_DEFINITIONS
+    COMPILE_FLAGS
+    COMPILE_OPTIONS
+    INCLUDE_DIRECTORIES)
+
 ## @brief Sets @p outVar to whether this build makes PIC twins at all (the rows above, and no
 ## CMAKE_POSITION_INDEPENDENT_CODE).
 function(isoline_pic_twins_wanted outVar)
@@ -70,8 +78,55 @@ function(isoline_pic_twins_wanted outVar)
     set(${outVar} ${wanted} PARENT_SCOPE)
 endfunction()
 
+# What an interface twin copies from its original, besides INTERFACE_LINK_LIBRARIES (mapped).
+set(_isolinePicTwinInterfaceProperties
+    INTERFACE_COMPILE_DEFINITIONS
+    INTERFACE_COMPILE_FEATURES
+    INTERFACE_COMPILE_OPTIONS
+    INTERFACE_INCLUDE_DIRECTORIES
+    INTERFACE_LINK_DIRECTORIES
+    INTERFACE_LINK_OPTIONS
+    INTERFACE_SOURCES
+    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES)
+
+## @brief Sets @p outVar to what a twin links in place of the INTERFACE library @p target (no alias, not
+## imported): @p target itself where nothing it links, transitively, is one of @p originals, and otherwise
+## <target>_pic, an INTERFACE library made here that links the twins instead. Without it an original
+## reached through an interface library (isoline_wasi links isoline_component_async_task, which links
+## isoline_component and core-cpp-async) would be linked into the shared library as it is, not position
+## independent.
+function(_isoline_pic_interface_twin target originals outVar)
+    get_property(known GLOBAL PROPERTY ISOLINE_PIC_INTERFACE_TWIN_${target} SET)
+    if(known)
+        get_property(answer GLOBAL PROPERTY ISOLINE_PIC_INTERFACE_TWIN_${target})
+        set(${outVar} ${answer} PARENT_SCOPE)
+        return()
+    endif()
+    # Met again while its own links are mapped, it stands for itself: a cycle adds nothing to reach.
+    set_property(GLOBAL PROPERTY ISOLINE_PIC_INTERFACE_TWIN_${target} ${target})
+    set(answer ${target})
+    get_target_property(linked ${target} INTERFACE_LINK_LIBRARIES)
+    if(linked)
+        _isoline_pic_twin_map("${linked}" "${originals}" mapped)
+        if(NOT mapped STREQUAL linked)
+            set(answer ${target}_pic)
+            add_library(${answer} INTERFACE)
+            foreach(property IN LISTS _isolinePicTwinInterfaceProperties)
+                get_target_property(value ${target} ${property})
+                if(NOT value STREQUAL "value-NOTFOUND")
+                    set_property(TARGET ${answer} PROPERTY ${property} "${value}")
+                endif()
+            endforeach()
+            set_property(TARGET ${answer} PROPERTY INTERFACE_LINK_LIBRARIES "${mapped}")
+        endif()
+    endif()
+    set_property(GLOBAL PROPERTY ISOLINE_PIC_INTERFACE_TWIN_${target} ${answer})
+    set(${outVar} ${answer} PARENT_SCOPE)
+endfunction()
+
 ## @brief Replaces, in the list @p items, each target of @p originals by its twin (<target>_pic), inside
-## $<LINK_ONLY:...> too, and sets @p outVar to the result.
+## $<LINK_ONLY:...> too, and each INTERFACE library that links one by its interface twin
+## (_isoline_pic_interface_twin), and sets @p outVar to the result.
 function(_isoline_pic_twin_map items originals outVar)
     set(mapped "")
     foreach(item IN LISTS items)
@@ -81,19 +136,31 @@ function(_isoline_pic_twin_map items originals outVar)
             set(inner "${CMAKE_MATCH_1}")
             set(linkOnly ON)
         endif()
-        # An imported target is visible in the directory that found it alone, and the twins are made
-        # in the caller's: the caller finds what the originals link (find_package) before it asks.
+        # An imported target is visible in the directory that found it alone, unless it is global, and the
+        # twins are made in the caller's: what the originals link must be visible there (core-cpp's
+        # dependencies are global, cmake/IsolineDependencies.cmake).
         if(inner MATCHES "::" AND NOT TARGET ${inner})
             message(FATAL_ERROR "isoline_pic_twins: ${inner}, which an original links, is no target here; "
-                                "find it in this directory first")
+                                "make it visible in this directory first")
         endif()
         if(TARGET ${inner})
             get_target_property(aliased ${inner} ALIASED_TARGET)
             if(aliased)
                 set(inner ${aliased})
             endif()
+            get_target_property(type ${inner} TYPE)
+            get_target_property(imported ${inner} IMPORTED)
+            set(replacement "")
             if(inner IN_LIST originals)
-                set(item "${inner}_pic")
+                set(replacement "${inner}_pic")
+            elseif(type STREQUAL "INTERFACE_LIBRARY" AND NOT imported)
+                _isoline_pic_interface_twin(${inner} "${originals}" interfaceTwin)
+                if(NOT interfaceTwin STREQUAL inner)
+                    set(replacement "${interfaceTwin}")
+                endif()
+            endif()
+            if(replacement)
+                set(item "${replacement}")
                 if(linkOnly)
                     set(item "$<LINK_ONLY:${item}>")
                 endif()
@@ -138,12 +205,14 @@ function(isoline_pic_twins)
         endforeach()
         add_library(${twin} STATIC EXCLUDE_FROM_ALL ${absoluteSources})
         # A source's own options are properties of its target's directory, which the twin's is not: each is
-        # copied there, so that the twin compiles every source as its original does.
+        # copied there, so that the twin compiles every source as its original does. COMPILE_FLAGS is the
+        # older, string-valued spelling of COMPILE_OPTIONS, still used by dependencies: libunicode gives
+        # convert.cpp its -msse4.1 so.
         foreach(source IN LISTS absoluteSources)
             if(source MATCHES "^[$]<")
                 continue()
             endif()
-            foreach(sourceProperty IN ITEMS COMPILE_OPTIONS COMPILE_DEFINITIONS)
+            foreach(sourceProperty IN LISTS _isolinePicTwinSourceProperties)
                 get_property(value SOURCE "${source}" TARGET_DIRECTORY ${target} PROPERTY ${sourceProperty})
                 if(value)
                     set_property(SOURCE "${source}" TARGET_DIRECTORY ${twin} PROPERTY ${sourceProperty} "${value}")
@@ -156,6 +225,35 @@ function(isoline_pic_twins)
                 set_property(TARGET ${twin} PROPERTY ${property} "${value}")
             endif()
         endforeach()
+        # A directory's COMPILE_DEFINITIONS (add_definitions(-D...), add_compile_definitions()) reach its
+        # targets when they are compiled, not through their own property, so the twin, made in another
+        # directory, gets those of its original's directory as its own: libunicode's directory defines
+        # _GLIBCXX_DEBUG in a debug build. A definition the two directories share is passed once.
+        get_directory_property(directoryDefinitions DIRECTORY "${sourceDir}" COMPILE_DEFINITIONS)
+        if(directoryDefinitions)
+            set_property(TARGET ${twin} APPEND PROPERTY COMPILE_DEFINITIONS ${directoryDefinitions})
+        endif()
+        # So is a directory's CMAKE_COLOR_DIAGNOSTICS, a variable read when its targets are generated (libunicode
+        # sets it ON): where the twin's directory differs, the twin gets the flag CMake would have added, ahead
+        # of the copied COMPILE_OPTIONS, where CMake places it.
+        get_directory_property(originalColor DIRECTORY "${sourceDir}" DEFINITION CMAKE_COLOR_DIAGNOSTICS)
+        if(NOT "${originalColor}" STREQUAL "" AND NOT "${originalColor}" STREQUAL "${CMAKE_COLOR_DIAGNOSTICS}")
+            set(colorSuffix "")
+            if(NOT originalColor)
+                set(colorSuffix _OFF)
+            endif()
+            set(colorOptions "")
+            foreach(language IN ITEMS C CXX)
+                foreach(colorOption IN LISTS CMAKE_${language}_COMPILE_OPTIONS_COLOR_DIAGNOSTICS${colorSuffix})
+                    list(APPEND colorOptions "$<$<COMPILE_LANGUAGE:${language}>:${colorOption}>")
+                endforeach()
+            endforeach()
+            get_target_property(twinOptions ${twin} COMPILE_OPTIONS)
+            if(twinOptions STREQUAL "twinOptions-NOTFOUND")
+                set(twinOptions "")
+            endif()
+            set_property(TARGET ${twin} PROPERTY COMPILE_OPTIONS ${colorOptions} ${twinOptions})
+        endif()
         foreach(property IN ITEMS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
             get_target_property(value ${target} ${property})
             if(NOT value STREQUAL "value-NOTFOUND")

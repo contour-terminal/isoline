@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <expected>
 #include <latch>
 #include <memory>
@@ -42,6 +43,7 @@ using isoline::component::runtime::ComponentStore;
 using isoline::component::runtime::ComponentStoreConfig;
 using isoline::component::runtime::HostCallBytes;
 using isoline::component::runtime::ICompletionWork;
+using isoline::component::runtime::IStoreWaker;
 using isoline::component::runtime::LoopWakes;
 using isoline::runtime::ConditionWaiter;
 using isoline::runtime::Interrupter;
@@ -496,6 +498,62 @@ TEST_CASE("Completions.closedQueueIgnoresWakes")
     CHECK(queue->outstanding() == 0);
 }
 
+namespace
+{
+
+/// A store waker that counts its wakes, from any thread.
+class CountingStoreWaker final: public IStoreWaker
+{
+  public:
+    void wake() noexcept override { wakes.fetch_add(1, std::memory_order_relaxed); }
+
+    std::atomic<uint32_t> wakes { 0 }; ///< How often it was woken.
+};
+
+} // namespace
+
+TEST_CASE("Completions.storeWakerHearsPostsReleasesAndWakes")
+{
+    auto const waker = std::make_shared<CountingStoreWaker>();
+    auto const queue = CompletionQueue::create(std::make_shared<LiveBytesBudget>(2 * HostCallBytes), waker);
+    auto const posted = queue->open(std::make_shared<CountingWork>());
+    REQUIRE(posted.has_value());
+    CHECK(waker->wakes == 0);
+    // A post from another thread is a completion the store's loop must see.
+    {
+        auto const poster = JoiningThread { [&] { posted->post(); } };
+    }
+    CHECK(waker->wakes == 1);
+    // A post of a record posted already changes nothing the loop awaits.
+    posted->post();
+    CHECK(waker->wakes == 1);
+    // A release changes what is outstanding, which a loop that ticks must look at again.
+    posted->release();
+    CHECK(waker->wakes == 2);
+    // A wake of a fiber-suspended atomic wait.
+    queue->wake();
+    CHECK(waker->wakes == 3);
+    // Once closed, the queue wakes nobody.
+    auto const late = queue->open(std::make_shared<CountingWork>());
+    REQUIRE(late.has_value());
+    queue->close();
+    late->post();
+    late->release();
+    queue->wake();
+    CHECK(waker->wakes == 3);
+}
+
+TEST_CASE("Completions.queueWithoutStoreWakerWakesNobody")
+{
+    auto const queue = CompletionQueue::create(std::make_shared<LiveBytesBudget>(HostCallBytes), nullptr);
+    auto const posted = queue->open(std::make_shared<CountingWork>());
+    REQUIRE(posted.has_value());
+    posted->post();
+    posted->release();
+    queue->wake();
+    CHECK(queue->outstanding() == 0);
+}
+
 TEST_CASE("Completions.closeChecksTheQueueNotTheStack")
 {
     // GCC 16.2 evaluates a contract assertion in a lambda against the closure rather than the `this` it
@@ -845,7 +903,7 @@ TEST_CASE("Completions.attachmentDetachesOnEveryExit")
     CHECK(queue.drain(*fixture.store) == 1);
 
     /// What the throwing wait throws.
-    struct WaitAbandoned
+    struct WaitAbandoned: std::exception
     {
     };
     CHECK_THROWS_AS(([&] {

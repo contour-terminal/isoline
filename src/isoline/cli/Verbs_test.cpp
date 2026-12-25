@@ -129,6 +129,20 @@ TEST_CASE("Verbs.compile")
     CHECK(module.exports.front().name == "f");
 }
 
+TEST_CASE("Verbs.compileAcceptsWhatRunRuns")
+{
+    // A stackful async lift, which a wasi:cli/command's `run` may be: `isoline run` runs it, so `isoline
+    // compile` takes it (componentRunFeatures()).
+    auto harness = Harness {};
+    harness.files.add("a.wat", R"((component
+  (core module $m (func (export "run")))
+  (core instance $i (instantiate $m))
+  (func (export "run") async (canon lift (core func $i "run") async))))");
+    CHECK(harness.compile() == ExitCode::Success);
+    CHECK(harness.diagnostics.str().empty());
+    CHECK(harness.files.files.contains("a.wasm"));
+}
+
 TEST_CASE("Verbs.compileReportsValidationError")
 {
     auto harness = Harness {};
