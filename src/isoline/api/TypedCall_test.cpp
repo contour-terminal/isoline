@@ -952,7 +952,7 @@ TEST_CASE("TypedCall.boundsWithoutAKeySlotAreAskedForTheKey")
     // bounds does not stay open across its calls.
 #ifdef _WIN32
     SKIP("the POSIX stack bounds' shape");
-#endif
+#else
     inTheLane([](EngineRow const& row) {
         auto subject =
             Subject { row, {}, ExecutionMode::Production, nullptr, boundsTelling(Told::AllButTheTop) };
@@ -969,6 +969,7 @@ TEST_CASE("TypedCall.boundsWithoutAKeySlotAreAskedForTheKey")
             CHECK(typed.call(subject.store(), argument) == expected[argument - 1]);
         }
     });
+#endif
 }
 
 TEST_CASE("TypedCall.aFunctionDefinedDuringTheReadyingCallKeepsTheLaneShut")
