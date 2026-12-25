@@ -482,6 +482,20 @@ namespace
                     bindTo(operands[3], array.bound);
                 }
                     return;
+                case StepProvider::HeapOf: {
+                    Require(operands.size() == 2 && _inputs.selection != nullptr);
+                    auto const heap = _inputs.selection->heapOf();
+                    bindTo(operands[0], heap.start);
+                    bindTo(operands[1], heap.bound);
+                }
+                    return;
+                case StepProvider::CheckedObject: {
+                    Require(operands.size() == 2 && _inputs.selection != nullptr);
+                    auto const object = _inputs.selection->checkedObjectOf();
+                    bindTo(operands[0], object.offset);
+                    bindTo(operands[1], object.relative);
+                }
+                    return;
                 case StepProvider::FoldedComparison:
                     Require(operands.size() == 1 && operands[0].slot == Slot::Immediate
                             && _inputs.selection != nullptr);

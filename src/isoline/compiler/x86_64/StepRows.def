@@ -1313,4 +1313,58 @@ ISOLINE_X86_64_STEP_ROW(StoreGlobal,
     instruction(Mnemonic::Mov64MR, { memory(General1, None, 1, fixedDisplacement(FixedOffset::CellSecondWord)), use(General3) },
                 Facts { ReferenceValue }))
 
+// The GC heap (#540). heapBase: the heap's view through the execution state, its base (the result), the active
+// half's start and the heap's bound, each kept for the accesses under it (the selector's HeapRegisters of the
+// result).
+ISOLINE_X86_64_STEP_ROW(HeapBase,
+    instruction(Mnemonic::Mov64RM, { def(General0), executionStateAt(fixedDisplacement(FixedOffset::GcHeap)) }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(General0, None, 1, fixedDisplacement(FixedOffset::GcHeapBase)) }),
+    instruction(Mnemonic::Mov32RM, { def(General1), memory(General0, None, 1, fixedDisplacement(FixedOffset::GcHeapStart)) }),
+    instruction(Mnemonic::Mov64RM, { def(General2), memory(General0, None, 1, fixedDisplacement(FixedOffset::GcHeapBound)) }))
+
+// struct.get and struct.set, and an array element's (ElementAccess) [field offset, size, extension, type]: the
+// object's offset (its word shifted down) and, of a struct's, its offset less the active half's start checked
+// against the heap's bound past the field's end (HeapCorrupted, D12): the block's offsets where ObjectChecked (the
+// CheckedObject memo, Review Focus 2), the check extended only where the field reaches further (ReachGrows). Then the
+// row's form, the field's load or store (FormChoice::FieldLoad, ::FieldStore), at [address + offset + field offset].
+ISOLINE_X86_64_STEP_ROW(LoadField,
+    derive(CheckedObject, { def(General0), def(General1) }, Facts { ObjectChecked }),
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand1) }, {}, Facts { ObjectChecked }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(RefAddressShift) }, {}, Facts { ObjectChecked }),
+    derive(HeapOf, { def(General2), def(General3) }, {}, Facts { ElementAccess }),
+    instruction(Mnemonic::Mov32RR, { def(General1), use(General0) }, {}, Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Sub32RR, { useDef(General1), use(General2) }, {}, Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General1, None, 1, displacementOf(0, PlusNext)) }, {},
+                Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Cmp64RR, { use(General4), use(General3) }, {}, Facts { ObjectChecked, ElementAccess }),
+    trapIf(Above, TrapCode::HeapCorrupted, {}, Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General1, None, 1, displacementOf(0, PlusNext)) },
+                Facts { ObjectChecked, ReachGrows }, Facts { ElementAccess }),
+    instruction(Mnemonic::Cmp64RR, { use(General4), use(General3) }, Facts { ObjectChecked, ReachGrows },
+                Facts { ElementAccess }),
+    trapIf(Above, TrapCode::HeapCorrupted, Facts { ObjectChecked, ReachGrows }, Facts { ElementAccess }),
+    rowForm({ def(Result), memory(Operand0, General0, 1, displacementOf(0)) }))
+ISOLINE_X86_64_STEP_ROW(StoreField,
+    derive(CheckedObject, { def(General0), def(General1) }, Facts { ObjectChecked }),
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand1) }, {}, Facts { ObjectChecked }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(RefAddressShift) }, {}, Facts { ObjectChecked }),
+    derive(HeapOf, { def(General2), def(General3) }, {}, Facts { ElementAccess }),
+    instruction(Mnemonic::Mov32RR, { def(General1), use(General0) }, {}, Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Sub32RR, { useDef(General1), use(General2) }, {}, Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General1, None, 1, displacementOf(0, PlusNext)) }, {},
+                Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Cmp64RR, { use(General4), use(General3) }, {}, Facts { ObjectChecked, ElementAccess }),
+    trapIf(Above, TrapCode::HeapCorrupted, {}, Facts { ObjectChecked, ElementAccess }),
+    instruction(Mnemonic::Lea64RM, { def(General4), memory(General1, None, 1, displacementOf(0, PlusNext)) },
+                Facts { ObjectChecked, ReachGrows }, Facts { ElementAccess }),
+    instruction(Mnemonic::Cmp64RR, { use(General4), use(General3) }, Facts { ObjectChecked, ReachGrows },
+                Facts { ElementAccess }),
+    trapIf(Above, TrapCode::HeapCorrupted, Facts { ObjectChecked, ReachGrows }, Facts { ElementAccess }),
+    rowForm({ memory(Operand0, General0, 1, displacementOf(0)), use(Operand2) }))
+
+// array.len: the array checked against its heap and its length read, as the block's check left them
+// (CheckedArray).
+ISOLINE_X86_64_STEP_ROW(ArrayLength,
+    derive(CheckedArray, { def(General0), def(Result), def(General1), def(General2) }))
+
 // clang-format on

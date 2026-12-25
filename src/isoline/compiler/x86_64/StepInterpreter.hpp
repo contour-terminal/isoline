@@ -93,6 +93,10 @@ enum class FixedOffset : uint8_t
     DispatchTypeId,   ///< runtime::FunctionDispatch::typeId.
     ContextGlobals,   ///< InstanceContext::globals: the globals' cells.
     CellSecondWord,   ///< A runtime::RawValue cell's second word: a Ref's address.
+    GcHeap,           ///< ExecutionState::gcHeap: the GC heap's view.
+    GcHeapBase,       ///< runtime::GcHeapView::base.
+    GcHeapStart,      ///< runtime::GcHeapView::activeHalfStart.
+    GcHeapBound,      ///< runtime::GcHeapView::bound.
 };
 
 /// Each FixedOffset's displacement, at its enumerator's index.
@@ -109,9 +113,13 @@ inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
     static_cast<int64_t>(layoutOf(FunctionDispatchField::TypeId).offset),
     static_cast<int64_t>(layoutOf(InstanceContextField::Globals).offset),
     static_cast<int64_t>(sizeof(runtime::RawValue) / 2),
+    static_cast<int64_t>(layoutOf(ExecutionStateField::GcHeap).offset),
+    static_cast<int64_t>(layoutOf(GcHeapViewField::Base).offset),
+    static_cast<int64_t>(layoutOf(GcHeapViewField::ActiveHalfStart).offset),
+    static_cast<int64_t>(layoutOf(GcHeapViewField::Bound).offset),
 });
 
-static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::CellSecondWord) + 1U,
+static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::GcHeapBound) + 1U,
               "FixedOffsetValues must hold one displacement per FixedOffset, at its enumerator's index");
 
 static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
@@ -836,7 +844,8 @@ inline constexpr auto ResultlessStepRows =
                                StepRowId::StoredReadModifyWriteImmediate,
                                StepRowId::Fence,
                                StepRowId::StoreTableElement,
-                               StepRowId::StoreGlobal });
+                               StepRowId::StoreGlobal,
+                               StepRowId::StoreField });
 
 /// One row of StepRowTable.
 struct StepRow
@@ -937,6 +946,13 @@ class IStepSelection
     /// The function's pool entry of the bits of the float constant the instruction's operand @p position is,
     /// as a memory operand (rowSteps::floatConstantOperand()).
     [[nodiscard]] virtual machine::MachineOperand floatConstantAt(std::size_t position) = 0;
+
+    /// The GC heap of the heapBase the instruction's operand 0 is (StepProvider::HeapOf).
+    [[nodiscard]] virtual HeapRegisters heapOf() = 0;
+
+    /// The block's check of the instruction's object (StepProvider::CheckedObject): its registers, where
+    /// Fact::ObjectChecked holds.
+    [[nodiscard]] virtual CheckedObject checkedObjectOf() = 0;
 
     /// The memory operand of the access through the guarded address the instruction's operand @p position
     /// is, of the memory its immediate 0 names: a fault site where the address's guard relies on the guard

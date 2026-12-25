@@ -342,15 +342,15 @@ ISOLINE_SELECTION(CaughtValue,        CaughtValue,       Any,                   
 // Garbage collection (P20b Task 23; LoweringAggregates.cpp): the heap's accesses checked against its bound
 // (D12), allocations and bulk operations through their stubs, casts by a kind mask or the supertype display.
 // writeBarrier is BarrierKind::None's: nothing.
-ISOLINE_SELECTION(HeapBase,          HeapBase,          Any,               Baseline, 4,  special(HeapBase))
+ISOLINE_SELECTION(HeapBase,          HeapBase,          Any,               Baseline, 4,  steps(StepRowId::HeapBase))
 ISOLINE_SELECTION(AllocateStruct,    AllocateStruct,    Any,               Baseline, 12, special(AllocateObject))
 ISOLINE_SELECTION(AllocateArray,     AllocateArray,     Any,               Baseline, 12, special(AllocateObject))
 ISOLINE_SELECTION(ReserveObject,     ReserveObject,     Any,               Baseline, 24, special(ReserveObject))
 ISOLINE_SELECTION(ReserveArray,      ReserveArray,      Any,               Baseline, 28, special(ReserveObject))
-ISOLINE_SELECTION(LoadField,         LoadField,         Any,               Baseline, 8,  special(LoadField))
-ISOLINE_SELECTION(StoreField,        StoreField,        Any,               Baseline, 8,  special(StoreField))
+ISOLINE_SELECTION(LoadField,         LoadField,         Any,               Baseline, 8,  steps(StepRowId::LoadField))
+ISOLINE_SELECTION(StoreField,        StoreField,        Any,               Baseline, 8,  steps(StepRowId::StoreField))
 ISOLINE_SELECTION(WriteBarrier,      WriteBarrier,      Any,               Baseline, 0,  nothing())
-ISOLINE_SELECTION(ArrayLength,       ArrayLength,       Any,               Baseline, 7,  special(ArrayLength))
+ISOLINE_SELECTION(ArrayLength,       ArrayLength,       Any,               Baseline, 7,  steps(StepRowId::ArrayLength))
 ISOLINE_SELECTION(CheckArrayIndex,   CheckArrayIndex,   Any,               Baseline, 16, steps(StepRowId::CheckArrayIndex))
 ISOLINE_SELECTION(TestCast,          TestCast,          Any,               Baseline, 20, special(TestCast))
 ISOLINE_SELECTION(BulkArray,         BulkArray,         Any,               Baseline, 12, special(BulkArray))

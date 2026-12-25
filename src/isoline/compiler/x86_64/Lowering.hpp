@@ -1598,11 +1598,6 @@ struct HeapRegisters
     machine::VirtualRegister bound {}; ///< The active half's region size.
 };
 
-/// Loads the GC heap's view: four loads, the view's address first.
-/// @param writer Where the instructions go.
-/// @return Its registers.
-[[nodiscard]] HeapRegisters loadHeap(Writer const& writer);
-
 /// The heap offset of the object @p reference names: its Ref word's address, zero-extended (D2).
 /// @param writer Where the instructions go.
 /// @param reference The Ref's word.

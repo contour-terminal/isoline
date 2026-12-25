@@ -110,23 +110,6 @@ namespace
     }
 } // namespace
 
-HeapRegisters loadHeap(Writer const& writer)
-{
-    auto const heap = HeapRegisters { .view = writer.general(),
-                                      .base = writer.general(),
-                                      .start = writer.general(),
-                                      .bound = writer.general() };
-    writer.emit(Mnemonic::Mov64RM,
-                { writer.def(heap.view), at(Gpr::R15, offsetOf(ExecutionStateField::GcHeap)) });
-    writer.emit(Mnemonic::Mov64RM,
-                { writer.def(heap.base), writer.at(heap.view, offsetOf(GcHeapViewField::Base)) });
-    writer.emit(Mnemonic::Mov32RM,
-                { writer.def(heap.start), writer.at(heap.view, offsetOf(GcHeapViewField::ActiveHalfStart)) });
-    writer.emit(Mnemonic::Mov64RM,
-                { writer.def(heap.bound), writer.at(heap.view, offsetOf(GcHeapViewField::Bound)) });
-    return heap;
-}
-
 VirtualRegister objectOffsetOf(Writer const& writer, VirtualRegister reference)
 {
     auto const offset = copyOf(writer, reference);

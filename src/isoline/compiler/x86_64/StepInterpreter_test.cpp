@@ -2993,14 +2993,30 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
             {
                 case StepProvider::Reserve: return reserve(General0);
                 case StepProvider::AddressIndex: return addressIndex(General0, 0);
+                case StepProvider::HeapOf:
+                case StepProvider::CheckedObject:
+                    return derive(provider.provider, { def(General0), def(General1) });
                 default: return std::nullopt;
             }
         }();
         REQUIRE(row.has_value());
+        // A selection whose heap and checked object are registers of their own.
+        auto selection = isoline::compiler::x86_64::testing::GivenSelection {
+            writer.general(),
+            writer.general(),
+            {},
+            isoline::compiler::x86_64::HeapRegisters { .view = writer.general(),
+                                                       .base = writer.general(),
+                                                       .start = writer.general(),
+                                                       .bound = writer.general() },
+            isoline::compiler::x86_64::CheckedObject {
+                .offset = writer.general(), .relative = writer.general(), .reach = 8, .length = std::nullopt }
+        };
         std::ignore = isoline::compiler::x86_64::emitSteps(
             writer,
             std::span { &*row, 1 },
-            isoline::compiler::x86_64::StepInputs { .operands = operands, .addresses = addresses });
+            isoline::compiler::x86_64::StepInputs {
+                .operands = operands, .addresses = addresses, .selection = &selection });
         CHECK(function.instructions(block).empty());
     }
 }

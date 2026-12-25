@@ -192,7 +192,8 @@ namespace isoline::compiler::x86_64::testing
 }
 
 /// The registers a guard row's Derive steps take from the selection, given: a table's view (TableView), the
-/// store's dispatch rows (DispatchRows) and a checked array's (CheckedArray). A row that folds a load or a
+/// store's dispatch rows (DispatchRows), a checked array's (CheckedArray), a heap's (HeapOf) and a checked
+/// object's (CheckedObject). A row that folds a load or a
 /// comparison is not run with it.
 class GivenSelection final: public IStepSelection
 {
@@ -201,8 +202,10 @@ class GivenSelection final: public IStepSelection
     /// @p array.
     GivenSelection(machine::VirtualRegister view,
                    machine::VirtualRegister rows,
-                   CheckedArrayRegisters array = {}) noexcept:
-        _view { view }, _rows { rows }, _array { array }
+                   CheckedArrayRegisters array = {},
+                   HeapRegisters heap = {},
+                   CheckedObject object = {}) noexcept:
+        _view { view }, _rows { rows }, _array { array }, _heap { heap }, _object { object }
     {
     }
 
@@ -224,6 +227,10 @@ class GivenSelection final: public IStepSelection
         return immediate(0);
     }
 
+    [[nodiscard]] HeapRegisters heapOf() override { return _heap; }
+
+    [[nodiscard]] CheckedObject checkedObjectOf() override { return _object; }
+
     [[nodiscard]] machine::MachineOperand accessAt(std::size_t /*position*/) override
     {
         Require(false); // no guard row accesses memory through its address
@@ -240,6 +247,8 @@ class GivenSelection final: public IStepSelection
     machine::VirtualRegister _view;
     machine::VirtualRegister _rows;
     CheckedArrayRegisters _array;
+    HeapRegisters _heap;
+    CheckedObject _object;
 };
 
 /// Whether trap code @p code names its guard's index as the trap's subject, as the selector's

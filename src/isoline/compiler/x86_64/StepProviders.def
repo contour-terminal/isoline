@@ -42,3 +42,10 @@ ISOLINE_X86_64_STEP_PROVIDER(CheckedArray, EmitsCode,
     "(IStepSelection::checkedArrayOf()): its four Def operands, in order, the array's half-relative offset, its "
     "length, the heap's base and the heap's bound; its header's reach checked and its length read where the "
     "block has not.")
+ISOLINE_X86_64_STEP_PROVIDER(HeapOf, EmitsNothing,
+    "The registers of the GC heap of the heapBase the instruction's operand 0 is (IStepSelection::heapOf()): its "
+    "two Def operands, in order, the active half's start and the heap's bound, which heapBase's row loaded.")
+ISOLINE_X86_64_STEP_PROVIDER(CheckedObject, EmitsNothing,
+    "The registers of the block's check of the instruction's object (IStepSelection::checkedObjectOf(), the "
+    "CheckedObject memo), where Fact::ObjectChecked holds: its two Def operands, in order, the object's offset and "
+    "its half-relative offset, which an earlier row of the block made.")

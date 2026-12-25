@@ -120,10 +120,20 @@ enum class Fact : uint8_t
     /// The value the instruction moves is a Ref, two words of a RawValue cell (x86-64's global.get and
     /// global.set of a reference).
     ReferenceValue,
+    // Facts of a GC heap access (#540), of the block's checks of objects so far (x86-64's CheckedObject
+    // memo).
+    /// The object was checked against the heap's bound before in the block, under the same heapBase: its
+    /// offsets are the block's, and no new check is made.
+    ObjectChecked,
+    /// The access reaches past the bytes the block's check of its object covered: the check is extended.
+    ReachGrows,
+    /// The access is an array element's, whose checkArrayIndex checked it: only the object's offset is
+    /// needed.
+    ElementAccess,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::ReferenceValue;
+inline constexpr auto LastFact = Fact::ElementAccess;
 
 /// The most Facts a Facts holds: one bit of its 64 each (#528's E1, widened from 32 for stages 3 to 7).
 inline constexpr auto FactCapacity = 64U;
