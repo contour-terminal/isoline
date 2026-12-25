@@ -185,32 +185,33 @@ static_assert(machine::isProviderTable(IterationSourceTable, &IterationSourceRow
 /// handwritten code passed: an Immediate operand names one by its `a` 1 and its `value` the enumerator.
 enum class WideConstant : uint8_t
 {
-    Bit31,             ///< 0x8000'0000, positive: i32's minimum as a xor's imm32.
-    Bit63,             ///< 1 << 63: i64's minimum.
-    Pairs,             ///< 0x5555'5555'5555'5555: popcnt's every other bit.
-    Nibbles,           ///< 0x3333'3333'3333'3333: popcnt's every other pair of bits.
-    Bytes,             ///< 0x0F0F'0F0F'0F0F'0F0F: popcnt's every other nibble.
-    Ones,              ///< 0x0101'0101'0101'0101: popcnt's byte-summing multiplier.
-    CanonicalNan64,    ///< 0x7FF8'0000'0000'0000: f64's canonical NaN (canonicalizeNan).
-    I32TruncF32SLower, ///< I32TruncF32S's lower bound (intermediate::TruncationBoundTable): a float's bits.
-    I32TruncF32SUpper, ///< Its upper bound.
-    I32TruncF32ULower, ///< I32TruncF32U's lower bound (intermediate::TruncationBoundTable): a float's bits.
-    I32TruncF32UUpper, ///< Its upper bound.
-    I32TruncF64SLower, ///< I32TruncF64S's lower bound (intermediate::TruncationBoundTable): a float's bits.
-    I32TruncF64SUpper, ///< Its upper bound.
-    I32TruncF64ULower, ///< I32TruncF64U's lower bound (intermediate::TruncationBoundTable): a float's bits.
-    I32TruncF64UUpper, ///< Its upper bound.
-    I64TruncF32SLower, ///< I64TruncF32S's lower bound (intermediate::TruncationBoundTable): a float's bits.
-    I64TruncF32SUpper, ///< Its upper bound.
-    I64TruncF32ULower, ///< I64TruncF32U's lower bound (intermediate::TruncationBoundTable): a float's bits.
-    I64TruncF32UUpper, ///< Its upper bound.
-    I64TruncF64SLower, ///< I64TruncF64S's lower bound (intermediate::TruncationBoundTable): a float's bits.
-    I64TruncF64SUpper, ///< Its upper bound.
-    I64TruncF64ULower, ///< I64TruncF64U's lower bound (intermediate::TruncationBoundTable): a float's bits.
-    I64TruncF64UUpper, ///< Its upper bound.
-    TwoTo63F32,        ///< 2^63 as an f32's bits: an unsigned i64 truncation's split.
-    TwoTo63F64,        ///< 2^63 as an f64's bits.
-    Int64Maximum,      ///< 0x7FFF'FFFF'FFFF'FFFF: a saturating truncation's largest i64.
+    Bit31,               ///< 0x8000'0000, positive: i32's minimum as a xor's imm32.
+    Bit63,               ///< 1 << 63: i64's minimum.
+    Pairs,               ///< 0x5555'5555'5555'5555: popcnt's every other bit.
+    Nibbles,             ///< 0x3333'3333'3333'3333: popcnt's every other pair of bits.
+    Bytes,               ///< 0x0F0F'0F0F'0F0F'0F0F: popcnt's every other nibble.
+    Ones,                ///< 0x0101'0101'0101'0101: popcnt's byte-summing multiplier.
+    CanonicalNan64,      ///< 0x7FF8'0000'0000'0000: f64's canonical NaN (canonicalizeNan).
+    I32TruncF32SLower,   ///< I32TruncF32S's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I32TruncF32SUpper,   ///< Its upper bound.
+    I32TruncF32ULower,   ///< I32TruncF32U's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I32TruncF32UUpper,   ///< Its upper bound.
+    I32TruncF64SLower,   ///< I32TruncF64S's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I32TruncF64SUpper,   ///< Its upper bound.
+    I32TruncF64ULower,   ///< I32TruncF64U's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I32TruncF64UUpper,   ///< Its upper bound.
+    I64TruncF32SLower,   ///< I64TruncF32S's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I64TruncF32SUpper,   ///< Its upper bound.
+    I64TruncF32ULower,   ///< I64TruncF32U's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I64TruncF32UUpper,   ///< Its upper bound.
+    I64TruncF64SLower,   ///< I64TruncF64S's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I64TruncF64SUpper,   ///< Its upper bound.
+    I64TruncF64ULower,   ///< I64TruncF64U's lower bound (intermediate::TruncationBoundTable): a float's bits.
+    I64TruncF64UUpper,   ///< Its upper bound.
+    TwoTo63F32,          ///< 2^63 as an f32's bits: an unsigned i64 truncation's split.
+    TwoTo63F64,          ///< 2^63 as an f64's bits.
+    Int64Maximum,        ///< 0x7FFF'FFFF'FFFF'FFFF: a saturating truncation's largest i64.
+    CanonicalNanSingles, ///< 0x7FC0'0000'7FC0'0000: f32's canonical NaN in both doublewords of a quadword.
 };
 
 /// Each WideConstant's value, at its enumerator's index.
@@ -241,6 +242,7 @@ inline constexpr auto WideConstantValues = std::to_array<uint64_t>({
     uint64_t { 0x5F00'0000 },
     uint64_t { 0x43E0'0000'0000'0000 },
     uint64_t { 0x7FFF'FFFF'FFFF'FFFF },
+    uint64_t { 0x7FC0'0000'7FC0'0000 },
 });
 
 /// The `a` of an Immediate operand whose `value` is a WideConstant.
@@ -249,6 +251,10 @@ inline constexpr auto WideImmediate = uint8_t { 1 };
 /// The `b` of a Pool operand that names the pool entry of an instruction's immediate (immediatePool()), not
 /// of a float constant operand's bits (floatConstantOperand()).
 inline constexpr auto ImmediatePoolEntry = uint8_t { 1 };
+
+/// The `b` of a Pool operand that names the function's V128 pool entry of a WideConstant (its `value`) in
+/// both quadwords (vectorSplatPool()).
+inline constexpr auto VectorPoolEntry = uint8_t { 2 };
 
 /// The immediate an InstructionImmediate operand names by its index ConstantOperandIndex: the row's constant
 /// operand (StepInputs::constant), not one of the instruction's immediates.
@@ -448,6 +454,15 @@ namespace rowSteps
     [[nodiscard]] constexpr StepOperand immediatePool(uint8_t which) noexcept
     {
         return { .slot = Slot::Pool, .role = Role::Value, .a = which, .b = ImmediatePoolEntry };
+    }
+
+    /// The function's V128 pool entry of @p constant in both quadwords, as a memory operand.
+    [[nodiscard]] constexpr StepOperand vectorSplatPool(WideConstant constant) noexcept
+    {
+        return { .slot = Slot::Pool,
+                 .role = Role::Value,
+                 .b = VectorPoolEntry,
+                 .value = std::to_underlying(constant) };
     }
 
     /// The function's zero constant, a Spectre clamp's (Writer::clampZero()).

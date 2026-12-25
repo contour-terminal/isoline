@@ -1113,4 +1113,27 @@ ISOLINE_X86_64_STEP_ROW(TruncSatI64F64U,
     instruction(Mnemonic::UcomisdRR, { use(Operand0), use(Float3) }),
     instruction(Mnemonic::Cmovcc64RR, { condition(Below), useDef(Result), use(General5) }))
 
+// canonicalizeNanVector (Deterministic mode, P5b D13; #538): every unordered lane replaced by the canonical NaN
+// of its width (LaneIsWord: an f32x4's, else an f64x2's), every other lane kept: cmpps or cmppd unord of the
+// operand with itself, the mask and'd with the canonical NaN in every lane (the function's V128 pool entry),
+// andnps of the mask and the operand, or'd. Each a copy and the legacy two-address form, or under VEX its form
+// of three operands.
+ISOLINE_X86_64_STEP_ROW(CanonicalizeNanVector,
+    instruction(Mnemonic::MovapsRR, { def(Vector0), use(Operand0) }, {}, Facts { VexEncoding }),
+    instruction(Mnemonic::CmppsRRI, { useDef(Vector0), use(Operand0), immediateValue(3) }, Facts { LaneIsWord }, Facts { VexEncoding }),
+    instruction(Mnemonic::CmppdRRI, { useDef(Vector0), use(Operand0), immediateValue(3) }, {}, Facts { LaneIsWord, VexEncoding }),
+    instruction(Mnemonic::VcmppsRRRI, { def(Vector0), use(Operand0), use(Operand0), immediateValue(3) }, Facts { LaneIsWord, VexEncoding }),
+    instruction(Mnemonic::VcmppdRRRI, { def(Vector0), use(Operand0), use(Operand0), immediateValue(3) }, Facts { VexEncoding }, Facts { LaneIsWord }),
+    instruction(Mnemonic::MovapsRR, { def(Vector1), use(Vector0) }, {}, Facts { VexEncoding }),
+    instruction(Mnemonic::AndpsRM, { useDef(Vector1), vectorSplatPool(CanonicalNanSingles) }, Facts { LaneIsWord }, Facts { VexEncoding }),
+    instruction(Mnemonic::AndpsRM, { useDef(Vector1), vectorSplatPool(CanonicalNan64) }, {}, Facts { LaneIsWord, VexEncoding }),
+    instruction(Mnemonic::VandpsRRM, { def(Vector1), use(Vector0), vectorSplatPool(CanonicalNanSingles) }, Facts { LaneIsWord, VexEncoding }),
+    instruction(Mnemonic::VandpsRRM, { def(Vector1), use(Vector0), vectorSplatPool(CanonicalNan64) }, Facts { VexEncoding }, Facts { LaneIsWord }),
+    instruction(Mnemonic::MovapsRR, { def(Vector2), use(Vector0) }, {}, Facts { VexEncoding }),
+    instruction(Mnemonic::AndnpsRR, { useDef(Vector2), use(Operand0) }, {}, Facts { VexEncoding }),
+    instruction(Mnemonic::VandnpsRRR, { def(Vector2), use(Vector0), use(Operand0) }, Facts { VexEncoding }),
+    instruction(Mnemonic::MovapsRR, { def(Result), use(Vector1) }, {}, Facts { VexEncoding }),
+    instruction(Mnemonic::OrpsRR, { useDef(Result), use(Vector2) }, {}, Facts { VexEncoding }),
+    instruction(Mnemonic::VorpsRRR, { def(Result), use(Vector1), use(Vector2) }, Facts { VexEncoding }))
+
 // clang-format on

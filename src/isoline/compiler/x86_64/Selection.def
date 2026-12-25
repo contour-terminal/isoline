@@ -390,8 +390,8 @@ ISOLINE_SELECTION(LoadLaneSse41,                                 LoadLane,      
 ISOLINE_SELECTION(LoadLane,                                      LoadLane,                                 Any, Baseline, 4,  vectorChoice(Sse2))
 ISOLINE_SELECTION(StoreLaneSse41,                                StoreLane,                                Any, Sse41Tier, 1,  vectorChoice(Sse41))
 ISOLINE_SELECTION(StoreLane,                                     StoreLane,                                Any, Baseline, 2,  vectorChoice(Sse2))
-ISOLINE_SELECTION(CanonicalizeNanVectorAvx, CanonicalizeNanVector, Any, Avx, 6, canonicalizeNanVector(Vex))
-ISOLINE_SELECTION(CanonicalizeNanVector, CanonicalizeNanVector, Any, Baseline, 6, canonicalizeNanVector(Legacy))
+ISOLINE_SELECTION(CanonicalizeNanVectorAvx, CanonicalizeNanVector, Any, Avx, 6, steps(StepRowId::CanonicalizeNanVector))
+ISOLINE_SELECTION(CanonicalizeNanVector, CanonicalizeNanVector, Any, Baseline, 6, steps(StepRowId::CanonicalizeNanVector))
 // Relaxed SIMD's production rows and fused multiply-adds (P5b Decision D14, Task 23): each row computes the
 // choice X64RelaxedChoiceTable records for it (RelaxedChoices.hpp), every tier's choices a normative
 // policy. madd and nmadd are fused on every tier (ruled 2026-12-11): FMA3, else the VectorFusedMultiplyAdd stub.

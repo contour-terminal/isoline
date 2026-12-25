@@ -231,8 +231,6 @@ x86_64:CallImport
 x86_64:CallIndirect
 x86_64:CallReference
 x86_64:CallStub
-x86_64:CanonicalizeNanVector
-x86_64:CanonicalizeNanVectorAvx
 x86_64:CaughtValue
 x86_64:ConvertView
 x86_64:CopyArrayInline
