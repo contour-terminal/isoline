@@ -2439,6 +2439,15 @@ namespace
             Operation::CheckMemoryIndex,
         });
 
+        /// The operations whose immediate 1 is an access's static offset, which the offset facts read.
+        static constexpr auto OffsetOperations = std::to_array<Operation>({
+            Operation::CheckMemory,
+            Operation::CheckMemoryContained,
+            Operation::CheckMemoryIndex,
+            Operation::InBoundsAddress,
+            Operation::UnguardedAddress,
+        });
+
         /// What holds of the instruction at @p index, its operands in @p registers, as its row's steps test
         /// it: read once, before the first step, so that a step's write does not change what a later one
         /// tests.
@@ -2464,15 +2473,17 @@ namespace
                 facts = facts.with(Fact::VectorType);
             if (vectorEncodingFor(_features) != VectorEncoding::Legacy)
                 facts = facts.with(Fact::VexEncoding);
-            if (!std::ranges::contains(MemoryCheckOperations, instruction.operation))
+            if (!std::ranges::contains(OffsetOperations, instruction.operation))
                 return facts;
             auto const immediates = immediatesOf(index);
             auto const offset = immediates[1];
-            auto const span = immediates[2];
             if (offset == 0)
                 facts = facts.with(Fact::OffsetIsZero);
             if (offset <= Int32Maximum)
                 facts = facts.with(Fact::OffsetFitsDisplacement);
+            if (!std::ranges::contains(MemoryCheckOperations, instruction.operation))
+                return facts;
+            auto const span = immediates[2];
             if (!intermediate::staticEndOverflows(offset, span) && offset + span <= Int32Maximum)
                 facts = facts.with(Fact::EndFitsDisplacement);
             if (_function.typeOf(operands[0]) == Type::I64)
@@ -3400,28 +3411,12 @@ namespace
                 else
                     define(index, guardAddress(_writer, registerOf(operands[0]), immediates[0], spectre));
                 return;
-            case EmitterKind::InBoundsAddress:
-                define(index, inBoundsAddress(_writer, registerOf(operands[0]), immediates[1]));
-                return;
             case EmitterKind::ClampAddress: {
                 // The dominating guard's selected index (the verifier holds it to one of this memory and
                 // index), which an index guard always folds into its accesses.
                 auto const dominating = guardedAddressOf(operands[intermediate::DominatingGuardOperand]);
                 Require(dominating.has_value());
                 defineAddress(index, clampAddress32(*dominating, registerOf(operands[1]), immediates[1]));
-            }
-                return;
-            case EmitterKind::UnguardedAddress: {
-                // Guard pages serve 32-bit memories only (runtime::boundsStrategyFor(); the verifier).
-                Require(_function.typeOf(operands[0]) == Type::I32);
-                auto const check = MemoryCheck { .index = registerOf(operands[0]),
-                                                 .base = registerOf(operands[1]),
-                                                 .bound = operands.size() > 2 ? registerOf(operands[2])
-                                                                              : machine::VirtualRegister {},
-                                                 .offset = immediates[1],
-                                                 .size = immediates[2],
-                                                 .spectre = spectre };
-                defineAddress(index, unguardedAddress32(_writer, check));
             }
                 return;
             case EmitterKind::Load: {

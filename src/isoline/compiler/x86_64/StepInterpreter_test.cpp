@@ -262,6 +262,90 @@ std::vector<AccessCase> accessCases()
     };
 }
 
+/// One function whose guard rows a case selects: (param i32 i32) (result i32) over one 32-bit memory.
+struct GuardCase
+{
+    std::string_view name; ///< What it is, unique.
+    SelectionRowId row;    ///< The guard row it selects.
+    SpectreGuard spectre;  ///< The guard.
+    Bounds bounds;         ///< How its memory is bounded.
+    uint64_t minimumPages; ///< The memory's declared minimum.
+    Bytes body;            ///< The function's body.
+};
+
+/// The module of @p guard.
+ModuleBuilder moduleOf(GuardCase const& guard)
+{
+    auto const i32 = isoline::binary::I32;
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = { i32, i32 }, .results = { i32 } });
+    builder.function(0, {}, guard.body);
+    builder.memory(MemoryType { .limits = Limits { .min = guard.minimumPages,
+                                                   .max = std::nullopt,
+                                                   .addressType = isoline::binary::AddressType::I32 } });
+    return builder;
+}
+
+/// The selection options of @p guard.
+SelectionOptions optionsOf(GuardCase const& guard)
+{
+    auto options = optionsOf(AccessCase { .name = guard.name,
+                                          .row = guard.row,
+                                          .spectre = guard.spectre,
+                                          .index = IndexSource::Parameter,
+                                          .offset = 0,
+                                          .bounds = guard.bounds,
+                                          .minimumPages = guard.minimumPages,
+                                          .minimums = MemoryMinimums::Declared,
+                                          .placement = Placement::Straight });
+    options.optimization = isoline::compiler::x86_64::testing::Optimization::Passes;
+    return options;
+}
+
+/// Every guard case: the rows bounds-check elimination rewrites a check to.
+std::vector<GuardCase> guardCases()
+{
+    using enum SelectionRowId;
+    auto const on = SpectreGuard::Enabled;
+    auto const off = SpectreGuard::Disabled;
+    auto const load = [](uint32_t offset) {
+        return memoryAccess(0x28, 2, offset);
+    };
+    auto const sum = code({ localGet(0), localGet(1), { 0x6A } });
+    // Two loads of one index: the second's check proved by the first's (guard pages).
+    auto const twice = [&](Bytes const& index, uint32_t offset) {
+        return code({ index, load(0), index, load(offset), { 0x6A } });
+    };
+    return {
+        { "in bounds 0",
+          InBoundsAddress,
+          on,
+          Bounds::Explicit,
+          1,
+          code({ isoline::binary::testing::i32Const(0), load(0) }) },
+        { "in bounds 100",
+          InBoundsAddress,
+          on,
+          Bounds::Explicit,
+          1,
+          code({ isoline::binary::testing::i32Const(100), load(16) }) },
+        { "in bounds 80000000",
+          InBoundsAddress,
+          on,
+          Bounds::Explicit,
+          Big,
+          code({ isoline::binary::testing::i32Const(std::numeric_limits<int32_t>::min()), load(0) }) },
+        { "unguarded parameter 4", UnguardedAddress, off, Bounds::GuardPages, 1, twice(localGet(0), 4) },
+        { "unguarded parameter 16", UnguardedAddress, off, Bounds::GuardPages, 1, twice(localGet(0), 16) },
+        { "unguarded sum 4",
+          UnguardedAddress,
+          off,
+          Bounds::GuardPages,
+          1,
+          code({ sum, { 0x22, 0x00 }, load(0), localGet(0), load(4), { 0x6A } }) },
+    };
+}
+
 /// One case's function as the C++ emitters the steps replaced selected it: captured from the tree before
 /// the change (b8658a083's emitters, Tasks 1 to 3 on top), by textOf().
 struct OldEmission
@@ -2121,6 +2205,16 @@ TEST_CASE("X86_64Steps.captureOldGuardEmissions", "[.capture]")
         out << "    { \"" << access.name << "\",\n      R\"text(" << textOf(*selected->function)
             << ")text\" },\n";
     }
+    for (auto const& guard: guardCases())
+    {
+        if (findOldEmission(guard.name))
+            continue;
+        INFO(guard.name);
+        auto const selected = selectOf(moduleOf(guard), optionsOf(guard));
+        CHECK(selected->statistics.hitsOf(guard.row) >= 1);
+        out << "    { \"" << guard.name << "\",\n      R\"text(" << textOf(*selected->function)
+            << ")text\" },\n";
+    }
 }
 
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
@@ -2272,4 +2366,18 @@ TEST_CASE("X86_64Steps.checkMemoryClampIsTheTrapCondition")
                         CHECK(outcome.clamps == 1);
                         CHECK(outcome.clamped == outcome.trapped);
                     }
+}
+
+TEST_CASE("X86_64Steps.addressGuardsEmitTheOldCode")
+{
+    // inBoundsAddress of an effective offset 0 (the base itself), 116 (a lea) and 0x8000'0000 (mov, mov imm
+    // and add); unguardedAddress of an index whose high half is unknown or known zero, at offsets 4 and 16:
+    // each function as the C++ emitters selected it.
+    for (auto const& guard: guardCases())
+    {
+        INFO(guard.name);
+        auto const selected = selectOf(moduleOf(guard), optionsOf(guard));
+        CHECK(selected->statistics.hitsOf(guard.row) >= 1);
+        CHECK(textOf(*selected->function) == oldEmissionOf(guard.name));
+    }
 }

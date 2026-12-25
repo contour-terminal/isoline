@@ -1408,7 +1408,7 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           {} },
         { "unguardedAddress32: the zero-extended index, the address folded into the access",
           [&](Writer const& w) {
-              std::ignore = x64::unguardedAddress32(
+              std::ignore = x64::testing::unguardedAddress32(
                   w, x64::MemoryCheck { .index = general(w), .base = general(w), .offset = 8, .size = 4 });
           },
           { "Mov32RR" } },
@@ -1419,13 +1419,15 @@ TEST_CASE("Lowering.sequencesHaveTheExpectedShape")
           [&](Writer const& w) { std::ignore = x64::guardAddress(w, general(w), 4, SpectreGuard::Disabled); },
           { "Lea64RM" } },
         { "inBoundsAddress",
-          [&](Writer const& w) { std::ignore = x64::inBoundsAddress(w, general(w), 0x7FFF'FFFF); },
+          [&](Writer const& w) { std::ignore = x64::testing::inBoundsAddress(w, general(w), 0x7FFF'FFFF); },
           { "Lea64RM" } },
         { "inBoundsAddress of an offset past INT32_MAX (ledger carry from T8)",
-          [&](Writer const& w) { std::ignore = x64::inBoundsAddress(w, general(w), 0x8000'0000U); },
+          [&](Writer const& w) { std::ignore = x64::testing::inBoundsAddress(w, general(w), 0x8000'0000U); },
           { "Mov64RR", "Mov32RI", "Add64RR" } },
         { "inBoundsAddress of an offset past 2^32",
-          [&](Writer const& w) { std::ignore = x64::inBoundsAddress(w, general(w), 0x1'0000'0010U); },
+          [&](Writer const& w) {
+              std::ignore = x64::testing::inBoundsAddress(w, general(w), 0x1'0000'0010U);
+          },
           { "Mov64RR", "Mov64RI", "Add64RR" } },
         { "checkTable (UndefinedElement, Enabled)",
           [&](Writer const& w) {
@@ -2629,7 +2631,7 @@ TEST_CASE("Lowering.foldedOffsetIsNeverNegative")
     auto scratch = Scratch {};
     auto const index = scratch.writer.general();
     auto const base = scratch.writer.general();
-    auto const address = x64::unguardedAddress32(
+    auto const address = x64::testing::unguardedAddress32(
         scratch.writer, x64::MemoryCheck { .index = index, .base = base, .offset = 0x7FFF'FFF8, .size = 8 });
     auto const evaluation = evaluate(
         scratch.function,
@@ -2645,11 +2647,11 @@ TEST_CASE("Contract.Lowering.foldedOffsetFitsADisplacement", "[.contract]")
     // An offset of 2^31 would be a negative displacement: no guard holds it, and the lowering refuses it.
     isoline::runtime::testing::endAtContractViolation();
     auto scratch = Scratch {};
-    std::ignore = x64::unguardedAddress32(scratch.writer,
-                                          x64::MemoryCheck { .index = scratch.writer.general(),
-                                                             .base = scratch.writer.general(),
-                                                             .offset = 0x8000'0000U,
-                                                             .size = 1 });
+    std::ignore = x64::testing::unguardedAddress32(scratch.writer,
+                                                   x64::MemoryCheck { .index = scratch.writer.general(),
+                                                                      .base = scratch.writer.general(),
+                                                                      .offset = 0x8000'0000U,
+                                                                      .size = 1 });
     FAIL("SURVIVED");
 }
 

@@ -823,14 +823,6 @@ GuardedAddress clampAddress32(GuardedAddress const& dominating, VirtualRegister 
                             .displacement = static_cast<int64_t>(offset) };
 }
 
-GuardedAddress unguardedAddress32(Writer const& writer, MemoryCheck const& check)
-{
-    Require(check.offset <= Int32Maximum);
-    return GuardedAddress { .base = check.base,
-                            .index = zeroExtended(writer, check.index),
-                            .displacement = static_cast<int64_t>(check.offset) };
-}
-
 VirtualRegister guardAddress(Writer const& writer,
                              VirtualRegister address,
                              uint64_t offset,
@@ -843,13 +835,6 @@ VirtualRegister guardAddress(Writer const& writer,
         conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Equal, moved, address);
     }
     return moved;
-}
-
-VirtualRegister inBoundsAddress(Writer const& writer, VirtualRegister base, uint64_t offset)
-{
-    if (offset == 0)
-        return base;
-    return effectiveAddress(writer, base, std::nullopt, offset);
 }
 
 namespace
