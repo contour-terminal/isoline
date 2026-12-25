@@ -453,7 +453,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
     {
         case EmitterKind::Nothing: return {};
         case EmitterKind::HighHalf: return { { form }, { alternate } };
-        case EmitterKind::TruncateChecked: return { { "FcmpS", "FcmpD" }, { "TrapIf" }, { form } };
         case EmitterKind::ByLaneZero: return { { form } };
         case EmitterKind::Steps: {
             // Every step that applies under every fact, from the row's steps: an instruction's form, a trap

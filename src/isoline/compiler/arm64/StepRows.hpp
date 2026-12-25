@@ -25,6 +25,7 @@
 #include <isoline/compiler/arm64/Immediates.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
+#include <isoline/compiler/intermediate/TruncationBounds.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/garbagecollection/ObjectLayout.hpp>
@@ -434,10 +435,49 @@ struct RowStep
     }
 };
 
+/// The exclusive lower bound's bits of the checked truncation @p operation
+/// (intermediate::TruncationBoundTable), an f32's zero-extended.
+[[nodiscard]] constexpr uint64_t lowerBoundOf(intermediate::Operation operation) noexcept
+{
+    return intermediate::truncationBoundsOf(operation).value_or(intermediate::TruncationBoundRow {}).lower;
+}
+
+/// The exclusive upper bound's bits of the checked truncation @p operation.
+[[nodiscard]] constexpr uint64_t upperBoundOf(intermediate::Operation operation) noexcept
+{
+    return intermediate::truncationBoundsOf(operation).value_or(intermediate::TruncationBoundRow {}).upper;
+}
+
+/// fmov's 8-bit immediate for the float @p bits of @p width (W32: an f32's, in the low 32 bits), a row's
+/// constant known when the build runs: the one decodeFloatImmediate() expands to it exactly, or -1 where none
+/// does (UnsignedLowerBoundsAreImmediates holds the rows that take one to it).
+[[nodiscard]] constexpr int32_t floatImmediateOf(uint64_t bits, OperandWidth width) noexcept
+{
+    auto const value = width == OperandWidth::W32
+                           ? static_cast<double>(std::bit_cast<float>(static_cast<uint32_t>(bits)))
+                           : std::bit_cast<double>(bits);
+    for (auto const encoded: std::views::iota(0, 256))
+        if (std::bit_cast<uint64_t>(decodeFloatImmediate(static_cast<uint8_t>(encoded)))
+            == std::bit_cast<uint64_t>(value))
+            return encoded;
+    return -1;
+}
+
+/// Each unsigned checked truncation's lower bound, -1, is an fmov immediate: its StepRows.def row moves it
+/// so.
+inline constexpr auto UnsignedLowerBoundsAreImmediates =
+    floatImmediateOf(lowerBoundOf(intermediate::Operation::I32TruncF32U), OperandWidth::W32) >= 0
+    && floatImmediateOf(lowerBoundOf(intermediate::Operation::I64TruncF32U), OperandWidth::W32) >= 0
+    && floatImmediateOf(lowerBoundOf(intermediate::Operation::I32TruncF64U), OperandWidth::X64) >= 0
+    && floatImmediateOf(lowerBoundOf(intermediate::Operation::I64TruncF64U), OperandWidth::X64) >= 0;
+static_assert(UnsignedLowerBoundsAreImmediates,
+              "an unsigned truncation's lower bound must be an fmov immediate");
+
 /// The 64-bit constants arm64's rows move into a register (Pseudo::MoveConstant) that no step operand's
-/// 32-bit value holds: the vector sequences' lane masks and canonical NaNs, and copysign's masks. A step
-/// names one by Slot::Pool, its `value` the RowConstant (stepRows::rowConstant()): arm64's reading of Pool,
-/// whose entries are these rows', not the module's.
+/// 32-bit value holds: the vector sequences' lane masks and canonical NaNs, copysign's masks, and the checked
+/// truncations' bounds fmov's immediate does not stand for. A step names one by Slot::Pool, its `value` the
+/// RowConstant (stepRows::rowConstant()): arm64's reading of Pool, whose entries are these rows', not the
+/// module's.
 enum class RowConstant : uint8_t
 {
     ByteLaneBits,         ///< Each byte's bit (1 << i) in byte i: i8x16.bitmask's weights, in both halves.
@@ -451,6 +491,18 @@ enum class RowConstant : uint8_t
     SignMaskSingle,       ///< An f32's sign bit.
     MagnitudeMaskDouble,  ///< Every bit of an f64 but its sign.
     SignMaskDouble,       ///< An f64's sign bit.
+    LowerI32TruncF32S,    ///< I32TruncF32S's lower bound.
+    UpperI32TruncF32S,    ///< I32TruncF32S's upper bound.
+    UpperI32TruncF32U,    ///< I32TruncF32U's upper bound.
+    LowerI32TruncF64S,    ///< I32TruncF64S's lower bound.
+    UpperI32TruncF64S,    ///< I32TruncF64S's upper bound.
+    UpperI32TruncF64U,    ///< I32TruncF64U's upper bound.
+    LowerI64TruncF32S,    ///< I64TruncF32S's lower bound.
+    UpperI64TruncF32S,    ///< I64TruncF32S's upper bound.
+    UpperI64TruncF32U,    ///< I64TruncF32U's upper bound.
+    LowerI64TruncF64S,    ///< I64TruncF64S's lower bound.
+    UpperI64TruncF64S,    ///< I64TruncF64S's upper bound.
+    UpperI64TruncF64U,    ///< I64TruncF64U's upper bound.
 };
 
 /// Each RowConstant's bits, at its enumerator's index.
@@ -466,9 +518,21 @@ inline constexpr auto RowConstantTable = std::to_array<uint64_t>({
     0x8000'0000,
     0x7FFF'FFFF'FFFF'FFFF,
     0x8000'0000'0000'0000,
+    lowerBoundOf(intermediate::Operation::I32TruncF32S),
+    upperBoundOf(intermediate::Operation::I32TruncF32S),
+    upperBoundOf(intermediate::Operation::I32TruncF32U),
+    lowerBoundOf(intermediate::Operation::I32TruncF64S),
+    upperBoundOf(intermediate::Operation::I32TruncF64S),
+    upperBoundOf(intermediate::Operation::I32TruncF64U),
+    lowerBoundOf(intermediate::Operation::I64TruncF32S),
+    upperBoundOf(intermediate::Operation::I64TruncF32S),
+    upperBoundOf(intermediate::Operation::I64TruncF32U),
+    lowerBoundOf(intermediate::Operation::I64TruncF64S),
+    upperBoundOf(intermediate::Operation::I64TruncF64S),
+    upperBoundOf(intermediate::Operation::I64TruncF64U),
 });
 
-static_assert(RowConstantTable.size() == std::to_underlying(RowConstant::SignMaskDouble) + 1U,
+static_assert(RowConstantTable.size() == std::to_underlying(RowConstant::UpperI64TruncF64U) + 1U,
               "RowConstantTable must hold one row per RowConstant");
 
 /// The spelling of StepRows.def's steps.
@@ -511,6 +575,8 @@ namespace stepRows
     inline constexpr auto IntegerOverflow = runtime::TrapCode::IntegerOverflow;                 ///< Its code.
     inline constexpr auto UnalignedAtomic = runtime::TrapCode::UnalignedAtomic;                 ///< Its code.
     inline constexpr auto HeapCorrupted = runtime::TrapCode::HeapCorrupted;                     ///< Its code.
+    inline constexpr auto InvalidConversionToInteger =
+        runtime::TrapCode::InvalidConversionToInteger; ///< Its code.
 
     /// A table slot's index shifted to its offset: log2 of RefSlotBytes.
     inline constexpr auto RefSlotShift = static_cast<int64_t>(std::countr_zero(RefSlotBytes));

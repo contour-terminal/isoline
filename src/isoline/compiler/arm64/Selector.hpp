@@ -277,7 +277,6 @@ inline constexpr auto ZeroExtendingI32Operations = std::to_array<intermediate::O
 enum class EmitterKind : uint8_t
 {
     Nothing,            ///< Emits nothing: a removed instruction.
-    TruncateChecked,    ///< NaN and the root's bounds trapped, then the truncating conversion (form).
     LoadContext,        ///< A context value: the step countdown, memory 0's base or bound.
     StoreContext,       ///< The step countdown stored.
     TrapCountdown,      ///< The step countdown stored for the block's trap sites after it: on arm64, before
