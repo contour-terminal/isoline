@@ -115,7 +115,7 @@ instruction for one operation, pseudo or routine is an island; `[expansion]` and
 
 **Providers** (`[provider]`): x86-64 `BoundLess`, `CheckedArray`, `DispatchRows`, `FoldedComparison`, `TableView`,
 `ZeroExtended`; arm64 `ArrayLength`, `ArrayRelative`, `BoundLess`, `DispatchCapacity`, `DispatchRows`, `HeapBase`,
-`HeapBound`, `TableView`, `WidenedIndex`. See Task L9 and question 1.
+`HeapBound`, `TableView`, `WidenedIndex`. See Task L9.
 
 ## Form extensions (decisions)
 
@@ -366,7 +366,7 @@ facts come from.
   parameters, multi-value, v128, refs) × every ABI × CET/BTI/PAC/GCS; `HostBoundary_test` unchanged.
 - [ ] Gate: `[routine]` empty; every ABI; the host-call and embedding tests.
 
-### Task L9: Code-emitting providers (pending owner ruling, question 1)
+### Task L9: Code-emitting providers (in scope: the owner's #541 ruling, no C++ islands)
 
 Each `EmitsCode` provider becomes steps behind an `EmitsNothing` memo provider (the memo lookup stays C++, the
 emission becomes the row's steps under a `MemoHit` fact), as stage 6 did for `CheckedObject`. Tests
@@ -396,9 +396,11 @@ how to add a row, a pseudo and a routine), `docs/design/528-lowering-as-data.md`
 - Inside a lane, L1, L2 and L7 depend on nothing but F-tasks; L4 needs L3 (frame quantities, `afterWasmCall`); L5
   needs L3 and L4; L6 needs L4.
 
-## Questions for the owner
+## Scope, settled by the owner's #541 ruling
 
-1. `[provider]`: #528's Done-when names two lists, `lowering-data-lists.txt` says all three end empty. Are the 15
-   code-emitting providers in stage 7's scope (L9), or do they stay as memo providers?
-2. `[expansion]` and `[routine]` make post-allocation code and generated routines part of #528's Done-when, beyond
-   `Selection.def` rows. Confirm that is what the ruling means.
+The owner ruled that stage 7 converts everything to steps, with no C++ islands. That answers both scope questions:
+
+1. `[provider]`: the 15 code-emitting providers are C++ islands, so L9 is in scope and all three of
+   `lowering-data-lists.txt`'s lists end empty.
+2. `[expansion]` and `[routine]` count toward #528's Done-when: post-allocation expansions and generated routines
+   (host adapters, tail-call shuffle, slow paths, unwinding stubs) are named in the ruling.
