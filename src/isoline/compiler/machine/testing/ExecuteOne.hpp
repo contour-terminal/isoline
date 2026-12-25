@@ -3,10 +3,12 @@
 
 // One instruction, run (#536): its bytes, encoded by the target's encoder, between a fixed prologue that
 // loads four registers and the flags from a MachineState and an epilogue that stores them back, sealed into
-// code memory and called. The tests that hold each target's instruction meanings (x86_64/Meanings.def,
+// code memory and called; four 128-bit vector registers too, in and out (#528's A0), for the SIMD and float
+// meanings. The tests that hold each target's instruction meanings (x86_64/Meanings.def,
 // arm64/Meanings.def) to the CPU run their samples through it, where the host runs the target.
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -23,7 +25,13 @@ struct MachineState
     std::array<uint64_t, 4> registers {};
     /// arm64: NZCV, N at bit 31; x86-64: RFLAGS, of which the harness sets CF, PF, ZF, SF and OF only.
     uint64_t flags = 0;
+    /// The 128-bit vector registers, each its low and high 64 bits: arm64's v0 to v3, x86-64's xmm0 to xmm3.
+    /// At offset 48, 16-byte aligned, where the harness loads and stores them in pairs (arm64) or one by one.
+    alignas(16) std::array<std::array<uint64_t, 2>, 4> vectors {};
 };
+
+static_assert(offsetof(MachineState, flags) == 32 && offsetof(MachineState, vectors) == 48,
+              "executeOne()'s harness reads and writes a MachineState at these offsets");
 
 /// Why executeOne() ran nothing.
 enum class ExecuteOneError : uint8_t

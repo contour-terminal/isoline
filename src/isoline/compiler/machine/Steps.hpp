@@ -14,6 +14,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <ranges>
 #include <span>
 #include <utility>
@@ -80,8 +81,10 @@ enum class Fact : uint8_t
 /// The last Fact: a Facts holds one bit per Fact.
 inline constexpr auto LastFact = Fact::IndexWidened;
 
-static_assert(std::to_underlying(LastFact) < 32,
-              "Facts holds a bit per Fact in 32 bits: widen it (#528's E1)");
+/// The most Facts a Facts holds: one bit of its 64 each (#528's E1, widened from 32 for stages 3 to 7).
+inline constexpr auto FactCapacity = 64U;
+
+static_assert(std::to_underlying(LastFact) < FactCapacity, "Facts holds a bit per Fact in 64 bits");
 
 /// A set of Facts: one bit per Fact.
 class Facts
@@ -92,7 +95,7 @@ class Facts
     /// The set of exactly @p facts.
     /// @param facts The facts it holds.
     template <std::same_as<Fact>... Members>
-    constexpr explicit Facts(Members... facts) noexcept: _bits { (0U | ... | bitOf(facts)) }
+    constexpr explicit Facts(Members... facts) noexcept: _bits { (uint64_t { 0 } | ... | bitOf(facts)) }
     {
     }
 
@@ -121,10 +124,10 @@ class Facts
     }
 
     /// @return The set's bits, bit k for the Fact of value k.
-    [[nodiscard]] constexpr uint32_t bits() const noexcept { return _bits; }
+    [[nodiscard]] constexpr uint64_t bits() const noexcept { return _bits; }
 
     /// @return The set whose bits are @p bits.
-    [[nodiscard]] static constexpr Facts fromBits(uint32_t bits) noexcept
+    [[nodiscard]] static constexpr Facts fromBits(uint64_t bits) noexcept
     {
         auto facts = Facts {};
         facts._bits = bits;
@@ -134,12 +137,12 @@ class Facts
     [[nodiscard]] constexpr bool operator==(Facts const&) const noexcept = default;
 
   private:
-    [[nodiscard]] static constexpr uint32_t bitOf(Fact fact) noexcept
+    [[nodiscard]] static constexpr uint64_t bitOf(Fact fact) noexcept
     {
-        return uint32_t { 1 } << std::to_underlying(fact);
+        return uint64_t { 1 } << std::to_underlying(fact);
     }
 
-    uint32_t _bits = 0;
+    uint64_t _bits = 0;
 };
 
 /// One fact that implies another: whatever computes the first finds the second true too, so no instruction
@@ -438,6 +441,110 @@ enum class StepRowShape : uint8_t
     return isPlain ? StepRowShape::Single : StepRowShape::Steps;
 }
 
+// --- Row forms (#528's E2) ---------------------------------------------------------------------------------
+//
+// One row of steps may serve every selection row of its shape: a step's form, or a Condition operand's code,
+// may name the selection row's own rather than one of its own, which the target's interpreter resolves when
+// it emits the row for a selection row (resolveRowForm(), resolveRowCondition()).
+
+/// A step's form that names its selection row's main form rather than a form of its own.
+inline constexpr auto RowFormValue = uint16_t { 0xFFFF };
+
+/// A step's form that names its selection row's alternate form (an imm8 variant, a count of 0's copy).
+inline constexpr auto RowAlternateValue = uint16_t { 0xFFFE };
+
+/// The value of a Condition operand that names its selection row's condition.
+inline constexpr auto RowConditionValue = int32_t { -1 };
+
+/// The forms below RowAlternateValue a target's forms (its Mnemonics or Pseudos) may take: a form at or above
+/// it would read as a row form.
+inline constexpr auto RowFormFirstValue = RowAlternateValue;
+
+/// A step of @p kind and @p form of @p operands, applying under @p when and none of @p unless.
+/// @param kind What the step does.
+/// @param form Its form: the target's Mnemonic or Pseudo, or a row form.
+/// @param operands Its operands, at most MaxStepOperands.
+/// @param when The facts that must all hold.
+/// @param unless The facts none of which may hold.
+/// @return The step.
+[[nodiscard]] constexpr Step makeStep(StepKind kind,
+                                      uint16_t form,
+                                      std::initializer_list<StepOperand> operands,
+                                      Facts when = {},
+                                      Facts unless = {}) noexcept
+{
+    auto step = Step { .kind = kind, .form = form, .when = when, .unless = unless };
+    for (auto const position: std::views::iota(std::size_t { 0 }, std::min(operands.size(), MaxStepOperands)))
+        step.operands[position] = operands.begin()[position];
+    step.count = static_cast<uint8_t>(operands.size());
+    return step;
+}
+
+/// The selection row's main form of @p operands.
+/// @param operands Its operands, in the form's encoding row's order.
+/// @param when The facts that must all hold.
+/// @param unless The facts none of which may hold.
+/// @return The step.
+[[nodiscard]] constexpr Step rowForm(std::initializer_list<StepOperand> operands,
+                                     Facts when = {},
+                                     Facts unless = {}) noexcept
+{
+    return makeStep(StepKind::Instruction, RowFormValue, operands, when, unless);
+}
+
+/// The selection row's alternate form of @p operands.
+/// @param operands Its operands, in the form's encoding row's order.
+/// @param when The facts that must all hold.
+/// @param unless The facts none of which may hold.
+/// @return The step.
+[[nodiscard]] constexpr Step rowAlternate(std::initializer_list<StepOperand> operands,
+                                          Facts when = {},
+                                          Facts unless = {}) noexcept
+{
+    return makeStep(StepKind::Instruction, RowAlternateValue, operands, when, unless);
+}
+
+/// The selection row's condition, as a Condition operand.
+/// @return The operand.
+[[nodiscard]] constexpr StepOperand rowCondition() noexcept
+{
+    return { .slot = Slot::Condition, .role = Role::Value, .value = RowConditionValue };
+}
+
+/// @return Whether @p form names a selection row's form (RowFormValue, RowAlternateValue), not one of its
+/// own.
+[[nodiscard]] constexpr bool isRowForm(uint16_t form) noexcept
+{
+    return form >= RowFormFirstValue;
+}
+
+/// The target form a step's @p form names.
+/// @tparam Form The target's form type: its Mnemonic.
+/// @param form The step's form.
+/// @param main The selection row's main form, which RowFormValue names.
+/// @param alternate The selection row's alternate form, which RowAlternateValue names.
+/// @return @p main, @p alternate, or the form @p form is.
+template <typename Form>
+[[nodiscard]] constexpr Form resolveRowForm(uint16_t form, Form main, Form alternate) noexcept
+{
+    if (form == RowFormValue)
+        return main;
+    if (form == RowAlternateValue)
+        return alternate;
+    return static_cast<Form>(form);
+}
+
+/// The condition a Condition operand's @p value names.
+/// @tparam Condition The target's condition code type.
+/// @param value The operand's value.
+/// @param row The selection row's condition, which RowConditionValue names.
+/// @return @p row, or the condition @p value is.
+template <typename Condition>
+[[nodiscard]] constexpr Condition resolveRowCondition(int32_t value, Condition row) noexcept
+{
+    return value == RowConditionValue ? row : static_cast<Condition>(value);
+}
+
 /// Whether a row's steps are well formed, and if not, the first fault found.
 enum class WellFormedness : uint8_t
 {
@@ -555,15 +662,15 @@ namespace detail
             return WellFormedness::TooManyOperands;
         named = named.unitedWith(step.when).unitedWith(step.unless);
     }
-    auto factBits = std::array<uint32_t, MaxStepFacts> {};
+    auto factBits = std::array<uint64_t, MaxStepFacts> {};
     auto factCount = 0U;
-    for (auto const bit: std::views::iota(0U, 32U))
+    for (auto const bit: std::views::iota(0U, FactCapacity))
     {
-        if ((named.bits() & (uint32_t { 1 } << bit)) == 0)
+        if ((named.bits() & (uint64_t { 1 } << bit)) == 0)
             continue;
         if (factCount == MaxStepFacts)
             return WellFormedness::TooManyFacts;
-        factBits[factCount] = uint32_t { 1 } << bit;
+        factBits[factCount] = uint64_t { 1 } << bit;
         ++factCount;
     }
 
@@ -573,7 +680,7 @@ namespace detail
     auto applied = std::array<bool, MaxSteps> {};
     for (auto const mask: std::views::iota(0U, 1U << factCount))
     {
-        auto facts = uint32_t { 0 };
+        auto facts = uint64_t { 0 };
         for (auto const position: std::views::iota(0U, factCount))
             if ((mask & (1U << position)) != 0)
                 facts |= factBits[position];

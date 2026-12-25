@@ -2,19 +2,31 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <bit>
 #include <cstdint>
+#include <initializer_list>
 #include <ranges>
 #include <span>
 #include <type_traits>
+#include <utility>
 
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/machine/testing/KernelEvaluation.hpp>
 #include <isoline/compiler/machine/testing/SmtLib.hpp>
+#include <isoline/numerics/Float.hpp>
+#include <isoline/numerics/NumericKernels.hpp>
+#include <isoline/numerics/SimdKernels.hpp>
+#include <isoline/runtime/Value.hpp>
 
 using isoline::compiler::machine::BitVector;
 using isoline::compiler::machine::evaluate;
 using isoline::compiler::machine::Meaning;
 using isoline::compiler::machine::MeaningBuilder;
+using isoline::compiler::machine::testing::evaluateWithKernels;
+using isoline::compiler::machine::testing::smtLibDeclarationsOf;
 using isoline::compiler::machine::testing::smtLibOf;
+using isoline::numerics::NumericKernel;
 namespace meaning = isoline::compiler::machine::meaning;
 
 namespace
@@ -83,6 +95,65 @@ constexpr auto ExtractPastTheWidth = [] {
 constexpr auto OverfullBuilder = [] {
     auto builder = MeaningBuilder<2> {};
     return builder.finish(meaning::add(builder.variable(0, 32), builder.variable(1, 32))).root;
+};
+
+/// apply(kernel, v0, v1) of two operands of @p Width bits.
+template <NumericKernel Kernel, uint8_t Width>
+constexpr auto BinaryApplication = [] {
+    auto builder = MeaningBuilder<3> {};
+    auto const applied = meaning::apply(Kernel, builder.variable(0, Width), builder.variable(1, Width));
+    return builder.finish(applied);
+}();
+
+/// apply(kernel, v0) of one operand of @p Width bits.
+template <NumericKernel Kernel, uint8_t Width>
+constexpr auto UnaryApplication = [] {
+    auto builder = MeaningBuilder<2> {};
+    auto const applied = meaning::apply(Kernel, builder.variable(0, Width));
+    return builder.finish(applied);
+}();
+
+/// What @p built computes, its kernels applied, on @p variables.
+template <std::size_t N>
+BitVector appliedOf(Meaning<N> const& built, std::initializer_list<BitVector> variables)
+{
+    return evaluateWithKernels(
+        built.nodes, built.root, std::span<BitVector const>(variables.begin(), variables.size()));
+}
+
+/// The bits of the f32 @p value, 32 bits wide.
+BitVector f32(float value)
+{
+    return bits(std::bit_cast<uint32_t>(value), 32);
+}
+
+/// The bits of the f64 @p value, 64 bits wide.
+BitVector f64(double value)
+{
+    return bits(std::bit_cast<uint64_t>(value), 64);
+}
+
+/// An apply of a kernel to an operand of the wrong width.
+constexpr auto MisappliedKernel = [] {
+    auto builder = MeaningBuilder<2> {};
+    return builder
+        .finish(meaning::apply(NumericKernel::F32Add, builder.variable(0, 32), builder.variable(1, 64)))
+        .root;
+};
+
+/// evaluate() of an Apply, which it refuses.
+constexpr auto EvaluatedApplication = [] {
+    auto const variables = std::array { bits(0, 32), bits(0, 32) };
+    return evaluate(BinaryApplication<NumericKernel::F32Add, 32>.nodes,
+                    BinaryApplication<NumericKernel::F32Add, 32>.root,
+                    variables)
+        .low;
+};
+
+/// evaluate() of an add, which it interprets.
+constexpr auto EvaluatedSum = [] {
+    auto const variables = std::array { bits(1, 32), bits(2, 32) };
+    return evaluate(Sum<32>.nodes, Sum<32>.root, variables).low;
 };
 
 } // namespace
@@ -395,4 +466,163 @@ TEST_CASE("Meaning.sharedNodesAreEvaluatedOnce")
     CHECK(valueOf(built, one) == bits(0, 64));
     auto const three = std::array { bits(3, 64) };
     CHECK(valueOf(built, three) == bits(0, 64));
+}
+
+TEST_CASE("Meaning.sharedApplicationsAreEvaluatedOnce")
+{
+    // The same DAG of kernel applications: x(k+1) = x(k) + x(k) in f64, 64 deep. evaluateWithKernels()
+    // reaches each node once too, so that 1.0 doubles 64 times, to 2^64, quickly.
+    auto builder = MeaningBuilder<66> {};
+    auto term = builder.variable(0, 64);
+    for ([[maybe_unused]] auto const level: std::views::iota(0, 64))
+        term = meaning::apply(NumericKernel::F64Add, term, term);
+    auto const built = builder.finish(term);
+    CHECK(appliedOf(built, { f64(1.0) }) == f64(0x1p64));
+}
+
+TEST_CASE("Meaning.applyIsUninterpretedInSmtLib")
+{
+    // An Apply prints as an application of the uninterpreted function its kernel names, declared over bit
+    // vectors of its widths; each kernel once, in NumericKernel order.
+    auto builder = MeaningBuilder<6> {};
+    auto const sum = meaning::apply(NumericKernel::F32Add, builder.variable(0, 32), builder.variable(1, 32));
+    auto const root = meaning::apply(NumericKernel::F32Sqrt, meaning::apply(NumericKernel::F32Add, sum, sum));
+    auto const built = builder.finish(root);
+    CHECK(smtLibOf(built.nodes, built.root)
+          == "(isoline.f32.sqrt (isoline.f32.add (isoline.f32.add v0 v1) (isoline.f32.add v0 v1)))");
+    CHECK(smtLibDeclarationsOf(built.nodes, built.root)
+          == "(declare-fun isoline.f32.add ((_ BitVec 32) (_ BitVec 32)) (_ BitVec 32))\n"
+             "(declare-fun isoline.f32.sqrt ((_ BitVec 32)) (_ BitVec 32))\n");
+    // A comparison's result is 1 bit; a conversion's widths are its source's and its result's.
+    auto const& less = BinaryApplication<NumericKernel::F64Lt, 64>;
+    CHECK(smtLibDeclarationsOf(less.nodes, less.root)
+          == "(declare-fun isoline.f64.lt ((_ BitVec 64) (_ BitVec 64)) (_ BitVec 1))\n");
+    auto const& converted = UnaryApplication<NumericKernel::F32ConvertI64U, 64>;
+    CHECK(smtLibOf(converted.nodes, converted.root) == "(isoline.f32.convert_i64_u v0)");
+    CHECK(smtLibDeclarationsOf(converted.nodes, converted.root)
+          == "(declare-fun isoline.f32.convert_i64_u ((_ BitVec 64)) (_ BitVec 32))\n");
+    CHECK(smtLibDeclarationsOf(Sum<32>.nodes, Sum<32>.root).empty());
+}
+
+TEST_CASE("Meaning.applyIsRefusedByConstexprEvaluate")
+{
+    // evaluate() interprets every operation but Apply: a meaning applying a kernel is no constant expression,
+    // and a kernel applied to an operand of another width does not build.
+    using isoline::compiler::machine::evaluateInterprets;
+    using isoline::compiler::machine::MeaningOp;
+    STATIC_CHECK_FALSE(evaluateInterprets(MeaningOp::Apply));
+    STATIC_CHECK(evaluateInterprets(MeaningOp::Add));
+    STATIC_CHECK(IsConstantExpression<EvaluatedSum>);
+    STATIC_CHECK_FALSE(IsConstantExpression<EvaluatedApplication>);
+    STATIC_CHECK_FALSE(IsConstantExpression<MisappliedKernel>);
+    constexpr auto const& Node = BinaryApplication<NumericKernel::F32Add, 32>.nodes[2];
+    STATIC_CHECK(Node.op == MeaningOp::Apply);
+    STATIC_CHECK(Node.literal == std::to_underlying(NumericKernel::F32Add));
+    STATIC_CHECK(Node.width == 32);
+}
+
+TEST_CASE("Meaning.evaluateWithKernelsAppliesFloatArithmetic")
+{
+    namespace numerics = isoline::numerics;
+    using isoline::runtime::F32;
+    using isoline::runtime::F64;
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F32Add, 32>, { f32(1.5F), f32(2.25F) }) == f32(3.75F));
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F64Sub, 64>, { f64(1.0), f64(0.25) }) == f64(0.75));
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F64Mul, 64>, { f64(3.0), f64(-0.5) }) == f64(-1.5));
+    // A NaN result is numerics' canonical NaN: 0 / 0.
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F32Div, 32>, { f32(0.0F), f32(0.0F) })
+          == bits(numerics::fdiv(F32 {}, F32 {}).bits, 32));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::F64Sqrt, 64>, { f64(2.0) })
+          == bits(numerics::sqrt(F64 { std::bit_cast<uint64_t>(2.0) }).bits, 64));
+}
+
+TEST_CASE("Meaning.evaluateWithKernelsAppliesMinMaxAndRounding")
+{
+    // min and max order -0 below +0; nearest rounds ties to even.
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F32Min, 32>, { f32(0.0F), f32(-0.0F) }) == f32(-0.0F));
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F64Max, 64>, { f64(-0.0), f64(0.0) }) == f64(0.0));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::F32Nearest, 32>, { f32(2.5F) }) == f32(2.0F));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::F64Ceil, 64>, { f64(-1.5) }) == f64(-1.0));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::F64Floor, 64>, { f64(-1.5) }) == f64(-2.0));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::F32Trunc, 32>, { f32(-1.75F) }) == f32(-1.0F));
+}
+
+TEST_CASE("Meaning.evaluateWithKernelsAppliesComparisons")
+{
+    // A comparison is 1 bit; a NaN compares unordered: not equal, and neither less nor greater.
+    auto const nan = f32(std::bit_cast<float>(uint32_t { 0x7FC0'0000 }));
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F32Lt, 32>, { f32(1.0F), f32(2.0F) }) == bits(1, 1));
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F32Lt, 32>, { nan, f32(2.0F) }) == bits(0, 1));
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F32Ne, 32>, { nan, nan }) == bits(1, 1));
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F64Eq, 64>, { f64(0.0), f64(-0.0) }) == bits(1, 1));
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F64Ge, 64>, { f64(1.0), f64(2.0) }) == bits(0, 1));
+}
+
+TEST_CASE("Meaning.evaluateWithKernelsAppliesConversions")
+{
+    // From integers, rounded to nearest; demote and promote; the saturating truncations, NaN to 0.
+    CHECK(appliedOf(UnaryApplication<NumericKernel::F32ConvertI32S, 32>, { bits(0xFFFF'FFFF, 32) })
+          == f32(-1.0F));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::F64ConvertI64U, 64>, { bits(~uint64_t { 0 }, 64) })
+          == f64(18446744073709551616.0));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::F32DemoteF64, 64>, { f64(0.5) }) == f32(0.5F));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::F64PromoteF32, 32>, { f32(0.25F) }) == f64(0.25));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::I32TruncSatF32S, 32>, { f32(-1e10F) })
+          == bits(0x8000'0000, 32));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::I64TruncSatF64U, 64>, { f64(-3.0) }) == bits(0, 64));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::I32TruncSatF64U, 64>,
+                    { f64(std::bit_cast<double>(uint64_t { 0x7FF8'0000'0000'0000 })) })
+          == bits(0, 32));
+}
+
+TEST_CASE("Meaning.evaluateWithKernelsAppliesSimdFloat")
+{
+    // A SIMD kernel by its opcode's numerics kernel, lane for lane.
+    using isoline::binary::Opcode;
+    using isoline::runtime::V128;
+    auto const vectorOf = [](V128 vector) {
+        return bits(vector.lanes[0], 128, vector.lanes[1]);
+    };
+    auto const lhs = V128 { .lanes = { 0x4000'0000'3F80'0000, 0xBF80'0000'4040'0000 } }; // 1, 2, 3, -1
+    auto const rhs = V128 { .lanes = { 0x3F80'0000'3F80'0000, 0x3F80'0000'3F80'0000 } }; // 1, 1, 1, 1
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F32x4Add, 128>, { vectorOf(lhs), vectorOf(rhs) })
+          == vectorOf(isoline::numerics::simdBinaryKernel(Opcode::F32x4Add)(lhs, rhs)));
+    CHECK(appliedOf(BinaryApplication<NumericKernel::F32x4Lt, 128>, { vectorOf(lhs), vectorOf(rhs) })
+          == vectorOf(isoline::numerics::simdBinaryKernel(Opcode::F32x4Lt)(lhs, rhs)));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::F64x2PromoteLowF32x4, 128>, { vectorOf(lhs) })
+          == vectorOf(isoline::numerics::simdUnaryKernel(Opcode::F64x2PromoteLowF32x4)(lhs)));
+    CHECK(appliedOf(UnaryApplication<NumericKernel::I32x4TruncSatF32x4S, 128>, { vectorOf(lhs) })
+          == bits(0x0000'0002'0000'0001, 128, 0xFFFF'FFFF'0000'0003));
+}
+
+TEST_CASE("Meaning.perLaneOfI16x8Add")
+{
+    // perLane() and lane() build i16x8.add: each 16-bit lane the sum of the operands' lanes, wrapping, the
+    // same as numerics' kernel on 32 vector pairs.
+    using isoline::binary::Opcode;
+    using isoline::runtime::V128;
+    constexpr auto Add = [] {
+        auto builder = MeaningBuilder<40> {};
+        auto const lhs = builder.variable(0, 128);
+        auto const rhs = builder.variable(1, 128);
+        auto const sum = meaning::perLane(128, 16, [&](unsigned index) {
+            return meaning::add(meaning::lane(lhs, index, 16), meaning::lane(rhs, index, 16));
+        });
+        return builder.finish(sum);
+    }();
+    STATIC_CHECK(Add.nodes[Add.root].width == 128);
+    auto state = uint64_t { 0x9E37'79B9'7F4A'7C15 };
+    auto const next = [&state] {
+        state = (state * 6364136223846793005U) + 1442695040888963407U;
+        return state;
+    };
+    for ([[maybe_unused]] auto const sample: std::views::iota(0, 32))
+    {
+        auto const lhs = V128 { .lanes = { next(), next() } };
+        auto const rhs = V128 { .lanes = { next(), next() } };
+        auto const expected = isoline::numerics::simdBinaryKernel(Opcode::I16x8Add)(lhs, rhs);
+        auto const variables =
+            std::array { bits(lhs.lanes[0], 128, lhs.lanes[1]), bits(rhs.lanes[0], 128, rhs.lanes[1]) };
+        CHECK(evaluate(Add.nodes, Add.root, variables) == bits(expected.lanes[0], 128, expected.lanes[1]));
+    }
 }

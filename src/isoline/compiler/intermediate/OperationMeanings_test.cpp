@@ -181,6 +181,23 @@ TEST_CASE("OperationMeanings.operationWithoutARowHasNone")
     CHECK_FALSE(meaningOf(Operation::Removed).has_value());
 }
 
+TEST_CASE("OperationMeanings.relaxedRowsAreKeptApart")
+{
+    // ISOLINE_RELAXED_OPERATION_MEANING (#528's E11) rows go to RelaxedOperationMeaningTable, one per (operation,
+    // choice), never to OperationMeaningTable: a relaxed operation's meaning is a target's choice's. Stage 3 adds
+    // the first; until then the table is empty and a lookup finds none.
+    using isoline::compiler::intermediate::RelaxedOperationMeaningTable;
+    using isoline::compiler::intermediate::relaxedMeaningOf;
+    STATIC_REQUIRE(RelaxedOperationMeaningTable.empty());
+    STATIC_REQUIRE_FALSE(relaxedMeaningOf(Operation::I8x16RelaxedSwizzle, 0).has_value());
+    CHECK_FALSE(meaningOf(Operation::I8x16RelaxedSwizzle).has_value());
+    for (auto const& row: RelaxedOperationMeaningTable)
+    {
+        CHECK_FALSE(meaningOf(row.meaning.operation).has_value());
+        CHECK(relaxedMeaningOf(row.meaning.operation, row.choice).has_value());
+    }
+}
+
 TEST_CASE("OperationMeanings.evaluateAtBuildTime")
 {
     static constexpr auto Row = *meaningOf(Operation::I32Add);

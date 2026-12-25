@@ -207,6 +207,42 @@ class CheckLoweringDataTest(unittest.TestCase):
         self.assertEqual(checkLoweringData.meaningsOf(text), {"I32Add", "I8x16Ne", "CheckTable"})
         self.assertEqual(checkLoweringData.meaningsOf("ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Source)\n"), set())
 
+    def test_relaxedMeaningMacroCounts(self):
+        # A relaxed operation's meaning, one row per choice (#528's E11), gives its rows a meaning, the macro's
+        # first argument its operation, not its choice.
+        relaxed = ("ISOLINE_RELAXED_OPERATION_MEANING(I32Sub, 0, 3, ([](auto& build) { return x; }))\n"
+                   "ISOLINE_RELAXED_OPERATION_MEANING(I32Sub, 1, 3, ([](auto& build) { return x; }))\n")
+        self.assertEqual(checkLoweringData.meaningsOf(relaxed), {"I32Sub"})
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.tree(directory)
+            (root / checkLoweringData.MEANINGS).write_text(MEANINGS + relaxed, encoding="utf-8")
+            self.assertEqual(checkLoweringData.computeLists(root)["meaning"], {"x86_64:I32Const"})
+
+    def test_includedMeaningFilesCount(self):
+        # The per-stage files OperationMeanings.def includes give meanings as its own rows do.
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.tree(directory)
+            (root / checkLoweringData.MEANINGS).write_text(
+                MEANINGS + "#include <isoline/compiler/intermediate/OperationMeaningsFloat.def>\n", encoding="utf-8")
+            (root / checkLoweringData.MEANINGS).with_name("OperationMeaningsFloat.def").write_text(
+                "ISOLINE_OPERATION_MEANING(I32Const, 1, ([](auto& build) { return x; }))\n", encoding="utf-8")
+            self.assertEqual(checkLoweringData.computeLists(root)["meaning"], {"x86_64:I32Sub"})
+            (root / checkLoweringData.MEANINGS).with_name("OperationMeaningsFloat.def").unlink()
+            with self.assertRaises(SystemExit):
+                checkLoweringData.computeLists(root)
+
+    def test_stubCallIsData(self):
+        # A stub call by its StubRows.def row (#528's E6) is data on both targets: its row leaves [emitter].
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.tree(directory)
+            for target in ("x86_64", "arm64"):
+                table, macro, _ = checkLoweringData.TARGETS[target]
+                (root / table).write_text(f"{macro}(F32Ceil, F32Ceil, Any, Baseline, 8, "
+                                          "stubCall(StubRowId::FloatRoundF32Ceil))\n", encoding="utf-8")
+            computed = checkLoweringData.computeLists(root)
+            self.assertEqual(computed["emitter"], set())
+            self.assertEqual(computed["meaning"], {"x86_64:F32Ceil", "arm64:F32Ceil"})
+
     def test_nestedArgumentsAreOneArgument(self):
         self.assertEqual(checkLoweringData.splitArguments("A, B(c, d), E"), ["A", "B(c, d)", "E"])
 

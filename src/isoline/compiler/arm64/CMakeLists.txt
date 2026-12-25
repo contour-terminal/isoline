@@ -50,6 +50,8 @@ target_sources(isoline_core
             StepProviders.def
             StepRows.def
             StepRows.hpp
+            StubRows.def
+            StubRows.hpp
             Target.hpp
             VectorModifiedImmediates.def
             VectorSequences.def

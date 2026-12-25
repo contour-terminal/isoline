@@ -156,12 +156,12 @@ inline constexpr auto WideImmediate = uint8_t { 1 };
 /// operand (StepInputs::constant), not one of the instruction's immediates.
 inline constexpr auto ConstantOperandIndex = uint8_t { 0xFE };
 
-/// A step's form that names its selection row's main form (Emission::form) rather than a Mnemonic of its
-/// own: one row of steps serves every selection row of its shape.
-inline constexpr auto RowFormValue = uint16_t { 0xFFFF };
-
-/// A step's form that names its selection row's alternate form (Emission::alternate): an imm8 variant.
-inline constexpr auto RowAlternateValue = uint16_t { 0xFFFE };
+// A step's form that names its selection row's main form (Emission::form) or its alternate
+// (Emission::alternate, an imm8 variant) rather than a Mnemonic of its own, and a Condition operand that
+// names the row's condition (Emission::condition): the shared row forms of machine/Steps.hpp (#528's E2).
+using machine::RowAlternateValue;
+using machine::RowConditionValue;
+using machine::RowFormValue;
 
 /// The scale of a Memory operand that names the scale its selection row's pattern folds (StepInputs::scale).
 inline constexpr auto PatternScale = uint8_t { 0 };
@@ -170,14 +170,11 @@ inline constexpr auto PatternScale = uint8_t { 0 };
 /// width of 1, 2, 4 or 8 bytes.
 inline constexpr auto ImmediateScale = uint8_t { 0xFF };
 
-/// The value of a Condition operand that names its selection row's condition (Emission::condition).
-inline constexpr auto RowConditionValue = int32_t { -1 };
-
 /// The value of a Condition operand that names the condition of the comparison a FoldedComparison step
 /// emitted.
 inline constexpr auto FoldedConditionValue = int32_t { -2 };
 
-static_assert(MnemonicCount < RowAlternateValue,
+static_assert(MnemonicCount < machine::RowFormFirstValue,
               "a Mnemonic must not take the values that name a selection row's forms");
 
 /// The rows that are steps, one per row of StepRows.def.
@@ -198,6 +195,22 @@ namespace rowSteps
     using machine::Step;
     using machine::StepKind;
     using machine::StepOperand;
+    // The shared builders (machine/Steps.hpp): the selection row's main form (Emission::form),
+    // its alternate (Emission::alternate) and its condition (Emission::condition).
+    using machine::rowAlternate;
+    using machine::rowCondition;
+    using machine::rowForm;
+
+    /// A step of @p kind with @p operands, applying under @p when and none of @p unless
+    /// (machine::makeStep()).
+    [[nodiscard]] constexpr Step stepOf(StepKind kind,
+                                        uint16_t form,
+                                        std::initializer_list<StepOperand> operands,
+                                        Facts when,
+                                        Facts unless) noexcept
+    {
+        return machine::makeStep(kind, form, operands, when, unless);
+    }
 
     /// A Memory operand's displacement: none, or an InstructionImmediate of the instruction, transformed.
     struct Displacement
@@ -296,12 +309,6 @@ namespace rowSteps
         return { .slot = Slot::Condition, .role = Role::Value, .value = std::to_underlying(condition) };
     }
 
-    /// The selection row's condition (Emission::condition).
-    [[nodiscard]] constexpr StepOperand rowCondition() noexcept
-    {
-        return { .slot = Slot::Condition, .role = Role::Value, .value = RowConditionValue };
-    }
-
     /// The constant @p value, an immediate of the row's own.
     [[nodiscard]] constexpr StepOperand immediateValue(int32_t value) noexcept
     {
@@ -345,20 +352,6 @@ namespace rowSteps
                  .b = std::to_underlying(transform) };
     }
 
-    /// A step of @p kind with @p operands, applying under @p when and none of @p unless.
-    [[nodiscard]] constexpr Step stepOf(StepKind kind,
-                                        uint16_t form,
-                                        std::initializer_list<StepOperand> operands,
-                                        Facts when,
-                                        Facts unless) noexcept
-    {
-        auto step = Step { .kind = kind, .form = form, .when = when, .unless = unless };
-        for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
-            step.operands[position] = operands.begin()[position];
-        step.count = static_cast<uint8_t>(operands.size());
-        return step;
-    }
-
     /// The instruction @p form of @p operands, in its encoding row's order.
     [[nodiscard]] constexpr Step instruction(Mnemonic form,
                                              std::initializer_list<StepOperand> operands,
@@ -366,22 +359,6 @@ namespace rowSteps
                                              Facts unless = {}) noexcept
     {
         return stepOf(StepKind::Instruction, std::to_underlying(form), operands, when, unless);
-    }
-
-    /// The selection row's main form (Emission::form) of @p operands.
-    [[nodiscard]] constexpr Step rowForm(std::initializer_list<StepOperand> operands,
-                                         Facts when = {},
-                                         Facts unless = {}) noexcept
-    {
-        return stepOf(StepKind::Instruction, RowFormValue, operands, when, unless);
-    }
-
-    /// The selection row's alternate form (Emission::alternate) of @p operands.
-    [[nodiscard]] constexpr Step rowAlternate(std::initializer_list<StepOperand> operands,
-                                              Facts when = {},
-                                              Facts unless = {}) noexcept
-    {
-        return stepOf(StepKind::Instruction, RowAlternateValue, operands, when, unless);
     }
 
     /// The row's constant operand (StepInputs::constant), through @p transform.

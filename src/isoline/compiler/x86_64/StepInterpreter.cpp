@@ -142,11 +142,7 @@ namespace
         /// The Mnemonic @p form names: its own, or the selection row's (RowFormValue, RowAlternateValue).
         [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
         {
-            if (form == RowFormValue)
-                return _inputs.form;
-            if (form == RowAlternateValue)
-                return _inputs.alternate;
-            return static_cast<Mnemonic>(form);
+            return machine::resolveRowForm(form, _inputs.form, _inputs.alternate);
         }
 
         /// The instruction's immediate @p which, or its row's constant operand (ConstantOperandIndex).

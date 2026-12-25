@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Stage 5 of #528 (#539): the meanings of the atomic operations: the value computed, stored and returned, and the
+// width.
+// Included by OperationMeanings.def, whose macros and conventions its rows follow; a file of its own per stage, so
+// that the stages' rows grow apart. Each row is its own constexpr variable (OperationMeanings.hpp's detail), so
+// that the build's constexpr budget holds per row, not per file.
+//
+// The file has no include guard; it is included only by OperationMeanings.def.

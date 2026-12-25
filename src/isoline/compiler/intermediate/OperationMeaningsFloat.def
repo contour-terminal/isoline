@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Stage 4 of #528 (#538): the meanings of the scalar and SIMD float operations: exact bit-vector meanings for the
+// bit operations, MeaningOp::Apply of a numerics::NumericKernel for arithmetic, square root, rounding, min and max,
+// conversions and comparisons.
+// Included by OperationMeanings.def, whose macros and conventions its rows follow; a file of its own per stage, so
+// that the stages' rows grow apart. Each row is its own constexpr variable (OperationMeanings.hpp's detail), so
+// that the build's constexpr budget holds per row, not per file.
+//
+// The file has no include guard; it is included only by OperationMeanings.def.

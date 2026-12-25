@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The numeric kernels a meaning applies without interpreting them (#528's E4, MeaningOp::Apply): one row per
+// numerics:: float or SIMD-float kernel a lowering's meaning names, which IEEE semantics keep out of bit-vector
+// proofs (#538). A solver sees each as an uninterpreted function `isoline.<symbol>` over bit vectors; the tests
+// evaluate it by the kernel itself (numerics::applyNumericKernel()). Rows are appended, never reordered: a
+// meaning's node holds a kernel's enumerator.
+//
+//     ISOLINE_NUMERIC_KERNEL(Name, Symbol, Operands, OperandBits, ResultBits, Evaluate)
+//
+// Name         the NumericKernel enumerator.
+// Symbol       its WebAssembly name, the SMT-LIB function's after `isoline.`.
+// Operands     how many operands it takes: 1 to 3.
+// OperandBits  each operand's width in bits.
+// ResultBits   its result's width: a scalar comparison's is 1 bit.
+// Evaluate     in parentheses, the evaluator NumericKernels.cpp calls it through: a scalar kernel of
+//              Float.hpp by its value types, or a SIMD kernel of SimdKernels.hpp by its opcode.
+//
+// The file has no include guard; each includer defines ISOLINE_NUMERIC_KERNEL.
+//
+// clang-format off
+
+// Scalar float arithmetic, square root, min and max, rounding and comparisons (spec 4.3.3).
+ISOLINE_NUMERIC_KERNEL(F32Add, "f32.add", 2, 32, 32, (binary<F32, &fadd<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Sub, "f32.sub", 2, 32, 32, (binary<F32, &fsub<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Mul, "f32.mul", 2, 32, 32, (binary<F32, &fmul<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Div, "f32.div", 2, 32, 32, (binary<F32, &fdiv<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Sqrt, "f32.sqrt", 1, 32, 32, (unary<F32, &sqrt<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Min, "f32.min", 2, 32, 32, (binary<F32, &fmin<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Max, "f32.max", 2, 32, 32, (binary<F32, &fmax<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Ceil, "f32.ceil", 1, 32, 32, (unary<F32, &ceil<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Floor, "f32.floor", 1, 32, 32, (unary<F32, &floor<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Trunc, "f32.trunc", 1, 32, 32, (unary<F32, &trunc<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Nearest, "f32.nearest", 1, 32, 32, (unary<F32, &nearest<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Eq, "f32.eq", 2, 32, 1, (comparison<F32, &feq<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Ne, "f32.ne", 2, 32, 1, (comparison<F32, &fne<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Lt, "f32.lt", 2, 32, 1, (comparison<F32, &flt<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Gt, "f32.gt", 2, 32, 1, (comparison<F32, &fgt<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Le, "f32.le", 2, 32, 1, (comparison<F32, &fle<F32>>))
+ISOLINE_NUMERIC_KERNEL(F32Ge, "f32.ge", 2, 32, 1, (comparison<F32, &fge<F32>>))
+ISOLINE_NUMERIC_KERNEL(F64Add, "f64.add", 2, 64, 64, (binary<F64, &fadd<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Sub, "f64.sub", 2, 64, 64, (binary<F64, &fsub<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Mul, "f64.mul", 2, 64, 64, (binary<F64, &fmul<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Div, "f64.div", 2, 64, 64, (binary<F64, &fdiv<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Sqrt, "f64.sqrt", 1, 64, 64, (unary<F64, &sqrt<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Min, "f64.min", 2, 64, 64, (binary<F64, &fmin<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Max, "f64.max", 2, 64, 64, (binary<F64, &fmax<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Ceil, "f64.ceil", 1, 64, 64, (unary<F64, &ceil<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Floor, "f64.floor", 1, 64, 64, (unary<F64, &floor<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Trunc, "f64.trunc", 1, 64, 64, (unary<F64, &trunc<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Nearest, "f64.nearest", 1, 64, 64, (unary<F64, &nearest<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Eq, "f64.eq", 2, 64, 1, (comparison<F64, &feq<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Ne, "f64.ne", 2, 64, 1, (comparison<F64, &fne<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Lt, "f64.lt", 2, 64, 1, (comparison<F64, &flt<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Gt, "f64.gt", 2, 64, 1, (comparison<F64, &fgt<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Le, "f64.le", 2, 64, 1, (comparison<F64, &fle<F64>>))
+ISOLINE_NUMERIC_KERNEL(F64Ge, "f64.ge", 2, 64, 1, (comparison<F64, &fge<F64>>))
+
+// Conversions (spec 4.3.4): from integers, demote and promote, the saturating truncations (a checked
+// truncation's result where it does not trap; its traps are exact integer predicates, TruncationBounds.hpp).
+ISOLINE_NUMERIC_KERNEL(F32ConvertI32S, "f32.convert_i32_s", 1, 32, 32, (conversion<F32, I32, &convert<F32, int32_t, I32>>))
+ISOLINE_NUMERIC_KERNEL(F32ConvertI32U, "f32.convert_i32_u", 1, 32, 32, (conversion<F32, I32, &convert<F32, uint32_t, I32>>))
+ISOLINE_NUMERIC_KERNEL(F32ConvertI64S, "f32.convert_i64_s", 1, 64, 32, (conversion<F32, I64, &convert<F32, int64_t, I64>>))
+ISOLINE_NUMERIC_KERNEL(F32ConvertI64U, "f32.convert_i64_u", 1, 64, 32, (conversion<F32, I64, &convert<F32, uint64_t, I64>>))
+ISOLINE_NUMERIC_KERNEL(F64ConvertI32S, "f64.convert_i32_s", 1, 32, 64, (conversion<F64, I32, &convert<F64, int32_t, I32>>))
+ISOLINE_NUMERIC_KERNEL(F64ConvertI32U, "f64.convert_i32_u", 1, 32, 64, (conversion<F64, I32, &convert<F64, uint32_t, I32>>))
+ISOLINE_NUMERIC_KERNEL(F64ConvertI64S, "f64.convert_i64_s", 1, 64, 64, (conversion<F64, I64, &convert<F64, int64_t, I64>>))
+ISOLINE_NUMERIC_KERNEL(F64ConvertI64U, "f64.convert_i64_u", 1, 64, 64, (conversion<F64, I64, &convert<F64, uint64_t, I64>>))
+ISOLINE_NUMERIC_KERNEL(F32DemoteF64, "f32.demote_f64", 1, 64, 32, (conversion<F32, F64, &demote>))
+ISOLINE_NUMERIC_KERNEL(F64PromoteF32, "f64.promote_f32", 1, 32, 64, (conversion<F64, F32, &promote>))
+ISOLINE_NUMERIC_KERNEL(I32TruncSatF32S, "i32.trunc_sat_f32_s", 1, 32, 32, (conversion<I32, F32, &truncSaturating<I32, int32_t, F32>>))
+ISOLINE_NUMERIC_KERNEL(I32TruncSatF32U, "i32.trunc_sat_f32_u", 1, 32, 32, (conversion<I32, F32, &truncSaturating<I32, uint32_t, F32>>))
+ISOLINE_NUMERIC_KERNEL(I32TruncSatF64S, "i32.trunc_sat_f64_s", 1, 64, 32, (conversion<I32, F64, &truncSaturating<I32, int32_t, F64>>))
+ISOLINE_NUMERIC_KERNEL(I32TruncSatF64U, "i32.trunc_sat_f64_u", 1, 64, 32, (conversion<I32, F64, &truncSaturating<I32, uint32_t, F64>>))
+ISOLINE_NUMERIC_KERNEL(I64TruncSatF32S, "i64.trunc_sat_f32_s", 1, 32, 64, (conversion<I64, F32, &truncSaturating<I64, int64_t, F32>>))
+ISOLINE_NUMERIC_KERNEL(I64TruncSatF32U, "i64.trunc_sat_f32_u", 1, 32, 64, (conversion<I64, F32, &truncSaturating<I64, uint64_t, F32>>))
+ISOLINE_NUMERIC_KERNEL(I64TruncSatF64S, "i64.trunc_sat_f64_s", 1, 64, 64, (conversion<I64, F64, &truncSaturating<I64, int64_t, F64>>))
+ISOLINE_NUMERIC_KERNEL(I64TruncSatF64U, "i64.trunc_sat_f64_u", 1, 64, 64, (conversion<I64, F64, &truncSaturating<I64, uint64_t, F64>>))
+
+// SIMD float lane-wise arithmetic, rounding and comparisons, then the SIMD conversions.
+ISOLINE_NUMERIC_KERNEL(F32x4Add, "f32x4.add", 2, 128, 128, (simdBinary<Opcode::F32x4Add>))
+ISOLINE_NUMERIC_KERNEL(F32x4Sub, "f32x4.sub", 2, 128, 128, (simdBinary<Opcode::F32x4Sub>))
+ISOLINE_NUMERIC_KERNEL(F32x4Mul, "f32x4.mul", 2, 128, 128, (simdBinary<Opcode::F32x4Mul>))
+ISOLINE_NUMERIC_KERNEL(F32x4Div, "f32x4.div", 2, 128, 128, (simdBinary<Opcode::F32x4Div>))
+ISOLINE_NUMERIC_KERNEL(F32x4Min, "f32x4.min", 2, 128, 128, (simdBinary<Opcode::F32x4Min>))
+ISOLINE_NUMERIC_KERNEL(F32x4Max, "f32x4.max", 2, 128, 128, (simdBinary<Opcode::F32x4Max>))
+ISOLINE_NUMERIC_KERNEL(F32x4Pmin, "f32x4.pmin", 2, 128, 128, (simdBinary<Opcode::F32x4Pmin>))
+ISOLINE_NUMERIC_KERNEL(F32x4Pmax, "f32x4.pmax", 2, 128, 128, (simdBinary<Opcode::F32x4Pmax>))
+ISOLINE_NUMERIC_KERNEL(F32x4Sqrt, "f32x4.sqrt", 1, 128, 128, (simdUnary<Opcode::F32x4Sqrt>))
+ISOLINE_NUMERIC_KERNEL(F32x4Ceil, "f32x4.ceil", 1, 128, 128, (simdUnary<Opcode::F32x4Ceil>))
+ISOLINE_NUMERIC_KERNEL(F32x4Floor, "f32x4.floor", 1, 128, 128, (simdUnary<Opcode::F32x4Floor>))
+ISOLINE_NUMERIC_KERNEL(F32x4Trunc, "f32x4.trunc", 1, 128, 128, (simdUnary<Opcode::F32x4Trunc>))
+ISOLINE_NUMERIC_KERNEL(F32x4Nearest, "f32x4.nearest", 1, 128, 128, (simdUnary<Opcode::F32x4Nearest>))
+ISOLINE_NUMERIC_KERNEL(F32x4Eq, "f32x4.eq", 2, 128, 128, (simdBinary<Opcode::F32x4Eq>))
+ISOLINE_NUMERIC_KERNEL(F32x4Ne, "f32x4.ne", 2, 128, 128, (simdBinary<Opcode::F32x4Ne>))
+ISOLINE_NUMERIC_KERNEL(F32x4Lt, "f32x4.lt", 2, 128, 128, (simdBinary<Opcode::F32x4Lt>))
+ISOLINE_NUMERIC_KERNEL(F32x4Gt, "f32x4.gt", 2, 128, 128, (simdBinary<Opcode::F32x4Gt>))
+ISOLINE_NUMERIC_KERNEL(F32x4Le, "f32x4.le", 2, 128, 128, (simdBinary<Opcode::F32x4Le>))
+ISOLINE_NUMERIC_KERNEL(F32x4Ge, "f32x4.ge", 2, 128, 128, (simdBinary<Opcode::F32x4Ge>))
+ISOLINE_NUMERIC_KERNEL(F64x2Add, "f64x2.add", 2, 128, 128, (simdBinary<Opcode::F64x2Add>))
+ISOLINE_NUMERIC_KERNEL(F64x2Sub, "f64x2.sub", 2, 128, 128, (simdBinary<Opcode::F64x2Sub>))
+ISOLINE_NUMERIC_KERNEL(F64x2Mul, "f64x2.mul", 2, 128, 128, (simdBinary<Opcode::F64x2Mul>))
+ISOLINE_NUMERIC_KERNEL(F64x2Div, "f64x2.div", 2, 128, 128, (simdBinary<Opcode::F64x2Div>))
+ISOLINE_NUMERIC_KERNEL(F64x2Min, "f64x2.min", 2, 128, 128, (simdBinary<Opcode::F64x2Min>))
+ISOLINE_NUMERIC_KERNEL(F64x2Max, "f64x2.max", 2, 128, 128, (simdBinary<Opcode::F64x2Max>))
+ISOLINE_NUMERIC_KERNEL(F64x2Pmin, "f64x2.pmin", 2, 128, 128, (simdBinary<Opcode::F64x2Pmin>))
+ISOLINE_NUMERIC_KERNEL(F64x2Pmax, "f64x2.pmax", 2, 128, 128, (simdBinary<Opcode::F64x2Pmax>))
+ISOLINE_NUMERIC_KERNEL(F64x2Sqrt, "f64x2.sqrt", 1, 128, 128, (simdUnary<Opcode::F64x2Sqrt>))
+ISOLINE_NUMERIC_KERNEL(F64x2Ceil, "f64x2.ceil", 1, 128, 128, (simdUnary<Opcode::F64x2Ceil>))
+ISOLINE_NUMERIC_KERNEL(F64x2Floor, "f64x2.floor", 1, 128, 128, (simdUnary<Opcode::F64x2Floor>))
+ISOLINE_NUMERIC_KERNEL(F64x2Trunc, "f64x2.trunc", 1, 128, 128, (simdUnary<Opcode::F64x2Trunc>))
+ISOLINE_NUMERIC_KERNEL(F64x2Nearest, "f64x2.nearest", 1, 128, 128, (simdUnary<Opcode::F64x2Nearest>))
+ISOLINE_NUMERIC_KERNEL(F64x2Eq, "f64x2.eq", 2, 128, 128, (simdBinary<Opcode::F64x2Eq>))
+ISOLINE_NUMERIC_KERNEL(F64x2Ne, "f64x2.ne", 2, 128, 128, (simdBinary<Opcode::F64x2Ne>))
+ISOLINE_NUMERIC_KERNEL(F64x2Lt, "f64x2.lt", 2, 128, 128, (simdBinary<Opcode::F64x2Lt>))
+ISOLINE_NUMERIC_KERNEL(F64x2Gt, "f64x2.gt", 2, 128, 128, (simdBinary<Opcode::F64x2Gt>))
+ISOLINE_NUMERIC_KERNEL(F64x2Le, "f64x2.le", 2, 128, 128, (simdBinary<Opcode::F64x2Le>))
+ISOLINE_NUMERIC_KERNEL(F64x2Ge, "f64x2.ge", 2, 128, 128, (simdBinary<Opcode::F64x2Ge>))
+ISOLINE_NUMERIC_KERNEL(F32x4ConvertI32x4S, "f32x4.convert_i32x4_s", 1, 128, 128, (simdUnary<Opcode::F32x4ConvertI32x4S>))
+ISOLINE_NUMERIC_KERNEL(F32x4ConvertI32x4U, "f32x4.convert_i32x4_u", 1, 128, 128, (simdUnary<Opcode::F32x4ConvertI32x4U>))
+ISOLINE_NUMERIC_KERNEL(I32x4TruncSatF32x4S, "i32x4.trunc_sat_f32x4_s", 1, 128, 128, (simdUnary<Opcode::I32x4TruncSatF32x4S>))
+ISOLINE_NUMERIC_KERNEL(I32x4TruncSatF32x4U, "i32x4.trunc_sat_f32x4_u", 1, 128, 128, (simdUnary<Opcode::I32x4TruncSatF32x4U>))
+ISOLINE_NUMERIC_KERNEL(F64x2ConvertLowI32x4S, "f64x2.convert_low_i32x4_s", 1, 128, 128, (simdUnary<Opcode::F64x2ConvertLowI32x4S>))
+ISOLINE_NUMERIC_KERNEL(F64x2ConvertLowI32x4U, "f64x2.convert_low_i32x4_u", 1, 128, 128, (simdUnary<Opcode::F64x2ConvertLowI32x4U>))
+ISOLINE_NUMERIC_KERNEL(I32x4TruncSatF64x2SZero, "i32x4.trunc_sat_f64x2_s_zero", 1, 128, 128, (simdUnary<Opcode::I32x4TruncSatF64x2SZero>))
+ISOLINE_NUMERIC_KERNEL(I32x4TruncSatF64x2UZero, "i32x4.trunc_sat_f64x2_u_zero", 1, 128, 128, (simdUnary<Opcode::I32x4TruncSatF64x2UZero>))
+ISOLINE_NUMERIC_KERNEL(F32x4DemoteF64x2Zero, "f32x4.demote_f64x2_zero", 1, 128, 128, (simdUnary<Opcode::F32x4DemoteF64x2Zero>))
+ISOLINE_NUMERIC_KERNEL(F64x2PromoteLowF32x4, "f64x2.promote_low_f32x4", 1, 128, 128, (simdUnary<Opcode::F64x2PromoteLowF32x4>))

@@ -2,11 +2,15 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <concepts>
 #include <cstdint>
 #include <initializer_list>
 #include <ranges>
+#include <vector>
 
+#include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
+#include <isoline/compiler/machine/StubCalls.hpp>
 
 using isoline::compiler::machine::appliesUnder;
 using isoline::compiler::machine::Fact;
@@ -324,4 +328,114 @@ TEST_CASE("Steps.singleStepRowTakesTheFastPath")
     CHECK(shapeOf(pseudo) == StepRowShape::Steps);
     CHECK(shapeOf(WellFormedRow) == StepRowShape::Steps);
     CHECK(shapeOf(std::span<Step const> {}) == StepRowShape::Steps);
+}
+
+TEST_CASE("Steps.factsHoldSixtyFourBits")
+{
+    // Stages 3 to 7 append facts past the 32nd (#528's E1): a Facts holds 64 bits, and isWellFormed() finds a
+    // fact a step names at any of them.
+    using isoline::compiler::machine::FactCapacity;
+    using isoline::compiler::machine::LastFact;
+    using isoline::compiler::machine::MaxStepFacts;
+    STATIC_REQUIRE(std::same_as<decltype(Facts {}.bits()), uint64_t>);
+    STATIC_REQUIRE(FactCapacity == 64);
+    STATIC_REQUIRE(static_cast<unsigned>(LastFact) < FactCapacity);
+    STATIC_REQUIRE(MaxStepFacts == 8);
+    constexpr auto High = Facts::fromBits(uint64_t { 1 } << 63U);
+    static_assert(High.bits() == uint64_t { 1 } << 63U);
+    static_assert(High.unitedWith(Facts { Fact::OffsetIsZero }).intersects(High));
+    static_assert(!High.intersects(Facts { Fact::IndexWidened }));
+    // A step under the 64th bit applies under some combination of the row's facts, as one under the first.
+    constexpr auto Row = std::to_array<Step>({
+        step(StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0) }, High),
+        step(StepKind::Instruction, { def(Slot::Result), use(Slot::Operand0) }, {}, High),
+    });
+    STATIC_REQUIRE(isWellFormed(Row) == WellFormedness::Ok);
+    CHECK(appliesUnder(Row[0], High));
+    CHECK_FALSE(appliesUnder(Row[1], High));
+}
+
+TEST_CASE("Steps.rowFormsAreShared")
+{
+    // The row forms of #528's E2: a step's form or condition that names its selection row's.
+    using isoline::compiler::machine::isRowForm;
+    using isoline::compiler::machine::resolveRowCondition;
+    using isoline::compiler::machine::resolveRowForm;
+    using isoline::compiler::machine::rowAlternate;
+    using isoline::compiler::machine::rowCondition;
+    using isoline::compiler::machine::rowForm;
+    using isoline::compiler::machine::RowFormValue;
+    enum class Form : uint8_t
+    {
+        Add,
+        AddImmediate,
+        Sub,
+    };
+    enum class Condition : uint8_t
+    {
+        Equal,
+        Below,
+    };
+    constexpr auto Main =
+        rowForm({ def(Slot::Result), use(Slot::Operand0) }, Facts { Fact::ImmediateEncodes });
+    constexpr auto Alternate = rowAlternate({ def(Slot::Result), use(Slot::Operand0) });
+    static_assert(Main.kind == StepKind::Instruction && Main.form == RowFormValue && Main.count == 2);
+    static_assert(Main.when == Facts { Fact::ImmediateEncodes });
+    static_assert(isRowForm(Main.form) && isRowForm(Alternate.form) && !isRowForm(0));
+    CHECK(resolveRowForm(Main.form, Form::Add, Form::AddImmediate) == Form::Add);
+    CHECK(resolveRowForm(Alternate.form, Form::Add, Form::AddImmediate) == Form::AddImmediate);
+    CHECK(resolveRowForm(static_cast<uint16_t>(Form::Sub), Form::Add, Form::AddImmediate) == Form::Sub);
+    constexpr auto Code = rowCondition();
+    static_assert(Code.slot == Slot::Condition && Code.role == Role::Value);
+    CHECK(resolveRowCondition(Code.value, Condition::Below) == Condition::Below);
+    CHECK(resolveRowCondition(0, Condition::Below) == Condition::Equal);
+}
+
+TEST_CASE("Steps.stubCallWordsFollowTheRow")
+{
+    // #528's E6: a stub row's words in order, an operand's its register and every other word materialized at
+    // its turn; a row naming an operand or immediate past an instruction's, or too many words, is refused.
+    using isoline::compiler::RuntimeStub;
+    using isoline::compiler::machine::MaxStubWords;
+    using isoline::compiler::machine::stubCallRowOf;
+    using isoline::compiler::machine::StubResult;
+    using isoline::compiler::machine::stubWordRegisters;
+    namespace stubWords = isoline::compiler::machine::stubWords;
+    constexpr auto Row = stubCallRowOf(
+        "Example",
+        RuntimeStub::FloatRound,
+        7,
+        StubResult::Value,
+        { stubWords::parameter(), stubWords::operand(1), stubWords::immediate(0), stubWords::constant(42) });
+    STATIC_REQUIRE(isWellFormed(Row, 2, 1));
+    STATIC_REQUIRE_FALSE(isWellFormed(Row, 1, 1));
+    STATIC_REQUIRE_FALSE(isWellFormed(Row, 2, 0));
+    constexpr auto TooMany = stubCallRowOf("TooMany",
+                                           RuntimeStub::FloatRound,
+                                           0,
+                                           StubResult::None,
+                                           { stubWords::parameter(),
+                                             stubWords::parameter(),
+                                             stubWords::parameter(),
+                                             stubWords::parameter(),
+                                             stubWords::parameter() });
+    STATIC_REQUIRE(TooMany.count == MaxStubWords + 1);
+    STATIC_REQUIRE_FALSE(isWellFormed(TooMany, 4, 4));
+    // Each call in the words' order: a register number per word, 100 + operand for an operand, else the next
+    // materialized constant's.
+    auto calls = std::vector<uint64_t> {};
+    auto const immediates = std::array<uint64_t, 1> { 9 };
+    auto const registers = stubWordRegisters<uint64_t>(
+        Row,
+        immediates,
+        [&](uint8_t operand) {
+            calls.push_back(100U + operand);
+            return uint64_t { 100U + operand };
+        },
+        [&](uint64_t value) {
+            calls.push_back(value);
+            return value;
+        });
+    CHECK(calls == std::vector<uint64_t> { 7, 101, 9, 42 });
+    CHECK(registers == std::array<uint64_t, MaxStubWords> { 7, 101, 9, 42 });
 }

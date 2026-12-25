@@ -51,15 +51,9 @@ ISOLINE_ARM64_MEANING(Csdb, 1, ([](auto& build) { return writesNothing(build); }
 ISOLINE_ARM64_MEANING(CmeqSixteenBytes, 97, ([](auto& build) {
     auto const lhs = build.variable(operandVariableOf(1), 128);
     auto const rhs = build.variable(operandVariableOf(2), 128);
-    auto const laneOf = [&](unsigned lane) {
-        auto const high = static_cast<uint8_t>((lane * 8) + 7);
-        auto const low = static_cast<uint8_t>(lane * 8);
-        return meaning::signExtend(meaning::equal(meaning::extract(lhs, high, low), meaning::extract(rhs, high, low)), 8);
-    };
-    auto result = laneOf(15);
-    for (auto const lane: std::views::iota(0U, 15U) | std::views::reverse)
-        result = meaning::concat(result, laneOf(lane));
-    return writes(result);
+    return writes(meaning::perLane(128, 8, [&](unsigned lane) {
+        return meaning::signExtend(meaning::equal(meaning::lane(lhs, lane, 8), meaning::lane(rhs, lane, 8)), 8);
+    }));
 }))
 
 // not v.16b, v.16b (mvn): the source's complement.

@@ -43,6 +43,7 @@
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/ShufflePatterns.hpp>
 #include <isoline/compiler/arm64/StepRows.hpp>
+#include <isoline/compiler/arm64/StubRows.hpp>
 #include <isoline/compiler/arm64/VectorSequences.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -322,6 +323,9 @@ enum class EmitterKind : uint8_t
     /// collection; checkModule() refuses a module of an operation no target lowers first, so only a
     /// selection that skipped it would meet one.
     Unlowered,
+    /// A runtime stub's call as data (StubRows.def, #528's E6): its parameter is the StubRowId, whose words
+    /// the selector passes to the stub as CallStub's.
+    StubCall,
 };
 
 /// How a Load or Store row addresses memory: its parameter.
@@ -412,6 +416,12 @@ namespace emitters
     constexpr Emission sequence(VectorSequence sequence) noexcept
     {
         return Emission { .kind = EmitterKind::VectorSequence, .parameter = std::to_underlying(sequence) };
+    }
+
+    /// The stub call of StubRows.def's row @p row.
+    constexpr Emission stubCall(StubRowId row) noexcept
+    {
+        return Emission { .kind = EmitterKind::StubCall, .parameter = std::to_underlying(row) };
     }
 
     /// The steps of @p row (StepRows.def).

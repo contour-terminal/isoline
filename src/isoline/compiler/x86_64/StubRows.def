@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// x86-64's stub calls as data (#528's E6): one row per call of a runtime stub a selection row makes, named by
+// stubCall(StubRowId::Name). StubRows.hpp generates the StubRowId enumerator and the row from each, and checks
+// every row well formed at build time (machine::isWellFormed()); the selector passes the execution state, the
+// instance context and the row's words, in order, under the host convention, and defines the instruction's
+// result from the stub's value.
+//
+//     ISOLINE_X86_64_STUB_ROW(Name, Stub, Parameter, Result, words...)
+//
+// Name       the StubRowId enumerator.
+// Stub       the RuntimeStub it calls.
+// Parameter  what a parameter() word passes: an operation's code (FloatRoundOperation, …), else 0.
+// Result     None, or Value: the stub's value is the instruction's result.
+// words      at most machine::MaxStubWords, spelled with namespace machine::stubWords: parameter(),
+//            operand(k) (the instruction's operand k, its register), immediate(k) (its immediate k) and
+//            constant(value).
+//
+// No row yet: stages 4, 6 and 7 move the stub calls written in C++ here (roundingStub, fusedMultiplyAddStub,
+// SwizzleStub, AllocateObject, BulkArray).
+//
+// The file has no include guard; each includer defines ISOLINE_X86_64_STUB_ROW.
+//
+// clang-format off

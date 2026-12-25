@@ -100,6 +100,11 @@ target_sources(isoline_core
             intermediate/MemoryStretches.hpp
             intermediate/Operation.hpp
             intermediate/OperationMeanings.def
+            intermediate/OperationMeaningsAtomic.def
+            intermediate/OperationMeaningsControl.def
+            intermediate/OperationMeaningsFloat.def
+            intermediate/OperationMeaningsMemory.def
+            intermediate/OperationMeaningsSimd.def
             intermediate/OperationMeanings.hpp
             intermediate/Operations.def
             intermediate/PolledGrowth.hpp
@@ -128,6 +133,7 @@ target_sources(isoline_core
             machine/ShadowStack.hpp
             machine/ShadowStackSamples.hpp
             machine/Steps.hpp
+            machine/StubCalls.hpp
             machine/Target.hpp
             machine/VectorConstantPool.hpp
             machine/TargetTable.hpp
@@ -168,6 +174,8 @@ target_sources(isoline_core
             x86_64/StepInterpreter.hpp
             x86_64/StepProviders.def
             x86_64/StepRows.def
+            x86_64/StubRows.def
+            x86_64/StubRows.hpp
             WindowsUnwind.hpp
             x86_64/Target.hpp
             x86_64/VectorChoices.def
