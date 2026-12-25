@@ -77,8 +77,9 @@ def rowsOf(text, macro):
 
 
 def meaningsOf(text):
-    """The operations OperationMeanings.def gives a meaning."""
-    return set(re.findall(r"^\s*ISOLINE_(?:TRAPPING_)?OPERATION_MEANING\(\s*([A-Za-z0-9_]+)", text, re.MULTILINE))
+    """The operations OperationMeanings.def gives a meaning: every row macro, ISOLINE_[<KIND>_]OPERATION_MEANING, names
+    its operation first."""
+    return set(re.findall(r"^\s*ISOLINE_(?:[A-Z]+_)*OPERATION_MEANING\(\s*([A-Za-z0-9_]+)", text, re.MULTILINE))
 
 
 def computeLists(root):

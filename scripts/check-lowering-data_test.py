@@ -88,6 +88,12 @@ class CheckLoweringDataTest(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("[emitter] arm64:I32Add is new against the base", errors)
 
+    def test_everyMeaningMacroNamesItsOperation(self):
+        text = MEANINGS + ("ISOLINE_IMMEDIATE_TRAPPING_OPERATION_MEANING(CheckTable, 40, "
+                           "([](auto& build) { return x; }))\n")
+        self.assertEqual(checkLoweringData.meaningsOf(text), {"I32Add", "I8x16Ne", "CheckTable"})
+        self.assertEqual(checkLoweringData.meaningsOf("ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Source)\n"), set())
+
     def test_nestedArgumentsAreOneArgument(self):
         self.assertEqual(checkLoweringData.splitArguments("A, B(c, d), E"), ["A", "B(c, d)", "E"])
 

@@ -2128,7 +2128,7 @@ TEST_CASE("X86_64Steps.i8x16NeSequencesHaveItsMeaning")
             variables[isoline::compiler::intermediate::operationVariableOf(1)] =
                 machine.slots.at(std::to_underlying(SequenceSlot::Operand1));
             CHECK(machine.slots.at(std::to_underlying(SequenceSlot::Result))
-                  == isoline::compiler::machine::evaluate(operation->nodes, operation->result, variables));
+                  == isoline::compiler::machine::evaluate(operation->nodes, *operation->result, variables));
         }
     }
 }
@@ -2245,7 +2245,7 @@ TEST_CASE("X86_64Steps.rowsComputeTheirOperationsMeaning")
                 auto const operands = std::array { lhs, rhs };
                 auto const outcome = run(StepRowId::AddRegisters32, {}, operands, 0);
                 auto const expected =
-                    isoline::compiler::machine::evaluate(operation->nodes, operation->result, variables);
+                    isoline::compiler::machine::evaluate(operation->nodes, *operation->result, variables);
                 // lea r32 leaves the sum in the low half and zeroes the high one.
                 CHECK(outcome.result == bitsOf(expected.low));
             }
@@ -2288,7 +2288,7 @@ TEST_CASE("X86_64Steps.rowsComputeTheirOperationsMeaning")
                         if (!traps)
                             CHECK(outcome.result
                                   == isoline::compiler::machine::evaluate(
-                                      operation->nodes, operation->result, variables));
+                                      operation->nodes, *operation->result, variables));
                         else if (facts.contains(Fact::SpectreGuard))
                             CHECK(outcome.result
                                   == bitsOf(Base + offset)); // the clamped index: base + offset
