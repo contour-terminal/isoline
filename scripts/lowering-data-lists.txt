@@ -519,7 +519,6 @@ x86_64:CheckAlignment
 x86_64:CheckArrayIndex
 x86_64:CheckFunctionReference
 x86_64:CheckTable
-x86_64:ClampAddress
 x86_64:ConvertView
 x86_64:CopyArrayInline
 x86_64:CopyMemory
@@ -614,7 +613,6 @@ x86_64:FusedMultiplyAddF32x4
 x86_64:FusedMultiplyAddF64x2
 x86_64:FusedNegatedMultiplyAddF32x4
 x86_64:FusedNegatedMultiplyAddF64x2
-x86_64:GuardAddress
 x86_64:HeapBase
 x86_64:I31Get
 x86_64:I32ReinterpretF32

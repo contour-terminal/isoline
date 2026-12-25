@@ -161,7 +161,10 @@ enum class Slot : uint8_t
     General11,  ///< A general-purpose temporary.
     Result1,    ///< The instruction's second result, of an instruction of two.
     FoldedLoad, ///< The memory operand of the load folded into the instruction's operand `a`.
-    None,       ///< No value: an unused operand, or a Memory operand without an index.
+    /// The guarded address the instruction's operand `a` is, folded into its accesses (Fact::AddressFolded),
+    /// moved on by the displacement `value` names as a Memory operand's does.
+    OperandAddress,
+    None, ///< No value: an unused operand, or a Memory operand without an index.
 };
 
 /// The number of Slot enumerators.

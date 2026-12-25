@@ -755,26 +755,12 @@ struct GuardedAddress
 /// @p address in one register: its base itself where it has no index and no displacement, else a lea.
 [[nodiscard]] machine::VirtualRegister pointerOf(Writer const& writer, GuardedAddress const& address);
 
-/// guardAddress of an index-clamped address (intermediate::MemoryClamp::Index): @p address moved on by
-/// @p delta as a displacement, with no select. The bytes its dominating check covered contain the moved
-/// access (guardCovers()), clamped or not, and so does the minimum that check's clamp was chosen by.
+/// guardAddress of an index-clamped address (intermediate::MemoryClamp::Index; StepRows.def's GuardAddress
+/// under AddressFolded): @p address moved on by @p delta as a displacement, with no select. The bytes its
+/// dominating check covered contain the moved access (guardCovers()), clamped or not, and so does the minimum
+/// that check's clamp was chosen by.
 /// @param delta At most the dominating access's width (guardCovers()).
 [[nodiscard]] GuardedAddress movedOn(GuardedAddress address, uint64_t delta) noexcept;
-
-/// clampAddress of a 32-bit memory: [@p base + the dominating guard's index + @p offset], the index that
-/// guard's select left (StepRows.def's CheckMemoryIndex or clampAddress32()), so no instruction of its own.
-/// Precondition (checked): @p dominating folds an index, and @p offset fits a signed 32-bit displacement.
-/// @return The guarded address.
-[[nodiscard]] GuardedAddress clampAddress32(GuardedAddress const& dominating,
-                                            machine::VirtualRegister base,
-                                            uint64_t offset);
-
-/// guardAddress: @p address + @p offset, kept 0 when @p address is 0 (test, cmove) under
-/// SpectreGuard::Enabled.
-[[nodiscard]] machine::VirtualRegister guardAddress(Writer const& writer,
-                                                    machine::VirtualRegister address,
-                                                    uint64_t offset,
-                                                    SpectreGuard spectre);
 
 /// One checkTable's operands: the index and the table's view.
 struct TableCheck

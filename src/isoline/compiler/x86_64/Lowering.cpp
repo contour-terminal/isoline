@@ -200,40 +200,6 @@ namespace
             Pseudo::TrapIf,
             { conditionOperand(condition), immediate(static_cast<int64_t>(std::to_underlying(code))) });
     }
-
-    /// @p target += @p value at 64 bits: an imm32 add, or mov imm64 and add.
-    void addConstant(Writer const& writer, VirtualRegister target, uint64_t value)
-    {
-        if (value <= Int32Maximum)
-        {
-            writer.emit(Mnemonic::Add64RI, { writer.useDef(target), immediate(static_cast<int64_t>(value)) });
-            return;
-        }
-        auto const constant = materializeInteger(writer, IntegerWidth::Bits64, value);
-        writer.emit(Mnemonic::Add64RR, { writer.useDef(target), writer.use(constant) });
-    }
-
-    /// @p base + @p index + @p offset in a new register: one lea when the offset fits a displacement, else
-    /// mov, add and an imm64 add.
-    VirtualRegister effectiveAddress(Writer const& writer,
-                                     VirtualRegister base,
-                                     std::optional<VirtualRegister> index,
-                                     uint64_t offset)
-    {
-        auto const address = writer.general();
-        if (offset <= Int32Maximum)
-        {
-            auto const operand = index ? writer.indexed(base, *index, 1, static_cast<int64_t>(offset))
-                                       : writer.at(base, static_cast<int64_t>(offset));
-            writer.emit(Mnemonic::Lea64RM, { writer.def(address), operand });
-            return address;
-        }
-        writer.emit(Mnemonic::Mov64RR, { writer.def(address), writer.use(base) });
-        if (index)
-            writer.emit(Mnemonic::Add64RR, { writer.useDef(address), writer.use(*index) });
-        addConstant(writer, address, offset);
-        return address;
-    }
 } // namespace
 
 // --- Writer -----------------------------------------------------------------------------------------------
@@ -812,29 +778,6 @@ GuardedAddress movedOn(GuardedAddress address, uint64_t delta) noexcept
     ISOLINE_INVARIANT(delta <= Int32Maximum);
     address.displacement += static_cast<int64_t>(delta);
     return address;
-}
-
-GuardedAddress clampAddress32(GuardedAddress const& dominating, VirtualRegister base, uint64_t offset)
-{
-    Require(dominating.index.has_value());
-    Require(offset <= Int32Maximum);
-    return GuardedAddress { .base = base,
-                            .index = dominating.index,
-                            .displacement = static_cast<int64_t>(offset) };
-}
-
-VirtualRegister guardAddress(Writer const& writer,
-                             VirtualRegister address,
-                             uint64_t offset,
-                             SpectreGuard spectre)
-{
-    auto const moved = effectiveAddress(writer, address, std::nullopt, offset);
-    if (spectre == SpectreGuard::Enabled)
-    {
-        writer.emit(Mnemonic::Test64RR, { writer.use(address), writer.use(address) });
-        conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Equal, moved, address);
-    }
-    return moved;
 }
 
 namespace

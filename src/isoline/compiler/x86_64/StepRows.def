@@ -501,4 +501,26 @@ ISOLINE_X86_64_STEP_ROW(UnguardedAddress,
     derive(ZeroExtended, { def(General0), use(Operand0) }),
     bind(memory(Operand1, General0, 1, displacementOf(1))))
 
+// guard_address(address) [offset]: address + offset, kept 0 where the address is 0 (test, cmove) under
+// SpectreGuard. Of an index-clamped address (AddressFolded, an address folded into its accesses) the address
+// moved on by the offset as a displacement, with no select: the bytes its dominating check covered contain the
+// moved access (guardCovers()). Otherwise a lea where the offset fits a displacement, else mov, mov imm and add.
+ISOLINE_X86_64_STEP_ROW(GuardAddress,
+    bind(operandAddress(0, displacementOf(0)), Facts { AddressFolded }),
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(Operand0, None, 1, displacementOf(0)) },
+                Facts { OffsetFitsDisplacement }, Facts { AddressFolded }),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, {}, Facts { OffsetFitsDisplacement, AddressFolded }),
+    constant(General0, 0, Itself, {}, Facts { OffsetFitsDisplacement, AddressFolded }),
+    instruction(Mnemonic::Add64RR, { useDef(Result), use(General0) }, {}, Facts { OffsetFitsDisplacement, AddressFolded }),
+    instruction(Mnemonic::Test64RR, { use(Operand0), use(Operand0) }, Facts { SpectreGuard }, Facts { AddressFolded }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(Result), use(Operand0) },
+                Facts { SpectreGuard }, Facts { AddressFolded }))
+
+// clamp_address(index, base, dominating) [memory, offset, span] of a 32-bit memory: [base + the dominating
+// guard's index + offset], the index that guard's select left (CheckMemoryIndex's), so no instruction of its
+// own; the offset fits a displacement (runtime::MaximumGuardBytes).
+ISOLINE_X86_64_STEP_ROW(ClampAddress,
+    addressIndex(General0, 2),
+    bind(memory(Operand1, General0, 1, displacementOf(1))))
+
 // clang-format on

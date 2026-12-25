@@ -41,6 +41,10 @@ enum class StepProvider : uint8_t
     /// The comparison folded into the instruction's operand its Immediate operand names, emitted as its cmp
     /// or test (IStepSelection::emitFoldedComparison()): the condition foldedCondition() then names.
     FoldedComparison,
+    /// The index register of the guarded address the instruction's operand its Immediate operand names is
+    /// (StepInputs::addresses): an index-clamped guard's selected index, which clampAddress takes. Emits
+    /// nothing.
+    AddressIndex,
 };
 
 /// How an InstructionImmediate operand's value is made from the instruction's immediates.
@@ -381,7 +385,30 @@ namespace rowSteps
         return step;
     }
 
-    /// The result, the guarded address @p address (a Memory operand) folded into the accesses of it.
+    /// The guarded address the instruction's operand @p position is (StepInputs::addresses), moved on by
+    /// @p displacement.
+    [[nodiscard]] constexpr StepOperand operandAddress(uint8_t position, Displacement displacement) noexcept
+    {
+        return { .slot = Slot::OperandAddress,
+                 .role = Role::Value,
+                 .a = position,
+                 .value = memoryValueOf(1, displacement) };
+    }
+
+    /// @p slot, the index register of the guarded address the instruction's operand @p position is
+    /// (StepProvider::AddressIndex).
+    [[nodiscard]] constexpr Step addressIndex(Slot slot,
+                                              uint8_t position,
+                                              Facts when = {},
+                                              Facts unless = {}) noexcept
+    {
+        auto step = stepOf(StepKind::Derive, 0, { def(slot), immediateValue(position) }, when, unless);
+        step.derive = std::to_underlying(StepProvider::AddressIndex);
+        return step;
+    }
+
+    /// The result, the guarded address @p address (a Memory operand, or an OperandAddress) folded into the
+    /// accesses of it.
     [[nodiscard]] constexpr Step bind(StepOperand address, Facts when = {}, Facts unless = {}) noexcept
     {
         return stepOf(StepKind::Bind, 0, { def(Slot::Result), address }, when, unless);
@@ -499,6 +526,10 @@ struct StepInputs
     machine::Facts facts {};                               ///< What holds of the instruction.
     std::span<machine::VirtualRegister const> operands {}; ///< Its operands' registers: Operand0 on.
     std::span<uint64_t const> immediates {};               ///< Its immediates.
+    /// Its operands' guarded addresses, Operand0 on, where an index-clamped guard defined them and folded
+    /// them into their accesses (Slot::OperandAddress, StepProvider::AddressIndex); empty for the rows that
+    /// read none.
+    std::span<std::optional<GuardedAddress> const> addresses {};
     /// The bound - size register its bound's definition made for every check of it, if it made one
     /// (StepProvider::BoundLess).
     std::optional<machine::VirtualRegister> sharedLimit {};

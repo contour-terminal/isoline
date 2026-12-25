@@ -223,8 +223,6 @@ enum class EmitterKind : uint8_t
     /// A relaxed fused multiply-add below the FMA tier (P5b D14, ruled 2026-12-11): the
     /// VectorFusedMultiplyAdd stub per 64-bit half, its FusedMultiplyAddOperation the parameter.
     FusedMultiplyAddStub,
-    GuardAddress,                ///< guardAddress().
-    ClampAddress,                ///< clampAddress32().
     Load,                        ///< A load by LoadFormTable.
     Store,                       ///< A store by StoreFormTable.
     StoreImmediate,              ///< A store of a constant by its StoreFormTable row's immediate form.
