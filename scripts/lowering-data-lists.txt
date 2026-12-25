@@ -244,7 +244,6 @@ x86_64:EnterFrameAtEntry
 x86_64:F32Abs
 x86_64:F32Ceil
 x86_64:F32CeilSse41
-x86_64:F32Const
 x86_64:F32ConvertI32U
 x86_64:F32ConvertI64U
 x86_64:F32Copysign
@@ -260,7 +259,6 @@ x86_64:F32TruncSse41
 x86_64:F64Abs
 x86_64:F64Ceil
 x86_64:F64CeilSse41
-x86_64:F64Const
 x86_64:F64ConvertI32U
 x86_64:F64ConvertI64U
 x86_64:F64Copysign

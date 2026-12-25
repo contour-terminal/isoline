@@ -708,4 +708,15 @@ ISOLINE_X86_64_STEP_ROW(FloatNotEqual,
     instruction(Mnemonic::Movzx32R8, { def(General2), use(General1) }),
     instruction(Mnemonic::Or32RR, { useDef(Result), use(General2) }))
 
+// f32.const (#538): into a Float register of its own, +0.0 (ImmediateIsZero) by Pseudo::LoadVectorConstant
+// of zero (a register's xor with itself), any other by movss of the function's pool entry of its bits.
+ISOLINE_X86_64_STEP_ROW(FloatConstant32,
+    pseudo(Pseudo::LoadVectorConstant, { def(Result), immediateValue(0), immediateValue(0) }, Facts { ImmediateIsZero }),
+    instruction(Mnemonic::MovssRM, { def(Result), immediatePool(0) }, {}, Facts { ImmediateIsZero }))
+
+// f64.const: the same, by movsd.
+ISOLINE_X86_64_STEP_ROW(FloatConstant64,
+    pseudo(Pseudo::LoadVectorConstant, { def(Result), immediateValue(0), immediateValue(0) }, Facts { ImmediateIsZero }),
+    instruction(Mnemonic::MovsdRM, { def(Result), immediatePool(0) }, {}, Facts { ImmediateIsZero }))
+
 // clang-format on

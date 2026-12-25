@@ -2878,6 +2878,13 @@ TEST_CASE("X86_64Steps.floatComparisonsEmitTheOldCode")
     checkVectorFamily("floatCompare");
 }
 
+TEST_CASE("X86_64Steps.floatConstantEmitsTheOldCode")
+{
+    // f32.const and f64.const (#538): +0.0 by Pseudo::LoadVectorConstant of zero, -0.0, any other value and a
+    // NaN by movss or movsd of the function's pool entry of its bits.
+    checkVectorFamily("floatConstant");
+}
+
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
 {
     // i32.const and i64.const: mov r32, imm32 for what its low 32 bits hold (zero-extended), mov r64, imm32

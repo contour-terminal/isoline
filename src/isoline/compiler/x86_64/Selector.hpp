@@ -302,11 +302,10 @@ using ShuffleGuarantee = machine::Meaning<ShuffleGuaranteeNodes>;
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {
-    Nothing,       ///< Emits nothing: a removed instruction.
-    FloatConstant, ///< A float constant: zero by xorps, any other loaded from the function's pool.
-    Rounding,      ///< roundss/roundsd with its mode (SSE4.1).
-    RoundingStub,  ///< callStub(FloatRound) with its operation (baseline).
-    Sequence,      ///< A lowering sequence (Lowering.hpp), by its Sequence.
+    Nothing,      ///< Emits nothing: a removed instruction.
+    Rounding,     ///< roundss/roundsd with its mode (SSE4.1).
+    RoundingStub, ///< callStub(FloatRound) with its operation (baseline).
+    Sequence,     ///< A lowering sequence (Lowering.hpp), by its Sequence.
     /// A vector sequence (VectorSequences.hpp), by its VectorSequence, in the row's VectorEncoding.
     VectorSequence,
     /// canonicalizeNanVector: the CanonicalizeNanSingles or CanonicalizeNanDoubles sequence, by the lanes

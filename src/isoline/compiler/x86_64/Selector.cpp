@@ -1851,19 +1851,6 @@ namespace
             return copy;
         }
 
-        /// The float constant of bits @p bits and type @p type in a register of its own: zero by a register's
-        /// xor with itself, any other loaded from the function's pool.
-        [[nodiscard]] VirtualRegister floatConstant(intermediate::Type type, uint64_t bits)
-        {
-            auto const result = _writer.vector();
-            if (bits == 0)
-                _writer.emit(Pseudo::LoadVectorConstant, { _writer.def(result), immediate(0), immediate(0) });
-            else
-                _writer.emit(floatWidthOf(type) == FloatWidth::Single ? Mnemonic::MovssRM : Mnemonic::MovsdRM,
-                             { _writer.def(result), _machine.addConstant(bits) });
-            return result;
-        }
-
         /// setcc of @p condition into a fresh register, zero-extended.
         [[nodiscard]] VirtualRegister flagOf(ConditionCode condition)
         {
@@ -2477,6 +2464,12 @@ namespace
                   [](std::span<uint64_t const> immediates) {
                       return shuffleStartOf(shuffleLanesOf(immediates)) == 1;
                   } },
+            { .operation = Operation::F32Const,
+              .fact = machine::Fact::ImmediateIsZero,
+              .holds = [](std::span<uint64_t const> immediates) { return immediates[0] == 0; } },
+            { .operation = Operation::F64Const,
+              .fact = machine::Fact::ImmediateIsZero,
+              .holds = [](std::span<uint64_t const> immediates) { return immediates[0] == 0; } },
             { .operation = Operation::CheckAlignment,
               .fact = machine::Fact::SpanIsOne,
               .holds = [](std::span<uint64_t const> immediates) { return immediates[2] == 1; } },
@@ -3392,7 +3385,6 @@ namespace
         switch (row.emitter.kind)
         {
             case EmitterKind::Nothing: return;
-            case EmitterKind::FloatConstant: define(index, floatConstant(type, immediates[0])); return;
             case EmitterKind::Rounding:
                 define(index,
                        nearestSse41(_writer,

@@ -98,10 +98,13 @@ enum class Fact : uint8_t
     /// replaceLane's scalar (its second operand) is a float, in a Float register: its lane 0 is inserted, not
     /// a General register.
     ScalarIsFloat,
+    /// The instruction's immediate 0 is 0: a float constant's bits are +0.0's, which a register's xor with
+    /// itself makes (x86-64's FloatConstant).
+    ImmediateIsZero,
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::ScalarIsFloat;
+inline constexpr auto LastFact = Fact::ImmediateIsZero;
 
 /// The most Facts a Facts holds: one bit of its 64 each (#528's E1, widened from 32 for stages 3 to 7).
 inline constexpr auto FactCapacity = 64U;
