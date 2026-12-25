@@ -196,6 +196,12 @@ endfunction()
 if(ISOLINE_INSTALL)
     include(CMakePackageConfigHelpers)
     isoline_install()
+    # The command-line tool, in an install component of its own that a plain `cmake --install` leaves out: a
+    # release archive installs it beside the package (.github/workflows/release.yml), by
+    # `cmake --install <build> --component isoline-cli`.
+    if(TARGET isoline)
+        install(TARGETS isoline RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT isoline-cli EXCLUDE_FROM_ALL)
+    endif()
 endif()
 
 # --- the tests that install the package ------------------------------------------------------------
