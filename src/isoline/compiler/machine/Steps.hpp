@@ -38,6 +38,10 @@ enum class Fact : uint8_t
     SharedLimit,            ///< The memory's bound is read from its shared limit.
     /// The offset plus the access's span fits the target's address displacement (x86-64's checkMemory end).
     EndFitsDisplacement,
+    DivisionByShift,         ///< A division by a constant is a shift: the divisor is a power of two.
+    DivisionAddsBack,        ///< A division by a constant multiplies, then adds the dividend back.
+    ShiftIsZero,             ///< A division by a constant's final shift is 0: the divisor is 1.
+    MultiplierFitsImmediate, ///< A division by a constant's multiplier fits a signed 32-bit immediate.
 };
 
 /// A set of Facts: one bit per Fact.

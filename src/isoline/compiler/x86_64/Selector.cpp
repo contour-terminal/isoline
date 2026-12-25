@@ -28,6 +28,7 @@
 #include <isoline/compiler/intermediate/FrameAccounting.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/KnownBits.hpp>
+#include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/FoldRules.hpp>
 #include <isoline/compiler/machine/Linearize.hpp>
 #include <isoline/compiler/x86_64/LoweringVector.hpp>
@@ -2523,6 +2524,25 @@ namespace
             return facts;
         }
 
+        /// What holds of an unsigned 32-bit division by @p divisor (machine::unsignedDivision32()), as its
+        /// row's steps test it.
+        [[nodiscard]] static machine::Facts divisionFactsOf(uint32_t divisor)
+        {
+            using machine::Fact;
+            auto const plan = machine::unsignedDivision32(divisor);
+            Require(plan.has_value()); // RhsNonZeroConst matched a nonzero divisor
+            auto facts = machine::Facts {};
+            if (plan->kind == machine::UnsignedDivisionKind::Shift)
+                facts = facts.with(Fact::DivisionByShift);
+            if (plan->kind == machine::UnsignedDivisionKind::MultiplyAdd)
+                facts = facts.with(Fact::DivisionAddsBack);
+            if (plan->shift == 0)
+                facts = facts.with(Fact::ShiftIsZero);
+            if (plan->multiplier <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max()))
+                facts = facts.with(Fact::MultiplierFitsImmediate);
+            return facts;
+        }
+
         /// The operand a selection row of @p pattern reads as an immediate, not a register, if it reads one.
         [[nodiscard]] static constexpr std::optional<std::size_t> constantOperandOf(Pattern pattern) noexcept
         {
@@ -2571,6 +2591,8 @@ namespace
             auto facts = factsOf(index, used);
             if (constant && fitsByte(*constant))
                 facts = facts.with(machine::Fact::ImmediateEncodes);
+            if (constant && (row == StepRowId::DivUnsignedConst || row == StepRowId::RemUnsignedConst))
+                facts = facts.unitedWith(divisionFactsOf(static_cast<uint32_t>(*constant)));
             auto const isI32 = !operands.empty() && _function.typeOf(operands[0]) == Type::I32;
             auto const inputs =
                 StepInputs { .facts = facts,
@@ -4045,19 +4067,6 @@ namespace
                 case Sequence::ConvertU64:
                     return type == Type::F32 ? convertU64ToF32(_writer, a) : convertU64ToF64(_writer, a);
                 case Sequence::PopcntBaseline: return popcntBaseline(_writer, integerWidthOf(type), a);
-                case Sequence::DivUnsignedConst:
-                case Sequence::RemUnsignedConst: {
-                    Require(type == Type::I32); // only I32 rows name these sequences
-                    auto const plan =
-                        machine::unsignedDivision32(static_cast<uint32_t>(*constantOf(operands[1])));
-                    Require(plan.has_value()); // RhsNonZeroConst matched a nonzero divisor
-                    return divideUnsignedByConstant(_writer,
-                                                    *plan,
-                                                    sequence == Sequence::DivUnsignedConst
-                                                        ? DivisionResult::Quotient
-                                                        : DivisionResult::Remainder,
-                                                    a);
-                }
                 case Sequence::CanonicalizeNan: return canonicalizeNan(_writer, floatWidthOf(type), a);
             }
             Require(false);

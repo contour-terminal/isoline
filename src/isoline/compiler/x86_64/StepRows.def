@@ -255,4 +255,55 @@ ISOLINE_X86_64_STEP_ROW(CtzBaseline64,
     instruction(Mnemonic::Cmovcc64RR, { condition(Equal), useDef(Result), use(General0) }))
 
 
+// An unsigned 32-bit division by its constant operand, by machine::unsignedDivision32()'s plan, whose fields
+// enter as the immediate's transforms. A power of two (DivisionByShift): a whole copy of the dividend, shr
+// by the shift unless it is 0. Otherwise the dividend zero-extended (zeroExtended()) times the multiplier,
+// imul by an imm32 where it fits one, else by a register holding it; under DivisionAddsBack, shr 32 and the
+// dividend added back; then shr by the shift.
+ISOLINE_X86_64_STEP_ROW(DivUnsignedConst,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Shr32RI8, { useDef(Result), constantOperand(DivisionShift) },
+                Facts { DivisionByShift }, Facts { ShiftIsZero }),
+    derive(ZeroExtended, { def(General0), use(Operand0) }, {}, Facts { DivisionByShift }),
+    instruction(Mnemonic::Imul64RRI, { def(Result), use(General0), constantOperand(DivisionMultiplier) },
+                Facts { MultiplierFitsImmediate }, Facts { DivisionByShift }),
+    constantOfWidth(Bits32, General1, ConstantOperandIndex, DivisionMultiplierBits,
+                    {}, Facts { DivisionByShift, MultiplierFitsImmediate }),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(General0) }, {}, Facts { DivisionByShift, MultiplierFitsImmediate }),
+    instruction(Mnemonic::Imul64RR, { useDef(Result), use(General1) }, {}, Facts { DivisionByShift, MultiplierFitsImmediate }),
+    instruction(Mnemonic::Shr64RI8, { useDef(Result), immediateValue(32) }, Facts { DivisionAddsBack }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Add64RR, { useDef(Result), use(General0) }, Facts { DivisionAddsBack }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Shr64RI8, { useDef(Result), constantOperand(DivisionShift) }, {}, Facts { DivisionByShift }))
+
+// An unsigned 32-bit remainder by its constant operand. A power of two: a whole copy of the dividend, and its
+// and with the divisor less one. Otherwise the quotient as DivUnsignedConst's, then the dividend less the
+// quotient times the divisor (imul r32, imm32; sub r32). The remainder is written over the zero-extending
+// copy of the dividend, or, where its high half is known zero (and zeroExtended() returned the dividend
+// itself), over a whole copy of it.
+ISOLINE_X86_64_STEP_ROW(RemUnsignedConst,
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, Facts { DivisionByShift }),
+    instruction(Mnemonic::And32RI, { useDef(Result), constantOperand(DivisorLessOne) }, Facts { DivisionByShift }),
+    derive(ZeroExtended, { def(General0), use(Operand0) }, Facts { HighHalfZero }, Facts { DivisionByShift }),
+    derive(ZeroExtended, { def(Result), use(Operand0) }, {}, Facts { DivisionByShift, HighHalfZero }),
+    instruction(Mnemonic::Imul64RRI, { def(General2), use(General0), constantOperand(DivisionMultiplier) },
+                Facts { MultiplierFitsImmediate, HighHalfZero }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Imul64RRI, { def(General2), use(Result), constantOperand(DivisionMultiplier) },
+                Facts { MultiplierFitsImmediate }, Facts { DivisionByShift, HighHalfZero }),
+    constantOfWidth(Bits32, General1, ConstantOperandIndex, DivisionMultiplierBits,
+                    {}, Facts { DivisionByShift, MultiplierFitsImmediate }),
+    instruction(Mnemonic::Mov64RR, { def(General2), use(General0) },
+                Facts { HighHalfZero }, Facts { DivisionByShift, MultiplierFitsImmediate }),
+    instruction(Mnemonic::Mov64RR, { def(General2), use(Result) },
+                {}, Facts { DivisionByShift, MultiplierFitsImmediate, HighHalfZero }),
+    instruction(Mnemonic::Imul64RR, { useDef(General2), use(General1) }, {}, Facts { DivisionByShift, MultiplierFitsImmediate }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General2), immediateValue(32) }, Facts { DivisionAddsBack }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Add64RR, { useDef(General2), use(General0) },
+                Facts { DivisionAddsBack, HighHalfZero }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Add64RR, { useDef(General2), use(Result) },
+                Facts { DivisionAddsBack }, Facts { DivisionByShift, HighHalfZero }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General2), constantOperand(DivisionShift) }, {}, Facts { DivisionByShift }),
+    instruction(Mnemonic::Imul32RRI, { def(General3), use(General2), constantOperand(Divisor) }, {}, Facts { DivisionByShift }),
+    instruction(Mnemonic::Mov64RR, { def(Result), use(Operand0) }, Facts { HighHalfZero }, Facts { DivisionByShift }),
+    instruction(Mnemonic::Sub32RR, { useDef(Result), use(General3) }, {}, Facts { DivisionByShift }))
+
 // clang-format on
