@@ -827,4 +827,44 @@ ISOLINE_X86_64_STEP_ROW(CanonicalizeNan,
     instruction(Mnemonic::MovdXR, { def(Result), use(General0) }, {}, Facts { ResultIsWide }),
     instruction(Mnemonic::MovqXR, { def(Result), use(General0) }, Facts { ResultIsWide }))
 
+// f32.convert_i32_u and f64.convert_i32_u (#538): the operand zero-extended (ZeroExtended: none where its high
+// half is known zero), then the row's 64-bit cvtsi2ss or cvtsi2sd, signed, of every u32.
+ISOLINE_X86_64_STEP_ROW(ConvertU32,
+    derive(ZeroExtended, { def(General0), use(Operand0) }),
+    rowForm({ def(Result), use(General0) }))
+
+// f32.convert_i64_u: below 2^63 the signed cvtsi2ss of the operand; at or above it the conversion of half the
+// operand, its low bit or'd back in so that it rounds as the whole does, doubled; the bits of both, the second
+// picked by cmovs where the operand's sign is set, and back.
+ISOLINE_X86_64_STEP_ROW(ConvertU64To32,
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }),
+    instruction(Mnemonic::And64RI8, { useDef(General1), immediateValue(1) }),
+    instruction(Mnemonic::Or64RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::Cvtsi2ss64, { def(Float0), use(General0) }),
+    instruction(Mnemonic::AddssRR, { useDef(Float0), use(Float0) }),
+    instruction(Mnemonic::Cvtsi2ss64, { def(Float1), use(Operand0) }),
+    instruction(Mnemonic::MovdRX, { def(General2), use(Float0) }),
+    instruction(Mnemonic::MovdRX, { def(General3), use(Float1) }),
+    instruction(Mnemonic::Test64RR, { use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc32RR, { condition(Sign), useDef(General3), use(General2) }),
+    instruction(Mnemonic::MovdXR, { def(Result), use(General3) }))
+
+// f64.convert_i64_u: the same of cvtsi2sd and 64-bit bits.
+ISOLINE_X86_64_STEP_ROW(ConvertU64To64,
+    instruction(Mnemonic::Mov64RR, { def(General0), use(Operand0) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General0), immediateValue(1) }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }),
+    instruction(Mnemonic::And64RI8, { useDef(General1), immediateValue(1) }),
+    instruction(Mnemonic::Or64RR, { useDef(General0), use(General1) }),
+    instruction(Mnemonic::Cvtsi2sd64, { def(Float0), use(General0) }),
+    instruction(Mnemonic::AddsdRR, { useDef(Float0), use(Float0) }),
+    instruction(Mnemonic::Cvtsi2sd64, { def(Float1), use(Operand0) }),
+    instruction(Mnemonic::MovqRX, { def(General2), use(Float0) }),
+    instruction(Mnemonic::MovqRX, { def(General3), use(Float1) }),
+    instruction(Mnemonic::Test64RR, { use(Operand0), use(Operand0) }),
+    instruction(Mnemonic::Cmovcc64RR, { condition(Sign), useDef(General3), use(General2) }),
+    instruction(Mnemonic::MovqXR, { def(Result), use(General3) }))
+
 // clang-format on

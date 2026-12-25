@@ -417,12 +417,10 @@ enum class Sequence : uint8_t
 {
     TruncateChecked,    ///< truncateChecked() of the operation's TruncationTable row.
     TruncateSaturating, ///< truncateSaturating() of the operation's TruncationTable row.
-    ConvertU32,         ///< convertU32().
-    ConvertU64,         ///< convertU64ToF32() or convertU64ToF64().
 };
 
 /// The last Sequence enumerator.
-inline constexpr auto LastSequence = Sequence::ConvertU64;
+inline constexpr auto LastSequence = Sequence::TruncateSaturating;
 
 /// The Emitter column: what interprets a row, and the data it is given.
 struct Emission

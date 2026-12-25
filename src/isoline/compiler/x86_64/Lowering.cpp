@@ -151,14 +151,6 @@ namespace
         return copy;
     }
 
-    /// The bits of float @p a in a new General register.
-    VirtualRegister bitsInGeneral(Writer const& writer, FloatWidth width, VirtualRegister a)
-    {
-        auto const bits = writer.general();
-        writer.emit(pick(width, Mnemonic::MovdRX, Mnemonic::MovqRX), { writer.def(bits), writer.use(a) });
-        return bits;
-    }
-
     /// A float of the bits in General @p bits, in a new Float register.
     VirtualRegister bitsInFloat(Writer const& writer, FloatWidth width, VirtualRegister bits)
     {
@@ -592,50 +584,6 @@ VirtualRegister truncSatF64ToU64(Writer const& writer, VirtualRegister a)
     auto const row = truncationOf(intermediate::Operation::I64TruncSatF64U);
     Require(row.has_value());
     return truncateSaturating(writer, *row, a);
-}
-
-VirtualRegister convertU32(Writer const& writer, FloatWidth width, VirtualRegister a)
-{
-    auto const extended = zeroExtended(writer, a);
-    auto const result = writer.vector();
-    writer.emit(pick(width, Mnemonic::Cvtsi2ss64, Mnemonic::Cvtsi2sd64),
-                { writer.def(result), writer.use(extended) });
-    return result;
-}
-
-namespace
-{
-    /// convertU64ToF32() and convertU64ToF64().
-    VirtualRegister convertU64(Writer const& writer, FloatWidth width, VirtualRegister a)
-    {
-        auto const convert = pick(width, Mnemonic::Cvtsi2ss64, Mnemonic::Cvtsi2sd64);
-        auto const half = copyInteger(writer, IntegerWidth::Bits64, a);
-        writer.emit(Mnemonic::Shr64RI8, { writer.useDef(half), immediate(1) });
-        auto const lowest = copyInteger(writer, IntegerWidth::Bits64, a);
-        writer.emit(Mnemonic::And64RI8, { writer.useDef(lowest), immediate(1) });
-        writer.emit(Mnemonic::Or64RR, { writer.useDef(half), writer.use(lowest) });
-        auto const doubled = writer.vector();
-        writer.emit(convert, { writer.def(doubled), writer.use(half) });
-        writer.emit(pick(width, Mnemonic::AddssRR, Mnemonic::AddsdRR),
-                    { writer.useDef(doubled), writer.use(doubled) });
-        auto const direct = writer.vector();
-        writer.emit(convert, { writer.def(direct), writer.use(a) });
-        auto const large = bitsInGeneral(writer, width, doubled);
-        auto const result = bitsInGeneral(writer, width, direct);
-        writer.emit(Mnemonic::Test64RR, { writer.use(a), writer.use(a) });
-        conditionalMove(writer, bitsOf(width), ConditionCode::Sign, result, large);
-        return bitsInFloat(writer, width, result);
-    }
-} // namespace
-
-VirtualRegister convertU64ToF32(Writer const& writer, VirtualRegister a)
-{
-    return convertU64(writer, FloatWidth::Single, a);
-}
-
-VirtualRegister convertU64ToF64(Writer const& writer, VirtualRegister a)
-{
-    return convertU64(writer, FloatWidth::Double, a);
 }
 
 MachineOperand addressOperand(Writer const& writer, GuardedAddress const& address)

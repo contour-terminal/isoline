@@ -663,19 +663,6 @@ enum class RoundingMode : uint8_t
 /// i64.trunc_sat_f64_u: truncateSaturating() of its row.
 [[nodiscard]] machine::VirtualRegister truncSatF64ToU64(Writer const& writer, machine::VirtualRegister a);
 
-/// f32/f64.convert_i32_u: the zero-extended value (the value itself when the block last wrote it with a
-/// 32-bit form) converted as a signed 64-bit one.
-[[nodiscard]] machine::VirtualRegister convertU32(Writer const& writer,
-                                                  FloatWidth width,
-                                                  machine::VirtualRegister a);
-
-/// f32.convert_i64_u: the value converted directly when its sign bit is clear, else its half (its lowest bit
-/// or'd back in, so the rounding stays exact) converted and doubled; the two selected on the sign.
-[[nodiscard]] machine::VirtualRegister convertU64ToF32(Writer const& writer, machine::VirtualRegister a);
-
-/// f64.convert_i64_u: as convertU64ToF32().
-[[nodiscard]] machine::VirtualRegister convertU64ToF64(Writer const& writer, machine::VirtualRegister a);
-
 /// One checkMemory's operands and immediates.
 struct MemoryCheck
 {

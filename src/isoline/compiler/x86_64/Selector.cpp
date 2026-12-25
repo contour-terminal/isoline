@@ -3915,7 +3915,6 @@ namespace
     {
         auto const& instruction = _function.instruction(index);
         auto const operands = operandsOf(index);
-        auto const type = instruction.type;
         auto const a = registerOf(operands[0]);
         auto const result = [&]() -> VirtualRegister {
             switch (sequence)
@@ -3927,9 +3926,6 @@ namespace
                     return sequence == Sequence::TruncateChecked ? truncateChecked(_writer, *row, a)
                                                                  : truncateSaturating(_writer, *row, a);
                 }
-                case Sequence::ConvertU32: return convertU32(_writer, floatWidthOf(type), a);
-                case Sequence::ConvertU64:
-                    return type == Type::F32 ? convertU64ToF32(_writer, a) : convertU64ToF64(_writer, a);
             }
             Require(false);
             return a; // uncovered(sequence-without-case)
