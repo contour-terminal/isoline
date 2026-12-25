@@ -141,10 +141,6 @@ arm64:F64x2Sub
 arm64:F64x2Trunc
 arm64:Fence
 arm64:HeapBase
-arm64:I16x8LeS
-arm64:I16x8LeU
-arm64:I16x8LtS
-arm64:I16x8LtU
 arm64:I16x8ShlImmediate
 arm64:I16x8ShrSImmediate
 arm64:I16x8ShrUImmediate
@@ -158,10 +154,6 @@ arm64:I32TruncSatF32S
 arm64:I32TruncSatF32U
 arm64:I32TruncSatF64S
 arm64:I32TruncSatF64U
-arm64:I32x4LeS
-arm64:I32x4LeU
-arm64:I32x4LtS
-arm64:I32x4LtU
 arm64:I32x4RelaxedTruncF32x4S
 arm64:I32x4RelaxedTruncF32x4SProduction
 arm64:I32x4RelaxedTruncF32x4U
@@ -180,15 +172,9 @@ arm64:I64TruncSatF32S
 arm64:I64TruncSatF32U
 arm64:I64TruncSatF64S
 arm64:I64TruncSatF64U
-arm64:I64x2LeS
-arm64:I64x2LtS
 arm64:I64x2ShlImmediate
 arm64:I64x2ShrSImmediate
 arm64:I64x2ShrUImmediate
-arm64:I8x16LeS
-arm64:I8x16LeU
-arm64:I8x16LtS
-arm64:I8x16LtU
 arm64:I8x16ShlImmediate
 arm64:I8x16ShrSImmediate
 arm64:I8x16ShrUImmediate

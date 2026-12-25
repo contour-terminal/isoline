@@ -7697,6 +7697,7 @@ TEST_CASE("Arm64Steps.sharedRowsTakeTheFastPath")
     namespace arm64 = isoline::compiler::arm64;
     STATIC_CHECK(arm64::stepRow(StepRowId::Unary).shape == machine::StepRowShape::Single);
     STATIC_CHECK(arm64::stepRow(StepRowId::Binary).shape == machine::StepRowShape::Single);
+    STATIC_CHECK(arm64::stepRow(StepRowId::SwappedBinary).shape == machine::StepRowShape::Single);
 }
 
 TEST_CASE("Arm64Steps.swappedVectorInstructionsEmitTheOldCode")
