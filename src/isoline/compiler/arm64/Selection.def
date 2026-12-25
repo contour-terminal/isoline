@@ -303,8 +303,8 @@ ISOLINE_ARM64_SELECTION(CaughtValue,        CaughtValue,       Any,             
 // SpeculationBarrier::AfterClamp), allocations and bulk operations through their stubs, casts by a kind mask
 // or the supertype display. writeBarrier is BarrierKind::None's: nothing.
 ISOLINE_ARM64_SELECTION(HeapBase,          HeapBase,          Any,                    Baseline, 4,  steps(arm64::StepRowId::HeapBase))
-ISOLINE_ARM64_SELECTION(AllocateStruct,    AllocateStruct,    Any,                    Baseline, 12, special(AllocateObject))
-ISOLINE_ARM64_SELECTION(AllocateArray,     AllocateArray,     Any,                    Baseline, 12, special(AllocateObject))
+ISOLINE_ARM64_SELECTION(AllocateStruct,    AllocateStruct,    Any,                    Baseline, 12, stubCall(arm64::StubRowId::AllocateStructNew))
+ISOLINE_ARM64_SELECTION(AllocateArray,     AllocateArray,     Any,                    Baseline, 12, stubCall(arm64::StubRowId::AllocateArrayNewDefault))
 ISOLINE_ARM64_SELECTION(ReserveObject,     ReserveObject,     Any,                    Baseline, 24, special(ReserveObject))
 ISOLINE_ARM64_SELECTION(ReserveArray,      ReserveArray,      Any,                    Baseline, 28, special(ReserveObject))
 ISOLINE_ARM64_SELECTION(LoadField,         LoadField,         Any,                    Baseline, 7,  steps(arm64::StepRowId::LoadField, arm64::FormTable::FieldLoad))
@@ -313,7 +313,7 @@ ISOLINE_ARM64_SELECTION(WriteBarrier,      WriteBarrier,      Any,              
 ISOLINE_ARM64_SELECTION(ArrayLength,       ArrayLength,       Any,                    Baseline, 7,  steps(arm64::StepRowId::ArrayLength))
 ISOLINE_ARM64_SELECTION(CheckArrayIndex,   CheckArrayIndex,   Any,                    Baseline, 14, steps(arm64::StepRowId::CheckArrayIndex))
 ISOLINE_ARM64_SELECTION(TestCast,          TestCast,          Any,                    Baseline, 22, special(TestCast))
-ISOLINE_ARM64_SELECTION(BulkArray,         BulkArray,         Any,                    Baseline, 12, special(BulkArray))
+ISOLINE_ARM64_SELECTION(BulkArray,         BulkArray,         Any,                    Baseline, 12, stubCall(arm64::StubRowId::BulkArrayFill))
 ISOLINE_ARM64_SELECTION(CopyArrayInline,   CopyArrayInline,   Any,                    Baseline, 44, special(CopyArrayInline))
 ISOLINE_ARM64_SELECTION(RefEq,             RefEq,             Any,                    Baseline, 3,  steps(arm64::StepRowId::RefEq))
 ISOLINE_ARM64_SELECTION(RefI31,            RefI31,            Any,                    Baseline, 3,  steps(arm64::StepRowId::RefI31))

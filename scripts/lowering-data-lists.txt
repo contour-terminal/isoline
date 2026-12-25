@@ -5,14 +5,11 @@
 # only shrink, and #528 is done when they are empty.
 
 [emitter]
-arm64:AllocateArray
-arm64:AllocateStruct
 arm64:Branch
 arm64:BranchBitTest
 arm64:BranchCompare
 arm64:BranchFloatCompare
 arm64:BranchZeroTest
-arm64:BulkArray
 arm64:Call
 arm64:CallImport
 arm64:CallIndirect

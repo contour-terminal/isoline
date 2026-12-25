@@ -549,9 +549,7 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::ThrowReference:
         case EmitterKind::Shuffle:
         case EmitterKind::TestCast:
-        case EmitterKind::AllocateObject:
         case EmitterKind::ReserveObject:
-        case EmitterKind::BulkArray:
         case EmitterKind::ConvertView: return emitters::special(emitter.kind);
         case EmitterKind::Steps:
             if (emitter.forms != isoline::compiler::arm64::FormTable::None)
@@ -563,6 +561,8 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
                                                                    emitter.lanes);
         case EmitterKind::Unlowered:
             return emitters::unlowered(static_cast<isoline::Feature>(emitter.parameter));
+        case EmitterKind::StubCall:
+            return emitters::stubCall(static_cast<isoline::compiler::arm64::StubRowId>(emitter.parameter));
         case EmitterKind::Branch: return emitters::pair(emitter.kind, emitter.form, emitter.alternate);
         default: return emitters::of(emitter.kind, emitter.form);
     }

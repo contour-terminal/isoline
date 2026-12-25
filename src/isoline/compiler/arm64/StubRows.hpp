@@ -13,6 +13,7 @@
 #include <span>
 #include <utility>
 
+#include <isoline/binary/Opcode.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/StubCalls.hpp>
@@ -34,6 +35,9 @@ namespace detail
     /// file of no row yet still makes an array.
     inline constexpr auto StubRowRows = [] {
         using namespace machine::stubWords;
+        // The words any arm64 function of the same names would hide.
+        using machine::stubWords::constant;
+        using machine::stubWords::immediate;
         using enum RuntimeStub;
         using enum machine::StubResult;
         return std::to_array<machine::StubCallRow>({

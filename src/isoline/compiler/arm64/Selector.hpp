@@ -305,11 +305,8 @@ enum class EmitterKind : uint8_t
     Shuffle, ///< i8x16.shuffle by ShufflePatternTable's cheapest match (D12), as steps (shufflePattern()).
     // Garbage collection (P20b Task 24; LoweringAggregates.cpp), from TestCast to ConvertView one group.
     TestCast, ///< testCast: a kind mask, or the supertype display of the header's TypeId (D11).
-    /// allocateStruct and allocateArray: the operands to the host scratch, then the AllocateObject stub.
-    AllocateObject,
     /// reserveObject: the inline allocation's bump, its room, steps and interrupt tested without a branch.
     ReserveObject,
-    BulkArray, ///< bulkArray: the operands to the host scratch, then the BulkArray stub.
     /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.
     CopyArrayInline,
     ConvertView, ///< convertView: the word's view byte rewritten, a null's to its hierarchy's bottom.

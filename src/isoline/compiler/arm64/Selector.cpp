@@ -81,6 +81,57 @@ namespace
         return type == Type::I32 ? OperandWidth::W32 : OperandWidth::X64;
     }
 
+    /// How the instruction chooses its stub row among the rows from the one its selection row names: by an
+    /// index added to that row's StubRowId.
+    enum class StubChoice : uint8_t
+    {
+        DefaultWithoutOperands, ///< 1 where it takes no operands (struct.new_default), else 0.
+        Immediate0,             ///< Its immediate 0 (a bulk array operation's BulkArrayKind).
+        Immediate1,             ///< Its immediate 1 (an array allocation's ArraySource).
+    };
+
+    /// One stub row the instruction chooses from.
+    struct StubChoiceRow
+    {
+        StubRowId row;     ///< The first row, which the selection row names.
+        StubChoice choice; ///< How the instruction chooses its row from it.
+    };
+
+    /// Every stub row whose instruction chooses its row (StubRows.def's GC rows).
+    inline constexpr auto StubChoiceTable = std::to_array<StubChoiceRow>({
+        { .row = StubRowId::AllocateStructNew, .choice = StubChoice::DefaultWithoutOperands },
+        { .row = StubRowId::AllocateArrayNewDefault, .choice = StubChoice::Immediate1 },
+        { .row = StubRowId::BulkArrayFill, .choice = StubChoice::Immediate0 },
+    });
+
+    /// @return Whether the stub rows from @p first on are those of @p table's opcodes, in its order, each of
+    ///         @p stub.
+    template <typename Table>
+    [[nodiscard]] constexpr bool stubRowsFollow(StubRowId first,
+                                                RuntimeStub stub,
+                                                Table const& table) noexcept
+    {
+        for (auto const [offset, entry]: core::views::enumerate(table))
+        {
+            auto const& row = stubRow(static_cast<StubRowId>(std::to_underlying(first) + offset));
+            if (row.stub != stub || row.parameter != std::to_underlying(entry.opcode))
+                return false;
+        }
+        return true;
+    }
+
+    static_assert(stubRowsFollow(StubRowId::AllocateArrayNewDefault,
+                                 RuntimeStub::AllocateObject,
+                                 ArraySourceOpcodeTable),
+                  "StubRows.def's array allocations follow ArraySourceOpcodeTable");
+    static_assert(stubRowsFollow(StubRowId::BulkArrayFill, RuntimeStub::BulkArray, BulkArrayOpcodeTable),
+                  "StubRows.def's bulk array operations follow BulkArrayOpcodeTable");
+    static_assert(stubRow(StubRowId::AllocateStructNew).parameter
+                          == std::to_underlying(binary::Opcode::StructNew)
+                      && stubRow(StubRowId::AllocateStructNewDefault).parameter
+                             == std::to_underlying(binary::Opcode::StructNewDefault),
+                  "StubRows.def's struct allocations are struct.new's, then struct.new_default's");
+
     /// How the instruction chooses its step row among the rows from the one its selection row names: by an
     /// index added to that row's StepRowId.
     enum class StepChoice : uint8_t
@@ -1995,9 +2046,7 @@ namespace
                 case EmitterKind::Throw:
                 case EmitterKind::ThrowReference:
                 case EmitterKind::TestCast:
-                case EmitterKind::AllocateObject:
                 case EmitterKind::ReserveObject:
-                case EmitterKind::BulkArray:
                 case EmitterKind::CopyArrayInline:
                 case EmitterKind::ConvertView:
                 case EmitterKind::Unlowered:
@@ -3489,7 +3538,6 @@ namespace
         // ---------------------------------------------------------------------------------------------
 
         void emitAggregate(Emission const& emitter, uint32_t index);
-        void emitStubbedAggregate(RuntimeStub stub, uint64_t opcode, uint64_t a, uint64_t b, uint32_t index);
         /// A call of stub @p stub on the execution state, the instance context and @p words, each one 64-bit
         /// word, as CallStub's; a failed status to the trap exit.
         /// @return The stub's value.
@@ -3498,6 +3546,9 @@ namespace
         /// order (machine::stubWordRegisters()), each constant by Pseudo::MoveConstant, callStubOf(), and the
         /// instruction's result the stub's value where the row says.
         void emitStubCall(StubRowId row, uint32_t index);
+        /// The stub row the instruction at @p index chooses from @p row on (StubChoiceTable): @p row itself
+        /// where none is chosen.
+        [[nodiscard]] StubRowId chosenStubRow(StubRowId row, uint32_t index) const;
         [[nodiscard]] HeapRegisters const& heapOf(ValueId base);
         /// The object @p object as this block checked it under the heapBase @p base, for @p reach bytes at
         /// least: found, its reach extended where needed, or checked here (D12).
@@ -4092,15 +4143,11 @@ namespace
                 return;
             case EmitterKind::Steps: emitStepRow(emitter, index); return;
             case EmitterKind::StubCall:
-                // uncovered-begin(stub-row-none-yet)
-                emitStubCall(static_cast<StubRowId>(emitter.parameter), index);
+                emitStubCall(chosenStubRow(static_cast<StubRowId>(emitter.parameter), index), index);
                 return;
-                // uncovered-end(stub-row-none-yet)
             case EmitterKind::Shuffle: emitShuffle(index); return;
             case EmitterKind::TestCast:
-            case EmitterKind::AllocateObject:
             case EmitterKind::ReserveObject:
-            case EmitterKind::BulkArray:
             case EmitterKind::CopyArrayInline:
             case EmitterKind::ConvertView: emitAggregate(emitter, index); return;
             // uncovered-begin(unlowered-refused-before-emission)
@@ -4143,43 +4190,40 @@ namespace
         return *_heaps[position];
     }
 
-    void FunctionSelection::emitStubbedAggregate(
-        RuntimeStub stub, uint64_t opcode, uint64_t a, uint64_t b, uint32_t index)
+    StubRowId FunctionSelection::chosenStubRow(StubRowId row, uint32_t index) const
     {
-        // The operands cross the host scratch, one value per cell, as a throw's payload does: the stub roots
-        // them while it runs, so that an allocation's collection rewrites them in place (D18).
-        auto const operands = ownOperandsOf(index);
-        if (!operands.empty())
+        auto const found = std::ranges::find(StubChoiceTable, row, &StubChoiceRow::row);
+        if (found == StubChoiceTable.end())
+            return row;
+        auto const offset = [&]() -> uint64_t {
+            switch (found->choice)
+            {
+                case StubChoice::DefaultWithoutOperands: return ownOperandsOf(index).empty() ? 1 : 0;
+                case StubChoice::Immediate0: return immediatesOf(index)[0];
+                case StubChoice::Immediate1: return immediatesOf(index)[1];
+            }
+            return 0; // uncovered(exhaustive-switch)
+        }();
+        return static_cast<StubRowId>(std::to_underlying(row) + offset);
+    }
+
+    void FunctionSelection::emitStubCall(StubRowId row, uint32_t index)
+    {
+        auto const& stub = stubRow(row);
+        auto const operands = operandsOf(index);
+        auto const own = ownOperandsOf(index);
+        // The operands cross the host scratch, one value per cell, for a stub that roots them while it runs,
+        // so that an allocation's collection rewrites them in place (D18).
+        if (machine::passesOperandsInScratch(stub.stub) && !own.empty())
         {
             auto const cells = hostScratchCells();
-            for (auto const [cell, value]: core::views::enumerate(operands))
+            for (auto const [cell, value]: core::views::enumerate(own))
             {
                 auto const [base, displacement] = scratchCellOf(cells, static_cast<uint64_t>(cell));
                 transferCell(
                     registerOf(value), _function.typeOf(value), base, displacement, SaveTransfer::Save);
             }
         }
-        // The instruction and its two immediates, each one 64-bit word.
-        auto words = std::array<VirtualRegister, 3> {};
-        for (auto const [position, word]: core::views::enumerate(std::array { opcode, a, b }))
-        {
-            auto const reg = _writer.create(RegisterClass::General);
-            _writer.emit(Pseudo::MoveConstant,
-                         { _writer.def(reg),
-                           immediate(static_cast<int64_t>(word)),
-                           immediate(std::to_underlying(OperandWidth::X64)) });
-            words[static_cast<std::size_t>(position)] = reg;
-        }
-        auto const value = callStubOf(stub, words);
-        if (_function.instruction(index).results.count != 0)
-            define(index, value);
-    }
-
-    // uncovered-begin(stub-row-none-yet)
-    void FunctionSelection::emitStubCall(StubRowId row, uint32_t index)
-    {
-        auto const& stub = stubRow(row);
-        auto const operands = operandsOf(index);
         auto const words = machine::stubWordRegisters<VirtualRegister>(
             stub,
             immediatesOf(index),
@@ -4191,12 +4235,12 @@ namespace
                                immediate(static_cast<int64_t>(value)),
                                immediate(std::to_underlying(OperandWidth::X64)) });
                 return reg;
-            });
+            },
+            own.size());
         auto const value = callStubOf(stub.stub, std::span<VirtualRegister const>(words).first(stub.count));
         if (stub.result == machine::StubResult::Value)
             define(index, value);
     }
-    // uncovered-end(stub-row-none-yet)
 
     VirtualRegister FunctionSelection::callStubOf(RuntimeStub stub, std::span<VirtualRegister const> words)
     {
@@ -4228,7 +4272,6 @@ namespace
 
     void FunctionSelection::emitAggregate(Emission const& emitter, uint32_t index)
     {
-        using binary::Opcode;
         auto const operands = operandsOf(index);
         auto const immediates = immediatesOf(index);
         auto const spectre = _context.config.spectre;
@@ -4267,26 +4310,6 @@ namespace
                                       .barrier = _context.config.speculationBarrier }));
                 return;
             }
-            case EmitterKind::AllocateObject: {
-                auto const typeIndex = immediates[0];
-                if (_function.instruction(index).operation == Operation::AllocateStruct)
-                {
-                    // struct.new_default takes no operands (Translator's AllocateStruct of none): the stub
-                    // decodes none and fills the defaults. A struct of no fields is either alike.
-                    auto const opcode =
-                        ownOperandsOf(index).empty() ? Opcode::StructNewDefault : Opcode::StructNew;
-                    emitStubbedAggregate(
-                        RuntimeStub::AllocateObject, std::to_underlying(opcode), typeIndex, 0, index);
-                    return;
-                }
-                auto const& source = ArraySourceOpcodeTable[immediates[1]];
-                Require(std::to_underlying(source.source) == immediates[1]);
-                auto const b = source.source == intermediate::ArraySource::Fixed ? ownOperandsOf(index).size()
-                                                                                 : immediates[2];
-                emitStubbedAggregate(
-                    RuntimeStub::AllocateObject, std::to_underlying(source.opcode), typeIndex, b, index);
-                return;
-            }
             case EmitterKind::ReserveObject: {
                 auto const typeIndex = static_cast<uint32_t>(immediates[0]);
                 if (_function.instruction(index).operation == Operation::ReserveArray)
@@ -4303,16 +4326,6 @@ namespace
                                      reservationOf(_context.module.module(), typeIndex, immediates[1])));
                 return;
             }
-            case EmitterKind::BulkArray: {
-                auto const& bulk = BulkArrayOpcodeTable[immediates[0]];
-                Require(std::to_underlying(bulk.kind) == immediates[0]);
-                emitStubbedAggregate(RuntimeStub::BulkArray,
-                                     std::to_underlying(bulk.opcode),
-                                     immediates[1],
-                                     immediates[2],
-                                     index);
-            }
-                return;
             case EmitterKind::CopyArrayInline: {
                 // Each array checked once per block under this heapBase (checkedArray()), copied out of the
                 // block's list, which the second check may grow.
