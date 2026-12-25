@@ -1827,7 +1827,7 @@ set(isolineContractRows
     "Contract.Rewrite.substitutionReplacesOnce|index < _next\\.size\\(\\) && _next\\[index\\] == from"
     "Contract.Rewrite.dropsNoParameterOfTheEntry|!isDropped\\(value\\)"
     "Contract.ValidationError.subtypeDeclarationNamesItsSupertype|error\\.supertype\\.has_value\\(\\)"
-    "Contract.Lowering.foldedOffsetFitsADisplacement|check\\.offset <= Int32Maximum"
+    "Contract.Lowering.foldedOffsetFitsADisplacement|bits <= Int32Maximum"
     "Contract.CodeBuffer.oneFaultSitePerInstruction|faultSiteAdmissionOf\\(offset\\(\\), _faultSites\\) == FaultSiteAdmission::Admitted"
     "Contract.CodeBuffer.unwindRecordNeedsAnOpenFrame|_openFrame\\.has_value\\(\\)"
     "Contract.CodeBuffer.unwindRecordWithinItsPrologueRange|prologueOffset <= std::numeric_limits<uint8_t>::max\\(\\)"
