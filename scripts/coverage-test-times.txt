@@ -80,7 +80,7 @@
 28.82 isoline_differential_test.spec-guard.7
 26.57 isoline_component_memory_test
 26.56 isoline_test.Lowering
-25.88 isoline_crosshost_x64_test
+8.63 isoline_crosshost_x64_test
 25.74 isoline_text_linear_time_test
 25.37 isoline_hostile.eachWeightClassStaysWithinItsWeight.checked_arithmetic
 24.89 isoline_fuzz_test.ModuleGenerator.canonicalizedModulesAgreeExactlyInLane2.0
@@ -386,3 +386,22 @@
 1.02 spec.debug-sample.switch.wasm3.core.simd.simd_load
 1.02 spec.debug-sample.switch.wasm3.core.traps
 1.00 spec.debug-sample.switch.wasm3.core.exports
+# Estimated, not measured: the goldens split one entry per row and the CPU-tier and bounds-layout rows added
+# on 2026-12-25 (#534). isoline_crosshost_x64_test's time shared out evenly over its two rows and the rest,
+# each x86-64 matrix row as one of them, each arm64 matrix row as the mean of arm64's rows.
+8.63 isoline_crosshost_x64_test.systemv
+8.63 isoline_crosshost_x64_test.windows
+8.63 isoline_crosshost_matrix.x64-ssse3
+8.63 isoline_crosshost_matrix.x64-sse4.1
+8.63 isoline_crosshost_matrix.x64-sse4.2
+8.63 isoline_crosshost_matrix.x64-avx2
+8.63 isoline_crosshost_matrix.x64-avx512
+8.63 isoline_crosshost_matrix.x64-avx512-full
+8.63 isoline_crosshost_matrix.x64-scalar-gfni
+8.63 isoline_crosshost_matrix.x64-avx2-gfni-avxvnni
+8.63 isoline_crosshost_matrix.x64-zen5
+8.63 isoline_crosshost_matrix.x64-zen5-guard-parity
+8.63 isoline_crosshost_matrix.x64-zen5-guard-capped
+8.63 isoline_crosshost_matrix.x64-spectre-off
+8.63 isoline_crosshost_matrix.x64-polls
+8.63 isoline_crosshost_matrix.x64-windows-zen5

@@ -298,22 +298,32 @@ TEST_CASE("Reader.refusesMalformedNumbers")
     }));
 }
 
+// The JSON texts of these cases are constants of their own, never raw strings within a CHECK's arguments:
+// MSVC's modules build reads the escapes of a raw string in a macro's arguments, \" and \u among them.
 TEST_CASE("Reader.escapes")
 {
-    CHECK(valueOf(R"("\"\\\/\b\f\n\r\t")") == Value("\"\\/\b\f\n\r\t"));
-    CHECK(valueOf(R"("a\u0041\u00e9\u00E9\u20AC\uFFFFz")")
-          == Value("aA\xC3\xA9\xC3\xA9\xE2\x82\xAC\xEF\xBF\xBFz"));
-    CHECK(valueOf(R"("\u0000")") == Value(std::string(1, '\0')));
-    CHECK(valueOf(R"("\u007F\u0080\u07FF\u0800")") == Value("\x7F\xC2\x80\xDF\xBF\xE0\xA0\x80"));
-    CHECK(valueOf(R"({"\u0061":1})") == Value(Object { { "a", 1 } }));
+    constexpr auto Simple = std::string_view { R"("\"\\\/\b\f\n\r\t")" };
+    constexpr auto Basic = std::string_view { R"("a\u0041\u00e9\u00E9\u20AC\uFFFFz")" };
+    constexpr auto Nul = std::string_view { R"("\u0000")" };
+    constexpr auto Edges = std::string_view { R"("\u007F\u0080\u07FF\u0800")" };
+    constexpr auto Name = std::string_view { R"({"\u0061":1})" };
+    CHECK(valueOf(Simple) == Value("\"\\/\b\f\n\r\t"));
+    CHECK(valueOf(Basic) == Value("aA\xC3\xA9\xC3\xA9\xE2\x82\xAC\xEF\xBF\xBFz"));
+    CHECK(valueOf(Nul) == Value(std::string(1, '\0')));
+    CHECK(valueOf(Edges) == Value("\x7F\xC2\x80\xDF\xBF\xE0\xA0\x80"));
+    CHECK(valueOf(Name) == Value(Object { { "a", 1 } }));
 }
 
 TEST_CASE("Reader.surrogatePairs")
 {
-    CHECK(valueOf(R"("\uD83D\uDE00")") == Value("\xF0\x9F\x98\x80"));
-    CHECK(valueOf(R"("\ud800\udc00")") == Value("\xF0\x90\x80\x80"));
-    CHECK(valueOf(R"("\uDBFF\uDFFF")") == Value("\xF4\x8F\xBF\xBF"));
-    CHECK(valueOf(R"("\uD7FF\uE000")") == Value("\xED\x9F\xBF\xEE\x80\x80"));
+    constexpr auto Grinning = std::string_view { R"("\uD83D\uDE00")" };
+    constexpr auto Lowest = std::string_view { R"("\ud800\udc00")" };
+    constexpr auto Highest = std::string_view { R"("\uDBFF\uDFFF")" };
+    constexpr auto Around = std::string_view { R"("\uD7FF\uE000")" };
+    CHECK(valueOf(Grinning) == Value("\xF0\x9F\x98\x80"));
+    CHECK(valueOf(Lowest) == Value("\xF0\x90\x80\x80"));
+    CHECK(valueOf(Highest) == Value("\xF4\x8F\xBF\xBF"));
+    CHECK(valueOf(Around) == Value("\xED\x9F\xBF\xEE\x80\x80"));
 }
 
 TEST_CASE("Reader.refusesMalformedEscapes")

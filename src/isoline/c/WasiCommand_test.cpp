@@ -2,13 +2,14 @@
 //
 // isoline_wasi_run_command() (plan P17b Task 11): a wasi:cli/command's `run` on the WASI host's loop, and
 // what it ended in.
+#include <core/platform/NativeFileSystem.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <iterator>
 #include <random>
@@ -31,12 +32,20 @@ namespace
 
 constexpr auto Second = uint64_t { 1'000'000'000 };
 
+/// The whole of the file at @p path, read through the platform's file system rather than an iostream: GCC
+/// 14's release build reports a potential null dereference inside std::istreambuf_iterator
+/// (-Werror=null-dereference).
+auto fileText(std::filesystem::path const& path) -> std::string
+{
+    auto text = core::platform::NativeFileSystem::instance().readFile(path);
+    REQUIRE(text.has_value());
+    return std::move(*text);
+}
+
 /// The text of the test component @p name (tests/c/data/components/).
 auto componentText(std::string_view name) -> std::string
 {
-    auto file = std::ifstream { std::filesystem::path { ISOLINE_C_TEST_COMPONENTS } / name };
-    REQUIRE(file.good());
-    return std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
+    return fileText(std::filesystem::path { ISOLINE_C_TEST_COMPONENTS } / name);
 }
 
 /// The code of @p error, which is freed; 0 for none.
@@ -284,14 +293,6 @@ auto suiteRows() -> std::vector<SuiteRow>
         { .name = "filesystem-read-directory" },
         { .name = "filesystem-stat" },
     };
-}
-
-/// The whole of the file at @p path.
-auto fileText(std::filesystem::path const& path) -> std::string
-{
-    auto file = std::ifstream { path, std::ios::binary };
-    REQUIRE(file.good());
-    return std::string { std::istreambuf_iterator<char> { file }, std::istreambuf_iterator<char> {} };
 }
 
 /// What a wasi-testsuite manifest expects: its exit status (0 unless a `wait` names one) and its root

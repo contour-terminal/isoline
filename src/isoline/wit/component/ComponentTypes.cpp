@@ -98,7 +98,7 @@ std::optional<WitResult<types::TypeId>> LinkerResourceBinding::handle(TypeId res
 
 ComponentTypeBuilder::ComponentTypeBuilder(Resolve const& resolve,
                                            types::TypeArena& arena,
-                                           IResourceBinding* binding):
+                                           IResourceBinding* binding) noexcept:
     _resolve { resolve }, _arena { arena }, _binding { binding }
 {
     ISOLINE_PRECONDITION(binding == nullptr || &binding->arena() == &arena);

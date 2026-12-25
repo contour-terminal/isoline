@@ -58,7 +58,7 @@
 40.77 isoline_test.Hostile
 103.80 isoline_hostile.arm64.threeMebibyteFunctionCompiles.Windows
 102.94 isoline_hostile.eachWeightClassStaysWithinItsWeight.checked_arithmetic
-101.92 isoline_crosshost_x64_test
+33.97 isoline_crosshost_x64_test
 101.77 isoline_text_test
 97.33 isoline_hostile.arm64.eachWeightClassStaysWithinItsWeight.float_rounding
 94.83 isoline_hostile.arm64.threeMebibyteFunctionRuns
@@ -305,3 +305,31 @@
 1.16 spec.debug-sample.switch.wasm3.core.simd.simd_lane
 1.14 spec.debug-sample.switch.wasm3.core.fac
 1.04 spec.debug-sample.switch.wasm3.core.names
+# Estimated, not measured: the goldens split one entry per row and the CPU-tier and bounds-layout rows added
+# on 2026-12-25 (#534). isoline_crosshost_x64_test's time shared out evenly over its two rows and the rest,
+# each x86-64 matrix row as one of them, each arm64 matrix row as the mean of arm64's rows.
+33.97 isoline_crosshost_x64_test.systemv
+33.97 isoline_crosshost_x64_test.windows
+33.97 isoline_crosshost_matrix.x64-ssse3
+33.97 isoline_crosshost_matrix.x64-sse4.1
+33.97 isoline_crosshost_matrix.x64-sse4.2
+33.97 isoline_crosshost_matrix.x64-avx2
+33.97 isoline_crosshost_matrix.x64-avx512
+33.97 isoline_crosshost_matrix.x64-avx512-full
+33.97 isoline_crosshost_matrix.x64-scalar-gfni
+33.97 isoline_crosshost_matrix.x64-avx2-gfni-avxvnni
+33.97 isoline_crosshost_matrix.x64-zen5
+33.97 isoline_crosshost_matrix.x64-zen5-guard-parity
+33.97 isoline_crosshost_matrix.x64-zen5-guard-capped
+33.97 isoline_crosshost_matrix.x64-spectre-off
+33.97 isoline_crosshost_matrix.x64-polls
+65.86 isoline_crosshost_matrix.arm64-lse
+65.86 isoline_crosshost_matrix.arm64-cssc
+65.86 isoline_crosshost_matrix.arm64-lse-cssc
+65.86 isoline_crosshost_matrix.arm64-apple-lse
+65.86 isoline_crosshost_matrix.arm64-apple-lse-guard-parity
+65.86 isoline_crosshost_matrix.arm64-apple-lse-guard-capped
+65.86 isoline_crosshost_matrix.arm64-spectre-off
+65.86 isoline_crosshost_matrix.arm64-polls
+33.97 isoline_crosshost_matrix.x64-windows-zen5
+65.86 isoline_crosshost_matrix.arm64-windows-lse

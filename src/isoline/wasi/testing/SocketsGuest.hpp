@@ -31,7 +31,8 @@ inline constexpr uint32_t SocketErrorBit = 0x10'0000;
 /// previous size in pages, or 0xffffffff); `stash(k)` keeps the streams and futures of send-open and
 /// receive-open in entry k (0–4095) of a table on the memory's second page, and `unstash(k)` makes entry k's
 /// the current ones again, so that a test holds many sockets' streams at once.
-inline constexpr auto SocketsGuest = std::string_view { R"((component
+inline constexpr auto SocketsGuest = std::string_view {
+    R"((component
   (type $s (stream u8))
   (type $ec (variant (case "access-denied") (case "not-supported") (case "invalid-argument") (case "out-of-memory") (case "timeout") (case "invalid-state") (case "address-not-bindable") (case "address-in-use") (case "remote-unreachable") (case "connection-refused") (case "connection-broken") (case "connection-reset") (case "connection-aborted") (case "datagram-too-large") (case "other" (option string))))
   (type $r (result (error $ec)))
@@ -180,7 +181,9 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
           (if (i32.gt_u (local.get $chunk) (i32.const 16384)) (then (local.set $chunk (i32.const 16384))))
           (local.set $at (i32.const 0))
           (block $filled
-            (loop $fill
+)"
+    // A second literal, which the first continues: MSVC refuses a string literal of more than 16 KB (C2026).
+    R"(            (loop $fill
               (br_if $filled (i32.ge_u (local.get $at) (local.get $chunk)))
               (i32.store8 (i32.add (i32.const 16384) (local.get $at))
                 (i32.rem_u (i32.add (local.get $done) (local.get $at)) (i32.const 251)))
@@ -309,6 +312,7 @@ inline constexpr auto SocketsGuest = std::string_view { R"((component
   (func (export "grow") async (param "pages" u32) (result u32) (canon lift (core func $i "grow") async))
   (func (export "stash") async (param "k" u32) (result u32) (canon lift (core func $i "stash") async))
   (func (export "unstash") async (param "k" u32) (result u32) (canon lift (core func $i "unstash") async)))
-)" };
+)"
+};
 
 } // namespace isoline::wasi::testing

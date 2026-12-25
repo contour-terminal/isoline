@@ -1489,6 +1489,28 @@ fills it: one allocation of 4 bytes an entry, no growth and no sort): 7 bytes pe
 doubling table's 14 with half again of headroom. The function's whole allocation stays within its bound and the charge;
 under the default budget it is refused `BudgetExceeded` in its liveness.
 
+## Code goldens
+
+`tests/determinism/` holds the SHA-256 of the code each target generates for the corpus: every committed spec
+binary and every benchmark guest (`benchmarks/guests/`). A golden row is an OS ABI and a configuration
+(`GoldenMatrix.hpp`'s `GoldenConfig`): the CPU features code is selected for, how memory accesses are
+bounds-checked (explicitly, or by the guard pages of `wasmtime-parity` or `capped`), the Spectre guard, and the
+observer polls. Each row is one ctest entry and one file, `x64-<row>.sha256` or `arm64-<row>.sha256`.
+
+- **The quick lane** (every pull request) checks the OS ABI rows of the baseline: no CPU feature, explicit bounds,
+  the Spectre guard on, no polls.
+- **The matrix** (`isoline_crosshost_matrix.*`, the full lane) checks the rest: on x86-64 each SIMD tier of
+  `SimdTierTable`, the scalar features with GFNI, AVX2 with GFNI and AVX-VNNI, and every feature (the Zen 5
+  reference machine's) under each bounds layout; on arm64 LSE, CSSC and both, and Apple silicon's LSE under each
+  bounds layout; on both the Spectre guard off and the polls on.
+
+`ctest -L goldens` runs both lanes' entries. `CrossHost.*EverySelectionRowIsInAGolden` holds every row of either
+`SelectionTable` to some golden whose features it applies under, so that a row gated on a new feature cannot go
+unchecked. A change meant to change code regenerates the goldens it touches with
+`ISOLINE_WRITE_CROSSHOST_GOLDEN=1`; a change meant not to (#528's) leaves every one of them as it is. The corpus is every file
+of `benchmarks/guests/`, so adding or rebuilding a guest is such a change too: it regenerates every golden, in a
+pull request of its own.
+
 ## Compile time
 
 Spec §10 asks a 16 MiB module to compile in under 10 s. `scripts/make-compile-time-module.py` generates the pinned
@@ -1514,6 +1536,19 @@ is open), its `compile-time-module-simd` fixture making it first.
 | 18'123'808 bytes | arm64 | 13'000 | 10'570'980 bytes | 2.14 s | 38'132'281 bytes |
 
 Measured on an Apple M1 Max (Apple Clang, Release, Production), where the scalar module compiles for x86-64 in 1.6 s.
+
+**The baseline of #528** (lowering as data), against which each of its pull requests holds compile time within 2 %
+and the arena's peak at most where it is. Provisional: measured with the host loaded by other sessions, so it
+is re-measured on a quiet machine before stage 1 lands. Three runs on `7ce85274e`, Apple M1 Max, Apple Clang, Release. The scalar module compiles for the host (arm64).
+
+| Module | Target | Code | Compile time (three runs) | Arena peak | Allocation peak |
+|---|---|---:|---:|---:|---:|
+| scalar, 17'092'408 bytes | arm64 | 12'926'286 bytes | 1'598, 1'611, 1'615 ms | 47'382'521 bytes | 46'467'152 bytes |
+| SIMD, 18'123'808 bytes | x86-64 | 12'697'217 bytes | 1'744, 1'748, 1'751 ms | 53'910'303 bytes | 46'874'145 bytes |
+| SIMD, 18'123'808 bytes | arm64 | 13'666'136 bytes | 1'992, 1'992, 2'018 ms | 54'293'788 bytes | 47'747'497 bytes |
+
+A comparison interleaves runs of the build before a change and after it on the same host, since the absolute
+times drift with its load.
 
 A cancellation (`CompileCancellation`) is polled by every phase of a function's compile, each counting its units
 of work on one `CancellationPoll` (an instruction, its operands and immediates, a `br_table` label, a block, an

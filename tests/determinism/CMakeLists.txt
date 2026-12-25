@@ -22,13 +22,36 @@ set_tests_properties(determinism-names-its-refusal PROPERTIES
                      LABELS unit PASS_REGULAR_EXPRESSION "missing[.]wat: cannot be read")
 
 # Cross-host determinism of x86-64's code (CrossHostX64_test.cpp): every host that builds the compiler compiles
-# the spec binaries for x86-64 to the goldens x64-<row>.sha256 generated on x86-64 Linux.
+# the corpus (GoldenMatrix.hpp) for x86-64 to the goldens x64-<row>.sha256 generated on x86-64 Linux. One entry
+# per golden, side by side, and one for the other cases, which checks that these lists name every golden of the
+# test's GoldenRows, the quick lane's first. The quick lane's rows are the OS ABI rows of the baseline
+# configuration; the matrix rows (CPU tiers, bounds layouts, the Spectre guard off, the observer polls) are
+# isoline_crosshost_matrix entries, which the pull-request lane leaves out (scripts/ctest-shards.py) and the
+# full lane runs, and every pull request of #528 by their label: ctest -L goldens.
 add_executable(isoline_crosshost_x64_test CrossHostX64_test.cpp)
 target_link_libraries(isoline_crosshost_x64_test PRIVATE isoline::core core::platform Catch2::Catch2WithMain)
 target_compile_definitions(isoline_crosshost_x64_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_crosshost_x64_test TEST)
-add_test(NAME isoline_crosshost_x64_test COMMAND isoline_crosshost_x64_test)
-set_tests_properties(isoline_crosshost_x64_test PROPERTIES LABELS unit TIMEOUT 900)
+set(isolineCrossHostX64Rows systemv windows)
+set(isolineCrossHostX64MatrixRows
+    ssse3 sse4.1 sse4.2 avx2 avx512 avx512-full scalar-gfni avx2-gfni-avxvnni zen5 windows-zen5 zen5-guard-parity
+    zen5-guard-capped spectre-off polls)
+foreach(row IN LISTS isolineCrossHostX64Rows)
+    add_test(NAME isoline_crosshost_x64_test.${row}
+             COMMAND isoline_crosshost_x64_test "CrossHost.x64CodeIsIdenticalOnEveryHost")
+    set_tests_properties(isoline_crosshost_x64_test.${row} PROPERTIES
+                         LABELS "unit;goldens" TIMEOUT 900 ENVIRONMENT "ISOLINE_CROSSHOST_ROW=x64-${row}.sha256")
+endforeach()
+foreach(row IN LISTS isolineCrossHostX64MatrixRows)
+    add_test(NAME isoline_crosshost_matrix.x64-${row}
+             COMMAND isoline_crosshost_x64_test "CrossHost.x64CodeIsIdenticalOnEveryHost")
+    set_tests_properties(isoline_crosshost_matrix.x64-${row} PROPERTIES
+                         LABELS "unit;goldens" TIMEOUT 900 ENVIRONMENT "ISOLINE_CROSSHOST_ROW=x64-${row}.sha256")
+endforeach()
+add_test(NAME isoline_crosshost_x64_test COMMAND isoline_crosshost_x64_test "~CrossHost.x64CodeIsIdenticalOnEveryHost")
+string(REPLACE ";" "," isolineCrossHostX64RowList "${isolineCrossHostX64Rows};${isolineCrossHostX64MatrixRows}")
+set_tests_properties(isoline_crosshost_x64_test PROPERTIES
+                     LABELS unit TIMEOUT 900 ENVIRONMENT "ISOLINE_CROSSHOST_ENTRIES=${isolineCrossHostX64RowList}")
 
 # Cross-host determinism of arm64's code (CrossHost_test.cpp): every host that builds the compiler, natively or
 # under its emulator, compiles the spec binaries for arm64 to the goldens arm64-<row>.sha256 generated on x86-64.
@@ -40,17 +63,26 @@ add_executable(isoline_crosshost_test
 target_link_libraries(isoline_crosshost_test PRIVATE isoline::core core::platform Catch2::Catch2WithMain)
 target_compile_definitions(isoline_crosshost_test PRIVATE ISOLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 isoline_apply_target_policy(isoline_crosshost_test TEST)
-# One entry per golden, side by side, and one for the other cases, which checks that this list names every
-# golden of the test's GoldenRows.
+# One entry per golden, side by side, and one for the other cases, which checks that these lists name every
+# golden of the test's GoldenRows, the quick lane's first. The matrix rows are isoline_crosshost_matrix entries, as
+# x86-64's are.
 set(isolineCrossHostRows linux apple windows)
+set(isolineCrossHostMatrixRows
+    lse cssc lse-cssc apple-lse windows-lse apple-lse-guard-parity apple-lse-guard-capped spectre-off polls)
 foreach(row IN LISTS isolineCrossHostRows)
     add_test(NAME isoline_crosshost_test.${row}
              COMMAND isoline_crosshost_test "CrossHost.arm64CodeIsIdenticalOnEveryHost")
     set_tests_properties(isoline_crosshost_test.${row} PROPERTIES
-                         LABELS unit ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
+                         LABELS "unit;goldens" TIMEOUT 900 ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
+endforeach()
+foreach(row IN LISTS isolineCrossHostMatrixRows)
+    add_test(NAME isoline_crosshost_matrix.arm64-${row}
+             COMMAND isoline_crosshost_test "CrossHost.arm64CodeIsIdenticalOnEveryHost")
+    set_tests_properties(isoline_crosshost_matrix.arm64-${row} PROPERTIES
+                         LABELS "unit;goldens" TIMEOUT 900 ENVIRONMENT "ISOLINE_CROSSHOST_ROW=arm64-${row}.sha256")
 endforeach()
 add_test(NAME isoline_crosshost_test COMMAND isoline_crosshost_test "~CrossHost.arm64CodeIsIdenticalOnEveryHost")
-string(REPLACE ";" "," isolineCrossHostRowList "${isolineCrossHostRows}")
+string(REPLACE ";" "," isolineCrossHostRowList "${isolineCrossHostRows};${isolineCrossHostMatrixRows}")
 set_tests_properties(isoline_crosshost_test PROPERTIES
                      LABELS unit ENVIRONMENT "ISOLINE_CROSSHOST_ENTRIES=${isolineCrossHostRowList}")
 

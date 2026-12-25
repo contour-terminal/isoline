@@ -1129,8 +1129,11 @@ isoline_error_t* ISOLINE_CALL isoline_wasi_run_command(isoline_wasi_host_t* host
                 auto const built = arguments->finish();
                 if (!built)
                     return notACommand("takes arguments");
-                auto const* const wasi = dynamic_cast<isoline::wasi::WasiContext const*>(
-                    (*context)->store().embedderState()->wrapped());
+                auto* const embedder = (*context)->store().embedderState();
+                auto const* const wasi =
+                    embedder == nullptr
+                        ? nullptr
+                        : dynamic_cast<isoline::wasi::WasiContext const*>(embedder->wrapped());
                 auto const exitRequest = [wasi] {
                     return wasi == nullptr ? std::nullopt : wasi->exitRequest();
                 };
