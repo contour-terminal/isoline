@@ -190,7 +190,6 @@ enum class EmitterKind : uint8_t
 {
     Nothing,       ///< Emits nothing: a removed instruction.
     FloatConstant, ///< A float constant: zero by xorps, any other loaded from the function's pool.
-    BinaryMemory,  ///< Two-address op of a register and the folded load's memory operand.
     FloatCompare,  ///< ucomis (operands in order or swapped), setcc of an above-or-equal-style condition.
     FloatEqual,    ///< ucomis, sete and setnp, and'd.
     FloatNotEqual, ///< ucomis, setne and setp, or'd.
@@ -202,15 +201,7 @@ enum class EmitterKind : uint8_t
     FloatBinaryConstant,
     Rounding,     ///< roundss/roundsd with its mode (SSE4.1).
     RoundingStub, ///< callStub(FloatRound) with its operation (baseline).
-    CarryChain,   ///< carryChain(): form on the low halves, alternate (adc, sbb) on the high ones.
-    /// carryChain() of a constant right high half (HighRhsConst8): form on the low halves, alternate (adc,
-    /// sbb of an imm8) on the high ones.
-    CarryChainImmediate,
-    WideProduct, ///< wideProduct(): the one-operand form, the full product in rdx:rax.
-    /// wideProductInRegisters(): mulx (BMI2), the multiplicand in rdx and the full product in two registers
-    /// of its own.
-    WideProductInRegisters,
-    Sequence, ///< A lowering sequence (Lowering.hpp), by its Sequence.
+    Sequence,     ///< A lowering sequence (Lowering.hpp), by its Sequence.
     /// A vector sequence (VectorSequences.hpp), by its VectorSequence, in the row's VectorEncoding.
     VectorSequence,
     /// canonicalizeNanVector: the CanonicalizeNanSingles or CanonicalizeNanDoubles sequence, by the lanes
@@ -232,8 +223,6 @@ enum class EmitterKind : uint8_t
     /// A relaxed fused multiply-add below the FMA tier (P5b D14, ruled 2026-12-11): the
     /// VectorFusedMultiplyAdd stub per 64-bit half, its FusedMultiplyAddOperation the parameter.
     FusedMultiplyAddStub,
-    Select,                      ///< test, cmovne.
-    CompareSelect,               ///< The folded comparison's cmp, cmovcc.
     CheckMemory,                 ///< StepRows.def's CheckMemory32 or checkMemory64(), by the index's type.
     GuardAddress,                ///< guardAddress().
     InBoundsAddress,             ///< inBoundsAddress().
@@ -346,7 +335,6 @@ enum class Sequence : uint8_t
     TruncateSaturating, ///< truncateSaturating() of the operation's TruncationTable row.
     ConvertU32,         ///< convertU32().
     ConvertU64,         ///< convertU64ToF32() or convertU64ToF64().
-    PopcntBaseline,     ///< popcntBaseline().
     CanonicalizeNan,    ///< canonicalizeNan().
 };
 
@@ -401,18 +389,6 @@ namespace emitters
     constexpr Emission of(EmitterKind kind, Mnemonic form) noexcept
     {
         return Emission { .kind = kind, .form = form };
-    }
-
-    /// CarryChain of @p low on the low halves, then @p high on the high ones, which reads the carry.
-    constexpr Emission carryChain(Mnemonic low, Mnemonic high) noexcept
-    {
-        return Emission { .kind = EmitterKind::CarryChain, .form = low, .alternate = high };
-    }
-
-    /// CarryChainImmediate of @p low on the low halves, then @p high (an imm8 form) of the constant high one.
-    constexpr Emission carryChainImmediate(Mnemonic low, Mnemonic high) noexcept
-    {
-        return Emission { .kind = EmitterKind::CarryChainImmediate, .form = low, .alternate = high };
     }
 
     /// FloatCompare of @p form on @p condition, the operands in @p order.

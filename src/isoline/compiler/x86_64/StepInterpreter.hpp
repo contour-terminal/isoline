@@ -35,6 +35,12 @@ enum class StepProvider : uint8_t
     /// bound - size, the bound its first operand, the size its InstructionImmediate: the bound's shared one
     /// where its definition made it (StepInputs::sharedLimit), else Writer::boundLess()'s.
     BoundLess,
+    /// Creates the register of the slot its Immediate operand names, which a later step defines: a register
+    /// the C++ it replaces made before the steps before that definition. Emits nothing.
+    Reserve,
+    /// The comparison folded into the instruction's operand its Immediate operand names, emitted as its cmp
+    /// or test (IStepSelection::emitFoldedComparison()): the condition foldedCondition() then names.
+    FoldedComparison,
 };
 
 /// How an InstructionImmediate operand's value is made from the instruction's immediates.
@@ -59,14 +65,22 @@ enum class ImmediateTransform : uint8_t
 /// handwritten code passed: an Immediate operand names one by its `a` 1 and its `value` the enumerator.
 enum class WideConstant : uint8_t
 {
-    Bit31, ///< 0x8000'0000, positive: i32's minimum as a xor's imm32.
-    Bit63, ///< 1 << 63: i64's minimum.
+    Bit31,   ///< 0x8000'0000, positive: i32's minimum as a xor's imm32.
+    Bit63,   ///< 1 << 63: i64's minimum.
+    Pairs,   ///< 0x5555'5555'5555'5555: popcnt's every other bit.
+    Nibbles, ///< 0x3333'3333'3333'3333: popcnt's every other pair of bits.
+    Bytes,   ///< 0x0F0F'0F0F'0F0F'0F0F: popcnt's every other nibble.
+    Ones,    ///< 0x0101'0101'0101'0101: popcnt's byte-summing multiplier.
 };
 
 /// Each WideConstant's value, at its enumerator's index.
 inline constexpr auto WideConstantValues = std::to_array<uint64_t>({
     uint64_t { 0x8000'0000 },
     uint64_t { 1 } << 63U,
+    uint64_t { 0x5555'5555'5555'5555 },
+    uint64_t { 0x3333'3333'3333'3333 },
+    uint64_t { 0x0F0F'0F0F'0F0F'0F0F },
+    uint64_t { 0x0101'0101'0101'0101 },
 });
 
 /// The `a` of an Immediate operand whose `value` is a WideConstant.
@@ -88,6 +102,10 @@ inline constexpr auto PatternScale = uint8_t { 0 };
 
 /// The value of a Condition operand that names its selection row's condition (Emission::condition).
 inline constexpr auto RowConditionValue = int32_t { -1 };
+
+/// The value of a Condition operand that names the condition of the comparison a FoldedComparison step
+/// emitted.
+inline constexpr auto FoldedConditionValue = int32_t { -2 };
 
 static_assert(MnemonicCount < RowAlternateValue,
               "a Mnemonic must not take the values that name a selection row's forms");
@@ -207,6 +225,18 @@ namespace rowSteps
                  .role = Role::Value,
                  .a = WideImmediate,
                  .value = std::to_underlying(constant) };
+    }
+
+    /// The condition of the comparison the row's FoldedComparison step emitted.
+    [[nodiscard]] constexpr StepOperand foldedCondition() noexcept
+    {
+        return { .slot = Slot::Condition, .role = Role::Value, .value = FoldedConditionValue };
+    }
+
+    /// The memory operand of the load folded into the instruction's operand @p position.
+    [[nodiscard]] constexpr StepOperand foldedLoad(uint8_t position) noexcept
+    {
+        return { .slot = Slot::FoldedLoad, .role = Role::Value, .a = position };
     }
 
     /// The function's zero constant, a Spectre clamp's (Writer::clampZero()).
@@ -329,6 +359,25 @@ namespace rowSteps
         return step;
     }
 
+    /// Creates the register of @p slot, which a later step defines, here (StepProvider::Reserve).
+    [[nodiscard]] constexpr Step reserve(Slot slot, Facts when = {}, Facts unless = {}) noexcept
+    {
+        auto step = stepOf(StepKind::Derive, 0, { immediateValue(std::to_underlying(slot)) }, when, unless);
+        step.derive = std::to_underlying(StepProvider::Reserve);
+        return step;
+    }
+
+    /// Emits the comparison folded into the instruction's operand @p position
+    /// (StepProvider::FoldedComparison).
+    [[nodiscard]] constexpr Step foldedComparison(uint8_t position,
+                                                  Facts when = {},
+                                                  Facts unless = {}) noexcept
+    {
+        auto step = stepOf(StepKind::Derive, 0, { immediateValue(position) }, when, unless);
+        step.derive = std::to_underlying(StepProvider::FoldedComparison);
+        return step;
+    }
+
     /// The result, the guarded address @p address (a Memory operand) folded into the accesses of it.
     [[nodiscard]] constexpr Step bind(StepOperand address, Facts when = {}, Facts unless = {}) noexcept
     {
@@ -417,6 +466,29 @@ static_assert(stepRowsAreWellFormed(),
     return StepRowTable[std::to_underlying(row)].steps;
 }
 
+/// What a row's steps reach of the selection beyond the instruction's operands: the loads and comparisons
+/// its pattern folds into it.
+class IStepSelection
+{
+  public:
+    virtual ~IStepSelection(); ///< Defined in StepInterpreter.cpp, which anchors the vtable.
+
+    /// The memory operand of the load folded into the instruction's operand @p position.
+    [[nodiscard]] virtual machine::MachineOperand foldedLoadAt(std::size_t position) = 0;
+
+    /// Emits the comparison folded into the instruction's operand @p position, as its cmp or test.
+    /// @return The condition its result is.
+    [[nodiscard]] virtual ConditionCode emitFoldedComparison(std::size_t position) = 0;
+};
+
+/// The class of the register a row's Result is.
+enum class ResultClass : uint8_t
+{
+    General, ///< A General register.
+    Float,   ///< A scalar float's (Writer::vector()).
+    Wide,    ///< A V128's (Writer::wide()).
+};
+
 /// What a row's steps read of the instruction they lower: its facts, operands and immediates, computed by the
 /// selector once, before the first step.
 struct StepInputs
@@ -437,6 +509,10 @@ struct StepInputs
     IntegerWidth width = IntegerWidth::Bits64; ///< The instruction's integer width: a shift count's mask.
     uint8_t scale =
         1; ///< The scale the row's pattern folds (a shl's), which a Memory operand's PatternScale names.
+    ResultClass result = ResultClass::General; ///< The class of the result's register.
+    /// The selection's folded loads and comparisons, for the rows that name them (FoldedLoad,
+    /// StepProvider::FoldedComparison); none for the others.
+    IStepSelection* selection = nullptr;
 };
 
 /// What a row's steps bound to their slots: a register per register slot, and the guarded address a Bind step

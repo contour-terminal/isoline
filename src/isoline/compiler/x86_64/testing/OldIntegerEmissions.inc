@@ -2271,3 +2271,245 @@ constants:
 register constants:
 )text" },
 // clang-format on
+    { "select v128 legacy",
+      R"text(B0:
+  entry #1 #2 #7
+  MovapsRR v0:def p1.0:use
+  MovapsRR v1:def p1.1:use
+  Mov64RR v2:def p0.7:use
+  Jmp L1
+B1:
+  Mov64RM v3:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Test32RR v2:use v2:use
+  Setcc8R #5 v4:def
+  Movzx32R8 v5:def v4:use
+  Neg32R v5:usedef
+  MovdXR v6:def v5:use
+  PshufdRRI v7:def v6:use #0
+  MovapsRR v8:def v7:use
+  PandRR v8:usedef v0:use
+  MovapsRR v9:def v7:use
+  PandnRR v9:usedef v1:use
+  MovapsRR v10:def v8:use
+  PorRR v10:usedef v9:use
+  return #0 #0 v10:use #0 #0
+constants:
+register constants:
+)text" },
+    { "select v128 by lt_u 5 legacy",
+      R"text(B0:
+  entry #1 #2 #8
+  MovapsRR v0:def p1.0:use
+  MovapsRR v1:def p1.1:use
+  Mov64RR v2:def p0.7:use
+  Jmp L1
+B1:
+  Mov64RM v3:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Cmp32RI8 v2:use #5
+  Setcc8R #2 v4:def
+  Movzx32R8 v5:def v4:use
+  Neg32R v5:usedef
+  MovdXR v6:def v5:use
+  PshufdRRI v7:def v6:use #0
+  MovapsRR v8:def v7:use
+  PandRR v8:usedef v0:use
+  MovapsRR v9:def v7:use
+  PandnRR v9:usedef v1:use
+  MovapsRR v10:def v8:use
+  PorRR v10:usedef v9:use
+  return #0 #0 v10:use #0 #0
+constants:
+register constants:
+)text" },
+    { "select v128 vex",
+      R"text(B0:
+  entry #1 #2 #7
+  MovapsRR v0:def p1.0:use
+  MovapsRR v1:def p1.1:use
+  Mov64RR v2:def p0.7:use
+  Jmp L1
+B1:
+  Mov64RM v3:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Test32RR v2:use v2:use
+  Setcc8R #5 v4:def
+  Movzx32R8 v5:def v4:use
+  Neg32R v5:usedef
+  MovdXR v6:def v5:use
+  PshufdRRI v7:def v6:use #0
+  MovapsRR v8:def v7:use
+  PandRR v8:usedef v0:use
+  MovapsRR v9:def v7:use
+  PandnRR v9:usedef v1:use
+  MovapsRR v10:def v8:use
+  PorRR v10:usedef v9:use
+  return #0 #0 v10:use #0 #0
+constants:
+register constants:
+)text" },
+    { "select v128 by lt_u 5 vex",
+      R"text(B0:
+  entry #1 #2 #8
+  MovapsRR v0:def p1.0:use
+  MovapsRR v1:def p1.1:use
+  Mov64RR v2:def p0.7:use
+  Jmp L1
+B1:
+  Mov64RM v3:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Cmp32RI8 v2:use #5
+  Setcc8R #2 v4:def
+  Movzx32R8 v5:def v4:use
+  Neg32R v5:usedef
+  MovdXR v6:def v5:use
+  PshufdRRI v7:def v6:use #0
+  MovapsRR v8:def v7:use
+  PandRR v8:usedef v0:use
+  MovapsRR v9:def v7:use
+  PandnRR v9:usedef v1:use
+  MovapsRR v10:def v8:use
+  PorRR v10:usedef v9:use
+  return #0 #0 v10:use #0 #0
+constants:
+register constants:
+)text" },
+    { "i64 a and load b",
+      R"text(B0:
+  entry #1 #2 #5
+  Mov64RR v0:def p0.7:use
+  Mov64RR v1:def p0.6:use
+  Jmp L1
+B1:
+  Mov64RM v2:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RM v3:def [p0.14+-*1+0 x0 f0 m0 c-]
+  Mov64RM v4:def [v3+-*1+0 x0 f0 m0 c-]
+  Mov64RM v5:def [v3+-*1+8 x0 f0 m0 c-]
+  Lea64RM v6:def [v5+-*1+-8 x0 f0 m0 c-]
+  Mov32RR v7:def v1:use
+  Lea64RM v8:def [v7+-*1+8 x0 f0 m0 c-]
+  Cmp64RR v8:use v6:use
+  trap-if #7 #4
+  Cmovcc64RM #7 v8:usedef k0.0
+  Mov64RR v9:def v0:use
+  And64RM v9:usedef [v4+v8*1+0 x0 f0 m0 c-]
+  return v9:use #0 #0 #0 #0
+constants: 0x0
+register constants:
+)text" },
+    { "i64.add128",
+      R"text(B0:
+  entry #1 #2 #7
+  Mov64RR v0:def p0.7:use
+  Mov64RR v1:def p0.6:use
+  Jmp L1
+B1:
+  Mov64RM v2:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RR v3:def v0:use
+  Mov64RR v4:def v1:use
+  Add64RR v3:usedef v1:use
+  Adc64RR v4:usedef v0:use
+  Mov64RR v5:def v3:use
+  Xor64RR v5:usedef v4:use
+  return v5:use #0 #0 #0 #0
+constants:
+register constants:
+)text" },
+    { "i64.sub128",
+      R"text(B0:
+  entry #1 #2 #7
+  Mov64RR v0:def p0.7:use
+  Mov64RR v1:def p0.6:use
+  Jmp L1
+B1:
+  Mov64RM v2:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RR v3:def v0:use
+  Mov64RR v4:def v1:use
+  Sub64RR v3:usedef v1:use
+  Sbb64RR v4:usedef v0:use
+  Mov64RR v5:def v3:use
+  Xor64RR v5:usedef v4:use
+  return v5:use #0 #0 #0 #0
+constants:
+register constants:
+)text" },
+    { "i64.add128 high 5",
+      R"text(B0:
+  entry #1 #2 #7
+  Mov64RR v0:def p0.7:use
+  Mov64RR v1:def p0.6:use
+  Jmp L1
+B1:
+  Mov64RM v2:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RR v3:def v0:use
+  Mov64RR v4:def v1:use
+  Add64RR v3:usedef v1:use
+  Adc64RI8 v4:usedef #5
+  Mov64RR v5:def v3:use
+  Xor64RR v5:usedef v4:use
+  return v5:use #0 #0 #0 #0
+constants:
+register constants:
+)text" },
+    { "i64.sub128 high -128",
+      R"text(B0:
+  entry #1 #2 #7
+  Mov64RR v0:def p0.7:use
+  Mov64RR v1:def p0.6:use
+  Jmp L1
+B1:
+  Mov64RM v2:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RR v3:def v0:use
+  Mov64RR v4:def v1:use
+  Sub64RR v3:usedef v1:use
+  Sbb64RI8 v4:usedef #-128
+  Mov64RR v5:def v3:use
+  Xor64RR v5:usedef v4:use
+  return v5:use #0 #0 #0 #0
+constants:
+register constants:
+)text" },
+    { "i64.mul_wide_s",
+      R"text(B0:
+  entry #1 #2 #5
+  Mov64RR v0:def p0.7:use
+  Mov64RR v1:def p0.6:use
+  Jmp L1
+B1:
+  Mov64RM v2:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RR v3:def v0:use
+  Imul64R v1:use v3:usedef v4:def
+  Mov64RR v5:def v3:use
+  Xor64RR v5:usedef v4:use
+  return v5:use #0 #0 #0 #0
+constants:
+register constants:
+)text" },
+    { "i64.mul_wide_u",
+      R"text(B0:
+  entry #1 #2 #5
+  Mov64RR v0:def p0.7:use
+  Mov64RR v1:def p0.6:use
+  Jmp L1
+B1:
+  Mov64RM v2:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RR v3:def v0:use
+  Mul64R v1:use v3:usedef v4:def
+  Mov64RR v5:def v3:use
+  Xor64RR v5:usedef v4:use
+  return v5:use #0 #0 #0 #0
+constants:
+register constants:
+)text" },
+    { "i64.mul_wide_u mulx",
+      R"text(B0:
+  entry #1 #2 #5
+  Mov64RR v0:def p0.7:use
+  Mov64RR v1:def p0.6:use
+  Jmp L1
+B1:
+  Mov64RM v2:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mulx64RRR v4:def v3:def v1:use v0:use
+  Mov64RR v5:def v3:use
+  Xor64RR v5:usedef v4:use
+  return v5:use #0 #0 #0 #0
+constants:
+register constants:
+)text" },

@@ -718,62 +718,6 @@ enum class RoundingMode : uint8_t
 /// f64.convert_i64_u: as convertU64ToF32().
 [[nodiscard]] machine::VirtualRegister convertU64ToF64(Writer const& writer, machine::VirtualRegister a);
 
-/// popcnt without POPCNT: the bit-parallel sum.
-[[nodiscard]] machine::VirtualRegister popcntBaseline(Writer const& writer,
-                                                      IntegerWidth width,
-                                                      machine::VirtualRegister a);
-
-/// A 128-bit value in two General registers: its low half and its high half.
-struct RegisterPair
-{
-    machine::VirtualRegister low {};  ///< The low 64 bits.
-    machine::VirtualRegister high {}; ///< The high 64 bits.
-};
-
-/// i64.add128 or i64.sub128 (P5b Decision D9): one flags chain. Both of @p lhs's halves are copied first,
-/// then @p low (add, sub) of the low halves sets the carry and @p high (adc, sbb) of the high halves reads
-/// it, the two adjacent: nothing between them writes the flags, and the register allocator places only
-/// moves there (spills, reloads and copies, none of which writes them).
-/// @param writer Where the instructions go.
-/// @param low The low halves' form: Add64RR or Sub64RR.
-/// @param high The high halves' form: Adc64RR or Sbb64RR of a register, Adc64RI8 or Sbb64RI8 of an imm8.
-/// @param lhs The left value, the halves the chain writes into copies of.
-/// @param rhsLow The right value's low half, read.
-/// @param rhsHigh The right value's high half: a register read (Writer::use()) or an immediate(), as
-///        @p high takes it.
-/// @return The result's halves.
-[[nodiscard]] RegisterPair carryChain(Writer const& writer,
-                                      Mnemonic low,
-                                      Mnemonic high,
-                                      RegisterPair const& lhs,
-                                      machine::VirtualRegister rhsLow,
-                                      machine::MachineOperand const& rhsHigh);
-
-/// i64.mul_wide_s or i64.mul_wide_u (D9): @p a copied into rax, then the one-operand @p form (imul, mul) of
-/// @p b, which leaves the full product's low half in rax and its high half in rdx.
-/// @param writer Where the instructions go.
-/// @param form Imul64R or Mul64R.
-/// @param a The multiplicand, copied into rax.
-/// @param b The multiplier, the form's operand.
-/// @return The product's halves.
-[[nodiscard]] RegisterPair wideProduct(Writer const& writer,
-                                       Mnemonic form,
-                                       machine::VirtualRegister a,
-                                       machine::VirtualRegister b);
-
-/// i64.mul_wide_u with BMI2 (D9): mulx, which reads @p a in rdx and writes the full product's halves into
-/// two registers of its own. Neither operand is copied first, rax is not touched and no flag is written, so
-/// only the multiplicand's move into rdx is left of wideProduct()'s fixed registers.
-/// @param writer Where the instructions go.
-/// @param form Mulx64RRR.
-/// @param a The multiplicand, read in rdx.
-/// @param b The multiplier, the form's operand.
-/// @return The product's halves.
-[[nodiscard]] RegisterPair wideProductInRegisters(Writer const& writer,
-                                                  Mnemonic form,
-                                                  machine::VirtualRegister a,
-                                                  machine::VirtualRegister b);
-
 /// The canonical NaN of its width for a NaN (cmovp on ucomiss a, a), every other value as it is.
 [[nodiscard]] machine::VirtualRegister canonicalizeNan(Writer const& writer,
                                                        FloatWidth width,

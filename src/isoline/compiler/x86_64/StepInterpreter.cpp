@@ -24,6 +24,8 @@ using machine::StepKind;
 using machine::StepOperand;
 using machine::VirtualRegister;
 
+IStepSelection::~IStepSelection() = default;
+
 namespace
 {
     /// The largest displacement x86-64 encodes.
@@ -83,14 +85,27 @@ namespace
             return *reg;
         }
 
-        /// A new register for @p slot: a General one, the result's or a General temporary's, the only
-        /// classes x86-64's rows define so far.
-        [[nodiscard]] VirtualRegister created(Slot slot) const
+        /// A new register for @p slot: the result's of its class (StepInputs::result), a temporary of the
+        /// slot's (a Float slot's a scalar float's, a Vector slot's a V128's), the second result a General
+        /// one; or the one a Reserve step created for it.
+        [[nodiscard]] VirtualRegister created(Slot slot)
         {
+            auto& reserved = _reserved[std::to_underlying(slot)];
+            if (reserved)
+                return *std::exchange(reserved, std::nullopt);
             auto const at = std::to_underlying(slot);
-            Require(
-                slot == Slot::Result
-                || (at >= std::to_underlying(Slot::General0) && at <= std::to_underlying(Slot::General7)));
+            if (slot == Slot::Result)
+                switch (_inputs.result)
+                {
+                    case ResultClass::General: return _writer.general();
+                    case ResultClass::Float: return _writer.vector();
+                    case ResultClass::Wide: return _writer.wide();
+                }
+            if (at >= std::to_underlying(Slot::Float0) && at <= std::to_underlying(Slot::Float3))
+                return _writer.vector();
+            if (at >= std::to_underlying(Slot::Vector0) && at <= std::to_underlying(Slot::Vector7))
+                return _writer.wide();
+            Require(machine::isRegisterSlot(slot) && at >= std::to_underlying(Slot::General0));
             return _writer.general();
         }
 
@@ -214,10 +229,10 @@ namespace
             }
             switch (operand.slot)
             {
-                case Slot::Condition:
-                    return conditionOperand(operand.value == RowConditionValue
-                                                ? _inputs.condition
-                                                : static_cast<ConditionCode>(operand.value));
+                case Slot::Condition: return conditionOperand(conditionOf(operand.value));
+                case Slot::FoldedLoad:
+                    Require(_inputs.selection != nullptr);
+                    return _inputs.selection->foldedLoadAt(operand.a);
                 case Slot::Immediate: return immediate(rowImmediateOf(operand));
                 case Slot::InstructionImmediate:
                     return immediate(static_cast<int64_t>(immediateValueOf(operand)));
@@ -249,6 +264,20 @@ namespace
             _writer.emit(form, std::span<MachineOperand const>(machineOperands).first(operands.size()));
         }
 
+        /// The condition a Condition operand's @p value names: its own, the selection row's, or the folded
+        /// comparison's.
+        [[nodiscard]] ConditionCode conditionOf(int32_t value) const
+        {
+            if (value == RowConditionValue)
+                return _inputs.condition;
+            if (value == FoldedConditionValue)
+            {
+                Require(_foldedCondition.has_value());
+                return *_foldedCondition;
+            }
+            return static_cast<ConditionCode>(value);
+        }
+
         /// Emits the trap site of @p step: TrapIf on its condition, of its code.
         void emitTrap(Step const& step) const
         {
@@ -275,6 +304,18 @@ namespace
                     bindTo(operands[0], limit);
                 }
                     return;
+                case StepProvider::Reserve: {
+                    Require(operands.size() == 1 && operands[0].slot == Slot::Immediate);
+                    auto const slot = static_cast<Slot>(operands[0].value);
+                    _reserved[std::to_underlying(slot)] = created(slot);
+                }
+                    return;
+                case StepProvider::FoldedComparison:
+                    Require(operands.size() == 1 && operands[0].slot == Slot::Immediate
+                            && _inputs.selection != nullptr);
+                    _foldedCondition =
+                        _inputs.selection->emitFoldedComparison(static_cast<std::size_t>(operands[0].value));
+                    return;
             }
             Require(false); // uncovered(exhaustive-switch)
         }
@@ -296,6 +337,10 @@ namespace
         Writer const& _writer;
         StepInputs const& _inputs;
         StepBindings _bindings {};
+        /// The registers Reserve steps created, by Slot, until the step that defines each.
+        std::array<std::optional<VirtualRegister>, machine::SlotCount> _reserved {};
+        std::optional<ConditionCode>
+            _foldedCondition {}; ///< The folded comparison's condition, once emitted.
     };
 } // namespace
 
