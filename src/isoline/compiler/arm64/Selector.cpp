@@ -2029,7 +2029,6 @@ namespace
                 case EmitterKind::FloatConstant:
                 case EmitterKind::Unary:
                 case EmitterKind::Binary:
-                case EmitterKind::ArithmeticImmediate:
                 case EmitterKind::ShiftedRegister:
                 case EmitterKind::MultiplyAccumulate:
                 case EmitterKind::DivideByConstant:
@@ -2846,12 +2845,17 @@ namespace
                 index, unguardedAddress32(registerOf(operands[1]), registerOf(operands[0]), immediates[1]));
         }
 
-        /// The facts of @p named, a row's, that hold of the instruction its steps emit: computed once, before
-        /// the row's first step. Each is the function's configuration so far (ComputedFacts, which
-        /// StepRows.hpp holds every row's facts to).
-        [[nodiscard]] machine::Facts factsOf(machine::Facts named) const noexcept
+        /// The facts of @p named, a row's, that hold of the instruction at @p index its steps emit: computed
+        /// once, before the row's first step (ComputedFacts, which StepRows.hpp holds every row's facts to).
+        [[nodiscard]] machine::Facts factsOf(machine::Facts named, uint32_t index) const noexcept
         {
             auto facts = machine::Facts {};
+            // The folded constant second operand encodes as an add/sub immediate as it is, not negated.
+            if (named.contains(machine::Fact::ImmediateEncodes))
+                if (auto const constant = signedConstantOf(operandsOf(index)[1]))
+                    if (auto const encoded = encodeArithmeticImmediate(*constant);
+                        encoded && encoded->sign == ImmediateSign::AsIs)
+                        facts = facts.with(machine::Fact::ImmediateEncodes);
             if (named.contains(machine::Fact::SpectreGuard)
                 && _context.config.spectre == SpectreGuard::Enabled)
                 facts = facts.with(machine::Fact::SpectreGuard);
@@ -2877,12 +2881,12 @@ namespace
                 // Only the operands a step reads as registers: a folded constant has none.
                 if ((steps.operandRegisters & (1U << at)) != 0)
                     registers[at] = registerOf(operand);
-                constants[at] = constantOf(operand).value_or(0);
+                constants[at] = static_cast<uint64_t>(signedConstantOf(operand).value_or(0));
             }
             auto const bindings =
                 emitSteps(_writer,
                           steps.used(),
-                          factsOf(steps.named),
+                          factsOf(steps.named, index),
                           StepInputs { .operands = std::span { registers }.first(operands.size()),
                                        .immediates = immediatesOf(index),
                                        .constants = std::span { constants }.first(operands.size()),
@@ -3827,9 +3831,6 @@ namespace
             case EmitterKind::Binary:
                 _writer.emit(emitter.form,
                              { _writer.def(resultOf(index)), use(operands[0]), use(operands[1]) });
-                return;
-            case EmitterKind::ArithmeticImmediate:
-                emitArithmeticImmediate(emitter, _writer.def(resultOf(index)), operands[0], operands[1]);
                 return;
             case EmitterKind::ShiftedRegister: emitShiftedRegister(index, emitter, operands, width); return;
             case EmitterKind::MultiplyAccumulate: emitMultiplyAccumulate(index, emitter, operands); return;

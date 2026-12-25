@@ -205,3 +205,18 @@ ISOLINE_ARM64_STEP_ROW(I32RotlImmediate, instruction(ExtrW, { def(Result), use(O
 ISOLINE_ARM64_STEP_ROW(I32RotrImmediate, instruction(ExtrW, { def(Result), use(Operand0), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountRight) }))
 ISOLINE_ARM64_STEP_ROW(I64RotlImmediate, instruction(ExtrX, { def(Result), use(Operand0), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountLeft) }))
 ISOLINE_ARM64_STEP_ROW(I64RotrImmediate, instruction(ExtrX, { def(Result), use(Operand0), use(Operand0), constantOf(Operand1, ImmediateTransform::AmountRight) }))
+
+// An add or sub of a folded constant as an add/sub immediate: its 12-bit field and shift, by the form whose sign
+// it takes as it is (ImmediateEncodes), else by the other form of its negation.
+ISOLINE_ARM64_STEP_ROW(I32AddImmediate,
+    instruction(AddImmediateW, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(SubImmediateW, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes))
+ISOLINE_ARM64_STEP_ROW(I32SubImmediate,
+    instruction(SubImmediateW, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddImmediateW, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes))
+ISOLINE_ARM64_STEP_ROW(I64AddImmediate,
+    instruction(AddImmediateX, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(SubImmediateX, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes))
+ISOLINE_ARM64_STEP_ROW(I64SubImmediate,
+    instruction(SubImmediateX, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).when(ImmediateEncodes),
+    instruction(AddImmediateX, { def(Result), use(Operand0), constantOf(Operand1, ImmediateTransform::ArithmeticImmediate12), constantOf(Operand1, ImmediateTransform::ArithmeticImmediateShift) }).unless(ImmediateEncodes))

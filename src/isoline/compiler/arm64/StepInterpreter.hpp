@@ -28,8 +28,9 @@ struct StepInputs
     /// constant, whose register is never made).
     std::span<std::optional<machine::VirtualRegister> const> operands;
     std::span<uint64_t const> immediates; ///< Its immediates.
-    std::span<uint64_t const>
-        constants; ///< Each operand's constant, where an integer constant defines it, else 0.
+    /// Each operand's constant, sign-extended from its type's width, where an integer constant defines it,
+    /// else 0.
+    std::span<uint64_t const> constants;
     intermediate::Type resultType = intermediate::Type::I32; ///< Its result's type: a Result register's.
 };
 

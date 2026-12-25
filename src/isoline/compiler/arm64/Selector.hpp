@@ -200,17 +200,16 @@ inline constexpr auto ZeroExtendingI32Operations = std::to_array<intermediate::O
 /// What interprets a row: the shape of the code it emits.
 enum class EmitterKind : uint8_t
 {
-    Nothing,             ///< Emits nothing: a removed instruction.
-    FloatConstant,       ///< A float constant of its type: floatConstant(), by FloatFormTable's forms.
-    CompareZero,         ///< subs of the operand and #0 (form), then cset of condition: eqz.
-    CompareImmediate,    ///< subs of an immediate (form), or adds of its negation (alternate); cset.
-    Compare,             ///< subs of two registers (form), then cset of condition.
-    FloatCompare,        ///< fcmp (form), then cset of condition.
-    Unary,               ///< One instruction of a Def and a Use (form): clz, Cssc's ctz and cnt.
-    Binary,              ///< Three registers: form.
-    ArithmeticImmediate, ///< A register and an immediate: form, or alternate for the negated value.
-    ShiftedRegister,     ///< A register and the folded shift's operand, shifted: form.
-    MultiplyAccumulate,  ///< The folded mul's operands and the other operand: form (madd, msub).
+    Nothing,            ///< Emits nothing: a removed instruction.
+    FloatConstant,      ///< A float constant of its type: floatConstant(), by FloatFormTable's forms.
+    CompareZero,        ///< subs of the operand and #0 (form), then cset of condition: eqz.
+    CompareImmediate,   ///< subs of an immediate (form), or adds of its negation (alternate); cset.
+    Compare,            ///< subs of two registers (form), then cset of condition.
+    FloatCompare,       ///< fcmp (form), then cset of condition.
+    Unary,              ///< One instruction of a Def and a Use (form): clz, Cssc's ctz and cnt.
+    Binary,             ///< Three registers: form.
+    ShiftedRegister,    ///< A register and the folded shift's operand, shifted: form.
+    MultiplyAccumulate, ///< The folded mul's operands and the other operand: form (madd, msub).
     /// A 32-bit unsigned division by a nonzero constant as its plan multiplies
     /// (machine/ConstantDivision.hpp): divideUnsignedByConstant(), the parameter a DivisionResult.
     DivideByConstant,

@@ -189,7 +189,6 @@ arm64:I16x8Sub
 arm64:I16x8SubSatS
 arm64:I16x8SubSatU
 arm64:I31Get
-arm64:I32AddImmediate
 arm64:I32AddMultiply
 arm64:I32AddShifted
 arm64:I32AndShifted
@@ -220,7 +219,6 @@ arm64:I32OrShifted
 arm64:I32PopcntCssc
 arm64:I32ReinterpretF32
 arm64:I32RemUConstant
-arm64:I32SubImmediate
 arm64:I32SubMultiply
 arm64:I32SubShifted
 arm64:I32TruncF32S
@@ -270,7 +268,6 @@ arm64:I32x4Splat
 arm64:I32x4Sub
 arm64:I32x4TruncSatF32x4S
 arm64:I32x4TruncSatF32x4U
-arm64:I64AddImmediate
 arm64:I64AddMultiply
 arm64:I64AddShifted
 arm64:I64AndShifted
@@ -299,7 +296,6 @@ arm64:I64NeImmediate
 arm64:I64OrShifted
 arm64:I64PopcntCssc
 arm64:I64ReinterpretF64
-arm64:I64SubImmediate
 arm64:I64SubMultiply
 arm64:I64SubShifted
 arm64:I64TruncF32S
