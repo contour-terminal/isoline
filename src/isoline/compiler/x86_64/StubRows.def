@@ -44,3 +44,11 @@ ISOLINE_X86_64_STUB_ROW(RoundF64Ceil, FloatRound, std::to_underlying(FloatRoundO
 ISOLINE_X86_64_STUB_ROW(RoundF64Floor, FloatRound, std::to_underlying(FloatRoundOperation::F64Floor), Bits, parameter(), operandBits(0))
 ISOLINE_X86_64_STUB_ROW(RoundF64Trunc, FloatRound, std::to_underlying(FloatRoundOperation::F64Trunc), Bits, parameter(), operandBits(0))
 ISOLINE_X86_64_STUB_ROW(RoundF64Nearest, FloatRound, std::to_underlying(FloatRoundOperation::F64Nearest), Bits, parameter(), operandBits(0))
+
+// The relaxed fused multiply-adds below FMA (P5b D14, ruled 2026-12-11: fused on every tier; #538): the
+// VectorFusedMultiplyAdd stub per 64-bit half, given the operation's code and that half of each of the three
+// operands, the two values joined.
+ISOLINE_X86_64_STUB_ROW(FusedMultiplyAddF32x4, VectorFusedMultiplyAdd, std::to_underlying(FusedMultiplyAddOperation::F32x4Madd), Halves, parameter(), operandHalf(0), operandHalf(1), operandHalf(2))
+ISOLINE_X86_64_STUB_ROW(FusedNegatedMultiplyAddF32x4, VectorFusedMultiplyAdd, std::to_underlying(FusedMultiplyAddOperation::F32x4Nmadd), Halves, parameter(), operandHalf(0), operandHalf(1), operandHalf(2))
+ISOLINE_X86_64_STUB_ROW(FusedMultiplyAddF64x2, VectorFusedMultiplyAdd, std::to_underlying(FusedMultiplyAddOperation::F64x2Madd), Halves, parameter(), operandHalf(0), operandHalf(1), operandHalf(2))
+ISOLINE_X86_64_STUB_ROW(FusedNegatedMultiplyAddF64x2, VectorFusedMultiplyAdd, std::to_underlying(FusedMultiplyAddOperation::F64x2Nmadd), Halves, parameter(), operandHalf(0), operandHalf(1), operandHalf(2))

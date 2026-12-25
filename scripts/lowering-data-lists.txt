@@ -242,10 +242,6 @@ x86_64:EnterFrame
 x86_64:EnterFrameAtEntry
 x86_64:Fence
 x86_64:FillMemory
-x86_64:FusedMultiplyAddF32x4
-x86_64:FusedMultiplyAddF64x2
-x86_64:FusedNegatedMultiplyAddF32x4
-x86_64:FusedNegatedMultiplyAddF64x2
 x86_64:HeapBase
 x86_64:I31Get
 x86_64:InterruptFlagAddress

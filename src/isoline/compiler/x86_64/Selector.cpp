@@ -3010,7 +3010,6 @@ namespace
         }
         void emitVectorChoice(SelectionRow const& row, uint32_t index);
         void emitShuffle(uint32_t index);
-        void emitFusedMultiplyAddStub(SelectionRow const& row, uint32_t index);
         /// The stub call of StubRows.def's @p row for the instruction at @p index (#528's E6): its words in
         /// order (machine::stubWordRegisters()), callStub(), and the instruction's result the stub's value
         /// where the row says.
@@ -3418,7 +3417,6 @@ namespace
         {
             case EmitterKind::VectorChoice: emitVectorChoice(row, index); return;
             case EmitterKind::Shuffle: emitShuffle(index); return;
-            case EmitterKind::FusedMultiplyAddStub: emitFusedMultiplyAddStub(row, index); return;
             case EmitterKind::Load: {
                 auto const size = static_cast<uint8_t>(immediates[1]);
                 auto const extension = static_cast<intermediate::Extension>(immediates[2]);
@@ -4148,20 +4146,6 @@ namespace
                 _writer, _conventions, stub.stub, std::span<VirtualRegister const>(words).first(stub.count));
         }
         define(index, joinedHalves(_writer, vectorEncodingFor(_features), results));
-    }
-
-    /// A relaxed fused multiply-add below the FMA tier (EmitterKind::FusedMultiplyAddStub):
-    /// fusedMultiplyAddStub() of the row's operation.
-    void FunctionSelection::emitFusedMultiplyAddStub(SelectionRow const& row, uint32_t index)
-    {
-        auto const operands = operandsOf(index);
-        define(index,
-               fusedMultiplyAddStub(
-                   _writer,
-                   _conventions,
-                   vectorEncodingFor(_features),
-                   static_cast<FusedMultiplyAddOperation>(row.emitter.parameter),
-                   { registerOf(operands[0]), registerOf(operands[1]), registerOf(operands[2]) }));
     }
 } // namespace
 

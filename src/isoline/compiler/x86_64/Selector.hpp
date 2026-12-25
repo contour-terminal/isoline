@@ -315,9 +315,6 @@ enum class EmitterKind : uint8_t
     /// i8x16.shuffle by ShufflePatternTable's cheapest row the target's features run (P5b Decision D12), in
     /// the function's encoding.
     Shuffle,
-    /// A relaxed fused multiply-add below the FMA tier (P5b D14, ruled 2026-12-11): the
-    /// VectorFusedMultiplyAdd stub per 64-bit half, its FusedMultiplyAddOperation the parameter.
-    FusedMultiplyAddStub,
     Load,                        ///< A load by LoadFormTable.
     Store,                       ///< A store by StoreFormTable.
     StoreImmediate,              ///< A store of a constant by its StoreFormTable row's immediate form.
@@ -553,13 +550,6 @@ namespace emitters
     {
         return Emission { .kind = EmitterKind::VectorChoice, .parameter = std::to_underlying(tier) };
     }
-
-    /// FusedMultiplyAddStub of @p operation.
-    constexpr Emission fusedMultiplyAddStub(FusedMultiplyAddOperation operation) noexcept
-    {
-        return Emission { .kind = EmitterKind::FusedMultiplyAddStub,
-                          .parameter = std::to_underlying(operation) };
-    }
 } // namespace emitters
 
 /// The Requires column's spelling: the CPU features a row needs, Baseline for none.
@@ -629,7 +619,6 @@ inline constexpr auto SelectionTable = std::to_array<SelectionRow>({
                        using enum ConditionCode;                                          \
                        using enum VectorEncoding;                                         \
                        using enum VectorTier;                                             \
-                       using enum FusedMultiplyAddOperation;                              \
                        return rowEmitter;                                                 \
                    }() },
 #include <isoline/compiler/x86_64/Selection.def>

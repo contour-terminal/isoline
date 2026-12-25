@@ -98,39 +98,4 @@ VirtualRegister joinedHalves(Writer const& writer,
     return result;
 }
 
-namespace
-{
-    /// The vector of @p stub called once per 64-bit half, the low first, on the words @p wordsOf gives for
-    /// that half (a callable of the half's index), joined back (D10's SSE2 fallback by a stub).
-    template <typename WordsOf>
-    [[nodiscard]] VirtualRegister stubPerHalf(Writer const& writer,
-                                              CallConventions const& conventions,
-                                              VectorEncoding encoding,
-                                              RuntimeStub stub,
-                                              WordsOf const& wordsOf)
-    {
-        auto results = std::array<VirtualRegister, 2> {};
-        for (auto const half: { std::size_t { 0 }, std::size_t { 1 } })
-            results[half] = callStub(writer, conventions, stub, wordsOf(half));
-        return joinedHalves(writer, encoding, results);
-    }
-} // namespace
-
-VirtualRegister fusedMultiplyAddStub(Writer const& writer,
-                                     CallConventions const& conventions,
-                                     VectorEncoding encoding,
-                                     FusedMultiplyAddOperation operation,
-                                     std::array<VirtualRegister, 3> operands)
-{
-    auto const a = vectorHalvesOf(writer, operands[0]);
-    auto const b = vectorHalvesOf(writer, operands[1]);
-    auto const c = vectorHalvesOf(writer, operands[2]);
-    return stubPerHalf(
-        writer, conventions, encoding, RuntimeStub::VectorFusedMultiplyAdd, [&](std::size_t half) {
-            auto const selected =
-                materializeInteger(writer, IntegerWidth::Bits32, std::to_underlying(operation));
-            return std::array { selected, a[half], b[half], c[half] };
-        });
-}
-
 } // namespace isoline::compiler::x86_64

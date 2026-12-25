@@ -183,17 +183,6 @@ static_assert(machine::isProviderTable(ShuffleShapeTable, &ShuffleShapeRow::shap
                                                     VectorEncoding encoding,
                                                     std::array<machine::VirtualRegister, 2> halves);
 
-/// The relaxed fused multiply-add @p operation of @p operands (a, b and c) through the VectorFusedMultiplyAdd
-/// stub, one call per 64-bit half: each operand's half into a General register (movq; pshufd of the high
-/// half first), the stub of the operation and the three halves, and the result's two halves joined (movq,
-/// punpcklqdq).
-/// @return The result.
-[[nodiscard]] machine::VirtualRegister fusedMultiplyAddStub(Writer const& writer,
-                                                            CallConventions const& conventions,
-                                                            VectorEncoding encoding,
-                                                            FusedMultiplyAddOperation operation,
-                                                            std::array<machine::VirtualRegister, 3> operands);
-
 /// An operation of a bitwise tree that one vpternlogd computes (P5b Decision D23's ternary-logic fusion):
 /// Wasm's bitwise v128 operations.
 enum class BitwiseOperation : uint8_t
