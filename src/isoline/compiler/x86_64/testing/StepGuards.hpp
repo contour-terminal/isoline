@@ -35,7 +35,8 @@ namespace isoline::compiler::x86_64::testing
         facts = facts.with(Fact::OffsetIsZero);
     if (check.offset <= Int32Maximum)
         facts = facts.with(Fact::OffsetFitsDisplacement);
-    if (check.offset + check.size <= Int32Maximum)
+    if (!intermediate::staticEndOverflows(check.offset, check.size)
+        && check.offset + check.size <= Int32Maximum)
         facts = facts.with(Fact::EndFitsDisplacement);
     if (check.clamp == intermediate::MemoryClamp::Index)
         facts = facts.with(Fact::IndexClamp);
@@ -45,23 +46,32 @@ namespace isoline::compiler::x86_64::testing
 /// StepRows.def's @p row of @p check: its operands index, base and bound, its immediates [memory 0, offset,
 /// size].
 /// @return The guarded address its Bind step made.
-[[nodiscard]] inline GuardedAddress guardOf(Writer const& writer, StepRowId row, MemoryCheck const& check)
+[[nodiscard]] inline GuardedAddress guardOf(Writer const& writer,
+                                            StepRowId row,
+                                            MemoryCheck const& check,
+                                            machine::Facts more = {})
 {
     auto const operands = std::array { check.index, check.base, check.bound };
     auto const immediates = std::array<uint64_t, 3> { 0, check.offset, check.size };
     auto const bindings = emitSteps(writer,
                                     stepsOf(row),
-                                    StepInputs { .facts = factsOf(writer, check),
+                                    StepInputs { .facts = factsOf(writer, check).unitedWith(more),
                                                  .operands = operands,
                                                  .immediates = immediates,
                                                  .sharedLimit = check.limit });
     return *bindings.address;
 }
 
-/// checkMemory of a 32-bit memory (StepRows.def's CheckMemory32) of @p check.
+/// checkMemory of a 32-bit memory (StepRows.def's CheckMemory) of @p check.
 [[nodiscard]] inline GuardedAddress checkMemory32(Writer const& writer, MemoryCheck const& check)
 {
-    return guardOf(writer, StepRowId::CheckMemory32, check);
+    return guardOf(writer, StepRowId::CheckMemory, check);
+}
+
+/// checkMemory of a 64-bit memory (StepRows.def's CheckMemory under Index64) of @p check.
+[[nodiscard]] inline GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check)
+{
+    return guardOf(writer, StepRowId::CheckMemory, check, machine::Facts { machine::Fact::Index64 });
 }
 
 /// checkMemoryIndex of a 32-bit memory (StepRows.def's CheckMemoryIndex) of @p check.

@@ -814,56 +814,6 @@ GuardedAddress movedOn(GuardedAddress address, uint64_t delta) noexcept
     return address;
 }
 
-namespace
-{
-    /// An index-clamped checkMemory's tail (intermediate::MemoryClamp::Index): `cmp reach, bound - size; ja
-    /// trap`, then under SpectreGuard::Enabled `cmova reach, 0`. The minimum the caller vouched for keeps
-    /// bound - size from wrapping, and a clamped reach leaves the access at the memory's base, size bytes
-    /// the minimum holds.
-    GuardedAddress clampReach(Writer const& writer, MemoryCheck const& check, VirtualRegister reach)
-    {
-        auto const limit = check.limit ? *check.limit : writer.boundLess(check.bound, check.size);
-        writer.emit(Mnemonic::Cmp64RR, { writer.use(reach), writer.use(limit) });
-        trapIf(writer, ConditionCode::Above, TrapCode::OutOfBoundsMemoryAccess);
-        if (check.spectre == SpectreGuard::Enabled)
-            clampToZero(writer, ConditionCode::Above, reach);
-        return GuardedAddress { .base = check.base, .index = reach };
-    }
-} // namespace
-
-GuardedAddress checkMemory64(Writer const& writer, MemoryCheck const& check)
-{
-    if (check.clamp == intermediate::MemoryClamp::Index)
-    {
-        // reach = index + offset, the carry folded in as below: a wrapped reach is all ones, past every
-        // bound - size. An offset within the minimum is below 2^64, so it is never the saturated one.
-        auto const reach = copyInteger(writer, IntegerWidth::Bits64, check.index);
-        if (check.offset != 0)
-        {
-            addConstant(writer, reach, check.offset);
-            auto const allOnes = materializeInteger(writer, IntegerWidth::Bits64, ~uint64_t { 0 });
-            conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Below, reach, allOnes);
-        }
-        return clampReach(writer, check, reach);
-    }
-    auto const pointer = effectiveAddress(writer, check.base, check.index, check.offset);
-    // end = index + (offset + size), the carry folded in: a wrapped end becomes all ones, past every bound,
-    // so the one compare is the trap's condition and the select's alike (ledger carry to T13 from T6).
-    auto const end = copyInteger(writer, IntegerWidth::Bits64, check.index);
-    // An offset + size past 2^64 − 1 (which translation makes an unconditional trap) saturates: every index
-    // then carries or ends at all ones, past every bound.
-    auto const reach = intermediate::staticEndOverflows(check.offset, check.size) ? ~uint64_t { 0 }
-                                                                                  : check.offset + check.size;
-    addConstant(writer, end, reach);
-    auto const allOnes = materializeInteger(writer, IntegerWidth::Bits64, ~uint64_t { 0 });
-    conditionalMove(writer, IntegerWidth::Bits64, ConditionCode::Below, end, allOnes);
-    writer.emit(Mnemonic::Cmp64RR, { writer.use(end), writer.use(check.bound) });
-    trapIf(writer, ConditionCode::Above, TrapCode::OutOfBoundsMemoryAccess);
-    if (check.spectre == SpectreGuard::Enabled)
-        clampToZero(writer, ConditionCode::Above, pointer);
-    return GuardedAddress { .base = pointer };
-}
-
 GuardedAddress clampAddress32(GuardedAddress const& dominating, VirtualRegister base, uint64_t offset)
 {
     Require(dominating.index.has_value());

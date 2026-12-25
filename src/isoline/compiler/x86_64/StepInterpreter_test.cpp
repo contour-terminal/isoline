@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <core/Environment.hpp>
+#include <core/Utils.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -22,6 +23,7 @@
 #include <isoline/binary/testing/Code.hpp>
 #include <isoline/compiler/CompileConfig.hpp>
 #include <isoline/compiler/intermediate/Function.hpp>
+#include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
@@ -156,26 +158,31 @@ struct AccessCase
     uint64_t minimumPages;   ///< The memory's declared minimum.
     MemoryMinimums minimums; ///< Whether selection is told it.
     Placement placement;     ///< Where the access sits.
+    /// Its memory's address type: an I64 memory's index and parameters are i64s.
+    isoline::binary::AddressType address = isoline::binary::AddressType::I32;
 };
 
 /// The module of @p access: one function (param i32 i32) (result i32) loading at its index.
 ModuleBuilder moduleOf(AccessCase const& access)
 {
     auto const i32 = isoline::binary::I32;
-    auto const index = access.index == IndexSource::Parameter
-                           ? localGet(0)
-                           : code({ localGet(0), localGet(1), { 0x6A } }); // i32.add
+    auto const is64 = access.address == isoline::binary::AddressType::I64;
+    auto const parameter = is64 ? isoline::binary::I64 : i32;
+    auto const index =
+        access.index == IndexSource::Parameter
+            ? localGet(0)
+            : code({ localGet(0), localGet(1), { is64 ? uint8_t { 0x7C } : uint8_t { 0x6A } } }); // add
     auto const load = code({ index, memoryAccess(0x28, 2, access.offset) });
     auto const body =
         access.placement == Placement::Straight
             ? load
             : code({ { 0x03, 0x40 }, localGet(0), { 0x0D, 0x00 }, load, { 0x1A, 0x0B }, localGet(1) });
     auto builder = ModuleBuilder {};
-    builder.type(FuncType { .params = { i32, i32 }, .results = { i32 } });
+    builder.type(FuncType { .params = { parameter, parameter }, .results = { i32 } });
     builder.function(0, {}, body);
-    builder.memory(MemoryType { .limits = Limits { .min = access.minimumPages,
-                                                   .max = std::nullopt,
-                                                   .addressType = isoline::binary::AddressType::I32 } });
+    builder.memory(MemoryType {
+        .limits =
+            Limits { .min = access.minimumPages, .max = std::nullopt, .addressType = access.address } });
     return builder;
 }
 
@@ -204,6 +211,7 @@ std::vector<AccessCase> accessCases()
     auto const unknown = MemoryMinimums::Unknown;
     auto const guard = Bounds::GuardPages;
     auto const checked = Bounds::Explicit;
+    auto const I64 = isoline::binary::AddressType::I64;
     return {
         // clang-format off
         { "index on unknown 0",        CheckMemoryIndex, on,  Parameter, 0, guard, 1, declared, Straight },
@@ -235,6 +243,21 @@ std::vector<AccessCase> accessCases()
         { "pointer off 80000000",      CheckMemory,      off, Parameter, 0x8000'0000, checked, 1, unknown, Straight },
         { "pointer on zero 16",        CheckMemory,      on,  Sum,       16,          checked, 1, unknown, Straight },
         { "pointer on in loop",        CheckMemory,      on,  Parameter, 16,          checked, 1, unknown, InLoop },
+        { "clamp64 on 0",              CheckMemory,      on,  Parameter, 0,           checked, Big, declared, Straight, I64 },
+        { "clamp64 on 16",             CheckMemory,      on,  Parameter, 16,          checked, Big, declared, Straight, I64 },
+        { "clamp64 on 7fffffff",       CheckMemory,      on,  Parameter, 0x7FFF'FFFF, checked, Big, declared, Straight, I64 },
+        { "clamp64 on 80000000",       CheckMemory,      on,  Parameter, 0x8000'0000, checked, Big, declared, Straight, I64 },
+        { "clamp64 off 16",            CheckMemory,      off, Parameter, 16,          checked, Big, declared, Straight, I64 },
+        { "clamp64 off 80000000",      CheckMemory,      off, Parameter, 0x8000'0000, checked, Big, declared, Straight, I64 },
+        { "clamp64 on sum 16",         CheckMemory,      on,  Sum,       16,          checked, Big, declared, Straight, I64 },
+        { "pointer64 on 0",            CheckMemory,      on,  Parameter, 0,           checked, 1, unknown, Straight, I64 },
+        { "pointer64 on 16",           CheckMemory,      on,  Parameter, 16,          checked, 1, unknown, Straight, I64 },
+        { "pointer64 on 7ffffff0",     CheckMemory,      on,  Parameter, 0x7FFF'FFF0, checked, 1, unknown, Straight, I64 },
+        { "pointer64 on 7fffffff",     CheckMemory,      on,  Parameter, 0x7FFF'FFFF, checked, 1, unknown, Straight, I64 },
+        { "pointer64 on 80000000",     CheckMemory,      on,  Parameter, 0x8000'0000, checked, 1, unknown, Straight, I64 },
+        { "pointer64 off 16",          CheckMemory,      off, Parameter, 16,          checked, 1, unknown, Straight, I64 },
+        { "pointer64 off 80000000",    CheckMemory,      off, Parameter, 0x8000'0000, checked, 1, unknown, Straight, I64 },
+        { "pointer64 on sum 16",       CheckMemory,      on,  Sum,       16,          checked, 1, unknown, Straight, I64 },
         // clang-format on
     };
 }
@@ -942,11 +965,27 @@ register constants:
 });
 
 /// The old emitters' function of the case @p name.
+/// What the old guard emitters selected for the access cases OldEmissions lacks, captured from the tree
+/// before each guard was converted (X86_64Steps.captureOldGuardEmissions).
+constexpr auto OldGuardEmissions = std::to_array<OldEmission>({
+#include "testing/OldGuardEmissions.inc"
+});
+
+/// The old emission of the case @p name, if OldEmissions or OldGuardEmissions has it.
+std::optional<std::string_view> findOldEmission(std::string_view name)
+{
+    for (auto const& table:
+         { std::span<OldEmission const>(OldEmissions), std::span<OldEmission const>(OldGuardEmissions) })
+        if (auto const row = std::ranges::find(table, name, &OldEmission::name); row != table.end())
+            return row->text;
+    return std::nullopt;
+}
+
 std::string_view oldEmissionOf(std::string_view name)
 {
-    auto const row = std::ranges::find(OldEmissions, name, &OldEmission::name);
-    REQUIRE(row != OldEmissions.end());
-    return row->text;
+    auto const text = findOldEmission(name);
+    REQUIRE(text.has_value());
+    return *text;
 }
 
 // --- Meanings
@@ -1007,6 +1046,170 @@ uint64_t splitMix(uint64_t& state)
     mixed = (mixed ^ (mixed >> 27U)) * 0x94D0'49BB'1331'11EBU;
     return mixed ^ (mixed >> 31U);
 }
+
+/// What a row's steps leave when their meanings run in order: the result, whether a Trap step's condition
+/// held, and whether a Spectre clamp (a cmov of the function's 0) selected its 0.
+struct RowOutcome
+{
+    BitVector result;     ///< The result's value, or the bound address's.
+    bool trapped = false; ///< Whether some Trap step's condition held.
+    bool clamped = false; ///< Whether some clamp's condition held.
+    int clamps = 0;       ///< How many clamps ran.
+};
+
+/// Whether @p condition holds of @p state's flags, as cmovcc's meaning reads it.
+bool conditionHolds(int32_t condition, MeaningState const& state)
+{
+    auto probe = state;
+    auto const values = std::array { bitsOf(static_cast<uint64_t>(condition), 8), bitsOf(0), bitsOf(1) };
+    runMeaning(Mnemonic::Cmovcc64RR, values, -1, probe);
+    return probe.slots.at(-1).low == 1;
+}
+
+/// Runs the steps of @p rowId that apply under @p facts, each instruction's meaning in order, on the
+/// instruction operands @p operands and immediates @p immediates (Itself, PlusNext and SaturatedEnd
+/// transforms; a BoundLess derive is bound - its immediate, a ZeroExtended one the low 32 bits).
+RowOutcome evaluateRow(isoline::compiler::x86_64::StepRowId rowId,
+                       isoline::compiler::machine::Facts facts,
+                       std::span<uint64_t const> operands,
+                       std::span<uint64_t const> immediates)
+{
+    using isoline::compiler::machine::Role;
+    using isoline::compiler::machine::Slot;
+    using isoline::compiler::machine::StepKind;
+    using isoline::compiler::machine::StepOperand;
+    using isoline::compiler::x86_64::ImmediateTransform;
+    using isoline::compiler::x86_64::StepProvider;
+    static constexpr auto Zeros = std::array<uint8_t, 8> {};
+    auto machine = MeaningState {};
+    for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
+        machine.slots[static_cast<int>(std::to_underlying(Slot::Operand0) + position)] =
+            bitsOf(operands[position]);
+    auto const immediateOf = [&](uint8_t which, ImmediateTransform transform) -> uint64_t {
+        auto const value = immediates[which];
+        switch (transform)
+        {
+            case ImmediateTransform::Itself: return value;
+            case ImmediateTransform::PlusNext: return value + immediates[which + 1U];
+            case ImmediateTransform::SaturatedEnd:
+                return isoline::compiler::intermediate::staticEndOverflows(value, immediates[which + 1U])
+                           ? ~uint64_t { 0 }
+                           : value + immediates[which + 1U];
+            default: FAIL("a transform the guards do not use"); return 0;
+        }
+    };
+    auto const valueOf = [&](StepOperand const& operand) -> BitVector {
+        switch (operand.slot)
+        {
+            case Slot::Memory: {
+                auto const index =
+                    static_cast<Slot>(operand.b) == Slot::None ? 0 : machine.slots.at(operand.b).low;
+                auto const displacement =
+                    isoline::compiler::x86_64::rowSteps::displacementOfValue(operand.value);
+                auto const offset =
+                    displacement.source == 0
+                        ? 0
+                        : immediateOf(static_cast<uint8_t>(displacement.source - 1U), displacement.transform);
+                return bitsOf(machine.slots.at(operand.a).low
+                              + (index * isoline::compiler::x86_64::rowSteps::scaleOf(operand.value))
+                              + offset);
+            }
+            case Slot::Condition: return bitsOf(static_cast<uint64_t>(operand.value), 8);
+            case Slot::ClampZero: return bitsOf(0);
+            case Slot::Immediate: return bitsOf(static_cast<uint64_t>(static_cast<int64_t>(operand.value)));
+            case Slot::InstructionImmediate:
+                return bitsOf(immediateOf(operand.a, static_cast<ImmediateTransform>(operand.b)));
+            default:
+                return operand.role == Role::Def ? bitsOf(0)
+                                                 : machine.slots.at(std::to_underlying(operand.slot));
+        }
+    };
+    auto outcome = RowOutcome {};
+    for (auto const& step: isoline::compiler::x86_64::stepsOf(rowId))
+    {
+        if (!isoline::compiler::machine::appliesUnder(step, facts))
+            continue;
+        auto const operands = std::span(step.operands).first(step.count);
+        switch (step.kind)
+        {
+            case StepKind::Instruction: {
+                auto values = std::vector<BitVector> {};
+                for (auto const& operand: operands)
+                    values.push_back(valueOf(operand));
+                auto const isClamp = std::ranges::any_of(
+                    operands, [](StepOperand const& operand) { return operand.slot == Slot::ClampZero; });
+                if (isClamp)
+                {
+                    ++outcome.clamps;
+                    outcome.clamped = outcome.clamped || conditionHolds(operands[0].value, machine);
+                }
+                runMeaning(static_cast<Mnemonic>(step.form),
+                           values,
+                           std::to_underlying(operands[0].slot == Slot::Condition ? operands[1].slot
+                                                                                  : operands[0].slot),
+                           machine,
+                           Zeros);
+                break;
+            }
+            case StepKind::Trap:
+                outcome.trapped = outcome.trapped || conditionHolds(operands[0].value, machine);
+                break;
+            case StepKind::Constant:
+                machine.slots[std::to_underlying(operands[0].slot)] = valueOf(operands[1]);
+                break;
+            case StepKind::Derive:
+                switch (static_cast<StepProvider>(step.derive))
+                {
+                    case StepProvider::ZeroExtended:
+                        machine.slots[std::to_underlying(operands[0].slot)] =
+                            bitsOf(machine.slots.at(std::to_underlying(operands[1].slot)).low & 0xFFFF'FFFFU);
+                        break;
+                    case StepProvider::BoundLess:
+                        machine.slots[std::to_underlying(operands[0].slot)] =
+                            bitsOf(machine.slots.at(std::to_underlying(operands[1].slot)).low
+                                   - valueOf(operands[2]).low);
+                        break;
+                    case StepProvider::Reserve: break;
+                    default: FAIL("a provider the guards do not use");
+                }
+                break;
+            case StepKind::Bind: outcome.result = valueOf(operands[1]); break;
+            default: FAIL("a step kind these rows do not use");
+        }
+    }
+    if (outcome.result.width == 0 && machine.slots.contains(std::to_underlying(Slot::Result)))
+        outcome.result = machine.slots.at(std::to_underlying(Slot::Result));
+    return outcome;
+}
+
+/// Every combination of @p facts, with SpectreGuard: the facts under which a guard row clamps.
+std::vector<isoline::compiler::machine::Facts> clampedCombinationsOf(
+    std::initializer_list<isoline::compiler::machine::Fact> facts)
+{
+    auto const named = std::vector(facts);
+    auto combinations = std::vector<isoline::compiler::machine::Facts> {};
+    for (auto const mask: std::views::iota(0U, 1U << named.size()))
+    {
+        auto combination =
+            isoline::compiler::machine::Facts { isoline::compiler::machine::Fact::SpectreGuard };
+        for (auto const [position, fact]: core::views::enumerate(named))
+            if ((mask & (1U << position)) != 0)
+                combination = combination.with(fact);
+        combinations.push_back(combination);
+    }
+    return combinations;
+}
+
+/// The edge values of a guard's index and bound: 0, 1, around 2^31 and 2^32, and around 2^64.
+constexpr auto GuardEdges = std::to_array<uint64_t>({ 0,
+                                                      1,
+                                                      0x7FFF'FFFF,
+                                                      0x8000'0000,
+                                                      0xFFFF'FFFF,
+                                                      0x1'0000'0000U,
+                                                      0x7FFF'FFFF'FFFF'FFFFU,
+                                                      0xFFFF'FFFF'FFFF'FFF0U,
+                                                      0xFFFF'FFFF'FFFF'FFFFU });
 
 // --- Integer rows
 // ---------------------------------------------------------------------------------------------
@@ -1899,6 +2102,27 @@ TEST_CASE("X86_64Steps.captureOldEmissions", "[.capture]")
     }
 }
 
+TEST_CASE("X86_64Steps.captureOldGuardEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldGuardEmissions for every access case
+    // OldEmissions and OldGuardEmissions lack: run on the tree before a guard is converted, and appended to
+    // testing/OldGuardEmissions.inc.
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& access: accessCases())
+    {
+        if (findOldEmission(access.name))
+            continue;
+        INFO(access.name);
+        auto const selected = selectOf(moduleOf(access), optionsOf(access));
+        CHECK(selected->statistics.hitsOf(access.row) == 1);
+        out << "    { \"" << access.name << "\",\n      R\"text(" << textOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
+
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
 {
     // i32.const and i64.const: mov r32, imm32 for what its low 32 bits hold (zero-extended), mov r64, imm32
@@ -2006,4 +2230,46 @@ TEST_CASE("X86_64Steps.wideArithmeticEmitsTheOldCode")
     // i64.add128 and i64.sub128 of registers and of a constant high half (an imm8), and the wide products
     // (imul, mul, and mulx, whose low half's register is made first): each instruction's two results.
     checkIntegerFamily("wide");
+}
+
+TEST_CASE("X86_64Steps.checkMemoryClampIsTheTrapCondition")
+{
+    // CheckMemory's clamp (cmova of the function's 0) selects exactly where its trap is taken, under every
+    // combination of the row's facts with SpectreGuard, on the edge values of index and bound, at offsets
+    // and spans either side of the displacement's edge and of 2^64 (a saturated end), 32-bit index or 64.
+    using isoline::compiler::machine::Fact;
+    using isoline::compiler::x86_64::StepRowId;
+    constexpr auto Base = uint64_t { 0x10'0000 };
+    for (auto const facts: clampedCombinationsOf({ Fact::Index64, Fact::IndexClamp }))
+        for (auto const offset: { uint64_t { 0 },
+                                  uint64_t { 16 },
+                                  uint64_t { 0x7FFF'FFFF },
+                                  uint64_t { 0x8000'0000 },
+                                  uint64_t { 0xFFFF'FFFF'FFFF'FFF0U } })
+            for (auto const span: { uint64_t { 1 }, uint64_t { 8 }, uint64_t { 16 } })
+                for (auto const index: GuardEdges)
+                    for (auto const bound: GuardEdges)
+                    {
+                        auto all = facts;
+                        if (offset == 0)
+                            all = all.with(Fact::OffsetIsZero);
+                        if (offset <= 0x7FFF'FFFF)
+                            all = all.with(Fact::OffsetFitsDisplacement);
+                        if (!isoline::compiler::intermediate::staticEndOverflows(offset, span)
+                            && offset + span <= 0x7FFF'FFFF)
+                            all = all.with(Fact::EndFitsDisplacement);
+                        // A 32-bit memory's offset is below 2^32; an index clamp's bound is at least the
+                        // span.
+                        if (!all.contains(Fact::Index64) && offset > 0xFFFF'FFFF)
+                            continue;
+                        if (all.contains(Fact::IndexClamp) && bound < span)
+                            continue;
+                        INFO("facts " << all.bits() << " offset " << offset << " span " << span << " index "
+                                      << index << " bound " << bound);
+                        auto const operands = std::array { index, Base, bound };
+                        auto const immediates = std::array<uint64_t, 3> { 0, offset, span };
+                        auto const outcome = evaluateRow(StepRowId::CheckMemory, all, operands, immediates);
+                        CHECK(outcome.clamps == 1);
+                        CHECK(outcome.clamped == outcome.trapped);
+                    }
 }

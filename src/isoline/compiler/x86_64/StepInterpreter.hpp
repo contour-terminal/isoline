@@ -48,6 +48,9 @@ enum class ImmediateTransform : uint8_t
 {
     Itself,   ///< The immediate.
     PlusNext, ///< The immediate plus the one after it (a check's offset plus its span).
+    /// The immediate plus the one after it, saturated at 2^64 - 1 where the sum wraps
+    /// (intermediate::staticEndOverflows()): a 64-bit memory check's end.
+    SaturatedEnd,
     /// The immediate masked to a shift count of the instruction's width (StepInputs::width): & 31 or & 63.
     ShiftCount,
     /// A left rotate's count, masked to the width, as the right rotate by width - count that equals it.

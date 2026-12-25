@@ -10,6 +10,7 @@
 #include <ranges>
 #include <utility>
 
+#include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
 
@@ -159,6 +160,10 @@ namespace
             {
                 case ImmediateTransform::Itself: return value;
                 case ImmediateTransform::PlusNext: return value + _inputs.immediates[which + 1U];
+                case ImmediateTransform::SaturatedEnd:
+                    return intermediate::staticEndOverflows(value, _inputs.immediates[which + 1U])
+                               ? ~uint64_t { 0 }
+                               : value + _inputs.immediates[which + 1U];
                 case ImmediateTransform::ShiftCount: return value & countMask;
                 case ImmediateTransform::DivisorLessOne:
                 case ImmediateTransform::DivisionShift:

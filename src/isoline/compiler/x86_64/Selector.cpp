@@ -2473,8 +2473,10 @@ namespace
                 facts = facts.with(Fact::OffsetIsZero);
             if (offset <= Int32Maximum)
                 facts = facts.with(Fact::OffsetFitsDisplacement);
-            if (offset + span <= Int32Maximum)
+            if (!intermediate::staticEndOverflows(offset, span) && offset + span <= Int32Maximum)
                 facts = facts.with(Fact::EndFitsDisplacement);
+            if (_function.typeOf(operands[0]) == Type::I64)
+                facts = facts.with(Fact::Index64);
             if (intermediate::memoryClampOf(offset, span, memoryMinimumOf(immediates[0]))
                 == intermediate::MemoryClamp::Index)
                 facts = facts.with(Fact::IndexClamp);
@@ -3370,7 +3372,6 @@ namespace
 
     void FunctionSelection::emitMemory(SelectionRow const& row, uint32_t index)
     {
-        auto const& instruction = _function.instruction(index);
         auto const& emitter = row.emitter;
         auto const operands = operandsOf(index);
         auto const immediates = immediatesOf(index);
@@ -3391,30 +3392,6 @@ namespace
             case EmitterKind::Shuffle: emitShuffle(index); return;
             case EmitterKind::SwizzleStub:
             case EmitterKind::FusedMultiplyAddStub: emitVectorStub(row, index); return;
-            case EmitterKind::CheckMemory: {
-                if (_function.typeOf(operands[0]) == Type::I32)
-                {
-                    emitStepRow(StepRowId::CheckMemory32, index);
-                    return;
-                }
-                auto const check = MemoryCheck {
-                    .index = registerOf(operands[0]),
-                    .base = registerOf(operands[1]),
-                    .bound = registerOf(operands[2]),
-                    .offset = immediates[1],
-                    .size = immediates[2],
-                    // None where the check needs no select (checkMemoryContained), as on arm64;
-                    // x86-64's stores never tear, so translation emits none for it today.
-                    .spectre = intermediate::needsNoSelect(*intermediate::guardRowOf(instruction.operation))
-                                   ? SpectreGuard::Disabled
-                                   : spectre,
-                    .clamp = intermediate::memoryClampOf(
-                        immediates[1], immediates[2], memoryMinimumOf(immediates[0])),
-                    .limit = boundLessOf(operands[2], immediates[2])
-                };
-                defineAddress(index, checkMemory64(_writer, check));
-            }
-                return;
             case EmitterKind::GuardAddress:
                 // An index-clamped address stays within the bytes its check covered however far guardAddress
                 // moves it (guardCovers()), so it moves on with no select: the delta is a displacement.
