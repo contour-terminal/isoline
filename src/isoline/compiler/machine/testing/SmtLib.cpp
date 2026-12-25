@@ -134,6 +134,10 @@ namespace
                                        term(node.rhs),
                                        term(node.third));
                 case MeaningOp::Load: return load(node);
+                case MeaningOp::UnsignedDiv: return binary("bvudiv", node);
+                case MeaningOp::UnsignedRem: return binary("bvurem", node);
+                case MeaningOp::SignedDiv: return binary("bvsdiv", node);
+                case MeaningOp::SignedRem: return binary("bvsrem", node);
                 case MeaningOp::Equal:
                 case MeaningOp::UnsignedLess:
                 case MeaningOp::SignedLess: break;
