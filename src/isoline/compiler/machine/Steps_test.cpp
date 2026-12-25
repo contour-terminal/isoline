@@ -121,7 +121,11 @@ constexpr auto TooManyFactsRow = std::array {
          { use(Slot::Operand0) },
          Facts {
              Fact::OffsetIsZero, Fact::OffsetFitsDisplacement, Fact::ImmediateEncodes, Fact::SpectreGuard },
-         Facts { Fact::SpeculationBarrier, Fact::IndexClamp, Fact::HighHalfZero }),
+         Facts { Fact::SpeculationBarrier,
+                 Fact::IndexClamp,
+                 Fact::HighHalfZero,
+                 Fact::AddressFolded,
+                 Fact::SharedLimit }),
 };
 
 constexpr auto TooManyOperandsRow = std::array {

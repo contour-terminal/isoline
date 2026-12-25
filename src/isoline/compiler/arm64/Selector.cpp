@@ -1943,7 +1943,6 @@ namespace
                 case EmitterKind::CallImport:
                 case EmitterKind::CallStub:
                 case EmitterKind::TrapIf:
-                case EmitterKind::CheckMemory:
                 case EmitterKind::Load:
                 case EmitterKind::Store:
                 case EmitterKind::MemoryBase:
@@ -2704,6 +2703,10 @@ namespace
                 facts = facts.with(machine::Fact::IndexIsWide);
             if (named.contains(machine::Fact::HighHalfZero) && isZeroExtendedI32(operandsOf(index)[0]))
                 facts = facts.with(machine::Fact::HighHalfZero);
+            // A memory check's form (memoryCheckFactsOf()).
+            if (named.intersects(machine::Facts {
+                    machine::Fact::EndIsAWordAdd, machine::Fact::SpanEncodes, machine::Fact::IndexWidened }))
+                facts = facts.unitedWith(memoryCheckFactsAt(index));
             // A test earlier ruled the reference out as null.
             if (named.contains(machine::Fact::ReferenceNonNull)
                 && isKnownNonNull(operandsOf(index)[0], index))
@@ -2739,6 +2742,16 @@ namespace
                 case Derivation::TableView: return tableViewOf(immediatesOf(index)[0]);
                 case Derivation::DispatchRows: return dispatchRows();
                 case Derivation::DispatchCapacity: return dispatchCapacity();
+                case Derivation::BoundLess: {
+                    auto const limit = clampedFor(index, memoryCheckOf(index)).limit;
+                    Require(limit.has_value()); // Fact::IndexClamp: an index-clamped check
+                    return *limit;
+                }
+                case Derivation::WidenedIndex: {
+                    auto const widened = clampedOrWidenedFor(index, memoryCheckOf(index)).widenedIndex;
+                    Require(widened.has_value()); // Fact::IndexWidened
+                    return *widened;
+                }
                 case Derivation::GuardedIndex:
                 case Derivation::Reserved:
                 case Derivation::SameAs: break;
@@ -3440,8 +3453,8 @@ namespace
             return intermediate::memoryClampOf(immediates[1], immediates[2], memoryMinimumOf(immediates[0]));
         }
 
-        /// Whether the checkMemory at @p index takes checkMemory32()'s index-clamped form (indexClampsOf()),
-        /// whose pointer has a bias of 0.
+        /// Whether the checkMemory at @p index takes the CheckMemory row's index-clamped form
+        /// (indexClampsOf()), whose pointer has a bias of 0.
         [[nodiscard]] bool isIndexClamped(uint32_t index) const noexcept
         {
             return indexClampsOf(clampOf(index),
@@ -3536,8 +3549,9 @@ namespace
             return check;
         }
 
-        /// @p check as checkMemory32() takes it: index-clamped with its limit (clampedFor()), and its index
-        /// the register a W write defined, or else widened where its checks share it (widenedFor()).
+        /// @p check as the CheckMemory row's 32-bit forms take it: index-clamped with its limit
+        /// (clampedFor()), and its index the register a W write defined, or else widened where its checks
+        /// share it (widenedFor()).
         [[nodiscard]] MemoryCheck clampedOrWidenedFor(uint32_t index, MemoryCheck check)
         {
             // An index a W instruction of its own wrote is zero-extended already: its register is its
@@ -3548,6 +3562,58 @@ namespace
             return clamped.widenedIndex ? clamped : widenedFor(index, clamped);
         }
 
+        /// Whether the 32-bit memory check at @p index, @p check, reads its index widened (index-clamped, or
+        /// an end that is an add of it: takesAWidenedIndex()) where another check reads that index too: the
+        /// widening its block's checks of it share (widenedFor()).
+        [[nodiscard]] bool sharesItsWidening(uint32_t index, MemoryCheck const& check) const noexcept
+        {
+            return (isIndexClamped(index) || takesAWidenedIndex(check))
+                   && _checkedIndexUses[std::to_underlying(operandsOf(index)[0])] >= 2;
+        }
+
+        /// The checkMemory or checkMemoryContained at @p index without its registers: its offset and size,
+        /// its clamp and barrier, whether its address is folded into its user, and its index's bound.
+        [[nodiscard]] MemoryCheck memoryCheckShapeOf(uint32_t index) const noexcept
+        {
+            auto const operands = operandsOf(index);
+            auto const immediates = immediatesOf(index);
+            return MemoryCheck {
+                .offset = immediates[1],
+                .size = immediates[2],
+                .spectre = spectreOf(_function.instruction(index).operation),
+                .barrier = _context.config.speculationBarrier,
+                .address = _coverage[index] == Coverage::AddressFolded ? AddressUse::FoldedIntoUser
+                                                                       : AddressUse::Formed,
+                .indexMaximum = intermediate::knownBitsOf(_function, _definition, operands[0]).maximum,
+                .clamp = _function.typeOf(operands[0]) == Type::I32 ? clampOf(index)
+                                                                    : intermediate::MemoryClamp::Pointer
+            };
+        }
+
+        /// The checkMemory or checkMemoryContained at @p index (memoryCheckShapeOf()), with its index, base
+        /// and bound.
+        [[nodiscard]] MemoryCheck memoryCheckOf(uint32_t index)
+        {
+            auto const operands = operandsOf(index);
+            auto check = memoryCheckShapeOf(index);
+            check.index = registerOf(operands[0]);
+            check.base = registerOf(operands[1]);
+            check.bound = registerOf(operands[2]);
+            return check;
+        }
+
+        /// The facts of the memory check at @p index (memoryCheckFactsOf()): its form, and whether its 32-bit
+        /// index is widened already, a W write's or shared by its block's checks of it.
+        [[nodiscard]] machine::Facts memoryCheckFactsAt(uint32_t index) const noexcept
+        {
+            auto const check = memoryCheckShapeOf(index);
+            auto const value = operandsOf(index)[0];
+            auto const type = _function.typeOf(value);
+            auto const widened =
+                type == Type::I32 && (isZeroExtendedI32(value) || sharesItsWidening(index, check));
+            return memoryCheckFactsOf(check, type, widened ? IndexWidening::Widened : IndexWidening::None);
+        }
+
         /// @p check of the 32-bit memory check at @p index, given its index's widening where checks share it:
         /// where its index is that of another check and the check reads it widened (index-clamped, or an end
         /// that is an add of it: takesAWidenedIndex()), the index zero-extended once in its block (a W move),
@@ -3555,8 +3621,7 @@ namespace
         [[nodiscard]] MemoryCheck widenedFor(uint32_t index, MemoryCheck check)
         {
             auto const value = operandsOf(index)[0];
-            if ((!check.limit && !takesAWidenedIndex(check))
-                || _checkedIndexUses[std::to_underlying(value)] < 2)
+            if (!sharesItsWidening(index, check))
                 return check;
             auto& widened = _widened[std::to_underlying(value)];
             if (!widened || widened->first != _blockOf[index])
@@ -3946,27 +4011,6 @@ namespace
             case EmitterKind::Throw:
             case EmitterKind::ThrowReference: emitThrow(emitter.kind, index); return;
             case EmitterKind::TrapIf: emitTrapIf(index); return;
-            case EmitterKind::CheckMemory: {
-                auto const immediates = immediatesOf(index);
-                auto const check = MemoryCheck {
-                    .index = registerOf(operands[0]),
-                    .base = registerOf(operands[1]),
-                    .bound = registerOf(operands[2]),
-                    .offset = immediates[1],
-                    .size = immediates[2],
-                    .spectre = spectreOf(_function.instruction(index).operation),
-                    .barrier = _context.config.speculationBarrier,
-                    .address = _coverage[index] == Coverage::AddressFolded ? AddressUse::FoldedIntoUser
-                                                                           : AddressUse::Formed,
-                    .indexMaximum = intermediate::knownBitsOf(_function, _definition, operands[0]).maximum
-                };
-                auto const pointer = _function.typeOf(operands[0]) == Type::I32
-                                         ? checkMemory32(_writer, clampedOrWidenedFor(index, check))
-                                         : checkMemory64(_writer, check);
-                if (pointer)
-                    define(index, *pointer);
-            }
-                return;
             case EmitterKind::Load:
             case EmitterKind::Store: emitAccess(emitter, index); return;
             case EmitterKind::MemoryBase:

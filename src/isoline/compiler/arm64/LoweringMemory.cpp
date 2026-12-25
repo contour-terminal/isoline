@@ -96,38 +96,6 @@ namespace
         return result;
     }
 
-    /// An index of @p type as a guard reads it: an I32's low 32 bits zero-extended by a W move (orr from the
-    /// zero register) unless @p highHalf says they are already, an I64 as it is.
-    [[nodiscard]] VirtualRegister guardedIndex(Writer const& writer,
-                                               intermediate::Type type,
-                                               VirtualRegister index,
-                                               IndexHighHalf highHalf)
-    {
-        if (type != intermediate::Type::I32 || highHalf == IndexHighHalf::Zero)
-            return index;
-        auto const low = writer.create(RegisterClass::General);
-        writer.emit(Mnemonic::OrrW,
-                    { writer.def(low), zeroRegister(machine::OperandRole::Use), writer.use(index) });
-        return low;
-    }
-
-    /// The end of a memory check, compared with its bound (`cmp end, bound; b.hi trap`), then its pointer:
-    /// base + end, clamped under SpectreGuard::Enabled on ls, the trap's condition inverted.
-    [[nodiscard]] std::optional<VirtualRegister> boundedPointer(Writer const& writer,
-                                                                MemoryCheck const& check,
-                                                                VirtualRegister end)
-    {
-        compare(writer, end, check.bound);
-        trapIf(writer, ConditionCode::Higher, TrapCode::OutOfBoundsMemoryAccess);
-        if (check.address == AddressUse::FoldedIntoUser)
-            return std::nullopt;
-        auto const pointer = writer.create(RegisterClass::General);
-        writer.emit(Mnemonic::AddX, { writer.def(pointer), writer.use(check.base), writer.use(end) });
-        if (check.spectre == SpectreGuard::Disabled)
-            return pointer;
-        return clamped(writer, pointer, ConditionCode::LowerOrSame, check.barrier);
-    }
-
     /// One load or store field width's forms: the field reads of loadField().
     struct FieldForms
     {
@@ -179,92 +147,29 @@ bool takesAWidenedIndex(MemoryCheck const& check) noexcept
     return spanImmediateOf(check) && !endIsAWordAdd(check);
 }
 
-namespace
+machine::Facts memoryCheckFactsOf(MemoryCheck const& check,
+                                  intermediate::Type indexType,
+                                  IndexWidening widening) noexcept
 {
-    /// An index-clamped checkMemory32 (indexClampsOf()): the pointer base + uxtw(index), formed beside
-    /// `cmp limit, wIndex, uxtw` (limit − uxtw(index), limit = bound − size) rather than after it; the trap
-    /// taken on a borrow (lo: the index past the limit); then under SpectreGuard::Enabled the pointer clamped
-    /// to the base by `csel …, base, hs`, which reads the memory's first size bytes, its minimum holding
-    /// them. The pointer's bias is 0, and its load waits on the compare and the add side by side, then one
-    /// csel.
-    [[nodiscard]] VirtualRegister indexClampedPointer(Writer const& writer, MemoryCheck const& check)
-    {
-        Require(check.limit.has_value());
-        auto const index =
-            check.widenedIndex
-                ? *check.widenedIndex
-                : guardedIndex(writer, intermediate::Type::I32, check.index, IndexHighHalf::Unknown);
-        auto const pointer = writer.create(RegisterClass::General);
-        writer.emit(Mnemonic::AddX, { writer.def(pointer), writer.use(check.base), writer.use(index) });
-        writer.emit(Mnemonic::SubsX,
-                    { zeroRegister(machine::OperandRole::Def), writer.use(*check.limit), writer.use(index) });
-        trapIf(writer, ConditionCode::CarryClear, TrapCode::OutOfBoundsMemoryAccess);
-        if (check.spectre == SpectreGuard::Disabled)
-            return pointer;
-        auto const clamped = writer.create(RegisterClass::General);
-        writer.emit(Mnemonic::CselX,
-                    { writer.def(clamped),
-                      writer.use(pointer),
-                      writer.use(check.base),
-                      conditionOperand(ConditionCode::CarrySet) });
-        barrierAfterClamp(writer, check.barrier);
-        return clamped;
-    }
-} // namespace
-
-std::optional<VirtualRegister> checkMemory32(Writer const& writer, MemoryCheck const& check)
-{
-    if (indexClampsOf(check.clamp, check.offset, check.address))
-        return indexClampedPointer(writer, check);
-    // An I32 index is its low 32 bits, zero-extended (uxtw), whatever its register's high half holds; the end
-    // stays below 2^33 + 8 and never wraps (offset < 2^32, size ≤ 8). A W add reads those bits alone too, and
-    // writes the high half 0: where the index's bound keeps the sum below 2^32 it is the same end, without
-    // the reach in a register of its own. A widened index (a W move's, the high half 0) is those bits
-    // zero-extended already: an X add of the span is the same end too.
-    auto const span = check.offset + check.size;
-    auto const end = writer.create(RegisterClass::General);
-    auto const addImmediate = [&](Mnemonic form, VirtualRegister index, ArithmeticImmediate const& encoded) {
-        writer.emit(form,
-                    { writer.def(end),
-                      writer.use(index),
-                      immediate(encoded.immediate12),
-                      immediate(encoded.shift == ImmediateShift::Lsl12 ? 1 : 0) });
-        return boundedPointer(writer, check, end);
-    };
-    if (endIsAWordAdd(check))
-        return addImmediate(Mnemonic::AddImmediateW, check.index, *spanImmediateOf(check));
-    // Otherwise of the index zero-extended by a W move (the check's shared widening, or one of its own): a
-    // plain add, never an extended-register one, which takes two cycles on the access's path on Apple's cores
-    // (an add of xIndex, uxtw cost wide-bignum-mul 7 %).
-    auto const widened =
-        check.widenedIndex
-            ? *check.widenedIndex
-            : guardedIndex(writer, intermediate::Type::I32, check.index, IndexHighHalf::Unknown);
-    if (auto const encoded = spanImmediateOf(check))
-        return addImmediate(Mnemonic::AddImmediateX, widened, *encoded);
-    writer.emit(Mnemonic::AddX,
-                { writer.def(end), writer.use(constantOf(writer, span)), writer.use(widened) });
-    return boundedPointer(writer, check, end);
-}
-
-std::optional<VirtualRegister> checkMemory64(Writer const& writer, MemoryCheck const& check)
-{
-    // An offset + size past 2^64 − 1 (which translation makes an unconditional trap) saturates: every index
-    // then carries or ends at all ones, past every bound.
-    auto const reach = intermediate::staticEndOverflows(check.offset, check.size) ? ~uint64_t { 0 }
-                                                                                  : check.offset + check.size;
-    auto const sum = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::AddsX,
-                { writer.def(sum), writer.use(check.index), writer.use(constantOf(writer, reach)) });
-    // A carry out of the sum means an end past 2^64 − 1: all ones (csinv of the zero register), which the one
-    // compare finds past every bound, so that no wrapped end reaches the pointer under misspeculation.
-    auto const end = writer.create(RegisterClass::General);
-    writer.emit(Mnemonic::CsinvX,
-                { writer.def(end),
-                  writer.use(sum),
-                  zeroRegister(machine::OperandRole::Use),
-                  conditionOperand(ConditionCode::CarryClear) });
-    return boundedPointer(writer, check, end);
+    using machine::Fact;
+    auto facts = machine::Facts {};
+    if (indexType == intermediate::Type::I64)
+        facts = facts.with(Fact::IndexIsWide);
+    else if (indexClampsOf(check.clamp, check.offset, check.address))
+        facts = facts.with(Fact::IndexClamp);
+    else if (endIsAWordAdd(check))
+        facts = facts.with(Fact::EndIsAWordAdd);
+    else if (spanImmediateOf(check))
+        facts = facts.with(Fact::SpanEncodes);
+    if (indexType == intermediate::Type::I32 && widening == IndexWidening::Widened)
+        facts = facts.with(Fact::IndexWidened);
+    if (check.address == AddressUse::FoldedIntoUser)
+        facts = facts.with(Fact::AddressFolded);
+    if (check.spectre == SpectreGuard::Enabled)
+        facts = facts.with(Fact::SpectreGuard);
+    if (check.barrier == SpeculationBarrier::AfterClamp)
+        facts = facts.with(Fact::SpeculationBarrier);
+    return facts;
 }
 
 IndexedOperand indexedAccess(Writer const& writer,

@@ -554,12 +554,6 @@ std::vector<std::vector<std::string_view>> expectedNamesOf(SelectionRow const& r
         case EmitterKind::CallImport: return { { "CallDispatched" }, { "RestoreInstanceContext" } };
         case EmitterKind::CallStub: return { { "CallStub" }, { "TrapIfPending" } };
         case EmitterKind::TrapIf: return { { "TrapIf" } };
-        case EmitterKind::CheckMemory:
-            // The reach, or the index widened for the block's checks of it (MemoryCheck::widenedIndex).
-            return { { "MoveConstant", "OrrW" },
-                     { "AddExtendedX", "AddsX", "AddImmediateX" },
-                     { "SubsX" },
-                     { "TrapIf" } };
         case EmitterKind::Load:
         case EmitterKind::Store: {
             // One of the forms of its table, addressed as its parameter says: a guard-page address's access
@@ -651,7 +645,6 @@ isoline::compiler::arm64::Emission respelled(isoline::compiler::arm64::Emission 
         case EmitterKind::CallImport:
         case EmitterKind::CallStub:
         case EmitterKind::TrapIf:
-        case EmitterKind::CheckMemory:
         case EmitterKind::MemoryBase:
         case EmitterKind::MemoryBound:
         case EmitterKind::LoadTableElement:

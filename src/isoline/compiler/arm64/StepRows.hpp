@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -65,6 +66,11 @@ enum class ImmediateTransform : uint8_t
                        ///< clears.
     /// Immediate `a`, an offset, modulo immediate `a` + 1, the span after it (alignmentRemainder()).
     AlignmentRemainder,
+    // A memory check's static end: immediate `a`, its offset, plus immediate `a` + 1, its size, saturated at
+    // 2^64 − 1 (staticEndOf()).
+    StaticEnd,      ///< The end itself.
+    StaticEnd12,    ///< Its 12-bit field as an add immediate (encodeArithmeticImmediate()).
+    StaticEndShift, ///< That immediate's shift: 1 for lsl #12, else 0.
     /// Immediate `a` as it is, a runtime::TrapCode the instruction carries: a Trap step whose second operand
     /// it is takes its code from it rather than from its own `trap` (carriesItsTrapCode()).
     TrapCode,
@@ -75,6 +81,42 @@ enum class ImmediateTransform : uint8_t
 [[nodiscard]] constexpr uint64_t alignmentRemainder(uint64_t offset, uint64_t span) noexcept
 {
     return offset & (span - 1);
+}
+
+/// A memory check's static end, @p offset + @p size, saturated at 2^64 − 1 where it would pass it (which
+/// translation makes an unconditional trap): every index then carries or ends at all ones, past every bound.
+[[nodiscard]] constexpr uint64_t staticEndOf(uint64_t offset, uint64_t size) noexcept
+{
+    return offset > ~uint64_t { 0 } - size ? ~uint64_t { 0 } : offset + size;
+}
+
+/// @return Whether @p transform reads two immediates, `a` and `a` + 1 (pairedImmediate()).
+[[nodiscard]] constexpr bool readsTwoImmediates(ImmediateTransform transform) noexcept
+{
+    return transform == ImmediateTransform::AlignmentRemainder || transform == ImmediateTransform::StaticEnd
+           || transform == ImmediateTransform::StaticEnd12 || transform == ImmediateTransform::StaticEndShift;
+}
+
+/// The value of the transform @p transform of two immediates, @p first and @p second after it
+/// (readsTwoImmediates()).
+[[nodiscard]] constexpr int64_t pairedImmediate(ImmediateTransform transform,
+                                                uint64_t first,
+                                                uint64_t second) noexcept
+{
+    if (transform == ImmediateTransform::AlignmentRemainder)
+        return static_cast<int64_t>(alignmentRemainder(first, second));
+    auto const end = staticEndOf(first, second);
+    if (transform == ImmediateTransform::StaticEnd)
+        return static_cast<int64_t>(end);
+    // The row's fact (SpanEncodes) says the end encodes.
+    auto const encoded = end <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max())
+                             ? encodeArithmeticImmediate(static_cast<int64_t>(end))
+                             : std::nullopt;
+    if (!encoded)
+        return 0;
+    if (transform == ImmediateTransform::StaticEnd12)
+        return encoded->immediate12;
+    return encoded->shift == ImmediateShift::Lsl12 ? 1 : 0;
 }
 
 /// Which roots a shift folds into as a shifted-register operand.
@@ -214,6 +256,12 @@ enum class Derivation : uint8_t
     TableView,    ///< The view of the table the instruction's immediate 0 names (its data and size words).
     DispatchRows, ///< The store's dispatch rows, through the execution state.
     DispatchCapacity, ///< Their capacity, which SpectreGuard::Enabled compares against.
+    /// An index-clamped memory check's limit, bound − size, shared by a block's checks of one bound and size
+    /// (or made at the bound's definition).
+    BoundLess,
+    /// A 32-bit memory check's index zero-extended (Fact::IndexWidened): the register a W write defined, or
+    /// the widening the block's checks of it share, made by its first.
+    WidenedIndex,
 };
 
 /// Where a Memory operand's displacement comes from (stepRows::memoryAt(), memoryAtOffset()): set in its
@@ -267,7 +315,10 @@ enum class ImmediateSource : uint8_t
         case ImmediateTransform::FoldedShiftType:
         case ImmediateTransform::FoldedShiftAmount: return 0; // foldedShiftImmediate(), of the folded shift
         case ImmediateTransform::AlignmentMask: return static_cast<int64_t>(value - 1);
-        case ImmediateTransform::AlignmentRemainder: return 0; // alignmentRemainder(), of two immediates
+        case ImmediateTransform::AlignmentRemainder:
+        case ImmediateTransform::StaticEnd:
+        case ImmediateTransform::StaticEnd12:
+        case ImmediateTransform::StaticEndShift: return 0; // pairedImmediate(), of two immediates
         case ImmediateTransform::TrapCode: return static_cast<int64_t>(value);
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
@@ -290,7 +341,9 @@ inline constexpr auto ComputedFacts = machine::Facts {
     machine::Fact::FirstOperandFolded, machine::Fact::ResultIsWide,        machine::Fact::ResultIsFloat,
     machine::Fact::ResultIsVector,     machine::Fact::OffsetIsZero,        machine::Fact::OffsetEncodes,
     machine::Fact::SpanIsOne,          machine::Fact::OffsetAlignedToSpan, machine::Fact::IndexIsWide,
-    machine::Fact::HighHalfZero,       machine::Fact::TrapHasSubject,      machine::Fact::ReferenceNonNull
+    machine::Fact::HighHalfZero,       machine::Fact::TrapHasSubject,      machine::Fact::ReferenceNonNull,
+    machine::Fact::IndexClamp,         machine::Fact::AddressFolded,       machine::Fact::EndIsAWordAdd,
+    machine::Fact::SpanEncodes,        machine::Fact::IndexWidened
 };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
@@ -599,8 +652,8 @@ enum class StepRowId : uint8_t
 #undef ISOLINE_ARM64_STEP_ROW
 };
 
-/// The most steps one arm64 row has.
-inline constexpr auto MaxRowSteps = std::size_t { 16 };
+/// The most steps one arm64 row has: checkMemory's, by its forms.
+inline constexpr auto MaxRowSteps = std::size_t { 32 };
 
 /// One row of StepRows.def.
 struct StepRow
