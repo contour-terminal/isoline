@@ -10,8 +10,8 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | Lane | Runs on | What it runs | Groups |
 | --- | --- | --- | --- |
 | **quick** | every pull request push, every merge group, every master push | the required checks: ASan and macOS, on fewer shards, each running the quick share of its suite, clang-format and the documentation site; the vendor and guest checks | none, unless labelled or matched |
-| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64`, `emscripten` |
-| **nightly** | a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, where it did not) | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64`, `emscripten` |
+| **full** | a dispatch, a pull request labelled `ci:full`, a merge group with any pull request so labelled | every job, every test, every architecture | `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64`, `emscripten`, `system-core-cpp` |
+| **nightly** | a timer of ours by a dispatch, at night (the schedule, Build 01:23 UTC and Benchmark arm64 03:07 UTC, where it did not) | the full lane | `bench-arm64`, `coverage`, `fuzz-smoke`, `tsan`, `gcc`, `modules`, `cxx26`, `qemu`, `hardening`, `simd-sde`, `linux-arm64`, `macos`, `windows`, `windows-arm64`, `emscripten`, `system-core-cpp` |
 
 | Group | Jobs | Measured | Tier | Label | Path rules |
 | --- | --- | --- | --- | --- | --- |
@@ -29,9 +29,10 @@ event, and holds the groups and the sharded jobs' matrices as data.
 | `simd-sde` | x86-64 SIMD tiers under Intel SDE (`-hsw`, `-icx`): the `[simd]` cases, and the SIMD spec directories once x86-64 compiles them | not yet measured | full | `ci:simd-sde` | none |
 | `linux-arm64` | Linux arm64 Clang, release interrupt latency (arm64) | 34–59 min | full | `ci:linux-arm64` | none |
 | `macos` | macOS hardened runtime (arm64, and x86-64 on macos-15-intel), macOS x86-64 compile | 5–89 min | full | `ci:macos` | none |
-| `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25–88 min | full | `ci:windows` | `src/*Windows*`, `src/*windows*`, `src/*Win32*`, `src/*win32*`, `src/*Msvc*`, `src/*msvc*`, `src/*MSVC*`, `tests/*Windows*`, `tests/*windows*`, `tests/*Win32*`, `tests/*win32*`, `tests/*Msvc*`, `tests/*msvc*`, `tests/*MSVC*`, `vendor/*Windows*`, `vendor/*windows*`, `vendor/*Win32*`, `vendor/*win32*`, `vendor/*Msvc*`, `vendor/*msvc*`, `vendor/*MSVC*`, `cmake/*Windows*`, `cmake/*windows*`, `cmake/*Win32*`, `cmake/*win32*`, `cmake/*Msvc*`, `cmake/*msvc*`, `cmake/*MSVC*`, `scripts/msvc-*` |
+| `windows` | Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane | 25–88 min | full | `ci:windows` | `src/*Windows*`, `src/*windows*`, `src/*Win32*`, `src/*win32*`, `src/*Msvc*`, `src/*msvc*`, `src/*MSVC*`, `tests/*Windows*`, `tests/*windows*`, `tests/*Win32*`, `tests/*win32*`, `tests/*Msvc*`, `tests/*msvc*`, `tests/*MSVC*`, `vendor/*Windows*`, `vendor/*windows*`, `vendor/*Win32*`, `vendor/*win32*`, `vendor/*Msvc*`, `vendor/*msvc*`, `vendor/*MSVC*`, `cmake/*Windows*`, `cmake/*windows*`, `cmake/*Win32*`, `cmake/*win32*`, `cmake/*Msvc*`, `cmake/*msvc*`, `cmake/*MSVC*`, `scripts/msvc-*`, `cmake/IsolineCoreCppPin.cmake` |
 | `windows-arm64` | Windows arm64 MSVC compile and unwind, on windows-11-arm | 7–14 min | full | `ci:windows-arm64` | `*WindowsArm64*`, `*Arm64Windows*`, `*arm64-windows*` |
 | `emscripten` | the module model alone (`ISOLINE_BINARY_ONLY`), built with Emscripten and tested in node | not yet measured | full | `ci:emscripten` | `src/isoline/binary/*`, `cmake/Isoline*`, `CMakePresets.json` |
+| `system-core-cpp` | Isoline built offline against an installed core-cpp, and consumed from C++ and C | not yet measured | full | `ci:system-core-cpp` | `cmake/IsolineCoreCpp*`, `cmake/core-cpp-probe/*`, `cmake/IsolineDependencies.cmake`, `cmake/IsolineInstall.cmake`, `cmake/IsolinePicTwins.cmake`, `src/isoline/c/CMakeLists.txt`, `tests/c/CheckInstall.cmake`, `tests/cmake/check-install.cmake`, `scripts/system-core-cpp.sh` |
 <!-- groups-table:end -->
 
 The quick lane aims for a verdict in about 20 minutes. That keeps a fleet of agents landing changes
@@ -465,6 +466,20 @@ pace-stats store=gcc-debug compiles=1621 hits=1598 misses=23 hit-rate=98.6%
 
 `gh api repos/<owner>/<repo>/actions/jobs/<id>/logs | grep pace-stats` reads it; the job summary is not in the
 API. A build that compiled nothing through `pace-cc` did not use its store, which is then not saved.
+
+## The pinned core-cpp
+
+Every job builds the core-cpp release `cmake/IsolineCoreCppPin.cmake` names, whatever its machine has installed: the
+presets set `ISOLINE_CORE_CPP=fetch`, and a job that configures without one passes it. `.github/actions/unicode-data`,
+which every job that configures runs first, fetches the release's archive into the workspace's
+`.cache/isoline-core-cpp`, where the configure finds it (`ISOLINE_CORE_CPP_ARCHIVE_DIR`), and `actions/cache` keeps it
+under a key of the pin. A new pin is a change to a file that `scripts/ci-plan.py` (the `windows` group),
+`scripts/windows-affected.py` and `scripts/tidy-selection.py` treat as a change to core-cpp's sources.
+
+The exception is the `system-core-cpp` group's job, which builds as a distribution does. `scripts/system-core-cpp.sh`
+installs core-cpp, configures Isoline with `ISOLINE_CORE_CPP=system` and no network, runs the tests of the cache and of
+the C API, and consumes the installed package from C++ and C. It runs on any Linux machine; `--core-cpp <tree>` takes a
+core-cpp that is not released yet.
 
 ## libunicode's Unicode data
 

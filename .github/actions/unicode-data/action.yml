@@ -1,6 +1,10 @@
-name: Unicode data
+name: Unicode data and core-cpp
 description: >
-  The Unicode data libunicode generates its tables from (cmake/IsolineUnicodeData.cmake), fetched before the job
+  What a configure downloads, fetched and cached before the job configures: the pinned core-cpp release
+  (cmake/IsolineCoreCppPin.cmake) and the Unicode data. core-cpp's archive is kept under a key of the pin's file, in
+  .cache/isoline-core-cpp, which ISOLINE_CORE_CPP_ARCHIVE_DIR names to the configure. A job without CMake yet, or
+  whose download fails here, leaves it to its configure, which retries. The
+  Unicode data libunicode generates its tables from (cmake/IsolineUnicodeData.cmake), fetched before the job
   configures, so that no configure reaches www.unicode.org, which times out on or refuses GitHub's runners. The
   three files are pinned in scripts/tools.lock (the unicode-* rows) and fetched by scripts/fetch-tools.py, which
   retries and verifies them, into the workspace's .cache/isoline-unicode-data (a container job's runner.temp names
@@ -23,6 +27,8 @@ runs:
         echo "ISOLINE_REQUIRE_UNICODE_DATA=1" >> "$GITHUB_ENV"
         if command -v sha256sum > /dev/null; then hash=sha256sum; else hash="shasum -a 256"; fi
         echo "path=$dir/downloads" >> "$GITHUB_OUTPUT"
+        echo "ISOLINE_CORE_CPP_ARCHIVE_DIR=$GITHUB_WORKSPACE/.cache/isoline-core-cpp" >> "$GITHUB_ENV"
+        echo "core-cpp-key=isoline-core-cpp-$($hash < cmake/IsolineCoreCppPin.cmake | cut -c1-32)" >> "$GITHUB_OUTPUT"
         echo "key=isoline-unicode-data-$(grep -E '^unicode-' scripts/tools.lock | $hash | cut -c1-32)" >> "$GITHUB_OUTPUT"
     - name: Restore the Unicode data
       id: restore
@@ -30,6 +36,31 @@ runs:
       with:
         path: ${{ steps.key.outputs.path }}
         key: ${{ steps.key.outputs.key }}
+        enableCrossOsArchive: true
+    - name: Restore core-cpp's archive
+      id: restore-core-cpp
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/isoline-core-cpp
+        key: ${{ steps.key.outputs.core-cpp-key }}
+        enableCrossOsArchive: true
+    - name: Fetch core-cpp's archive
+      id: fetch-core-cpp
+      if: steps.restore-core-cpp.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        if cmake -DARCHIVE_DIR="$ISOLINE_CORE_CPP_ARCHIVE_DIR" -P cmake/IsolineCoreCpp.cmake; then
+          echo "fetched=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "core-cpp's archive was not fetched here; the configure fetches it"
+        fi
+    - name: Save core-cpp's archive
+      if: steps.fetch-core-cpp.outputs.fetched == 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/isoline-core-cpp
+        key: ${{ steps.key.outputs.core-cpp-key }}
         enableCrossOsArchive: true
     - name: Fetch the Unicode data
       shell: bash

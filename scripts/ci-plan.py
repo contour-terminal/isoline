@@ -433,7 +433,8 @@ GROUPS = (
           "Windows MSVC: x64 (quick lane: three shards of the quick share), and ARM64's unit label in the full lane",
           "25–88 min", paths=tuple(f"{root}/*{name}*" for root in ("src", "tests", "vendor", "cmake")
                                    for name in ("Windows", "windows", "Win32", "win32", "Msvc", "msvc", "MSVC"))
-          + ("scripts/msvc-*",)),
+          # Another core-cpp, whose Windows backends change with it.
+          + ("scripts/msvc-*", "cmake/IsolineCoreCppPin.cmake")),
     Group("windows-arm64", "full", "ci:windows-arm64", ("windows-arm64-compile",),
           "Windows arm64 MSVC compile and unwind, on windows-11-arm", "7–14 min",
           paths=("*WindowsArm64*", "*Arm64Windows*", "*arm64-windows*")),
@@ -442,6 +443,12 @@ GROUPS = (
           "the module model alone (`ISOLINE_BINARY_ONLY`), built with Emscripten and tested in node",
           "not yet measured",
           paths=("src/isoline/binary/*", "cmake/Isoline*", "CMakePresets.json")),
+    # The one job that does not build the pinned core-cpp, for what a distribution does (scripts/system-core-cpp.sh).
+    Group("system-core-cpp", "full", "ci:system-core-cpp", ("linux-system-core-cpp",),
+          "Isoline built offline against an installed core-cpp, and consumed from C++ and C", "not yet measured",
+          paths=("cmake/IsolineCoreCpp*", "cmake/core-cpp-probe/*", "cmake/IsolineDependencies.cmake",
+                 "cmake/IsolineInstall.cmake", "cmake/IsolinePicTwins.cmake", "src/isoline/c/CMakeLists.txt",
+                 "tests/c/CheckInstall.cmake", "tests/cmake/check-install.cmake", "scripts/system-core-cpp.sh")),
 )
 GROUP_NAMES = tuple(group.name for group in GROUPS)
 
@@ -505,6 +512,7 @@ DOCS_READ_BY_TESTS = (
 )
 # Documents the sources name without reading them, each with where and why.
 DOCS_NAMED_NOT_READ = {
+    "docs/building.md": "messages of cmake/IsolineCoreCpp.cmake and cmake/IsolineDependencies.cmake point a reader to it",
     "docs/ci.md": "scripts/tidy-selection_test.py names it as a changed file; DOC_CHECKS' ci-plan_test.py reads it",
     "docs/windows-gate.md": "scripts/windows-affected_test.py names it as a changed path no rule may flag",
     "website/index.md": "scripts/check-site-pages_test.py writes one of its own; DOC_CHECKS runs it over the real pages",
