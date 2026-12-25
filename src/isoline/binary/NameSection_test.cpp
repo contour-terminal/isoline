@@ -78,7 +78,7 @@ std::string directName(NameSection const& names, NameKind kind, uint32_t index)
     return "?";
 }
 
-/// The name payload wasm-tools 1.263.0 writes for
+/// The name payload wasm-tools 1.264.0 writes for
 /// (module $m (type $t (func)) (memory $mem 1) (global $g i32 (i32.const 0))
 ///   (func $f (local $l i32) (block $b (br $b))) (data $d "") (tag $e))
 std::vector<std::byte> wasmToolsPayload()
@@ -180,7 +180,7 @@ TEST_CASE("NameSection.encodesCanonically", "[NameSection]")
 
 TEST_CASE("NameSection.fieldNamesRead", "[NameSection]")
 {
-    // The payload wasm-tools 1.263.0 writes for (module (type $p (struct (field $x i32) (field $y (mut
+    // The payload wasm-tools 1.264.0 writes for (module (type $p (struct (field $x i32) (field $y (mut
     // f64))))): the type's name, then subsection 10, an indirect map from type 0 to its fields' names.
     auto const payload = bytesOf({ 0x04,
                                    0x04,

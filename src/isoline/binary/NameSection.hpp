@@ -76,7 +76,7 @@ struct NameSubsection
 
 /// Every name subsection Isoline reads, one row per NameKind, in id order: the spec's 0-2, the
 /// extended name section's 3-9 and 11, GC's field names 10, and the parameter names 12 and 13 the
-/// pinned wasm-tools (1.263.0) writes.
+/// pinned wasm-tools (1.264.0) writes.
 inline constexpr auto NameSubsections = std::to_array<NameSubsection>({
     { .kind = NameKind::Module, .id = 0, .shape = NameShape::Single },
     { .kind = NameKind::Function, .id = 1, .shape = NameShape::Direct },

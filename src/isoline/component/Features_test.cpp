@@ -42,7 +42,7 @@ TEST_CASE("Features.tableCoversEveryEnumerator")
 
 TEST_CASE("Features.namesAreWasmToolsFlags")
 {
-    // Every feature is one of wasm-tools 1.263.0's `--features` flags (wasmparser 0.263.0
+    // Every feature is one of wasm-tools 1.264.0's `--features` flags (wasmparser 0.264.0
     // src/features.rs, component model rows, kebab-cased), so a suite's features map one to one.
     auto const flags = std::set<std::string_view> {
         "cm-async",

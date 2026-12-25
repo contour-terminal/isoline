@@ -285,7 +285,7 @@ Two rows of `runtime::LimitTable` bound a store's GC, each fixed at its construc
   together.
 
 `maxTypes` weighs a type by its display: each type charges its display's depth + 1 units, so displays cost a
-bounded, charged amount. The decoder's limits (`binary::DecodeLimits`) follow wasm-tools 1.263.0's: 1,000,000 types
+bounded, charged amount. The decoder's limits (`binary::DecodeLimits`) follow wasm-tools 1.264.0's: 1,000,000 types
 over every recursion group, 10,000 fields per struct, and a subtype depth of 63 (`maxSubtypeDepth`, which an
 embedder may lower and never raise). `array.new_fixed` has no operand limit, as wasm-tools has none.
 

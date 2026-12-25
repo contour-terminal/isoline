@@ -42,8 +42,8 @@ MIN_MODULE_BYTES = 16 << 20
 
 @dataclasses.dataclass(frozen=True)
 class Variant:
-    """One pinned module: its seed, its file, its digest with wasm-tools 1.263.0, and whether smith emits SIMD
-    and relaxed SIMD in it."""
+    """One pinned module: its seed, its file, its digest with wasm-tools 1.264.0 (the same as 1.263.0's), and whether
+    smith emits SIMD and relaxed SIMD in it."""
     name: str
     seed: int
     out: pathlib.Path

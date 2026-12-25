@@ -19,7 +19,7 @@ Files other than .wit (the .wat and .wasm tests and dependencies, the .txt a tes
 runner's SkipReasons rows name the tests that need them. The source is a wit-parser crate directory, such as
 cargo's registry copy:
 
-    tests/wit/import-wit-corpus.py ~/.cargo/registry/src/*/wit-parser-0.263.0
+    tests/wit/import-wit-corpus.py ~/.cargo/registry/src/*/wit-parser-0.264.0
 """
 
 import json
@@ -27,7 +27,7 @@ import pathlib
 import shutil
 import sys
 
-PINNED_VERSION = "0.263.0"  # wit-parser of wasm-tools 1.263.0 (scripts/tools.lock)
+PINNED_VERSION = "0.264.0"  # wit-parser of wasm-tools 1.264.0 (scripts/tools.lock)
 DESTINATION = pathlib.Path(__file__).resolve().parent / "corpus"
 # The tests' file kinds, as wit-parser's tests/all.rs finds them: every other file is not a test.
 TEST_SUFFIXES = (".wit", ".md", ".wat", ".wasm")

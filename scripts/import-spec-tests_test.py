@@ -159,7 +159,7 @@ def assertion(kind, line, filename, text="type mismatch"):
     return {"type": kind, "line": line, "module_type": "binary", "filename": filename, "text": text}
 
 
-# What the pinned wasm-tools 1.263.0 prints for `validate` on modules of `(rec (type (func)))` without
+# What the pinned wasm-tools 1.264.0 prints for `validate` on modules of `(rec (type (func)))` without
 # GC, `(func (local anyref))` without GC, `(func (drop (ref.i31 (i32.const 0))))` without GC and
 # `(func (i32.add (i32.const 0) (i64.const 0)) drop)`.
 ORACLE_REC = "error: rec group usage requires `gc` proposal to be enabled (at offset 0xb)\n"
