@@ -762,57 +762,6 @@ struct GuardedAddress
 /// @param delta At most the dominating access's width (guardCovers()).
 [[nodiscard]] GuardedAddress movedOn(GuardedAddress address, uint64_t delta) noexcept;
 
-/// One checkTable's operands: the index and the table's view.
-struct TableCheck
-{
-    machine::VirtualRegister index {};                      ///< The index.
-    intermediate::Type indexType = intermediate::Type::I32; ///< I32 for a 32-bit table, I64 for a 64-bit one.
-    machine::VirtualRegister view {};                       ///< The table's runtime::TableView.
-    runtime::TrapCode code =
-        runtime::TrapCode::Unreachable; ///< The trap: UndefinedElement names the index as its subject.
-    SpectreGuard spectre = SpectreGuard::Enabled; ///< Whether the pointer is clamped.
-};
-
-/// checkTable: `cmp index, [view.size]; jae trap`, the element's address view.data + index × sizeof(Ref),
-/// and under SpectreGuard::Enabled `cmovae` replacing it by 0. The size is read by the cmp itself: nothing
-/// else reads it.
-[[nodiscard]] machine::VirtualRegister checkTable(Writer const& writer, TableCheck const& check);
-
-/// One loadTableRow's operands.
-struct TableRowLoad
-{
-    machine::VirtualRegister slot {};  ///< The slot: checkTable's guarded address.
-    machine::VirtualRegister index {}; ///< The slot's index, which the trap names.
-    int64_t rowOffset = 0;             ///< Where the slot's row lies (runtime::RefSlotLayout::rowOffset).
-    runtime::TrapCode code =
-        runtime::TrapCode::Unreachable; ///< The trap of a null row: UninitializedElement.
-};
-
-/// loadTableRow: the dispatch row a table slot holds, in one load, then `test row, row` and a trap naming the
-/// index where it is null. Nothing selects the row: the store formed it within its rows where it made the
-/// slot (runtime::Store::slotOf(), storeRef's clamp), and the slot's pointer is checkTable's, 0 under
-/// SpectreGuard::Enabled ahead of a mispredicted check. A misspeculated null row reaches only the first page.
-[[nodiscard]] machine::VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load);
-
-/// One checkFunctionReference's operands.
-struct FunctionReferenceCheck
-{
-    machine::VirtualRegister reference {};                   ///< The Ref's word, null or not.
-    machine::VirtualRegister rows {};                        ///< The store's dispatch rows.
-    runtime::TrapCode code = runtime::TrapCode::Unreachable; ///< The trap of a null reference.
-    SpectreGuard spectre = SpectreGuard::Enabled;            ///< Whether the row is clamped.
-    /// What translation proved of the reference: NonNull omits the test, whose trap could never fire.
-    intermediate::Nullness nullness = intermediate::Nullness::MaybeNull;
-};
-
-/// checkFunctionReference: a null reference's kind byte traps (`test; je trap`) unless the
-/// reference is proved not null (Nullness::NonNull), then the row of the
-/// reference's address (word >> 32), rows + address × 24 (P5b Decision D8). The address is never compared to
-/// trap, as the store issued it; under SpectreGuard::Enabled it is compared against the rows' capacity
-/// (ExecutionState::dispatchCapacity), and at or past it `cmovae` replaces the row's address by 0.
-[[nodiscard]] machine::VirtualRegister checkFunctionReference(Writer const& writer,
-                                                              FunctionReferenceCheck const& check);
-
 /// The dispatch row of function address @p address (a valid one, zero-extended) in @p rows: rows + address ×
 /// sizeof(FunctionDispatch), as `lea t, [a*4]; lea row, [rows + t*8]`.
 [[nodiscard]] machine::VirtualRegister dispatchRowOf(Writer const& writer,

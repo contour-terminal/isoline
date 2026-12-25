@@ -780,49 +780,6 @@ GuardedAddress movedOn(GuardedAddress address, uint64_t delta) noexcept
     return address;
 }
 
-namespace
-{
-    /// The guarded index of an index of @p type: an I32's low 32 bits zero-extended, an I64 as it is.
-    VirtualRegister guardedIndex(Writer const& writer, Type type, VirtualRegister index)
-    {
-        return type == Type::I32 ? zeroExtended(writer, index) : index;
-    }
-
-    /// A branch to a trap site of @p code on @p condition, naming @p subject when the code has one.
-    void trapNaming(Writer const& writer, ConditionCode condition, TrapCode code, VirtualRegister subject)
-    {
-        if (code != TrapCode::UndefinedElement && code != TrapCode::UninitializedElement)
-        {
-            trapIf(writer, condition, code);
-            return;
-        }
-        writer.emit(Pseudo::TrapIfSubject,
-                    { conditionOperand(condition),
-                      immediate(static_cast<int64_t>(std::to_underlying(code))),
-                      writer.use(subject) });
-    }
-} // namespace
-
-VirtualRegister checkTable(Writer const& writer, TableCheck const& check)
-{
-    static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
-    static_assert(layoutOf(TableViewField::Size).size == 8, "the cmp reads the size as a word");
-    auto const index = guardedIndex(writer, check.indexType, check.index);
-    auto const data = writer.general();
-    writer.emit(Mnemonic::Mov64RM,
-                { writer.def(data), writer.at(check.view, offsetOf(TableViewField::Data)) });
-    auto const scaled = copyInteger(writer, IntegerWidth::Bits64, index);
-    writer.emit(Mnemonic::Shl64RI8, { writer.useDef(scaled), immediate(std::countr_zero(RefSlotBytes)) });
-    auto const pointer = writer.general();
-    writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(data, scaled, 1) });
-    writer.emit(Mnemonic::Cmp64RM,
-                { writer.use(index), writer.at(check.view, offsetOf(TableViewField::Size)) });
-    trapNaming(writer, ConditionCode::AboveOrEqual, check.code, index);
-    if (check.spectre == SpectreGuard::Enabled)
-        clampToZero(writer, ConditionCode::AboveOrEqual, pointer);
-    return pointer;
-}
-
 VirtualRegister dispatchRowOf(Writer const& writer, VirtualRegister rows, VirtualRegister address)
 {
     static_assert(sizeof(runtime::FunctionDispatch) == std::size_t { 4 } * 8,
@@ -864,26 +821,6 @@ namespace
         return pointer;
     }
 } // namespace
-
-VirtualRegister loadTableRow(Writer const& writer, TableRowLoad const& load)
-{
-    auto const row = writer.general();
-    writer.emit(Mnemonic::Mov64RM, { writer.def(row), writer.at(load.slot, load.rowOffset) });
-    writer.emit(Mnemonic::Test64RR, { writer.use(row), writer.use(row) });
-    trapNaming(writer, ConditionCode::Equal, load.code, load.index);
-    return row;
-}
-
-VirtualRegister checkFunctionReference(Writer const& writer, FunctionReferenceCheck const& check)
-{
-    static_assert(std::to_underlying(runtime::RefKind::Null) == 0, "a null Ref's kind byte is 0");
-    if (check.nullness == intermediate::Nullness::MaybeNull)
-    {
-        writer.emit(Mnemonic::Test8RR, { writer.use(check.reference), writer.use(check.reference) });
-        trapIf(writer, ConditionCode::Equal, check.code);
-    }
-    return guardedDispatchRowOf(writer, check.reference, check.rows, check.spectre);
-}
 
 VirtualRegister loadRef(Writer const& writer, VirtualRegister pointer, RefSlotOffsets const& offsets)
 {

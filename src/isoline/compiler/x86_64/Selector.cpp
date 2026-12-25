@@ -2462,6 +2462,38 @@ namespace
             Operation::GuardAddress,
         });
 
+        /// A fact that holds of an operation's instruction where a predicate of its immediates does.
+        struct ImmediateFact
+        {
+            Operation operation;                      ///< The operation.
+            machine::Fact fact;                       ///< The fact.
+            bool (*holds)(std::span<uint64_t const>); ///< Whether it holds, of the instruction's immediates.
+        };
+
+        /// Whether trap code @p code names its guard's index as the trap's subject (Pseudo::TrapIfSubject).
+        [[nodiscard]] static constexpr bool namesSubject(uint64_t code) noexcept
+        {
+            using runtime::TrapCode;
+            return code == std::to_underlying(TrapCode::UndefinedElement)
+                   || code == std::to_underlying(TrapCode::UninitializedElement);
+        }
+
+        /// Every fact of an operation's immediates its row's steps test.
+        static constexpr auto ImmediateFacts = std::to_array<ImmediateFact>({
+            { .operation = Operation::CheckTable,
+              .fact = machine::Fact::TrapNamesSubject,
+              .holds = [](std::span<uint64_t const> immediates) { return namesSubject(immediates[1]); } },
+            { .operation = Operation::LoadTableRow,
+              .fact = machine::Fact::TrapNamesSubject,
+              .holds = [](std::span<uint64_t const> immediates) { return namesSubject(immediates[2]); } },
+            { .operation = Operation::CheckFunctionReference,
+              .fact = machine::Fact::ReferenceNonNull,
+              .holds =
+                  [](std::span<uint64_t const> immediates) {
+                      return immediates[1] == std::to_underlying(intermediate::Nullness::NonNull);
+                  } },
+        });
+
         static_assert(intermediate::DominatingGuardOperand == 2,
                       "StepRows.def's ClampAddress reads the dominating guard's address as operand 2");
 
@@ -2500,6 +2532,13 @@ namespace
                 facts = facts.with(Fact::VectorType);
             if (vectorEncodingFor(_features) != VectorEncoding::Legacy)
                 facts = facts.with(Fact::VexEncoding);
+            // A guard's index, by its GuardTable row: an i64 of a 64-bit memory or table.
+            if (guard && guard->indexOperand != intermediate::NoIndexOperand
+                && _function.typeOf(operands[guard->indexOperand]) == Type::I64)
+                facts = facts.with(Fact::Index64);
+            for (auto const& row: ImmediateFacts)
+                if (row.operation == instruction.operation && row.holds(immediatesOf(index)))
+                    facts = facts.with(row.fact);
             auto const offsetOperation =
                 std::ranges::find(OffsetOperations, instruction.operation, &OffsetOperation::operation);
             if (offsetOperation == OffsetOperations.end())
@@ -2515,8 +2554,6 @@ namespace
             auto const span = immediates[2];
             if (!intermediate::staticEndOverflows(offset, span) && offset + span <= Int32Maximum)
                 facts = facts.with(Fact::EndFitsDisplacement);
-            if (_function.typeOf(operands[0]) == Type::I64)
-                facts = facts.with(Fact::Index64);
             if (intermediate::memoryClampOf(offset, span, memoryMinimumOf(immediates[0]))
                 == intermediate::MemoryClamp::Index)
                 facts = facts.with(Fact::IndexClamp);
@@ -2630,6 +2667,13 @@ namespace
                 Require(compare.has_value()); // the row's pattern folded it
                 return _selection.compareFolded(*compare);
             }
+
+            [[nodiscard]] VirtualRegister tableViewOf(uint64_t table) override
+            {
+                return _selection.tableViewOf(table);
+            }
+
+            [[nodiscard]] VirtualRegister dispatchRows() override { return _selection.dispatchRows(); }
 
           private:
             FunctionSelection& _selection;
@@ -3422,7 +3466,6 @@ namespace
         auto const& emitter = row.emitter;
         auto const operands = operandsOf(index);
         auto const immediates = immediatesOf(index);
-        auto const spectre = _context.config.spectre;
         switch (row.emitter.kind)
         {
             case EmitterKind::VectorConstant: {
@@ -3541,15 +3584,6 @@ namespace
                 define(index, fieldOf(view, layoutOf(field).offset, IntegerWidth::Bits64));
             }
                 return;
-            case EmitterKind::CheckTable: {
-                auto const check = TableCheck { .index = registerOf(operands[0]),
-                                                .indexType = _function.typeOf(operands[0]),
-                                                .view = tableViewOf(immediates[0]),
-                                                .code = static_cast<runtime::TrapCode>(immediates[1]),
-                                                .spectre = spectre };
-                define(index, checkTable(_writer, check));
-            }
-                return;
             case EmitterKind::LoadTableElement:
             case EmitterKind::StoreTableElement: {
                 auto const offsets = RefSlotOffsets { .word = static_cast<int64_t>(immediates[1]),
@@ -3579,31 +3613,8 @@ namespace
     {
         auto const operands = operandsOf(index);
         auto const immediates = immediatesOf(index);
-        auto const spectre = _context.config.spectre;
         switch (row.emitter.kind)
         {
-            case EmitterKind::LoadTableRow:
-                // The subject zero-extended: an I32's register may hold anything above bit 31.
-                define(index,
-                       loadTableRow(_writer,
-                                    TableRowLoad { .slot = registerOf(operands[0]),
-                                                   .index = _function.typeOf(operands[1]) == Type::I32
-                                                                ? copyOf(operands[1], Type::I32)
-                                                                : registerOf(operands[1]),
-                                                   .rowOffset = static_cast<int64_t>(immediates[1]),
-                                                   .code = static_cast<runtime::TrapCode>(immediates[2]) }));
-                return;
-            case EmitterKind::CheckFunctionReference:
-                define(index,
-                       checkFunctionReference(
-                           _writer,
-                           FunctionReferenceCheck {
-                               .reference = registerOf(operands[0]),
-                               .rows = dispatchRows(),
-                               .code = static_cast<runtime::TrapCode>(immediates[0]),
-                               .spectre = spectre,
-                               .nullness = static_cast<intermediate::Nullness>(immediates[1]) }));
-                return;
             case EmitterKind::LoadDispatchType:
                 define(index,
                        fieldOf(registerOf(operands[0]),

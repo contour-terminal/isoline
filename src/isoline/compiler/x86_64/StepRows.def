@@ -523,4 +523,59 @@ ISOLINE_X86_64_STEP_ROW(ClampAddress,
     addressIndex(General0, 2),
     bind(memory(Operand1, General0, 1, displacementOf(1))))
 
+// check_table(index) [table, code] (Guards.hpp's guardTableIndex()): the table's view first; the index, an
+// i32's zero-extended (an i64's itself under Index64); the element's address view.data + index × sizeof(Ref),
+// the index shifted; `cmp index, [view.size]; jae trap`, the trap naming the index as its subject where its
+// code is UndefinedElement (TrapNamesSubject, an emitted TrapIfSubject, not a trap site); under SpectreGuard
+// `cmovae` replacing the address by 0.
+ISOLINE_X86_64_STEP_ROW(CheckTable,
+    derive(TableView, { def(General0), immediateOf(0) }),
+    derive(ZeroExtended, { def(General1), use(Operand0) }, {}, Facts { Index64 }),
+    instruction(Mnemonic::Mov64RM, { def(General2), memory(General0, None, 1, fixedDisplacement(FixedOffset::TableData)) }),
+    instruction(Mnemonic::Mov64RR, { def(General3), use(General1) }, {}, Facts { Index64 }),
+    instruction(Mnemonic::Mov64RR, { def(General3), use(Operand0) }, Facts { Index64 }),
+    instruction(Mnemonic::Shl64RI8, { useDef(General3), immediateValue(std::countr_zero(RefSlotBytes)) }),
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(General2, General3, 1, NoDisplacement) }),
+    instruction(Mnemonic::Cmp64RM, { use(General1), memory(General0, None, 1, fixedDisplacement(FixedOffset::TableSize)) },
+                {}, Facts { Index64 }),
+    instruction(Mnemonic::Cmp64RM, { use(Operand0), memory(General0, None, 1, fixedDisplacement(FixedOffset::TableSize)) },
+                Facts { Index64 }),
+    trapIfCode(AboveOrEqual, 1, {}, Facts { TrapNamesSubject }),
+    pseudo(Pseudo::TrapIfSubject, { condition(AboveOrEqual), immediateOf(1), use(General1) },
+           Facts { TrapNamesSubject }, Facts { Index64 }),
+    pseudo(Pseudo::TrapIfSubject, { condition(AboveOrEqual), immediateOf(1), use(Operand0) },
+           Facts { TrapNamesSubject, Index64 }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(Result), clampZero() }, Facts { SpectreGuard }))
+
+// load_table_row(slot, index) [table, rowOffset, code]: the dispatch row a table slot holds, in one load, then
+// `test row, row` and a trap where it is null, naming the index (an i32's zero-extended copy, made first; an
+// i64's itself) where its code is UninitializedElement. Nothing selects the row: the store formed it within
+// its rows where it made the slot, and the slot's pointer is checkTable's.
+ISOLINE_X86_64_STEP_ROW(LoadTableRow,
+    instruction(Mnemonic::Mov32RR, { def(General0), use(Operand1) }, {}, Facts { Index64 }),
+    instruction(Mnemonic::Mov64RM, { def(Result), memory(Operand0, None, 1, displacementOf(1)) }),
+    instruction(Mnemonic::Test64RR, { use(Result), use(Result) }),
+    trapIfCode(Equal, 2, {}, Facts { TrapNamesSubject }),
+    pseudo(Pseudo::TrapIfSubject, { condition(Equal), immediateOf(2), use(General0) },
+           Facts { TrapNamesSubject }, Facts { Index64 }),
+    pseudo(Pseudo::TrapIfSubject, { condition(Equal), immediateOf(2), use(Operand1) },
+           Facts { TrapNamesSubject, Index64 }))
+
+// check_function_reference(reference) [code, nullness] (Guards.hpp's guardFunctionAddress()): the store's
+// dispatch rows first; a null reference's kind byte traps (`test; je trap`) unless the reference is proved
+// not null (ReferenceNonNull); then the row of the reference's address (word >> 32), rows + address × 32 by
+// two leas; under SpectreGuard the address against the rows' capacity, `cmovae` replacing the row by 0 at or
+// past it. The address never traps: the store issued it.
+ISOLINE_X86_64_STEP_ROW(CheckFunctionReference,
+    derive(DispatchRows, { def(General0) }),
+    instruction(Mnemonic::Test8RR, { use(Operand0), use(Operand0) }, {}, Facts { ReferenceNonNull }),
+    trapIfCode(Equal, 0, {}, Facts { ReferenceNonNull }),
+    instruction(Mnemonic::Mov64RR, { def(General1), use(Operand0) }),
+    instruction(Mnemonic::Shr64RI8, { useDef(General1), immediateValue(intermediate::RefWordAddressShift) }),
+    instruction(Mnemonic::Lea64RM, { def(General2), memory(None, General1, 4, NoDisplacement) }),
+    instruction(Mnemonic::Lea64RM, { def(Result), memory(General0, General2, 8, NoDisplacement) }),
+    instruction(Mnemonic::Cmp32RM, { use(General1), executionStateAt(fixedDisplacement(FixedOffset::DispatchCapacity)) },
+                Facts { SpectreGuard }),
+    instruction(Mnemonic::Cmovcc64RM, { condition(AboveOrEqual), useDef(Result), clampZero() }, Facts { SpectreGuard }))
+
 // clang-format on

@@ -47,6 +47,9 @@ enum class Fact : uint8_t
     VectorType,              ///< The instruction's type is v128.
     VexEncoding,             ///< The function's vector forms are VEX's, not the legacy SSE ones.
     Index64,                 ///< The guard's index is an i64: its memory's address type is I64.
+    /// The guard's trap code names its index as the trap's subject (UndefinedElement, UninitializedElement).
+    TrapNamesSubject,
+    ReferenceNonNull, ///< The guarded reference is proved not null (intermediate::Nullness::NonNull).
 };
 
 /// A set of Facts: one bit per Fact.
