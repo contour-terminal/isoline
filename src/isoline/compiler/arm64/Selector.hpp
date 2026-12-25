@@ -48,6 +48,7 @@
 #include <isoline/compiler/intermediate/Function.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
 #include <isoline/compiler/machine/CallingConvention.hpp>
+#include <isoline/compiler/machine/LaneMeanings.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
 #include <isoline/compiler/machine/Target.hpp>
@@ -174,6 +175,82 @@ using PatternGuarantee = machine::Meaning<PatternGuaranteeNodes>;
             return build.finish(meaning::equal(build.variable(3, 64), constant(0, 64)));
         default: return std::nullopt;
     }
+}
+
+/// The most nodes a shuffle pattern's guarantee builds: an insert of a byte's, which compares each lane.
+inline constexpr auto ShuffleGuaranteeNodes = std::size_t { 224 };
+
+/// What a shuffle pattern's row guarantees of a shuffle it matches (#537), as a 1-bit meaning: variable 0 is
+/// its sixteen lane indices, index i in byte i (the shuffle's ShuffleLane immediates, as its meaning reads
+/// them).
+using ShuffleGuarantee = machine::Meaning<ShuffleGuaranteeNodes>;
+
+/// What @p pattern's row (ShufflePatterns.def) guarantees of the lane indices of a shuffle it matches,
+/// exactly: where it holds the row matches. A row of no parameter is one of its index vectors for the operand
+/// orders (ShufflePatterns.hpp's generator); a dup's every lane its first, a whole lane; an ext's consecutive
+/// indices; an insert's one operand's own indices but in exactly one lane, a whole lane of either operand;
+/// tbl of one register's of one operand; tbl of two every shuffle.
+/// @param pattern The row.
+/// @return Its guarantee.
+[[nodiscard]] constexpr ShuffleGuarantee shuffleGuaranteeOf(ShufflePattern pattern)
+{
+    namespace meaning = machine::meaning;
+    auto const& row = ShufflePatternTable[std::to_underlying(pattern)];
+    auto build = machine::MeaningBuilder<ShuffleGuaranteeNodes> {};
+    auto const indices = build.variable(0, 128);
+    auto const size = unsigned { row.laneBytes };
+    switch (row.shape)
+    {
+        case ShuffleShape::Dup: {
+            // Lane 0's indices copied to every lane: a multiplier of one 1 per lane, whose products stay in
+            // their lanes.
+            auto repeat = std::array<uint64_t, 2> {};
+            for (auto const lane: std::views::iota(0U, 16U / size))
+                repeat[(lane * size) / 8] |= uint64_t { 1 } << (8U * ((lane * size) % 8U));
+            auto const first = meaning::bitAnd(
+                indices,
+                meaning::constant128(
+                    build, size == 8 ? ~uint64_t { 0 } : (uint64_t { 1 } << (8U * size)) - 1U, 0));
+            auto const copied = meaning::mul(first, meaning::constant128(build, repeat[0], repeat[1]));
+            return build.finish(
+                meaning::bitAnd(meaning::isWholeLanes(indices, size), meaning::equal(indices, copied)));
+        }
+        case ShuffleShape::Ext: return build.finish(meaning::isConsecutive(indices));
+        case ShuffleShape::Insert: {
+            auto holds = build.constant(0, 1);
+            for (auto const operand: { uint8_t { 0 }, uint8_t { 1 } })
+            {
+                auto const own = meaning::bitOr(
+                    meaning::byteRamp(build), meaning::everyByte(build, static_cast<uint8_t>(16U * operand)));
+                auto const differs = meaning::gatheredLanes(
+                    meaning::bitXor(indices, own), static_cast<uint8_t>(8U * size), [](auto lane) {
+                        return meaning::bitNot(meaning::equal(lane, meaning::constantLike(lane, 0)));
+                    });
+                auto const one = meaning::constantLike(differs, 1);
+                auto const exactlyOne = meaning::bitAnd(
+                    meaning::bitNot(meaning::equal(differs, meaning::constantLike(differs, 0))),
+                    meaning::equal(meaning::bitAnd(differs, meaning::sub(differs, one)),
+                                   meaning::constantLike(differs, 0)));
+                holds = meaning::bitOr(holds, exactlyOne);
+            }
+            return build.finish(meaning::bitAnd(holds, meaning::isWholeLanes(indices, size)));
+        }
+        case ShuffleShape::TableOne: return build.finish(meaning::isOneOperand(indices));
+        case ShuffleShape::TableTwo: return build.finish(build.constant(1, 1));
+        default: break;
+    }
+    auto candidates = std::array<std::array<uint64_t, 2>, 4> {};
+    auto count = std::size_t { 0 };
+    for (auto const first: { uint8_t { 0 }, uint8_t { 1 } })
+        for (auto const second: { uint8_t { 0 }, uint8_t { 1 } })
+            if (auto const lanes = detail::lanesOf(row, first, second, 0))
+            {
+                auto candidate = std::array<uint64_t, 2> {};
+                for (auto const byte: std::views::iota(0U, 16U))
+                    candidate[byte / 8] |= uint64_t { (*lanes)[byte] } << (8U * (byte % 8U));
+                candidates[count++] = candidate;
+            }
+    return build.finish(meaning::isOneOf(indices, candidates, count));
 }
 
 /// The I32 operations every row of which writes a W register (Selection.def), so that their result's
