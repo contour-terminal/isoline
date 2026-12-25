@@ -2348,7 +2348,6 @@ std::vector<Emission> emissionsAtRunTime()
     using enum isoline::compiler::x86_64::ConditionCode;
     using enum isoline::compiler::x86_64::Sequence;
     using enum isoline::compiler::x86_64::OperandOrder;
-    using enum isoline::compiler::x86_64::RotateDirection;
     using enum isoline::compiler::x86_64::RoundingMode;
     using enum isoline::compiler::FloatRoundOperation;
     using enum isoline::compiler::x86_64::VectorEncoding;

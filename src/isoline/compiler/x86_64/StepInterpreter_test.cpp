@@ -1833,3 +1833,14 @@ TEST_CASE("X86_64Steps.twoAddressEmitsTheOldCode")
     // 0, then the row's form rewriting it with operand 1.
     checkIntegerFamily("binary");
 }
+
+TEST_CASE("X86_64Steps.immediateFormsEmitTheOldCode")
+{
+    // A register and a constant operand: the two-address forms by imm8 where the constant fits a signed
+    // byte (at -128, 127 and either side of them) and by imm32 otherwise; imul's three-address form; the
+    // shifts and rotates by a count masked to the width (33, 65, 127, -1); rorx left and right (0, the
+    // width, past it); and lea [a + constant], negative and at INT32_MAX.
+    for (auto const family:
+         { "binaryImmediate", "multiplyImmediate", "shiftImmediate", "rotateImmediate", "addImmediate" })
+        checkIntegerFamily(family);
+}
