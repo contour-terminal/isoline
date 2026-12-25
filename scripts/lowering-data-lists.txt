@@ -511,7 +511,6 @@ x86_64:ReturnCallReference
 x86_64:SharedCopyMemory
 x86_64:SharedFillMemory
 x86_64:SharedMemorySize
-x86_64:Shuffle
 x86_64:Store
 x86_64:StoreContext
 x86_64:StoreField

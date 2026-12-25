@@ -2,16 +2,19 @@
 #pragma once
 
 // x86-64's vector lowerings that are no fixed sequence (P5b Task 23): i8x16.shuffle by its
-// ShufflePatternTable row (D12), its immediate and pshufb indices read off the shuffle, and SSE2's fallback
-// of it, each word made in a General register; and the vector operations SSE2 or a CPU without FMA computes
-// through a stub per 64-bit half (D10's SSE2 fallback by a stub; relaxed madd fused below FMA, ruled
-// 2026-12-11). Every fixed one is a row of VectorSequences.def, VectorChoices.def or ShufflePatterns.def. And
-// the immediate of D23's ternary-logic fusion: a bitwise tree's truth table, as vpternlogd reads it.
+// ShufflePatternTable row (D12), each shape's sequence template (ShuffleShapeTable) made concrete by the
+// shuffle's match, its immediate and pshufb indices read off the shuffle, SSE2's fallback of it the steps of
+// StepRows.def's ShuffleWords, each word made in a General register; and the vector operations SSE2 or a CPU
+// without FMA computes through a stub per 64-bit half (D10's SSE2 fallback by a stub; relaxed madd fused
+// below FMA, ruled 2026-12-11). Every fixed one is a row of VectorSequences.def, VectorChoices.def or
+// ShufflePatterns.def. And the immediate of D23's ternary-logic fusion: a bitwise tree's truth table, as
+// vpternlogd reads it.
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <ranges>
 
@@ -20,29 +23,152 @@
 #include <isoline/compiler/machine/Registers.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/ShufflePatterns.hpp>
+#include <isoline/compiler/x86_64/StepInterpreter.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
 
 namespace isoline::compiler::x86_64
 {
 
-/// The sequence of @p match, @p lanes's shuffle by a row of one instruction or a few: its form of the
-/// shuffle's operands (Op0 its first, Op1 its second), its immediate the match's parameter, pshufb's indices
-/// pool constants (pshufbIndicesOf()). None for the SSE2 fallback (ShuffleShape::Words), shuffleWords()'s.
+/// What an operand of a shuffle's sequence template names, which the shuffle's match makes concrete
+/// (shuffleSequenceOf()).
+enum class ShuffleOperand : uint8_t
+{
+    Result,    ///< The result (Res).
+    First,     ///< The match's first operand (Op0 or Op1).
+    Second,    ///< Its second operand.
+    Operand0,  ///< The shuffle's first operand (Op0), whichever the match chose.
+    Operand1,  ///< Its second (Op1).
+    Parameter, ///< The match's parameter, as an immediate.
+    Vector0,   ///< A temporary vector (V0).
+    Vector1,   ///< @copydoc Vector0
+    Vector2,   ///< @copydoc Vector0
+    Vector3,   ///< @copydoc Vector0
+};
+
+/// The 128-bit constant of a shuffle's lanes a template's Pool step loads.
+enum class ShuffleIndices : uint8_t
+{
+    None,            ///< None: the step is an instruction.
+    TableOfFirst,    ///< pshufb's indices of the match's first operand's bytes (pshufbIndicesOf()).
+    TableOfOperand0, ///< pshufb's indices of the shuffle's first operand's bytes.
+    TableOfOperand1, ///< pshufb's indices of its second operand's bytes.
+    Permute,         ///< vpermi2b's indices of both operands (permuteIndicesOf()).
+};
+
+/// The most operands a shuffle template's step has.
+inline constexpr auto MaxShuffleTemplateOperands = std::size_t { 4 };
+
+/// One step of a shuffle's sequence template: a Pool step of the lanes' constant into its first operand, or
+/// an instruction of its form (the pattern's own where none) of its operands, three-address.
+struct ShuffleTemplateStep
+{
+    ShuffleIndices indices = ShuffleIndices::None;                      ///< A Pool step's constant.
+    std::optional<Mnemonic> form {};                                    ///< Its form; none: the pattern's.
+    std::array<ShuffleOperand, MaxShuffleTemplateOperands> operands {}; ///< The first count used.
+    uint8_t count = 0;                                                  ///< How many operands.
+};
+
+/// The most steps a shuffle template has.
+inline constexpr auto MaxShuffleTemplateSteps = std::size_t { 5 };
+
+/// How a ShuffleShape emits a shuffle: its sequence template in the vector dialect (VectorSequences.hpp), or
+/// a row of StepRows.def.
+struct ShuffleShapeRow
+{
+    ShuffleShape shape; ///< The shape; equal to the row's index.
+    std::array<ShuffleTemplateStep, MaxShuffleTemplateSteps> steps {}; ///< The first count used.
+    uint8_t count = 0;                                                 ///< How many steps; 0 for a step row.
+    std::optional<StepRowId> stepRow {}; ///< The step row it emits, in place of a template.
+};
+
+namespace shuffleTemplates
+{
+    /// The pattern's own form of @p operands.
+    constexpr ShuffleTemplateStep patternForm(std::initializer_list<ShuffleOperand> operands) noexcept
+    {
+        auto step = ShuffleTemplateStep { .count = static_cast<uint8_t>(operands.size()) };
+        std::ranges::copy(operands, step.operands.begin());
+        return step;
+    }
+
+    /// @p form of @p operands.
+    constexpr ShuffleTemplateStep formOf(Mnemonic form,
+                                         std::initializer_list<ShuffleOperand> operands) noexcept
+    {
+        auto step = patternForm(operands);
+        step.form = form;
+        return step;
+    }
+
+    /// The lanes' constant @p indices in @p destination.
+    constexpr ShuffleTemplateStep indicesOf(ShuffleOperand destination, ShuffleIndices indices) noexcept
+    {
+        return ShuffleTemplateStep { .indices = indices, .operands = { destination }, .count = 1 };
+    }
+
+    /// The row of @p shape of the template @p steps.
+    constexpr ShuffleShapeRow templateOf(ShuffleShape shape,
+                                         std::initializer_list<ShuffleTemplateStep> steps) noexcept
+    {
+        auto row = ShuffleShapeRow { .shape = shape, .count = static_cast<uint8_t>(steps.size()) };
+        std::ranges::copy(steps, row.steps.begin());
+        return row;
+    }
+} // namespace shuffleTemplates
+
+/// How each ShuffleShape emits a shuffle (P5b D12), at its enumerator's index: its pattern's form of the
+/// operands its match chose with its parameter, pshufb's and vpermi2b's indices pool constants, and SSE2's
+/// fallback the steps of StepRows.def's ShuffleWords.
+inline constexpr auto ShuffleShapeTable = [] {
+    using namespace shuffleTemplates;
+    using enum ShuffleOperand;
+    using enum ShuffleIndices;
+    return std::to_array<ShuffleShapeRow>({
+        templateOf(ShuffleShape::Copy, { patternForm({ Result, First }) }),
+        templateOf(ShuffleShape::ShuffleDoublewords, { patternForm({ Result, First, Parameter }) }),
+        templateOf(ShuffleShape::ShuffleLowWords, { patternForm({ Result, First, Parameter }) }),
+        templateOf(ShuffleShape::ShuffleHighWords, { patternForm({ Result, First, Parameter }) }),
+        templateOf(ShuffleShape::UnpackLow, { patternForm({ Result, First, Second }) }),
+        templateOf(ShuffleShape::UnpackHigh, { patternForm({ Result, First, Second }) }),
+        templateOf(ShuffleShape::MoveLow, { patternForm({ Result, First, Second }) }),
+        templateOf(ShuffleShape::ShuffleSingles, { patternForm({ Result, First, Second, Parameter }) }),
+        // palignr of the high half (the second) by the low one (the first).
+        templateOf(ShuffleShape::AlignRight, { patternForm({ Result, Second, First, Parameter }) }),
+        templateOf(ShuffleShape::BlendWords, { patternForm({ Result, First, Second, Parameter }) }),
+        templateOf(ShuffleShape::TableOne,
+                   { indicesOf(Vector0, TableOfFirst), patternForm({ Result, First, Vector0 }) }),
+        templateOf(ShuffleShape::TableTwo,
+                   { indicesOf(Vector0, TableOfOperand0),
+                     indicesOf(Vector1, TableOfOperand1),
+                     patternForm({ Vector2, Operand0, Vector0 }),
+                     patternForm({ Vector3, Operand1, Vector1 }),
+                     formOf(Mnemonic::PorRR, { Result, Vector2, Vector3 }) }),
+        // The indices overwritten by the bytes they select: vpermi2b's destination starts as them.
+        templateOf(ShuffleShape::PermuteTwo,
+                   { indicesOf(Vector0, Permute), patternForm({ Result, Vector0, Operand0, Operand1 }) }),
+        ShuffleShapeRow { .shape = ShuffleShape::Words, .stepRow = StepRowId::ShuffleWords },
+    });
+}();
+
+static_assert(machine::isProviderTable(ShuffleShapeTable, &ShuffleShapeRow::shape)
+                  && ShuffleShapeTable.size() == std::to_underlying(ShuffleShape::Words) + 1U,
+              "ShuffleShapeTable must hold one row per ShuffleShape, at the index of its enumerator");
+
+/// @return How @p shape emits a shuffle.
+[[nodiscard]] constexpr ShuffleShapeRow const& shuffleShapeRow(ShuffleShape shape) noexcept
+{
+    return ShuffleShapeTable[std::to_underlying(shape)];
+}
+
+/// The sequence @p row's template makes of @p lanes's shuffle by @p match: each operand the match's (First
+/// and Second its operands, Parameter its parameter), each Pool step the lanes' constant.
+/// @param row A ShuffleShapeTable row of a template (no step row).
 /// @param lanes The shuffle's indices, each below 32.
 /// @param match Its row, operands and parameter (selectShuffle()).
-/// @return The sequence; none for the fallback.
-[[nodiscard]] std::optional<VectorSequenceRow> shuffleSequenceOf(ShuffleLanes const& lanes,
-                                                                 ShuffleMatch const& match) noexcept;
-
-/// The SSE2 fallback of the shuffle @p lanes of @p operands (ShuffleShape::Words): a copy of the operand that
-/// holds most of the result's words in place, each other word made in a General register (pextrw of a whole
-/// word, else of each byte's word, the odd byte shifted down and the even kept low, the second byte shifted
-/// up or masked, or'd) and inserted (pinsrw; vpinsrw in @p encoding's VEX forms).
-/// @return The result.
-[[nodiscard]] machine::VirtualRegister shuffleWords(Writer const& writer,
-                                                    VectorEncoding encoding,
-                                                    ShuffleLanes const& lanes,
-                                                    std::array<machine::VirtualRegister, 2> operands);
+/// @return The sequence.
+[[nodiscard]] VectorSequenceRow shuffleSequenceOf(ShuffleShapeRow const& row,
+                                                  ShuffleLanes const& lanes,
+                                                  ShuffleMatch const& match) noexcept;
 
 /// The two 64-bit halves of @p vector in General registers, the low first: movq, and movq of pshufd's high
 /// half (a StubResult::Halves stub row's words).

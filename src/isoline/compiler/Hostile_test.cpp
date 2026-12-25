@@ -922,10 +922,10 @@ constexpr auto ProbeShuffles = uint32_t { 4'096 };
 /// ProbeShuffles shuffles of an accumulator and $v128, each of a mask of its own, as a module of many
 /// distinct shuffles has them (#95): each a constant of its own wherever a lowering keeps its mask in a pool,
 /// and one no cheaper pattern matches. With SSSE3, pshufb of each operand and por; without it, each word
-/// built of two pextrw (shuffleWords()), its low byte odd, so that none is whole and each takes the shift
-/// besides. The low bytes of the first three words are the shuffle's index in base 16, which makes the masks
-/// distinct; the other bytes a pseudo-random choice of the 32 lanes. A shuffle reads one plain unit besides,
-/// as one of a chain of them does.
+/// built of two pextrw (StepRows.def's ShuffleWords), its low byte odd, so that none is whole and each takes
+/// the shift besides. The low bytes of the first three words are the shuffle's index in base 16, which makes
+/// the masks distinct; the other bytes a pseudo-random choice of the 32 lanes. A shuffle reads one plain unit
+/// besides, as one of a chain of them does.
 [[nodiscard]] std::string shufflePiece()
 {
     auto piece = std::string { "local.get 2 i64x2.splat" };
@@ -3405,10 +3405,10 @@ struct DistinctShuffleTier
 };
 
 /// The tiers manyDistinctShuffles() is compiled at: every distinct lowering of its general shuffle. x86-64's
-/// SSE2 fallback builds each word of the result with two pextrw and a pinsrw (shuffleWords()), up to 64
-/// instructions a shuffle, which reserve 33'737 bytes each (CompileWeights' vector shuffle): 32'768 of them
-/// reserve 1.1 GB, past the 256 MiB budget. With SSSE3 a shuffle is two pshufb and a por (3'354 bytes,
-/// CompileWeightsWithFeature), with AVX2 their VEX forms, and on arm64 one tbl of two registers (486).
+/// SSE2 fallback builds each word of the result with two pextrw and a pinsrw (StepRows.def's ShuffleWords),
+/// up to 64 instructions a shuffle, which reserve 33'737 bytes each (CompileWeights' vector shuffle): 32'768
+/// of them reserve 1.1 GB, past the 256 MiB budget. With SSSE3 a shuffle is two pshufb and a por (3'354
+/// bytes, CompileWeightsWithFeature), with AVX2 their VEX forms, and on arm64 one tbl of two registers (486).
 constexpr auto DistinctShuffleTiers = std::to_array<DistinctShuffleTier>({
     { .name = "x86-64 SSE2",
       .architecture = Architecture::X64,
@@ -3472,9 +3472,9 @@ TEST_CASE("Hostile.manyDistinctShufflesWithinTheArtifactCap", "[.hostile]")
     // the default caps and budget. Where the general shuffle is a table lookup, it compiles, never
     // ArtifactTooLarge (the function's code and its constants within the cap its body units derive), and each
     // function allocates no more than it reserved; it runs where the host runs the tier, lane by lane as
-    // computed here. x86-64 without SSSE3 builds each shuffle word by word (shuffleWords()), and its
-    // reservation (CompileWeights' vector shuffle) exceeds the budget: refused before any of its work, never
-    // past its reservation.
+    // computed here. x86-64 without SSSE3 builds each shuffle word by word (StepRows.def's ShuffleWords), and
+    // its reservation (CompileWeights' vector shuffle) exceeds the budget: refused before any of its work,
+    // never past its reservation.
     using isoline::compiler::CompileErrorCode;
     using isoline::runtime::V128;
     using isoline::runtime::Value;

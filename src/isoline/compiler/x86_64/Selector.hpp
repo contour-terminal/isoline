@@ -527,6 +527,13 @@ namespace emitters
         return Emission { .kind = EmitterKind::StubCall, .parameter = std::to_underlying(row) };
     }
 
+    /// i8x16.shuffle by ShufflePatternTable's cheapest row the target's features run, each shape as its
+    /// ShuffleShapeTable row says: a sequence template, or a row of StepRows.def.
+    constexpr Emission shufflePattern() noexcept
+    {
+        return Emission { .kind = EmitterKind::Shuffle };
+    }
+
     /// The steps of StepRows.def's row @p row.
     constexpr Emission steps(StepRowId row) noexcept
     {

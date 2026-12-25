@@ -377,7 +377,7 @@ ISOLINE_SELECTION(Trap,              Trap,              Any,               Basel
 // features run (VectorTier), the access a fault site where guard pages check it. A tier's row needs the
 // tiers below it too (SSE4.1's SSSE3), as every CPU of it has them.
 ISOLINE_SELECTION(V128Const,                                     V128Const,                                Any, Baseline, 1,  steps(StepRowId::VectorConstant))
-ISOLINE_SELECTION(Shuffle,                                       Shuffle,                                  Any, Baseline, 2,  special(EmitterKind::Shuffle))
+ISOLINE_SELECTION(Shuffle,                                       Shuffle,                                  Any, Baseline, 2,  shufflePattern())
 ISOLINE_SELECTION(ExtractLaneSse41,                              ExtractLane,                              Any, Sse41Tier, 1,  vectorChoice(Sse41))
 ISOLINE_SELECTION(ExtractLane,                                   ExtractLane,                              Any, Baseline, 2,  vectorChoice(Sse2))
 ISOLINE_SELECTION(ReplaceLaneSse41,                              ReplaceLane,                              Any, Sse41Tier, 1,  vectorChoice(Sse41))

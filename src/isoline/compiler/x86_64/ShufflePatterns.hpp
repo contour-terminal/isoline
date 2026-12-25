@@ -19,6 +19,7 @@
 #include <span>
 #include <utility>
 
+#include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/compiler/machine/TargetDescription.hpp>
 #include <isoline/compiler/x86_64/Encoder.hpp>
 
@@ -340,6 +341,63 @@ namespace detail
         halves[index / 8] |= byte << (8U * (index % 8));
     }
     return halves;
+}
+
+/// The lanes of an i8x16.shuffle's sixteen lane immediates (each below 32).
+/// @param immediates Its immediates, at least sixteen.
+/// @return Its lanes.
+[[nodiscard]] constexpr ShuffleLanes shuffleLanesOf(std::span<uint64_t const> immediates) noexcept
+{
+    auto lanes = ShuffleLanes {};
+    for (auto const position: std::views::iota(std::size_t { 0 }, std::min(lanes.size(), immediates.size())))
+        lanes[position] = static_cast<uint8_t>(immediates[position]);
+    return lanes;
+}
+
+/// The words of a shuffle's result, whose bytes are lanes 2w and 2w + 1: SSE2's fallback
+/// (ShuffleShape::Words) makes each in General registers.
+inline constexpr auto ShuffleWordCount = std::size_t { 8 };
+
+/// The operand SSE2's fallback starts from, which it copies and inserts every other word into: the one of
+/// more of @p lanes's words at their own position, the first on a tie.
+/// @return 0 for the shuffle's first operand, 1 for its second.
+[[nodiscard]] constexpr uint8_t shuffleStartOf(ShuffleLanes const& lanes) noexcept
+{
+    auto const inPlace = [&](uint8_t operand) {
+        return std::ranges::count_if(
+            std::views::iota(std::size_t { 0 }, ShuffleWordCount), [&](std::size_t word) {
+                return detail::wholeLaneAt(lanes, word, 2) == std::pair { operand, word };
+            });
+    };
+    return inPlace(1) > inPlace(0) ? uint8_t { 1 } : uint8_t { 0 };
+}
+
+/// What holds of word @p word of @p lanes as SSE2's fallback makes it from the start operand @p start
+/// (shuffleStartOf()): the facts of the iteration of its ForEach (machine::IterationFacts) that makes it.
+/// @return Whether it is in place, whole, each byte odd and each byte the second operand's.
+[[nodiscard]] constexpr machine::Facts shuffleWordFactsOf(ShuffleLanes const& lanes,
+                                                          uint8_t start,
+                                                          std::size_t word) noexcept
+{
+    using machine::Fact;
+    auto facts = machine::Facts {};
+    auto const low = lanes[2 * word];
+    auto const high = lanes[(2 * word) + 1];
+    if (auto const whole = detail::wholeLaneAt(lanes, word, 2))
+    {
+        facts = facts.with(Fact::WordWhole);
+        if (*whole == std::pair { start, word })
+            facts = facts.with(Fact::WordInPlace);
+    }
+    if (low % 2 == 1)
+        facts = facts.with(Fact::WordLowOdd);
+    if (high % 2 == 1)
+        facts = facts.with(Fact::WordHighOdd);
+    if (low / 16 == 1)
+        facts = facts.with(Fact::WordLowSecond);
+    if (high / 16 == 1)
+        facts = facts.with(Fact::WordHighSecond);
+    return facts;
 }
 
 } // namespace isoline::compiler::x86_64

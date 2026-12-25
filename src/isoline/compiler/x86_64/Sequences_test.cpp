@@ -4,6 +4,8 @@
 // EVEX), each step's form's meaning composed in order (testing/SequenceMeanings.hpp, through
 // sequenceStepView()) on 45 vectors, random and of edge lanes; a relaxed production row against the choice
 // X64RelaxedChoiceTable names for it.
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -14,12 +16,18 @@
 #include <ranges>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/intermediate/testing/SimdMeanings.hpp>
 #include <isoline/compiler/machine/Meaning.hpp>
+#include <isoline/compiler/machine/Steps.hpp>
+#include <isoline/compiler/x86_64/LoweringVector.hpp>
 #include <isoline/compiler/x86_64/RelaxedChoices.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/ShufflePatterns.hpp>
+#include <isoline/compiler/x86_64/SimdTierTable.hpp>
+#include <isoline/compiler/x86_64/StepInterpreter.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
 #include <isoline/compiler/x86_64/testing/SequenceMeanings.hpp>
 
@@ -179,4 +187,201 @@ TEST_CASE("X86_64Sequences.sequenceStepViewNamesTheFormsOperands")
     STATIC_REQUIRE(Vex->operands[2].operand == sequences::Op1);
     constexpr auto Constant = sequences::splat32(sequences::V1, 7);
     STATIC_REQUIRE_FALSE(sequenceStepView(Constant, VectorEncoding::Legacy).has_value());
+}
+
+namespace
+{
+
+using isoline::compiler::machine::Fact;
+using isoline::compiler::machine::Facts;
+using isoline::compiler::machine::Role;
+using isoline::compiler::machine::Slot;
+using isoline::compiler::machine::Step;
+using isoline::compiler::machine::StepKind;
+using isoline::compiler::x86_64::ShuffleLanes;
+
+/// The value of StepRows.def's ShuffleWords on @p operands for @p lanes under the instruction's @p facts:
+/// each step's form's meaning (Meanings.def) composed in order, its loop run once per word with the word's
+/// facts (iterationFactsOf(), as the interpreter runs it), the carry taking the iteration's next register.
+BitVector composedShuffleWordsOf(ShuffleLanes const& lanes,
+                                 std::array<BitVector, 2> const& operands,
+                                 Facts facts)
+{
+    using isoline::compiler::x86_64::ImmediateTransform;
+    using isoline::compiler::x86_64::IterationSource;
+    auto const steps = isoline::compiler::x86_64::stepsOf(isoline::compiler::x86_64::StepRowId::ShuffleWords);
+    auto immediates = std::array<uint64_t, 16> {};
+    std::ranges::copy(lanes, immediates.begin());
+    auto slots = std::array<std::optional<BitVector>, isoline::compiler::machine::SlotCount> {};
+    slots[std::to_underlying(Slot::Operand0)] = operands[0];
+    slots[std::to_underlying(Slot::Operand1)] = operands[1];
+    auto const valueOf = [&](Slot slot) {
+        auto const& value = slots[std::to_underlying(slot)];
+        REQUIRE(value.has_value());
+        return *value;
+    };
+    auto iteration = std::size_t { 0 };
+    auto const apply = [&](Step const& step) {
+        auto const operandsOfStep = std::span(step.operands).first(step.count);
+        if (step.kind == StepKind::Bind)
+        {
+            slots[std::to_underlying(operandsOfStep[0].slot)] = valueOf(operandsOfStep[1].slot);
+            return;
+        }
+        if (step.kind == StepKind::Derive) // Reserve: a register created early, no value
+            return;
+        REQUIRE(step.kind == StepKind::Instruction);
+        auto const form = static_cast<isoline::compiler::x86_64::Mnemonic>(step.form);
+        INFO("form " << isoline::compiler::x86_64::testing::formName(form));
+        auto const meaning = isoline::compiler::x86_64::meaningOf(form);
+        REQUIRE(meaning.has_value());
+        REQUIRE(meaning->result.has_value());
+        auto variables = std::array<BitVector, 32> {};
+        for (auto const [position, operand]: core::views::enumerate(operandsOfStep))
+        {
+            auto& variable =
+                variables[isoline::compiler::x86_64::instructionVariableOf(static_cast<unsigned>(position))];
+            switch (operand.slot)
+            {
+                case Slot::Immediate:
+                    variable = { .low = static_cast<uint64_t>(operand.value), .width = 64 };
+                    break;
+                case Slot::Iteration: variable = { .low = iteration, .width = 64 }; break;
+                case Slot::IterationImmediate: {
+                    REQUIRE(static_cast<ImmediateTransform>(operand.b) == ImmediateTransform::WordOfLane);
+                    auto const lane =
+                        immediates[operand.a + (static_cast<std::size_t>(operand.value) * iteration)];
+                    variable = { .low = (lane % 16) / 2, .width = 64 };
+                    break;
+                }
+                default:
+                    variable = operand.role == Role::Def ? BitVector { .width = 128 } : valueOf(operand.slot);
+                    break;
+            }
+        }
+        slots[std::to_underlying(operandsOfStep[0].slot)] =
+            isoline::compiler::machine::evaluate(meaning->nodes, *meaning->result, variables);
+    };
+    // The steps up to the end of the loop's body, which the loop ran.
+    auto bodyEnd = std::size_t { 0 };
+    for (auto const index: std::views::iota(std::size_t { 0 }, steps.size()))
+    {
+        auto const& step = steps[index];
+        if (index < bodyEnd)
+            continue;
+        if (step.kind != StepKind::ForEach)
+        {
+            if (isoline::compiler::machine::appliesUnder(step, facts))
+                apply(step);
+            continue;
+        }
+        auto const rest = steps.subspan(index + 1);
+        auto const body = rest.first(static_cast<std::size_t>(
+            std::ranges::find(rest, StepKind::EndForEach, &Step::kind) - rest.begin()));
+        bodyEnd = index + body.size() + 2;
+        auto const source = static_cast<IterationSource>(step.form);
+        for (auto const each: std::views::iota(0, isoline::compiler::x86_64::iterationCountOf(source)))
+        {
+            iteration = static_cast<std::size_t>(each);
+            auto const wordFacts = facts.unitedWith(
+                isoline::compiler::x86_64::iterationFactsOf(source, immediates, facts, iteration));
+            slots[std::to_underlying(step.operands[2].slot)] = std::nullopt;
+            for (auto const& inner: body)
+                if (isoline::compiler::machine::appliesUnder(inner, wordFacts))
+                    apply(inner);
+            if (auto const next = slots[std::to_underlying(step.operands[2].slot)])
+                slots[std::to_underlying(step.operands[1].slot)] = *next;
+        }
+    }
+    return valueOf(Slot::Result);
+}
+
+} // namespace
+
+TEST_CASE("X86_64Sequences.shuffleComposesItsOperationsMeaning")
+{
+    // i8x16.shuffle at every tier (and AVX without SSSE3, whose fallback is VEX's): the cheapest pattern the
+    // tier runs, its shape's template made concrete (shuffleSequenceOf()) and composed as every sequence is,
+    // or SSE2's fallback (StepRows.def's ShuffleWords) composed step by step through its loop, held to
+    // i8x16.shuffle's meaning on 32 vectors for each sampled lane set: each ShufflePatterns.def generator's
+    // lanes and random ones (of both operands and of one).
+    using isoline::compiler::x86_64::ShufflePatternTable;
+    namespace x86 = isoline::compiler::x86_64;
+    auto const meaning = isoline::compiler::intermediate::meaningOf(Operation::Shuffle);
+    REQUIRE(meaning.has_value());
+    REQUIRE(meaning->result.has_value());
+    auto samples = std::vector<ShuffleLanes> {};
+    for (auto const& row: ShufflePatternTable)
+        for (auto const first: { uint8_t { 0 }, uint8_t { 1 } })
+            if (auto const lanes = x86::detail::lanesOf(row, first, static_cast<uint8_t>(1U - first), 0x1B))
+                samples.push_back(*lanes);
+    auto state = uint64_t { 0x537 };
+    for (auto const index: std::views::iota(0U, 40U))
+    {
+        auto lanes = ShuffleLanes {};
+        for (auto& lane: lanes)
+            lane = static_cast<uint8_t>(isoline::compiler::intermediate::testing::splitMix(state)
+                                        % (index % 5 == 0 ? 16U : 32U));
+        samples.push_back(lanes);
+    }
+    auto const vectors = isoline::compiler::intermediate::testing::simdTestVectors(32, 5372);
+    auto tiers = std::vector<isoline::compiler::machine::CpuFeatures> {};
+    for (auto const& tier: x86::SimdTierTable)
+        tiers.push_back(tier.features);
+    tiers.push_back(
+        isoline::compiler::machine::CpuFeatures {}.with(isoline::compiler::machine::CpuFeature::Avx));
+    auto shapes = std::array<unsigned, std::to_underlying(x86::ShuffleShape::Words) + 1U> {};
+    auto failures = 0U;
+    for (auto const features: tiers)
+        for (auto const& lanes: samples)
+        {
+            auto const match = x86::selectShuffle(lanes, features);
+            auto const shape = ShufflePatternTable[std::to_underlying(match.pattern)].shape;
+            ++shapes[std::to_underlying(shape)];
+            auto const& row = x86::shuffleShapeRow(shape);
+            auto const encoding = x86::vectorEncodingFor(features);
+            auto facts = Facts {};
+            if (x86::shuffleStartOf(lanes) == 1)
+                facts = facts.with(Fact::ShuffleStartsSecond);
+            if (encoding != x86::VectorEncoding::Legacy)
+                facts = facts.with(Fact::VexEncoding);
+            auto indices = BitVector { .width = 128 };
+            for (auto const byte: std::views::iota(0U, 16U))
+                (byte < 8 ? indices.low : indices.high) |= uint64_t { lanes[byte] } << (8U * (byte % 8U));
+            for (auto const index: std::views::iota(std::size_t { 0 }, vectors.size()))
+            {
+                auto const operands =
+                    std::array { bitsOf(vectors[index]), bitsOf(vectors[(index + 7) % vectors.size()]) };
+                auto variables = std::array<BitVector, 64> {};
+                variables[operationVariableOf(0)] = operands[0];
+                variables[operationVariableOf(1)] = operands[1];
+                variables[operationVariableOf(isoline::compiler::intermediate::ImmediateField::ShuffleLane)] =
+                    indices;
+                auto const expected =
+                    isoline::compiler::machine::evaluate(meaning->nodes, *meaning->result, variables);
+                auto const actual = [&] {
+                    if (row.stepRow)
+                        return composedShuffleWordsOf(lanes, operands, facts);
+                    auto inputs = x86::testing::SequenceInputs {};
+                    inputs.operands[0] = operands[0];
+                    inputs.operands[1] = operands[1];
+                    return x86::testing::composedResultOf(
+                        x86::shuffleSequenceOf(row, lanes, match), encoding, inputs);
+                }();
+                if (actual != expected && failures++ < 3)
+                {
+                    CAPTURE(lanes,
+                            std::to_underlying(match.pattern),
+                            actual.low,
+                            actual.high,
+                            expected.low,
+                            expected.high);
+                    CHECK(actual == expected);
+                }
+            }
+        }
+    CHECK(failures == 0);
+    // Every shape was composed: each template and the fallback.
+    CAPTURE(shapes);
+    CHECK(std::ranges::all_of(shapes, [](unsigned count) { return count > 0; }));
 }

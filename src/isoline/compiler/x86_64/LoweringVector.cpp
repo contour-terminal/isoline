@@ -2,6 +2,7 @@
 #include <isoline/compiler/x86_64/LoweringVector.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 
 #include <algorithm>
 #include <array>
@@ -16,122 +17,55 @@ namespace isoline::compiler::x86_64
 
 using machine::VirtualRegister;
 
-std::optional<VectorSequenceRow> shuffleSequenceOf(ShuffleLanes const& lanes,
-                                                   ShuffleMatch const& match) noexcept
+VectorSequenceRow shuffleSequenceOf(ShuffleShapeRow const& row,
+                                    ShuffleLanes const& lanes,
+                                    ShuffleMatch const& match) noexcept
 {
     using namespace sequences;
     auto const& pattern = ShufflePatternTable[std::to_underlying(match.pattern)];
-    auto const operandSlot = [](uint8_t operand) {
-        return operand == 0 ? Op0 : Op1;
-    };
-    auto const first = operandSlot(match.first);
-    auto const second = operandSlot(match.second);
-    auto const parameter = imm(match.parameter);
-    // The sequence names no row of VectorSequences.def: any enumerator names it.
-    auto const name = VectorSequence {};
-    switch (pattern.shape)
-    {
-        case ShuffleShape::Copy: return sequenceOf(name, { step(pattern.form, { Res, first }) });
-        case ShuffleShape::ShuffleDoublewords:
-        case ShuffleShape::ShuffleLowWords:
-        case ShuffleShape::ShuffleHighWords:
-            return sequenceOf(name, { step(pattern.form, { Res, first, parameter }) });
-        case ShuffleShape::UnpackLow:
-        case ShuffleShape::UnpackHigh:
-        case ShuffleShape::MoveLow: return sequenceOf(name, { step(pattern.form, { Res, first, second }) });
-        case ShuffleShape::ShuffleSingles:
-        case ShuffleShape::BlendWords:
-            return sequenceOf(name, { step(pattern.form, { Res, first, second, parameter }) });
-        case ShuffleShape::AlignRight:
-            // palignr of the high half (the second) by the low one (the first).
-            return sequenceOf(name, { step(pattern.form, { Res, second, first, parameter }) });
-        case ShuffleShape::TableOne: {
-            auto const indices = pshufbIndicesOf(lanes, match.first);
-            return sequenceOf(name,
-                              { pool(V0, indices[0], indices[1]), step(pattern.form, { Res, first, V0 }) });
-        }
-        case ShuffleShape::TableTwo: {
-            auto const low = pshufbIndicesOf(lanes, 0);
-            auto const high = pshufbIndicesOf(lanes, 1);
-            return sequenceOf(name,
-                              { pool(V0, low[0], low[1]),
-                                pool(V1, high[0], high[1]),
-                                step(pattern.form, { V2, Op0, V0 }),
-                                step(pattern.form, { V3, Op1, V1 }),
-                                step(Mnemonic::PorRR, { Res, V2, V3 }) });
-        }
-        case ShuffleShape::PermuteTwo: {
-            // The indices overwritten by the bytes they select: vpermi2b's destination starts as them.
-            auto const indices = permuteIndicesOf(lanes);
-            return sequenceOf(
-                name, { pool(V0, indices[0], indices[1]), step(pattern.form, { Res, V0, Op0, Op1 }) });
-        }
-        case ShuffleShape::Words: break;
-    }
-    return std::nullopt;
-}
-
-VirtualRegister shuffleWords(Writer const& writer,
-                             VectorEncoding encoding,
-                             ShuffleLanes const& lanes,
-                             std::array<VirtualRegister, 2> operands)
-{
-    constexpr auto Words = std::size_t { 8 };
-    auto const wordAt = [&](std::size_t word) {
-        return detail::wholeLaneAt(lanes, word, 2);
-    };
-    auto const inPlace = [&](uint8_t operand) {
-        return std::ranges::count_if(std::views::iota(std::size_t { 0 }, Words), [&](std::size_t word) {
-            return wordAt(word) == std::pair { operand, word };
-        });
-    };
-    auto const start = inPlace(1) > inPlace(0) ? uint8_t { 1 } : uint8_t { 0 };
-    // pextrw of the word holding byte index @p byte of the operands.
-    auto const extract = [&](uint8_t byte) {
-        auto const bits = writer.general();
-        writer.emit(Mnemonic::PextrwRRI,
-                    { writer.def(bits), writer.use(operands[byte / 16U]), immediate((byte % 16) / 2) });
-        return bits;
-    };
-    auto result = operands[start];
-    for (auto const word: std::views::iota(std::size_t { 0 }, Words))
-    {
-        auto const whole = wordAt(word);
-        if (whole == std::pair { start, word })
-            continue;
-        auto const bits = [&] {
-            if (whole)
-                return extract(lanes[2 * word]);
-            auto const made = writer.general();
-            auto const low = lanes[2 * word];
-            auto const high = lanes[(2 * word) + 1];
-            auto const lowWord = extract(low);
-            if (low % 2 == 1)
-                writer.emit(Mnemonic::Shr32RI8, { writer.useDef(lowWord), immediate(8) });
-            writer.emit(Mnemonic::Movzx32R8, { writer.def(made), writer.use(lowWord) });
-            auto const highWord = extract(high);
-            if (high % 2 == 1)
-                writer.emit(Mnemonic::And32RI, { writer.useDef(highWord), immediate(0xFF00) });
-            else
-                writer.emit(Mnemonic::Shl32RI8, { writer.useDef(highWord), immediate(8) });
-            writer.emit(Mnemonic::Or32RR, { writer.useDef(made), writer.use(highWord) });
-            return made;
-        }();
-        auto const inserted = writer.wide();
-        auto const lane = immediate(static_cast<int64_t>(word));
-        if (encoding == VectorEncoding::Legacy)
+    auto const operandOf = [&](ShuffleOperand operand) {
+        switch (operand)
         {
-            writer.emit(Mnemonic::MovapsRR, { writer.def(inserted), writer.use(result) });
-            writer.emit(Mnemonic::PinsrwRRI, { writer.useDef(inserted), writer.use(bits), lane });
+            case ShuffleOperand::Result: return Res;
+            case ShuffleOperand::First: return match.first == 0 ? Op0 : Op1;
+            case ShuffleOperand::Second: return match.second == 0 ? Op0 : Op1;
+            case ShuffleOperand::Operand0: return Op0;
+            case ShuffleOperand::Operand1: return Op1;
+            case ShuffleOperand::Parameter: return imm(match.parameter);
+            case ShuffleOperand::Vector0: return V0;
+            case ShuffleOperand::Vector1: return V1;
+            case ShuffleOperand::Vector2: return V2;
+            case ShuffleOperand::Vector3: break;
         }
-        else
-            writer.emit(Mnemonic::VpinsrwRRRI,
-                        { writer.def(inserted), writer.use(result), writer.use(bits), lane });
-        result = inserted;
+        return V3;
+    };
+    auto const constantOf = [&](ShuffleIndices indices) {
+        switch (indices)
+        {
+            case ShuffleIndices::TableOfFirst: return pshufbIndicesOf(lanes, match.first);
+            case ShuffleIndices::TableOfOperand0: return pshufbIndicesOf(lanes, 0);
+            case ShuffleIndices::TableOfOperand1: return pshufbIndicesOf(lanes, 1);
+            case ShuffleIndices::Permute: return permuteIndicesOf(lanes);
+            case ShuffleIndices::None: break;
+        }
+        return std::array<uint64_t, 2> {}; // uncovered(exhaustive-switch)
+    };
+    // The sequence names no row of VectorSequences.def: any enumerator names it.
+    auto sequence = VectorSequenceRow { .sequence = VectorSequence {}, .count = row.count };
+    for (auto const [index, step]: core::views::enumerate(std::span(row.steps).first(row.count)))
+    {
+        auto& made = sequence.steps[static_cast<std::size_t>(index)];
+        if (step.indices != ShuffleIndices::None)
+        {
+            auto const constant = constantOf(step.indices);
+            made = pool(operandOf(step.operands[0]), constant[0], constant[1]);
+            continue;
+        }
+        made = SequenceStep { .form = step.form.value_or(pattern.form), .count = step.count };
+        for (auto const position: std::views::iota(std::size_t { 0 }, std::size_t { step.count }))
+            made.operands[position] = operandOf(step.operands[position]);
     }
-    // Every word in place is the start operand's Copy, which a cheaper row matches: never the fallback's.
-    Require(result != operands[start]);
-    return result;
+    return sequence;
 }
 
 std::array<VirtualRegister, 2> vectorHalvesOf(Writer const& writer, VirtualRegister vector)

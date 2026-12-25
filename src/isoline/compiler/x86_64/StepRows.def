@@ -616,4 +616,33 @@ ISOLINE_X86_64_STEP_ROW(CheckAlignment,
 ISOLINE_X86_64_STEP_ROW(VectorConstant,
     pseudo(Pseudo::LoadVectorConstant, { def(Result), immediateOf(0), immediateOf(1) }))
 
+// i8x16.shuffle by SSE2's fallback (ShuffleShape::Words, P5b Task 23): the result starts as the operand holding
+// more of its words in place (Fact::ShuffleStartsSecond), and each of its eight words not in place
+// (IterationSource::ShuffleWords, a word's facts its lanes 2w and 2w + 1's) is made in a General register and
+// inserted into a copy of the result, which the result then is: a whole word by one pextrw of its operand's
+// word; else each byte's word by pextrw, the low byte shifted down where it is odd and kept low by movzx, the
+// high one masked where it is odd and shifted up where it is even, or'd. The made word's register is created
+// before its bytes' (reserve), as the C++ it replaces created it. Legacy SSE copies the result (movaps) and
+// inserts (pinsrw); VEX inserts into a new register (vpinsrw).
+ISOLINE_X86_64_STEP_ROW(ShuffleWords,
+    alias(Result, Operand1, Facts { ShuffleStartsSecond }),
+    alias(Result, Operand0, {}, Facts { ShuffleStartsSecond }),
+    forEachOf(ShuffleWords, Result, Vector0),
+    instruction(Mnemonic::PextrwRRI, { def(General0), use(Operand1), iterationImmediateOf(0, 2, WordOfLane) }, Facts { WordWhole, WordLowSecond }, Facts { WordInPlace }),
+    instruction(Mnemonic::PextrwRRI, { def(General0), use(Operand0), iterationImmediateOf(0, 2, WordOfLane) }, Facts { WordWhole }, Facts { WordInPlace, WordLowSecond }),
+    reserve(General0, {}, Facts { WordWhole }),
+    instruction(Mnemonic::PextrwRRI, { def(General1), use(Operand1), iterationImmediateOf(0, 2, WordOfLane) }, Facts { WordLowSecond }, Facts { WordWhole }),
+    instruction(Mnemonic::PextrwRRI, { def(General1), use(Operand0), iterationImmediateOf(0, 2, WordOfLane) }, {}, Facts { WordWhole, WordLowSecond }),
+    instruction(Mnemonic::Shr32RI8, { useDef(General1), immediateValue(8) }, Facts { WordLowOdd }, Facts { WordWhole }),
+    instruction(Mnemonic::Movzx32R8, { def(General0), use(General1) }, {}, Facts { WordWhole }),
+    instruction(Mnemonic::PextrwRRI, { def(General2), use(Operand1), iterationImmediateOf(1, 2, WordOfLane) }, Facts { WordHighSecond }, Facts { WordWhole }),
+    instruction(Mnemonic::PextrwRRI, { def(General2), use(Operand0), iterationImmediateOf(1, 2, WordOfLane) }, {}, Facts { WordWhole, WordHighSecond }),
+    instruction(Mnemonic::And32RI, { useDef(General2), immediateValue(0xFF00) }, Facts { WordHighOdd }, Facts { WordWhole }),
+    instruction(Mnemonic::Shl32RI8, { useDef(General2), immediateValue(8) }, {}, Facts { WordWhole, WordHighOdd }),
+    instruction(Mnemonic::Or32RR, { useDef(General0), use(General2) }, {}, Facts { WordWhole }),
+    instruction(Mnemonic::MovapsRR, { def(Vector0), use(Result) }, {}, Facts { WordInPlace, VexEncoding }),
+    instruction(Mnemonic::PinsrwRRI, { useDef(Vector0), use(General0), iterationIndex() }, {}, Facts { WordInPlace, VexEncoding }),
+    instruction(Mnemonic::VpinsrwRRRI, { def(Vector0), use(Result), use(General0), iterationIndex() }, Facts { VexEncoding }, Facts { WordInPlace }),
+    endForEach())
+
 // clang-format on

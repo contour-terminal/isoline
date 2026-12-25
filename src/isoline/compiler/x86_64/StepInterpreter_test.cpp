@@ -28,6 +28,7 @@
 #include <isoline/compiler/intermediate/OperationMeanings.hpp>
 #include <isoline/compiler/intermediate/testing/GuardEdges.hpp>
 #include <isoline/compiler/intermediate/testing/GuardMeanings.hpp>
+#include <isoline/compiler/intermediate/testing/SimdMeanings.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/compiler/translation/testing/OpcodeSamples.hpp>
@@ -35,6 +36,7 @@
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/Meanings.hpp>
 #include <isoline/compiler/x86_64/Selector.hpp>
+#include <isoline/compiler/x86_64/ShufflePatterns.hpp>
 #include <isoline/compiler/x86_64/SimdTierTable.hpp>
 #include <isoline/compiler/x86_64/StepInterpreter.hpp>
 #include <isoline/compiler/x86_64/VectorSequences.hpp>
@@ -1477,24 +1479,14 @@ std::vector<IntegerCase> integerCases()
     };
     // Constants.
     for (auto const value: { 0, 1, -1, 0x7FFF'FFFF, std::numeric_limits<int32_t>::min() })
-        add({ "constant",
-              std::format("i32.const {}", value),
-              I32Const,
-              I32Code,
-              I32Code,
-              i32Const(value) });
+        add({ "constant", std::format("i32.const {}", value), I32Const, I32Code, I32Code, i32Const(value) });
     for (auto const value: { int64_t { 0 },
                              int64_t { -1 },
                              int64_t { 0xFFFF'FFFF },
                              int64_t { 0x1'0000'0000 },
                              int64_t { 0x7FFF'FFFF'FFFF'FFFF },
                              int64_t { -0x8000'0000 } })
-        add({ "constant",
-              std::format("i64.const {}", value),
-              I64Const,
-              I64Code,
-              I64Code,
-              i64Const(value) });
+        add({ "constant", std::format("i64.const {}", value), I64Const, I64Code, I64Code, i64Const(value) });
     // Two registers, two-address.
     struct Binary
     {
@@ -1611,8 +1603,7 @@ std::vector<IntegerCase> integerCases()
         auto const rhs =
             immediate.is64 ? i64Const(immediate.value) : i32Const(static_cast<int32_t>(immediate.value));
         add({ immediate.family,
-              std::format(
-                  "{}.{} {}", immediate.is64 ? "i64" : "i32", immediate.name, immediate.value),
+              std::format("{}.{} {}", immediate.is64 ? "i64" : "i32", immediate.name, immediate.value),
               immediate.row,
               type,
               isCompare ? I32Code : type,
@@ -1643,12 +1634,7 @@ std::vector<IntegerCase> integerCases()
               comparison.is64 ? I64Code : I32Code,
               I32Code,
               binaryOf(p1, comparison.opcode) });
-    add({ "compare",
-          std::string { "i32.eqz" },
-          I32Eqz,
-          I32Code,
-          I32Code,
-          code({ localGet(0), { 0x45 } }) });
+    add({ "compare", std::string { "i32.eqz" }, I32Eqz, I32Code, I32Code, code({ localGet(0), { 0x45 } }) });
     add({ "compare", "i64.eqz", I64Eqz, I64Code, I32Code, code({ localGet(0), { 0x50 } }) });
     // One register.
     struct Unary
@@ -2002,6 +1988,78 @@ std::string nameOf(VectorCase const& vector)
                        vector.wat);
 }
 
+/// The tier of a vector case that SimdTierTable has not: AVX without SSSE3, which no CPU is, but whose
+/// shuffle falls back to SSE2's words in their VEX forms (vpinsrw).
+constexpr auto AvxAloneTier = std::string_view { "AVX alone" };
+
+/// What a shuffle case's lanes are, which decides the tiers it is selected at.
+enum class ShuffleText : uint8_t
+{
+    Pattern,    ///< A ShufflePatterns.def generator's lanes: at every tier.
+    Random,     ///< Random lanes of both operands: at SSE2 (the words), the first few at every tier.
+    OneOperand, ///< Random lanes of one operand (pshufb's TableOne): at every tier.
+    Constant,   ///< Random lanes, the second operand a v128.const: at every tier.
+};
+
+/// One shuffle case's text and what its lanes are.
+struct ShuffleCaseText
+{
+    std::string text;  ///< The module.
+    ShuffleText kind;  ///< What its lanes are.
+    std::size_t index; ///< Its position among the texts of its kind.
+};
+
+/// The module of i8x16.shuffle of @p lanes of its two parameters, or of its first and @p second.
+std::string shuffleModuleOf(isoline::compiler::x86_64::ShuffleLanes const& lanes,
+                            std::string_view second = "(local.get 1)")
+{
+    auto text = std::string { "(module (func (param v128 v128) (result v128) (i8x16.shuffle" };
+    for (auto const lane: lanes)
+        text += std::format(" {}", lane);
+    return text + std::format(" (local.get 0) {})))", second);
+}
+
+/// The shuffle cases' texts (#537): one per generator row of ShufflePatterns.def, its operands swapped and a
+/// parameter of its own; 40 of random lanes (a fixed seed), 4 of one operand's, 2 of a constant second.
+std::vector<ShuffleCaseText> const& shuffleTexts()
+{
+    static auto const texts = [] {
+        using isoline::compiler::x86_64::ShufflePatternTable;
+        using isoline::compiler::x86_64::ShuffleShape;
+        auto result = std::vector<ShuffleCaseText> {};
+        auto patterns = std::size_t { 0 };
+        for (auto const& row: ShufflePatternTable)
+        {
+            auto const index = static_cast<std::size_t>(row.pattern);
+            auto parameter = static_cast<uint8_t>(((index * 37U) + 0x1BU) & 0xFFU);
+            if (row.shape == ShuffleShape::AlignRight)
+                parameter = static_cast<uint8_t>((index % 15U) + 1U);
+            auto const lanes = isoline::compiler::x86_64::detail::lanesOf(row, 1, 0, parameter);
+            if (!lanes)
+                continue;
+            result.push_back({ shuffleModuleOf(*lanes), ShuffleText::Pattern, patterns++ });
+        }
+        auto state = uint64_t { 0x537 };
+        auto const randomLanes = [&](unsigned bound) {
+            auto lanes = isoline::compiler::x86_64::ShuffleLanes {};
+            for (auto& lane: lanes)
+                lane =
+                    static_cast<uint8_t>(isoline::compiler::intermediate::testing::splitMix(state) % bound);
+            return lanes;
+        };
+        for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 40 }))
+            result.push_back({ shuffleModuleOf(randomLanes(32)), ShuffleText::Random, index });
+        for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
+            result.push_back({ shuffleModuleOf(randomLanes(16)), ShuffleText::OneOperand, index });
+        for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 2 }))
+            result.push_back({ shuffleModuleOf(randomLanes(32), "(v128.const i32x4 1 2 3 4)"),
+                               ShuffleText::Constant,
+                               index });
+        return result;
+    }();
+    return texts;
+}
+
 /// Every vector case: each text at each tier that selects its row.
 std::vector<VectorCase> vectorCases()
 {
@@ -2029,6 +2087,17 @@ std::vector<VectorCase> vectorCases()
         { "swizzle", "SSE2", I8x16RelaxedSwizzle, ExecutionMode::Deterministic, RelaxedSwizzleText });
     cases.push_back(
         { "swizzle", "SSE2", I8x16RelaxedSwizzleProduction, ExecutionMode::Production, RelaxedSwizzleText });
+    // The shuffle at every tier, which chooses its pattern by the tier's features; the random lanes mostly at
+    // SSE2, whose fallback makes each word.
+    for (auto const& shuffle: shuffleTexts())
+    {
+        auto const everyTier = shuffle.kind != ShuffleText::Random || shuffle.index < 8;
+        for (auto const& tier: isoline::compiler::x86_64::SimdTierTable)
+            if (everyTier || tier.name == "SSE2")
+                cases.push_back({ "shuffle", tier.name, Shuffle, ExecutionMode::Production, shuffle.text });
+        if (shuffle.kind == ShuffleText::Random && shuffle.index < 4)
+            cases.push_back({ "shuffle", AvxAloneTier, Shuffle, ExecutionMode::Production, shuffle.text });
+    }
     return cases;
 }
 
@@ -2037,10 +2106,17 @@ std::unique_ptr<isoline::compiler::x86_64::testing::Selected> selectedOf(VectorC
 {
     auto const bytes = isoline::text::compileText(vector.wat, isoline::text::TextLimits {});
     REQUIRE(bytes.has_value());
-    auto const tier = std::ranges::find(
-        isoline::compiler::x86_64::SimdTierTable, vector.tier, &isoline::compiler::x86_64::SimdTierRow::name);
-    REQUIRE(tier != isoline::compiler::x86_64::SimdTierTable.end());
-    auto options = isoline::compiler::x86_64::testing::simdSelection(tier->features);
+    auto const features = [&] {
+        if (vector.tier == AvxAloneTier)
+            return isoline::compiler::machine::CpuFeatures {}.with(
+                isoline::compiler::machine::CpuFeature::Avx);
+        auto const tier = std::ranges::find(isoline::compiler::x86_64::SimdTierTable,
+                                            vector.tier,
+                                            &isoline::compiler::x86_64::SimdTierRow::name);
+        REQUIRE(tier != isoline::compiler::x86_64::SimdTierTable.end());
+        return tier->features;
+    }();
+    auto options = isoline::compiler::x86_64::testing::simdSelection(features);
     options.translation.mode = vector.mode;
     return selectOf(*bytes, options);
 }
@@ -2586,6 +2662,15 @@ TEST_CASE("X86_64Steps.swizzleStubEmitsTheOldCode")
     // into their quadwords (movq, pshufd 0xEE, movq), VectorSwizzle called per half on the vector's two and
     // the half's indices, and the two values joined (movq, movq, movaps, punpcklqdq).
     checkVectorFamily("swizzle");
+}
+
+TEST_CASE("X86_64Steps.shuffleEmitsTheOldCode")
+{
+    // i8x16.shuffle at every tier, each ShufflePatterns.def generator's lanes, random lanes of one operand
+    // and of both, and a constant second operand: the cheapest pattern the tier runs, its form of the
+    // operands it chose with its parameter, pshufb's and vpermi2b's indices pool constants, and SSE2's
+    // fallback (legacy and VEX) each word not in place made in General registers and inserted.
+    checkVectorFamily("shuffle");
 }
 
 TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
