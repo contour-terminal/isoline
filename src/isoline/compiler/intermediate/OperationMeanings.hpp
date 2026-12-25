@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -17,6 +18,7 @@
 #include <span>
 #include <utility>
 
+#include <isoline/binary/AtomicAccess.hpp>
 #include <isoline/compiler/ContextLayout.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
@@ -80,6 +82,10 @@ struct OperationMeaning
     /// Under NanRule::AnyNan, the 1-bit node of whether operationResultVariable() holds a result it allows
     /// (machine::meaning::isAllowedUnderAnyNan()); none under every other rule.
     std::optional<uint16_t> accepts;
+    /// What it writes, in order (#528's E7), each term over the memory before its first write; none for an
+    /// operation that writes nothing. Where it traps, it writes nothing.
+    std::span<machine::MemoryEffect const> effects {};
+    machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives (E7's label).
 };
 
 /// The number of an operation's operands that its meaning's variables reserve: its operands are variables 0
@@ -160,6 +166,8 @@ struct OperationTerms
     std::optional<machine::MeaningTerm<N>> clampWhen {}; ///< The 1-bit condition of an OwnCondition clamp.
     /// A NanRule::AnyNan row's 1-bit predicate over operationResultVariable(); none for any other row.
     std::optional<machine::MeaningTerm<N>> accepts = std::nullopt;
+    machine::EffectTerms<N> effects {};                       ///< What it writes, in order (#528's E7).
+    machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
 };
 
 /// The terms of a row that never traps.
@@ -271,6 +279,8 @@ struct BuiltOperationMeaning
     std::optional<uint16_t> clampedResult;                         ///< What it gives where it clamps.
     std::optional<uint16_t> clampWhen; ///< Where it clamps, of an OwnCondition clamp.
     std::optional<uint16_t> accepts;   ///< The node of its NanRule::AnyNan predicate, if any.
+    machine::BuiltEffects effects {};  ///< What it writes, in order.
+    machine::MemoryOrder order = machine::MemoryOrder::Plain; ///< The order its access gives.
 };
 
 /// Builds a row's meaning with @p build.
@@ -286,13 +296,24 @@ template <std::size_t N, typename Build>
         Require(terms.trapsWhen->width == 1);
     if (terms.secondTrapsWhen.has_value())
         Require(terms.trapsWhen.has_value() && terms.secondTrapsWhen->width == 1);
-    Require(terms.result.has_value() || terms.trapsWhen.has_value());
+    Require(terms.result.has_value() || terms.trapsWhen.has_value() || terms.effects.count > 0
+            || terms.order != machine::MemoryOrder::Plain);
     if (terms.accepts.has_value())
         Require(terms.result.has_value() && terms.accepts->width == 1);
     auto const indexOf = [](auto const& term) {
         return term.index;
     };
-    return { .meaning = builder.finish(terms.result.has_value() ? *terms.result : *terms.trapsWhen),
+    // The root: its result, else its trap condition, else its first write's value, else (a fence) a 1-bit 0.
+    auto const root = [&] {
+        if (terms.result.has_value())
+            return *terms.result;
+        if (terms.trapsWhen.has_value())
+            return *terms.trapsWhen;
+        if (terms.effects.count > 0)
+            return terms.effects.terms[0].value;
+        return builder.constant(0, 1);
+    }();
+    return { .meaning = builder.finish(root),
              .result = terms.result.transform(indexOf),
              .trapsWhen = terms.trapsWhen.transform(indexOf),
              .secondTrapsWhen = terms.secondTrapsWhen.transform(indexOf),
@@ -300,7 +321,9 @@ template <std::size_t N, typename Build>
              .clamp = terms.clamp,
              .clampedResult = terms.clampedResult.transform(indexOf),
              .clampWhen = terms.clampWhen.transform(indexOf),
-             .accepts = terms.accepts.transform(indexOf) };
+             .accepts = terms.accepts.transform(indexOf),
+             .effects = machine::builtEffectsOf(terms.effects),
+             .order = terms.order };
 }
 
 // The integer operations' building blocks (Task 8 of #536): what Wasm's integer instructions share.
@@ -548,6 +571,266 @@ template <std::size_t N>
     return meaning::apply(add, meaning::apply(multiply, factor, b), c);
 }
 
+// Memory effects and orders (#528's E7, #539, #540): what the memory, atomic, table, global and heap
+// operations write, and the order an atomic access gives.
+
+/// The terms @p terms with the write @p effect appended to theirs.
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> withEffect(OperationTerms<N> terms, machine::EffectTerm<N> effect)
+{
+    terms.effects.add(effect);
+    return terms;
+}
+
+/// The terms @p terms, their access giving @p order.
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> ordered(OperationTerms<N> terms,
+                                                  machine::MemoryOrder order) noexcept
+{
+    terms.order = order;
+    return terms;
+}
+
+/// The terms of a row that has no result, never traps and writes @p effects, in order.
+template <std::size_t N, std::same_as<machine::EffectTerm<N>>... Rest>
+[[nodiscard]] constexpr OperationTerms<N> writingTerms(machine::EffectTerm<N> first, Rest... rest)
+{
+    auto terms = OperationTerms<N> {};
+    for (auto const& effect: std::array { first, rest... })
+        terms.effects.add(effect);
+    return terms;
+}
+
+/// The terms of a row with nothing yet: no result, no trap and no write, for a row that appends its writes.
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> noTerms(machine::MeaningBuilder<N>& /*build*/) noexcept
+{
+    return OperationTerms<N> {};
+}
+
+/// The terms of a fence: no result, no write, its order alone.
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> fenceTerms(machine::MeaningBuilder<N>& /*build*/,
+                                                     machine::MemoryOrder order) noexcept
+{
+    auto terms = OperationTerms<N> {};
+    terms.order = order;
+    return terms;
+}
+
+/// The widths in bytes an access's `size` immediate names (ImmediateField::Size): a scalar's, then a
+/// vector's.
+inline constexpr auto AccessSizes = std::to_array<uint8_t>({ 1, 2, 4, 8, VectorBytes });
+
+/// The widths in bytes an atomic access names: a scalar's.
+inline constexpr auto AtomicAccessSizes = std::span(AccessSizes).first(4);
+
+/// The `size` immediate @p field of an access, 64 bits.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> sizeImmediate(machine::MeaningBuilder<N>& build,
+                                                              ImmediateField field = ImmediateField::Size)
+{
+    return build.variable(operationVariableOf(field), 64);
+}
+
+/// Whether the 64-bit @p size is @p bytes, 1 bit.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> sizeIs(machine::MeaningTerm<N> size, uint8_t bytes)
+{
+    return machine::meaning::equal(size, size.builder->constant(bytes, 64));
+}
+
+/// The bits below the width of the Type the 8-bit @p type names, all ones, at 128 bits (TypeTable's bytes).
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> typeMaskOf(machine::MeaningTerm<N> type)
+{
+    namespace meaning = machine::meaning;
+    auto& build = *type.builder;
+    auto mask = meaning::bitNot(build.constant(0, 128));
+    for (auto const& row: TypeTable)
+    {
+        auto const bits = static_cast<unsigned>(row.bytes) * 8U;
+        auto const ofRow =
+            bits >= 128 ? meaning::bitNot(build.constant(0, 128))
+                        : build.constant(bits == 64 ? ~uint64_t { 0 } : (uint64_t { 1 } << bits) - 1U, 128);
+        mask = meaning::ifThenElse(
+            meaning::equal(type, build.constant(std::to_underlying(row.type), 8)), ofRow, mask);
+    }
+    return mask;
+}
+
+/// What @p bytes bytes read at @p address give in a register: zero- or sign-extended (the 8-bit @p extension,
+/// an Extension) to the width of the 8-bit @p type, zero above, at 128 bits.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> extendedLoad(machine::MeaningTerm<N> address,
+                                                             uint8_t bytes,
+                                                             machine::MeaningTerm<N> extension,
+                                                             machine::MeaningTerm<N> typeMask)
+{
+    namespace meaning = machine::meaning;
+    auto const raw = meaning::load(address, bytes);
+    if (raw.width == 128)
+        return raw;
+    auto const isSigned =
+        meaning::equal(extension, address.builder->constant(std::to_underlying(Extension::Sign), 8));
+    return meaning::ifThenElse(
+        isSigned, meaning::bitAnd(meaning::signExtend(raw, 128), typeMask), meaning::zeroExtend(raw, 128));
+}
+
+/// What a load (load, atomic_load, load_field) gives at @p address: the `size` immediate's bytes, extended as
+/// its `extension` and `type` immediates say, at 128 bits (extendedLoad()).
+/// @param address The address, 64 bits.
+/// @param sizes The widths its `size` may name.
+/// @return Its term, 128 bits wide.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> loadedValue(machine::MeaningTerm<N> address,
+                                                            std::span<uint8_t const> sizes)
+{
+    namespace meaning = machine::meaning;
+    auto& build = *address.builder;
+    auto const size = sizeImmediate(build);
+    auto const extension = build.variable(operationVariableOf(ImmediateField::Extension), 8);
+    auto const typeMask = typeMaskOf(build.variable(operationVariableOf(ImmediateField::Type), 8));
+    auto value = extendedLoad(address, sizes.back(), extension, typeMask);
+    for (auto const bytes: sizes.first(sizes.size() - 1) | std::views::reverse)
+        value = meaning::ifThenElse(
+            sizeIs(size, bytes), extendedLoad(address, bytes, extension, typeMask), value);
+    return value;
+}
+
+/// The writes of a store of @p value at @p address, its width the 64-bit @p size: one per width of @p sizes,
+/// each where @p size names it, of @p value's low bytes, appended to @p terms.
+template <std::size_t N>
+[[nodiscard]] constexpr OperationTerms<N> withSizedStore(OperationTerms<N> terms,
+                                                         machine::MeaningTerm<N> size,
+                                                         machine::MeaningTerm<N> address,
+                                                         machine::MeaningTerm<N> value,
+                                                         std::span<uint8_t const> sizes)
+{
+    namespace meaning = machine::meaning;
+    for (auto const bytes: sizes)
+        terms.effects.add(
+            meaning::storeWhen(sizeIs(size, bytes),
+                               address,
+                               meaning::extract(value, static_cast<uint8_t>((bytes * 8U) - 1U), 0)));
+    return terms;
+}
+
+/// One atomic read-modify-write's operation (binary::AtomicOperation) as the meaning's operation it computes
+/// of the old bytes and the operand; Exchange's is the operand alone.
+struct AtomicOperationMeaningRow
+{
+    binary::AtomicOperation operation = binary::AtomicOperation::Add; ///< The operation.
+    machine::MeaningOp op = machine::MeaningOp::Add; ///< What it writes of old and operand (Exchange: none).
+};
+
+/// Every read-modify-write's operation, in AtomicOperation order from Add (Load, Store and CompareExchange
+/// are operations of their own).
+inline constexpr auto AtomicOperationMeaningTable = std::to_array<AtomicOperationMeaningRow>({
+    { .operation = binary::AtomicOperation::Add, .op = machine::MeaningOp::Add },
+    { .operation = binary::AtomicOperation::Sub, .op = machine::MeaningOp::Sub },
+    { .operation = binary::AtomicOperation::And, .op = machine::MeaningOp::And },
+    { .operation = binary::AtomicOperation::Or, .op = machine::MeaningOp::Or },
+    { .operation = binary::AtomicOperation::Xor, .op = machine::MeaningOp::Xor },
+    { .operation = binary::AtomicOperation::Exchange, .op = machine::MeaningOp::Constant },
+});
+
+/// What a read-modify-write of the 8-bit @p operation (its `operation` immediate) writes of the bytes' @p old
+/// value and its @p operand (AtomicOperationMeaningTable).
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> readModifyWritten(machine::MeaningTerm<N> operation,
+                                                                  machine::MeaningTerm<N> old,
+                                                                  machine::MeaningTerm<N> operand)
+{
+    namespace meaning = machine::meaning;
+    auto& build = *old.builder;
+    auto written = operand;
+    for (auto const& row: AtomicOperationMeaningTable)
+    {
+        if (row.op == machine::MeaningOp::Constant)
+            continue;
+        auto const computed =
+            build.append({ .op = row.op, .width = old.width, .lhs = old.index, .rhs = operand.index });
+        written = meaning::ifThenElse(
+            meaning::equal(operation, build.constant(std::to_underlying(row.operation), 8)),
+            computed,
+            written);
+    }
+    return written;
+}
+
+/// The address of the record of entity @p index of a table of pointers the instance context's @p field holds
+/// (InstanceContextField::Memories, Tables, Globals): the pointer at index × 8 past the table.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> contextRecordOf(machine::MeaningBuilder<N>& build,
+                                                                InstanceContextField field,
+                                                                machine::MeaningTerm<N> index)
+{
+    namespace meaning = machine::meaning;
+    auto const context = build.variable(operationVariableOf(OperationContext::InstanceContext), 64);
+    auto const records = wordAt(context, layoutOf(field).offset);
+    return meaning::load(meaning::add(records, meaning::mul(index, build.constant(sizeof(void*), 64))), 8);
+}
+
+/// The 64-bit index immediate @p field (a memory's, a table's, a global's).
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> indexImmediate(machine::MeaningBuilder<N>& build,
+                                                               ImmediateField field)
+{
+    return build.variable(operationVariableOf(field), 64);
+}
+
+/// A Ref word's address: its bits from RefWordAddressShift, 64 bits.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> refAddressOf(machine::MeaningTerm<N> reference)
+{
+    return machine::meaning::lshr(reference, reference.builder->constant(RefWordAddressShift, 64));
+}
+
+/// Whether a Ref word is a null: its kind byte RefKind::Null, 1 bit.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> refIsNull(machine::MeaningTerm<N> reference)
+{
+    return machine::meaning::equal(
+        machine::meaning::extract(reference, 7, 0),
+        reference.builder->constant(std::to_underlying(runtime::RefKind::Null), 8));
+}
+
+/// A Ref word without its view (heap.kind): what ref.eq compares and convertView rewrites.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> withoutView(machine::MeaningTerm<N> reference)
+{
+    return machine::meaning::bitAnd(
+        reference, reference.builder->constant(~(uint64_t { 0xFF } << RefWordHeapKindShift), 64));
+}
+
+/// The GC heap's view (ExecutionStateField::GcHeap) and the field @p field of it, @p bytes wide.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> heapViewField(machine::MeaningBuilder<N>& build,
+                                                              GcHeapViewField field)
+{
+    namespace meaning = machine::meaning;
+    auto const state = build.variable(operationVariableOf(OperationContext::ExecutionState), 64);
+    auto const view = wordAt(state, layoutOf(ExecutionStateField::GcHeap).offset);
+    return meaning::load(meaning::add(view, build.constant(layoutOf(field).offset, 64)),
+                         static_cast<uint8_t>(layoutOf(field).size));
+}
+
+/// Whether the reach @p reach past the object at heap offset @p objectOffset passes the GC heap's bound (D12,
+/// HeapCorrupted): its offset less the active half's start, in 32 bits, zero-extended, plus the reach, above
+/// the bound. 1 bit.
+template <std::size_t N>
+[[nodiscard]] constexpr machine::MeaningTerm<N> passesHeapBound(machine::MeaningTerm<N> objectOffset,
+                                                                machine::MeaningTerm<N> reach)
+{
+    namespace meaning = machine::meaning;
+    auto& build = *objectOffset.builder;
+    auto const start = heapViewField(build, GcHeapViewField::ActiveHalfStart);
+    auto const bound = heapViewField(build, GcHeapViewField::Bound);
+    auto const relative = meaning::zeroExtend(meaning::sub(meaning::extract(objectOffset, 31, 0), start), 64);
+    return meaning::unsignedLess(bound, meaning::add(relative, reach));
+}
+
 namespace detail
 {
     namespace meaning = machine::meaning;
@@ -596,7 +879,9 @@ inline constexpr auto OperationMeaningTable = std::to_array<OperationMeaning>({
       .clampedResult = detail::Name##Meaning.clampedResult,     \
       .clampWhen = detail::Name##Meaning.clampWhen,             \
       .nanRule = machine::NanRule::Rule,                        \
-      .accepts = detail::Name##Meaning.accepts },
+      .accepts = detail::Name##Meaning.accepts,                 \
+      .effects = detail::Name##Meaning.effects.view(),          \
+      .order = detail::Name##Meaning.order },
 #define ISOLINE_TRAPPING_OPERATION_MEANING(Name, Nodes, Trap, Build) \
     ISOLINE_OPERATION_MEANING_ROW(Name, Trap, Row, Exact)
 #define ISOLINE_OPERATION_MEANING(Name, Nodes, Build) \
@@ -650,7 +935,9 @@ namespace detail
                    .clampedResult = Name##Relaxed##Choice##Meaning.clampedResult,     \
                    .clampWhen = Name##Relaxed##Choice##Meaning.clampWhen,             \
                    .nanRule = machine::NanRule::Rule,                                 \
-                   .accepts = Name##Relaxed##Choice##Meaning.accepts },               \
+                   .accepts = Name##Relaxed##Choice##Meaning.accepts,                 \
+                   .effects = Name##Relaxed##Choice##Meaning.effects.view(),          \
+                   .order = Name##Relaxed##Choice##Meaning.order },                   \
       .choice = (Choice) },
 #define ISOLINE_RELAXED_OPERATION_MEANING(Name, Choice, Nodes, Build) \
     ISOLINE_RELAXED_FLOAT_OPERATION_MEANING(Name, Choice, Nodes, Exact, Build)

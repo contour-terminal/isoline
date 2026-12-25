@@ -893,4 +893,167 @@ namespace detail
     return evaluate(nodes, root, variables, {});
 }
 
+// Memory effects and orders (#528's E7): what a meaning writes, beside what it computes.
+
+/// One write a meaning makes: `bytes` bytes of the node `value`, little-endian, at the 64-bit node `address`,
+/// where the 1-bit node `when` holds (always, where it has none). Its terms read memory as it was before the
+/// meaning's first write: a meaning is a function of the memory before it, its writes applied in order, a
+/// later one's bytes over an earlier one's.
+struct MemoryEffect
+{
+    uint16_t address = 0;         ///< The node of its address, 64 bits.
+    uint8_t bytes = 0;            ///< How many bytes it writes: its value's width in bytes.
+    uint16_t value = 0;           ///< The node of the value written.
+    std::optional<uint16_t> when; ///< The 1-bit node of where it writes; none: always.
+
+    [[nodiscard]] constexpr bool operator==(MemoryEffect const&) const noexcept = default;
+};
+
+/// The most writes one meaning makes: a store of any width, one conditional write per width, is five.
+inline constexpr auto MaxMemoryEffects = std::size_t { 8 };
+
+/// The order a memory access gives (#528's E7): a label of what the instruction or operation promises other
+/// threads, not a model of it; its proof is #531's, out of a meaning's scope. A fence is an access of no
+/// bytes that gives its order.
+enum class MemoryOrder : uint8_t
+{
+    Plain,                  ///< No order: a plain load or store.
+    Acquire,                ///< Later accesses stay after it (ldar).
+    Release,                ///< Earlier accesses stay before it (stlr).
+    AcquireRelease,         ///< Both (LSE's …al forms).
+    SequentiallyConsistent, ///< One total order with every other such access (lock, xchg, mfence, dmb ish).
+};
+
+/// A write under construction: its address, its value and, if it is conditional, where it writes.
+/// @tparam N The builder's capacity.
+template <std::size_t N>
+struct EffectTerm
+{
+    MeaningTerm<N> address;                ///< 64 bits.
+    MeaningTerm<N> value;                  ///< A whole number of bytes, at most 16.
+    std::optional<MeaningTerm<N>> when {}; ///< 1 bit; none: always.
+};
+
+/// The writes of one meaning under construction, in order.
+/// @tparam N The builder's capacity.
+template <std::size_t N>
+struct EffectTerms
+{
+    std::array<EffectTerm<N>, MaxMemoryEffects> terms {}; ///< The writes; those past `count` unused.
+    uint8_t count = 0;                                    ///< How many there are.
+
+    /// Appends @p effect.
+    constexpr void add(EffectTerm<N> effect)
+    {
+        Require(count < MaxMemoryEffects);
+        terms[count] = effect;
+        ++count;
+    }
+};
+
+/// The writes of a built meaning, in order.
+struct BuiltEffects
+{
+    std::array<MemoryEffect, MaxMemoryEffects> effects {}; ///< The writes; those past `count` unused.
+    uint8_t count = 0;                                     ///< How many there are.
+
+    /// @return The writes.
+    [[nodiscard]] constexpr std::span<MemoryEffect const> view() const noexcept
+    {
+        return std::span<MemoryEffect const>(effects).first(count);
+    }
+};
+
+/// @return The built writes of @p terms, by their nodes' indices.
+template <std::size_t N>
+[[nodiscard]] constexpr BuiltEffects builtEffectsOf(EffectTerms<N> const& terms)
+{
+    auto built = BuiltEffects { .count = terms.count };
+    for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { terms.count }))
+    {
+        auto const& term = terms.terms[index];
+        built.effects[index] = MemoryEffect {
+            .address = term.address.index,
+            .bytes = static_cast<uint8_t>(term.value.width / 8U),
+            .value = term.value.index,
+            .when = term.when.transform([](auto const& when) { return when.index; }),
+        };
+    }
+    return built;
+}
+
+namespace meaning
+{
+    /// A write of @p value at @p address: its bytes little-endian.
+    /// @param address The address, 64 bits.
+    /// @param value The value, a whole number of bytes, at most 16.
+    /// @return Its term.
+    template <std::size_t N>
+    [[nodiscard]] constexpr EffectTerm<N> store(MeaningTerm<N> address, MeaningTerm<N> value)
+    {
+        Require(address.builder == value.builder && address.width == 64 && value.width % 8 == 0);
+        return { .address = address, .value = value, .when = std::nullopt };
+    }
+
+    /// A write of @p value at @p address where the 1-bit @p condition holds; nothing elsewhere.
+    /// @return Its term.
+    template <std::size_t N>
+    [[nodiscard]] constexpr EffectTerm<N> storeWhen(MeaningTerm<N> condition,
+                                                    MeaningTerm<N> address,
+                                                    MeaningTerm<N> value)
+    {
+        Require(condition.width == 1 && condition.builder == value.builder);
+        auto effect = store(address, value);
+        effect.when = condition;
+        return effect;
+    }
+} // namespace meaning
+
+/// Applies the writes @p effects of a meaning to @p memory: every term computed on the memory as it was
+/// before the first write, then the writes made in order.
+/// @param nodes The meaning's nodes.
+/// @param effects Its writes.
+/// @param variables The values of its variables.
+/// @param memory The memory, from address 0, which every write must lie within.
+constexpr void applyEffects(std::span<MeaningNode const> nodes,
+                            std::span<MemoryEffect const> effects,
+                            std::span<BitVector const> variables,
+                            std::span<uint8_t> memory)
+{
+    struct Write
+    {
+        uint64_t address = 0;
+        uint8_t bytes = 0;
+        BitVector value {};
+        bool isMade = false;
+    };
+    auto writes = std::vector<Write>();
+    {
+        auto evaluation = detail::Evaluation {
+            .nodes = nodes, .variables = variables, .memory = memory, .kernels = nullptr
+        };
+        for (auto const& effect: effects)
+        {
+            auto const address = evaluation.at(effect.address);
+            Require(address.high == 0);
+            auto const isMade = !effect.when.has_value() || evaluation.at(*effect.when).low != 0;
+            writes.push_back({ .address = address.low,
+                               .bytes = effect.bytes,
+                               .value = evaluation.at(effect.value),
+                               .isMade = isMade });
+        }
+    }
+    for (auto const& write: writes)
+    {
+        if (!write.isMade)
+            continue;
+        Require(write.address <= memory.size() && write.bytes <= memory.size() - write.address);
+        for (auto const byte: std::views::iota(uint8_t { 0 }, write.bytes))
+        {
+            auto const shifted = detail::shiftedRight(write.value, byte * 8U);
+            memory[write.address + byte] = static_cast<uint8_t>(shifted.low & 0xFFU);
+        }
+    }
+}
+
 } // namespace isoline::compiler::machine

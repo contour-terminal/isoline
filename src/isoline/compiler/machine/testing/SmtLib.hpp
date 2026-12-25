@@ -34,4 +34,15 @@ namespace isoline::compiler::machine::testing
 /// @return The declarations, one per line; empty where it applies no kernel.
 [[nodiscard]] std::string smtLibDeclarationsOf(std::span<MeaningNode const> nodes, uint16_t root);
 
+/// The SMT-LIB 2 term of the memory after a meaning's writes (#528's E7): `mem` with each write's bytes
+/// stored,
+/// `(store mem address byte)` per byte, little-endian, chained in the writes' order; a conditional write is
+/// an `ite` between the memory with its bytes and the memory without. Every term reads `mem`, the memory
+/// before the first write, as the evaluator's applyEffects() does.
+/// @param nodes The meaning's nodes, children before parents.
+/// @param effects Its writes, in order.
+/// @return The term, on one line; `mem` where it writes nothing.
+[[nodiscard]] std::string smtLibMemoryOf(std::span<MeaningNode const> nodes,
+                                         std::span<MemoryEffect const> effects);
+
 } // namespace isoline::compiler::machine::testing

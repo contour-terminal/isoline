@@ -224,4 +224,28 @@ std::string smtLibDeclarationsOf(std::span<MeaningNode const> nodes, uint16_t ro
     return text;
 }
 
+std::string smtLibMemoryOf(std::span<MeaningNode const> nodes, std::span<MemoryEffect const> effects)
+{
+    auto const printer = Printer { .nodes = nodes };
+    auto memory = std::string { "mem" };
+    for (auto const& effect: effects)
+    {
+        auto const address = printer.term(effect.address);
+        auto const value = printer.term(effect.value);
+        auto stored = memory;
+        for (auto const byte: std::views::iota(0U, unsigned { effect.bytes }))
+        {
+            auto const at =
+                byte == 0 ? address : std::format("(bvadd {} {})", address, literalOf(byte, 0, 64));
+            stored = std::format(
+                "(store {} {} ((_ extract {} {}) {}))", stored, at, (byte * 8U) + 7U, byte * 8U, value);
+        }
+        memory = effect.when.has_value()
+                     ? std::format(
+                           "(ite {} {} {})", printer.term(*effect.when, Context::Condition), stored, memory)
+                     : stored;
+    }
+    return memory;
+}
+
 } // namespace isoline::compiler::machine::testing
