@@ -31,7 +31,7 @@
 # frozen kernel (P5b D20); a new kernel is a new guest.
 #
 # Usage: benchmarks/build-guests.sh [--check] [<wasi-sdk directory>]
-#        (default: $WASI_SDK_PATH, else ~/usr/opt/wasi-sdk-34.0-x86_64-linux)
+#        (default: $WASI_SDK_PATH, else ~/usr/opt/wasi-sdk-35.0-x86_64-linux)
 #        --check builds every guest and compares it, and the lock, with the committed ones byte for byte,
 #        writing nothing: it fails where a committed guest is not what its sources build.
 #        The wasm-tools used is $WASM_TOOLS, else the pinned one scripts/fetch-tools.py fetches.
@@ -44,7 +44,7 @@ if [[ "${1:-}" == "--check" ]]; then
     check="yes"
     shift
 fi
-wasiSdk="${1:-${WASI_SDK_PATH:-${HOME}/usr/opt/wasi-sdk-34.0-x86_64-linux}}"
+wasiSdk="${1:-${WASI_SDK_PATH:-${HOME}/usr/opt/wasi-sdk-35.0-x86_64-linux}}"
 clang="${wasiSdk}/bin/clang"
 # The wasi-sdk release the guests are pinned to; another one is refused, as it would change the guests.
 pinnedClang="clang version 23.1.0-wasi-sdk"
