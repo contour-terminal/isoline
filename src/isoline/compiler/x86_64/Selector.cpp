@@ -2513,26 +2513,66 @@ namespace
             return facts;
         }
 
-        /// Emits StepRows.def's @p row for the instruction at @p index, and defines its result: the
+        /// The operand a selection row of @p pattern reads as an immediate, not a register, if it reads one.
+        [[nodiscard]] static constexpr std::optional<std::size_t> constantOperandOf(Pattern pattern) noexcept
+        {
+            switch (pattern)
+            {
+                case Pattern::RhsConst32:
+                case Pattern::RhsNonZeroConst:
+                case Pattern::AddressAddConst:
+                case Pattern::AddOfAddConst: return 1;
+                default: return std::nullopt;
+            }
+        }
+
+        /// Emits the selection row @p row, whose emitter is steps(), for the instruction at @p index.
+        void emitStepRow(SelectionRow const& row, uint32_t index)
+        {
+            auto const operands = operandsOf(index);
+            auto const constant = constantOperandOf(row.pattern).transform([&](std::size_t position) {
+                return immediateOperand(operands[position], _function.typeOf(operands[0]));
+            });
+            emitStepRow(static_cast<StepRowId>(row.emitter.parameter), index, row.emitter, constant);
+        }
+
+        /// Emits StepRows.def's @p row for the instruction at @p index, its selection row's forms and
+        /// condition those of @p emitter and its constant operand @p constant, and defines its result: the
         /// register the steps bound to it, or the guarded address a Bind step made it.
-        void emitStepRow(StepRowId row, uint32_t index)
+        void emitStepRow(StepRowId row,
+                         uint32_t index,
+                         Emission const& emitter = {},
+                         std::optional<int64_t> constant = std::nullopt)
         {
             auto const operands = operandsOf(index);
             Require(operands.size() <= StepOperandSlots);
+            // A register of each operand the steps read, in operand order; none of an operand read as an
+            // immediate, which is then not materialized.
+            auto const read = StepRowTable[std::to_underlying(row)].operandsRead;
             auto registers = std::array<VirtualRegister, StepOperandSlots> {};
             for (auto const position: std::views::iota(std::size_t { 0 }, operands.size()))
-                registers[position] = registerOf(operands[position]);
+                if ((read & (1U << position)) != 0)
+                    registers[position] = registerOf(operands[position]);
             auto const used = std::span<VirtualRegister const>(registers).first(operands.size());
             auto const immediates = immediatesOf(index);
             // A memory check's bound - span, where the bound's definition made it (BoundLess).
             auto const isMemoryCheck =
                 std::ranges::contains(MemoryCheckOperations, _function.instruction(index).operation);
+            auto facts = factsOf(index, used);
+            if (constant && fitsByte(*constant))
+                facts = facts.with(machine::Fact::ImmediateEncodes);
+            auto const isI32 = !operands.empty() && _function.typeOf(operands[0]) == Type::I32;
             auto const inputs =
-                StepInputs { .facts = factsOf(index, used),
+                StepInputs { .facts = facts,
                              .operands = used,
                              .immediates = immediates,
                              .sharedLimit =
-                                 isMemoryCheck ? boundLessOf(operands[2], immediates[2]) : std::nullopt };
+                                 isMemoryCheck ? boundLessOf(operands[2], immediates[2]) : std::nullopt,
+                             .form = emitter.form,
+                             .alternate = emitter.alternate,
+                             .condition = emitter.condition,
+                             .constant = constant,
+                             .width = isI32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64 };
             auto const bindings = x86_64::emitSteps(_writer, stepsOf(row), inputs);
             if (bindings.address)
                 defineAddress(index, *bindings.address);
@@ -2862,7 +2902,7 @@ namespace
         if (endsTrapCountdown(index))
             _writer.trapsStore(std::nullopt);
         if (kind == EmitterKind::Steps)
-            emitStepRow(static_cast<StepRowId>(row.emitter.parameter), index);
+            emitStepRow(row, index);
         else if (kind >= EmitterKind::HeapBase && kind <= EmitterKind::ConvertView)
             emitAggregate(row, index);
         else if (kind <= EmitterKind::CanonicalizeNanVector)
@@ -3162,9 +3202,6 @@ namespace
         switch (row.emitter.kind)
         {
             case EmitterKind::Nothing: return;
-            case EmitterKind::Constant:
-                define(index, materializeInteger(_writer, integerWidthOf(type), immediates[0]));
-                return;
             case EmitterKind::FloatConstant: define(index, floatConstant(type, immediates[0])); return;
             case EmitterKind::Binary: {
                 auto const result = twoAddressCopyOf(operands[0]);

@@ -88,4 +88,10 @@ ISOLINE_X86_64_STEP_ROW(CheckMemory32,
                 Facts { SpectreGuard }, Facts { IndexClamp }),
     bind(memory(General6, None, 1, NoDisplacement), {}, Facts { IndexClamp }))
 
+// i32.const and i64.const: the constant, immediate 0, in a register of its own by the shortest mov
+// (materializeInteger()): mov r32, imm32 for what fits 32 bits unsigned, mov r64, imm32 for a negative that
+// sign-extends from 32 bits, else mov r64, imm64.
+ISOLINE_X86_64_STEP_ROW(Constant32, constantOfWidth(Bits32, Result, 0))
+ISOLINE_X86_64_STEP_ROW(Constant64, constantOfWidth(Bits64, Result, 0))
+
 // clang-format on

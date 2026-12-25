@@ -189,7 +189,6 @@ inline constexpr auto VectorRotateTable = std::to_array<VectorRotateRow>({
 enum class EmitterKind : uint8_t
 {
     Nothing,           ///< Emits nothing: a removed instruction.
-    Constant,          ///< An integer constant: the shortest mov.
     FloatConstant,     ///< A float constant: zero by xorps, any other loaded from the function's pool.
     Binary,            ///< Two-address op of two registers: mov, then form.
     BinaryImmediate,   ///< Two-address op of a register and an immediate: form, or alternate for imm8.

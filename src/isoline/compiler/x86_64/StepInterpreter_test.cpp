@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <core/Environment.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <fstream>
+#include <limits>
 #include <map>
 #include <memory_resource>
 #include <optional>
@@ -1004,6 +1008,458 @@ uint64_t splitMix(uint64_t& state)
     return mixed ^ (mixed >> 31U);
 }
 
+// --- Integer rows
+// ---------------------------------------------------------------------------------------------
+
+using isoline::binary::testing::i32Const;
+using isoline::binary::testing::i64Const;
+using isoline::compiler::x86_64::testing::AllFeatures;
+
+/// Which CPU features a case selects for.
+enum class Tier : uint8_t
+{
+    Baseline, ///< None: every operation's baseline row.
+    Every,    ///< AllFeatures: the rows gated on LZCNT, BMI1, BMI2 and POPCNT.
+};
+
+/// One integer instruction whose row a case selects: a function of two (or three) parameters returning it.
+struct IntegerCase
+{
+    std::string_view family;    ///< The family of rows it exercises (the test that checks it).
+    std::string name;           ///< What it is, unique.
+    SelectionRowId row;         ///< The row it selects.
+    uint8_t type;               ///< The parameters' value type (0x7F i32, 0x7E i64, 0x7D f32, 0x7C f64).
+    uint8_t result;             ///< The result's value type.
+    Bytes body;                 ///< The function's body.
+    Tier tier = Tier::Baseline; ///< Its CPU features.
+    bool memory = false;        ///< Whether its module has a memory (a folded load reads it).
+    bool third = false;         ///< Whether it takes a third parameter, an i32 (a select's condition).
+};
+
+/// `local.get 0; <rhs>; <opcode>`.
+Bytes binaryOf(Bytes const& rhs, uint8_t opcode)
+{
+    return code({ localGet(0), rhs, { opcode } });
+}
+
+/// Every integer case.
+std::vector<IntegerCase> integerCases()
+{
+    using enum SelectionRowId;
+    using enum Tier;
+    constexpr auto i32 = uint8_t { 0x7F };
+    constexpr auto i64 = uint8_t { 0x7E };
+    constexpr auto f32 = uint8_t { 0x7D };
+    constexpr auto f64 = uint8_t { 0x7C };
+    auto const p1 = localGet(1);
+    auto cases = std::vector<IntegerCase> {};
+    auto const add = [&](IntegerCase c) {
+        cases.push_back(std::move(c));
+    };
+    // Constants.
+    for (auto const value: { 0, 1, -1, 0x7FFF'FFFF, std::numeric_limits<int32_t>::min() })
+        add({ "constant", std::format("i32.const {}", value), I32Const, i32, i32, i32Const(value) });
+    for (auto const value: { int64_t { 0 },
+                             int64_t { -1 },
+                             int64_t { 0xFFFF'FFFF },
+                             int64_t { 0x1'0000'0000 },
+                             int64_t { 0x7FFF'FFFF'FFFF'FFFF },
+                             int64_t { -0x8000'0000 } })
+        add({ "constant", std::format("i64.const {}", value), I64Const, i64, i64, i64Const(value) });
+    // Two registers, two-address.
+    struct Binary
+    {
+        std::string_view name;
+        uint8_t opcode32;
+        SelectionRowId row32;
+        uint8_t opcode64;
+        SelectionRowId row64;
+    };
+    static auto const Binaries = std::to_array<Binary>({
+        { "sub", 0x6B, I32Sub, 0x7D, I64Sub },
+        { "mul", 0x6C, I32Mul, 0x7E, I64Mul },
+        { "and", 0x71, I32And, 0x83, I64And },
+        { "or", 0x72, I32Or, 0x84, I64Or },
+        { "xor", 0x73, I32Xor, 0x85, I64Xor },
+        { "shl", 0x74, I32Shl, 0x86, I64Shl },
+        { "shr_s", 0x75, I32ShrS, 0x87, I64ShrS },
+        { "shr_u", 0x76, I32ShrU, 0x88, I64ShrU },
+        { "rotl", 0x77, I32Rotl, 0x89, I64Rotl },
+        { "rotr", 0x78, I32Rotr, 0x8A, I64Rotr },
+    });
+    for (auto const& binary: Binaries)
+    {
+        add({ "binary",
+              std::format("i32.{}", binary.name),
+              binary.row32,
+              i32,
+              i32,
+              binaryOf(p1, binary.opcode32) });
+        add({ "binary",
+              std::format("i64.{}", binary.name),
+              binary.row64,
+              i64,
+              i64,
+              binaryOf(p1, binary.opcode64) });
+    }
+    // A register and a constant.
+    struct Immediate
+    {
+        std::string_view family;
+        std::string_view name;
+        uint8_t opcode;
+        SelectionRowId row;
+        bool is64;
+        int64_t value;
+        Tier tier = Baseline;
+    };
+    static auto const Immediates = std::to_array<Immediate>({
+        { "binaryImmediate", "sub", 0x6B, I32SubImmediate, false, 5 },
+        { "binaryImmediate", "sub", 0x6B, I32SubImmediate, false, 1000 },
+        { "binaryImmediate", "and", 0x71, I32AndImmediate, false, -128 },
+        { "binaryImmediate", "and", 0x71, I32AndImmediate, false, -129 },
+        { "binaryImmediate", "or", 0x72, I32OrImmediate, false, 127 },
+        { "binaryImmediate", "or", 0x72, I32OrImmediate, false, 128 },
+        { "binaryImmediate", "xor", 0x73, I32XorImmediate, false, -1 },
+        { "binaryImmediate", "xor", 0x73, I32XorImmediate, false, 0x7FFF'FFFF },
+        { "binaryImmediate", "sub", 0x7D, I64SubImmediate, true, 5 },
+        { "binaryImmediate", "and", 0x83, I64AndImmediate, true, -1 },
+        { "binaryImmediate", "or", 0x84, I64OrImmediate, true, 0x7FFF'FFFF },
+        { "binaryImmediate", "xor", 0x85, I64XorImmediate, true, -0x7FFF'FFFF - 1 },
+        { "multiplyImmediate", "mul", 0x6C, I32MulImmediate, false, 7 },
+        { "multiplyImmediate", "mul", 0x6C, I32MulImmediate, false, -100'000 },
+        { "multiplyImmediate", "mul", 0x7E, I64MulImmediate, true, 1000 },
+        { "shiftImmediate", "shl", 0x74, I32ShlImmediate, false, 3 },
+        { "shiftImmediate", "shl", 0x74, I32ShlImmediate, false, 33 },
+        { "shiftImmediate", "shr_s", 0x75, I32ShrSImmediate, false, 31 },
+        { "shiftImmediate", "shr_u", 0x76, I32ShrUImmediate, false, 0 },
+        { "shiftImmediate", "shr_u", 0x76, I32ShrUImmediate, false, -1 },
+        { "shiftImmediate", "rotl", 0x77, I32RotlImmediate, false, 3 },
+        { "shiftImmediate", "rotr", 0x78, I32RotrImmediate, false, 37 },
+        { "shiftImmediate", "shl", 0x86, I64ShlImmediate, true, 65 },
+        { "shiftImmediate", "shr_s", 0x87, I64ShrSImmediate, true, 63 },
+        { "shiftImmediate", "shr_u", 0x88, I64ShrUImmediate, true, 1 },
+        { "shiftImmediate", "rotl", 0x89, I64RotlImmediate, true, 3 },
+        { "shiftImmediate", "rotr", 0x8A, I64RotrImmediate, true, 127 },
+        { "rotateImmediate", "rotl", 0x77, I32RotlRorx, false, 0, Every },
+        { "rotateImmediate", "rotl", 0x77, I32RotlRorx, false, 5, Every },
+        { "rotateImmediate", "rotl", 0x77, I32RotlRorx, false, 37, Every },
+        { "rotateImmediate", "rotr", 0x78, I32RotrRorx, false, 5, Every },
+        { "rotateImmediate", "rotr", 0x78, I32RotrRorx, false, -1, Every },
+        { "rotateImmediate", "rotl", 0x89, I64RotlRorx, true, 1, Every },
+        { "rotateImmediate", "rotl", 0x89, I64RotlRorx, true, 64, Every },
+        { "rotateImmediate", "rotr", 0x8A, I64RotrRorx, true, 63, Every },
+        { "addImmediate", "add", 0x6A, I32AddImmediate, false, 5 },
+        { "addImmediate", "add", 0x6A, I32AddImmediate, false, 0x7FFF'FFFF },
+        { "addImmediate", "add", 0x6A, I32AddImmediate, false, -1 },
+        { "addImmediate", "add", 0x7C, I64AddImmediate, true, -8 },
+        { "addImmediate", "add", 0x7C, I64AddImmediate, true, 0x10'0000 },
+        { "compareImmediate", "eq", 0x46, I32EqImmediate, false, 5 },
+        { "compareImmediate", "ne", 0x47, I32NeImmediate, false, 1000 },
+        { "compareImmediate", "lt_s", 0x48, I32LtSImmediate, false, -128 },
+        { "compareImmediate", "gt_u", 0x4B, I32GtUImmediate, false, -1 },
+        { "compareImmediate", "ge_u", 0x4F, I32GeUImmediate, false, 128 },
+        { "compareImmediate", "eq", 0x51, I64EqImmediate, true, 5 },
+        { "compareImmediate", "le_s", 0x57, I64LeSImmediate, true, -0x7FFF'FFFF - 1 },
+        { "compareImmediate", "gt_u", 0x56, I64GtUImmediate, true, 127 },
+        { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, 1 },
+        { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, 3 },
+        { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, 7 },
+        { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, 10 },
+        { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, 16 },
+        { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, -0x8000'0000 },
+        { "divideConstant", "div_u", 0x6E, I32DivUConstant, false, -1 },
+        { "divideConstant", "rem_u", 0x70, I32RemUConstant, false, 1 },
+        { "divideConstant", "rem_u", 0x70, I32RemUConstant, false, 3 },
+        { "divideConstant", "rem_u", 0x70, I32RemUConstant, false, 7 },
+        { "divideConstant", "rem_u", 0x70, I32RemUConstant, false, 16 },
+        { "divideConstant", "rem_u", 0x70, I32RemUConstant, false, -1 },
+    });
+    for (auto const& immediate: Immediates)
+    {
+        auto const type = immediate.is64 ? i64 : i32;
+        auto const isCompare = immediate.family == "compareImmediate";
+        auto const rhs =
+            immediate.is64 ? i64Const(immediate.value) : i32Const(static_cast<int32_t>(immediate.value));
+        add({ immediate.family,
+              std::format("{}.{} {}", immediate.is64 ? "i64" : "i32", immediate.name, immediate.value),
+              immediate.row,
+              type,
+              isCompare ? i32 : type,
+              binaryOf(rhs, immediate.opcode),
+              immediate.tier });
+    }
+    // Comparisons of two registers, and the zero tests.
+    struct Comparison
+    {
+        std::string_view name;
+        uint8_t opcode;
+        SelectionRowId row;
+        bool is64;
+    };
+    static auto const Comparisons = std::to_array<Comparison>({
+        { "eq", 0x46, I32Eq, false },
+        { "lt_u", 0x49, I32LtU, false },
+        { "ge_s", 0x4E, I32GeS, false },
+        { "le_u", 0x4D, I32LeU, false },
+        { "ne", 0x52, I64Ne, true },
+        { "gt_s", 0x55, I64GtS, true },
+        { "lt_u", 0x54, I64LtU, true },
+    });
+    for (auto const& comparison: Comparisons)
+        add({ "compare",
+              std::format("{}.{}", comparison.is64 ? "i64" : "i32", comparison.name),
+              comparison.row,
+              comparison.is64 ? i64 : i32,
+              i32,
+              binaryOf(p1, comparison.opcode) });
+    add({ "compare", std::string { "i32.eqz" }, I32Eqz, i32, i32, code({ localGet(0), { 0x45 } }) });
+    add({ "compare", "i64.eqz", I64Eqz, i64, i32, code({ localGet(0), { 0x50 } }) });
+    // One register.
+    struct Unary
+    {
+        std::string_view name;
+        uint8_t opcode;
+        SelectionRowId row;
+        uint8_t type;
+        uint8_t result;
+        Tier tier;
+        std::string_view family = "unary";
+    };
+    static auto const Unaries = std::to_array<Unary>({
+        { "i32.clz", 0x67, I32ClzLzcnt, i32, i32, Every },
+        { "i32.ctz", 0x68, I32CtzTzcnt, i32, i32, Every },
+        { "i32.popcnt", 0x69, I32PopcntPopcnt, i32, i32, Every },
+        { "i64.clz", 0x79, I64ClzLzcnt, i64, i64, Every },
+        { "i64.ctz", 0x7A, I64CtzTzcnt, i64, i64, Every },
+        { "i64.popcnt", 0x7B, I64PopcntPopcnt, i64, i64, Every },
+        { "i32.wrap_i64", 0xA7, I32WrapI64, i64, i32, Baseline },
+        { "i64.extend_i32_s", 0xAC, I64ExtendI32S, i32, i64, Baseline },
+        { "i64.extend_i32_u", 0xAD, I64ExtendI32U, i32, i64, Baseline },
+        { "i32.extend8_s", 0xC0, I32Extend8S, i32, i32, Baseline },
+        { "i32.extend16_s", 0xC1, I32Extend16S, i32, i32, Baseline },
+        { "i64.extend8_s", 0xC2, I64Extend8S, i64, i64, Baseline },
+        { "i64.extend16_s", 0xC3, I64Extend16S, i64, i64, Baseline },
+        { "i64.extend32_s", 0xC4, I64Extend32S, i64, i64, Baseline },
+        { "i32.clz baseline", 0x67, I32Clz, i32, i32, Baseline, "bitCount" },
+        { "i32.ctz baseline", 0x68, I32Ctz, i32, i32, Baseline, "bitCount" },
+        { "i32.popcnt baseline", 0x69, I32Popcnt, i32, i32, Baseline, "bitCount" },
+        { "i64.clz baseline", 0x79, I64Clz, i64, i64, Baseline, "bitCount" },
+        { "i64.ctz baseline", 0x7A, I64Ctz, i64, i64, Baseline, "bitCount" },
+        { "i64.popcnt baseline", 0x7B, I64Popcnt, i64, i64, Baseline, "bitCount" },
+    });
+    for (auto const& unary: Unaries)
+        add({ unary.family,
+              std::string { unary.name },
+              unary.row,
+              unary.type,
+              unary.result,
+              code({ localGet(0), { unary.opcode } }),
+              unary.tier });
+    // Division of two registers, with its traps.
+    struct Division
+    {
+        std::string_view name;
+        uint8_t opcode;
+        SelectionRowId row;
+        bool is64;
+    };
+    static auto const Divisions = std::to_array<Division>({
+        { "div_s", 0x6D, I32DivS, false },
+        { "div_u", 0x6E, I32DivU, false },
+        { "rem_s", 0x6F, I32RemS, false },
+        { "rem_u", 0x70, I32RemU, false },
+        { "div_s", 0x7F, I64DivS, true },
+        { "div_u", 0x80, I64DivU, true },
+        { "rem_s", 0x81, I64RemS, true },
+        { "rem_u", 0x82, I64RemU, true },
+    });
+    for (auto const& division: Divisions)
+        add({ "divide",
+              std::format("{}.{}", division.is64 ? "i64" : "i32", division.name),
+              division.row,
+              division.is64 ? i64 : i32,
+              division.is64 ? i64 : i32,
+              binaryOf(p1, division.opcode) });
+    // The lea forms and andn, which fold an operand's definition.
+    add({ "leaForms",
+          std::string { "i32 (a + b) + 5" },
+          I32AddOfAdd,
+          i32,
+          i32,
+          code({ localGet(0), p1, { 0x6A }, i32Const(5), { 0x6A } }) });
+    add({ "leaForms",
+          std::string { "i64 (a + b) + -3" },
+          I64AddOfAdd,
+          i64,
+          i64,
+          code({ localGet(0), p1, { 0x7C }, i64Const(-3), { 0x7C } }) });
+    add({ "leaForms",
+          std::string { "i32 a + (b << 2)" },
+          I32AddScaled,
+          i32,
+          i32,
+          code({ localGet(0), p1, i32Const(2), { 0x74 }, { 0x6A } }) });
+    add({ "leaForms",
+          std::string { "i32 (b << 3) + a" },
+          I32AddScaled,
+          i32,
+          i32,
+          code({ p1, i32Const(3), { 0x74 }, localGet(0), { 0x6A } }) });
+    add({ "leaForms",
+          std::string { "i64 a + (b << 1)" },
+          I64AddScaled,
+          i64,
+          i64,
+          code({ localGet(0), p1, i64Const(1), { 0x86 }, { 0x7C } }) });
+    add({ "andNot",
+          std::string { "i32 a & ~b" },
+          I32AndNot,
+          i32,
+          i32,
+          code({ localGet(0), p1, i32Const(-1), { 0x73 }, { 0x71 } }),
+          Every });
+    add({ "andNot",
+          std::string { "i32 ~a & b" },
+          I32AndNot,
+          i32,
+          i32,
+          code({ localGet(0), i32Const(-1), { 0x73 }, p1, { 0x71 } }),
+          Every });
+    add({ "andNot",
+          std::string { "i64 a & ~b" },
+          I64AndNot,
+          i64,
+          i64,
+          code({ localGet(0), p1, i64Const(-1), { 0x85 }, { 0x83 } }),
+          Every });
+    // A folded load.
+    add({ "binaryMemory",
+          std::string { "i32 a + load b" },
+          I32AddMemory,
+          i32,
+          i32,
+          code({ localGet(0), p1, memoryAccess(0x28, 2, 4), { 0x6A } }),
+          Baseline,
+          true });
+    add({ "binaryMemory",
+          std::string { "i32 a - load b" },
+          I32SubMemory,
+          i32,
+          i32,
+          code({ localGet(0), p1, memoryAccess(0x28, 2, 0), { 0x6B } }),
+          Baseline,
+          true });
+    add({ "binaryMemory",
+          std::string { "i32 a * load b" },
+          I32MulMemory,
+          i32,
+          i32,
+          code({ localGet(0), p1, memoryAccess(0x28, 2, 0), { 0x6C } }),
+          Baseline,
+          true });
+    add({ "binaryMemory",
+          std::string { "i32 a xor load b" },
+          I32XorMemory,
+          i32,
+          i32,
+          code({ localGet(0), p1, memoryAccess(0x28, 2, 0), { 0x73 } }),
+          Baseline,
+          true });
+    // Selects.
+    for (auto const type: { i32, i64, f32, f64 })
+        add({ "select",
+              std::format("select {:#x}", type),
+              Select,
+              type,
+              type,
+              code({ localGet(0), p1, localGet(2), { 0x1B } }),
+              Baseline,
+              false,
+              true });
+    add({ "select",
+          std::string { "select i32 by lt_u" },
+          SelectCompare,
+          i32,
+          i32,
+          code({ localGet(0), p1, localGet(0), p1, { 0x49 }, { 0x1B } }) });
+    add({ "select",
+          std::string { "select i64 by eq 5" },
+          SelectCompare,
+          i64,
+          i64,
+          code({ localGet(0), p1, localGet(0), i64Const(5), { 0x51 }, { 0x1B } }) });
+    add({ "select",
+          std::string { "select f64 by eqz" },
+          SelectCompare,
+          f64,
+          f64,
+          code({ localGet(0), p1, localGet(2), { 0x45 }, { 0x1B } }),
+          Baseline,
+          false,
+          true });
+    return cases;
+}
+
+/// The value type of the binary encoding @p code: 0x7F i32, 0x7E i64, 0x7D f32, 0x7C f64.
+isoline::binary::ValueType valueTypeOf(uint8_t code)
+{
+    static constexpr auto Types = std::to_array(
+        { isoline::binary::F64, isoline::binary::F32, isoline::binary::I64, isoline::binary::I32 });
+    return Types[code - 0x7CU];
+}
+
+/// The module of @p integer: one function of its parameters, returning its body's value.
+ModuleBuilder moduleOf(IntegerCase const& integer)
+{
+    auto const type = valueTypeOf(integer.type);
+    auto params = std::vector<isoline::binary::ValueType> { type, type };
+    if (integer.third)
+        params.push_back(isoline::binary::I32);
+    auto builder = ModuleBuilder {};
+    builder.type(FuncType { .params = params, .results = { valueTypeOf(integer.result) } });
+    builder.function(0, {}, integer.body);
+    if (integer.memory)
+        builder.memory(MemoryType {
+            .limits =
+                Limits { .min = 1, .max = std::nullopt, .addressType = isoline::binary::AddressType::I32 } });
+    return builder;
+}
+
+/// The selection options of @p integer.
+SelectionOptions optionsOf(IntegerCase const& integer)
+{
+    auto options = SelectionOptions {};
+    if (integer.tier == Tier::Every)
+        options.features = AllFeatures;
+    return options;
+}
+
+/// What the old emitters selected for every integer case, captured from the tree before any integer row was
+/// converted (X86_64Steps.captureOldEmissions).
+constexpr auto OldIntegerEmissions = std::to_array<OldEmission>({
+#include "testing/OldIntegerEmissions.inc"
+});
+
+/// Checks every integer case of @p family against the old emitters' function.
+void checkIntegerFamily(std::string_view family)
+{
+    auto checked = 0;
+    for (auto const& integer: integerCases())
+    {
+        if (integer.family != family)
+            continue;
+        INFO(integer.name);
+        auto const selected = selectOf(moduleOf(integer), optionsOf(integer));
+        CHECK(selected->statistics.hitsOf(integer.row) == 1);
+        auto const row = std::ranges::find(OldIntegerEmissions, integer.name, &OldEmission::name);
+        REQUIRE(row != OldIntegerEmissions.end());
+        CHECK(textOf(*selected->function) == row->text);
+        ++checked;
+    }
+    CHECK(checked > 0);
+}
+
 } // namespace
 
 TEST_CASE("X86_64Steps.rowsAreWellFormed")
@@ -1342,4 +1798,31 @@ TEST_CASE("X86_64Steps.rowsComputeTheirOperationsMeaning")
                                   == bitsOf(Base + offset)); // the clamped index: base + offset
                     }
     }
+}
+
+TEST_CASE("X86_64Steps.captureOldEmissions", "[.capture]")
+{
+    // Writes, to the file ISOLINE_CAPTURE names, the entries of OldIntegerEmissions for every integer case it
+    // lacks: run on the tree before a family is converted, and appended to testing/OldIntegerEmissions.inc.
+    auto const path = core::LiveEnvironment {}.get("ISOLINE_CAPTURE");
+    if (!path)
+        SKIP("ISOLINE_CAPTURE names no file");
+    auto out = std::ofstream { *path };
+    for (auto const& integer: integerCases())
+    {
+        if (std::ranges::contains(OldIntegerEmissions, integer.name, &OldEmission::name))
+            continue;
+        INFO(integer.name);
+        auto const selected = selectOf(moduleOf(integer), optionsOf(integer));
+        CHECK(selected->statistics.hitsOf(integer.row) == 1);
+        out << "    { \"" << integer.name << "\",\n      R\"text(" << textOf(*selected->function)
+            << ")text\" },\n";
+    }
+}
+
+TEST_CASE("X86_64Steps.constantEmitsTheOldCode")
+{
+    // i32.const and i64.const: mov r32, imm32 for what its low 32 bits hold (zero-extended), mov r64, imm32
+    // for a negative that sign-extends from 32 bits, else mov r64, imm64; the register noted as the constant.
+    checkIntegerFamily("constant");
 }

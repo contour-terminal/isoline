@@ -49,9 +49,7 @@ namespace
             auto const operands = std::span(step.operands).first(step.count);
             switch (step.kind)
             {
-                case StepKind::Instruction:
-                    emitInstruction(static_cast<Mnemonic>(step.form), operands);
-                    return;
+                case StepKind::Instruction: emitInstruction(formOf(step.form), operands); return;
                 case StepKind::Trap: emitTrap(step); return;
                 case StepKind::Constant: {
                     Require(operands.size() == 2);
@@ -106,14 +104,37 @@ namespace
             return immediateValueOf(operand.a, static_cast<ImmediateTransform>(operand.b));
         }
 
+        /// The Mnemonic @p form names: its own, or the selection row's (RowFormValue, RowAlternateValue).
+        [[nodiscard]] Mnemonic formOf(uint16_t form) const noexcept
+        {
+            if (form == RowFormValue)
+                return _inputs.form;
+            if (form == RowAlternateValue)
+                return _inputs.alternate;
+            return static_cast<Mnemonic>(form);
+        }
+
+        /// The instruction's immediate @p which, or its row's constant operand (ConstantOperandIndex).
+        [[nodiscard]] uint64_t sourceOf(uint8_t which) const
+        {
+            if (which != ConstantOperandIndex)
+                return _inputs.immediates[which];
+            Require(_inputs.constant.has_value());
+            return static_cast<uint64_t>(*_inputs.constant);
+        }
+
         /// The instruction's immediate @p which through @p transform.
         [[nodiscard]] uint64_t immediateValueOf(uint8_t which, ImmediateTransform transform) const
         {
-            auto const value = _inputs.immediates[which];
+            auto const value = sourceOf(which);
+            auto const countMask = _inputs.width == IntegerWidth::Bits32 ? uint64_t { 31 } : uint64_t { 63 };
             switch (transform)
             {
                 case ImmediateTransform::Itself: return value;
                 case ImmediateTransform::PlusNext: return value + _inputs.immediates[which + 1U];
+                case ImmediateTransform::ShiftCount: return value & countMask;
+                case ImmediateTransform::RotateLeftAsRight:
+                    return (countMask + 1 - (value & countMask)) & countMask;
             }
             Require(false); // uncovered(exhaustive-switch)
             return value;   // uncovered(exhaustive-switch)
@@ -125,8 +146,16 @@ namespace
             auto const displacement = rowSteps::displacementOfValue(value);
             if (displacement.source == 0)
                 return 0;
-            auto const bits =
-                immediateValueOf(static_cast<uint8_t>(displacement.source - 1U), displacement.transform);
+            auto const which = static_cast<uint8_t>(displacement.source - 1U);
+            auto const bits = immediateValueOf(which, displacement.transform);
+            if (which == ConstantOperandIndex)
+            {
+                // The constant operand is signed: its pattern (AddressAddConst) held it to 32 bits.
+                auto const value = static_cast<int64_t>(bits);
+                Require(value >= std::numeric_limits<int32_t>::min()
+                        && value <= std::numeric_limits<int32_t>::max());
+                return value;
+            }
             Require(bits <= Int32Maximum);
             return static_cast<int64_t>(bits);
         }
@@ -148,7 +177,11 @@ namespace
             }
             switch (operand.slot)
             {
-                case Slot::Condition: return conditionOperand(static_cast<ConditionCode>(operand.value));
+                case Slot::Condition:
+                    return conditionOperand(operand.value == RowConditionValue
+                                                ? _inputs.condition
+                                                : static_cast<ConditionCode>(operand.value));
+                case Slot::Immediate: return immediate(operand.value);
                 case Slot::InstructionImmediate:
                     return immediate(static_cast<int64_t>(immediateValueOf(operand)));
                 case Slot::ClampZero: return MachineOperand { _writer.clampZero() };

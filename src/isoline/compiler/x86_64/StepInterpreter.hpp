@@ -42,7 +42,28 @@ enum class ImmediateTransform : uint8_t
 {
     Itself,   ///< The immediate.
     PlusNext, ///< The immediate plus the one after it (a check's offset plus its span).
+    /// The immediate masked to a shift count of the instruction's width (StepInputs::width): & 31 or & 63.
+    ShiftCount,
+    /// A left rotate's count, masked to the width, as the right rotate by width - count that equals it.
+    RotateLeftAsRight,
 };
+
+/// The immediate an InstructionImmediate operand names by its index ConstantOperandIndex: the row's constant
+/// operand (StepInputs::constant), not one of the instruction's immediates.
+inline constexpr auto ConstantOperandIndex = uint8_t { 0xFE };
+
+/// A step's form that names its selection row's main form (Emission::form) rather than a Mnemonic of its
+/// own: one row of steps serves every selection row of its shape.
+inline constexpr auto RowFormValue = uint16_t { 0xFFFF };
+
+/// A step's form that names its selection row's alternate form (Emission::alternate): an imm8 variant.
+inline constexpr auto RowAlternateValue = uint16_t { 0xFFFE };
+
+/// The value of a Condition operand that names its selection row's condition (Emission::condition).
+inline constexpr auto RowConditionValue = int32_t { -1 };
+
+static_assert(MnemonicCount < RowAlternateValue,
+              "a Mnemonic must not take the values that name a selection row's forms");
 
 /// The rows that are steps, one per row of StepRows.def.
 enum class StepRowId : uint8_t
@@ -140,6 +161,18 @@ namespace rowSteps
         return { .slot = Slot::Condition, .role = Role::Value, .value = std::to_underlying(condition) };
     }
 
+    /// The selection row's condition (Emission::condition).
+    [[nodiscard]] constexpr StepOperand rowCondition() noexcept
+    {
+        return { .slot = Slot::Condition, .role = Role::Value, .value = RowConditionValue };
+    }
+
+    /// The constant @p value, an immediate of the row's own.
+    [[nodiscard]] constexpr StepOperand immediateValue(int32_t value) noexcept
+    {
+        return { .slot = Slot::Immediate, .role = Role::Value, .value = value };
+    }
+
     /// The function's zero constant, a Spectre clamp's (Writer::clampZero()).
     [[nodiscard]] constexpr StepOperand clampZero() noexcept
     {
@@ -179,6 +212,29 @@ namespace rowSteps
         return stepOf(StepKind::Instruction, std::to_underlying(form), operands, when, unless);
     }
 
+    /// The selection row's main form (Emission::form) of @p operands.
+    [[nodiscard]] constexpr Step rowForm(std::initializer_list<StepOperand> operands,
+                                         Facts when = {},
+                                         Facts unless = {}) noexcept
+    {
+        return stepOf(StepKind::Instruction, RowFormValue, operands, when, unless);
+    }
+
+    /// The selection row's alternate form (Emission::alternate) of @p operands.
+    [[nodiscard]] constexpr Step rowAlternate(std::initializer_list<StepOperand> operands,
+                                              Facts when = {},
+                                              Facts unless = {}) noexcept
+    {
+        return stepOf(StepKind::Instruction, RowAlternateValue, operands, when, unless);
+    }
+
+    /// The row's constant operand (StepInputs::constant), through @p transform.
+    [[nodiscard]] constexpr StepOperand constantOperand(
+        ImmediateTransform transform = ImmediateTransform::Itself) noexcept
+    {
+        return immediateOf(ConstantOperandIndex, transform);
+    }
+
     /// A branch to a trap site of @p code on @p cc (Pseudo::TrapIf).
     [[nodiscard]] constexpr Step trapIf(ConditionCode cc,
                                         runtime::TrapCode code,
@@ -198,6 +254,18 @@ namespace rowSteps
         return stepOf(StepKind::Constant,
                       std::to_underlying(IntegerWidth::Bits64),
                       { def(slot), immediateOf(which, transform) },
+                      when,
+                      unless);
+    }
+
+    /// @p slot, a new General register holding the instruction's immediate @p which at @p width
+    /// (materializeInteger()): a 32-bit one zero-extended.
+    [[nodiscard]] constexpr Step constantOfWidth(
+        IntegerWidth width, Slot slot, uint8_t which, Facts when = {}, Facts unless = {}) noexcept
+    {
+        return stepOf(StepKind::Constant,
+                      std::to_underlying(width),
+                      { def(slot), immediateOf(which, ImmediateTransform::Itself) },
                       when,
                       unless);
     }
@@ -224,6 +292,7 @@ namespace rowSteps
     using enum ConditionCode;
     using enum StepProvider;
     using enum ImmediateTransform;
+    using enum IntegerWidth;
     using runtime::TrapCode;
 
 #define ISOLINE_X86_64_STEP_ROW(Name, ...) \
@@ -232,18 +301,46 @@ namespace rowSteps
 #undef ISOLINE_X86_64_STEP_ROW
 } // namespace rowSteps
 
+/// @return The instruction operands @p steps read, bit k for Operand k: the selector makes a register of
+///         those only, so that a constant operand an immediate reads is not materialized.
+[[nodiscard]] constexpr uint8_t operandsReadBy(std::span<machine::Step const> steps) noexcept
+{
+    auto read = uint8_t { 0 };
+    auto const note = [&read](uint8_t slot) {
+        auto const first = std::to_underlying(machine::Slot::Operand0);
+        if (slot >= first && slot <= std::to_underlying(machine::Slot::Operand3))
+            read = static_cast<uint8_t>(read | (1U << (slot - first)));
+    };
+    for (auto const& step: steps)
+        for (auto const& operand: std::span(step.operands).first(step.count))
+        {
+            if (operand.slot == machine::Slot::Memory)
+            {
+                note(operand.a);
+                note(operand.b);
+            }
+            else if (operand.role != machine::Role::Value)
+                note(std::to_underlying(operand.slot));
+        }
+    return read;
+}
+
 /// One row of StepRowTable.
 struct StepRow
 {
     StepRowId row = StepRowId {};         ///< The row.
     std::string_view name;                ///< Its name in StepRows.def.
     std::span<machine::Step const> steps; ///< Its steps.
+    uint8_t operandsRead = 0;             ///< operandsReadBy() its steps.
 };
 
 /// Every row that is steps, at the index of its StepRowId.
 inline constexpr auto StepRowTable = std::to_array<StepRow>({
 #define ISOLINE_X86_64_STEP_ROW(Name, ...) \
-    { .row = StepRowId::Name, .name = #Name, .steps = rowSteps::Name##Steps },
+    { .row = StepRowId::Name,              \
+      .name = #Name,                       \
+      .steps = rowSteps::Name##Steps,      \
+      .operandsRead = operandsReadBy(rowSteps::Name##Steps) },
 #include <isoline/compiler/x86_64/StepRows.def>
 #undef ISOLINE_X86_64_STEP_ROW
 });
@@ -281,6 +378,14 @@ struct StepInputs
     /// The bound - size register its bound's definition made for every check of it, if it made one
     /// (StepProvider::BoundLess).
     std::optional<machine::VirtualRegister> sharedLimit {};
+    /// The selection row's forms and condition, which rowForm(), rowAlternate() and rowCondition() name.
+    Mnemonic form = Mnemonic::Ud2;
+    Mnemonic alternate = Mnemonic::Ud2;                ///< The row's alternate form.
+    ConditionCode condition = ConditionCode::Overflow; ///< The row's condition.
+    /// The row's constant operand as the immediate field of an operation on its type takes it (32 bits
+    /// sign-extended for an I32), where its pattern folds one (constantOperand()).
+    std::optional<int64_t> constant {};
+    IntegerWidth width = IntegerWidth::Bits64; ///< The instruction's integer width: a shift count's mask.
 };
 
 /// What a row's steps bound to their slots: a register per register slot, and the guarded address a Bind step
