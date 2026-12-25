@@ -350,8 +350,7 @@ enum class EmitterKind : uint8_t
     ThrowReference,
     EntryPoll,   ///< The FunctionEntry poll, run by the prologue: the Entry pseudo-instruction's.
     EntryCharge, ///< The frame's charge, run by the prologue: the Entry pseudo-instruction's.
-    // Garbage collection (P20b; LoweringAggregates.cpp), from TestCast to CopyArrayInline one group.
-    TestCast, ///< testCast: a kind mask, or the supertype display of the header's TypeId (D11).
+    // Garbage collection (P20b; LoweringAggregates.cpp).
     /// copyArrayInline: both arrays' checks without a branch (checkArrayCopy()), then the CopyElements stub.
     CopyArrayInline,
     /// An operation x86-64 does not lower: selection refuses it UnsupportedFeature, naming the feature its

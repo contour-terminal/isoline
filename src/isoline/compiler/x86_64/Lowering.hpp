@@ -1680,46 +1680,6 @@ struct ArrayCopyPlan
 /// @return Its outcome and its copy's operands.
 [[nodiscard]] ArrayCopyPlan checkArrayCopy(Writer const& writer, ArrayCopyCheck const& check);
 
-/// What a defined-type cast reads its referent's TypeId from (D11).
-enum class CastReferent : uint8_t
-{
-    Object,   ///< A struct or an array: its header's TypeId.
-    Function, ///< A function: its dispatch row's TypeId.
-};
-
-/// A cast to a defined type: testCast of a concrete heap.
-struct DefinedCast
-{
-    HeapRegisters heap {};                            ///< The heap's registers.
-    machine::VirtualRegister reference {};            ///< The Ref's word.
-    machine::VirtualRegister target {};               ///< The target type's TypeId.
-    uint32_t depth = 0;                               ///< The target type's depth: its declared supertypes.
-    CastReferent referent = CastReferent::Object;     ///< What the referent's TypeId lies in.
-    binary::Nullable nullable = binary::Nullable::No; ///< Whether a null passes.
-    machine::VirtualRegister rows {}; ///< The store's dispatch rows, for CastReferent::Function.
-    SpectreGuard spectre {};          ///< Whether a function's row is clamped.
-};
-
-/// testCast of an abstract heap: 1 where the reference's kind is one of @p kinds (bit k for RefKind k, bit 0
-/// a null's), else 0. A heap's accepted kinds are a mask because they are a property of the kind alone
-/// (runtime::CastTable, validate::HeapTable's ranks).
-/// @param writer Where the instructions go.
-/// @param reference The Ref's word.
-/// @param kinds The kinds that pass.
-/// @return 1 or 0, an I32.
-[[nodiscard]] machine::VirtualRegister testKinds(Writer const& writer,
-                                                 machine::VirtualRegister reference,
-                                                 uint32_t kinds);
-
-/// testCast of a defined type, without a branch: the referent's TypeId is read where its kind keeps it (a
-/// header, or a dispatch row), from the view's zero word for any other kind, and passes where the target is
-/// in its supertype display at the target's depth (D11), the display's index clamped so that a shallower
-/// display is never read past its end; a null passes where @p cast.nullable says.
-/// @param writer Where the instructions go.
-/// @param cast The cast.
-/// @return 1 or 0, an I32.
-[[nodiscard]] machine::VirtualRegister testDefinedCast(Writer const& writer, DefinedCast const& cast);
-
 /// Encodes @p function, allocated, with @p frame into @p buffer: what X64Target::encode() runs. The blocks
 /// in linearize()'s layout, a jump to the next block left out; before each instruction the moves the
 /// allocator inserted (a slot-to-slot one as push and pop of the memory operands); each pseudo-instruction

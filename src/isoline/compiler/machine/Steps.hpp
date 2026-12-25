@@ -133,10 +133,14 @@ enum class Fact : uint8_t
     // Facts of the module's type section (#540), of the type an immediate of the instruction names.
     /// The type is an array's, not a struct's: an allocation's Ref word is RefKind::Array's.
     TypeIsArray,
+    // Facts of a cast's test (#540), of its immediates and of the type section.
+    CastToConcreteType, ///< The cast is to a defined type, not to an abstract heap.
+    CastToFunction,     ///< The defined type is a function's: its referent's TypeId is a dispatch row's.
+    CastAcceptsNull,    ///< The cast's reference type is nullable: a null passes.
 };
 
 /// The last Fact: a Facts holds one bit per Fact.
-inline constexpr auto LastFact = Fact::TypeIsArray;
+inline constexpr auto LastFact = Fact::CastAcceptsNull;
 
 /// The most Facts a Facts holds: one bit of its 64 each (#528's E1, widened from 32 for stages 3 to 7).
 inline constexpr auto FactCapacity = 64U;
@@ -348,6 +352,19 @@ enum class Slot : uint8_t
     Physical,
     General12, ///< A general-purpose temporary (#540: an allocation's inline fast path).
     General13, ///< A general-purpose temporary.
+    General14, ///< A general-purpose temporary (#540: a cast to a defined type).
+    General15, ///< A general-purpose temporary.
+    General16, ///< A general-purpose temporary.
+    General17, ///< A general-purpose temporary.
+    General18, ///< A general-purpose temporary.
+    General19, ///< A general-purpose temporary.
+    General20, ///< A general-purpose temporary.
+    General21, ///< A general-purpose temporary.
+    General22, ///< A general-purpose temporary.
+    General23, ///< A general-purpose temporary.
+    General24, ///< A general-purpose temporary.
+    General25, ///< A general-purpose temporary.
+    General26, ///< A general-purpose temporary.
     None,      ///< No value: an unused operand, or a Memory operand without an index.
 };
 
@@ -422,6 +439,19 @@ inline constexpr auto SlotKinds = std::to_array<SlotKindRow>({
     { .slot = Slot::Physical, .kind = SlotKind::Value },
     { .slot = Slot::General12, .kind = SlotKind::General },
     { .slot = Slot::General13, .kind = SlotKind::General },
+    { .slot = Slot::General14, .kind = SlotKind::General },
+    { .slot = Slot::General15, .kind = SlotKind::General },
+    { .slot = Slot::General16, .kind = SlotKind::General },
+    { .slot = Slot::General17, .kind = SlotKind::General },
+    { .slot = Slot::General18, .kind = SlotKind::General },
+    { .slot = Slot::General19, .kind = SlotKind::General },
+    { .slot = Slot::General20, .kind = SlotKind::General },
+    { .slot = Slot::General21, .kind = SlotKind::General },
+    { .slot = Slot::General22, .kind = SlotKind::General },
+    { .slot = Slot::General23, .kind = SlotKind::General },
+    { .slot = Slot::General24, .kind = SlotKind::General },
+    { .slot = Slot::General25, .kind = SlotKind::General },
+    { .slot = Slot::General26, .kind = SlotKind::General },
     { .slot = Slot::None, .kind = SlotKind::Value },
 });
 

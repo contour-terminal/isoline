@@ -12,6 +12,7 @@
 #include <ranges>
 #include <utility>
 
+#include <isoline/compiler/GcSelection.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/x86_64/Instructions.hpp>
@@ -238,6 +239,12 @@ namespace
                 case ImmediateTransform::TimesPointer: return value * sizeof(void*);
                 case ImmediateTransform::AllocationSteps:
                     return runtime::stepsCharged(runtime::StepCharge::PerAllocationUnit, value);
+                case ImmediateTransform::KindsAccepted:
+                    return kindsAcceptedBy(static_cast<binary::AbstractHeapType>(value),
+                                           static_cast<binary::Nullable>(_inputs.immediates[which + 2U]));
+                case ImmediateTransform::TypeValue:
+                    Require(_inputs.typeValue.has_value());
+                    return *_inputs.typeValue;
                 case ImmediateTransform::Pair: break; // emitForm() spreads it into two operands
                 case ImmediateTransform::TimesTypeId: return value * sizeof(runtime::TypeId);
                 case ImmediateTransform::TimesFunctionAddress: return value * sizeof(runtime::FuncAddr);
@@ -493,6 +500,13 @@ namespace
                     auto const heap = _inputs.selection->heapOf();
                     bindTo(operands[0], heap.start);
                     bindTo(operands[1], heap.bound);
+                }
+                    return;
+                case StepProvider::HeapView: {
+                    Require(operands.size() == 2 && _inputs.selection != nullptr);
+                    auto const heap = _inputs.selection->heapOf();
+                    bindTo(operands[0], heap.view);
+                    bindTo(operands[1], heap.base);
                 }
                     return;
                 case StepProvider::CheckedObject: {

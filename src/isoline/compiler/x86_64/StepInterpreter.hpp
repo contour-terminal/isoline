@@ -24,6 +24,8 @@
 #include <isoline/compiler/x86_64/Encoder.hpp>
 #include <isoline/compiler/x86_64/Lowering.hpp>
 #include <isoline/compiler/x86_64/ShufflePatterns.hpp>
+#include <isoline/garbagecollection/ObjectLayout.hpp>
+#include <isoline/runtime/GcHeapView.hpp>
 #include <isoline/runtime/Trap.hpp>
 
 namespace isoline::compiler::x86_64
@@ -101,6 +103,13 @@ enum class FixedOffset : uint8_t
     GcHeapLimit,      ///< runtime::GcHeapView::limit: where inline allocations end.
     StepsLeft,        ///< ExecutionState::stepsLeft: the stored step countdown.
     InterruptFlag,    ///< ExecutionState::interruptFlag: the interrupt flag's address.
+    GcHeapZero,       ///< runtime::GcHeapView::zero: a word of 0, where no referent keeps a TypeId.
+    GcHeapDisplays,   ///< runtime::GcHeapView::displays: the supertype displays, by TypeId.
+    DisplayDepth,     ///< runtime::DisplayEntry::depth.
+    DisplayAncestors, ///< runtime::DisplayEntry::ancestors.
+    /// Less runtime::RefKind::Struct: a Ref's kind byte moved so that an object's kinds are 0 and 1.
+    LessStructKind,
+    ObjectHeaderEnd, ///< garbagecollection::ObjectHeaderBytes: the end of an object's header.
 };
 
 /// Each FixedOffset's displacement, at its enumerator's index.
@@ -125,9 +134,15 @@ inline constexpr auto FixedOffsetValues = std::to_array<int64_t>({
     static_cast<int64_t>(layoutOf(GcHeapViewField::Limit).offset),
     static_cast<int64_t>(layoutOf(ExecutionStateField::StepsLeft).offset),
     static_cast<int64_t>(layoutOf(ExecutionStateField::InterruptFlag).offset),
+    static_cast<int64_t>(layoutOf(GcHeapViewField::Zero).offset),
+    static_cast<int64_t>(layoutOf(GcHeapViewField::Displays).offset),
+    static_cast<int64_t>(layoutOf(DisplayEntryField::Depth).offset),
+    static_cast<int64_t>(layoutOf(DisplayEntryField::Ancestors).offset),
+    -static_cast<int64_t>(std::to_underlying(runtime::RefKind::Struct)),
+    static_cast<int64_t>(garbagecollection::ObjectHeaderBytes),
 });
 
-static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::InterruptFlag) + 1U,
+static_assert(FixedOffsetValues.size() == std::to_underlying(FixedOffset::ObjectHeaderEnd) + 1U,
               "FixedOffsetValues must hold one displacement per FixedOffset, at its enumerator's index");
 
 static_assert(std::has_single_bit(RefSlotBytes), "a table slot is addressed by a shift");
@@ -192,6 +207,12 @@ enum class ImmediateTransform : uint8_t
     /// The steps an allocation of the immediate's bytes charges (runtime::stepsCharged() of
     /// StepCharge::PerAllocationUnit, D5).
     AllocationSteps,
+    /// The reference kinds a cast to the abstract heap the immediate names passes, a null's where the
+    /// immediate two after it is Nullable::Yes (kindsAcceptedBy()): bit k for RefKind k.
+    KindsAccepted,
+    /// What the module's type section says of the type the immediate names (StepInputs::typeValue): a cast's
+    /// target's supertype depth.
+    TypeValue,
 };
 
 /// What a ForEach step of x86-64's iterates over (machine::StepKind::ForEach's source), one per row of
@@ -824,6 +845,15 @@ namespace rowSteps
     static_assert(std::has_single_bit(runtime::AllocationStepBytes),
                   "an allocation step's bytes are a shift");
 
+    /// The shift that makes a TypeId its display entry's offset: an entry's 16 bytes.
+    inline constexpr auto DisplayEntryShift =
+        static_cast<int32_t>(std::countr_zero(sizeof(runtime::DisplayEntry)));
+
+    /// A TypeId's bytes, as a Memory operand's scale: an ancestor's index in a display.
+    inline constexpr auto TypeIdBytes = static_cast<uint8_t>(sizeof(runtime::TypeId));
+
+    static_assert(std::has_single_bit(sizeof(runtime::DisplayEntry)), "a display entry's bytes are a shift");
+
     using enum machine::Slot;
     using enum machine::Fact;
     using enum ConditionCode;
@@ -1024,6 +1054,9 @@ struct StepInputs
     /// The row's constant operand as the immediate field of an operation on its type takes it (32 bits
     /// sign-extended for an I32), where its pattern folds one (constantOperand()).
     std::optional<int64_t> constant {};
+    /// What the module's type section says of the type the instruction's immediate names (the selector's
+    /// TypeValues), which ImmediateTransform::TypeValue reads.
+    std::optional<uint64_t> typeValue {};
     IntegerWidth width = IntegerWidth::Bits64; ///< The instruction's integer width: a shift count's mask.
     uint8_t scale =
         1; ///< The scale the row's pattern folds (a shl's), which a Memory operand's PatternScale names.

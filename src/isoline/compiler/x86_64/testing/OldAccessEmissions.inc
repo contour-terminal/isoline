@@ -8437,3 +8437,594 @@ B1:
 constants: 0x0
 register constants:
 )text" },
+    { "casts of a branch",
+      R"text(B0:
+  entry #1 #2 #6
+  Mov64RR v0:def p0.7:use
+  Jmp L1
+B1:
+  Mov64RM v1:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RM v2:def [p0.14+-*1+64 x0 f0 m0 c-]
+  Mov32RR v3:def v0:use
+  Mov64RM v4:def [v2+-*1+0 x0 f0 m0 c-]
+  Mov64RR v5:def v3:use
+  Shl64RI8 v5:usedef #4
+  Lea64RM v6:def [v4+v5*1+0 x0 f0 m0 c-]
+  Cmp64RM v3:use [v2+-*1+8 x0 f0 m0 c-]
+  trap-if #3 #5
+  Cmovcc64RM #3 v6:usedef k0.0
+  Mov64RM v7:def [v6+-*1+0 x0 f0 m0 c-]
+  Mov64RM v8:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v9:def [v8+-*1+0 x0 f0 m0 c-]
+  Mov32RM v10:def [v8+-*1+8 x0 f0 m0 c-]
+  Mov64RM v11:def [v8+-*1+16 x0 f0 m0 c-]
+  Movzx32R8 v12:def v7:use
+  Mov32RI v13:def #16
+  Shr32RCl v13:usedef v12:use
+  And32RI8 v13:usedef #1
+  branch v13:use L2 L3
+B2:
+  Mov64RM v15:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v16:def [v15+-*1+0 x0 f0 m0 c-]
+  Mov32RM v17:def [v15+-*1+8 x0 f0 m0 c-]
+  Mov64RM v18:def [v15+-*1+16 x0 f0 m0 c-]
+  Mov64RM v19:def [p0.14+-*1+32 x0 f0 m0 c-]
+  Mov32RM v20:def [v19+-*1+4 x0 f0 m0 c-]
+  Movzx32R8 v21:def v7:use
+  Lea64RM v22:def [v15+-*1+48 x0 f0 m0 c-]
+  Lea32RM v24:def [v21+-*1+-4 x0 f0 m0 c-]
+  Mov64RR v25:def v7:use
+  Shr64RI8 v25:usedef #32
+  Mov32RR v26:def v25:use
+  Sub32RR v26:usedef v17:use
+  Lea64RM v27:def [v26+-*1+8 x0 f0 m0 c-]
+  Lea64RM v23:def [v16+v25*1+0 x0 f0 m0 c-]
+  Cmp32RI8 v24:use #1
+  Cmovcc64RR #7 v23:usedef v22:use
+  Cmovcc64RM #7 v27:usedef k0.0
+  Cmp64RR v27:use v18:use
+  trap-if #7 #28
+  Cmp32RI8 v24:use #1
+  Setcc8R #6 v28:def
+  Movzx32R8 v29:def v28:use
+  Mov32RM v30:def [v23+-*1+0 x0 f0 m0 c-]
+  Mov64RM v31:def [v15+-*1+40 x0 f0 m0 c-]
+  Shl64RI8 v30:usedef #4
+  Lea64RM v32:def [v31+v30*1+0 x0 f0 m0 c-]
+  Mov32RM v33:def [v32+-*1+8 x0 f0 m0 c-]
+  Mov64RM v34:def [v32+-*1+0 x0 f0 m0 c-]
+  Mov32RI v35:def #0
+  Cmp32RI v33:use #0
+  Setcc8R #3 v36:def
+  Movzx32R8 v37:def v36:use
+  Cmovcc64RM #2 v35:usedef k0.0
+  Mov32RM v38:def [v34+v35*4+0 x0 f0 m0 c-]
+  Cmp32RR v38:use v20:use
+  Setcc8R #4 v39:def
+  Movzx32R8 v40:def v39:use
+  And32RR v37:usedef v40:use
+  And32RR v37:usedef v29:use
+  branch v37:use L4 L5
+B3:
+  Mov32RI v14:def #4294967295
+  return v14:use #0 #0 #0 #0
+B4:
+  Test8RR v7:use v7:use
+  trap-if #4 #24
+  Mov64RM v81:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v82:def [v81+-*1+0 x0 f0 m0 c-]
+  Mov32RM v83:def [v81+-*1+8 x0 f0 m0 c-]
+  Mov64RM v84:def [v81+-*1+16 x0 f0 m0 c-]
+  Mov64RR v85:def v7:use
+  Shr64RI8 v85:usedef #32
+  Mov32RR v86:def v85:use
+  Sub32RR v86:usedef v83:use
+  Lea64RM v87:def [v86+-*1+10 x0 f0 m0 c-]
+  Cmp64RR v87:use v84:use
+  trap-if #7 #28
+  Movsx32M16 v88:def [v82+v85*1+8 x0 f0 m0 c-]
+  return v88:use #0 #0 #0 #0
+B5:
+  Mov64RM v41:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v42:def [v41+-*1+0 x0 f0 m0 c-]
+  Mov32RM v43:def [v41+-*1+8 x0 f0 m0 c-]
+  Mov64RM v44:def [v41+-*1+16 x0 f0 m0 c-]
+  Mov64RM v45:def [p0.14+-*1+32 x0 f0 m0 c-]
+  Mov32RM v46:def [v45+-*1+8 x0 f0 m0 c-]
+  Movzx32R8 v47:def v7:use
+  Lea64RM v48:def [v41+-*1+48 x0 f0 m0 c-]
+  Lea32RM v50:def [v47+-*1+-4 x0 f0 m0 c-]
+  Mov64RR v51:def v7:use
+  Shr64RI8 v51:usedef #32
+  Mov32RR v52:def v51:use
+  Sub32RR v52:usedef v43:use
+  Lea64RM v53:def [v52+-*1+8 x0 f0 m0 c-]
+  Lea64RM v49:def [v42+v51*1+0 x0 f0 m0 c-]
+  Cmp32RI8 v50:use #1
+  Cmovcc64RR #7 v49:usedef v48:use
+  Cmovcc64RM #7 v53:usedef k0.0
+  Cmp64RR v53:use v44:use
+  trap-if #7 #28
+  Cmp32RI8 v50:use #1
+  Setcc8R #6 v54:def
+  Movzx32R8 v55:def v54:use
+  Mov32RM v56:def [v49+-*1+0 x0 f0 m0 c-]
+  Mov64RM v57:def [v41+-*1+40 x0 f0 m0 c-]
+  Shl64RI8 v56:usedef #4
+  Lea64RM v58:def [v57+v56*1+0 x0 f0 m0 c-]
+  Mov32RM v59:def [v58+-*1+8 x0 f0 m0 c-]
+  Mov64RM v60:def [v58+-*1+0 x0 f0 m0 c-]
+  Mov32RI v61:def #0
+  Cmp32RI v59:use #0
+  Setcc8R #3 v62:def
+  Movzx32R8 v63:def v62:use
+  Cmovcc64RM #2 v61:usedef k0.0
+  Mov32RM v64:def [v60+v61*4+0 x0 f0 m0 c-]
+  Cmp32RR v64:use v46:use
+  Setcc8R #4 v65:def
+  Movzx32R8 v66:def v65:use
+  And32RR v63:usedef v66:use
+  And32RR v63:usedef v55:use
+  branch v63:use L6 L7
+B6:
+  Mov32RI v68:def #0
+  Test8RR v7:use v7:use
+  trap-if #4 #25
+  Mov64RM v69:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v70:def [v69+-*1+0 x0 f0 m0 c-]
+  Mov32RM v71:def [v69+-*1+8 x0 f0 m0 c-]
+  Mov64RM v72:def [v69+-*1+16 x0 f0 m0 c-]
+  Mov64RR v73:def v7:use
+  Shr64RI8 v73:usedef #32
+  Mov32RR v74:def v73:use
+  Sub32RR v74:usedef v71:use
+  Lea64RM v75:def [v74+-*1+16 x0 f0 m0 c-]
+  Cmp64RR v75:use v72:use
+  trap-if #7 #28
+  Mov32RM v76:def [v70+v73*1+8 x0 f0 m0 c-]
+  Mov64RR v77:def v68:use
+  Cmp32RR v77:use v76:use
+  trap-if #3 #23
+  Cmovcc64RM #3 v77:usedef k0.0
+  Lea64RM v78:def [v74+v77*1+17 x0 f0 m0 c-]
+  Cmp64RR v78:use v72:use
+  trap-if #7 #28
+  Lea64RM v79:def [v70+v77*1+0 x0 f0 m0 c-]
+  Movzx32M8 v80:def [v79+v73*1+16 x0 f0 m0 c-]
+  return v80:use #0 #0 #0 #0
+B7:
+  Mov32RI v67:def #4294967294
+  return v67:use #0 #0 #0 #0
+constants: 0x0
+register constants: 0xffffffff 0xfffffffe 0x0
+)text" },
+    { "casts br_on_cast init",
+      R"text(B0:
+  entry #1 #1 #5
+  Mov64RR v0:def p0.7:use
+  Mov64RR v1:def v0:use
+  Jmp L1
+B1:
+  Mov64RM v2:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov32RI v3:def #0
+  Mov32RI v4:def #3072
+  Mov64RM v5:def [p0.14+-*1+64 x0 f0 m0 c-]
+  Mov64RM v6:def [v5+-*1+0 x0 f0 m0 c-]
+  Mov64RR v7:def v3:use
+  Shl64RI8 v7:usedef #4
+  Lea64RM v8:def [v6+v7*1+0 x0 f0 m0 c-]
+  Cmp64RM v3:use [v5+-*1+8 x0 f0 m0 c-]
+  trap-if #3 #5
+  Cmovcc64RM #3 v8:usedef k0.0
+  Mov64RM v9:def [p0.15+-*1+56 x0 f0 m0 c-]
+  Mov64MR [v8+-*1+0 x0 f0 m0 c-] v4:use
+  Mov64RR v10:def v4:use
+  Shr64RI8 v10:usedef #32
+  Lea64RM v11:def [-+v10*4+0 x0 f0 m0 c-]
+  Lea64RM v12:def [v9+v11*8+0 x0 f0 m0 c-]
+  Cmp32RM v10:use [p0.15+-*1+92 x0 f0 m0 c-]
+  Cmovcc64RM #3 v12:usedef k0.0
+  Movzx32R8 v13:def v4:use
+  Cmp32RI8 v13:use #1
+  Cmovcc64RM #5 v12:usedef k0.0
+  Mov64MR [v8+-*1+8 x0 f0 m0 c-] v12:use
+  Mov32RI v14:def #1
+  Mov32RI v15:def #7
+  Mov64RR v16:def v15:use
+  And32RI v16:usedef #2147483647
+  Shl64RI8 v16:usedef #32
+  Or64RI v16:usedef #1798
+  Mov64RM v17:def [p0.14+-*1+64 x0 f0 m0 c-]
+  Mov64RM v18:def [v17+-*1+0 x0 f0 m0 c-]
+  Mov64RR v19:def v14:use
+  Shl64RI8 v19:usedef #4
+  Lea64RM v20:def [v18+v19*1+0 x0 f0 m0 c-]
+  Cmp64RM v14:use [v17+-*1+8 x0 f0 m0 c-]
+  trap-if #3 #5
+  Cmovcc64RM #3 v20:usedef k0.0
+  Mov64RM v21:def [p0.15+-*1+56 x0 f0 m0 c-]
+  Mov64MR [v20+-*1+0 x0 f0 m0 c-] v16:use
+  Mov64RR v22:def v16:use
+  Shr64RI8 v22:usedef #32
+  Lea64RM v23:def [-+v22*4+0 x0 f0 m0 c-]
+  Lea64RM v24:def [v21+v23*8+0 x0 f0 m0 c-]
+  Cmp32RM v22:use [p0.15+-*1+92 x0 f0 m0 c-]
+  Cmovcc64RM #3 v24:usedef k0.0
+  Movzx32R8 v25:def v16:use
+  Cmp32RI8 v25:use #1
+  Cmovcc64RM #5 v24:usedef k0.0
+  Mov64MR [v20+-*1+8 x0 f0 m0 c-] v24:use
+  Mov32RI v26:def #2
+  Mov32RI v27:def #6
+  Mov64RM v28:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v29:def [v28+-*1+24 x0 f0 m0 c-]
+  Lea64RM v30:def [v29+-*1+16 x0 f0 m0 c-]
+  Cmp64RM v30:use [v28+-*1+32 x0 f0 m0 c-]
+  Setcc8R #6 v31:def
+  Movzx32R8 v32:def v31:use
+  Mov64RM v33:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Cmp64RI v33:use #1
+  Setcc8R #3 v34:def
+  Movzx32R8 v35:def v34:use
+  Mov64RM v36:def [p0.15+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v37:def [v36+-*1+0 x0 f0 m0 c-]
+  Test32RR v37:use v37:use
+  Setcc8R #4 v38:def
+  Movzx32R8 v39:def v38:use
+  And32RR v32:usedef v35:use
+  And32RR v32:usedef v39:use
+  Mov64RR v40:def v29:use
+  Shl64RI8 v40:usedef #32
+  Or64RI v40:usedef #1796
+  Mov64RR v41:def v33:use
+  Sub64RI v41:usedef #1
+  Test32RR v32:use v32:use
+  Cmovcc64RM #4 v40:usedef k0.0
+  Cmovcc64RR #4 v30:usedef v29:use
+  Cmovcc64RR #4 v41:usedef v33:use
+  Mov64MR [v28+-*1+24 x0 f0 m0 c-] v30:use
+  Mov64MR [p0.15+-*1+8 x0 f0 m0 c-] v41:use
+  compare-branch #70 #4 v40:use v40:use L2 L3
+B2:
+  Mov64RM v51:def [p0.15+-*1+80 x0 f0 m0 c-]
+  Mov64MI32 [v51+-*1+0 x0 f0 m0 c-] #0
+  Mov64MI32 [v51+-*1+8 x0 f0 m0 c-] #0
+  Mov32MR [v51+-*1+0 x0 f0 m0 c-] v27:use
+  Mov32RI v52:def #539
+  Mov32RI v53:def #1
+  Mov32RI v54:def #0
+  Mov64RR v55:def p0.15:use
+  Mov64RR v56:def p0.14:use
+  call-stub #26 v55:use v56:use v52:use v53:use v54:use #0 ? v57:def v58:def
+  Test64RR v57:use v57:use
+  trap-if-pending #5
+  Jmp L4
+B3:
+  Mov64RM v42:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v43:def [v42+-*1+0 x0 f0 m0 c-]
+  Mov32RM v44:def [v42+-*1+8 x0 f0 m0 c-]
+  Mov64RM v45:def [v42+-*1+16 x0 f0 m0 c-]
+  Mov64RR v46:def v40:use
+  Shr64RI8 v46:usedef #32
+  Mov32RR v47:def v46:use
+  Sub32RR v47:usedef v44:use
+  Lea64RM v48:def [v47+-*1+10 x0 f0 m0 c-]
+  Cmp64RR v48:use v45:use
+  trap-if #7 #28
+  Mov16MR [v43+v46*1+8 x0 f0 m0 c-] v27:use
+  Mov64RM v49:def [p0.14+-*1+32 x0 f0 m0 c-]
+  Mov32RM v50:def [v49+-*1+4 x0 f0 m0 c-]
+  Mov32MR [v43+v46*1+0 x0 f0 m0 c-] v50:use
+  Jmp L4
+B4:
+  Mov64RM v60:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RM v61:def [p0.14+-*1+64 x0 f0 m0 c-]
+  Mov64RM v62:def [v61+-*1+0 x0 f0 m0 c-]
+  Mov64RR v63:def v26:use
+  Shl64RI8 v63:usedef #4
+  Lea64RM v64:def [v62+v63*1+0 x0 f0 m0 c-]
+  Cmp64RM v26:use [v61+-*1+8 x0 f0 m0 c-]
+  trap-if #3 #5
+  Cmovcc64RM #3 v64:usedef k0.0
+  Mov64RM v65:def [p0.15+-*1+56 x0 f0 m0 c-]
+  Mov64MR [v64+-*1+0 x0 f0 m0 c-] v59:use
+  Mov64RR v66:def v59:use
+  Shr64RI8 v66:usedef #32
+  Lea64RM v67:def [-+v66*4+0 x0 f0 m0 c-]
+  Lea64RM v68:def [v65+v67*8+0 x0 f0 m0 c-]
+  Cmp32RM v66:use [p0.15+-*1+92 x0 f0 m0 c-]
+  Cmovcc64RM #3 v68:usedef k0.0
+  Movzx32R8 v69:def v59:use
+  Cmp32RI8 v69:use #1
+  Cmovcc64RM #5 v68:usedef k0.0
+  Mov64MR [v64+-*1+8 x0 f0 m0 c-] v68:use
+  Mov32RI v70:def #3
+  Mov32RI v71:def #5
+  Mov32RI v72:def #3
+  Mov64RR v73:def v72:use
+  Lea64RM v74:def [v73+-*1+23 x0 f0 m0 c-]
+  Mov64RR v75:def v74:use
+  And64RI8 v75:usedef #-8
+  Mov32RI v76:def #65544
+  Mov64RR v77:def v75:use
+  Mov64RR v78:def v76:use
+  Cmp32RI8 v72:use #64
+  Cmovcc64RR #7 v77:usedef v78:use
+  Mov64RM v79:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v80:def [v79+-*1+24 x0 f0 m0 c-]
+  Mov64RR v81:def v80:use
+  Add64RR v81:usedef v77:use
+  Mov64RR v82:def v77:use
+  Add64RI v82:usedef #63
+  Shr64RI8 v82:usedef #6
+  Cmp64RM v81:use [v79+-*1+32 x0 f0 m0 c-]
+  Setcc8R #6 v83:def
+  Movzx32R8 v84:def v83:use
+  Mov64RM v85:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Cmp64RR v85:use v82:use
+  Setcc8R #3 v86:def
+  Movzx32R8 v87:def v86:use
+  Mov64RM v88:def [p0.15+-*1+0 x0 f0 m0 c-]
+  Movzx32M8 v89:def [v88+-*1+0 x0 f0 m0 c-]
+  Test32RR v89:use v89:use
+  Setcc8R #4 v90:def
+  Movzx32R8 v91:def v90:use
+  And32RR v84:usedef v87:use
+  And32RR v84:usedef v91:use
+  Mov64RR v92:def v80:use
+  Shl64RI8 v92:usedef #32
+  Or64RI v92:usedef #1797
+  Mov64RR v93:def v85:use
+  Sub64RR v93:usedef v82:use
+  Test32RR v84:use v84:use
+  Cmovcc64RM #4 v92:usedef k0.0
+  Cmovcc64RR #4 v81:usedef v80:use
+  Cmovcc64RR #4 v93:usedef v85:use
+  Mov64MR [v79+-*1+24 x0 f0 m0 c-] v81:use
+  Mov64MR [p0.15+-*1+8 x0 f0 m0 c-] v93:use
+  compare-branch #70 #4 v92:use v92:use L5 L6
+B5:
+  Mov64RM v118:def [p0.15+-*1+80 x0 f0 m0 c-]
+  Mov64MI32 [v118+-*1+0 x0 f0 m0 c-] #0
+  Mov64MI32 [v118+-*1+8 x0 f0 m0 c-] #0
+  Mov32MR [v118+-*1+0 x0 f0 m0 c-] v71:use
+  Mov64MI32 [v118+-*1+16 x0 f0 m0 c-] #0
+  Mov64MI32 [v118+-*1+24 x0 f0 m0 c-] #0
+  Mov32MR [v118+-*1+16 x0 f0 m0 c-] v72:use
+  Mov32RI v119:def #545
+  Mov32RI v120:def #2
+  Mov32RI v121:def #0
+  Mov64RR v122:def p0.15:use
+  Mov64RR v123:def p0.14:use
+  call-stub #26 v122:use v123:use v119:use v120:use v121:use #0 ? v124:def v125:def
+  Test64RR v124:use v124:use
+  trap-if-pending #5
+  Jmp L10
+B6:
+  Mov64RM v94:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v95:def [v94+-*1+0 x0 f0 m0 c-]
+  Mov32RM v96:def [v94+-*1+8 x0 f0 m0 c-]
+  Mov64RM v97:def [v94+-*1+16 x0 f0 m0 c-]
+  Mov64RM v98:def [p0.14+-*1+32 x0 f0 m0 c-]
+  Mov32RM v99:def [v98+-*1+8 x0 f0 m0 c-]
+  Mov64RR v100:def v92:use
+  Shr64RI8 v100:usedef #32
+  Mov32RR v101:def v100:use
+  Sub32RR v101:usedef v96:use
+  Lea64RM v102:def [v101+-*1+4 x0 f0 m0 c-]
+  Cmp64RR v102:use v97:use
+  trap-if #7 #28
+  Mov32MR [v95+v100*1+0 x0 f0 m0 c-] v99:use
+  Lea64RM v103:def [v101+-*1+12 x0 f0 m0 c-]
+  Cmp64RR v103:use v97:use
+  trap-if #7 #28
+  Mov32MR [v95+v100*1+8 x0 f0 m0 c-] v72:use
+  Mov32RI v104:def #0
+  Jmp L7
+B7:
+  compare-branch #63 #2 v105:use #3 L8 L9
+B8:
+  Mov64RM v106:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v107:def [v106+-*1+0 x0 f0 m0 c-]
+  Mov32RM v108:def [v106+-*1+8 x0 f0 m0 c-]
+  Mov64RM v109:def [v106+-*1+16 x0 f0 m0 c-]
+  Mov64RR v110:def v92:use
+  Shr64RI8 v110:usedef #32
+  Mov32RR v111:def v110:use
+  Sub32RR v111:usedef v108:use
+  Lea64RM v112:def [v111+-*1+16 x0 f0 m0 c-]
+  Cmp64RR v112:use v109:use
+  trap-if #7 #28
+  Mov32RM v113:def [v107+v110*1+8 x0 f0 m0 c-]
+  Mov32RR v114:def v105:use
+  Cmp32RR v114:use v113:use
+  trap-if #3 #23
+  Cmovcc64RM #3 v114:usedef k0.0
+  Lea64RM v115:def [v111+v114*1+17 x0 f0 m0 c-]
+  Cmp64RR v115:use v109:use
+  trap-if #7 #28
+  Lea64RM v116:def [v107+v114*1+0 x0 f0 m0 c-]
+  Mov8MR [v116+v110*1+16 x0 f0 m0 c-] v71:use
+  Lea32RM v117:def [v105+-*1+1 x0 f0 m0 c-]
+  Jmp L7
+B9:
+  Jmp L10
+B10:
+  Mov64RM v127:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RM v128:def [p0.14+-*1+64 x0 f0 m0 c-]
+  Mov64RM v129:def [v128+-*1+0 x0 f0 m0 c-]
+  Mov64RR v130:def v70:use
+  Shl64RI8 v130:usedef #4
+  Lea64RM v131:def [v129+v130*1+0 x0 f0 m0 c-]
+  Cmp64RM v70:use [v128+-*1+8 x0 f0 m0 c-]
+  trap-if #3 #5
+  Cmovcc64RM #3 v131:usedef k0.0
+  Mov64RM v132:def [p0.15+-*1+56 x0 f0 m0 c-]
+  Mov64MR [v131+-*1+0 x0 f0 m0 c-] v126:use
+  Mov64RR v133:def v126:use
+  Shr64RI8 v133:usedef #32
+  Lea64RM v134:def [-+v133*4+0 x0 f0 m0 c-]
+  Lea64RM v135:def [v132+v134*8+0 x0 f0 m0 c-]
+  Cmp32RM v133:use [p0.15+-*1+92 x0 f0 m0 c-]
+  Cmovcc64RM #3 v135:usedef k0.0
+  Movzx32R8 v136:def v126:use
+  Cmp32RI8 v136:use #1
+  Cmovcc64RM #5 v135:usedef k0.0
+  Mov64MR [v131+-*1+8 x0 f0 m0 c-] v135:use
+  Mov32RI v137:def #4
+  Mov64RR v138:def v1:use
+  And64RI v138:usedef #-65281
+  Mov32RI v139:def #1792
+  Mov32RI v140:def #3072
+  Test8RR v1:use v1:use
+  Cmovcc32RR #4 v139:usedef v140:use
+  Or64RR v138:usedef v139:use
+  Mov64RM v141:def [p0.14+-*1+64 x0 f0 m0 c-]
+  Mov64RM v142:def [v141+-*1+0 x0 f0 m0 c-]
+  Mov64RR v143:def v137:use
+  Shl64RI8 v143:usedef #4
+  Lea64RM v144:def [v142+v143*1+0 x0 f0 m0 c-]
+  Cmp64RM v137:use [v141+-*1+8 x0 f0 m0 c-]
+  trap-if #3 #5
+  Cmovcc64RM #3 v144:usedef k0.0
+  Mov64RM v145:def [p0.15+-*1+56 x0 f0 m0 c-]
+  Mov64MR [v144+-*1+0 x0 f0 m0 c-] v138:use
+  Mov64RR v146:def v138:use
+  Shr64RI8 v146:usedef #32
+  Lea64RM v147:def [-+v146*4+0 x0 f0 m0 c-]
+  Lea64RM v148:def [v145+v147*8+0 x0 f0 m0 c-]
+  Cmp32RM v146:use [p0.15+-*1+92 x0 f0 m0 c-]
+  Cmovcc64RM #3 v148:usedef k0.0
+  Movzx32R8 v149:def v138:use
+  Cmp32RI8 v149:use #1
+  Cmovcc64RM #5 v148:usedef k0.0
+  Mov64MR [v144+-*1+8 x0 f0 m0 c-] v148:use
+  Add32MI8 [p0.15+-*1+24 x0 f0 m0 c-] #1
+  Add64MI8 [p0.15+-*1+16 x0 f0 m0 c-] #5
+  return #0 #0 #0 #0 #0
+constants: 0x0
+register constants: 0x0 0xc00 0x1 0x7 0x2 0x6 0x21b 0x1 0x0 0x3 0x5 0x3 0x10008 0x0 0x221 0x2 0x0 0x4
+)text" },
+    { "casts br_on_cast i31",
+      R"text(B0:
+  entry #1 #2 #5
+  Mov64RR v0:def p0.7:use
+  Jmp L1
+B1:
+  Mov64RM v1:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RM v2:def [p0.14+-*1+64 x0 f0 m0 c-]
+  Mov32RR v3:def v0:use
+  Mov64RM v4:def [v2+-*1+0 x0 f0 m0 c-]
+  Mov64RR v5:def v3:use
+  Shl64RI8 v5:usedef #4
+  Lea64RM v6:def [v4+v5*1+0 x0 f0 m0 c-]
+  Cmp64RM v3:use [v2+-*1+8 x0 f0 m0 c-]
+  trap-if #3 #5
+  Cmovcc64RM #3 v6:usedef k0.0
+  Mov64RM v7:def [v6+-*1+0 x0 f0 m0 c-]
+  Mov64RM v8:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v9:def [v8+-*1+0 x0 f0 m0 c-]
+  Mov32RM v10:def [v8+-*1+8 x0 f0 m0 c-]
+  Mov64RM v11:def [v8+-*1+16 x0 f0 m0 c-]
+  Movzx32R8 v12:def v7:use
+  Mov32RI v13:def #64
+  Shr32RCl v13:usedef v12:use
+  And32RI8 v13:usedef #1
+  branch v13:use L2 L3
+B2:
+  Test8RR v7:use v7:use
+  trap-if #4 #26
+  Mov64RR v15:def v7:use
+  Shr64RI8 v15:usedef #32
+  return v15:use #0 #0 #0 #0
+B3:
+  Mov32RI v14:def #4294967295
+  return v14:use #0 #0 #0 #0
+constants: 0x0
+register constants: 0xffffffff
+)text" },
+    { "casts br_on_cast array",
+      R"text(B0:
+  entry #1 #2 #5
+  Mov64RR v0:def p0.7:use
+  Jmp L1
+B1:
+  Mov64RM v1:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RM v2:def [p0.14+-*1+64 x0 f0 m0 c-]
+  Mov32RR v3:def v0:use
+  Mov64RM v4:def [v2+-*1+0 x0 f0 m0 c-]
+  Mov64RR v5:def v3:use
+  Shl64RI8 v5:usedef #4
+  Lea64RM v6:def [v4+v5*1+0 x0 f0 m0 c-]
+  Cmp64RM v3:use [v2+-*1+8 x0 f0 m0 c-]
+  trap-if #3 #5
+  Cmovcc64RM #3 v6:usedef k0.0
+  Mov64RM v7:def [v6+-*1+0 x0 f0 m0 c-]
+  Mov64RM v8:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v9:def [v8+-*1+0 x0 f0 m0 c-]
+  Mov32RM v10:def [v8+-*1+8 x0 f0 m0 c-]
+  Mov64RM v11:def [v8+-*1+16 x0 f0 m0 c-]
+  Movzx32R8 v12:def v7:use
+  Mov32RI v13:def #32
+  Shr32RCl v13:usedef v12:use
+  And32RI8 v13:usedef #1
+  branch v13:use L2 L3
+B2:
+  Test8RR v7:use v7:use
+  trap-if #4 #25
+  Mov64RM v15:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v16:def [v15+-*1+0 x0 f0 m0 c-]
+  Mov32RM v17:def [v15+-*1+8 x0 f0 m0 c-]
+  Mov64RM v18:def [v15+-*1+16 x0 f0 m0 c-]
+  Mov64RR v19:def v7:use
+  Shr64RI8 v19:usedef #32
+  Mov32RR v20:def v19:use
+  Sub32RR v20:usedef v17:use
+  Lea64RM v21:def [v20+-*1+16 x0 f0 m0 c-]
+  Cmp64RR v21:use v18:use
+  trap-if #7 #28
+  Mov32RM v22:def [v16+v19*1+8 x0 f0 m0 c-]
+  return v22:use #0 #0 #0 #0
+B3:
+  Mov32RI v14:def #4294967295
+  return v14:use #0 #0 #0 #0
+constants: 0x0
+register constants: 0xffffffff
+)text" },
+    { "casts br_on_cast null",
+      R"text(B0:
+  entry #1 #2 #6
+  Mov64RR v0:def p0.7:use
+  Jmp L1
+B1:
+  Mov64RM v1:def [p0.15+-*1+8 x0 f0 m0 c-]
+  Mov64RM v2:def [p0.14+-*1+64 x0 f0 m0 c-]
+  Mov32RR v3:def v0:use
+  Mov64RM v4:def [v2+-*1+0 x0 f0 m0 c-]
+  Mov64RR v5:def v3:use
+  Shl64RI8 v5:usedef #4
+  Lea64RM v6:def [v4+v5*1+0 x0 f0 m0 c-]
+  Cmp64RM v3:use [v2+-*1+8 x0 f0 m0 c-]
+  trap-if #3 #5
+  Cmovcc64RM #3 v6:usedef k0.0
+  Mov64RM v7:def [v6+-*1+0 x0 f0 m0 c-]
+  Mov64RM v8:def [p0.15+-*1+304 x0 f0 m0 c-]
+  Mov64RM v9:def [v8+-*1+0 x0 f0 m0 c-]
+  Mov32RM v10:def [v8+-*1+8 x0 f0 m0 c-]
+  Mov64RM v11:def [v8+-*1+16 x0 f0 m0 c-]
+  Movzx32R8 v12:def v7:use
+  Mov32RI v13:def #17
+  Shr32RCl v13:usedef v12:use
+  And32RI8 v13:usedef #1
+  branch v13:use L2 L3
+B2:
+  Mov32RI v15:def #1
+  return v15:use #0 #0 #0 #0
+B3:
+  Jmp L4
+B4:
+  Mov32RI v14:def #0
+  return v14:use #0 #0 #0 #0
+constants: 0x0
+register constants: 0x0 0x1
+)text" },

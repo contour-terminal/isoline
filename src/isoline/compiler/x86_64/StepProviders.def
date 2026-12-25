@@ -52,3 +52,6 @@ ISOLINE_X86_64_STEP_PROVIDER(CheckedObject, EmitsNothing,
 ISOLINE_X86_64_STEP_PROVIDER(Unused, EmitsNothing,
     "Creates the register of its Def operand, which no step reads: a register the C++ it replaces made and did "
     "not use, so that the registers after it are numbered as they were.")
+ISOLINE_X86_64_STEP_PROVIDER(HeapView, EmitsNothing,
+    "The registers of the GC heap of the heapBase the instruction's operand 0 is (IStepSelection::heapOf()): its "
+    "two Def operands, in order, the heap's view and its base, which heapBase's row loaded.")

@@ -112,7 +112,6 @@ x86_64:SharedCopyMemory
 x86_64:SharedFillMemory
 x86_64:StoreContext
 x86_64:Switch
-x86_64:TestCast
 x86_64:Throw
 x86_64:ThrowReference
 x86_64:Trap

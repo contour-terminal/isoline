@@ -680,6 +680,54 @@ std::vector<TextCase> accessTextCases()
             (drop (ref.test (ref null $f) (local.get 1))) (drop (ref.test (ref none) (local.get 0)))
             (drop (ref.cast (ref null $s) (local.get 0)))
             (ref.test (ref any) (local.get 0)))))" };
+    constexpr auto BranchOnCastText = std::string_view { R"((module
+        (type $ft (func (result i32))) (type $st (struct (field i16))) (type $at (array i8))
+        (table 10 anyref)
+        (func (export "br_on_struct") (param $i i32) (result i32)
+            (block $l (result (ref struct))
+                (br_on_cast $l anyref (ref struct) (table.get (local.get $i)))
+                (return (i32.const -1)))
+            (block $l2 (param structref) (result (ref $st))
+                (block $l3 (param structref) (result (ref $at))
+                    (br_on_cast $l2 structref (ref $st))
+                    (br_on_cast $l3 anyref (ref $at))
+                    (return (i32.const -2)))
+                (return (array.get_u $at (i32.const 0))))
+            (struct.get_s $st 0))))" };
+    // Functions of br_on_cast.wast's first module (the spec suite's GC tests), one module each.
+    constexpr auto BranchOnCastInitText = std::string_view { R"((module
+        (type $ft (func (result i32))) (type $st (struct (field i16))) (type $at (array i8))
+        (table 10 anyref)
+        (func (param $x externref)
+            (table.set (i32.const 0) (ref.null any)) (table.set (i32.const 1) (ref.i31 (i32.const 7)))
+            (table.set (i32.const 2) (struct.new $st (i32.const 6)))
+            (table.set (i32.const 3) (array.new $at (i32.const 5) (i32.const 3)))
+            (table.set (i32.const 4) (any.convert_extern (local.get $x))))))" };
+    constexpr auto BranchOnCastI31Text = std::string_view { R"((module
+        (type $ft (func (result i32))) (type $st (struct (field i16))) (type $at (array i8))
+        (table 10 anyref)
+        (func (param $i i32) (result i32)
+            (block $l (result (ref i31))
+                (br_on_cast $l anyref (ref i31) (table.get (local.get $i)))
+                (return (i32.const -1)))
+            (i31.get_u))))" };
+    constexpr auto BranchOnCastArrayText = std::string_view { R"((module
+        (type $ft (func (result i32))) (type $st (struct (field i16))) (type $at (array i8))
+        (table 10 anyref)
+        (func (param $i i32) (result i32)
+            (block $l (result (ref array))
+                (br_on_cast $l anyref (ref array) (table.get (local.get $i)))
+                (return (i32.const -1)))
+            (array.len))))" };
+    constexpr auto BranchOnCastNullText = std::string_view { R"((module
+        (type $ft (func (result i32))) (type $st (struct (field i16))) (type $at (array i8))
+        (table 10 anyref)
+        (func (param $i i32) (result i32)
+            (block $l (result (ref null struct))
+                (block (result (ref any))
+                    (br_on_cast $l (ref null any) (ref null struct) (table.get (local.get $i))))
+                (return (i32.const 0)))
+            (return (i32.const 1)))))" };
     return {
         { "memory", "loads on", Load, on, LoadsText },
         { "memory", "loads off", Load, off, LoadsText },
@@ -745,6 +793,11 @@ std::vector<TextCase> accessTextCases()
         { "gc", "allocations windows", AllocateStruct, on, AllocationsText, GuardLayout::None, {}, OperatingSystemAbi::Windows },
         { "gc", "casts on", TestCast, on, CastsText },
         { "gc", "casts off", TestCast, off, CastsText },
+        { "gc", "casts br_on_cast init", ReserveObject, on, BranchOnCastInitText },
+        { "gc", "casts br_on_cast i31", TestCast, on, BranchOnCastI31Text },
+        { "gc", "casts br_on_cast array", TestCast, on, BranchOnCastArrayText },
+        { "gc", "casts br_on_cast null", TestCast, on, BranchOnCastNullText },
+        { "gc", "casts of a branch", TestCast, on, BranchOnCastText },
     };
     // clang-format on
 }
@@ -3000,6 +3053,7 @@ TEST_CASE("X86_64Steps.providersAreClassifiedByTheirTable")
                 case StepProvider::Unused: return derive(provider.provider, { def(General0) });
                 case StepProvider::AddressIndex: return addressIndex(General0, 0);
                 case StepProvider::HeapOf:
+                case StepProvider::HeapView:
                 case StepProvider::CheckedObject:
                     return derive(provider.provider, { def(General0), def(General1) });
                 default: return std::nullopt;

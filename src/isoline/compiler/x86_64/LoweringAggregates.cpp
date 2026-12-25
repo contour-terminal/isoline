@@ -80,14 +80,6 @@ namespace
         return copy;
     }
 
-    /// The Ref word's kind byte, zero-extended.
-    [[nodiscard]] VirtualRegister kindOf(Writer const& writer, VirtualRegister reference)
-    {
-        auto const kind = writer.general();
-        writer.emit(Mnemonic::Movzx32R8, { writer.def(kind), writer.use(reference) });
-        return kind;
-    }
-
     /// The offset @p offset less the active half's start, in 32-bit arithmetic, zero-extended: below the
     /// bound exactly when the offset lies in the active half (D12).
     [[nodiscard]] VirtualRegister halfRelative(Writer const& writer,
@@ -270,100 +262,6 @@ ArrayCopyPlan checkArrayCopy(Writer const& writer, ArrayCopyCheck const& check)
                                elementOffsetOf(writer, destination, destinationOffset, check.elementBytes),
                            .source = elementOffsetOf(writer, source, sourceOffset, check.elementBytes),
                            .bytes = bytes };
-}
-
-VirtualRegister testKinds(Writer const& writer, VirtualRegister reference, uint32_t kinds)
-{
-    auto const kind = kindOf(writer, reference);
-    auto const mask = writer.general();
-    writer.emit(Mnemonic::Mov32RI, { writer.def(mask), immediate(kinds) });
-    writer.emit(Mnemonic::Shr32RCl, { writer.useDef(mask), writer.use(kind) });
-    writer.emit(Mnemonic::And32RI8, { writer.useDef(mask), immediate(1) });
-    return mask;
-}
-
-VirtualRegister testDefinedCast(Writer const& writer, DefinedCast const& cast)
-{
-    auto const& heap = cast.heap;
-    auto const kind = kindOf(writer, cast.reference);
-    auto const zero = writer.general();
-    writer.emit(Mnemonic::Lea64RM,
-                { writer.def(zero), writer.at(heap.view, offsetOf(GcHeapViewField::Zero)) });
-    // Where the referent's TypeId lies: its header or its dispatch row, else the view's zero word.
-    auto const pointer = writer.general();
-    auto isReferent = VirtualRegister {};
-    if (cast.referent == CastReferent::Object)
-    {
-        // kind - Struct, unsigned: at most 1 for a struct or an array.
-        auto const objectKind = writer.general();
-        writer.emit(Mnemonic::Lea32RM,
-                    { writer.def(objectKind),
-                      writer.at(kind, -static_cast<int64_t>(std::to_underlying(runtime::RefKind::Struct))) });
-        auto const offset = objectOffsetOf(writer, cast.reference);
-        auto const relative = halfRelative(writer, heap, offset);
-        auto const reach = writer.general();
-        writer.emit(Mnemonic::Lea64RM,
-                    { writer.def(reach), writer.at(relative, garbagecollection::ObjectHeaderBytes) });
-        writer.emit(Mnemonic::Lea64RM, { writer.def(pointer), writer.indexed(heap.base, offset, 1) });
-        writer.emit(Mnemonic::Cmp32RI8, { writer.use(objectKind), immediate(1) });
-        writer.emit(Mnemonic::Cmovcc64RR,
-                    { conditionOperand(ConditionCode::Above), writer.useDef(pointer), writer.use(zero) });
-        zeroWhere(writer, ConditionCode::Above, reach);
-        // Only an object's header is checked against the heap's bound (D12): any other kind reaches nothing.
-        writer.emit(Mnemonic::Cmp64RR, { writer.use(reach), writer.use(heap.bound) });
-        trapIf(writer, ConditionCode::Above, TrapCode::HeapCorrupted);
-        writer.emit(Mnemonic::Cmp32RI8, { writer.use(objectKind), immediate(1) });
-        isReferent = flagOf(writer, ConditionCode::BelowOrEqual);
-    }
-    else
-    {
-        // A function's row, or 0 for any other kind (slotRowOf()).
-        auto const row = slotRowOf(writer, cast.reference, cast.rows, cast.spectre);
-        writer.emit(Mnemonic::Lea64RM,
-                    { writer.def(pointer), writer.at(row, offsetOf(FunctionDispatchField::TypeId)) });
-        writer.emit(Mnemonic::Test64RR, { writer.use(row), writer.use(row) });
-        writer.emit(Mnemonic::Cmovcc64RR,
-                    { conditionOperand(ConditionCode::Equal), writer.useDef(pointer), writer.use(zero) });
-        writer.emit(Mnemonic::Cmp32RI8,
-                    { writer.use(kind), immediate(std::to_underlying(runtime::RefKind::Func)) });
-        isReferent = flagOf(writer, ConditionCode::Equal);
-    }
-    auto const actual = writer.general();
-    writer.emit(Mnemonic::Mov32RM, { writer.def(actual), writer.at(pointer) });
-    // Its display entry: 16 bytes a TypeId.
-    auto const displays = writer.general();
-    writer.emit(Mnemonic::Mov64RM,
-                { writer.def(displays), writer.at(heap.view, offsetOf(GcHeapViewField::Displays)) });
-    writer.emit(Mnemonic::Shl64RI8, { writer.useDef(actual), immediate(4) });
-    auto const entry = writer.general();
-    writer.emit(Mnemonic::Lea64RM, { writer.def(entry), writer.indexed(displays, actual, 1) });
-    auto const depth = writer.general();
-    writer.emit(Mnemonic::Mov32RM,
-                { writer.def(depth), writer.at(entry, offsetOf(DisplayEntryField::Depth)) });
-    auto const ancestors = writer.general();
-    writer.emit(Mnemonic::Mov64RM,
-                { writer.def(ancestors), writer.at(entry, offsetOf(DisplayEntryField::Ancestors)) });
-    // The ancestor at the target's depth, where the display is that deep; its first otherwise, never past
-    // its end, and the test fails on the depth alone.
-    auto const at = writer.general();
-    writer.emit(Mnemonic::Mov32RI, { writer.def(at), immediate(cast.depth) });
-    writer.emit(Mnemonic::Cmp32RI, { writer.use(depth), immediate(cast.depth) });
-    auto const result = flagOf(writer, ConditionCode::AboveOrEqual);
-    zeroWhere(writer, ConditionCode::Below, at);
-    auto const ancestor = writer.general();
-    writer.emit(Mnemonic::Mov32RM,
-                { writer.def(ancestor), writer.indexed(ancestors, at, sizeof(runtime::TypeId)) });
-    writer.emit(Mnemonic::Cmp32RR, { writer.use(ancestor), writer.use(cast.target) });
-    auto const matches = flagOf(writer, ConditionCode::Equal);
-    writer.emit(Mnemonic::And32RR, { writer.useDef(result), writer.use(matches) });
-    writer.emit(Mnemonic::And32RR, { writer.useDef(result), writer.use(isReferent) });
-    if (cast.nullable == binary::Nullable::Yes)
-    {
-        writer.emit(Mnemonic::Test8RR, { writer.use(cast.reference), writer.use(cast.reference) });
-        auto const isNull = flagOf(writer, ConditionCode::Equal);
-        writer.emit(Mnemonic::Or32RR, { writer.useDef(result), writer.use(isNull) });
-    }
-    return result;
 }
 
 } // namespace isoline::compiler::x86_64

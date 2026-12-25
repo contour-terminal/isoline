@@ -2613,6 +2613,19 @@ namespace
                   [](std::span<uint64_t const> immediates) {
                       return static_cast<Type>(immediates[0]) == Type::F32;
                   } },
+            { .operation = Operation::TestCast,
+              .fact = machine::Fact::CastToConcreteType,
+              .holds =
+                  [](std::span<uint64_t const> immediates) {
+                      return static_cast<binary::AbstractHeapType>(immediates[0])
+                             == binary::AbstractHeapType::Concrete;
+                  } },
+            { .operation = Operation::TestCast,
+              .fact = machine::Fact::CastAcceptsNull,
+              .holds =
+                  [](std::span<uint64_t const> immediates) {
+                      return static_cast<binary::Nullable>(immediates[2]) == binary::Nullable::Yes;
+                  } },
             { .operation = Operation::CheckAlignment,
               .fact = machine::Fact::SpanIsOne,
               .holds = [](std::span<uint64_t const> immediates) { return immediates[2] == 1; } },
@@ -2641,6 +2654,14 @@ namespace
             return std::holds_alternative<binary::ArrayType>(module.types.at(immediates[0]).composite);
         }
 
+        /// Whether a cast's target (immediate 1, where immediate 0 names a defined type) is a function type.
+        [[nodiscard]] static bool castsToFunction(binary::Module const& module,
+                                                  std::span<uint64_t const> immediates)
+        {
+            return static_cast<binary::AbstractHeapType>(immediates[0]) == binary::AbstractHeapType::Concrete
+                   && std::holds_alternative<binary::FuncType>(module.types.at(immediates[1]).composite);
+        }
+
         /// Every fact of the module's types an operation's row's steps test.
         static constexpr auto TypeFacts = std::to_array<TypeFact>({
             { .operation = Operation::ReserveObject,
@@ -2649,7 +2670,43 @@ namespace
             { .operation = Operation::ReserveArray,
               .fact = machine::Fact::TypeIsArray,
               .holds = namesArrayType },
+            { .operation = Operation::TestCast,
+              .fact = machine::Fact::CastToFunction,
+              .holds = castsToFunction },
         });
+
+        /// What the module's type section says of the type an operation's immediates name, which its row
+        /// reads as ImmediateTransform::TypeValue (StepInputs::typeValue), where it says something.
+        struct TypeValue
+        {
+            Operation operation; ///< The operation.
+            /// The value, of the module and the instruction's immediates; none where they name no such type.
+            std::optional<uint64_t> (*of)(binary::Module const&, std::span<uint64_t const>);
+        };
+
+        /// A cast's target's supertype depth (D11), where it is a defined type.
+        [[nodiscard]] static std::optional<uint64_t> castDepthOf(binary::Module const& module,
+                                                                 std::span<uint64_t const> immediates)
+        {
+            if (static_cast<binary::AbstractHeapType>(immediates[0]) != binary::AbstractHeapType::Concrete)
+                return std::nullopt;
+            return supertypeDepthOf(module, static_cast<uint32_t>(immediates[1]));
+        }
+
+        /// Every value of the module's types an operation's row's steps read.
+        static constexpr auto TypeValues = std::to_array<TypeValue>({
+            { .operation = Operation::TestCast, .of = castDepthOf },
+        });
+
+        /// The TypeValues value of the instruction at @p index, if its operation has one.
+        [[nodiscard]] std::optional<uint64_t> typeValueOf(uint32_t index) const
+        {
+            auto const found =
+                std::ranges::find(TypeValues, _function.instruction(index).operation, &TypeValue::operation);
+            if (found == TypeValues.end())
+                return std::nullopt;
+            return found->of(_context.module.module(), immediatesOf(index));
+        }
 
         static_assert(intermediate::DominatingGuardOperand == 2,
                       "StepRows.def's ClampAddress reads the dominating guard's address as operand 2");
@@ -3103,6 +3160,7 @@ namespace
                 .condition = emitter.condition,
                 .chosen = chosen,
                 .constant = constant,
+                .typeValue = typeValueOf(index),
                 .width = isI32 ? IntegerWidth::Bits32 : IntegerWidth::Bits64,
                 .scale = pattern ? pattern->scale : uint8_t { 1 },
                 .result = resultClassOf(_function.instruction(index).type),
@@ -3466,7 +3524,7 @@ namespace
             emitStepRow(row, index);
         else if (kind == EmitterKind::StubCall)
             emitStubCall(chosenStubRow(static_cast<StubRowId>(row.emitter.parameter), index), index);
-        else if (kind >= EmitterKind::TestCast && kind <= EmitterKind::CopyArrayInline)
+        else if (kind == EmitterKind::CopyArrayInline)
             emitAggregate(row, index);
         else if (kind <= EmitterKind::VectorSequence)
             emitArithmetic(row, index);
@@ -3587,41 +3645,8 @@ namespace
         using binary::Opcode;
         auto const operands = operandsOf(index);
         auto const immediates = immediatesOf(index);
-        auto const spectre = _context.config.spectre;
         switch (row.emitter.kind)
         {
-            case EmitterKind::TestCast: {
-                auto const heapType = static_cast<binary::AbstractHeapType>(immediates[0]);
-                auto const nullable = static_cast<binary::Nullable>(immediates[2]);
-                auto const reference = registerOf(operands[1]);
-                if (heapType != binary::AbstractHeapType::Concrete)
-                {
-                    define(index, testKinds(_writer, reference, kindsAcceptedBy(heapType, nullable)));
-                    return;
-                }
-                auto const typeIndex = static_cast<uint32_t>(immediates[1]);
-                auto const& composite = _context.module.module().types.at(typeIndex).composite;
-                auto const isFunction = std::holds_alternative<binary::FuncType>(composite);
-                auto const identifiers = _writer.general();
-                _writer.emit(Mnemonic::Mov64RM,
-                             { _writer.def(identifiers),
-                               at(Gpr::R14, layoutOf(InstanceContextField::TypeIds).offset) });
-                auto const target = fieldOf(
-                    identifiers, uint64_t { typeIndex } * sizeof(runtime::TypeId), IntegerWidth::Bits32);
-                define(
-                    index,
-                    testDefinedCast(
-                        _writer,
-                        DefinedCast { .heap = heapOf(operands[0]),
-                                      .reference = reference,
-                                      .target = target,
-                                      .depth = supertypeDepthOf(_context.module.module(), typeIndex),
-                                      .referent = isFunction ? CastReferent::Function : CastReferent::Object,
-                                      .nullable = nullable,
-                                      .rows = isFunction ? dispatchRows() : VirtualRegister {},
-                                      .spectre = spectre }));
-                return;
-            }
             case EmitterKind::CopyArrayInline: {
                 // Each array checked once per block under this heapBase (checkedArray()), copied out of the
                 // block's list, which the second check may grow.
