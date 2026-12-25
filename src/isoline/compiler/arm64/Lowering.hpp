@@ -71,7 +71,6 @@
 #include <isoline/compiler/SpectreGuard.hpp>
 #include <isoline/compiler/SpeculationBarrier.hpp>
 #include <isoline/compiler/arm64/AtomicInstructions.hpp>
-#include <isoline/compiler/arm64/DivisionOverflow.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Hardening.hpp>
@@ -80,7 +79,6 @@
 #include <isoline/compiler/intermediate/FrameAccounting.hpp>
 #include <isoline/compiler/intermediate/Guards.hpp>
 #include <isoline/compiler/intermediate/Operation.hpp>
-#include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/FrameRule.hpp>
 #include <isoline/compiler/machine/HostAdapterTable.hpp>
 #include <isoline/compiler/machine/MachineFunction.hpp>
@@ -861,16 +859,6 @@ struct CheckedTruncation
 [[nodiscard]] machine::VirtualRegister truncateChecked(Writer const& writer,
                                                        CheckedTruncation const& truncation,
                                                        machine::VirtualRegister value);
-
-/// div_u or rem_u of a 32-bit @p a by a constant, as @p plan computes it (machine/ConstantDivision.hpp): no
-/// udiv and no trap (the divisor is nonzero), and a's low word alone read. A power of two is a lsr, or an and
-/// of the low bits (a remainder by 1 is 0); otherwise umull of a by the multiplier, and the product's lsr,
-/// with for a 33-bit multiplier the product's high word plus a (add, uxtw) in between; a remainder is a less
-/// the quotient times the divisor (msub).
-[[nodiscard]] machine::VirtualRegister divideUnsignedByConstant(Writer const& writer,
-                                                                machine::UnsignedDivision32 const& plan,
-                                                                DivisionResult result,
-                                                                machine::VirtualRegister a);
 
 // --- Memories, tables, references and the Spectre guard (P6 Task 11)
 // ---------------------------------------------------------------------------------------------------

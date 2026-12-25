@@ -18,6 +18,7 @@
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Expansion.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
+#include <isoline/compiler/machine/ConstantDivision.hpp>
 #include <isoline/compiler/machine/Steps.hpp>
 #include <isoline/runtime/Trap.hpp>
 
@@ -45,6 +46,11 @@ enum class ImmediateTransform : uint8_t
     /// sign dropped: the form the row picks by Fact::ImmediateEncodes says whether it adds or subtracts.
     ArithmeticImmediate12,
     ArithmeticImmediateShift, ///< That immediate's shift: 1 for lsl #12, else 0.
+    // The plan of an unsigned 32-bit division by operand `a`'s constant (machine::unsignedDivision32()).
+    DivisionShift,      ///< Its final right shift.
+    DivisionMultiplier, ///< Its multiplier.
+    Divisor,            ///< The divisor.
+    DivisorMask,        ///< The divisor less 1: a power of two's remainder mask.
 };
 
 /// What a Derive step's provider derives: a register that is already the value it names, so that the step
@@ -81,6 +87,22 @@ enum class Derivation : uint8_t
         case ImmediateTransform::AmountRight: return static_cast<int64_t>(amount);
         case ImmediateTransform::AmountLeft: return static_cast<int64_t>((bits - amount) % bits);
         case ImmediateTransform::ShiftLeftTopBit: return static_cast<int64_t>(bits - 1 - amount);
+        case ImmediateTransform::DivisionShift:
+        case ImmediateTransform::DivisionMultiplier:
+        case ImmediateTransform::Divisor:
+        case ImmediateTransform::DivisorMask: {
+            // The row's pattern (RhsNonZeroConstant) matched a nonzero divisor.
+            auto const plan = machine::unsignedDivision32(static_cast<uint32_t>(value));
+            if (!plan)
+                return 0;
+            switch (transform)
+            {
+                case ImmediateTransform::DivisionShift: return plan->shift;
+                case ImmediateTransform::DivisionMultiplier: return plan->multiplier;
+                case ImmediateTransform::Divisor: return plan->divisor;
+                default: return plan->divisor - 1;
+            }
+        }
         case ImmediateTransform::ArithmeticImmediate12:
         case ImmediateTransform::ArithmeticImmediateShift: {
             // The row's pattern (RhsArithmeticImmediate) matched an encodable constant.
@@ -96,9 +118,10 @@ enum class Derivation : uint8_t
 }
 
 /// The facts arm64's selector computes of an instruction (its factsOf()); a row may name no other.
-inline constexpr auto ComputedFacts = machine::Facts { machine::Fact::SpectreGuard,
-                                                       machine::Fact::SpeculationBarrier,
-                                                       machine::Fact::ImmediateEncodes };
+inline constexpr auto ComputedFacts =
+    machine::Facts { machine::Fact::SpectreGuard,     machine::Fact::SpeculationBarrier,
+                     machine::Fact::ImmediateEncodes, machine::Fact::DivisionByShift,
+                     machine::Fact::DivisionAddsBack, machine::Fact::DivisorIsOne };
 
 /// A step of StepRows.def under construction: a machine::Step, and the facts it applies under added by when()
 /// and unless().
@@ -148,6 +171,8 @@ namespace stepRows
     inline constexpr auto General3 = machine::Slot::General3; ///< A fourth General temporary.
     inline constexpr auto General4 = machine::Slot::General4; ///< A fifth General temporary.
     inline constexpr auto General5 = machine::Slot::General5; ///< A sixth General temporary.
+    inline constexpr auto General6 = machine::Slot::General6; ///< A seventh General temporary.
+    inline constexpr auto General7 = machine::Slot::General7; ///< An eighth General temporary.
     inline constexpr auto Float0 = machine::Slot::Float0;     ///< A Float temporary.
     inline constexpr auto Float1 = machine::Slot::Float1;     ///< A second Float temporary.
     inline constexpr auto Float2 = machine::Slot::Float2;     ///< A third Float temporary.
@@ -301,7 +326,7 @@ enum class StepRowId : uint8_t
 };
 
 /// The most steps one arm64 row has.
-inline constexpr auto MaxRowSteps = std::size_t { 8 };
+inline constexpr auto MaxRowSteps = std::size_t { 16 };
 
 /// One row of StepRows.def.
 struct StepRow

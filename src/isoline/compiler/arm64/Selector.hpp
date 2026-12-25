@@ -39,7 +39,6 @@
 #include <isoline/Features.hpp>
 #include <isoline/compiler/CompileError.hpp>
 #include <isoline/compiler/arm64/AtomicInstructions.hpp>
-#include <isoline/compiler/arm64/DivisionOverflow.hpp>
 #include <isoline/compiler/arm64/Encoder.hpp>
 #include <isoline/compiler/arm64/Instructions.hpp>
 #include <isoline/compiler/arm64/ShufflePatterns.hpp>
@@ -210,9 +209,6 @@ enum class EmitterKind : uint8_t
     Binary,             ///< Three registers: form.
     ShiftedRegister,    ///< A register and the folded shift's operand, shifted: form.
     MultiplyAccumulate, ///< The folded mul's operands and the other operand: form (madd, msub).
-    /// A 32-bit unsigned division by a nonzero constant as its plan multiplies
-    /// (machine/ConstantDivision.hpp): divideUnsignedByConstant(), the parameter a DivisionResult.
-    DivideByConstant,
     TruncateChecked,    ///< NaN and the root's bounds trapped, then the truncating conversion (form).
     CopySign,           ///< The magnitude's and the sign's bits through General registers: copySign().
     CanonicalizeNan,    ///< A NaN replaced by the canonical NaN of its width: canonicalizeNan().
@@ -361,8 +357,8 @@ struct Emission
     Mnemonic form = Mnemonic::Brk;           ///< Its main instruction form.
     Mnemonic alternate = Mnemonic::Brk;      ///< A second form: the negated immediate's, the second step's.
     ConditionCode condition = ConditionCode::Equal; ///< A comparison's condition: when its result is 1.
-    uint8_t parameter = 0; ///< A DivisionResult, an AccessAddress, an AtomicInstructions, a
-                           ///< lane's bits or a StepRowId.
+    uint8_t parameter = 0;                          ///< An AccessAddress, an AtomicInstructions, a
+                                                    ///< lane's bits or a StepRowId.
 
     /// Whether both emit alike.
     [[nodiscard]] constexpr bool operator==(Emission const&) const noexcept = default;
@@ -411,12 +407,6 @@ namespace emitters
                                ConditionCode condition) noexcept
     {
         return Emission { .kind = kind, .form = form, .alternate = alternate, .condition = condition };
-    }
-
-    /// A DivideByConstant computing @p result.
-    constexpr Emission divideByConstant(DivisionResult result) noexcept
-    {
-        return Emission { .kind = EmitterKind::DivideByConstant, .parameter = static_cast<uint8_t>(result) };
     }
 
     /// A SwappedBinary of @p form.

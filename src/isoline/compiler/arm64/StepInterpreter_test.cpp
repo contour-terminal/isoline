@@ -1539,6 +1539,92 @@ Return #0 #0 #0 #0
       &guardPageOptions<uint64_t { 4 } << 30, SpectreGuard::Disabled> },
 });
 
+/// DivisionsByConstants
+constexpr auto DivisionsByConstants = std::to_array<OldCode>({
+    { "i32.div_u by constants",
+      SelectionRowId::I32DivUConstant,
+      R"((module (func (param i32) (result i32) (i32.mul (i32.mul (i32.mul (i32.div_u (local.get 0) (i32.const 1)) (i32.div_u (local.get 0) (i32.const 8))) (i32.mul (i32.div_u (local.get 0) (i32.const 7)) (i32.div_u (local.get 0) (i32.const 10)))) (i32.div_u (local.get 0) (i32.const 2147483648))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg1:d #1 #0
+SubsImmediateW pg32:d vg1:u #0 #0
+TrapIf #0 #1
+UbfmW vg2:d vg0:u #0 #31
+MoveConstant vg3:d #8 #0
+SubsImmediateW pg32:d vg3:u #0 #0
+TrapIf #0 #1
+UbfmW vg4:d vg0:u #3 #31
+MaddW vg5:d vg2:u vg4:u pg32:u
+MoveConstant vg6:d #7 #0
+SubsImmediateW pg32:d vg6:u #0 #0
+TrapIf #0 #1
+MoveConstant vg7:d #613566757 #0
+UmaddlX vg8:d vg0:u vg7:u pg32:u
+UbfmX vg9:d vg8:u #32 #63
+AddExtendedX vg10:d vg9:u vg0:u #2
+UbfmX vg11:d vg10:u #3 #63
+MoveConstant vg12:d #10 #0
+SubsImmediateW pg32:d vg12:u #0 #0
+TrapIf #0 #1
+MoveConstant vg13:d #3435973837 #0
+UmaddlX vg14:d vg0:u vg13:u pg32:u
+UbfmX vg15:d vg14:u #35 #63
+MaddW vg16:d vg11:u vg15:u pg32:u
+MaddW vg17:d vg5:u vg16:u pg32:u
+MoveConstant vg18:d #2147483648 #0
+SubsImmediateW pg32:d vg18:u #0 #0
+TrapIf #0 #1
+UbfmW vg19:d vg0:u #31 #31
+MaddW vg20:d vg17:u vg19:u pg32:u
+B ?3
+B ?3
+)" },
+    { "i32.rem_u by constants",
+      SelectionRowId::I32RemUConstant,
+      R"((module (func (param i32) (result i32) (i32.mul (i32.mul (i32.mul (i32.rem_u (local.get 0) (i32.const 1)) (i32.rem_u (local.get 0) (i32.const 8))) (i32.mul (i32.rem_u (local.get 0) (i32.const 7)) (i32.rem_u (local.get 0) (i32.const 10)))) (i32.rem_u (local.get 0) (i32.const 2147483648))))))",
+      R"(Entry #0 #0 #0
+OrrX vg0:d pg32:u pg0:u
+B ?3
+MoveConstant vg1:d #1 #0
+SubsImmediateW pg32:d vg1:u #0 #0
+TrapIf #0 #1
+MoveConstant vg2:d #0 #0
+MoveConstant vg3:d #8 #0
+SubsImmediateW pg32:d vg3:u #0 #0
+TrapIf #0 #1
+AndImmediateW vg4:d vg0:u #7
+MaddW vg5:d vg2:u vg4:u pg32:u
+MoveConstant vg6:d #7 #0
+SubsImmediateW pg32:d vg6:u #0 #0
+TrapIf #0 #1
+MoveConstant vg7:d #613566757 #0
+UmaddlX vg8:d vg0:u vg7:u pg32:u
+UbfmX vg9:d vg8:u #32 #63
+AddExtendedX vg10:d vg9:u vg0:u #2
+UbfmX vg11:d vg10:u #3 #63
+MoveConstant vg12:d #7 #0
+MsubW vg13:d vg11:u vg12:u vg0:u
+MoveConstant vg14:d #10 #0
+SubsImmediateW pg32:d vg14:u #0 #0
+TrapIf #0 #1
+MoveConstant vg15:d #3435973837 #0
+UmaddlX vg16:d vg0:u vg15:u pg32:u
+UbfmX vg17:d vg16:u #35 #63
+MoveConstant vg18:d #10 #0
+MsubW vg19:d vg17:u vg18:u vg0:u
+MaddW vg20:d vg13:u vg19:u pg32:u
+MaddW vg21:d vg5:u vg20:u pg32:u
+MoveConstant vg22:d #2147483648 #0
+SubsImmediateW pg32:d vg22:u #0 #0
+TrapIf #0 #1
+AndImmediateW vg23:d vg0:u #2147483647
+MaddW vg24:d vg21:u vg23:u pg32:u
+B ?3
+B ?3
+)" },
+});
+
 } // namespace
 
 TEST_CASE("Arm64Steps.constantsAndSameRegistersEmitTheOldCode")
@@ -1574,4 +1660,9 @@ TEST_CASE("Arm64Steps.arithmeticImmediatesEmitTheOldCode")
 TEST_CASE("Arm64Steps.guardPageAddressesEmitTheOldCode")
 {
     checkOldCode(GuardPageAddresses);
+}
+
+TEST_CASE("Arm64Steps.divisionsByConstantsEmitTheOldCode")
+{
+    checkOldCode(DivisionsByConstants);
 }

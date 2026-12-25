@@ -28,7 +28,6 @@ target_sources(isoline_core
         FILES
             AtomicInstructions.hpp
             BranchLayout.hpp
-            DivisionOverflow.hpp
             Encoder.hpp
             EncodingFields.hpp
             Encodings.def
